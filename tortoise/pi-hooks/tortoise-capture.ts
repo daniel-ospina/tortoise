@@ -1,4 +1,4 @@
-// tortoise-hook-version: 42
+// tortoise-hook-version: 43
 // tortoise-capture — the in-repo Pi capture extension (#3575, #1727 T1).
 //
 // The `tortoise-hook-version` marker above is the install-contract generation
@@ -1918,6 +1918,19 @@ export interface SpoolMeta {
    *  loses its only durable trace the next time the Pi leg re-snapshots it — the
    *  two legs share this directory. */
   extraction_outcome?: string;
+  /** #16006: true once this entry has held source-identity keys, so removing
+   *  the last origin cannot be confirmed by a text-only GET read. */
+  origin_sensitive?: boolean;
+  /** #16006: set during Phase 1 of a non-append replacement before writing the
+   *  new turn log; cleared once Phase 3 commits meta.json (or on CAS filing). */
+  pending_digest?: string;
+  /** #16627: standing org-level 409 capture_recording_disabled marker, stored
+   *  orthogonally from payload-specific permanent 4xx rejections. */
+  policy_stop?: { reason: string; detail?: string; at: string; code?: string };
+  /** #16627: exact capture_key permanently refused by a content-level 4xx. */
+  rejected_key?: string;
+  /** #16627: payload-specific permanent 4xx marker for `rejected_key`. */
+  rejected_failure?: { reason: string; detail?: string; at: string; code?: string };
   /** #7708: set when a PERMANENT HTTP refusal was recorded. The entry is KEPT
    *  but `flushSpool` skips it — terminal, never destructive. Cleared when a
    *  later snapshot REBUILDS the meta (genuinely new content → a fresh,
@@ -2246,11 +2259,91 @@ export function contentDigest(turns: Turn[]): string {
     .digest("hex");
 }
 
+function keyForDigest(sessionId: string, digest: string): string {
+  return createHash("sha256").update(`${sessionId}\u0000${digest}`, "utf8").digest("hex");
+}
+
 /** The client-generated idempotency key: stable per (session, content). */
 export function captureKey(sessionId: string, turns: Turn[]): string {
-  return createHash("sha256")
-    .update(`${sessionId}\u0000${contentDigest(turns)}`, "utf8")
+  return keyForDigest(sessionId, contentDigest(turns));
+}
+
+function savedSha256(value: unknown): string | undefined {
+  return typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : undefined;
+}
+
+function matchesSavedChat(meta: SpoolMeta, turns: Turn[], digest: string): boolean {
+  const raw = meta as unknown as Record<string, unknown>;
+  const hasKey = "capture_key" in raw && raw.capture_key !== undefined;
+  const hasDigest = "content_digest" in raw && raw.content_digest !== undefined;
+  if (!hasKey && !hasDigest) return false;
+  const agrees = (candidate: string): boolean =>
+    (!hasDigest || raw.content_digest === candidate) &&
+    (!hasKey || raw.capture_key === keyForDigest(meta.session_id, candidate));
+  if (agrees(digest)) return true;
+  if (turns.every((t) => !hasSourceIdentity([t]))) {
+    const contentFirst = turns.map((t) => ({ content: t.content, role: t.role }));
+    const legacyDigest = createHash("sha256")
+      .update(JSON.stringify(contentFirst), "utf8")
+      .digest("hex");
+    return agrees(legacyDigest);
+  }
+  return false;
+}
+
+function matchesSavedTurns(
+  meta: SpoolMeta,
+  turns: Turn[],
+  digest: string,
+  originSensitive: boolean,
+): boolean {
+  if (typeof meta.pending_digest === "string" && meta.pending_digest && meta.pending_digest === digest) {
+    return true;
+  }
+  if (originSensitive) {
+    if (
+      meta.content_digest === digest &&
+      meta.capture_key === keyForDigest(meta.session_id, digest)
+    ) {
+      return true;
+    }
+  } else if (matchesSavedChat(meta, turns, digest)) {
+    return true;
+  }
+  // Preserve #7708 crash-after-append recovery: the fsync'd append landed but
+  // the meta write did not, so the saved meta describes the stored PREFIX.
+  // Applies to a labelled prefix too (#16627 review): the digest/key compare is
+  // the same exact identity check, and dropping it retained the entry forever.
+  const tc = meta.turns_count;
+  if (typeof tc === "number" && Number.isInteger(tc) && tc > 0 && tc < turns.length) {
+    const prefix = turns.slice(0, tc);
+    const prefixDigest = contentDigest(prefix);
+    const matched = originSensitive
+      ? meta.content_digest === prefixDigest &&
+        meta.capture_key === keyForDigest(meta.session_id, prefixDigest)
+      : matchesSavedChat(meta, prefix, prefixDigest);
+    if (matched) return true;
+  }
+  return false;
+}
+
+function retainUnverified(dir: string, meta: SpoolMeta, digest: string): DiscardRecord {
+  const savedKey = savedSha256(meta.capture_key);
+  const savedDigest = savedSha256(meta.content_digest);
+  const stamp = createHash("sha256")
+    .update(`${savedKey ?? ""}:${savedDigest ?? ""}:${digest}`, "ascii")
     .digest("hex");
+  return recordRefusal(
+    dir,
+    {
+      session_id: meta.session_id,
+      capture_key: savedKey,
+      reason: DISCARD_TRANSCRIPT_TORN,
+      retained: true,
+      detail: "turns do not match the saved capture — kept for resubmission",
+    },
+    { stamp },
+  );
 }
 
 /** UTF-8 bytes with AN UNPAIRED SURROGATE encoded as its 3-byte sequence
@@ -2799,6 +2892,39 @@ function linkLogOrphan(log: string, nameBase: string = log): string | undefined 
   }
 }
 
+/** Release a linked-aside orphan after a failed write, and describe it.
+ *  Shared by the Phase-1 meta write failure and the log/meta write failure so
+ *  neither path can leave a second link the other collapses (#16627 review). */
+function failedWriteOrphanNote(
+  orphanedLog: string | undefined,
+  logPath: string,
+  divergentBytes: number,
+): string | undefined {
+  if (orphanedLog === undefined) return undefined;
+  if (sameInode(orphanedLog, logPath)) {
+    let dropped = false;
+    try {
+      unlinkSync(orphanedLog);
+      dropped = true;
+    } catch {
+      // best effort
+    }
+    return dropped
+      ? `the stored turn log was linked aside to ${basename(orphanedLog)}` +
+          " and then re-collapsed onto the live name because the replace never" +
+          " landed — the entry still holds its stored bytes"
+      : `the stored turn log was linked aside to ${basename(orphanedLog)}` +
+          " and the replace never landed — the entry still holds its stored" +
+          " bytes, and the extra link stayed (it could not be removed) and" +
+          " still counts against the byte ceiling";
+  }
+  return (
+    `the stored turn log (${divergentBytes} byte(s)) was QUARANTINED to` +
+    ` ${basename(orphanedLog)} — preserved on disk for forensics and` +
+    " still counted against the byte ceiling"
+  );
+}
+
 /** Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
  *  Used when the META is corrupt and the transcript (which the corruption never
  *  touched, and which is the only copy) must survive (#7708). The live name is
@@ -3294,10 +3420,12 @@ export function quarantineEntry(
    *  the pass that re-arms it are different processes (and may be different LEGS).
    *  Mirrored by `capture_spool._quarantine_entry(code=…)`. */
   code?: string,
+  /** #16627: exact posted key/digest for CAS-guarding permanent content 4xx refusals. */
+  posted?: { key?: string; digest?: string },
 ): DiscardRecord {
   const record = deps.record(dir, {
     session_id: meta.session_id,
-    capture_key: meta.capture_key,
+    capture_key: posted?.key ?? meta.capture_key,
     reason,
     detail,
   });
@@ -3306,7 +3434,7 @@ export function quarantineEntry(
   // the marker over the stale in-memory meta would resurrect an ORPHAN terminal
   // entry with no turn log. The ledger line is already recorded either way.
   if (fresh) {
-    fresh.terminal_failure = {
+    const marker = {
       reason,
       detail,
       at: new Date(nowMs).toISOString(),
@@ -3314,12 +3442,74 @@ export function quarantineEntry(
       // keeps the shape it always had (and the two legs stay byte-comparable).
       ...(code ? { code } : {}),
     };
+    if (code === CAPTURE_RECORDING_DISABLED_CODE) {
+      if (entryFiled(fresh)) return record;
+      fresh.policy_stop = marker;
+      syncTerminalFailure(fresh);
+    } else if (
+      reason === DISCARD_HTTP_REJECTED &&
+      posted?.key !== undefined &&
+      posted?.digest !== undefined
+    ) {
+      const freshTurns = readSpoolTurns(dir, meta.session_id);
+      if (
+        entryFiled(fresh) ||
+        freshTurns.length === 0 ||
+        contentDigest(freshTurns) !== posted.digest
+      ) {
+        return record;
+      }
+      const hasPending =
+        typeof fresh.pending_digest === "string" && fresh.pending_digest.length > 0;
+      let keyMatches: boolean;
+      if (hasPending && fresh.pending_digest === posted.digest) {
+        keyMatches = true;
+      } else {
+        // #16627: a pending marker for ANOTHER digest names a replacement whose
+        // log replace never landed, so it does not outrank the on-disk turns
+        // the server just rejected (their digest was verified == posted.digest
+        // above). Fall back to the saved-content match and let the reconcile
+        // below clear the stale marker.
+        keyMatches =
+          fresh.capture_key === posted.key ||
+          matchesSavedTurns(
+            fresh,
+            freshTurns,
+            posted.digest,
+            hasSourceIdentity(freshTurns) || fresh.origin_sensitive === true,
+          );
+      }
+      if (!keyMatches) {
+        // An in-flight edit superseded the rejected payload (or a peer filed it).
+        return record;
+      }
+      if (fresh.capture_key !== posted.key || hasPending) {
+        fresh.content_digest = posted.digest;
+        fresh.capture_key = posted.key;
+        fresh.turns_count = freshTurns.length;
+        delete fresh.pending_digest;
+      }
+      fresh.rejected_key = posted.key;
+      fresh.rejected_failure = marker;
+      syncTerminalFailure(fresh);
+    } else if (reason === DISCARD_HTTP_REJECTED && policyStopMarker(fresh)) {
+      if (typeof fresh.capture_key === "string" && fresh.capture_key) {
+        fresh.rejected_key = fresh.capture_key;
+        fresh.rejected_failure = marker;
+      }
+      syncTerminalFailure(fresh);
+    } else {
+      delete fresh.policy_stop;
+      fresh.terminal_failure = marker;
+    }
     // The marker is dropped when a later snapshot REBUILDS the meta, so advance
     // the window here too — otherwise the first flush after a content change
     // re-POSTs a still-refused payload at turn cadence rather than on the
     // backoff clock.
     fresh.attempts = clampAttempts(fresh.attempts) + 1;
-    fresh.next_attempt_at_ms = nowMs + backoffDelay(fresh.attempts);
+    const rawWindow = clampWindow(fresh.next_attempt_at_ms);
+    const priorWindow = rawWindow <= nowMs + RETRY_MAX_MS ? rawWindow : 0;
+    fresh.next_attempt_at_ms = Math.max(priorWindow, nowMs + backoffDelay(fresh.attempts));
     deps.write(dir, fresh);
   }
   return record;
@@ -3472,13 +3662,26 @@ export function writeSpoolEntry(
     finiteInstant(snapshot.clientCapturedAt) !== undefined &&
     finiteInstant(prior?.client_captured_at) === undefined;
 
+  const newDigest = contentDigest(snapshot.turns);
+  const newCaptureKey = keyForDigest(snapshot.sessionId, newDigest);
+  const labelled = hasSourceIdentity(snapshot.turns);
+  const originSensitive =
+    labelled || prior?.origin_sensitive === true || hasSourceIdentity(stored);
+  const storedMatches =
+    stored.length === snapshot.turns.length &&
+    (stored.length > 0 ? contentDigest(stored) === newDigest : snapshot.turns.length === 0) &&
+    (stored.length === 0 || logHasCompleteRecords(logPath));
+
   // Dedup: a snapshot that is byte-identical to what is stored already is a
   // no-op — no rewrite, no re-upload (incremental capture must not amplify
   // identical writes).
   const sameContent =
     prior !== undefined &&
-    stored.length === snapshot.turns.length &&
-    prior.content_digest === contentDigest(snapshot.turns) &&
+    storedMatches &&
+    prior.content_digest === newDigest &&
+    prior.capture_key === newCaptureKey &&
+    (!originSensitive || prior.origin_sensitive === true) &&
+    !prior.pending_digest &&
     !laneUpgrade &&
     !stampUpgrade;
   if (sameContent) {
@@ -3723,7 +3926,9 @@ export function writeSpoolEntry(
     // forever — the lane would never reach the wire. Mirrors the Python
     // writer's `and not lane_upgrade`.
     ...(prior?.filed_key &&
-    prior.content_digest === contentDigest(snapshot.turns) &&
+    prior.content_digest === newDigest &&
+    storedMatches &&
+    !prior.pending_digest &&
     !laneUpgrade &&
     // #3516 §B: the SAME invalidation for a stamp UPGRADE — the stamp is not
     // part of `filed_key` either, so an entry filed without one would keep its
@@ -3733,7 +3938,21 @@ export function writeSpoolEntry(
       ? { filed_key: prior.filed_key, filed_lane: prior.filed_lane,
           filed_stamp: prior.filed_stamp, filed_at: prior.filed_at }
       : {}),
+    ...(originSensitive ? { origin_sensitive: true } : {}),
+    ...(prior && policyStopMarker(prior) ? { policy_stop: { ...policyStopMarker(prior)! } } : {}),
+    ...(prior &&
+    prior.rejected_failure &&
+    typeof prior.rejected_failure === "object" &&
+    !Array.isArray(prior.rejected_failure) &&
+    typeof prior.rejected_key === "string" &&
+    prior.rejected_key === newCaptureKey
+      ? {
+          rejected_key: prior.rejected_key,
+          rejected_failure: { ...prior.rejected_failure },
+        }
+      : {}),
   };
+  syncTerminalFailure(meta);
   const metaText = `${JSON.stringify(meta, null, 2)}\n`;
   // Size the entry as it will exist AFTER this write: the new meta, plus the
   // existing log when appending (or only the new log when rewriting).
@@ -3981,6 +4200,71 @@ export function writeSpoolEntry(
         " marker was not (content diverged)";
   }
 
+  // #16006: Phase 1 crash-safe invalidation for EVERY non-append replacement
+  // of a readable on-disk entry. It runs AFTER the orphan-link refusal above
+  // (a refusal must leave the entry byte-identical) and BEFORE the log
+  // replace, so a metadata write failure leaves the stored turns untouched
+  // and a post-log crash exposes no stale filed_key.
+  //
+  // #16627 review P2: the pending marker is written for a PLAIN, UNFILED
+  // replacement too (branch/compaction/window shift), not only filed /
+  // origin-sensitive / already-pending ones. Without it a crash between the
+  // log replace and the meta write leaves meta at the old digest while the
+  // log holds the new turns — `matchesSavedTurns` then retains the entry on
+  // every drain and the capture is never delivered. The marker is the WAL
+  // intent record: written BEFORE the log moves, so the drain accepts exactly
+  // the digest this writer authorised. The standing 409 marker is carried
+  // into the pending meta too (see below), so a replacement never drops a
+  // parked policy stop.
+  if (!extendsLog && entryOnDisk && prior !== undefined) {
+    const pendingMeta: SpoolMeta = {
+      ...prior,
+      pending_digest: newDigest,
+      ...(originSensitive ? { origin_sensitive: true } : {}),
+    };
+    // Preserve the standing 409 marker across the Phase-1 replacement —
+    // including the legacy shape stored ONLY in terminal_failure, which the
+    // delete below would otherwise drop before syncTerminalFailure can upgrade
+    // it (#16627 review P2).
+    const priorPolicy = policyStopMarker(prior);
+    if (priorPolicy !== undefined) {
+      pendingMeta.policy_stop = { ...priorPolicy };
+    }
+    delete pendingMeta.filed_key;
+    delete pendingMeta.filed_lane;
+    delete pendingMeta.filed_stamp;
+    delete pendingMeta.filed_at;
+    if (
+      newDigest !== prior.content_digest ||
+      newCaptureKey !== prior.capture_key
+    ) {
+      delete pendingMeta.rejected_key;
+      delete pendingMeta.rejected_failure;
+      delete pendingMeta.terminal_failure;
+      syncTerminalFailure(pendingMeta);
+    }
+    try {
+      atomicWrite(metaPath, `${JSON.stringify(pendingMeta, null, 2)}\n`);
+    } catch (err) {
+      const phase1OrphanNote = failedWriteOrphanNote(
+        orphanedLog,
+        logPath,
+        divergentBytes,
+      );
+      const errText = err instanceof Error ? err.message : String(err);
+      discards.push(
+        recordDiscard(dir, {
+          session_id: snapshot.sessionId,
+          capture_key: meta.capture_key,
+          reason: DISCARD_WRITE_FAILED,
+          detail:
+            phase1OrphanNote === undefined ? errText : `${errText}; ${phase1OrphanNote}`,
+        }),
+      );
+      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+    }
+  }
+
   try {
     if (extendsLog) {
       // fsync the append: this is the path holding the MOST RECENT turns, and a
@@ -4002,36 +4286,11 @@ export function writeSpoolEntry(
     // ⛔ THE FAILURE RECORD DESCRIBES WHAT ACTUALLY REMAINS ON DISK (#14374):
     // reusing the success note would claim the orphan is preserved even after
     // the cleanup just below unlinked it.
-    let orphanNote: string | undefined;
-    if (orphanedLog !== undefined) {
-      if (sameInode(orphanedLog, logPath)) {
-        // The live log is still the SAME inode, so the replace never landed and
-        // the orphan is only a second name for bytes still addressable at the
-        // live name; drop the extra link.
-        let dropped = false;
-        try {
-          unlinkSync(orphanedLog);
-          dropped = true;
-        } catch {
-          // best effort
-        }
-        orphanNote = dropped
-          ? `the stored turn log was linked aside to ${basename(orphanedLog)}` +
-            " and then re-collapsed onto the live name because the replace never" +
-            " landed — the entry still holds its stored bytes"
-          : `the stored turn log was linked aside to ${basename(orphanedLog)}` +
-            " and the replace never landed — the entry still holds its stored" +
-            " bytes, and the extra link stayed (it could not be removed) and" +
-            " still counts against the byte ceiling";
-      } else {
-        // The replace DID land (or the live name is gone): the orphan is the
-        // only copy of the OLD bytes and stays.
-        orphanNote =
-          `the stored turn log (${divergentBytes} byte(s)) was QUARANTINED to` +
-          ` ${basename(orphanedLog)} — preserved on disk for forensics and` +
-          " still counted against the byte ceiling";
-      }
-    }
+    const orphanNote = failedWriteOrphanNote(
+      orphanedLog,
+      logPath,
+      divergentBytes,
+    );
     // A filesystem failure (full disk, read-only home) is a LOSS — record it
     // with a reason rather than returning an empty discard list (the silent
     // drop this issue exists to remove). When the link already ran its bytes'
@@ -4827,6 +5086,59 @@ function terminalMarker(meta: SpoolMeta): TerminalMarker | undefined {
   return marker as TerminalMarker;
 }
 
+function policyStopMarker(meta: SpoolMeta): TerminalMarker | undefined {
+  const stop: unknown = meta.policy_stop;
+  if (
+    stop &&
+    typeof stop === "object" &&
+    !Array.isArray(stop) &&
+    (stop as TerminalMarker).code === CAPTURE_RECORDING_DISABLED_CODE
+  ) {
+    return stop as TerminalMarker;
+  }
+  const marker = terminalMarker(meta);
+  if (marker?.code === CAPTURE_RECORDING_DISABLED_CODE) return marker;
+  return undefined;
+}
+
+function rejectedMarker(meta: SpoolMeta): TerminalMarker | undefined {
+  const rejected: unknown = meta.rejected_failure;
+  if (
+    rejected &&
+    typeof rejected === "object" &&
+    !Array.isArray(rejected) &&
+    typeof meta.rejected_key === "string" &&
+    meta.rejected_key.length > 0 &&
+    meta.rejected_key === meta.capture_key
+  ) {
+    return rejected as TerminalMarker;
+  }
+  return undefined;
+}
+
+function syncTerminalFailure(meta: SpoolMeta, hadManagedMarker = false): void {
+  if ("rejected_key" in meta && meta.rejected_key !== meta.capture_key) {
+    delete meta.rejected_key;
+    delete meta.rejected_failure;
+  }
+  const policy = policyStopMarker(meta);
+  const rejected = rejectedMarker(meta);
+  if (policy) {
+    meta.policy_stop = { ...policy } as NonNullable<SpoolMeta["policy_stop"]>;
+    meta.terminal_failure = { ...policy } as NonNullable<SpoolMeta["terminal_failure"]>;
+  } else if (rejected) {
+    meta.terminal_failure = { ...rejected } as NonNullable<SpoolMeta["terminal_failure"]>;
+  } else {
+    const existing = terminalMarker(meta);
+    if (
+      existing &&
+      (existing.code === CAPTURE_RECORDING_DISABLED_CODE || hadManagedMarker)
+    ) {
+      delete meta.terminal_failure;
+    }
+  }
+}
+
 /**
  * How many POLICY-parked entries are on disk NOW — or `undefined` when that cannot
  * be determined (#14700).
@@ -4858,7 +5170,7 @@ export function countPolicyParked(dir: string): number | undefined {
   }
   let parked = 0;
   for (const meta of metas) {
-    if (terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE) parked += 1;
+    if (policyStopMarker(meta)) parked += 1;
   }
   return parked;
 }
@@ -4897,8 +5209,7 @@ export function rearmPolicyParkedEntries(
     try {
       const meta = readSpoolEntry(dir, sessionId);
       if (meta === undefined) continue;
-      const marker = terminalMarker(meta);
-      if (marker === undefined || marker.code !== CAPTURE_RECORDING_DISABLED_CODE) continue;
+      if (!policyStopMarker(meta)) continue;
       // ⛔ THE MARKER ONLY IS DROPPED — `attempts`/`next_attempt_at_ms` are KEPT
       // (review finding: "do not reset the backoff on the automatic re-arm"). The
       // human exit (`--retry-terminal`) resets them so the SAME drain retries now;
@@ -4907,7 +5218,12 @@ export function rearmPolicyParkedEntries(
       // `discarded.jsonl` on EVERY filing pass, with `attempts` pinned at 1 and the
       // exponential backoff that used to damp it gone. Keeping the window means a
       // still-refused entry is retried on its own growing clock.
-      delete meta.terminal_failure;
+      const hadPolicyStop = "policy_stop" in meta;
+      delete meta.policy_stop;
+      if (terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE) {
+        delete meta.terminal_failure;
+      }
+      syncTerminalFailure(meta, hadPolicyStop);
       writeMeta(dir, meta);
       cleared += 1;
     } catch {
@@ -5090,7 +5406,7 @@ function extractionObserved(value: unknown): boolean {
  */
 function entryFiled(meta: SpoolMeta): boolean {
   return Boolean(
-    meta.filed_key && meta.filed_key === meta.capture_key &&
+    meta.filed_key && !meta.pending_digest && meta.filed_key === meta.capture_key &&
       // Compared against the SAME normalisation the payload uses: the wire
       // carries `finiteInstant(...)`, so comparing the RAW disk value can never
       // match for a value the guards refuse — and the drain never rewrites the
@@ -5502,6 +5818,7 @@ async function refusalOutcomeVerdict(
   turns: Turn[],
   fetchImpl: FetchLike,
   status?: number,
+  originSensitive = false,
 ): Promise<RefusalOutcomeVerdict> {
   // The Python gate this mirrors is `capture_receipts.may_mint_local_receipt`:
   // the refusal must be of the RETRYABLE **class** (so a `policy` 401/407 is
@@ -5519,7 +5836,7 @@ async function refusalOutcomeVerdict(
   // `normaliseSessionId(...)`, so that is the id the server keyed the session
   // and its deterministic turn ids on.
   const wireId = normaliseSessionId(sessionId);
-  if (!wireId || turns.length === 0 || hasSourceIdentity(turns)) {
+  if (!wireId || turns.length === 0 || originSensitive || hasSourceIdentity(turns)) {
     return "inconclusive";
   }
   const detail = await getSessionDetail(cfg, wireId, fetchImpl);
@@ -5761,7 +6078,7 @@ async function flushSpoolPass(
   const policyParked: string[] = [];
   for (const meta of ranked) {
     if (
-      terminalMarker(meta)?.code === CAPTURE_RECORDING_DISABLED_CODE &&
+      policyStopMarker(meta) !== undefined &&
       typeof meta.session_id === "string" &&
       meta.session_id
     ) {
@@ -5883,9 +6200,15 @@ async function flushSpoolPass(
         continue;
       }
 
-      summary.attempted += 1;
       // The digest of what will actually be POSTed (see the CAS below).
       const postedDigest = contentDigest(turns);
+      const postedKey = keyForDigest(meta.session_id, postedDigest);
+      const originSensitive = hasSourceIdentity(turns) || meta.origin_sensitive === true;
+      if (!matchesSavedTurns(meta, turns, postedDigest, originSensitive)) {
+        summary.discarded.push(retainUnverified(dir, meta, postedDigest));
+        continue;
+      }
+      summary.attempted += 1;
       const payload = buildCapturePayload({
         sessionId: meta.session_id,
         turns,
@@ -5954,7 +6277,20 @@ async function flushSpoolPass(
           // can never equal it.
           finiteInstant(onDisk.client_captured_at) === postedStamp
         ) {
-          onDisk.filed_key = onDisk.capture_key ?? captureKey(meta.session_id, onDiskTurns);
+          // #16627: reconcile the meta to the content the CAS just proved is
+          // on disk and accepted. A pending marker whose digest is not the
+          // one filed is a Phase-1 replacement whose log replace never
+          // landed; a STALE digest/key with no marker is a crash-after-append
+          // (#7708) whose meta write never landed. In both cases leaving the
+          // old digest/key would mis-file the entry under the old identity
+          // (keeping a pending marker keeps `entryFiled` false and re-POSTs
+          // this content on every drain; a stale key makes the next snapshot
+          // re-POST it too).
+          onDisk.content_digest = postedDigest;
+          onDisk.capture_key = postedKey;
+          onDisk.turns_count = onDiskTurns.length;
+          delete onDisk.pending_digest;
+          onDisk.filed_key = postedKey;
           onDisk.filed_lane = postedLane;
           // `undefined` is OMITTED by JSON.stringify, which is exactly the
           // "the wire carried none" encoding the skip clause expects.
@@ -5962,6 +6298,15 @@ async function flushSpoolPass(
           onDisk.filed_at = new Date(nowMs).toISOString();
           onDisk.attempts = 0;
           onDisk.next_attempt_at_ms = 0;
+          if (hasSourceIdentity(onDiskTurns)) {
+            onDisk.origin_sensitive = true;
+          } else {
+            delete onDisk.origin_sensitive;
+          }
+          delete onDisk.terminal_failure;
+          delete onDisk.policy_stop;
+          delete onDisk.rejected_key;
+          delete onDisk.rejected_failure;
           // #12460: the DURABLE half of the trace, in the SAME CAS as
           // `filed_key` so it describes the content that was actually filed —
           // asking the SAME two questions `capture_spool._flush_one` asks
@@ -6013,6 +6358,9 @@ async function flushSpoolPass(
             DISCARD_HTTP_REJECTED,
             `HTTP ${res.status ?? "none"}: ${res.detail ?? "permanent client error"}`,
             nowMs,
+            undefined,
+            undefined,
+            { key: postedKey, digest: postedDigest },
           ),
         );
         continue;
@@ -6101,7 +6449,7 @@ async function flushSpoolPass(
       // permanent refusal and a 2xx filing never pay for this read. ⛔ Bounded by
       // `CONFIRM_READ_TIMEOUT_MS`.
       const verdict = await refusalOutcomeVerdict(
-        cfg, meta.session_id, turns, doFetch, res.status);
+        cfg, meta.session_id, turns, doFetch, res.status, originSensitive);
       if (conflict?.terminal) {
         // ⛔ THE CONFIRM READ HAS ALREADY RUN, and it gates this arm (review
         // finding). `#4675` is why the read exists: a refusal is not proof that
@@ -6150,6 +6498,7 @@ async function flushSpoolPass(
               // `rearmPolicyParkedEntries`. `reason` cannot carry it: it stays the
               // ledger's discard class (`http_rejected`).
               conflict.code,
+              { key: postedKey, digest: postedDigest },
             ),
           );
           continue;
