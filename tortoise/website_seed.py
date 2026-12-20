@@ -709,24 +709,41 @@ def crawl_website_pages(
 
 
 def merge_page_results(results: list[dict[str, Any]]) -> dict[str, Any]:
-    """Merge per-page ingest previews into the single onboarding preview."""
+    """Merge per-page ingest previews into the single onboarding preview.
+
+    Counts are derived from UNIQUE entity ids (never by summing per-page bucket
+    counts): an entity linked to more than one page appears in every page
+    result, so summing would count it once per page. The full per-page id→bucket
+    map (``_entity_buckets``) is used when present because the preview
+    ``entities`` list is capped at :data:`MAX_PREVIEW_ENTITIES` — deriving counts
+    from the capped list alone undercounts pages with more entities than that.
+    """
     seeded_pages: list[dict[str, str]] = []
     entities_by_id: dict[str, dict[str, Any]] = {}
+    entity_buckets: dict[str, str] = {}
     warnings: list[str] = []
     for result in results:
         seeded_pages.extend(result.get("seeded_pages") or ())
+        page_buckets = result.get("_entity_buckets")
+        if not isinstance(page_buckets, dict):
+            page_buckets = {
+                str(entity["id"]): str(entity.get("bucket") or "")
+                for entity in (result.get("entities") or ())
+                if entity.get("id")
+            }
+        for eid, bucket in page_buckets.items():
+            entity_buckets.setdefault(str(eid), str(bucket))
         for entity in result.get("entities") or ():
             if entity.get("id"):
                 entities_by_id.setdefault(entity["id"], entity)
         warnings.extend(str(w) for w in (result.get("warnings") or ()))
     counts = {key: 0 for key in _BUCKET_KEYS}
-    for entity in entities_by_id.values():
-        bucket = entity.get("bucket")
+    for bucket in entity_buckets.values():
         if bucket in counts:
             counts[bucket] += 1
     return {
         "seeded_pages": seeded_pages,
-        "counts": {**counts, "total_entities": len(entities_by_id)},
+        "counts": {**counts, "total_entities": len(entity_buckets)},
         "entities": list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES],
         "warnings": list(dict.fromkeys(warnings)),
         "spine_path": SPINE_PATH,
@@ -838,6 +855,13 @@ def ingest_crawled_pages(
         "entities": preview_entities,
         "warnings": warnings,
         "spine_path": SPINE_PATH,
+        # Internal full id→bucket map consumed by `merge_page_results` so an
+        # entity past the preview cap is still counted/matched exactly. Popped
+        # at every public boundary (`seed_website_spine`, `merge_page_results`).
+        "_entity_buckets": {
+            eid: str(entity.get("bucket") or "")
+            for eid, entity in entities_by_id.items()
+        },
     }
 
 
@@ -887,13 +911,17 @@ def seed_website_spine(
         transport=transport,
         resolver=resolver,
     )
-    return ingest_crawled_pages(
+    result = ingest_crawled_pages(
         sdk,
         pages,
         initial_warnings=warnings,
         visibility=visibility,
         stats_out=stats_out,
     )
+    # `_entity_buckets` is internal to the per-page merge; never part of the
+    # public preview shape.
+    result.pop("_entity_buckets", None)
+    return result
 
 
 __all__ = [

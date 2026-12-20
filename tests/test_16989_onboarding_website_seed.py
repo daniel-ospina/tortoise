@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import socket
+import threading
 import time
 from urllib.parse import urlsplit
 
@@ -788,6 +789,141 @@ def test_reseed_does_not_over_meter_written_entities(tmp_path, monkeypatch):
         merged = seed.merge_page_results([first, second])
         assert merged["counts"]["total_entities"] == 4
         assert merged["counts"]["products"] == 1
+        assert "_entity_buckets" not in merged
     finally:
         sdk.close()
+
+
+def test_merge_page_results_dedupes_overlaps_past_the_preview_cap():
+    """Counts derive from the full entity set, not the capped preview list."""
+    total = seed.MAX_PREVIEW_ENTITIES + 5
+    entity_ids = [f"ent-{i:03d}" for i in range(total)]
+    page = {
+        "seeded_pages": [
+            {"url": "https://example.com/", "title": "Acme", "source_id": "s1"}
+        ],
+        "counts": {
+            "products": total,
+            "segments": 0,
+            "pain_points": 0,
+            "features": 0,
+            "other": 0,
+            "total_entities": total,
+        },
+        # The preview list is capped; the full map is what merge must use.
+        "entities": [
+            {
+                "id": eid,
+                "name": eid,
+                "kind": "product",
+                "bucket": "products",
+                "source_url": "https://example.com/",
+            }
+            for eid in entity_ids[: seed.MAX_PREVIEW_ENTITIES]
+        ],
+        "warnings": [],
+        "spine_path": seed.SPINE_PATH,
+        "_entity_buckets": {eid: "products" for eid in entity_ids},
+    }
+    merged = seed.merge_page_results([page, dict(page)])
+    assert merged["counts"]["products"] == total
+    assert merged["counts"]["total_entities"] == total
+    assert "_entity_buckets" not in merged
+
+
+def test_cohort_cost_cap_refusal_is_402_quota_exceeded(seed_client, monkeypatch):
+    """A cohort spend-cap refusal is the calm 402 limit notice, not a 500."""
+    client, _org_state = seed_client
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+
+    def _fake_fetch(url, **_kwargs):
+        return di.FetchedDocument(
+            url=url,
+            requested_url=url,
+            content=HOMEPAGE_HTML,
+            content_type="text/html; charset=utf-8",
+        )
+
+    monkeypatch.setattr(di, "fetch_document", _fake_fetch)
+
+    import tortoise.cohort_cost as cohort_cost
+
+    def _cap_exceeded(_org, **_kwargs):
+        raise cohort_cost.CohortCostCapExceeded("cohort spend cap reached: $12.34")
+
+    monkeypatch.setattr(cohort_cost, "enforce_cohort_cost_cap", _cap_exceeded)
+    started = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "max_pages": 1},
+    )
+    assert started.status_code == 202, started.text
+    failed = _poll_seed_job(client, started.json()["job_id"])
+    assert failed.status_code == 402, failed.text
+    body = failed.json()
+    assert body["code"] == "quota_exceeded"
+    assert body["error"] == seed_routes._SAFE_ERROR_MESSAGES["quota_exceeded"]
+    assert "12.34" not in failed.text
+
+
+def test_conflicting_seed_request_is_refused_not_aliased(seed_client, monkeypatch):
+    """An in-flight seed job must not be aliased to a different target."""
+    client, _org_state = seed_client
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+
+    crawl_started = threading.Event()
+    release_crawl = threading.Event()
+
+    def _blocking_crawl(*, url, extra_urls=None, max_pages=None, **_kwargs):
+        crawl_started.set()
+        release_crawl.wait(timeout=10)
+        return [], []
+
+    monkeypatch.setattr(seed_routes, "crawl_website_pages", _blocking_crawl)
+    first = client.post("/v1/onboarding/seed-website", json={"url": "https://example.com/"})
+    assert first.status_code == 202, first.text
+    assert crawl_started.wait(timeout=5)
+    first_job_id = first.json()["job_id"]
+
+    # The same target still reuses the in-flight job.
+    repeat = client.post("/v1/onboarding/seed-website", json={"url": "https://example.com/"})
+    assert repeat.status_code == 202, repeat.text
+    assert repeat.json()["job_id"] == first_job_id
+
+    # A DIFFERENT website is refused (409 busy), never handed the first job's id.
+    other = client.post(
+        "/v1/onboarding/seed-website", json={"url": "https://other.example.com/"}
+    )
+    assert other.status_code == 409, other.text
+    assert other.json()["code"] == "busy"
+    assert "job_id" not in other.json()
+
+    # Same primary URL with different extra URLs is also a different request.
+    extra = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "extra_urls": ["https://example.com/pricing"]},
+    )
+    assert extra.status_code == 409, extra.text
+    assert extra.json()["code"] == "busy"
+
+    # A different graph is a different single-flight lane and starts its own job.
+    async def _resolve_ns(org_id, gid):
+        return f"{org_id}-{gid}"
+
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _resolve_ns)
+    monkeypatch.setattr(ha, "_assert_graph_owned", lambda *a, **kw: None)
+    other_graph = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "graph_id": "graph-2"},
+    )
+    assert other_graph.status_code == 202, other_graph.text
+    graph_job_id = other_graph.json()["job_id"]
+    assert graph_job_id != first_job_id
+
+    release_crawl.set()
+    for jid in (first_job_id, graph_job_id):
+        failed = _poll_seed_job(client, jid)
+        assert failed.status_code == 502, failed.text
+        assert failed.json()["code"] == "fetch_failed"
 
