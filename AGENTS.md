@@ -962,9 +962,9 @@ Public repository that houses:
   - **Medium standard questions** → check Tortoise/issues and research comparable practices / SOTA; adopt if consensus holds and no guarded domain is hit.
   - **Moderate trade-offs** → run Light `tortoise-decide` (one pass, 3–5 criteria/findings from Tortoise).
   - **Complex / multi-priority trade-offs** → run Full `tortoise-decide` pulling existing org priorities from Tortoise as criteria.
-  - **Deep technical / architecture trade-offs** → do **not** ask Daniel to pick low-level technical options; use `tortoise-decide` + empirical technical validation/evals, pausing for a brief **Criteria Check** only when crossing multiple org priorities or when Tortoise has low coverage.
+  - **Deep technical / architecture trade-offs** → do **not** ask Daniel to pick low-level technical options; use `tortoise-decide` + empirical technical validation/evals, pausing for a brief **Criteria Check** (confirm the criteria before wiring edges) only when crossing multiple org priorities or when Tortoise has low coverage.
   - **Revisiting prior recorded decisions is allowed via Tortoise.** Old decisions were made in an older context; pull the *WHY* (criteria, findings, context, and relevance modifiers) behind the prior decision from Tortoise, add the new context/evidence, and re-rank via `tortoise-decide`. Record the updated decision logic in Tortoise (and relay to the issue); escalate to Daniel only if it lands in a guarded domain or requires strategic re-weighting of company priorities. *(Note: this 2026-12-20 ruling supersedes the stricter blanket reopen language in upstream `AGENTS.base.md` above until synced via `daniel-ospina/agent-infra#4897`.)*
-  - **Classifier outage fallback (4A).** Never silently drop or strand a candidate owner question if the primary triage classifier is unavailable (e.g., unkeyed or returning errors): use the multi-tier fallback ending in a loud `DEGRADED_UNSCORED` state with a receipt.
+  - **Classifier outage fallback.** Never silently drop or strand a candidate owner question if the primary triage classifier is unavailable (e.g., unkeyed or returning errors): use the multi-tier fallback ending in a loud `DEGRADED_UNSCORED` state (the question is recorded as explicitly un-scored rather than dropped) with a receipt.
 - **Plain, canonical language.** Use canonical terms from `docs/ONTOLOGY.md` and product docs. Technical jargon is fine **when you explain it briefly in plain words**. Every internal reference (issue/PR numbers, env flags, internal scripts/tools, or acronyms) **must be explained** so a reader does not have to look it up. When a real decision is needed, give concise context, options, tradeoffs, and a recommendation.
 - **Short recaps.** End turns with current state, key decisions/changes, and any genuine next gate or action — never blow-by-blow debugging trivia unless it changed scope or architecture.
 
@@ -999,7 +999,7 @@ Check with Daniel before changing any of the following:
 - **Ontology** (`docs/ONTOLOGY.md` — canonical concepts, node types, and relationship semantics).
 - **User-facing copy and UX** (prompts, dashboard text, setup flows, error messages shown to users).
 - **P0 irreversible risk** (data loss, security, or unrecoverable recurring cost >$10/mo — see clause (2) under **Working With Daniel** above).
-- **Major architecture changes** — **exempt** from stopping to ask when grounded in Tortoise decision reasoning, research, and an objective eval optimization loop (pause for a brief Criteria Check only when crossing multiple org priorities or when Tortoise has low coverage).
+- **Major architecture changes** — **exempt** from stopping to ask when grounded in Tortoise decision reasoning, research, and an objective eval optimization loop (pause for a brief **Criteria Check** — confirm the criteria before wiring edges — only when crossing multiple org priorities or when Tortoise has low coverage).
 
 #### ⛔ HARD RULE: MCP/SDK Surface Approval — Ask Daniel Before You Change the Surface
 
