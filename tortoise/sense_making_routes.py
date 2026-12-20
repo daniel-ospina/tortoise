@@ -56,6 +56,7 @@ from .sense_making import (
     work_cascade_projection,
 )
 from .sense_making_health import projection_status as _projection_status
+from .sense_making_health import unavailable_status as _projection_unavailable
 from .weights import ANNOTATION_TERM_NEUTRAL, MITIGATION_MODULATOR_LADDER, mitigation_multiplier
 
 logger = logging.getLogger(__name__)
@@ -1432,12 +1433,35 @@ async def get_indicator_feeds(
         return out
 
     catalog = await ha._cp_offload(_build_catalog, op="sense_making.feeds.catalog") or []
+    status = await _feeds_projection_status(scoped_org, ha)
 
     return {
         "connected": connected,
         "catalog": catalog,
-        "projection_status": _projection_status(sdk=None, org=scoped_org),
+        "projection_status": status,
     }
+
+
+async def _feeds_projection_status(scoped_org: dict, ha: Any) -> dict[str, Any]:
+    """Derive the feeds response's projection status off the event loop.
+
+    The feeds route reads no data plane of its own, so it opens a projection
+    handle just for the status — its partial-cache signal is unmeasurable
+    without one, and reporting a hard-coded healthy block would not be honest.
+    """
+    try:
+        sdk = await _data_sdk_for_route(scoped_org, op="sense_making.feeds")
+    except HTTPException:
+        return _projection_unavailable()
+    try:
+        return await ha._graph_offload(
+            lambda: _projection_status(sdk=sdk, org=scoped_org),
+            op="sense_making.feeds.projection_status",
+        )
+    except Exception:
+        return _projection_status(sdk=None, org=scoped_org)
+    finally:
+        await asyncio.to_thread(sdk.close)
 
 
 _ALLOWED_SUGGEST_DEGRADED_REASONS: dict[str, str] = {

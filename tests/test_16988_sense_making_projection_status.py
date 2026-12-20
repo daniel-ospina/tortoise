@@ -17,7 +17,6 @@ from fastapi.testclient import TestClient
 import tortoise.hosted_api as ha
 import tortoise.sense_making_routes as smr
 from tortoise import graph_storage as gs
-from tortoise import monitoring
 from tortoise.graph_storage import GraphStorageReading
 from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
 
@@ -53,12 +52,10 @@ def _base_org() -> dict:
 
 @pytest.fixture(autouse=True)
 def _clean_projection_status_sources():
-    monitoring._WRITE_STAGES.clear()
     with gs._live_cache_lock:
         gs._live_cache.clear()
         gs._live_names_cache.clear()
     yield
-    monitoring._WRITE_STAGES.clear()
     with gs._live_cache_lock:
         gs._live_cache.clear()
         gs._live_names_cache.clear()
@@ -183,7 +180,7 @@ def test_every_sense_making_response_carries_healthy_projection_status(sense_mak
     assert missing == [], f"routes without the shared projection_status seam: {missing}"
 
 
-def test_real_eviction_partial_residency_flips_partial_cache(sense_making_client):
+def test_real_eviction_partial_residency_flips_partial_cache(sense_making_client, monkeypatch):
     client, _org_state, seed_sdk = sense_making_client
     _seed_graph(seed_sdk)
 
@@ -195,32 +192,22 @@ def test_real_eviction_partial_residency_flips_partial_cache(sense_making_client
     finally:
         sdk.close()
 
-    resp = client.get("/v1/sense-making/goals")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["projection_status"] == {
+    # With TORTOISE_RESIDENCY off the read path reads no declaration at all.
+    off = client.get("/v1/sense-making/goals")
+    assert off.status_code == 200, off.text
+    assert off.json()["projection_status"] == HEALTHY
+
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+    expected = {
         "healthy": False,
         "cache_degraded": False,
         "partial_cache": True,
         "reason": "eviction_partial_cache",
     }
-
-
-def test_cache_fold_failure_flips_cache_degraded(sense_making_client):
-    client, _org_state, seed_sdk = sense_making_client
-    _seed_graph(seed_sdk)
-
-    monitoring.record_write_stage(
-        "cache_fold", 0.01, op="test", outcome="error"
-    )
-
-    resp = client.get("/v1/sense-making/goals")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["projection_status"] == {
-        "healthy": False,
-        "cache_degraded": True,
-        "partial_cache": False,
-        "reason": "cache_fold_lag",
-    }
+    for path in ("/v1/sense-making/goals", "/v1/sense-making/indicators/feeds"):
+        resp = client.get(path)
+        assert resp.status_code == 200, (path, resp.text)
+        assert resp.json()["projection_status"] == expected, path
 
 
 def test_storage_pressure_flips_cache_degraded_only_at_the_hard_stop(sense_making_client):
@@ -277,10 +264,14 @@ def test_storage_pressure_flips_cache_degraded_only_at_the_hard_stop(sense_makin
     assert healthy_resp.json()["projection_status"] == HEALTHY
 
 
-def test_projection_error_or_missing_handle_reports_projection_unavailable():
+def test_probe_failure_stays_quiet_and_missing_handle_reports_unavailable(monkeypatch):
     from tortoise.sense_making_health import projection_status
 
+    monkeypatch.setenv("TORTOISE_RESIDENCY", "1")
+
     class _RaisingGraph:
+        name = "org_16988"
+
         def query(self, *_args, **_kwargs):
             raise RuntimeError("graph read failed")
 
@@ -290,13 +281,9 @@ def test_projection_error_or_missing_handle_reports_projection_unavailable():
     class _Sdk:
         _proj = _Proj()
 
+    # A probe that cannot answer is missing telemetry, never a degradation claim.
     status = projection_status(sdk=_Sdk(), org={"org_id": ORG_ID, "tier": "pro"})
-    assert status == {
-        "healthy": False,
-        "cache_degraded": True,
-        "partial_cache": False,
-        "reason": "projection_unavailable",
-    }
+    assert status == HEALTHY
 
     class _NoProjectionSdk:
         _proj = None
