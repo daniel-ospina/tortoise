@@ -136,9 +136,25 @@ class TestManifestChain:
             and r.get("toKind") == "product-strategy:component"
             for r in req_comp
         ), req_comp
-        # Undeclared step pairs resolve to nothing rather than a fabricated link.
-        assert _declared_chain_relations("jobToBeDone", "useCase") == []
+        # #16716 / #16667 added jobToBeDone -> useCase (hasPart) and
+        # core:workflow -> requirement (hasPart); the remaining non-declared
+        # pairs stay empty rather than fabricating links.
+        jtbd_uc = _declared_chain_relations("jobToBeDone", "useCase")
+        assert any(
+            r.get("predicate") == "hasPart"
+            and r.get("fromKind") == "product-strategy:jobToBeDone"
+            and r.get("toKind") == "product-strategy:useCase"
+            for r in jtbd_uc
+        ), jtbd_uc
+        wf_req = _declared_chain_relations("workflow", "requirement")
+        assert any(
+            r.get("predicate") == "hasPart"
+            and r.get("fromKind") == "core:workflow"
+            and r.get("toKind") == "product-strategy:requirement"
+            for r in wf_req
+        ), wf_req
         assert _declared_chain_relations("userJourney", "useCase") == []
+        assert _declared_chain_relations("workflow", "jobToBeDone") == []
 
 
 # ── 2. Constraint-registration API ─────────────────────────────────────────
@@ -771,20 +787,34 @@ class TestGraphValidators:
         The bucket-widening is invisible on a tiny fixture (a Point-shaped
         node still matches) and a regression would read as a clean verdict over
         an Object-only graph, which is now the NORMAL shape. Assert the
-        compiled queries name both labels and both kind properties.
+        compiled queries split into label-anchored ``:Point`` and ``:Object``
+        legs (never an unlabelled ``(x:Point OR x:Object)`` All-Node Scan,
+        #16999) and keep both kind properties covered.
         """
         import inspect
 
         from tortoise import domain_validators as dv
         src = " ".join(
             inspect.getsource(dv.validate_chain_integrity).split())
-        for kind in ("uc", "uj", "wf"):
-            assert f"({kind}:Point OR {kind}:Object)" in src, kind
-            assert f"{kind}.pointKind IN" in src and f"{kind}.objectKind IN" in src, kind
-        # the JTBD lookup is pattern-anchored per label, like rule 4's helper
-        assert "(jtbd:Point OR jtbd:Object)" in src
+        linked_src = " ".join(
+            inspect.getsource(dv._linked_chain_ids).split())
+        # Label-pair legs drive both Point (pointKind) and Object (objectKind)
+        assert ("Point", "pointKind") in dv._LABEL_KIND_PAIRS
+        assert ("Object", "objectKind") in dv._LABEL_KIND_PAIRS
+        assert "_LABEL_KIND_PAIRS" in src
+        assert "_LABEL_KIND_PAIRS" in linked_src
+        # Never fall back to unlabelled (x:Point OR x:Object) scans (#16999)
+        for kind in ("uc", "uj", "wf", "req", "s"):
+            assert f"({kind}:Point OR {kind}:Object)" not in src, kind
+            assert f"({kind}:Point OR {kind}:Object)" not in linked_src, kind
+        # Explicit WITH barriers before re-matching (#6976)
+        assert "WITH uc" in src
+        assert "WITH s" in linked_src
+        # the lookup is pattern-anchored per label, like rule 4's helper
         assert "(ucp:Point {uc_id: ref})" in src
         assert "(uco:Object {uc_id: ref})" in src
+        assert "(jp:Point {jtbd_id: ref})" in src
+        assert "(jo:Object {jtbd_id: ref})" in src
 
     def test_legacy_dev_requirement_point_still_checked(self, graph_sdk):
         """#7848 regression guard: removing the dev↔ps `equivalentTo` bridge
@@ -799,7 +829,7 @@ class TestGraphValidators:
                    for v in res["violations"]), res["violations"]
 
     def test_dangling_workflow_ref_query_anchors_wf_id_in_the_pattern(self):
-        """#7848 regression guard for a MEASURED failure, not a style rule.
+        """#7848 / #16999 regression guard for a MEASURED failure.
 
         Widening the rule to Object originally wrote the workflow lookup as a
         bare ``OPTIONAL MATCH (w) WHERE … w.wf_id = req.enabled_workflow``.
@@ -807,32 +837,62 @@ class TestGraphValidators:
         on a ~3 000-node graph the shipped query exceeded the default 1000 ms
         ``GRAPH.CONFIG TIMEOUT``, and ``run_domain_graph_validators`` SWALLOWS
         the exception — 300 genuine dangling requirements reported as none.
-        The tiny fixtures in this file stay under the budget, so only a
-        structural assertion (the query-plan anchor, in text) can see it.
+        Each leg returned by ``_dangling_workflow_ref_queries`` must anchor
+        ``req`` on its own label AND anchor ``wf_id`` inside the pattern.
         """
-        from tortoise.domain_validators import _dangling_workflow_ref_query
-        q = " ".join(_dangling_workflow_ref_query().split())
-        # one anchored leg per label, so the engine can seek on wf_id
-        assert ":Point {wf_id: req.enabled_workflow}" in q
-        assert ":Object {wf_id: req.enabled_workflow}" in q
-        # …and never the unanchorable bare node
-        assert "MATCH (w) WHERE" not in q
+        from tortoise.domain_validators import (
+            _dangling_workflow_ref_queries,
+            _dangling_workflow_ref_query,
+        )
+        point_q, object_q = _dangling_workflow_ref_queries()
+        assert _dangling_workflow_ref_query("Point") == point_q
+        assert _dangling_workflow_ref_query("Object") == object_q
+        assert _dangling_workflow_ref_query() == object_q
+        for label, prop, raw_q in (
+            ("Point", "pointKind", point_q),
+            ("Object", "objectKind", object_q),
+        ):
+            q = " ".join(raw_q.split())
+            assert f"MATCH (req:{label}) WHERE req.{prop} IN $req_kinds" in q
+            assert "WITH req OPTIONAL MATCH" in q
+            assert ":Point {wf_id: req.enabled_workflow}" in q
+            assert ":Object {wf_id: req.enabled_workflow}" in q
+            assert "MATCH (w) WHERE" not in q
+            assert "MATCH (req) WHERE" not in q
 
-    def test_wired_requirement_is_not_dangling(self, graph_sdk):
+    def test_wired_requirement_is_not_dangling(self, graph_sdk, monkeypatch):
         """The anchored two-leg lookup must not FALSE-POSITIVE: a requirement
-        whose ``enabled_workflow`` names an existing workflow is clean, whether
-        the workflow is stored as a Point (legacy) or an Object (the core
-        ``workflow`` kind), and the requirement itself is Point or Object."""
-        graph_sdk._create_point(
+        whose ``enabled_workflow`` names an existing workflow is clean on the
+        legacy fallback branch (Point or Object), and a requirement linked via
+        the manifest-declared ``hasPart`` edge is clean under the shipped pack."""
+        from tortoise import domain_validators as dv
+
+        wf = graph_sdk._create_point(
             "workflow", "a real workflow", wf_id="WF-OK-405", status="live")
-        graph_sdk._create_point(
+        req_pt = graph_sdk._create_point(
             "dev:requirement", "wired point requirement",
             enabled_workflow="WF-OK-405", status="live")
-        graph_sdk.create_entity(
+        req_obj = graph_sdk.create_entity(
             "object", "wired object requirement",
             objectKind="product-strategy:requirement",
             enabled_workflow="WF-OK-405",
+        )["node"]
+        # Legacy enabled_workflow property path (no declared req/wf relation)
+        real_declared = dv._declared_chain_relations
+        monkeypatch.setattr(
+            dv, "_declared_chain_relations",
+            lambda a, b, **kw: []
+            if {a, b} == {"requirement", "workflow"} else real_declared(a, b, **kw),
         )
+        res_legacy = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
+        assert not any(v["rule"] == "dangling_workflow_ref"
+                       for v in res_legacy["violations"]), res_legacy["violations"]
+
+        # Shipped manifest path (#16667 declared core:workflow -> requirement hasPart)
+        monkeypatch.setattr(dv, "_declared_chain_relations", real_declared)
+        graph_sdk._create_operator(
+            "IMPL", wf["id"], [req_pt["id"], req_obj["id"]],
+            label="hasPart", semantics="hasPart")
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         assert not any(v["rule"] == "dangling_workflow_ref"
                        for v in res["violations"]), res["violations"]
@@ -859,9 +919,21 @@ class TestGraphValidators:
         with pytest.raises(ValueError):
             graph_sdk.graph_overview("validate_domain", domain="no-such-domain-405")
 
-    def test_wrapper_equivalence_with_legacy(self, graph_sdk):
+    def test_wrapper_equivalence_with_legacy(self, graph_sdk, monkeypatch):
         """sdk.check_structure (registry delegation) == legacy implementation
-        on a live-points fixture (output contract + messages preserved)."""
+        on a live-points fixture (output contract + messages preserved).
+
+        ``_legacy_check_structure`` predates #16667's declared
+        ``core:workflow -> requirement`` ``hasPart`` relation, so compare with
+        that pair stubbed to ``[]`` to isolate the legacy property contract."""
+        from tortoise import domain_validators as dv
+
+        real_declared = dv._declared_chain_relations
+        monkeypatch.setattr(
+            dv, "_declared_chain_relations",
+            lambda a, b, **kw: []
+            if {a, b} == {"requirement", "workflow"} else real_declared(a, b, **kw),
+        )
         _seed_chain_violations(graph_sdk)
         proj = graph_sdk._get_proj()
         new = graph_sdk._check_structure()
@@ -1190,3 +1262,130 @@ class TestCommitEndpointWarnings:
         r = commit_client.post("/v1/sessions/commit", json=raw)
         assert r.status_code == 422
         assert r.json()["detail"]["code"] == "domain_rule_block"
+
+
+class TestDomainValidatorsPerfAndRoQuery16999:
+    """Regression suite for #16999: zero All Node Scans and ro_query only."""
+
+    def test_chain_and_portfolio_validators_use_ro_query_without_all_node_scan(
+        self, graph_sdk, monkeypatch
+    ):
+        from tortoise import domain_validators as dv
+        from tortoise.domain_validators import (
+            validate_chain_integrity,
+            validate_portfolio_shape,
+        )
+
+        _seed_chain_violations(graph_sdk)
+        proj = graph_sdk._get_proj()
+        raw_g = proj.g
+
+        ro_calls: list[tuple[str, dict | None]] = []
+        write_calls: list[str] = []
+
+        class _SpyGraph:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def ro_query(self, cypher, params=None):
+                ro_calls.append((cypher, params))
+                return self._inner.ro_query(cypher, params=params)
+
+            def query(self, cypher, params=None):
+                write_calls.append(cypher)
+                return self._inner.query(cypher, params=params)
+
+        class _SpyProj:
+            def __init__(self, inner_g):
+                self.g = _SpyGraph(inner_g)
+
+        spy_proj = _SpyProj(raw_g)
+        chain_violations = validate_chain_integrity(spy_proj)
+        assert chain_violations, "expected seeded chain violations"
+        chain_call_count = len(ro_calls)
+        assert chain_call_count > 0, "expected ro_query calls for chain validator"
+        assert write_calls == [], f"validator used write-locked .query(): {write_calls}"
+
+        # Also exercise the legacy enabled_workflow fallback (_dangling_workflow_ref_queries)
+        real_declared = dv._declared_chain_relations
+        monkeypatch.setattr(
+            dv, "_declared_chain_relations",
+            lambda a, b, **kw: []
+            if {a, b} == {"requirement", "workflow"} else real_declared(a, b, **kw),
+        )
+        legacy_violations = validate_chain_integrity(spy_proj)
+        assert legacy_violations, "expected violations on legacy fallback branch"
+        assert len(ro_calls) > chain_call_count
+        assert write_calls == [], f"legacy branch used write-locked .query(): {write_calls}"
+        monkeypatch.setattr(dv, "_declared_chain_relations", real_declared)
+
+        portfolio_start = len(ro_calls)
+        validate_portfolio_shape(spy_proj)
+        assert len(ro_calls) > portfolio_start, "expected ro_query calls for portfolio validator"
+        assert write_calls == [], f"portfolio validator used write-locked .query(): {write_calls}"
+
+        for cypher, params in ro_calls:
+            plan = [str(line).strip() for line in raw_g.explain(cypher, params=params)]
+            assert not any("All Node Scan" in line for line in plan), (
+                f"FalkorDB planned All Node Scan (#16999):\n{cypher}\nPLAN: {plan}"
+            )
+
+    def test_operator_bridge_direction_enforced_for_reverse_and_forward(
+        self, graph_sdk
+    ):
+        """Anchored operator-bridge walks must preserve INPUT.idx directionality."""
+        from tortoise.domain_validators import _linked_chain_ids
+
+        proj = graph_sdk._get_proj()
+        jtbd = graph_sdk.create_entity(
+            "object", "JTBD Dir", objectKind="product-strategy:jobToBeDone")["node"]
+        uc_ok = graph_sdk.create_entity(
+            "object", "UC Properly Linked", objectKind="product-strategy:useCase")["node"]
+        uc_rev = graph_sdk.create_entity(
+            "object", "UC Inverted Link", objectKind="product-strategy:useCase")["node"]
+        # Canonical §3.7 direction: hasPart runs jtbd (idx 0) -> useCase (idx 1)
+        graph_sdk._create_operator(
+            "IMPL", jtbd["id"], [uc_ok["id"]], label="hasPart", semantics="hasPart")
+        # Inverted direction: useCase (idx 0) -> jtbd (idx 1) must NOT match reverse_preds
+        graph_sdk._create_operator(
+            "IMPL", uc_rev["id"], [jtbd["id"]], label="hasPart", semantics="hasPart")
+
+        linked_rev = _linked_chain_ids(
+            proj,
+            source_kinds=["product-strategy:useCase", "useCase"],
+            target_kinds=["product-strategy:jobToBeDone", "jobToBeDone"],
+            forward_preds=[],
+            reverse_preds=["hasPart"],
+        )
+        assert str(uc_ok["id"]) in linked_rev
+        assert str(uc_rev["id"]) not in linked_rev
+
+        linked_fwd = _linked_chain_ids(
+            proj,
+            source_kinds=["product-strategy:useCase", "useCase"],
+            target_kinds=["product-strategy:jobToBeDone", "jobToBeDone"],
+            forward_preds=["hasPart"],
+            reverse_preds=[],
+        )
+        assert str(uc_rev["id"]) in linked_fwd
+        assert str(uc_ok["id"]) not in linked_fwd
+
+    def test_ro_query_falls_back_to_query_for_minimal_doubles(self):
+        from tortoise.domain_validators import _ro_query
+
+        seen = []
+
+        class _MinimalResult:
+            result_set = (("ok",),)
+
+        class _MinimalG:
+            def query(self, cypher, params=None):
+                seen.append((cypher, params))
+                return _MinimalResult()
+
+        class _MinimalProj:
+            g = _MinimalG()
+
+        res = _ro_query(_MinimalProj(), "RETURN 1", {"k": "v"})
+        assert res.result_set == (("ok",),)
+        assert seen == [("RETURN 1", {"k": "v"})]
