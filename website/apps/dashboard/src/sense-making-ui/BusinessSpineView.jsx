@@ -10,6 +10,8 @@ import {
 const READ_ONLY_PROMOTE_NOTE =
   'Read-only view — locking in updates requires a contributor or owner role.'
 
+const DEFAULT_COLUMN_LIMIT = 8
+
 const DEFAULT_COLUMNS = [
   { id: 'markets_segments', label: 'Markets & Segments', items: [], total: 0 },
   { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 0 },
@@ -126,6 +128,8 @@ export function BusinessSpineView({
   loading = false,
   actionBusy = false,
   filters = {},
+  hasActiveFilters = false,
+  emptyStateCta = null,
   externalInspector = null,
   onFilterChange = null,
   onSelectCard = null,
@@ -137,6 +141,7 @@ export function BusinessSpineView({
   onRestoreSupersession = null,
 }) {
   const [hoveredId, setHoveredId] = useState(null)
+  const [expandedColumns, setExpandedColumns] = useState({})
   const [expandedStrips, setExpandedStrips] = useState({
     marketing_positioning: false,
     system_architecture: false,
@@ -186,6 +191,10 @@ export function BusinessSpineView({
 
   const toggleStrip = (stripId) => {
     setExpandedStrips((prev) => ({ ...prev, [stripId]: !prev[stripId] }))
+  }
+
+  const toggleColumn = (colId) => {
+    setExpandedColumns((prev) => ({ ...prev, [colId]: !prev[colId] }))
   }
 
   const totalCount = Number(spineData?.total_count ?? allItems.length)
@@ -288,16 +297,45 @@ export function BusinessSpineView({
           </div>
         ) : totalCount === 0 ? (
           <div className="sm-card" role="region" aria-label="Empty Business Spine">
-            <h3 className="sm-card-title">No Business Spine items match the current view</h3>
-            <p className="sm-dim">
-              Add Markets, Pain Points, Products, Features, or User Journeys — or clear active filters to see your full Business Spine.
-            </p>
+            {hasActiveFilters || !emptyStateCta ? (
+              <>
+                <h3 className="sm-card-title">
+                  {hasActiveFilters
+                    ? 'No Business Spine items match the current filters'
+                    : 'Your Business Spine is empty'}
+                </h3>
+                <p className="sm-dim">
+                  {hasActiveFilters
+                    ? 'Clear active filters or broaden your search to see your full Business Spine.'
+                    : 'Add Markets, Pain Points, Products, Features, or User Journeys to build your Business Spine.'}
+                </p>
+              </>
+            ) : (
+              <>
+                <h3 className="sm-card-title">Build your Business Spine</h3>
+                <p className="sm-dim">
+                  Map your products, customer segments, pain points, and features from your public website, or add them later from your connected tools.
+                </p>
+                <div className="website-seed-inline-wrap">{emptyStateCta}</div>
+              </>
+            )}
           </div>
         ) : (
           <>
             <div className="sm-spine-grid" role="region" aria-label="Business Spine swimlanes">
               {columns.map((col) => {
                 const colItems = Array.isArray(col.items) ? col.items : []
+                const isExpanded = Boolean(expandedColumns[col.id])
+                const visibleColItems = isExpanded
+                  ? colItems
+                  : colItems.filter(
+                      (card, idx) =>
+                        idx < DEFAULT_COLUMN_LIMIT ||
+                        card.id === selectedId ||
+                        Boolean(tracedIds && tracedIds.has(card.id)),
+                    )
+                const hiddenCount = Math.max(0, colItems.length - visibleColItems.length)
+                const canCollapse = isExpanded && colItems.length > DEFAULT_COLUMN_LIMIT
                 return (
                   <section
                     key={col.id}
@@ -319,24 +357,36 @@ export function BusinessSpineView({
                           <p className="sm-dim sm-spine-empty-col">No items in this column yet.</p>
                         )
                       ) : (
-                        colItems.map((card) => {
-                          const isSelected = card.id === selectedId
-                          const isTraced = Boolean(tracedIds && tracedIds.has(card.id) && card.id !== traceSourceId)
-                          const isDimmed = Boolean(tracedIds && !tracedIds.has(card.id))
-                          return (
-                            <SpineCard
-                              key={card.id}
-                              card={card}
-                              drift={lookupDrift(card.id)}
-                              isSelected={isSelected}
-                              isTraced={isTraced}
-                              isDimmed={isDimmed}
-                              onHover={setHoveredId}
-                              onSelect={(cid) => onSelectCard?.(cid === selectedId ? null : cid)}
-                              onOpenDrift={onOpenDrift}
-                            />
-                          )
-                        })
+                        <>
+                          {visibleColItems.map((card) => {
+                            const isSelected = card.id === selectedId
+                            const isTraced = Boolean(tracedIds && tracedIds.has(card.id) && card.id !== traceSourceId)
+                            const isDimmed = Boolean(tracedIds && !tracedIds.has(card.id))
+                            return (
+                              <SpineCard
+                                key={card.id}
+                                card={card}
+                                drift={lookupDrift(card.id)}
+                                isSelected={isSelected}
+                                isTraced={isTraced}
+                                isDimmed={isDimmed}
+                                onHover={setHoveredId}
+                                onSelect={(cid) => onSelectCard?.(cid === selectedId ? null : cid)}
+                                onOpenDrift={onOpenDrift}
+                              />
+                            )
+                          })}
+                          {(hiddenCount > 0 || canCollapse) && (
+                            <button
+                              type="button"
+                              className="sm-spine-column-more"
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleColumn(col.id)}
+                            >
+                              {isExpanded ? 'Show fewer' : `Show ${hiddenCount} more`}
+                            </button>
+                          )}
+                        </>
                       )}
                     </div>
                   </section>

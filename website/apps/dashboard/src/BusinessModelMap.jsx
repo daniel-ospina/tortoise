@@ -820,6 +820,19 @@ export function BusinessModelMap({
         ? `${kindLabel} items spatial map`
         : `${neighborhood?.entity?.title || 'Entity'} neighborhood spatial map`
 
+  const totalBlueprintEntities = Number(blueprint?.total_entities || 0)
+  const activeBlueprintConceptCount = rawBlueprintKinds.filter(
+    (k) => !k?.is_empty && Number(k?.count ?? 0) > 0,
+  ).length
+  const entityWord = totalBlueprintEntities === 1 ? 'entity' : 'entities'
+  const activeConceptWord = activeBlueprintConceptCount === 1 ? 'concept' : 'concepts'
+  const blueprintSubtitle =
+    totalBlueprintEntities > 0
+      ? !includeEmpty && familyFilter === 'all' && activeBlueprintConceptCount === visibleKinds.length
+        ? `${totalBlueprintEntities.toLocaleString()} ${entityWord} across ${activeBlueprintConceptCount} active ${activeConceptWord}`
+        : `${totalBlueprintEntities.toLocaleString()} ${entityWord} across ${activeBlueprintConceptCount} active ${activeConceptWord} (showing ${visibleKinds.length})`
+      : 'Unpopulated reference map of core & installed packs'
+
   return (
     <div className="sm-root">
       {!canWrite && (
@@ -839,12 +852,11 @@ export function BusinessModelMap({
           {viewType === 'blueprint' && (
             <>
               <span className="sm-kicker">
-                Data Model · Conceptual schema ({visibleKinds.length} concepts)
+                Data Model · Conceptual schema ({visibleKinds.length}{' '}
+                {visibleKinds.length === 1 ? 'concept' : 'concepts'})
               </span>
               <span className="sm-dim" style={{ fontSize: 12 }}>
-                {Number(blueprint?.total_entities || 0) > 0
-                  ? `${Number(blueprint.total_entities).toLocaleString()} entities across ${visibleKinds.length} active concepts`
-                  : 'Unpopulated reference map of core & installed packs'}
+                {blueprintSubtitle}
               </span>
             </>
           )}

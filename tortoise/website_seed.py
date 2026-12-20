@@ -514,31 +514,33 @@ def _normalize_kind_token(kind: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", "", tail)
 
 
+_FEATURE_BUCKET_TOKENS = frozenset({
+    "feature", "capability", "productfeature",
+})
+_PRODUCT_BUCKET_TOKENS = frozenset({
+    "product", "valueproposition", "offer", "offering", "pricing",
+    "pricingplan", "pricingtier",
+})
+_PAIN_POINT_BUCKET_TOKENS = frozenset({
+    "customerproblem", "painpoint", "jobtobedone", "jtbd", "problem", "need",
+    "customerneed", "opportunity", "requirement", "friction", "challenge",
+})
+_SEGMENT_BUCKET_TOKENS = frozenset({
+    "customersegment", "segment", "market", "persona", "audience", "icp",
+    "customer", "customerprofile", "buyer", "account", "user",
+})
+
+
 def classify_entity_bucket(kind: str | None) -> str:
-    """Map an entity kind to a calm Spine preview bucket."""
+    """Map an entity kind to a calm Spine preview bucket using exact tokens."""
     token = _normalize_kind_token(kind)
-    if any(part in token for part in ("feature", "capability")):
+    if token in _FEATURE_BUCKET_TOKENS:
         return "features"
-    if any(
-        part in token
-        for part in ("product", "valueproposition", "offer", "pricing")
-    ):
+    if token in _PRODUCT_BUCKET_TOKENS:
         return "products"
-    if any(
-        part in token
-        for part in (
-            "customerproblem", "painpoint", "jobtobedone", "problem", "need",
-            "opportunity", "requirement", "friction", "challenge",
-        )
-    ):
+    if token in _PAIN_POINT_BUCKET_TOKENS:
         return "pain_points"
-    if any(
-        part in token
-        for part in (
-            "customersegment", "segment", "market", "persona", "audience",
-            "icp", "customer", "buyer", "account", "user",
-        )
-    ):
+    if token in _SEGMENT_BUCKET_TOKENS:
         return "segments"
     return "other"
 

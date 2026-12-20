@@ -1227,3 +1227,33 @@ def test_ingest_quota_fault_propagates_instead_of_blaming_the_website():
     assert (quota["code"], quota["status_code"]) == ("quota_exceeded", 402)
     denied = seed_routes._error_for_exception(PermissionError("declined"))
     assert (denied["code"], denied["status_code"]) == ("forbidden", 403)
+
+
+@pytest.mark.parametrize(
+    "kind, expected_bucket",
+    [
+        ("product-strategy:product", "products"),
+        ("product-strategy:valueProposition", "products"),
+        ("product-strategy:feature", "features"),
+        ("product-strategy:capability", "features"),
+        ("product-strategy:customerProblem", "pain_points"),
+        ("product-strategy:jobToBeDone", "pain_points"),
+        ("product-strategy:customerSegment", "segments"),
+        ("gtm:icp", "segments"),
+        ("marketing:audience", "segments"),
+        ("core:user", "segments"),
+        # Exact token matching must not collide on substrings like "user",
+        # "market", "feature", or "product".
+        ("product-strategy:userJourney", "other"),
+        ("product-strategy:marketResearch", "other"),
+        ("product-strategy:featureSpec", "other"),
+        ("product-strategy:productSpec", "other"),
+        ("product-strategy:useCase", "other"),
+        ("core:workflow", "other"),
+        ("finance:revenueStream", "other"),
+        ("userStory", "other"),
+        ("userFlow", "other"),
+    ],
+)
+def test_classify_entity_bucket_uses_exact_tokens(kind, expected_bucket):
+    assert seed.classify_entity_bucket(kind) == expected_bucket

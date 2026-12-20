@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   SEED_ERROR_COPY,
   buildWebsiteSeedPayload,
+  formatEntityBucketLabel,
   formatSeedSummary,
   normalizeWebsiteUrl,
   seedErrorMessage,
@@ -41,6 +42,23 @@ test('preview summary uses calm singular/plural copy', () => {
     'We mapped 1 product, 2 customer segments, 3 pain points, and 4 features from your site. Looks right?',
   )
   assert.match(formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0 }), /could not map/)
+  assert.equal(
+    formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0, other: 2 }),
+    'We mapped 2 items from your site. Looks right?',
+  )
+  assert.equal(
+    formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0, other: 1 }),
+    'We mapped 1 item from your site. Looks right?',
+  )
+  assert.equal(formatEntityBucketLabel('products'), 'Product')
+  assert.equal(formatEntityBucketLabel('segments', 'product-strategy:customerSegment'), 'Customer segment')
+  assert.equal(formatEntityBucketLabel('pain_points'), 'Pain point')
+  assert.equal(formatEntityBucketLabel('features'), 'Feature')
+  assert.equal(formatEntityBucketLabel('other', 'product-strategy:userJourney'), 'User journey')
+  assert.equal(formatEntityBucketLabel('other', 'core:workflow'), 'Workflow')
+  assert.equal(formatEntityBucketLabel('other', 'finance:revenueStream'), 'Revenue stream')
+  assert.equal(formatEntityBucketLabel('other', 'core:Object'), 'Item')
+  assert.equal(formatEntityBucketLabel('unknown'), 'Item')
 })
 
 test('seedWebsite posts the payload, polls the job, and returns the preview', async () => {
