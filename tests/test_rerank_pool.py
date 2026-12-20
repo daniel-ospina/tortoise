@@ -2484,14 +2484,14 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
         # read. It is not a re-owner: `search_knowledge` is the only production
         # caller arming it, and its rows are merged into the granted user-search
         # page AFTER the parent rerank by rank-preserving interleave, so the leg
-        # reranks its own Event family under the same ambient gate (default
-        # `_rerank_candidates=True` — it names no literal value, which is why
-        # this is a grant and not an opt-out). Its rerank entries are surfaced
-        # in the caller's `leg_trace` (`tortoise/sdk.py`, `provenance`
-        # `decision_leg`).
+        # reranks its own Event family under the CALLER'S gate — it forwards
+        # `_rerank_candidates` (default True here, named by a variable rather
+        # than a literal False, which is why this is a grant and not an
+        # opt-out). An opted-out caller's decision Events are not re-picked.
         ("tortoise/sdk.py", "_tortoise_fts_query"):
             "the supplemental decision Event leg — the product read's own second "
-            "family read, inheriting the caller's gate; not a re-picked order",
+            "family read, forwarding the caller's `_rerank_candidates`; not a "
+            "re-picked order",
     }
     # ⛔ NO ROW FOR ``volunteer_context``. It binds the read as ``_search_fn=`` and
     # the opt-out rides in its ``_search_kwargs`` — MEASURED to matter: before
@@ -3046,6 +3046,37 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             f"one sits inside a repeat ({type(repeat).__name__}) at line "
             f"{repeat.lineno}: every iteration adds a read, so the row's "
             "`1 + N` is wrong")
+
+
+def test_an_opted_out_read_also_does_NOT_rerank_its_decision_Events(sdk, monkeypatch):
+    """#14238: the supplemental decision leg forwards the caller's opt-out.
+
+    ``search_knowledge`` (the only production caller arming the decision leg)
+    runs the lever; a read that opts out (``_rerank_candidates=False``) must not
+    have its decision Events re-picked by the nested leg either.
+    """
+    q = f"zebra {uuid.uuid4().hex[:8]}"
+    for i in range(3):
+        sdk.create_entity(
+            "event", f"{q} decision option {i}",
+            eventKind="core:decision", content=f"{q} decision option {i}")
+    for i in range(4):
+        sdk._create_point(kind="statement", content=f"{q} claim {i}")
+
+    off = [r["id"] for r in sdk._tortoise_fts_query(
+        q, entity_type="point", limit=3, _include_decisions=True,
+        _rerank_candidates=False)]
+    assert len(off) == 3, off
+
+    scorer = _Positional()
+    _inject(scorer, monkeypatch)
+    monkeypatch.setenv(rerank.FUSED_RERANK_ENV, "1")
+    on = [r["id"] for r in sdk._tortoise_fts_query(
+        q, entity_type="point", limit=3, _include_decisions=True,
+        _rerank_candidates=False)]
+    assert on == off, (
+        "an opted-out read had its decision Events re-picked by the nested "
+        f"rerank (off={off} on={on})")
 
 
 def test_volunteer_context_keeps_its_own_selection_when_rerank_is_enabled(sdk, monkeypatch):

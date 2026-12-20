@@ -61632,6 +61632,9 @@ class TortoiseSDK:
                     _disable_structural=(kind is None and not _kinds),
                     suppress_ended_route=True,
                     _record_reads=False,
+                    # #14238: the leg obeys the caller's own opt-out — an opted-out
+                    # read must not have its decision Events re-picked either.
+                    _rerank_candidates=_rerank_candidates,
                     leg_trace=(_decision_trace if (status_trace is not None or _truncation_out is not None or read_status_out is not None) else None),
                     read_status_out=(_decision_status if (read_status_out is not None or _truncation_out is not None) else None),
                     _truncation_out=(_decision_trunc if _truncation_out is not None else None),
@@ -61645,14 +61648,6 @@ class TortoiseSDK:
                 )
                 _decision_rows = []
                 _decision_failed = True
-            # #14238: the leg inherits `_rerank_candidates` (the same ambient
-            # gate the parent read runs), so its rerank is surfaced in the
-            # caller's trace instead of being dropped with `_decision_trace`.
-            if status_trace is not None:
-                status_trace.extend(
-                    {**_de, "provenance": "decision_leg"}
-                    for _de in _decision_trace
-                    if isinstance(_de, dict) and _de.get("leg") == "rerank")
             _decision_operational_failures = [
                 _de for _de in _decision_trace
                 if isinstance(_de, dict)
