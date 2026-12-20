@@ -10,6 +10,7 @@ import {
   GoalCascadeMap,
   HistoryDrawer,
   MapFocusBar,
+  ProjectionStatusBanner,
   WorkCascadeView,
   confidenceBadgeForNode,
   driftHeadlineForSystem,
@@ -195,6 +196,7 @@ export function MapView({
 
   const [goals, setGoals] = useState([])
   const [goalEdges, setGoalEdges] = useState([])
+  const [listProjectionStatus, setListProjectionStatus] = useState({ goals: null, decisions: null })
   const [workData, setWorkData] = useState(null)
   const [focusedWorkItem, setFocusedWorkItem] = useState(null)
   const [workMutationRev, setWorkMutationRev] = useState(0)
@@ -664,6 +666,10 @@ export function MapView({
       const visibleDecisions = includeLoggedNotes ? rawDecisions : structuredDecisions
       setGoals(gList)
       setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
+      setListProjectionStatus({
+        goals: gRes?.projection_status || null,
+        decisions: dRes?.projection_status || null,
+      })
       setDecisions(visibleDecisions)
       setStructuredDecisionCount(nextStructuredCount)
       setLoggedNotesCount(nextLoggedNotesCount)
@@ -959,6 +965,7 @@ export function MapView({
   useEffect(() => {
     setGoals([])
     setGoalEdges([])
+    setListProjectionStatus({ goals: null, decisions: null })
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
@@ -1017,6 +1024,7 @@ export function MapView({
     // newly selected graph's name.
     setGoals([])
     setGoalEdges([])
+    setListProjectionStatus({ goals: null, decisions: null })
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
@@ -2312,6 +2320,31 @@ export function MapView({
 
   const selectedGoalObj = goals.find((g) => g.id === selectedGoalId) || null
   const selectedDecisionObj = decisions.find((d) => (d.decision_id || d.id) === selectedDecisionId) || null
+  const activeProjectionStatus = useMemo(() => {
+    if (mode === 'spine') return spineData?.projection_status || null
+    if (mode === 'work') return workData?.projection_status || null
+    if (mode === 'decision') {
+      return decisionGraph ? decisionGraph.projection_status : listProjectionStatus.decisions
+    }
+    if (mode === 'model') {
+      return modelInstances ? modelInstances.projection_status : blueprint?.projection_status
+    }
+    if (mode === 'entity') {
+      return entityNeighborhood ? entityNeighborhood.projection_status : historyState.data?.projection_status
+    }
+    return cascade ? cascade.projection_status : listProjectionStatus.goals
+  }, [
+    mode,
+    spineData,
+    workData,
+    decisionGraph,
+    modelInstances,
+    blueprint,
+    entityNeighborhood,
+    historyState.data,
+    cascade,
+    listProjectionStatus,
+  ])
   const currentFocusLabel =
     mode === 'spine'
       ? 'Business Spine'
@@ -2505,6 +2538,8 @@ export function MapView({
           </button>
         </div>
       </div>
+
+      <ProjectionStatusBanner status={activeProjectionStatus} />
 
       {showFocusBar && (
         <MapFocusBar
