@@ -823,7 +823,7 @@ class TestCaller4SdkCaptureMaster:
 
     @staticmethod
     def _entity_kinds(sdk):
-        rows = sdk._get_proj().g.query(
+        rows = sdk._get_proj().g.ro_query(
             "MATCH (n:Object) RETURN n.objectKind AS k "
             "UNION MATCH (n:Subject) RETURN n.subjectKind AS k").result_set
         return [r[0] for r in rows if r and r[0]]
