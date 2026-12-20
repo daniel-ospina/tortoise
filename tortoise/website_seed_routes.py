@@ -291,6 +291,10 @@ async def _run_seed_job(
                 code="fetch_failed",
                 status_code=502,
             )
+        entity_buckets: dict[str, str] = {}
+        for page_result in page_results:
+            for eid, bucket in (page_result.get("_entity_buckets") or {}).items():
+                entity_buckets.setdefault(str(eid), str(bucket))
         result = merge_page_results(page_results)
         result["warnings"] = list(dict.fromkeys(warnings))
         counts = result.get("counts") or {}
@@ -460,7 +464,11 @@ async def website_seed_status(
         return {
             "job_id": job_id,
             "status": "completed",
-            "result": filter_preview_for_visibility(job.get("result"), visibility),
+            "result": filter_preview_for_visibility(
+                job.get("result"),
+                visibility,
+                entity_buckets=job.get("entity_buckets"),
+            ),
         }
     return {"job_id": job_id, "status": "started"}
 

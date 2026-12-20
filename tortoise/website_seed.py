@@ -719,11 +719,18 @@ def merge_page_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     from the capped list alone undercounts pages with more entities than that.
     """
     seeded_pages: list[dict[str, str]] = []
+    seen_page_urls: set[str] = set()
     entities_by_id: dict[str, dict[str, Any]] = {}
     entity_buckets: dict[str, str] = {}
     warnings: list[str] = []
     for result in results:
-        seeded_pages.extend(result.get("seeded_pages") or ())
+        for page in result.get("seeded_pages") or ():
+            url = str(page.get("url") or "")
+            if url and url in seen_page_urls:
+                continue
+            if url:
+                seen_page_urls.add(url)
+            seeded_pages.append(page)
         page_buckets = result.get("_entity_buckets")
         if not isinstance(page_buckets, dict):
             page_buckets = {
@@ -866,7 +873,10 @@ def ingest_crawled_pages(
 
 
 def filter_preview_for_visibility(
-    result: dict[str, Any] | None, visibility: Any
+    result: dict[str, Any] | None,
+    visibility: Any,
+    *,
+    entity_buckets: dict[str, str] | None = None,
 ) -> dict[str, Any] | None:
     """Re-apply a poller's read-visibility policy to a stored seed preview."""
     if not result or visibility is None:
@@ -874,13 +884,25 @@ def filter_preview_for_visibility(
     admit = _admitter(visibility)
     all_entities = list(result.get("entities") or ())
     entities = [row for row in all_entities if admit(str(row.get("id") or ""))]
-    if len(entities) == len(all_entities):
-        return result
+    preview_changed = len(entities) != len(all_entities)
     counts = {key: 0 for key in _BUCKET_KEYS}
-    for row in entities:
-        bucket = row.get("bucket")
-        if bucket in counts:
-            counts[bucket] += 1
+    if entity_buckets:
+        hidden = False
+        for eid, bucket in entity_buckets.items():
+            if admit(str(eid)):
+                if bucket in counts:
+                    counts[bucket] += 1
+            else:
+                hidden = True
+        if not preview_changed and not hidden:
+            return result
+    elif not preview_changed:
+        return result
+    else:
+        for row in entities:
+            bucket = row.get("bucket")
+            if bucket in counts:
+                counts[bucket] += 1
     counts["total_entities"] = sum(counts.values())
     return {**result, "entities": entities, "counts": counts}
 

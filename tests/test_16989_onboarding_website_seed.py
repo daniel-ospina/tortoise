@@ -831,6 +831,34 @@ def test_merge_page_results_dedupes_overlaps_past_the_preview_cap():
     assert "_entity_buckets" not in merged
 
 
+def test_visibility_filter_keeps_full_counts_past_preview_cap():
+    entities = [
+        {"id": f"e{i}", "bucket": "products", "name": f"E{i}"} for i in range(30)
+    ]
+    result = {
+        "seeded_pages": [{"url": "https://example.com/"}],
+        "entities": entities[:25],
+        "counts": {
+            "products": 30, "segments": 0, "pain_points": 0,
+            "features": 0, "other": 0, "total_entities": 30,
+        },
+        "warnings": [],
+    }
+    buckets = {f"e{i}": "products" for i in range(30)}
+
+    class _Policy:
+        allowed_ids = frozenset(f"e{i}" for i in range(29))
+
+        def allows_node(self, entity_id):
+            return entity_id in self.allowed_ids
+
+    filtered = seed.filter_preview_for_visibility(
+        result, _Policy(), entity_buckets=buckets
+    )
+    assert filtered["counts"]["total_entities"] == 29
+    assert len(filtered["entities"]) == 25
+
+
 def test_cohort_cost_cap_refusal_is_402_quota_exceeded(seed_client, monkeypatch):
     """A cohort spend-cap refusal is the calm 402 limit notice, not a 500."""
     client, _org_state = seed_client
