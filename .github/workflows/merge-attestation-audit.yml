@@ -1,0 +1,201 @@
+name: merge-attestation-audit
+
+# THE POST-MERGE DISCLOSURE HALF OF #11983 (#11983 comment 6817073717 option (a), comment 7032649676).
+#
+# WHAT THIS EXISTS FOR. #11983 measured a merge landing at a head no review evidence covered — the
+# required `ai-review-gate` context is bypassable by the identity that performs the merge
+# (`enforce_admins: false` + the ruleset bypass actor), so a head can merge while the gate is
+# absent, queued, or already settled red. The prevention has to live in the merge path (its own
+# issue) and cannot be added from a repo file; the half a lane CAN land is mechanical disclosure:
+# when a merge lands at a head whose `ai-review-gate` was not a completed success at the moment of
+# the merge, say so ON THE PR, naming which head the newest `review recorded:` marker bound and
+# which head actually merged. Without it a reader sees a red gate plus a record line naming a
+# different head and cannot tell a benign late review from a P1 shipping (measured: #11904 ->
+# #11958, #12106 -> #12153, #15666's queue-wide deadlock).
+#
+# IT READS ONE SOURCE OF TRUTH. The `ai-review-gate` check-runs GitHub recorded on the merged PR
+# head, newest attempt per check by `id` with `filter=all` (the API default `latest` hides
+# attempts, and a re-run ADDS an attempt — it does not clear one). The marker signing / diff-arm
+# predicate is NOT re-implemented here: a second copy of the gate's predicate would drift from the
+# gate, and the gate's own check-run already answers it.
+#
+# WARN-AND-COMMENT, NEVER A MERGE BLOCKER. A push to `main` is already irreversible; this workflow
+# cannot un-merge anything and says so in the comment. Its outputs are:
+#   * one idempotent PR comment (`<!-- merge-attestation-gap:<head sha> -->`) when the merged head
+#     had no completed green gate at or before `merged_at`;
+#   * a FAILED `audit` run (the merged tree had no review attestation — the same "main carries a
+#     defective merged tree" signal main-lint.yml raises) on that path;
+#   * an `attested at merge` notice and a green run otherwise;
+#   * a WARNING and a green run when a surface cannot be read — never an accusation from a
+#     read that failed (fail-closed applies to claiming a gap, not to claiming absence of one).
+#
+# NO `paths:` FILTER, AND ITS GROUP IS KEYED ON `github.sha` (main-lint.yml's #2174 lesson): a
+# merged-tree audit must see every merged tree, and a constant concurrency group would let a busy
+# main cancel the pending run of the exact merge this workflow exists to disclose (measured: 21 of
+# 25 merged trees were skipped while the guard shared post-merge-validation's constant group).
+# Adding a path filter would skip precisely the trees that need it (a `tests/`-only merge is how
+# #12048 landed unreviewed content).
+#
+# `workflow_dispatch` takes an optional PR number and audits that PR's merged state — the shape a
+# fix to this file is proven in without waiting for a real unattested merge to happen.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: "PR number to audit (already merged); empty = resolve from the push commit"
+        required: false
+        default: ""
+
+concurrency:
+  group: merge-attestation-audit-${{ github.sha }}
+  cancel-in-progress: false
+
+# `pull-requests: write` is granted alongside `issues: write` for the same measured reason as
+# main-lint.yml (#5120): `issues.createComment` on the merged PR 403'd with only `issues: write`,
+# and the docs list "Issues(write)" as sufficient. Both are declared until a real PR comment
+# succeeds; `checks: read` is the gate check-run read (the default token has read on checks, and
+# the explicit grant states the dependency).
+permissions:
+  contents: read
+  checks: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The audit logic lives in .github/scripts/merge-attestation-audit.js so its container
+      # (the decision predicate, the marker scan, the comment text) is unit-tested by
+      # tests/test_merge_attestation_audit.py instead of living untestable in a script block.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Audit the merged head's review attestation
+        uses: actions/github-script@v7
+        env:
+          DISPATCH_PR: ${{ inputs.pr }}
+        with:
+          script: |
+            const mod = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/merge-attestation-audit.js`);
+            const { owner, repo } = context.repo;
+            const dispatchPr = String(process.env.DISPATCH_PR || '').trim();
+
+            // 1. Resolve the merged PR for the pushed commit. The association API is
+            // authoritative; the commit subject's `(#N)` is the fallback for a rebase merge
+            // (whose `merge_commit_sha` is null so it can never match the association).
+            async function resolveMergedPr(pushedSha, commitMessage) {
+              try {
+                const assoc = await github.rest.repos.listPullRequestsAssociatedWithCommit({
+                  owner, repo, commit_sha: pushedSha, per_page: 100,
+                });
+                const merged = (assoc.data || []).filter((p) => p && p.merged_at);
+                const exact = merged.find((p) => p.merge_commit_sha === pushedSha);
+                if (exact) return exact;
+                if (merged.length === 1) return merged[0];
+              } catch (err) {
+                core.warning(`associated-PR lookup failed for ${pushedSha} (status ${err.status || 'n/a'}): ${err.message}`);
+              }
+              const n = mod.resolvePrNumber(commitMessage || '');
+              if (!n) return null;
+              try {
+                const { data: pr } = await github.rest.pulls.get({ owner, repo, pull_number: n });
+                if (pr && pr.merged_at && (!pr.merge_commit_sha || pr.merge_commit_sha === pushedSha)) return pr;
+              } catch (err) {
+                core.warning(`pull #${n} lookup failed (status ${err.status || 'n/a'}): ${err.message}`);
+              }
+              return null;
+            }
+
+            let pr = null;
+            let pushedSha = context.sha;
+            if (dispatchPr) {
+              try {
+                const { data } = await github.rest.pulls.get({ owner, repo, pull_number: parseInt(dispatchPr, 10) });
+                if (!data.merged_at) {
+                  core.notice(`PR #${dispatchPr} is not merged — nothing to audit`);
+                  return;
+                }
+                pr = data;
+                pushedSha = data.merge_commit_sha || pushedSha;
+              } catch (err) {
+                core.warning(`pull #${dispatchPr} read failed (status ${err.status || 'n/a'}): ${err.message}`);
+                return;
+              }
+            } else {
+              const headMsg = (context.payload && context.payload.head_commit && context.payload.head_commit.message) || '';
+              pr = await resolveMergedPr(pushedSha, headMsg);
+            }
+            if (!pr) {
+              core.notice(`no merged PR attributed to ${pushedSha} — direct push, audit skipped`);
+              return;
+            }
+
+            const headSha = pr.head && pr.head.sha;
+            if (!headSha) {
+              core.warning(`merged PR #${pr.number} carries no head sha — cannot audit`);
+              return;
+            }
+
+            // 2. Every `ai-review-gate` attempt on the merged head. `filter: 'all'` on purpose:
+            // the default `latest` would hide the re-run attempts this decision turns on.
+            let runs = [];
+            try {
+              runs = await github.paginate(github.rest.checks.listForRef, {
+                owner, repo, ref: headSha, per_page: 100, filter: 'all',
+              });
+            } catch (err) {
+              core.warning(`check-runs read failed for ${headSha} (status ${err.status || 'n/a'}): ${err.message}`);
+              return;
+            }
+
+            const decision = mod.decide(runs, pr.merged_at);
+            if (decision.state === 'unplaceable') {
+              core.warning(`PR #${pr.number} merged_at is unreadable (${pr.merged_at}) — gate state at merge unknown`);
+              return;
+            }
+            if (decision.attested) {
+              core.notice(`attested at merge: ai-review-gate success covered ${headSha} at ${pr.merged_at}`);
+              return;
+            }
+
+            // 3. Not attested: disclose it ON THE PR, once per merged head.
+            const marker = mod.commentMarker(headSha);
+            let comments = [];
+            try {
+              comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: pr.number, per_page: 100,
+              });
+            } catch (err) {
+              core.warning(`comment read failed for PR #${pr.number} (status ${err.status || 'n/a'}): ${err.message}`);
+            }
+            const markerInfo = mod.newestMarkerHead(pr.body || '', comments);
+            const already = comments.some((c) => c && typeof c.body === 'string' && c.body.includes(marker));
+            if (!already) {
+              const body = mod.buildCommentBody({
+                merged_sha: pushedSha,
+                merged_at: pr.merged_at,
+                head_sha: headSha,
+                decision,
+                marker_head: markerInfo.marker_head,
+                markers: markerInfo.markers,
+              });
+              try {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: pr.number, body,
+                });
+                core.notice(`merge-attestation gap recorded on PR #${pr.number} at ${headSha}`);
+              } catch (err) {
+                core.warning(`comment post failed on PR #${pr.number} (status ${err.status || 'n/a'}): ${err.message}`);
+              }
+            } else {
+              core.notice(`merge-attestation gap already recorded on PR #${pr.number} at ${headSha}`);
+            }
+
+            core.setFailed(
+              `merged head ${headSha} had no completed ai-review-gate success at or before ${pr.merged_at} ` +
+              `(state: ${decision.state}) — disclosure recorded on PR #${pr.number} (#11983)`
+            );

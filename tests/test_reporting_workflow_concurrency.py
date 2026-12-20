@@ -177,6 +177,13 @@ UNFILTERED_PUSH_OK = {
         "push is starved (see MERGED_TREE_GUARD)"
     ),
     "publish-pypi.yml": "the push arm is a TAG (`v*`), and GitHub does not evaluate `paths` for tag pushes",
+    "merge-attestation-audit.yml": (
+        "the post-merge disclosure half of #11983: it answers 'did a completed "
+        "ai-review-gate success cover the head this merge landed at?' for EVERY merged "
+        "tree. A paths filter would skip exactly the trees that need it (a tests/-only "
+        "merge is how #12048 landed unreviewed content). Cost is a handful of REST reads "
+        "and at most one PR comment; its per-SHA group means no push is starved."
+    ),
     "security.yml": (
         "a secret scanner cannot take a path filter: ANY merged tree can carry a "
         "credential, in a doc, a fixture, or a generated file, and the file that "
