@@ -152,6 +152,27 @@ def test_embedded_queries_are_left_without_injected_timeout(monkeypatch):
     assert all(t is None for _verb, t in graph._g.calls), graph._g.calls
 
 
+def test_query_timeout_env_opt_out_and_bad_values_fail_closed(monkeypatch):
+    monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", "none")
+    graph = _handle_proj(embedded=False)
+    graph.query("RETURN 1")
+    assert graph._g.calls[0][1] is None
+
+    for var in ("TORTOISE_DB_SOCKET_TIMEOUT", "TORTOISE_FALKORDB_SOCKET_TIMEOUT_S"):
+        monkeypatch.delenv(var, raising=False)
+    # A typo must not raise out of the query: a ValueError from the probe would
+    # land in the generic `python -m tortoise rebuild` advice #16979 removes.
+    monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", "not-a-number")
+    graph = _handle_proj(embedded=False)
+    graph.query("RETURN 1")
+    assert graph._g.calls[0][1] == 10_000
+
+    monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", "99999999")
+    graph = _handle_proj(embedded=False)
+    graph.query("RETURN 1")
+    assert graph._g.calls[0][1] == 600_000
+
+
 # ── 3. background sweepers back off on overload ───────────────────────────
 
 def test_webhook_sweep_circuit_breaker_skips_after_overload(monkeypatch, caplog):
@@ -211,3 +232,20 @@ def test_capture_intake_claim_backs_off_on_overload(monkeypatch, caplog):
     assert claim_calls == [1], "the breaker did not skip the second claim"
     assert any("pending-query overload" in rec.message
                for rec in caplog.records), caplog.text
+
+
+def test_healthy_webhook_enumeration_resets_the_backoff_streak(monkeypatch):
+    from tortoise import webhook_delivery as wd
+
+    monkeypatch.setattr(wd, "dispatch_enabled", lambda: True)
+    monkeypatch.setattr(wd, "sweep_enabled", lambda: True)
+    monkeypatch.setattr(ha, "_webhook_retry_targets", lambda: [])
+
+    async def _inline(fn, *, name, timeout=None):
+        return fn()
+
+    monkeypatch.setattr(ha, "run_on_daemon_worker", _inline)
+    ha._WEBHOOK_OVERLOAD_BACKOFF.streak = 3
+    ha._WEBHOOK_OVERLOAD_BACKOFF.until = 0.0
+    asyncio.run(ha._webhook_retry_sweep_pass())
+    assert ha._WEBHOOK_OVERLOAD_BACKOFF.streak == 0

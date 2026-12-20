@@ -4089,7 +4089,10 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
     trickle_claimed = False
     remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
     if remaining > 0.0:
-        _logger.warning(
+        # DEBUG: drains are kicked per accepted capture, so a WARNING here is one
+        # log line per request for the whole window (the sweep logs it once per
+        # interval, which is the operator-visible signal).
+        _logger.debug(
             "capture intake drain (%s) skipped: FalkorDB pending-query overload "
             "backoff active (%.1fs remaining)", key, remaining)
         return
@@ -8742,9 +8745,11 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 if gid:
                     resolved = (org_id, gid)
         except Exception as e:
-            if _note_webhook_overload(e, _log, f"default tenant {org_id}"):
-                default_row_tenants[org_id] = None
-                return None
+            # Re-raise an overload: the graph loop's due-read arm below notes it
+            # ONCE and aborts the whole enumeration. Handling it here would let
+            # the pass keep sweeping a queue it just found saturated.
+            if is_falkor_pending_overload(e):
+                raise
             _log.warning(
                 "webhook retry sweep: could not name the default graph's record "
                 "tenant for %s: %s", org_id, redact_error(e))
@@ -8903,6 +8908,12 @@ async def _webhook_retry_sweep_pass() -> dict:
         return summary
     fresh = [t for t in targets
              if t["graph_name"] not in _WEBHOOK_SWEEP_INFLIGHT]
+    if _WEBHOOK_OVERLOAD_BACKOFF.active():
+        return summary
+    # A completed enumeration is a successful store read, so it resets the
+    # streak — without this an idle-but-healthy pass leaves a stale streak that
+    # makes the next overload start at the escalated delay.
+    _WEBHOOK_OVERLOAD_BACKOFF.clear()
     summary["targets"] = len(fresh)
     summary["skipped"] = len(targets) - len(fresh)
     if not fresh:
@@ -8936,8 +8947,6 @@ async def _webhook_retry_sweep_pass() -> dict:
             continue
         summary["delivered"] += int(row.get("delivered") or 0)
         summary["failed"] += int(row.get("failed") or 0)
-    if not _WEBHOOK_OVERLOAD_BACKOFF.active():
-        _WEBHOOK_OVERLOAD_BACKOFF.clear()
     if summary["delivered"] or summary["failed"] or summary["skipped"]:
         _log.info("webhook retry sweep %s", summary)
     return summary

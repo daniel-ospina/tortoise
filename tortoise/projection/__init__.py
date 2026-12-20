@@ -1002,15 +1002,17 @@ def _socket_timeouts() -> tuple[float, float]:
 # new work with `Max pending queries exceeded` once full. A client-abandoned
 # query (the client socket read timeout fires) otherwise keeps running inside
 # FalkorDB forever, so a few slow queries pin the queue at max. Giving every
-# server/remote query a bounded server-side TIMEOUT makes the server terminate
-# an abandoned statement instead of letting it accumulate.
+# `_GuardedGraph` server query a bounded server-side TIMEOUT makes the server
+# terminate an abandoned statement instead of letting it accumulate. Raw
+# `db.select_graph(...)` handles bypass this seam (follow-up: #16986).
 #
 # The default follows the ALREADY-RESOLVED client read bound (10s by default,
 # the eval lane's 120s when it raises the per-lane knob) so a query the client
 # is willing to wait for is never killed EARLIER by the server. The explicit
 # `TORTOISE_FALKOR_QUERY_TIMEOUT_MS` knob overrides it (ms; `none`/`off`/`0`
-# opts out; a non-numeric/non-finite/above-ceiling value fails loud, matching
-# the socket-timeout knobs' typo contract).
+# opts out). A bad value is FAIL-CLOSED — fall back to the resolved bound, or
+# clamp at the ceiling — never a raise: a `ValueError` from inside the query
+# would surface in `_probe_ok` as the generic rebuild advice #16979 removes.
 _QUERY_TIMEOUT_ENV = "TORTOISE_FALKOR_QUERY_TIMEOUT_MS"
 _QUERY_TIMEOUT_UNBOUNDED = FALSY | {"none", "0.0", "-1"}
 _QUERY_TIMEOUT_MAX_MS = 600_000
@@ -1026,21 +1028,21 @@ def _server_query_timeout_ms() -> int | None:
         try:
             value = float(token)
         except ValueError:
-            raise ValueError(
-                f"{_QUERY_TIMEOUT_ENV}={raw!r} is not a number of milliseconds "
-                f"(use e.g. '10000', or 'none' to disable the cap)") from None
-        if not math.isfinite(value):
-            raise ValueError(
-                f"{_QUERY_TIMEOUT_ENV}={raw!r} is not a finite number of "
-                f"milliseconds (use 'none' to opt out explicitly)")
-        if value <= 0:
-            return None
-        if value > _QUERY_TIMEOUT_MAX_MS:
-            raise ValueError(
-                f"{_QUERY_TIMEOUT_ENV}={raw!r} exceeds the "
-                f"{_QUERY_TIMEOUT_MAX_MS}ms ceiling — above it the value is a "
-                f"typo, not a request")
-        return max(1, round(value))
+            logger.warning("%s=%r is not a number of milliseconds — using the "
+                           "resolved read bound", _QUERY_TIMEOUT_ENV, raw)
+            value = None
+        if value is not None:
+            if not math.isfinite(value):
+                logger.warning("%s=%r is not finite — using the resolved read "
+                               "bound", _QUERY_TIMEOUT_ENV, raw)
+            elif value <= 0:
+                return None
+            elif value > _QUERY_TIMEOUT_MAX_MS:
+                logger.warning("%s=%r exceeds the %sms ceiling — clamping",
+                               _QUERY_TIMEOUT_ENV, raw, _QUERY_TIMEOUT_MAX_MS)
+                return _QUERY_TIMEOUT_MAX_MS
+            else:
+                return max(1, round(value))
     _connect_to, read_to = _socket_timeouts()
     effective = _resolve_socket_timeout(_SOCKET_TIMEOUT_ENV, read_to)
     if effective is None:
@@ -7872,13 +7874,13 @@ _WRITE_REFUSAL_MARKERS = (
 #
 # The FORK family has exactly ONE classifier — ``fork_slot.is_fork_refusal``,
 # which owns the marker vocabulary (its single home) and walks the
-# ``__cause__``/``__context__`` chain — so this table carries only the LOADING
-# cause and ``_backend_failure_message`` delegates fork detection. Do NOT
-# restate fork markers here: a second, parallel list is how ``could not fork``
-# (FalkorDB's own reply, ``cmd_copy.c``) went unrecognised while the table
-# matched only the invented ``fork failed`` stem.
+# ``__cause__``/``__context__`` chain — so this table carries the LOADING and
+# server-overload causes and ``_backend_failure_message`` delegates fork
+# detection. Do NOT restate fork markers here: a second, parallel list is how
+# ``could not fork`` (FalkorDB's own reply, ``cmd_copy.c``) went unrecognised
+# while the table matched only the invented ``fork failed`` stem.
 #
-# The one marker is a deliberately long phrase, NOT a bare cause word: a bare
+# Each marker is a deliberately long phrase, NOT a bare cause word: a bare
 # ``"loading"`` would swallow unrelated text (a path, a docstring) and route
 # it to the wrong remedy.
 #
