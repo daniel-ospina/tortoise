@@ -11717,7 +11717,11 @@ function claimIntentInFlight() {
                       <WebsiteSeedStep
                         orgId={currentOrgId || orgIdRef.current || ''}
                         onOpenSpine={() => {
-                          api(`/v1/onboarding/state${onboardingTeamQ()}`, {
+                          const seedOrg = currentOrgId || orgIdRef.current || ''
+                          const statePath = seedOrg
+                            ? `/v1/onboarding/state?org_id=${encodeURIComponent(seedOrg)}`
+                            : '/v1/onboarding/state'
+                          api(statePath, {
                             method: 'PATCH',
                             useSession: true,
                             body: JSON.stringify({ data_sources_reviewed: true }),

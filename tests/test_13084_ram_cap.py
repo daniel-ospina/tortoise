@@ -270,6 +270,11 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     # shape as the REST points doors. Declared here because the route landed
     # without it, leaving this arm red on `main`.
     ("tortoise/sense_making_routes.py", "_run_write", "points"),
+    # #16989: onboarding website-seed background write job — `_run_seed_job`
+    # gates both `documents` and `points` before writing each crawled page
+    # (never called by the GET status poller).
+    ("tortoise/website_seed_routes.py", "_run_seed_job", "documents"),
+    ("tortoise/website_seed_routes.py", "_run_seed_job", "points"),
     # the MCP seam and its two doors
     ("tortoise/mcp_server.py", "_enforce_quota", None),
     ("tortoise/mcp_server.py", "_gated", None),

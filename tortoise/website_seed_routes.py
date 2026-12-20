@@ -351,7 +351,12 @@ async def _run_seed_job(
                 "entities": int(counts.get("total_entities") or 0),
             },
         )
-        _finish_job(job_id, status="completed", result=result)
+        _finish_job(
+            job_id,
+            status="completed",
+            result=result,
+            entity_buckets=entity_buckets,
+        )
     except OnboardingSeedError as exc:
         await _audit_committed_pages()
         _finish_job(job_id, status="failed", **_safe_error(exc))

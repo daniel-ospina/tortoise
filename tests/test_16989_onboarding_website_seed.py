@@ -633,6 +633,9 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     assert started["status"] == "started"
     assert started["status_url"] == f"/v1/onboarding/seed-website/{started['job_id']}?org_id=team-seed-001"
     body = _poll_seed_job(client, started["job_id"]).json()["result"]
+    stored_job = seed_routes._WEBSITE_SEED_JOBS[started["job_id"]]
+    assert isinstance(stored_job.get("entity_buckets"), dict)
+    assert len(stored_job["entity_buckets"]) == 4
     assert calls == ["https://example.com/"]
     assert body["spine_path"] == "/map/spine"
     assert body["seeded_pages"][0]["url"] == "https://example.com/"
