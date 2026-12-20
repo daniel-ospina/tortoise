@@ -64,7 +64,7 @@ def _records(events_dir) -> list[dict]:
 
 
 def _point_props(sdk: TortoiseSDK, pid: str) -> dict:
-    rows = sdk._get_proj().g.query(
+    rows = sdk._get_proj().g.ro_query(
         "MATCH (n:Point {id:$id}) RETURN properties(n)",
         params={"id": pid},
     ).result_set
@@ -165,7 +165,7 @@ def _restored_props(dsn: str, tenant: tuple[str, str], pid: str,
             view, org_id=tenant[0], graph_id=tenant[1],
             cache_graph=restore.g.name, project=restore)
         assert outcome.nodes_written >= 1, outcome.render()
-        rows = restore.g.query(
+        rows = restore.g.ro_query(
             "MATCH (n:Point {id:$id}) RETURN properties(n)",
             params={"id": pid},
         ).result_set
