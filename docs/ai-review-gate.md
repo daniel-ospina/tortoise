@@ -514,3 +514,33 @@ is unambiguous:
 | `live diff hash could not be computed` | the REST diff fetch failed; a `diff=` marker fails closed rather than carrying forward | re-run the job once the API is reachable — the evidence may still be valid |
 | `carries no well-formed 40-hex recorded sha` | marker's `@` field is not a full sha | re-record with a full 40-char head sha |
 | `malformed marker` | signed, but the line shape drifted from what this gate accepts | update the gate/producer together |
+
+## After the merge: the attestation audit (#11983)
+
+`ai-review-gate` is a required context, but the required-check system does not bind the
+identity that performs a merge when administrator enforcement is off and the ruleset names
+that identity as a bypass actor — so a merge can land at a head where the gate was absent,
+queued, or already settled red (#11904, #12048, #12106, #15666). The prevention belongs in
+the merge path (tracked on #11983); the half this repo can carry is the disclosure, and it
+is mechanical:
+
+`.github/workflows/merge-attestation-audit.yml` runs on every push to `main` (and on
+`workflow_dispatch` with a PR number), resolves the merged PR, and reads the
+`ai-review-gate` check-runs on the **merged head** (`filter=all`, newest attempt per check
+by `id`). It answers one question — was a completed `ai-review-gate` success the live
+attempt at or before `merged_at`? The decision and the comment text live in
+`.github/scripts/merge-attestation-audit.js` (covered by
+`tests/test_merge_attestation_audit.py`).
+
+- **Attested** → a notice, no comment, green run.
+- **Not attested** → one idempotent comment on the merged PR (keyed
+  `<!-- merge-attestation-gap:<merged head sha> -->`) naming the merged head, the merge
+  commit, the gate state at the merge, the newest attempt on that head, and the newest head
+  the PR's `review recorded:` marker bound — plus a failed `audit` run. The comment records
+  the disposition; it does not block or reverse the merge.
+- **Unreadable** (API error) → a warning and a green run. The audit never accuses from a
+  read that failed.
+
+The audit does not re-implement the gate's marker verification: a second copy of that
+predicate would drift from the gate, and the gate's own check-run already answers whether
+the merged head carried valid evidence at that moment.

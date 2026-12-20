@@ -20,6 +20,10 @@
     ],
     "audit": [
       [
+        "merge-attestation-audit.yml",
+        "audit"
+      ],
+      [
         "prod-csp-monitor.yml",
         "audit"
       ]
@@ -623,7 +627,7 @@
       ]
     ]
   },
-  "gate_digest": "e21bd2c7b6abe14d1ddba94a47203b2fd0a38851eac3515ab9fe178a17112855",
+  "gate_digest": "9ee3fe143d6d715bb02503e56da9d2c342bbfe8925aba5f0380d4595ec295656",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -651,5 +655,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-19T13:49:48Z"
+  "verified_at": "2026-12-20T10:37:13Z"
 }
