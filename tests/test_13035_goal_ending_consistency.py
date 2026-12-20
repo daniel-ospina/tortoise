@@ -1247,6 +1247,48 @@ def test_a_goal_closed_on_the_POSITION_axis_is_NOT_judged(sdk):
     assert node.get("status") in (None, "live"), node
 
 
+@pytest.mark.parametrize("axis,props", [
+    ("isClosed", {"isClosed": True}),
+    ("pipelineSlot", {"pipelineSlot": "terminal"}),
+    ("word axis (control)", {"status": "deprecated"}),
+])
+def test_a_JUDGEMENT_ended_on_the_POSITION_axis_is_NOT_LIVE(sdk, axis, props):
+    """#14796 residual A — the judgement read itself answers both axes.
+
+    `live_judgements` / `latest_judgement` (and so `reconcile_goal_state_cache`)
+    answered currency from the lifecycle word and the legacy flag only, so a
+    judgement Point ended on the position axis (`isClosed` or a terminal slot)
+    still counted as remaining evidence and its goal's cache stayed `met`.
+    """
+    from tortoise.derived_invalidation import reconcile_goal_state_cache
+    from tortoise.goal_judgement import latest_judgement, live_judgements
+
+    indicator, target, goal = _world(sdk, tag=f"judgement-position-{axis}")
+    sdk._create_event("CI run", "measurement", value=9.0, unit="minutes",
+                     startedAt="2026-11-11T10:00:00Z",
+                     aboutObject=indicator["id"])
+    made = judge_and_record(sdk, goal_id=goal["id"],
+                            indicator_id=indicator["id"],
+                            target=Target.from_node(target))
+    assert made["goalState"] == "met", made
+    jid = made["point_id"]
+
+    # Vacuity: while the judgement is live, the read returns it.
+    assert (latest_judgement(sdk, goal_id=goal["id"]) or {}).get("id") == jid
+    assert any(j.get("id") == jid
+               for j in live_judgements(sdk, goal_id=goal["id"]))
+
+    sdk._update_entity_any(jid, **props)
+    assert sdk.get_entity(jid).get("status") in (
+        (None, "live") if axis != "word axis (control)" else ("deprecated",))
+    assert latest_judgement(sdk, goal_id=goal["id"]) is None
+    assert not any(j.get("id") == jid
+                   for j in live_judgements(sdk, goal_id=goal["id"]))
+    out = reconcile_goal_state_cache(sdk, goal["id"])
+    assert out.get("cleared") is True, out
+    assert sdk.get_entity(goal["id"]).get("goalState") in (None, "")
+
+
 # ── 13. review round 13 ─────────────────────────────────────────────────────
 
 def test_a_READ_MODIFY_WRITE_echo_of_a_terminal_status_is_admitted(sdk):

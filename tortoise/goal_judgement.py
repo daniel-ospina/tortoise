@@ -119,14 +119,11 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from .live import (
-    TERMINAL_EXCLUDED_STATUSES as _TERMINAL_EXCLUDED_STATUSES,
-)
-
 # #14796: the reader rule is ONE predicate — a goal's own retirement question is
-# the same question, so it is asked of the same function instead of a vocabulary
+# the same question, so it is asked of the same functions instead of a vocabulary
 # test written beside it (the spelling that answered from the word axis alone).
 from .live import (
+    _terminal_excluded,
     is_terminal_status,
 )
 
@@ -1509,14 +1506,11 @@ def latest_readings(
         partial set is the defect this guard exists to prevent, and #4515's
         incident is that it used to be silent.
     """
-    params: dict[str, Any] = {
-        "indicator": indicator_id,
-        # #15910: a superseded (or otherwise terminal) reading must not be
-        # served as the current one — the shared terminal vocabulary.
-        "terminal": sorted(_TERMINAL_EXCLUDED_STATUSES),
-    }
+    params: dict[str, Any] = {"indicator": indicator_id}
+    # #15910 / #14796: a superseded (or otherwise terminal) reading must not be
+    # served as the current one — both axes, from the shared predicate.
     where_clauses = (
-        " AND (e.status IS NULL OR NOT (e.status IN $terminal))"
+        f" AND {_terminal_excluded('e.status')}"
         " AND (e.supersededBy IS NULL OR e.supersededBy = '')"
     )
     if event_kind:
@@ -1806,8 +1800,10 @@ def live_judgements(
     claims does this graph still hold?" rather than "which one is current?":
     a second hand-written liveness clause is how a retracted claim gets served
     as the current state on one surface and excluded on another, which is the
-    #2901 defect class this module imports ``TERMINAL_EXCLUDED_STATUSES`` to
-    avoid.
+    #2901 defect class this module imports the shared predicate to avoid.
+    # #14796: the liveness clause is `live._terminal_excluded`, so the position
+    # axis (`isClosed` / a terminal pipeline slot) ends a judgement exactly as
+    # the lifecycle word does.
 
     Scoping behaviour is identical to :func:`latest_judgement`: an omitted
     dimension is DROPPED from the WHERE clause (so `None` means "any", not
@@ -1815,10 +1811,8 @@ def live_judgements(
     three.
     """
     clauses = ["p.judgementState IS NOT NULL",
-               "(p.status IS NULL OR NOT (p.status IN $terminal))",
-               "coalesce(p.outdated, false) = false"]
-    params: dict[str, Any] = {"lim": limit if limit is not None else 10000,
-                              "terminal": sorted(_TERMINAL_EXCLUDED_STATUSES)}
+               _terminal_excluded("p.status")]
+    params: dict[str, Any] = {"lim": limit if limit is not None else 10000}
     for key, val in (("goalId", goal_id), ("indicatorId", indicator_id),
                      ("targetId", target_id)):
         if val is not None:
@@ -1842,8 +1836,9 @@ def latest_judgement(
 ) -> dict | None:
     """The newest LIVE judgement Point matching the given scope, or ``None``.
 
-    "Live" is the SHARED terminal vocabulary (``live.TERMINAL_EXCLUDED_STATUSES``
-    plus the legacy ``outdated`` flag)
+    "Live" is the shared currency rule (``live._terminal_excluded``): the
+    lifecycle word, the legacy ``outdated`` flag, AND the position axis
+    (``isClosed`` / a terminal pipeline slot, #14796).
 
     This is a read of the CLAIM, never of ``goalState``: the cache is downstream
     of this, and asking it what the state is would be the inversion this module

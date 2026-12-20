@@ -1263,13 +1263,12 @@ _VOCABULARY_NAMES = frozenset({
 })
 
 #: The modules this arm is applied to: every module the SPELLING census already
-#: covers, minus ONE, and the exclusion is an OPEN residual rather than a
-#: conversion about to land: `tortoise/derived_invalidation.py` still spells
-#: three word-only memberships (`_retirement` :382, `invalidate` :956 / :1003) at
-#: this head — MEASURED after #14796's PR #14801 merged (`git merge-base
-#: --is-ancestor 9c18a0a475b7a origin/main` is true and that commit does not
-#: convert them) — and #14796 is still OPEN. The file is that issue's, so this
-#: lane does not red on it; the day it converts, delete `_MEMBERSHIP_STAGED`.
+#: covers, minus ONE: `tortoise/derived_invalidation.py` still spells three
+#: memberships (`_retirement` :382, `invalidate` :956 / :1003). `_retirement`
+#: answers the position axis through `is_position_ended`, and `invalidate`'s
+#: shortcut is a label choice on an already-retracted record — not a currency
+#: gap (measured on #14796's thread). The staged exclusion is a spelling-only
+#: residual; the day those spellings convert, delete `_MEMBERSHIP_STAGED`.
 #: ⛔ An earlier cut of this comment said "still uncommitted", which was FALSE and
 #: is the reason the exclusion is spelled as a residual here (review round 3).
 #: Every module listed below reports ZERO undeclared memberships, and the five
@@ -1978,13 +1977,12 @@ def _vocabulary_memberships(path: str) -> list[tuple[str, int, str]]:
     string and the binding is a dict entry, so neither the AST walk nor the
     `rg` deck resolves it — two such sites existed in `sdk.py` and BOTH were
     converted to the shared predicate by #13450 (the `ep_dirty` persist WHERE and
-    its `_hydrate_dirty_roots` read), so the shape is gone from `sdk.py` — and it
-    SURVIVES outside the censused modules: `tortoise/goal_judgement.py:1352`
-    (`live_judgements` / `latest_judgement`) still binds the vocabulary through a
-    `$terminal` query parameter and reads no position axis. That file belongs to
-    #14796, so this is an OPEN residual of this census, not a closed one — an
-    earlier cut of this paragraph called the shape "only a residual rather than a
-    live gap", which was false at that head (review round 3, P2). The
+    its `_hydrate_dirty_roots` read), and #14796 converted the last measured
+    outside-module site (`tortoise/goal_judgement.py`: `live_judgements` /
+    `latest_judgement`, plus `latest_readings`) along with the analytic-feed
+    connector queries that bound the same vocabulary through `$terminal`. The
+    census is STILL blind to a query-parameter binding, so the shape could
+    return unnoticed — that limit is stated rather than claimed closed. The
     `_hydrate_dirty_roots` half is pinned
     behaviourally in `test_13450_ep_position_axis_participation.py`
     (`test_a_position_ended_dirty_row_is_not_hydrated`) precisely because this
