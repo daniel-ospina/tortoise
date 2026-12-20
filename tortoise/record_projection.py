@@ -3932,6 +3932,10 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # relations / cache edges), never Event node content; the graph fold strips
     # it via `_EVENT_HANDLED`, so `public.event.props` must strip it too.
     "aboutLinks",
+    # #14691 Wave 2 PR-B: additive `(Source)-[:references]->(Event)` provenance
+    # carriers; stripped from node props here and in `entities.py::_META_KEYS`.
+    "provenance_source_url",
+    "provenance_source_kind",
 })
 
 
@@ -8037,29 +8041,36 @@ def _event_source_relation_statements(
     raw_url = inner.get("sourceUrl")
     raw_kind = inner.get("sourceKind")
     raw_source = inner.get("source")
+    source_refs: list[str] = []
     if isinstance(raw_url, str) and raw_url.strip():
-        source_ref = raw_url.strip()
+        source_refs.append(raw_url.strip())
     elif (
         isinstance(raw_kind, str)
         and raw_kind.strip() in _EVENT_CONNECTOR_SOURCE_KINDS
         and isinstance(raw_source, str)
         and raw_source.strip()
     ):
-        source_ref = raw_source.strip()
-    else:
+        source_refs.append(raw_source.strip())
+    raw_prov_url = inner.get("provenance_source_url") or record.get("provenance_source_url")
+    if isinstance(raw_prov_url, str) and raw_prov_url.strip():
+        prov_ref = raw_prov_url.strip()
+        if prov_ref not in source_refs:
+            source_refs.append(prov_ref)
+    if not source_refs:
         return []
-    if not _writable_endpoint_id(source_ref):
-        return []
-    payload = {
-        "edge_type": "references",
-        "src": source_ref,
-        "tgt": event_key,
-        "source_label": "Source",
-        "target_label": "Event",
-    }
-    return [
-        _adopt_source_reference(org_id, graph_id, source_ref),
-        *_relation_upsert_statement(
+    statements: list[Statement] = []
+    for source_ref in source_refs:
+        if not _writable_endpoint_id(source_ref):
+            continue
+        payload = {
+            "edge_type": "references",
+            "src": source_ref,
+            "tgt": event_key,
+            "source_label": "Source",
+            "target_label": "Event",
+        }
+        statements.append(_adopt_source_reference(org_id, graph_id, source_ref))
+        statements.extend(_relation_upsert_statement(
             org_id,
             graph_id,
             RelationUpsert(),
@@ -8067,8 +8078,8 @@ def _event_source_relation_statements(
             columns=columns,
             refused=refused,
             src_provenance=True,
-        ),
-    ]
+        ))
+    return statements
 
 
 #: The epistemic label set, in the order the record's endpoint resolver tries it

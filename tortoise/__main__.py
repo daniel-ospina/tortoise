@@ -11019,6 +11019,11 @@ def _session_post(api_key: str, api_url: str):
         UNRECORDED_OUTCOME_KEY,
         UNRECORDED_OUTCOME_VALUE,
         PostOutcome,
+        _ConfirmedWhileDisabled,
+        _has_source_identity,
+        _OriginRemoval,
+        _ReadConfirmation,
+        conflict_refusal,
         header_retry_after,
     )
 
@@ -11053,6 +11058,11 @@ def _session_post(api_key: str, api_url: str):
                 # A non-mapping payload has nothing to confirm against; the
                 # caller's own contract decides the outcome, not this wrapper.
                 return outcome
+            turns = payload.get("conversation") or []
+            # A text-only read cannot prove that a file origin was delivered
+            # or removed. Preserve the POST's capacity and policy information.
+            if isinstance(payload, _OriginRemoval) or _has_source_identity(turns):
+                return outcome
             from tortoise.session_confirm import (
                 FILED,
                 PENDING,
@@ -11063,8 +11073,7 @@ def _session_post(api_key: str, api_url: str):
 
             verdict = confirm_capture(
                 session_detail, api_url, api_key,
-                str(payload.get("session_id") or ""),
-                payload.get("conversation") or [])
+                str(payload.get("session_id") or ""), turns)
             if verdict in (FILED, PENDING, UNEXTRACTED):
                 # The spool's contract is TURN DURABILITY, so a confirmed
                 # capture terminalises on any of these three verdicts —
@@ -11093,7 +11102,12 @@ def _session_post(api_key: str, api_url: str):
                     # literal here would be a second definition of the same
                     # contract that could drift without any test noticing.
                     body[UNRECORDED_OUTCOME_KEY] = UNRECORDED_OUTCOME_VALUE
-                return PostOutcome(
+                confirmed_cls = (
+                    _ConfirmedWhileDisabled
+                    if (conflict_refusal(outcome) or {}).get("terminal")
+                    else _ReadConfirmation
+                )
+                return confirmed_cls(
                     ok=True, status=200,
                     detail=f"{outcome.status} after commit — confirmed {verdict}",
                     body=body)

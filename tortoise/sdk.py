@@ -10569,6 +10569,14 @@ def _sanitize_props(props: dict, *, reject_id: bool = False,
             "'contains_session' is a server-managed capture field and cannot "
             "be set via props."
         )
+    if _rendered_names_present(props, (
+        "provenance_source_url", "provenance_source_kind",
+        "_provenance_source_url", "_provenance_source_kind",
+    )):
+        raise ValueError(
+            "'provenance_source_url'/'provenance_source_kind' are "
+            "server-managed capture fields and cannot be set via props."
+        )
     # #1486 (code-review P1): is_episodic is the POINT-arm discriminator of the
     # points quota — quota.py counts `is_episodic IS NULL OR = false` points, and
     # since #1911 it ALSO counts Object/Subject nodes unconditionally, so the
@@ -12978,6 +12986,31 @@ def _capture_resp_error_split(errors: list[str]) -> tuple[list[str], list[str]]:
     own headline AND its own diagnostic (fail-safe — never hidden)."""
     return ([_capture_error_to_human(e) for e in errors],
             list(errors))
+
+
+def _merge_write_links(*sources) -> list[dict[str, str]]:
+    """#14691 Wave 2 PR-B: deduplicated receipt links across capture stages."""
+    merged: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for src_seq in sources:
+        if not isinstance(src_seq, (list, tuple)):
+            continue
+        for item in src_seq:
+            if not isinstance(item, dict):
+                continue
+            src_id = item.get("src_id")
+            dst_id = item.get("dst_id")
+            rel = item.get("rel")
+            if not (isinstance(src_id, str) and src_id
+                    and isinstance(dst_id, str) and dst_id
+                    and isinstance(rel, str) and rel):
+                continue
+            key = (src_id, dst_id, rel)
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append({"src_id": src_id, "dst_id": dst_id, "rel": rel})
+    return merged
 
 
 def _attach_source_change_notices(resp: dict, meta: dict) -> None:
@@ -26850,6 +26883,7 @@ class TortoiseSDK:
         # that block's "returned no id/eventId" arm and report a shape that did
         # not happen.
         _capture_mint_failed = False
+        _session_source_linked = False
         event_id: str | None = None
         if not session_existed or (retry_failed_capture and not no_provider):
             # W5 Phase F (#2104): the mint uses the DETERMINISTIC id derived
@@ -26900,6 +26934,7 @@ class TortoiseSDK:
             try:
                 self._materialize_session_source(
                     session_id, event_id, now, conversation)
+                _session_source_linked = bool(event_id)
             except Exception as e:
                 _logger.warning(
                     "capture_session: session Source materialization failed "
@@ -27557,6 +27592,14 @@ class TortoiseSDK:
         # confuse "nothing was stated" with "nothing was written".
         if isinstance(meta.get("relation_write"), dict):
             resp["relation_write"] = meta["relation_write"]
+        _write_links = _merge_write_links(
+            [{"src_id": f"session:{session_id}", "dst_id": event_id,
+              "rel": "references"}]
+            if _session_source_linked and event_id else None,
+            meta.get("write_links"),
+        )
+        if _write_links:
+            resp["write_links"] = _write_links
         # #14910 stage 2: how many SURVIVING claims gained a source link from
         # this capture (0 when no fold attached one). ALWAYS present, because
         # "no fold attached a source" and "the stage-2 leg never ran" are
@@ -28619,6 +28662,17 @@ class TortoiseSDK:
         # wrote, so the S5 Job 1 relation leg can resolve a stated endpoint
         # name to the node it denotes (see the write leg below).
         entity_index: dict[str, list[tuple[str, str | None]]] = {}
+        write_links: list[dict[str, str]] = []
+        _write_links_seen: set[tuple[str, str, str]] = set()
+
+        def _record_write_link(src_id: str | None, dst_id: str | None, rel: str) -> None:
+            if not src_id or not dst_id or not rel:
+                return
+            key = (str(src_id), str(dst_id), str(rel))
+            if key in _write_links_seen:
+                return
+            _write_links_seen.add(key)
+            write_links.append({"src_id": key[0], "dst_id": key[1], "rel": key[2]})
         # One fold for this whole function: the skip sets below and the
         # `about_entities` loop compare in the writer's key space.
         from .entity_resolver import normalize_entity_name as _fold
@@ -29184,8 +29238,26 @@ class TortoiseSDK:
                                     f"{_col_exc} — attached to every matched "
                                     "carrier")
                             for _oid in _targets:
-                                link_entity(proj, "Point", pid,
-                                            _oid, sdk=self)
+                                _linked = link_entity(
+                                    proj, "Point", pid, _oid, sdk=self)
+                                if _linked:
+                                    _record_write_link(pid, _oid, "aboutObject")
+                                else:
+                                    try:
+                                        _q = (
+                                            proj.g.ro_query
+                                            if hasattr(proj.g, "ro_query")
+                                            else proj.g.query
+                                        )
+                                        _present = _q(
+                                            "MATCH (:Point {id:$pid})-[r:aboutObject]->"
+                                            "(:Object {id:$oid}) RETURN count(r)",
+                                            params={"pid": pid, "oid": _oid},
+                                        ).result_set
+                                        if _present and _present[0][0]:
+                                            _record_write_link(pid, _oid, "aboutObject")
+                                    except Exception:  # noqa: BLE001, RUF100
+                                        pass
                             if _idless:
                                 # An id-less name stub (hosted_api.py mints
                                 # these with `MERGE (o:Object {name:$name})`)
@@ -29214,8 +29286,20 @@ class TortoiseSDK:
                 # (first-writer; re-journaling would duplicate records).
                 if created_here and pt.get("slots"):
                     try:
-                        bind_point_subjects(proj, self, point_id=pid,
-                                            slots=pt.get("slots"))
+                        _sb_outcomes = bind_point_subjects(
+                            proj, self, point_id=pid, slots=pt.get("slots"))
+                        from .subject_binding import BOUND as _SB_BOUND
+                        for _outcome in _sb_outcomes or ():
+                            if (isinstance(_outcome, dict)
+                                    and _outcome.get("outcome") == _SB_BOUND
+                                    and _outcome.get("target_id")):
+                                _sb_role = _outcome.get("role")
+                                if _sb_role in ("subject", "object"):
+                                    _record_write_link(
+                                        pid,
+                                        _outcome["target_id"],
+                                        "aboutSubject" if _sb_role == "subject" else "aboutObject",
+                                    )
                     except Exception as _sb_exc:  # noqa: BLE001, RUF100
                         # Binding is best-effort — it must never sink the
                         # commit (the point content is already durable).
@@ -29573,13 +29657,41 @@ class TortoiseSDK:
                 }
                 if not is_document:
                     event_props["sessionId"] = session_id
-                self._create_event(
+                _ev_res = self._create_event(
                     content[:80],
                     str(ev.get("eventKind", "core:occurrence")).rsplit(":", 1)[-1],
                     is_episodic=(None if is_document else True),
                     _server_id=ev_id or None,
+                    _provenance_source_url=source_key,
+                    _provenance_source_kind=(
+                        "document" if is_document else "agentSession"
+                    ),
                     **event_props,
                 )
+                _written_ev_id = (
+                    (_ev_res.get("id") or _ev_res.get("eventId"))
+                    if isinstance(_ev_res, dict) else None
+                ) or ev_id
+                if source_key and _written_ev_id:
+                    _record_write_link(source_key, _written_ev_id, "references")
+                if event_props["about_entities"] and _written_ev_id:
+                    try:
+                        _eq = (
+                            proj.g.ro_query
+                            if hasattr(proj.g, "ro_query")
+                            else proj.g.query
+                        )
+                        _ev_obj_rows = _eq(
+                            "MATCH (:Event {id:$eid})-[:aboutObject]->(o:Object) "
+                            "RETURN o.id",
+                            params={"eid": _written_ev_id},
+                        ).result_set
+                        for _row in _ev_obj_rows or ():
+                            if _row and _row[0]:
+                                _record_write_link(
+                                    _written_ev_id, _row[0], "aboutObject")
+                    except Exception:  # noqa: BLE001, RUF100
+                        pass
             except Exception as exc:  # noqa: BLE001, RUF100 — non-fatal like
                 # the entity loop above: an event write failure is
                 # warning-grade (an operator referencing the event is then
@@ -29638,12 +29750,16 @@ class TortoiseSDK:
                 for _n in noops
                 if _n.get("point_id") and _n.get("content")}
             ops = remap_operator_endpoint_refs(ops, capture_point_id_map)
+            _op_write_links: list[dict[str, str]] = []
             operator_ids = apply_payload_operators(
                 proj, self, ops,
                 point_content_by_id=lambda pid: (
                     _payload_point_content_by_id(
                         payload, _capture_reverse_id_map.get(pid, pid))
-                    or _folded_content_by_id.get(pid, "")))
+                    or _folded_content_by_id.get(pid, "")),
+                written_links=_op_write_links)
+            for _ol in _op_write_links:
+                _record_write_link(_ol.get("src_id"), _ol.get("dst_id"), _ol.get("rel", ""))
         # #14198 / Decision A: cross-capture competing-evidence conflicts run
         # even when `ops` is empty and contribute to `operator_ids` provenance.
         conflicts = payload.get("conflicts", []) or []
@@ -29797,6 +29913,7 @@ class TortoiseSDK:
             # "nothing was stated" with "nothing was written".
             **({"relation_write": relation_write}
                if relation_write is not None else {}),
+            **({"write_links": write_links} if write_links else {}),
             # #14910 stages 3+4: the two integration mechanisms' decision
             # surfaces. Additive and ALWAYS present when the extractor produced
             # either (the empty/short-circuit returns carry them too), because a
@@ -70595,7 +70712,9 @@ class TortoiseSDK:
                        _journal_extra: dict | None = None,
                        _status_lands: bool | None = None,
                        _defer_cache_apply: bool = False,
-                       _release_entity_lock=None) -> dict | tuple[dict, object]:
+                       _release_entity_lock=None,
+                       _provenance_source_url: str | None = None,
+                       _provenance_source_kind: str | None = None) -> dict | tuple[dict, object]:
         """Generic entity creation. Applies to graph via projection
         (FalkorDB); SDK-created Events additionally journal EventRecorded
         via ``_emit_event`` (#2061); SDK-created Objects journal
@@ -70767,6 +70886,12 @@ class TortoiseSDK:
                     event["kindConceptId"] = _kcid
             if "eventId" not in event:
                 event["eventId"] = id_val
+            if (isinstance(_provenance_source_url, str)
+                    and _provenance_source_url.strip()):
+                event["provenance_source_url"] = _provenance_source_url.strip()
+                if (isinstance(_provenance_source_kind, str)
+                        and _provenance_source_kind.strip()):
+                    event["provenance_source_kind"] = _provenance_source_kind.strip()
         if label == "Source":
             if "sourceKind" in props and "kindConceptId" not in event:
                 _kcid = self._resolve_sdk_kind_concept_id(
@@ -71080,7 +71205,8 @@ class TortoiseSDK:
                     getattr(_ce_cache_denial, "detail", _ce_cache_denial),
                     _ce_ev_name)
                 _skip_keys = {"type", "ts", "object_kind", "subject_kind",
-                              "document_kind", "_skos_inferred"}
+                              "document_kind", "_skos_inferred",
+                              "provenance_source_url", "provenance_source_kind"}
                 entity = {k: v for k, v in event.items() if k not in _skip_keys}
                 entity.setdefault("id", id_val)
                 if label == "Event":
@@ -71217,7 +71343,8 @@ class TortoiseSDK:
 
             if _defer_cache_apply:
                 _skip_keys = {"type", "ts", "object_kind", "subject_kind",
-                              "document_kind", "_skos_inferred"}
+                              "document_kind", "_skos_inferred",
+                              "provenance_source_url", "provenance_source_kind"}
                 _preview = {k: v for k, v in event.items() if k not in _skip_keys}
                 _preview.setdefault("id", id_val)
                 if label == "Event":
@@ -76311,6 +76438,8 @@ class TortoiseSDK:
     @_embed_seam.mark_interactive_write
     def create_entity(self, type: str, name: str, *, is_episodic: bool | None = None,
                        _server_id: str | None = None, intent: str | None = None,
+                       _provenance_source_url: str | None = None,
+                       _provenance_source_kind: str | None = None,
                        **props) -> dict:
         """Create an entity — consolidated surface (epic #888 W2, PR #912).
 
@@ -77132,6 +77261,14 @@ class TortoiseSDK:
                     props["sourceUrl"] = _source_spec["url"]
                     if _inline_sk and not props.get("sourceKind"):
                         props["sourceKind"] = _inline_sk
+            if _provenance_source_url is not None and not isinstance(_provenance_source_url, str):
+                raise ValueError(
+                    "create_entity: _provenance_source_url must be a str, got "
+                    f"{_provenance_source_url.__class__.__name__}")
+            if _provenance_source_kind is not None and not isinstance(_provenance_source_kind, str):
+                raise ValueError(
+                    "create_entity: _provenance_source_kind must be a str, got "
+                    f"{_provenance_source_kind.__class__.__name__}")
             if _strict_durable_write_mode.get() and _scope_denial is None and _about_writes:
                 node, _apply_event_cache = self._create_entity(
                     "Event", eid, {
@@ -77140,6 +77277,8 @@ class TortoiseSDK:
                     is_episodic=is_episodic,
                     _journal_extra={"aboutLinks": about_links} if about_links else None,
                     _defer_cache_apply=True,
+                    _provenance_source_url=_provenance_source_url,
+                    _provenance_source_kind=_provenance_source_kind,
                 )
                 for _rel_or_link, _val in _about_writes:
                     if not isinstance(_rel_or_link, dict) and isinstance(_val, str):
@@ -77196,7 +77335,9 @@ class TortoiseSDK:
                     "eventId": eid, "name": name, "eventKind": eventKind,
                     "eventStatus": "pending", **props}, "EventRecorded",
                     is_episodic=is_episodic,
-                    _journal_extra={"aboutLinks": about_links} if about_links else None)
+                    _journal_extra={"aboutLinks": about_links} if about_links else None,
+                    _provenance_source_url=_provenance_source_url,
+                    _provenance_source_kind=_provenance_source_kind)
                 # The writes use the SAME resolution the record was built from: an
                 # id-resolved link re-enters `_wire_about_value` (unchanged), and a
                 # name-path link is written from its pinned link + the internal id
@@ -78552,7 +78693,10 @@ class TortoiseSDK:
             self.create_entity("object", name, _server_id=_server_id, **_kw))
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
-                      _server_id: str | None = None, **props) -> dict:
+                      _server_id: str | None = None,
+                      _provenance_source_url: str | None = None,
+                      _provenance_source_kind: str | None = None,
+                      **props) -> dict:
         """Create an Event node (alias for create_entity(type='event')).
 
         If aboutSubject, aboutObject, aboutPoint, or aboutDocument are provided
@@ -78581,11 +78725,20 @@ class TortoiseSDK:
             raise ValueError(
                 "'_server_id' is a server-managed field and cannot be set "
                 "via props.")
+        if ("_provenance_source_url" in props
+                or "_provenance_source_kind" in props
+                or "provenance_source_url" in props
+                or "provenance_source_kind" in props):
+            raise ValueError(
+                "'provenance_source_url'/'provenance_source_kind' are "
+                "server-managed fields and cannot be set via props.")
         if is_episodic is not None:
             props["is_episodic"] = is_episodic  # server-managed (explicit param only)
         return self._flat_entity_result(
             self.create_entity("event", name,
                                eventKind=eventKind, _server_id=_server_id,
+                               _provenance_source_url=_provenance_source_url,
+                               _provenance_source_kind=_provenance_source_kind,
                                **props))
 
 
