@@ -270,9 +270,17 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     # shape as the REST points doors. Declared here because the route landed
     # without it, leaving this arm red on `main`.
     ("tortoise/sense_making_routes.py", "_run_write", "points"),
+    # #16989: the onboarding website-seed job gates both write resources before
+    # each page it ingests — a WRITE door (the job only ever writes Points into
+    # the caller's graph from a crawl + extraction loop; no read path reaches it).
+    ("tortoise/website_seed_routes.py", "_run_seed_job", "documents"),
+    ("tortoise/website_seed_routes.py", "_run_seed_job", "points"),
     # the MCP seam and its two doors
     ("tortoise/mcp_server.py", "_enforce_quota", None),
-    ("tortoise/mcp_server.py", "_gated", None),
+    # #16818's interactive-write wrapper renamed the `_gated` seam and holds the
+    # `_enforce_quota(resource, ...)` call in its nested `_gated_body`; it forwards
+    # its caller's resource, so `None` like the other seams.
+    ("tortoise/mcp_server.py", "_gated_body", None),
     ("tortoise/mcp_server.py", "tortoise_onboarding_demo_create", None),
     # the gate itself: the one production call (shared by `enforce_org_limit`
     # and `enforce_capture_limits`, #10133), plus the observed-only report

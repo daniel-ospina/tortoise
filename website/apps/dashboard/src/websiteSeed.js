@@ -1,0 +1,215 @@
+// #16989: pure helpers for the optional "Start from your website" onboarding card.
+// No React and no DOM: node --test unit-tested (websiteSeed.test.js) and imported
+// by WebsiteSeedStep.jsx.
+export const WEBSITE_SEED_ENDPOINT = '/v1/onboarding/seed-website'
+export const SPINE_HREF = '#/map/spine'
+export const SEED_POLL_INTERVAL_MS = 1500
+export const SEED_POLL_TIMEOUT_MS = 120000
+
+export const SEED_ERROR_COPY = Object.freeze({
+  invalid_url: 'Enter a full public website URL, like https://example.com.',
+  blocked_url: 'That address is not public. Enter your public website URL, or skip for now.',
+  fetch_failed: 'We could not reach that website. Check the URL and try again, or skip for now.',
+  forbidden: "You do not have permission to change this Organization's Business Spine.",
+  not_found: 'We could not find that Organization or graph.',
+  busy: 'The service is busy right now. Try again in a moment, or skip for now.',
+  quota_exceeded: 'Your Organization has reached its Business Spine limit. Try again later or skip for now.',
+  server_error: 'Something went wrong while reading your website. Try again, or skip for now.',
+})
+
+const DEFAULT_ERROR = 'We could not map that website right now. Try again, or skip for now.'
+
+export function normalizeWebsiteUrl(raw) {
+  const value = String(raw ?? '').trim()
+  if (!value) return ''
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) return value
+  return `https://${value}`
+}
+
+export function buildWebsiteSeedPayload({ url, extraUrl = '', maxPages = 5 } = {}) {
+  const primary = normalizeWebsiteUrl(url)
+  const extra = normalizeWebsiteUrl(extraUrl)
+  return {
+    url: primary,
+    extra_urls: extra ? [extra] : [],
+    max_pages: maxPages,
+  }
+}
+
+function validateSingleUrl(raw, { label }) {
+  let parsed
+  try {
+    parsed = new URL(raw)
+  } catch {
+    return `Enter a public ${label} like https://example.com.`
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return `Enter a public ${label} that starts with https://.`
+  }
+  if (!parsed.hostname) return `Enter a public ${label}.`
+  return null
+}
+
+export function validateWebsiteSeedInput({ url, extraUrl = '' } = {}) {
+  const primary = normalizeWebsiteUrl(url)
+  if (!primary) return 'Enter your website URL first, or skip for now.'
+  const primaryErr = validateSingleUrl(primary, { label: 'website URL' })
+  if (primaryErr) return primaryErr
+  const extra = normalizeWebsiteUrl(extraUrl)
+  if (extra) {
+    const extraErr = validateSingleUrl(extra, { label: 'docs or pricing URL' })
+    if (extraErr) return extraErr
+  }
+  return null
+}
+
+function pluralize(count, singular, pluralForm = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : pluralForm}`
+}
+
+export function formatSeedSummary(counts = {}) {
+  const products = Number(counts.products) || 0
+  const segments = Number(counts.segments) || 0
+  const painPoints = Number(counts.pain_points) || 0
+  const features = Number(counts.features) || 0
+  const total = products + segments + painPoints + features
+  if (!total) {
+    return 'We read your site but could not map products, customer segments, pain points, or features yet. You can continue and add them by hand.'
+  }
+  return `We mapped ${pluralize(products, 'product')}, ${pluralize(segments, 'customer segment')}, ${pluralize(painPoints, 'pain point')}, and ${pluralize(features, 'feature')} from your site. Looks right?`
+}
+
+function parseDetailObject(data) {
+  if (!data) return null
+  if (data.detail && typeof data.detail === 'object') return data.detail
+  if (typeof data.detail === 'string' && data.detail.trim()) {
+    try {
+      const parsed = JSON.parse(data.detail)
+      if (parsed && typeof parsed === 'object') return parsed
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function resolveErrorCode(data, status) {
+  const detail = parseDetailObject(data)
+  const rawCode =
+    (data && typeof data.code === 'string' && data.code) ||
+    (detail && typeof detail.code === 'string' && detail.code) ||
+    (detail && typeof detail.error_code === 'string' && detail.error_code) ||
+    (data && data.error === 'upstream_unavailable' && data.upstream_status === 502
+      ? 'fetch_failed'
+      : null)
+  if (rawCode) {
+    if (
+      rawCode === 'INSUFFICIENT_ROLE' ||
+      rawCode === 'INSUFFICIENT_SCOPE' ||
+      rawCode === 'GRAPH_SCOPE_LOCKED'
+    ) {
+      return 'forbidden'
+    }
+    return rawCode
+  }
+  if (data && data.error === 'upstream_unavailable') return 'busy'
+  if (status === 403) return 'forbidden'
+  if (status === 404) return 'not_found'
+  if (status === 422) return 'invalid_url'
+  if (status === 429) return 'busy'
+  if (status >= 500) return 'server_error'
+  return 'fetch_failed'
+}
+
+export function seedErrorMessage(error) {
+  const code = error && typeof error === 'object' ? error.code : null
+  if (code && SEED_ERROR_COPY[code]) return SEED_ERROR_COPY[code]
+  const message = error && typeof error.message === 'string' ? error.message.trim() : ''
+  return message || DEFAULT_ERROR
+}
+
+function seedError(data, status) {
+  const code = resolveErrorCode(data, status)
+  const message = SEED_ERROR_COPY[code] || DEFAULT_ERROR
+  const err = new Error(message)
+  err.code = code
+  err.status = status
+  return err
+}
+
+async function readJson(res) {
+  try {
+    return await res.json()
+  } catch {
+    return null
+  }
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+export async function seedWebsite({
+  url,
+  extraUrl = '',
+  maxPages = 5,
+  orgId = '',
+  graphId = null,
+  fetchImpl = null,
+  baseUrl = '/api',
+  signal = undefined,
+  pollIntervalMs = SEED_POLL_INTERVAL_MS,
+  pollTimeoutMs = SEED_POLL_TIMEOUT_MS,
+  sleepImpl = defaultSleep,
+} = {}) {
+  const payload = buildWebsiteSeedPayload({ url, extraUrl, maxPages })
+  const params = new URLSearchParams()
+  if (orgId) params.set('org_id', String(orgId))
+  if (graphId && graphId !== 'default') params.set('graph_id', String(graphId))
+  const qs = params.toString()
+  const doFetch = fetchImpl || globalThis.fetch.bind(globalThis)
+  const res = await doFetch(`${baseUrl}${WEBSITE_SEED_ENDPOINT}${qs ? `?${qs}` : ''}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  const data = await readJson(res)
+  if (!res.ok) throw seedError(data, res.status)
+  // Synchronous preview (legacy shape) — return immediately.
+  if (data && Array.isArray(data.seeded_pages)) return data
+  const rawStatusUrl =
+    (data && data.status_url) ||
+    (data && data.job_id ? `${WEBSITE_SEED_ENDPOINT}/${data.job_id}` : null)
+  if (!rawStatusUrl) return data
+  let statusUrl = rawStatusUrl
+  if (orgId && !/[?&]org_id=/.test(statusUrl)) {
+    const sep = statusUrl.includes('?') ? '&' : '?'
+    statusUrl = `${statusUrl}${sep}org_id=${encodeURIComponent(String(orgId))}`
+  }
+  const startedAt = Date.now()
+  while (true) {
+    if (Date.now() - startedAt > pollTimeoutMs) {
+      const err = new Error(SEED_ERROR_COPY.busy)
+      err.code = 'busy'
+      throw err
+    }
+    if (pollIntervalMs > 0) await sleepImpl(pollIntervalMs)
+    const pollRes = await doFetch(`${baseUrl}${statusUrl}`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal,
+    })
+    const pollData = await readJson(pollRes)
+    if (!pollRes.ok) throw seedError(pollData, pollRes.status)
+    if (pollData && pollData.status === 'completed') {
+      return pollData.result ?? pollData
+    }
+    if (pollData && pollData.status === 'failed') {
+      const err = new Error(SEED_ERROR_COPY[pollData.code] || pollData.error || DEFAULT_ERROR)
+      err.code = pollData.code || 'fetch_failed'
+      throw err
+    }
+  }
+}

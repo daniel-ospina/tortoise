@@ -463,6 +463,14 @@ _CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
 _ONBOARDING_WRITE_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-onboarding-write")
 
+# #16989: the website-seed job's crawl + extraction get their OWN bounded pool.
+# Both are long/stallable I/O (up to 6 s of outbound HTTP + per-page LLM
+# extraction), so they must not park the loop's shared default executor or
+# starve the interactive onboarding write pool.
+_WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, min(_int_env("TORTOISE_WEBSITE_SEED_WORKERS", 2), 4)),
+    thread_name_prefix="tortoise-website-seed")
+
 # #16804: dedicated audit-event writer pool. Keeps sync audit appends off both
 # the loop's shared default `asyncio.to_thread` executor and the unrecoverable
 # `billing_notify` "telemetry" daemon pool, without dropping audit records on
@@ -534,6 +542,8 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _ONBOARDING_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _WEBSITE_SEED_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
@@ -67516,3 +67526,8 @@ from tortoise.sense_making_routes import (  # noqa: E402
 )
 
 app.include_router(_sense_making_router)
+
+# ── Onboarding website seed (#16989): end-of-module mount (zero cite-census shift)
+from tortoise.website_seed_routes import router as _website_seed_router  # noqa: E402
+
+app.include_router(_website_seed_router)
