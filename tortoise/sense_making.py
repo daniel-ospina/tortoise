@@ -859,7 +859,7 @@ def _ro_resolve_entity(
     """
     extra_fields = _skos_value_fields(caches=caches, registry=registry)
     scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
-    queries = (
+    first_pass = (
         ("Point", "id"),
         ("Object", "id"),
         ("Subject", "id"),
@@ -867,6 +867,13 @@ def _ro_resolve_entity(
         ("Event", "eventId"),
         ("Source", "id"),
         ("Source", "url"),
+    )
+    seen_arms = {(label, prop) for label, prop in first_pass}
+    queries = first_pass + tuple(
+        (label, prop)
+        for label in _INDEXED_ENTITY_LAYER_LABELS
+        for prop in _layer_prop_arms(label)
+        if (label, prop) not in seen_arms
     )
     for label, prop in queries:
         if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
@@ -1647,9 +1654,8 @@ def _focus_match_ids_for_value(
                 f"MATCH (t:{label} {{{prop}: $val}}) WHERE {where} "
                 "RETURN coalesce(t.id, t.eventId, t.url) AS tid"
             )
-        # url (Object/Point/Subject/Event) and case-insensitive name are not all
-        # range-indexed; keep one label-scoped fallback arm rather than a
-        # graph-wide unindexed lookup scan.
+        # Case-insensitive name is not range-indexed; keep one label-scoped
+        # fallback arm rather than a graph-wide unindexed lookup scan.
         target_arms.append(
             f"MATCH (t:{label}) WHERE (t.url = $val OR toLower(t.name) = $val_low) "
             f"AND {where} "

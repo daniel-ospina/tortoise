@@ -258,10 +258,10 @@ def test_every_declared_range_index_is_also_REQUIRED() -> None:
     """
     declared = {(label, prop)
                 for label, props in _RANGE_INDEX_LABEL_PROPS for prop in props}
-    # The Point set is declared by its own constant (the #3154 composite/
-    # boolean-index repair path owns it), and the two Session keys are created
-    # by dedicated statements — all three are REQUIRED already; assert only
-    # that nothing DECLARED is missing from the required set.
+    declared |= {("Point", prop) for prop in _POINT_RANGE_INDEX_PROPS}
+    # The two Session keys are created by dedicated statements — REQUIRED
+    # already; assert only that nothing DECLARED is missing from the required
+    # set.
     required = {(label, prop)
                 for label, prop, kind in FalkorProjection._REQUIRED_RANGE_INDEXES
                 if kind == "RANGE"}
