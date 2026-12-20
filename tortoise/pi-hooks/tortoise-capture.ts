@@ -4213,13 +4213,23 @@ export function writeSpoolEntry(
   // log holds the new turns — `matchesSavedTurns` then retains the entry on
   // every drain and the capture is never delivered. The marker is the WAL
   // intent record: written BEFORE the log moves, so the drain accepts exactly
-  // the digest this writer authorised.
+  // the digest this writer authorised. The standing 409 marker is carried
+  // into the pending meta too (see below), so a replacement never drops a
+  // parked policy stop.
   if (!extendsLog && entryOnDisk && prior !== undefined) {
     const pendingMeta: SpoolMeta = {
       ...prior,
       pending_digest: newDigest,
       ...(originSensitive ? { origin_sensitive: true } : {}),
     };
+    // Preserve the standing 409 marker across the Phase-1 replacement —
+    // including the legacy shape stored ONLY in terminal_failure, which the
+    // delete below would otherwise drop before syncTerminalFailure can upgrade
+    // it (#16627 review P2).
+    const priorPolicy = policyStopMarker(prior);
+    if (priorPolicy !== undefined) {
+      pendingMeta.policy_stop = { ...priorPolicy };
+    }
     delete pendingMeta.filed_key;
     delete pendingMeta.filed_lane;
     delete pendingMeta.filed_stamp;

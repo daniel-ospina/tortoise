@@ -4353,7 +4353,9 @@ def write_spool_entry(
     # log holds the new turns — `_matches_saved_turns` then retains the entry
     # on every drain and the capture is never delivered. The marker is the
     # WAL intent record: written BEFORE the log moves, so the drain accepts
-    # exactly the digest this writer authorised.
+    # exactly the digest this writer authorised. The standing 409 marker is
+    # carried into the pending meta too (see below), so a replacement never
+    # drops a parked policy stop.
     if (
         not extends
         and entry_on_disk
@@ -4363,6 +4365,13 @@ def write_spool_entry(
         pending_meta["pending_digest"] = new_digest
         if origin_sensitive:
             pending_meta["origin_sensitive"] = True
+        # Preserve the standing 409 marker across the Phase-1 replacement —
+        # including the legacy shape stored ONLY in terminal_failure, which the
+        # pop below would otherwise drop before _sync_terminal_failure can
+        # upgrade it (#16627 review P2).
+        prior_policy = _policy_stop_marker(prior)
+        if prior_policy is not None:
+            pending_meta["policy_stop"] = dict(prior_policy)
         for _k in ("filed_key", "filed_lane", "filed_stamp", "filed_at"):
             pending_meta.pop(_k, None)
         if (

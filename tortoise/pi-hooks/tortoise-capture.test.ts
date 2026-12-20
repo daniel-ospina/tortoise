@@ -11626,3 +11626,58 @@ test("a plain unfiled replacement survives a crash between log and meta (#16627 
   await flushSpool(TEST_CFG, { dir, fetchImpl, now: 10 ** 12 });
   assert.equal(calls.length, 1);
 });
+
+test("#16627 review: a legacy 409 marker survives a Phase-1 replacement crash", async () => {
+  // A pre-PR parked entry stores the policy marker only in terminal_failure.
+  // Phase 1 must carry it into the pending meta rather than drop it before
+  // syncTerminalFailure can upgrade it.
+  const dir = tmpSpool();
+  const sid = "legacy-policy-replace";
+  const first = [{ role: "user" as const, content: "version a" }];
+  const second = [{ role: "user" as const, content: "version b" }];
+  writeSpoolEntry(dir, snapshot(sid, first));
+  const refuse = async (url: string, init?: Record<string, unknown>) => {
+    if (init?.method === "GET") return { ok: false, status: 404, json: async () => ({}) };
+    return {
+      ok: false,
+      status: 409,
+      json: async () => ({
+        detail: { code: "capture_recording_disabled", message: "disabled" },
+      }),
+    };
+  };
+  await flushSpool(TEST_CFG, { dir, fetchImpl: refuse as never, now: 100 });
+  const metaPath = join(dir, "entries", `${entryKey(sid)}.meta.json`);
+  const legacy = JSON.parse(readFileSync(metaPath, "utf8"));
+  assert.equal(legacy.policy_stop?.code, "capture_recording_disabled");
+  delete legacy.policy_stop;
+  writeFileSync(metaPath, JSON.stringify(legacy), "utf8");
+
+  const log = join(dir, "entries", `${entryKey(sid)}.turns.jsonl`);
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (from, to) => {
+      rename(from, to);
+      if (to === log) throw new Error("crash after publishing the log");
+    };
+    syncBuiltinESMExports();
+    const res = writeSpoolEntry(dir, snapshot(sid, second));
+    assert.ok(!res.written && res.discards.length);
+  } finally {
+    fs.renameSync = rename;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(readSpoolTurns(dir, sid), second);
+  const mid = readSpoolEntry(dir, sid)!;
+  assert.equal(mid.policy_stop?.code, "capture_recording_disabled");
+  assert.equal(mid.terminal_failure?.code, "capture_recording_disabled");
+
+  const calls: unknown[] = [];
+  const respond = async (_url: string, init?: Record<string, unknown>) => {
+    calls.push(init?.method ?? "GET");
+    return { ok: true, status: 200, json: async () => ({}) };
+  };
+  const res = await flushSpool(TEST_CFG, { dir, fetchImpl: respond as never, now: 10 ** 12 });
+  assert.equal(res.terminal, 1);
+  assert.equal(calls.length, 0);
+});

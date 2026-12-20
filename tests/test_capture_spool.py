@@ -3594,8 +3594,113 @@ def test_a_labelled_crash_after_append_still_delivers(tmp_path, monkeypatch):
 
     r = flush_spool(tmp_path, accept, now=100)
     assert r.filed == 1 and posted == [second]
+    done = read_spool_meta(tmp_path, sid)
+    assert done["content_digest"] == content_digest(second), done
+    assert done["capture_key"] == capture_key(sid, second), done
+    assert done["turns_count"] == 2, done
+    assert done["filed_key"] == done["capture_key"], done
+    # A re-snapshot of the same turns is a no-op, so the payload is never re-POST.
+    assert write_spool_entry(tmp_path, _snapshot(sid, second))["written"] is False
     r2 = flush_spool(tmp_path, accept, now=10**12)
-    assert r2.filed == 0 and r2.skipped == 1 and len(posted) == 1
+    assert r2.filed == 0 and done["capture_key"] == capture_key(sid, second) and len(posted) == 1
+
+
+def test_a_plain_422_entry_crash_after_log_publish_delivers_the_new_turns(
+        tmp_path, monkeypatch):
+    """#16627 review P1: Phase 1 must also cover a plain never-filed entry that
+    carries an old 422 — otherwise a post-log crash strands the new turns under
+    the stale terminal marker."""
+    from tortoise.capture_spool import _log_path
+
+    sid = "plain-422-replace-crash"
+    first = [{"role": "user", "content": "bad payload"}]
+    second = [{"role": "user", "content": "good payload"}]
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    flush_spool(
+        tmp_path,
+        lambda _p: PostOutcome(ok=False, status=422,
+                               detail=json.dumps({"detail": "invalid payload"})),
+        now=100,
+    )
+    meta_1 = read_spool_meta(tmp_path, sid)
+    assert meta_1["terminal_failure"]["reason"] == "http_rejected"
+    assert "filed_key" not in meta_1
+    deadline = meta_1["next_attempt_at_ms"]
+
+    replace = os.replace
+    log = _log_path(tmp_path, sid)
+
+    def interrupt(src, dst):
+        replace(src, dst)
+        if Path(dst) == log:
+            raise OSError("crash after log publish")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        res = write_spool_entry(tmp_path, _snapshot(sid, second))
+    assert not res["written"]
+    mid = read_spool_meta(tmp_path, sid)
+    assert mid.get("terminal_failure") is None, mid
+    assert "rejected_key" not in mid, mid
+
+    posted: list[list[dict]] = []
+
+    def accept(payload):
+        posted.append(payload["conversation"])
+        return PostOutcome(ok=True, status=200)
+
+    r = flush_spool(tmp_path, accept, now=deadline + 1)
+    assert r.filed == 1 and posted == [second]
+
+
+def test_legacy_policy_stop_survives_a_phase1_replacement_crash(
+        tmp_path, monkeypatch):
+    """#16627 review P2: a pre-PR parked 409 entry stores its marker only in
+    terminal_failure; Phase 1 must carry it into the pending meta instead of
+    dropping it before _sync_terminal_failure can upgrade it."""
+    from tortoise.capture_spool import _log_path, _meta_path
+
+    sid = "legacy-policy-replace"
+    first = [{"role": "user", "content": "version a"}]
+    second = [{"role": "user", "content": "version b"}]
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    flush_spool(
+        tmp_path,
+        lambda _p: PostOutcome(
+            ok=False, status=409,
+            detail=json.dumps({"detail": {
+                "code": "capture_recording_disabled", "message": "disabled"}})),
+        now=100,
+    )
+    meta = read_spool_meta(tmp_path, sid)
+    assert meta["policy_stop"]["code"] == "capture_recording_disabled"
+    # Rewrite it into the legacy shape: only terminal_failure carries the code.
+    meta.pop("policy_stop")
+    _meta_path(tmp_path, sid).write_text(json.dumps(meta), encoding="utf-8")
+
+    replace = os.replace
+    log = _log_path(tmp_path, sid)
+
+    def interrupt(src, dst):
+        replace(src, dst)
+        if Path(dst) == log:
+            raise OSError("crash after log publish")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        res = write_spool_entry(tmp_path, _snapshot(sid, second))
+    assert not res["written"]
+    mid = read_spool_meta(tmp_path, sid)
+    assert mid["policy_stop"]["code"] == "capture_recording_disabled", mid
+    assert mid["terminal_failure"]["code"] == "capture_recording_disabled", mid
+
+    posted: list[dict] = []
+    r = flush_spool(
+        tmp_path,
+        lambda p: posted.append(p) or PostOutcome(ok=True, status=200),
+        now=200,
+    )
+    assert r.terminal == 1 and posted == []
 
 
 def test_a_plain_unfiled_replacement_crash_after_log_still_delivers(
