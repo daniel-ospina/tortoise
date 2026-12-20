@@ -1,3 +1,25 @@
+# Archived module `tortoise.embed_compose` — REMOVED from the product surface (#11609).
+#
+# batch:   retire-embed-flags-11739
+# reason:  Retired rejected TORTOISE_COMPOSED_EMBED_TEXT experiment — all 4 designs failed live 15,008-Point gate (#11739/#12436)
+# source:  tortoise/embed_compose.py @ cca42fa5999141616d3b32ab85018bbc8487a593
+#
+# This file IS the source of record. To restore: copy each block below back into the
+# file named in ITS OWN `verbatim from <path>` banner (one symbol can span more than
+# one file), then run `uv run python tools/archive_surface.py check` (which fails
+# while `archive/` and the live surface disagree).
+#
+# ⛔ NOT part of the product: not importable from `tortoise`, not served over MCP, and
+#    not pointed at by any retired-forward name. Do not import this file.
+
+ARCHIVED_KIND = 'module'
+ARCHIVED_SYMBOL = 'tortoise.embed_compose'
+ARCHIVED_BATCH = 'retire-embed-flags-11739'
+ARCHIVED_FROM = 'tortoise/embed_compose.py'
+ARCHIVED_AT = 'cca42fa5999141616d3b32ab85018bbc8487a593'
+
+# ── verbatim from tortoise/embed_compose.py ──
+
 """#11739 — the deterministic composed embedding text (the half #11706 took lexically).
 
 **The problem this closes.** #11682's research (arXiv 2601.00821) measured that

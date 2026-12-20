@@ -71,6 +71,7 @@ import pathlib
 import re
 import sys
 import time
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 
@@ -95,6 +96,96 @@ AUDIT_RAW_ONLY_MAX = 40   # raw-only T4 pairs dumped (the counter-movement's own
 AUDIT_LABELS_FALSE = {"shared_T4": 98, "raw_only_T4": 39}
 AUDIT_LABELS_SOURCE = ("hand labels recorded by the lane in #11739 comment 6869770907 and this "
                        "bundle's README; the samples they label are dumped by --pairs-out")
+
+
+# ── Frozen #11739 composer helpers (copied from the archived module) ──
+#
+# Source: tortoise/embed_compose.py @ cca42fa5999141616d3b32ab85018bbc8487a593,
+# archived to archive/modules/retire-embed-flags-11739/ when #11739 was retired.
+# Kept inline so each probe's probe_sha256 covers every line of the composition it runs.
+#
+# Docstrings are stripped and EMBED_WORD_BUDGET is frozen at 512 (the encoder's value at
+# the archived commit; all live runs pass names=() so only the quote/content arms run).
+#
+EMBED_WORD_BUDGET = 512
+NAME_WORD_BUDGET = 48
+NAME_FANOUT_CEILING = 12
+NAMES_LABEL = "Related:"
+
+
+def _collapse(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())
+
+
+def quote_text(quote: object) -> str:
+    if isinstance(quote, str):
+        return _collapse(quote)
+    if isinstance(quote, (list, tuple)):
+        parts = [_collapse(q) for q in quote]
+        return " ".join(p for p in parts if p)
+    return ""
+
+
+def _redact_set(redacted: Iterable[str] | None) -> set[str]:
+    return {n.casefold() for n in (_collapse(r) for r in (redacted or ())) if n}
+
+
+def _ordered_names(names: Iterable[object]) -> list[str]:
+    seen: dict[str, str] = {}
+    for raw in names:
+        name = _collapse(raw)
+        if not name:
+            continue
+        key = name.casefold()
+        current = seen.get(key)
+        if current is None or (key, name) < (key, current):
+            seen[key] = name
+    return sorted(seen.values(), key=lambda n: (n.casefold(), n))
+
+
+def names_line(
+    names: Iterable[object],
+    *,
+    redacted: Iterable[str] | None = None,
+) -> str:
+    redact = _redact_set(redacted)
+    live = [n for n in _ordered_names(names) if n.casefold() not in redact]
+    live = live[:NAME_FANOUT_CEILING]
+    kept: list[str] = []
+    words = len(NAMES_LABEL.split())
+    for name in live:
+        cost = len(name.split())
+        if words + cost > NAME_WORD_BUDGET:
+            break
+        kept.append(name)
+        words += cost
+    if not kept:
+        return ""
+    return f"{NAMES_LABEL} {', '.join(kept)}"
+
+
+def compose_embedding_text(
+    quote: object,
+    names: Sequence[str] = (),
+    *,
+    content: object = "",
+    redacted: Iterable[str] | None = None,
+) -> str:
+    base = quote_text(quote)
+    line = names_line(names, redacted=redacted)
+    if not line:
+        return base or (content if isinstance(content, str) else "")
+    if not base:
+        base = _collapse(content)
+    room = EMBED_WORD_BUDGET - len(line.split())
+    base_words = base.split()
+    if room <= 0:
+        return line
+    if len(base_words) > room:
+        base = " ".join(base_words[:room])
+    return f"{base}\n\n{line}" if base else line
 
 
 def _say(msg: str) -> None:
@@ -357,8 +448,6 @@ def main() -> int:
         return _attest(args.attest)
     t0 = time.time()
 
-    from tortoise.embed_compose import compose_embedding_text, quote_text
-
     cache = pathlib.Path(os.environ.get("G3_ROWS_CACHE", "/tmp/11739-g3-rows.jsonl"))
     if cache.exists():
         rows, rc = _read_cache(cache)
@@ -406,8 +495,8 @@ def main() -> int:
     sessions = [str(r.get("session_id") or "unknown") for r in kept]
 
     raw = _unit(np.asarray([r["embedding"] for r in kept], dtype=np.float32))
-    comp_texts = [compose_embedding_text(r.get("quote"), (), content=r.get("content"))
-                  for r in kept]
+    comp_texts = [compose_embedding_text(
+        r.get("quote"), (), content=r.get("content")) for r in kept]
     comp = _unit(_encode_all(comp_texts))
 
     raw_pairs = proposals(raw, comp, ids, sessions, "raw")

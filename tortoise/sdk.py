@@ -3605,39 +3605,6 @@ def _capture_turn_embeddings(
         return [None] * len(turn_texts)
 
 
-def _capture_enriched_texts(turn_texts: list[str]) -> list[str] | None:
-    """#8488 scope 1: the enriched ``embeddingText`` per turn, or ``None`` when off.
-
-    The gate is ``TORTOISE_CONTEXT_ENRICH`` (fail-safe OFF, the same posture as
-    ``TORTOISE_BM25_LEXICAL``). OFF → ``None``: the writer embeds the raw stored
-    text and stores no ``embeddingText``, byte-identical to pre-#8488. ON → the
-    per-turn rewrite the owner approved on #8932 (a self-contained segment built
-    from the neighbour window, NOT a fixed session blurb — the declined variant
-    collapses turn discrimination, ``NEAR_DUPLICATE_THRESHOLD = 0.89``).
-
-    Fail-soft: a model that cannot be built, or a rewrite that fails/returns
-    blank, degrades that turn to its raw text inside ``enrich_turn_texts``; a
-    model that cannot be built AT ALL returns ``None`` here, so the caller embeds
-    the raw stored text — never a half-enriched batch (#4194: the encoded text,
-    the stored text and the hash must be one string).
-    """
-    from .context_enrich import enrich_enabled, enrich_turn_texts
-    if not enrich_enabled():
-        return None
-    try:
-        from .model_adapters import build_extractor_model
-        # Bounded and deterministic: the rewrite is a single-turn transcription,
-        # not a reasoning task; temperature 0 keeps two captures of the same
-        # window stable.
-        model = build_extractor_model(max_tokens=2048, temperature=0.0)
-    except Exception:  # noqa: BLE001, RUF100 — enrichment is optional, never fatal
-        _logger.warning(
-            "context enrichment: extractor model unavailable — embedding the "
-            "raw stored turn text (#8488)", exc_info=True)
-        return None
-    return enrich_turn_texts(turn_texts, complete_fn=model.complete)
-
-
 # ── #3086: ONE turn-stream writer, shared by both capture lanes ────────────
 # The per-turn store used to be a loop duplicated between
 # `TortoiseSDK.capture_session` and hosted `_capture_session_impl` (kept in
@@ -5399,13 +5366,9 @@ def _write_session_and_turns(
         if _enriched is not None and len(_enriched) == len(turn_texts):
             embedding_texts = list(_enriched)
         elif _enriched is not None:
-            # #8488 review round 2 (P2): ``None`` is the DOCUMENTED "the arm did
-            # not run" answer (`_capture_enriched_texts` returns it whenever the
-            # gate is off, and the model-cannot-be-built path logs its own
-            # warning) — warning on it fired once per capture on the hottest
-            # write path in the shipped configuration, conflating a deliberate
-            # no-op with an anomaly. Only a non-None list of the WRONG LENGTH is
-            # an anomaly.
+            # #8488 review round 2 (P2): ``None`` is the documented "the arm did
+            # not run" answer; only a non-None list of the wrong length is an
+            # anomaly.
             _logger.warning(
                 "context enrichment returned %d rows for %d turns — embedding "
                 "the raw stored text instead (#8488)",
@@ -24046,24 +24009,12 @@ class TortoiseSDK:
         # BEFORE taking `claim_write_lock` so the check-then-create critical
         # section is never held across that slow I/O.
         _pre_embedding: object = _PRECOMPUTE_UNSET
-        _pre_embedding_text: object = _PRECOMPUTE_UNSET
         if "embedding" not in props:
-            _pre_embedding_text = None
-            try:
-                from . import embed_compose as _embed_compose
-                if _embed_compose.compose_enabled():
-                    _composed = _embed_compose.compose_embedding_text(
-                        props.get("quote"), content=content)
-                    if _composed != content:
-                        _pre_embedding_text = _composed
-            except Exception:  # noqa: BLE001, RUF100 — composition is optional
-                _pre_embedding_text = None
             _pre_embedding = None
             try:
                 from .embeddings import encode_for_row
                 _pre_embedding = encode_for_row(
-                    _pre_embedding_text if _pre_embedding_text is not None
-                    else content,
+                    content,
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
@@ -24075,13 +24026,11 @@ class TortoiseSDK:
                     credibility=credibility, claim_class=claim_class,
                     _pre_resolved_tags=_pre_resolved_tags,
                     _precomputed_embedding=_pre_embedding,
-                    _precomputed_embedding_text=_pre_embedding_text,
                     **props)
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class,
-                _precomputed_embedding=_pre_embedding,
-                _precomputed_embedding_text=_pre_embedding_text, **props)
+                _precomputed_embedding=_pre_embedding, **props)
 
     def _create_point_locked(self, kind: str, content: str, *,
                              is_episodic: bool | None = None,
@@ -24089,7 +24038,6 @@ class TortoiseSDK:
                              claim_class: str | None = None,
                              _pre_resolved_tags: tuple[dict, list[dict]] | None = None,
                              _precomputed_embedding: object = _PRECOMPUTE_UNSET,
-                             _precomputed_embedding_text: object = _PRECOMPUTE_UNSET,
                              **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -25368,87 +25316,10 @@ class TortoiseSDK:
         else:
             pid = ulid()
 
-        # ── #11739: the DETERMINISTIC composed embedding text (gate OFF) ──
-        # DELIVERED HERE: the `quote` VERBATIM — the vector half of #11682 that
-        # #11706's lexical change did not take, and the half a created point
-        # actually has (see the neighbour note below). The names half
-        # (`embed_compose`'s ordering / fan-out ceiling / word budget /
-        # redaction) is built and tested but NOT wired at this door; it attaches
-        # at the recompose seam, once the point's `about*` edges exist.
-        # Composed here because this is the seam the door mints a Point's vector
-        # through (`encode_for_row` below, #5008's gated submission step). ⛔ The boundary is stated in
-        # `embed_compose`'s decision 5 and is not "one seam in the tree":
-        # `update_point` is a second `:Point` mint door that does NOT recompose
-        # (composition is CREATE-only, so a `quote`/`about*` revise leaves the
-        # existing composed text and vector in place — the disclosed
-        # stale-composition residual), and `api.EventAPI.add_point` mints from
-        # raw `content` and is not routed through here at all.
-        #
-        # The composed string is written to `embeddingText` — the schema A′
-        # field (#8932 §1) `stamp_journal_embedding` ALREADY attests — so
-        # #4194's rule ("the vector can never describe different text than the
-        # node holds") stays true as written, with no new attestation path: the
-        # CREATE map carries the text as an ordinary property,
-        # `_journal_snapshot_from_create_map` journals it, and
-        # `_upsert_point_props` restores it on replay (`n.embeddingText=$et`).
-        # `derived = replay(journal)` therefore RESTORES the composed text
-        # rather than recomposing it — nothing is amended.
-        #
-        # ⛔ TWO conditions, both load-bearing, and both were review findings:
-        #  * the composed text must DIFFER from `content` (an unquoted, unbound
-        #    point stays byte-identical to the pre-#11739 write: no
-        #    `embeddingText` property appears on it at all), and
-        #  * `embeddingText` is attached ONLY once a derived vector actually
-        #    exists for it — never when the caller supplied the vector
-        #    (`"embedding" in props`: that vector describes the caller's own
-        #    text) and never when the embedder was unavailable (nothing then
-        #    describes the composed text, and a later `backfill_embeddings`
-        #    re-encode USED TO be from `content` — since #12489 it reads
-        #    `embeddingText or content`, so the backfill is no longer a reason
-        #    this rule is safe; it stands on the #4194 identity alone). Attaching
-        #    it anyway is exactly the #4194 lie `update_point`'s content arm
-        #    clears.
-        # ⛔ THE NEIGHBOUR HALF IS DELIBERATELY NOT WIRED HERE, and the reason is
-        # measured rather than assumed (#11739 review round 4): a Point has NO
-        # resolved neighbours at its own creation. `create_point` mints NO
-        # `about*` edge (its only structural writes are `extractedFrom` and
-        # `TAGGED`); its `about*` EDGES are written
-        # by later passes (`backfill_about_entities`, the capture's entity link),
-        # and the `about*` values it does receive are stored as plain string
-        # properties — an asserted relation the graph does not hold. Composing
-        # names from THOSE would put a neighbour name into the attested
-        # `embeddingText` of a point with no such neighbour, which is the
-        # fabrication the whole change must not make. So this door composes the
-        # half a created point actually HAS: its verbatim quote. The names half
-        # (ordering, fan-out ceiling, word budget, redaction — all built and
-        # tested in `embed_compose`) attaches at the recompose seam that runs once
-        # the edges exist, which is #11739's remaining scope.
         if _precomputed_embedding is not _PRECOMPUTE_UNSET:
             # #16804: precomputed by `_create_point` BEFORE `claim_write_lock`.
-            _embedding_text = (
-                None if _precomputed_embedding_text is _PRECOMPUTE_UNSET
-                else _precomputed_embedding_text)
             embedding = _precomputed_embedding
         else:
-            _embedding_text = None
-            # ⛔ FAIL-SOFT, and the shape is #5148's rule rather than a habit: this
-            # door must survive an embedder/dependency that cannot be imported
-            # (`tests/test_write_path_unreachable_seam_5148.py` replaces the seam
-            # with a raising module, and the `try/except` around `encode_for_row`
-            # below is the same posture). `embed_compose` imports
-            # `tortoise.embeddings` for its word budget, so an UNGUARDED import here
-            # made `create_point` raise with the gate OFF — review round 5 measured
-            # exactly that. A failed import means "no composition", never "no write".
-            try:
-                from . import embed_compose as _embed_compose
-                if _embed_compose.compose_enabled():
-                    _composed = _embed_compose.compose_embedding_text(
-                        props.get("quote"), content=content)
-                    if _composed != content:
-                        _embedding_text = _composed
-            except Exception:  # noqa: BLE001, RUF100 — composition is optional
-                _embedding_text = None
-
             # Compute embedding (Phase 1A, #7698) — stored as Point property.
             # #4280: the store declares the width it can hold; on the embedded
             # lane that is None (no vector index — brute-force scan), so a
@@ -25457,13 +25328,10 @@ class TortoiseSDK:
             try:
                 from .embeddings import encode_for_row
                 embedding = encode_for_row(
-                    _embedding_text if _embedding_text is not None else content,
+                    content,
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
-        if (_embedding_text is not None and embedding is not None
-                and "embedding" not in props):
-            props["embeddingText"] = _embedding_text
 
         # #2199 baseline — resolved BEFORE the CREATE so the ep_* provenance
         # fields land in the node's FIRST write. Embedded (FalkorDB Lite)
@@ -26845,10 +26713,6 @@ class TortoiseSDK:
             session_existed=session_existed,
             embed_fn=lambda texts: _capture_turn_embeddings(
                 texts, proj.required_embedding_dim),
-            # #8488 scope 1: the enriched ``embeddingText`` (owner ruling #8932).
-            # ``None`` when the flag is off — the writer then embeds the raw
-            # stored text, byte-identical to pre-#8488.
-            enrich_fn=_capture_enriched_texts,
         )
         _capture_redactions = _capture_write["redacted_total"]
 

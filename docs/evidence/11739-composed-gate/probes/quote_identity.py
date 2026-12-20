@@ -40,10 +40,102 @@ import itertools
 import json
 import pathlib
 import sys
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
+
+
+# ── Frozen #11739 composer helpers (copied from the archived module) ──
+#
+# Source: tortoise/embed_compose.py @ cca42fa5999141616d3b32ab85018bbc8487a593,
+# archived to archive/modules/retire-embed-flags-11739/ when #11739 was retired.
+# Kept inline so each probe's probe_sha256 covers every line of the composition it runs.
+#
+# Docstrings are stripped and EMBED_WORD_BUDGET is frozen at 512 (the encoder's value at
+# the archived commit; all live runs pass names=() so only the quote/content arms run).
+#
+EMBED_WORD_BUDGET = 512
+NAME_WORD_BUDGET = 48
+NAME_FANOUT_CEILING = 12
+NAMES_LABEL = "Related:"
+
+
+def _collapse(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())
+
+
+def quote_text(quote: object) -> str:
+    if isinstance(quote, str):
+        return _collapse(quote)
+    if isinstance(quote, (list, tuple)):
+        parts = [_collapse(q) for q in quote]
+        return " ".join(p for p in parts if p)
+    return ""
+
+
+def _redact_set(redacted: Iterable[str] | None) -> set[str]:
+    return {n.casefold() for n in (_collapse(r) for r in (redacted or ())) if n}
+
+
+def _ordered_names(names: Iterable[object]) -> list[str]:
+    seen: dict[str, str] = {}
+    for raw in names:
+        name = _collapse(raw)
+        if not name:
+            continue
+        key = name.casefold()
+        current = seen.get(key)
+        if current is None or (key, name) < (key, current):
+            seen[key] = name
+    return sorted(seen.values(), key=lambda n: (n.casefold(), n))
+
+
+def names_line(
+    names: Iterable[object],
+    *,
+    redacted: Iterable[str] | None = None,
+) -> str:
+    redact = _redact_set(redacted)
+    live = [n for n in _ordered_names(names) if n.casefold() not in redact]
+    live = live[:NAME_FANOUT_CEILING]
+    kept: list[str] = []
+    words = len(NAMES_LABEL.split())
+    for name in live:
+        cost = len(name.split())
+        if words + cost > NAME_WORD_BUDGET:
+            break
+        kept.append(name)
+        words += cost
+    if not kept:
+        return ""
+    return f"{NAMES_LABEL} {', '.join(kept)}"
+
+
+def compose_embedding_text(
+    quote: object,
+    names: Sequence[str] = (),
+    *,
+    content: object = "",
+    redacted: Iterable[str] | None = None,
+) -> str:
+    base = quote_text(quote)
+    line = names_line(names, redacted=redacted)
+    if not line:
+        return base or (content if isinstance(content, str) else "")
+    if not base:
+        base = _collapse(content)
+    room = EMBED_WORD_BUDGET - len(line.split())
+    base_words = base.split()
+    if room <= 0:
+        return line
+    if len(base_words) > room:
+        base = " ".join(base_words[:room])
+    return f"{base}\n\n{line}" if base else line
+
 
 
 def _payload_digest(report: dict, rows_source: str) -> str:
@@ -129,16 +221,14 @@ def _say(msg: str) -> None:
 
 
 def measure(rows: list[dict]) -> dict:
-    from tortoise.embed_compose import compose_embedding_text, quote_text
-
     kept = [r for r in rows
             if isinstance(r.get("embedding"), list) and r["embedding"]
             and quote_text(r.get("quote"))]
     if not kept:
         _say("IDENTITY-EMPTY: no live quoted+embedded rows in the cache.\n")
         raise SystemExit(3)
-    composed = [compose_embedding_text(r.get("quote"), (), content=r.get("content"))
-                for r in kept]
+    composed = [compose_embedding_text(
+        r.get("quote"), (), content=r.get("content")) for r in kept]
     raw = np.asarray([r["embedding"] for r in kept], dtype=np.float32)
     raw /= np.clip(np.linalg.norm(raw, axis=1, keepdims=True), 1e-12, None)
 
