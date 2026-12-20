@@ -115,4 +115,47 @@ describe('WebsiteSeedStep', () => {
     expect(screen.queryByText('Start from your website')).toBeNull()
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  test('pressing Enter submits the form and renders preview chips and warnings', async () => {
+    const entities = Array.from({ length: 10 }, (_, idx) => ({
+      id: `ent-${idx + 1}`,
+      name: `Mapped Item ${idx + 1}`,
+      bucket: idx === 0 ? 'products' : idx === 1 ? 'segments' : idx === 2 ? 'pain_points' : 'features',
+    }))
+    const previewWithDetails = {
+      ...PREVIEW,
+      entities,
+      warnings: ['Skipped /blog because it returned no main content.'],
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({
+        job_id: 'job-enter',
+        status: 'started',
+        status_url: '/v1/onboarding/seed-website/job-enter',
+      }, 202))
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-enter', status: 'completed', result: previewWithDetails }, 200))
+    const onSeeded = vi.fn()
+    render(
+      <WebsiteSeedStep
+        orgId="org-1"
+        fetchImpl={fetchMock}
+        pollIntervalMs={0}
+        showSkip={false}
+        onSeeded={onSeeded}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: /Skip for now/i })).toBeNull()
+    const input = screen.getByLabelText(/Website URL/i)
+    fireEvent.change(input, { target: { value: 'https://acme.com' } })
+    fireEvent.submit(input.closest('form'))
+
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Mapped items preview' })).toBeTruthy())
+    expect(onSeeded).toHaveBeenCalledWith(previewWithDetails)
+    expect(screen.getByText('Mapped Item 1')).toBeTruthy()
+    expect(screen.getByText('Mapped Item 8')).toBeTruthy()
+    expect(screen.queryByText('Mapped Item 9')).toBeNull()
+    expect(screen.getByText('+2 more')).toBeTruthy()
+    const notes = screen.getByRole('note', { name: 'Website read notes' })
+    expect(notes.textContent).toContain('Skipped /blog because it returned no main content.')
+  })
 })

@@ -2908,6 +2908,7 @@ function claimIntentInFlight() {
   })()
   const [tab, setTab] = React.useState(initialTab)
   const [mapRoute, setMapRoute] = React.useState(initialMapRoute)
+  const [mapRefreshNonce, setMapRefreshNonce] = React.useState(0)
   const mapRouteRef = React.useRef(initialMapRoute)
   React.useEffect(() => { mapRouteRef.current = mapRoute }, [mapRoute])
   // #3890: the section a deep link is waiting to focus, seeded from the
@@ -11724,6 +11725,7 @@ function claimIntentInFlight() {
                             body: JSON.stringify({ data_sources_reviewed: true }),
                           }).then(() => refreshOnboarding()).catch(() => {})
                           wizardComplete('map')
+                          setMapRefreshNonce((n) => n + 1)
                           const parsed = parseMapHash('#/map/spine')
                           if (parsed) setMapRoute(parsed)
                           window.history.pushState({ tab: 'map' }, '', '#/map/spine')
@@ -14277,6 +14279,7 @@ function claimIntentInFlight() {
             graphsStatus={graphsStatus}
             onRetryGraphs={() => loadGraphs(currentOrgId || orgIdRef.current || team.org_id || team.id || '')}
             initialRoute={mapRoute}
+            refreshNonce={mapRefreshNonce}
             onNavigateHash={(nextHash) => {
               const parsed = parseMapHash(nextHash)
               if (parsed) setMapRoute(parsed)
