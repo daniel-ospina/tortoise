@@ -146,6 +146,54 @@ def _kind_ns(raw_kind: str) -> str:
     return "core"
 
 
+_PACK_KIND_ATTRS: tuple[str, ...] = (
+    "object_kinds",
+    "subject_kinds",
+    "event_kinds",
+    "point_kinds",
+    "document_kinds",
+    "source_kinds",
+    "action_kinds",
+)
+
+
+def _declared_namespaces_direct(
+    cleaned: str,
+    registry: Any,
+    core_low: frozenset[str],
+) -> frozenset[str]:
+    """Resolve direct declared namespace(s) without alias lookup."""
+    low = cleaned.lower()
+    if ":" in cleaned:
+        ns, _, local = cleaned.partition(":")
+        ns_low = ns.strip().lower()
+        local_low = local.strip().lower()
+        if not ns_low or not local_low:
+            return frozenset()
+        if ns_low == "core":
+            return frozenset({"core"}) if local_low in core_low else frozenset()
+        if registry is not None:
+            for p_ns, pack in getattr(registry, "packs", {}).items():
+                if str(p_ns).lower() != ns_low:
+                    continue
+                for attr in _PACK_KIND_ATTRS:
+                    vals = getattr(pack, attr, None) or ()
+                    if any(str(v).lower() == local_low for v in vals):
+                        return frozenset({ns_low})
+        return frozenset()
+
+    if low in core_low:
+        return frozenset({"core"})
+    matched: set[str] = set()
+    if registry is not None:
+        for ns, pack in getattr(registry, "packs", {}).items():
+            for attr in _PACK_KIND_ATTRS:
+                vals = getattr(pack, attr, None) or ()
+                if any(str(v).lower() == low for v in vals):
+                    matched.add(ns.lower())
+    return frozenset(matched)
+
+
 def _endpoint_namespaces(kind: str, registry: Any) -> frozenset[str]:
     """Resolve the namespace(s) an ACTUAL declared endpoint kind belongs to.
 
@@ -155,6 +203,8 @@ def _endpoint_namespaces(kind: str, registry: Any) -> frozenset[str]:
     schema (#11656).
     """
     cleaned = kind.strip()
+    if not cleaned:
+        return frozenset()
     low = cleaned.lower()
     from tortoise.pack_registry import (
         CORE_ALIASED_KINDS,
@@ -163,40 +213,18 @@ def _endpoint_namespaces(kind: str, registry: Any) -> frozenset[str]:
         LEGACY_KIND_ALIASES,
     )
 
-    core_low = {k.lower() for k in (CORE_KINDS | CORE_ENTITY_TYPES | CORE_ALIASED_KINDS)}
-    alias_target = LEGACY_KIND_ALIASES.get(cleaned) or LEGACY_KIND_ALIASES.get(low)
-    if ":" in cleaned:
-        ns, _, local = cleaned.partition(":")
-        ns_low = ns.strip().lower()
-        local_low = local.strip().lower()
-        if not ns_low or not local_low:
-            return frozenset()
-        if ns_low == "core":
-            return frozenset({"core"}) if local_low in core_low else frozenset()
-        if alias_target and ":" in alias_target:
-            return frozenset({ns_low})
-        if registry is not None:
-            for p_ns, pack in getattr(registry, "packs", {}).items():
-                if str(p_ns).lower() != ns_low:
-                    continue
-                for attr in ("object_kinds", "document_kinds", "event_kinds", "point_kinds"):
-                    vals = getattr(pack, attr, None) or ()
-                    if any(str(v).lower() == local_low for v in vals):
-                        return frozenset({ns_low})
-        return frozenset()
+    core_low = frozenset(
+        k.lower() for k in (CORE_KINDS | CORE_ENTITY_TYPES | CORE_ALIASED_KINDS)
+    )
+    direct = _declared_namespaces_direct(cleaned, registry, core_low)
+    if direct:
+        return direct
 
-    if low in core_low:
-        return frozenset({"core"})
-    if alias_target and ":" in alias_target:
-        return frozenset({alias_target.split(":", 1)[0].lower()})
-    matched: set[str] = set()
-    if registry is not None:
-        for ns, pack in getattr(registry, "packs", {}).items():
-            for attr in ("object_kinds", "document_kinds", "event_kinds", "point_kinds"):
-                vals = getattr(pack, attr, None) or ()
-                if any(str(v).lower() == low for v in vals):
-                    matched.add(ns.lower())
-    return frozenset(matched)
+    alias_ns: set[str] = set()
+    for canon, aliases in LEGACY_KIND_ALIASES.items():
+        if any(isinstance(a, str) and a.strip().lower() == low for a in aliases):
+            alias_ns.update(_declared_namespaces_direct(canon.strip(), registry, core_low))
+    return frozenset(alias_ns)
 
 
 def _closure_for_declared(registry: Any, declared_kind: str) -> frozenset[str]:

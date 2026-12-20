@@ -360,7 +360,7 @@ def test_universal_stewardship_and_open_related():
     )
     assert (
         kind_pair_verdict(
-            predicate="core:ownedBy" if False else "ownedBy",
+            predicate="ownedBy",
             from_kind="core:naturalPerson",
             to_kind="dev:api",
             registry=reg,
@@ -720,3 +720,66 @@ def test_pin_18_writer_census_covers_every_parameterised_rel_writer():
         f"Unclassified parameterised-rel Cypher writer(s) found: {sorted(unknown)}. "
         "Route each through enforce_kind_pair or document its exemption in _EXEMPT_WRITERS."
     )
+
+
+def test_endpoint_namespaces_covers_subject_kinds_and_legacy_aliases():
+    from types import SimpleNamespace
+
+    from tortoise.kind_pair_binding import _endpoint_namespaces
+
+    reg = _load_shipped_registry()
+
+    # Shipped pack subject_kinds resolve to their owning pack and enforce mismatch
+    assert _endpoint_namespaces("product-strategy:customer", reg) == frozenset(
+        {"product-strategy"}
+    )
+    assert _endpoint_namespaces("product-strategy:competitor", reg) == frozenset(
+        {"product-strategy"}
+    )
+    assert (
+        kind_pair_verdict(
+            predicate="addresses",
+            from_kind="product-strategy:customer",
+            to_kind="product-strategy:feature",
+            bound_ns=frozenset({"product-strategy"}),
+            registry=reg,
+        ).verdict
+        == "mismatch"
+    )
+
+    # Synthetic pack declaring source_kinds and action_kinds resolves prefixed and bare
+    syn_pack = SimpleNamespace(
+        object_kinds=(),
+        subject_kinds=(),
+        event_kinds=(),
+        point_kinds=(),
+        document_kinds=(),
+        source_kinds=("telemetryFeed",),
+        action_kinds=("deployAction",),
+    )
+    syn_reg = SimpleNamespace(packs={"syn": syn_pack})
+    assert _endpoint_namespaces("syn:telemetryFeed", syn_reg) == frozenset({"syn"})
+    assert _endpoint_namespaces("telemetryFeed", syn_reg) == frozenset({"syn"})
+    assert _endpoint_namespaces("syn:deployAction", syn_reg) == frozenset({"syn"})
+    assert _endpoint_namespaces("deployAction", syn_reg) == frozenset({"syn"})
+
+    # LEGACY_KIND_ALIASES reverse lookup maps aliases to their true owning namespaces
+    assert _endpoint_namespaces("dev:requirement", reg) == frozenset({"product-strategy"})
+    assert _endpoint_namespaces("product-strategy:architecture", reg) == frozenset(
+        {"product-strategy"}
+    )
+    assert _endpoint_namespaces("agent-ops:rule", reg) == frozenset({"core"})
+    assert _endpoint_namespaces("dev:risk", reg) == frozenset({"core"})
+    assert _endpoint_namespaces("dev:deployment", reg) == frozenset({"core"})
+    assert (
+        kind_pair_verdict(
+            predicate="dependsOn",
+            from_kind="dev:requirement",
+            to_kind="dev:database",
+            registry=reg,
+        ).verdict
+        == "mismatch"
+    )
+
+    # Unregistered synthetic kind remains unbound (frozenset())
+    assert _endpoint_namespaces("dev:service", reg) == frozenset()
