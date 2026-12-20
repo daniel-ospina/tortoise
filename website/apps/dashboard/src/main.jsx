@@ -5387,12 +5387,13 @@ function claimIntentInFlight() {
   // one-argument form rather than a second copy of the 30-line cleanup, and
   // called with an explicit target so a click event can never be read as a tab.
   //
-  // ⛔ #14907 wave 3 (DECISION 12): this function is now ARCHIVED-ONLY — its sole
-  // remaining caller sits inside the LEGACY_WIZARD_ARCHIVED block (`false` at
-  // this head), because the live success screen's only exit is the welcome
-  // header. The header therefore sets `wizardDone` itself (`wizardStep >= 4`,
-  // see its comment); this body stays because the rollback block still calls it
-  // and its two-destination contract is what that block expects.
+  // ⛔ #14907 wave 3 (DECISION 12): this function was ARCHIVED-ONLY — its only
+  // caller sat inside the LEGACY_WIZARD_ARCHIVED block (`false` at this head),
+  // because the live success screen's only exit was the welcome header. #16989
+  // brought a live caller back: the website-seed card's "Open Business Spine"
+  // CTA (`WebsiteSeedStep` `onOpenSpine`, in the data-sources step) calls
+  // `wizardComplete('map')`. The rollback block still calls it too, and its
+  // two-destination contract is what both callers expect.
   async function wizardComplete(targetTab) {
     // #14907: one exit, two destinations. `onClick={wizardComplete}` hands this
     // function the click EVENT, so the guard is `typeof` rather than a default

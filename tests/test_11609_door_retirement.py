@@ -1720,7 +1720,13 @@ class TestTheClearedDoorsReasonsAreMeasured:
         # constructor is remote-capable on the env axis, which a parameter allowlist cannot
         # see. What follows is a PARAMETER check, not a claim that the SDK cannot reach a
         # remote deployment.
-        allowed = {"self", "db_path", "namespace", "event_log_path", "graph_name"}
+        # Re-measured (#16989 merge): `_skip_embed_warmup` is a local-only boolean
+        # that opts out of the SDK's embedding warmup; it takes no endpoint/handle
+        # and cannot reach a remote deployment.
+        allowed = {
+            "self", "db_path", "namespace", "event_log_path", "graph_name",
+            "_skip_embed_warmup",
+        }
         unexpected = params - allowed
         assert not unexpected, (
             f"`TortoiseSDK.__init__` gained parameter(s) {sorted(unexpected)}. This leg "

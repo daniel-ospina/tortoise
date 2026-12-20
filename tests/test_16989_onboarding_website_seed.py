@@ -872,6 +872,80 @@ def test_visibility_filter_keeps_full_counts_past_preview_cap():
     assert len(filtered["entities"]) == 25
 
 
+def test_endpoint_poll_visibility_filters_from_full_entity_buckets(
+    seed_client, monkeypatch
+):
+    """The completed job persists its full id→bucket map, so a poller's
+    visibility filter counts hidden entities past the 25-item preview cap."""
+    client, _org_state = seed_client
+    monkeypatch.setattr(
+        seed_routes, "crawl_website_pages", lambda **_kw: ([("page", "parsed")], [])
+    )
+    total = seed.MAX_PREVIEW_ENTITIES + 5
+    entity_ids = [f"ent-{i:03d}" for i in range(total)]
+    page_result = {
+        "seeded_pages": [
+            {"url": "https://example.com/", "title": "Acme", "source_id": "s1"}
+        ],
+        "counts": {
+            "products": total,
+            "segments": 0,
+            "pain_points": 0,
+            "features": 0,
+            "other": 0,
+            "total_entities": total,
+        },
+        "entities": [
+            {
+                "id": eid,
+                "name": eid,
+                "kind": "product",
+                "bucket": "products",
+                "source_url": "https://example.com/",
+            }
+            for eid in entity_ids[: seed.MAX_PREVIEW_ENTITIES]
+        ],
+        "warnings": [],
+        "spine_path": seed.SPINE_PATH,
+        "_entity_buckets": {eid: "products" for eid in entity_ids},
+    }
+    monkeypatch.setattr(
+        seed_routes,
+        "ingest_crawled_pages",
+        lambda *_a, **_kw: {**page_result, "_entity_buckets": dict(page_result["_entity_buckets"])},
+    )
+    started = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "max_pages": 1},
+    )
+    assert started.status_code == 202, started.text
+    job_id = started.json()["job_id"]
+    done = _poll_seed_job(client, job_id)
+    assert done.status_code == 200, done.text
+    assert done.json()["result"]["counts"]["total_entities"] == total
+
+    class _Policy:
+        allowed_ids = frozenset(entity_ids[1:])
+
+        def allows_node(self, entity_id):
+            return entity_id in self.allowed_ids
+
+    base_org = _base_org()
+
+    async def _authorize(_org, _access, _op, graph_id=None, **_kwargs):
+        scoped = dict(base_org)
+        scoped["graph_id"] = graph_id
+        return scoped, set(), _Policy()
+
+    monkeypatch.setattr(seed_routes, "_authorize_workspace_access", _authorize)
+    filtered = client.get(f"/v1/onboarding/seed-website/{job_id}")
+    assert filtered.status_code == 200, filtered.text
+    body = filtered.json()["result"]
+    assert body["counts"]["total_entities"] == total - 1
+    assert body["counts"]["products"] == total - 1
+    assert [row["id"] for row in body["entities"]] == entity_ids[1 : seed.MAX_PREVIEW_ENTITIES]
+
+
 def test_cohort_cost_cap_refusal_is_402_quota_exceeded(seed_client, monkeypatch):
     """A cohort spend-cap refusal is the calm 402 limit notice, not a 500."""
     client, _org_state = seed_client

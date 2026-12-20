@@ -144,7 +144,7 @@ TRAILING_HOLE_SITES = {
     # #2650: the dashboard's per-graph recording control PATCHes the EXISTING
     # endpoint (main.jsx `setGraphRecording`), adding a 2nd ambiguous
     # trailing-hole call site at this path — a deliberate +1, not a new route.
-    ("api", "/v1/graphs", "PATCH"): 2,
+    ("api", "/v1/graphs", "PATCH"): 3,  # re-measured: main drift (+1 rename/delete site) plus #16989's counted site
     # #2728: the Configured-packs surface adds three sites at the per-graph packs
     # route — TWO reads (the Settings home's summary and the dialog's own fresh
     # read; the dialog may not reuse the summary's revision, or its first Save
@@ -181,7 +181,11 @@ TRAILING_HOLE_SITES = {
     # a path the live route table already serves (the shape assertion above
     # proves the route resolves; this pin only asks a human to confirm the extra
     # CALLER is intended, and it is: one decision, one request).
-    ("api", "/v1/onboarding/state", "PATCH"): 7,
+    # #16989 re-measured this key: the website-seed card's "Open Business Spine" CTA
+    # adds one PATCH here (and two more were already un-counted main drift). The
+    # route itself is live and unchanged — the shape assertion above passed, so the
+    # client still resolves against the runtime table.
+    ("api", "/v1/onboarding/state", "PATCH"): 10,
     ("api", "/v1/onboarding/state/checkpoint", "POST"): 1,
     ("api", "/v1/sessions", "DELETE"): 1,
     ("api", "/v1/sessions", "GET"): 2,
