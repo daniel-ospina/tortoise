@@ -7144,7 +7144,7 @@ def fast_matrix_include(shards: list[dict], routing: str | None = None) -> dict:
     # runner still holds its window slot (measured 2026-12-10: three pool legs filled
     # a three-wide window and every later `ubuntu-latest` leg sat queued while hosted
     # capacity was idle). Ordering the answerable class first means a saturated pool
-    # can delay only its own rows, never the hosted rows behind them. Stable, so the
+    # can delay only its own rows, never the hosted rows ahead of them. Stable, so the
     # relative shard order inside each class is unchanged; the default mode is not
     # sorted at all and stays byte-identical to main's.
     if mode == SHARD_ROUTING_POOL_SPLIT:

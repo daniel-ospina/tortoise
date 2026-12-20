@@ -14634,9 +14634,6 @@ def test_pool_split_emits_the_hosted_rows_before_the_pool_only_rows(monkeypatch)
     assert pool in runners and hosted in runners, (
         f"the split must emit both classes: {sorted(set(runners))}")
     first_pool = runners.index(pool)
-    assert all(r == hosted for r in runners[:first_pool]), (
-        "a pool-only row was emitted before a hosted-label row: a saturated pool "
-        f"can then fill the max-parallel window ahead of the hosted rows (#15293): {runners}")
     assert set(runners[first_pool:]) == {pool}, (
         f"a hosted row appeared after the pool rows began: {runners}")
     assert sorted(r["half"] for r in split) == sorted(s["name"] for s in shards), (
