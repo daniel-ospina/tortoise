@@ -980,6 +980,78 @@
       "want_kind": "product-strategy:feature",
       "arguable": false,
       "why": "'The Incident Runbook' is a Title-Case product name, not the lower-case deictic 'the <session noun>' phrase the guard drops."
+    },
+    {
+      "id": "K-81",
+      "case": "positive:js-library-name",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "Node.js",
+      "proposed_kind": "product-strategy:component",
+      "want_action": "keep",
+      "want_kind": "product-strategy:component",
+      "arguable": false,
+      "why": "'Node.js' is a product/runtime name, not a file path; a JS/TS name with no separator or snake_case stem must never be reclassified as code."
+    },
+    {
+      "id": "K-82",
+      "case": "positive:js-library-name",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "Next.js",
+      "proposed_kind": "product-strategy:component",
+      "want_action": "keep",
+      "want_kind": "product-strategy:component",
+      "arguable": false,
+      "why": "'Next.js' is a product/framework name, not a file path; a JS/TS name with no separator or snake_case stem must never be reclassified as code."
+    },
+    {
+      "id": "K-83",
+      "case": "positive:standard-name",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "SOC 2",
+      "proposed_kind": "product-strategy:feature",
+      "want_action": "keep",
+      "want_kind": "product-strategy:feature",
+      "arguable": false,
+      "why": "'SOC 2' is a compliance standard name, not a ticket reference."
+    },
+    {
+      "id": "K-84",
+      "case": "positive:standard-name",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "ISO 27001",
+      "proposed_kind": "product-strategy:feature",
+      "want_action": "keep",
+      "want_kind": "product-strategy:feature",
+      "arguable": false,
+      "why": "'ISO 27001' is a compliance standard name, not a ticket reference."
+    },
+    {
+      "id": "K-85",
+      "case": "positive:lowercase-business-phrase",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "the pricing page",
+      "proposed_kind": "product-strategy:feature",
+      "want_action": "keep",
+      "want_kind": "product-strategy:feature",
+      "arguable": false,
+      "why": "'the pricing page' is a plain single-qualifier business phrase, not a deictic session reference; casing alone must not decide recall."
+    },
+    {
+      "id": "K-86",
+      "case": "positive:lowercase-business-phrase",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "the adoption cycle",
+      "proposed_kind": "product-strategy:customerProblem",
+      "want_action": "keep",
+      "want_kind": "product-strategy:customerProblem",
+      "arguable": false,
+      "why": "'the adoption cycle' is a plain single-qualifier business phrase, not a deictic session reference; casing alone must not decide recall."
     }
   ]
 }

@@ -56,6 +56,7 @@ class TestSpineKindHygieneGuard:
             ("camelCaseHelper()", "product-strategy:feature"),
             ("UPPER_SNAKE_CONST", "product-strategy:feature"),
             ("git_rev_parse", "product-strategy:product"),
+            ("__init__", "product-strategy:component"),
             ("module.sub.attr", "product-strategy:customerProblem"),
             ("tortoise/admission.py", "core:goal"),
         ],
@@ -177,6 +178,12 @@ class TestSpineKindHygieneGuard:
             ("The Pricing Page", "product-strategy:feature"),
             ("The Adoption Cycle", "product-strategy:customerProblem"),
             ("The Incident Runbook", "product-strategy:feature"),
+            ("Node.js", "product-strategy:component"),
+            ("Next.js", "product-strategy:component"),
+            ("SOC 2", "product-strategy:feature"),
+            ("ISO 27001", "product-strategy:feature"),
+            ("the pricing page", "product-strategy:feature"),
+            ("the adoption cycle", "product-strategy:customerProblem"),
         ],
     )
     def test_genuine_business_entities_kept_with_100_percent_recall(self, name, kind):
@@ -217,7 +224,8 @@ class TestOfflineBenchmarkScorer:
         names = {item["name"] for item in data["items"]}
         assert {"C++ SDK", "OAuth 2.0 Login", "GraphQL API",
                 "v2 Onboarding", "SOC 2 Compliance",
-                "go-to-market", "The Adoption Cycle"}.issubset(names)
+                "go-to-market", "The Adoption Cycle",
+                "Node.js", "the pricing page"}.issubset(names)
         assert {"_absorbed_point_result", "projection_eviction.py",
                 "#16668", "the product", "the pause fix"}.issubset(names)
 

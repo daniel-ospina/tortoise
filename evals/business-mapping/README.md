@@ -21,7 +21,7 @@ evals/                 the suite (the artefact of record — labels live here, n
   02-relations.json      30 items  which declared relation, which way, how many?
   03-constraints.json    25 items  do two statements conflict under a declared business rule?
   04-weakening.json       8 items  which part of an argument does an attacker attack?
-  05-spine-kind-precision.json  80 items  Business Spine kind hygiene (#16987)
+  05-spine-kind-precision.json  86 items  Business Spine kind hygiene (#16987)
 run_entities.py        mechanism A (two legs)
 run_relations.py       mechanism B (four legs)
 run_constraints.py     mechanism C (three legs)

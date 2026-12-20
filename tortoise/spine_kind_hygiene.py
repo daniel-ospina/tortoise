@@ -58,14 +58,18 @@ _DEV_CODE_KIND = "dev:code"
 _CODE_KIND_SPELLINGS = frozenset({_DEV_CODE_KIND, "code"})
 
 # ── code-symbol shapes ───────────────────────────────────────────────────────
-_LEADING_UNDERSCORE = re.compile(r"^_[A-Za-z][A-Za-z0-9_]*$")
+_LEADING_UNDERSCORE = re.compile(r"^_[A-Za-z_][A-Za-z0-9_]*$")
 _CALL_EXPR = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\(\)$")
 _SNAKE_CASE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
-_FILE_PATH = re.compile(
+_CODE_FILE_PATH = re.compile(
     r"^[\w./-]+\.(?:py|ts|tsx|js|jsx|sh|yaml|yml|json|sql|toml|ini|cfg|"
     r"css|html|go|rs|java|rb)$",
     re.IGNORECASE,
 )
+# `X.js` is how libraries and products are named (Node.js, Next.js, Vue.js);
+# a JS/TS file path needs a separator or a snake_case stem to count as code.
+_JS_ECOSYSTEM_EXTS = frozenset({"js", "jsx", "ts", "tsx"})
+_SNAKE_STEM = re.compile(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
 _DOTTED_CODE_PATH = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}$"
 )
@@ -98,13 +102,24 @@ _KIND_ECHOES: frozenset[str] = frozenset(
 )
 
 # ── deictic session/process phrases ──────────────────────────────────────────
-_SESSION_HEAD_NOUNS: frozenset[str] = frozenset({
-    "fix", "patch", "page", "table", "setting", "reviewer", "orchestrator",
-    "agent", "scout", "script", "diff", "branch", "commit", "refactor",
-    "migration", "config", "flag", "gate", "check", "prompt", "runbook",
-    "snippet", "helper", "wrapper", "invocation", "assertion", "loop",
-    "pass", "round", "cycle",
+#: Unambiguous session artifacts: a lower-case `the <...> <noun>` ending in one
+#: of these is a deictic reference, never a business name.
+_SESSION_ARTIFACT_NOUNS: frozenset[str] = frozenset({
+    "fix", "patch", "diff", "branch", "commit", "refactor", "migration",
+    "reviewer", "orchestrator", "scout", "script", "snippet", "helper",
+    "wrapper", "invocation", "assertion", "runbook", "config", "flag",
+    "prompt", "gate",
 })
+#: Nouns a business name also ends in ("Pricing Page", "Adoption Cycle"); only
+#: a hyphenated or compound qualifier ("the product-teams page", "the
+#: per-dimension stop table") makes the reference deictic.
+_AMBIGUOUS_HEAD_NOUNS: frozenset[str] = frozenset({
+    "page", "table", "setting", "cycle", "loop", "round", "pass", "check",
+    "agent",
+})
+_SESSION_HEAD_NOUNS: frozenset[str] = (
+    _SESSION_ARTIFACT_NOUNS | _AMBIGUOUS_HEAD_NOUNS
+)
 _KEBAB_SLUG = re.compile(r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$")
 
 
@@ -118,12 +133,23 @@ def is_business_spine_kind(kind: object) -> bool:
     return k in _SPINE_LOCAL_KINDS
 
 
+def _code_file_path_reason(name: str) -> str | None:
+    if not _CODE_FILE_PATH.match(name):
+        return None
+    stem, _, ext = name.rpartition(".")
+    if "/" in name or _SNAKE_STEM.match(stem):
+        return "code_symbol_file_path"
+    if ext.casefold() not in _JS_ECOSYSTEM_EXTS and stem.islower():
+        return "code_symbol_file_path"
+    return None
+
+
 def _code_symbol_reason(name: str) -> str | None:
     if _LEADING_UNDERSCORE.match(name):
         return "code_symbol_leading_underscore"
     if _CALL_EXPR.match(name):
         return "code_symbol_call_expression"
-    if _FILE_PATH.match(name):
+    if _code_file_path_reason(name) is not None:
         return "code_symbol_file_path"
     if _SNAKE_CASE.match(name):
         return "code_symbol_snake_case"
@@ -145,18 +171,22 @@ def _pending_drop_reason(name: str) -> str | None:
     # and dropping it would destroy real business knowledge.
     if name.startswith("the "):
         words = normalized.split()
-        if len(words) >= 2 and words[-1] in _SESSION_HEAD_NOUNS:
-            return "deictic_session_phrase"
-    if _KEBAB_SLUG.match(name.strip()):
-        parts = name.strip().split("-")
-        # A kebab slug is a session identifier only when a segment names a
-        # session object ("dispatch-scout") or carries an id ("prd-16991").
-        # Business spellings ("go-to-market", "mid-market", "e-commerce")
-        # stay names, never drops.
-        if any(p in _SESSION_HEAD_NOUNS for p in parts) or any(
-            p.isdigit() for p in parts
-        ):
-            return "deictic_session_phrase"
+        if len(words) >= 2:
+            head = words[-1]
+            mods = words[1:-1]
+            if head in _SESSION_ARTIFACT_NOUNS:
+                return "deictic_session_phrase"
+            if head in _AMBIGUOUS_HEAD_NOUNS and (
+                len(mods) >= 2 or any("-" in m for m in mods)
+            ):
+                return "deictic_session_phrase"
+    if _KEBAB_SLUG.match(name.strip()) and any(
+        p in _SESSION_HEAD_NOUNS for p in name.strip().split("-")
+    ):
+        # A kebab slug is a session identifier when a segment names a session
+        # object ("dispatch-scout"); business spellings ("go-to-market",
+        # "soc-2", "iso-27001") stay names, never drops.
+        return "deictic_session_phrase"
     return None
 
 
