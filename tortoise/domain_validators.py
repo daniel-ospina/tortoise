@@ -48,7 +48,7 @@ chain violations).
 from __future__ import annotations
 
 import logging
-from typing import Any  # noqa: F401
+from typing import Any
 
 from .domain_loader import (
     SURFACE_GRAPH,
@@ -98,32 +98,96 @@ def _live_clause(var: str) -> str:
     return f"({var}.status IS NULL OR {var}.status <> 'draft')"
 
 
-def _dangling_workflow_ref_query() -> str:
-    """Cypher for rule 4 (`dangling_workflow_ref`), kept in one place so the
-    anchoring property is testable (#7848).
+# ── read-only & label-anchored query helpers (#16999) ─────────────────────
 
-    ⛔ `wf_id` MUST stay INSIDE each workflow node pattern. FalkorDB cannot
-    anchor a bare `MATCH (w) WHERE w.wf_id = …`: that leg degrades to
-    ``|req| × |V|``, and on a ~3 000-node graph it exceeds the default 1000 ms
-    ``GRAPH.CONFIG TIMEOUT``. ``run_domain_graph_validators`` swallows the
-    exception, so the timeout surfaces as a FALSE CLEAN — 300 genuine dangling
-    requirements reported as none (measured on PR #8173). Point and Object are
-    separate legs precisely so each one stays anchored; a workflow is a core
-    Object kind, and the legacy `dev:requirement` spelling is a stored Point.
+_LABEL_KIND_PAIRS: tuple[tuple[str, str], ...] = (
+    ("Point", "pointKind"),
+    ("Object", "objectKind"),
+)
+
+
+def _ro_query(graph, cypher: str, params: dict | None = None):
+    """Run a read-only Cypher query via ``ro_query`` when available.
+
+    Falls back to ``.query`` only for test doubles that do not implement
+    ``ro_query``. Avoids taking write locks on FalkorDB during on-demand
+    ``structure_check`` / ``validate_domain`` reads (#16999).
     """
-    return (
-        "MATCH (req) WHERE (req:Point OR req:Object) "
-        "AND (req.pointKind IN $req_kinds OR req.objectKind IN $req_kinds) "
-        f"AND {_live_clause('req')} "
-        "AND req.enabled_workflow IS NOT NULL AND req.enabled_workflow <> '' "
-        "AND req.enabled_workflow <> 'ALL' "
-        "OPTIONAL MATCH (wp:Point {wf_id: req.enabled_workflow}) "
-        "WHERE wp.pointKind IN $wf_kinds "
-        "OPTIONAL MATCH (wo:Object {wf_id: req.enabled_workflow}) "
-        "WHERE wo.objectKind IN $wf_kinds "
-        "WITH req, wp, wo WHERE wp IS NULL AND wo IS NULL "
-        "RETURN req.id, req.enabled_workflow"
-    )
+    runner = getattr(graph.g, "ro_query", graph.g.query)
+    return runner(cypher, params=params)
+
+
+def _live_kind_ids(graph, kinds: list[str]) -> list[str]:
+    """Return distinct live node ids matching ``kinds`` across Point & Object.
+
+    Splits the read into two label-anchored queries so ``Point`` uses its
+    ``pointKind`` range index and ``Object`` uses a label scan instead of an
+    unlabelled ``All Node Scan`` (#16999).
+    """
+    if not kinds:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for label, prop in _LABEL_KIND_PAIRS:
+        rows = _ro_query(
+            graph,
+            f"MATCH (n:{label}) WHERE n.{prop} IN $kinds "
+            f"AND {_live_clause('n')} "
+            "RETURN n.id",
+            params={"kinds": kinds},
+        ).result_set
+        for (nid,) in rows:
+            if nid is None:
+                continue
+            key = str(nid)
+            if key not in seen:
+                seen.add(key)
+                out.append(key)
+    return out
+
+
+def _dangling_workflow_ref_queries() -> tuple[str, str]:
+    """Label-anchored Cypher legs for rule 4 (`dangling_workflow_ref`, #7848, #16999).
+
+    Splitting ``req`` into separate ``:Point`` and ``:Object`` legs eliminates
+    the unlabelled ``MATCH (req) WHERE (req:Point OR req:Object)`` All-Node
+    Scan while keeping ``wf_id`` INSIDE each workflow node pattern. FalkorDB
+    cannot anchor a bare ``MATCH (w) WHERE w.wf_id = …`` (that leg degrades to
+    ``|req| × |V|`` and exceeds ``GRAPH.CONFIG TIMEOUT``, surfacing as a FALSE
+    CLEAN in ``run_domain_graph_validators`` — measured on PR #8173).
+    """
+    legs: list[str] = []
+    for label, prop in _LABEL_KIND_PAIRS:
+        legs.append(
+            f"MATCH (req:{label}) WHERE req.{prop} IN $req_kinds "
+            f"AND {_live_clause('req')} "
+            "AND req.enabled_workflow IS NOT NULL AND req.enabled_workflow <> '' "
+            "AND req.enabled_workflow <> 'ALL' "
+            "WITH req "
+            "OPTIONAL MATCH (wp:Point {wf_id: req.enabled_workflow}) "
+            "WHERE wp.pointKind IN $wf_kinds "
+            "OPTIONAL MATCH (wo:Object {wf_id: req.enabled_workflow}) "
+            "WHERE wo.objectKind IN $wf_kinds "
+            "WITH req, wp, wo WHERE wp IS NULL AND wo IS NULL "
+            "RETURN req.id, req.enabled_workflow"
+        )
+    return legs[0], legs[1]
+
+
+def _dangling_workflow_ref_query(label: str = "Object") -> str:
+    """Single-label Cypher leg for rule 4 (`dangling_workflow_ref`).
+
+    Callers running the validator should execute both legs returned by
+    :func:`_dangling_workflow_ref_queries`; this helper returns one anchored leg
+    (defaulting to the canonical ``Object`` kind) for callers inspecting a
+    single leg (#7848).
+    """
+    point_q, object_q = _dangling_workflow_ref_queries()
+    if label == "Point":
+        return point_q
+    if label == "Object":
+        return object_q
+    raise ValueError(f"Unsupported label for dangling_workflow_ref: {label!r}")
 
 
 # ── declared chain links (read from the shipped manifest, never hardcoded) ─
@@ -271,6 +335,8 @@ def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
     Every label/kind filter reads both ``:Point`` and ``:Object`` (#15147 S11).
     """
     linked: set[str] = set()
+    if not source_kinds or not target_kinds:
+        return linked
 
     def _collect(rows) -> None:
         linked.update(str(row[0]) for row in rows if row and row[0])
@@ -281,39 +347,37 @@ def _linked_chain_ids(graph, source_kinds: list[str], target_kinds: list[str],
             continue
         params = {"sk": source_kinds, "tk": target_kinds, "preds": preds}
         if edge_from == "source":
-            direct_edge = "(s)-[r]->(t)"
+            direct_tail = "(s)-[r]->(t)"
             # source slot is INPUT.idx 0, target slots are idx >= 1 (#9750)
-            operator_bridge = (
-                "(s)-[si:INPUT]->(op:Point {is_operator:true})"
-                "<-[ti:INPUT]-(t) WHERE si.idx = 0 AND ti.idx >= 1 AND "
-            )
+            op_where = "si.idx = 0 AND ti.idx >= 1"
         else:
-            direct_edge = "(t)-[r]->(s)"
-            operator_bridge = (
-                "(t)-[ti:INPUT]->(op:Point {is_operator:true})"
-                "<-[si:INPUT]-(s) WHERE ti.idx = 0 AND si.idx >= 1 AND "
+            direct_tail = "(t)-[r]->(s)"
+            op_where = "si.idx >= 1 AND ti.idx = 0"
+        for label, prop in _LABEL_KIND_PAIRS:
+            anchor = (
+                f"MATCH (s:{label}) WHERE s.{prop} IN $sk "
+                f"AND {_live_clause('s')} WITH s "
             )
-        _collect(graph.g.query(
-            f"MATCH {direct_edge} WHERE (s:Point OR s:Object) "
-            "AND (s.pointKind IN $sk OR s.objectKind IN $sk) "
-            f"AND {_live_clause('s')} "
-            "AND (t:Point OR t:Object) "
-            "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
-            "AND type(r) IN $preds "
-            "RETURN DISTINCT s.id",
-            params=params,
-        ).result_set)
-        _collect(graph.g.query(
-            f"MATCH {operator_bridge}"
-            "(s:Point OR s:Object) "
-            "AND (s.pointKind IN $sk OR s.objectKind IN $sk) "
-            f"AND {_live_clause('s')} "
-            "AND (t:Point OR t:Object) "
-            "AND (t.pointKind IN $tk OR t.objectKind IN $tk) "
-            "AND op.label IN $preds "
-            "RETURN DISTINCT s.id",
-            params=params,
-        ).result_set)
+            _collect(_ro_query(
+                graph,
+                anchor
+                + f"MATCH {direct_tail} WHERE type(r) IN $preds "
+                "AND ((t:Point AND t.pointKind IN $tk) "
+                "OR (t:Object AND t.objectKind IN $tk)) "
+                "RETURN DISTINCT s.id",
+                params=params,
+            ).result_set)
+            _collect(_ro_query(
+                graph,
+                anchor
+                + "MATCH (s)-[si:INPUT]->(op:Point {is_operator:true})"
+                "<-[ti:INPUT]-(t) "
+                f"WHERE {op_where} AND op.label IN $preds "
+                "AND ((t:Point AND t.pointKind IN $tk) "
+                "OR (t:Object AND t.objectKind IN $tk)) "
+                "RETURN DISTINCT s.id",
+                params=params,
+            ).result_set)
     return linked
 
 
@@ -383,17 +447,31 @@ def validate_chain_integrity(graph) -> list[dict]:
     # chain step. Stored Points carrying the old `pointKind` (pre-promotion
     # data) stay covered by the same clause, so nothing already in a graph is
     # dropped from the verdict.
-    rows = graph.g.query(
-        "MATCH (uc) WHERE (uc:Point OR uc:Object) "
-        "AND (uc.pointKind IN $uc_kinds OR uc.objectKind IN $uc_kinds) "
-        f"AND {_live_clause('uc')} "
-        "OPTIONAL MATCH (uc)<-[:hasPart]-(op:Point {is_operator:true, "
-        "op_type:'composedOf'})-[:hasPart]->(jtbd) "
-        "WHERE (jtbd:Point OR jtbd:Object) "
-        "AND (jtbd.pointKind IN $jtbd_kinds OR jtbd.objectKind IN $jtbd_kinds) "
-        "RETURN uc.id, uc.uc_id, count(jtbd) AS parented",
-        params={"uc_kinds": uc_kind, "jtbd_kinds": jtbd_kind},
-    ).result_set
+    uc_rows_by_id: dict[str, tuple[Any, Any, int]] = {}
+    for label, prop in _LABEL_KIND_PAIRS:
+        leg_rows = _ro_query(
+            graph,
+            f"MATCH (uc:{label}) WHERE uc.{prop} IN $uc_kinds "
+            f"AND {_live_clause('uc')} WITH uc "
+            "OPTIONAL MATCH (uc)<-[:hasPart]-(op:Point {is_operator:true, "
+            "op_type:'composedOf'})-[:hasPart]->(jtbd) "
+            "WHERE (jtbd:Point AND jtbd.pointKind IN $jtbd_kinds) "
+            "OR (jtbd:Object AND jtbd.objectKind IN $jtbd_kinds) "
+            "RETURN uc.id, uc.uc_id, count(jtbd) AS parented",
+            params={"uc_kinds": uc_kind, "jtbd_kinds": jtbd_kind},
+        ).result_set
+        for uc_id, uc_ref, parented in leg_rows:
+            key = str(uc_id)
+            if key in uc_rows_by_id:
+                prev_id, prev_ref, prev_parented = uc_rows_by_id[key]
+                uc_rows_by_id[key] = (
+                    prev_id,
+                    prev_ref if prev_ref is not None else uc_ref,
+                    prev_parented + int(parented or 0),
+                )
+            else:
+                uc_rows_by_id[key] = (uc_id, uc_ref, int(parented or 0))
+    rows = list(uc_rows_by_id.values())
     # The canonical §3.7 ``hasPart`` direct/operator link, plus any relation the
     # shipped manifest declares between the JTBD and useCase chain steps.
     jtbd_uc_rels = _declared_chain_relations("jobToBeDone", "useCase")
@@ -426,15 +504,8 @@ def validate_chain_integrity(graph) -> list[dict]:
             uj_uc_rels, step_source="userJourney", step_target="useCase")
         preds = sorted(set(fwd) | set(rev))
         linked = _linked_chain_ids(graph, uj_kind, uc_kind, fwd, rev)
-        rows = graph.g.query(
-            "MATCH (uj) WHERE (uj:Point OR uj:Object) "
-            "AND (uj.pointKind IN $uj_kinds OR uj.objectKind IN $uj_kinds) "
-            f"AND {_live_clause('uj')} "
-            "RETURN uj.id",
-            params={"uj_kinds": uj_kind},
-        ).result_set
-        for (uj_id,) in rows:
-            if str(uj_id) not in linked:
+        for uj_id in _live_kind_ids(graph, uj_kind):
+            if uj_id not in linked:
                 violations.append({
                     "rule": "dangling_use_case_ref",
                     "kind": "userJourney",
@@ -447,21 +518,29 @@ def validate_chain_integrity(graph) -> list[dict]:
                            f"manifest-declared predicates: {', '.join(preds)}",
                 })
     else:
-        rows = graph.g.query(
-            "MATCH (uj) WHERE (uj:Point OR uj:Object) "
-            "AND (uj.pointKind IN $uj_kinds OR uj.objectKind IN $uj_kinds) "
-            f"AND {_live_clause('uj')} "
-            "AND uj.covered_use_cases IS NOT NULL AND uj.covered_use_cases <> '' "
-            "WITH uj, [r IN split(uj.covered_use_cases, ',') | trim(r)] AS refs "
-            "UNWIND refs AS ref "
-            "OPTIONAL MATCH (ucp:Point {uc_id: ref}) "
-            "WHERE ucp.pointKind IN $uc_kinds "
-            "OPTIONAL MATCH (uco:Object {uc_id: ref}) "
-            "WHERE uco.objectKind IN $uc_kinds "
-            "WITH uj, ref, ucp, uco WHERE ucp IS NULL AND uco IS NULL "
-            "RETURN uj.id, ref",
-            params={"uj_kinds": uj_kind, "uc_kinds": uc_kind},
-        ).result_set
+        seen_uj_refs: set[tuple[str, str]] = set()
+        rows = []
+        for label, prop in _LABEL_KIND_PAIRS:
+            leg_rows = _ro_query(
+                graph,
+                f"MATCH (uj:{label}) WHERE uj.{prop} IN $uj_kinds "
+                f"AND {_live_clause('uj')} "
+                "AND uj.covered_use_cases IS NOT NULL AND uj.covered_use_cases <> '' "
+                "WITH uj, [r IN split(uj.covered_use_cases, ',') | trim(r)] AS refs "
+                "UNWIND refs AS ref "
+                "OPTIONAL MATCH (ucp:Point {uc_id: ref}) "
+                "WHERE ucp.pointKind IN $uc_kinds "
+                "OPTIONAL MATCH (uco:Object {uc_id: ref}) "
+                "WHERE uco.objectKind IN $uc_kinds "
+                "WITH uj, ref, ucp, uco WHERE ucp IS NULL AND uco IS NULL "
+                "RETURN uj.id, ref",
+                params={"uj_kinds": uj_kind, "uc_kinds": uc_kind},
+            ).result_set
+            for uj_id, uc_ref in leg_rows:
+                pair = (str(uj_id), str(uc_ref))
+                if pair not in seen_uj_refs:
+                    seen_uj_refs.add(pair)
+                    rows.append((uj_id, uc_ref))
         for uj_id, uc_ref in rows:
             violations.append({
                 "rule": "dangling_use_case_ref",
@@ -482,15 +561,8 @@ def validate_chain_integrity(graph) -> list[dict]:
             wf_jtbd_rels, step_source="workflow", step_target="jobToBeDone")
         preds = sorted(set(fwd) | set(rev))
         linked = _linked_chain_ids(graph, wf_kind, jtbd_kind, fwd, rev)
-        rows = graph.g.query(
-            "MATCH (wf) WHERE (wf:Point OR wf:Object) "
-            "AND (wf.pointKind IN $wf_kinds OR wf.objectKind IN $wf_kinds) "
-            f"AND {_live_clause('wf')} "
-            "RETURN wf.id",
-            params={"wf_kinds": wf_kind},
-        ).result_set
-        for (wf_id,) in rows:
-            if str(wf_id) not in linked:
+        for wf_id in _live_kind_ids(graph, wf_kind):
+            if wf_id not in linked:
                 violations.append({
                     "rule": "dangling_jtbd_ref",
                     "kind": "workflow",
@@ -503,21 +575,29 @@ def validate_chain_integrity(graph) -> list[dict]:
                            f"manifest-declared predicates: {', '.join(preds)}",
                 })
     else:
-        rows = graph.g.query(
-            "MATCH (wf) WHERE (wf:Point OR wf:Object) "
-            "AND (wf.pointKind IN $wf_kinds OR wf.objectKind IN $wf_kinds) "
-            f"AND {_live_clause('wf')} "
-            "AND wf.enables_jtbd IS NOT NULL AND wf.enables_jtbd <> '' "
-            "WITH wf, [r IN split(wf.enables_jtbd, ',') | trim(r)] AS refs "
-            "UNWIND refs AS ref "
-            "OPTIONAL MATCH (jp:Point {jtbd_id: ref}) "
-            "WHERE jp.pointKind IN $jtbd_kinds "
-            "OPTIONAL MATCH (jo:Object {jtbd_id: ref}) "
-            "WHERE jo.objectKind IN $jtbd_kinds "
-            "WITH wf, ref, jp, jo WHERE jp IS NULL AND jo IS NULL "
-            "RETURN wf.id, ref",
-            params={"wf_kinds": wf_kind, "jtbd_kinds": jtbd_kind},
-        ).result_set
+        seen_wf_refs: set[tuple[str, str]] = set()
+        rows = []
+        for label, prop in _LABEL_KIND_PAIRS:
+            leg_rows = _ro_query(
+                graph,
+                f"MATCH (wf:{label}) WHERE wf.{prop} IN $wf_kinds "
+                f"AND {_live_clause('wf')} "
+                "AND wf.enables_jtbd IS NOT NULL AND wf.enables_jtbd <> '' "
+                "WITH wf, [r IN split(wf.enables_jtbd, ',') | trim(r)] AS refs "
+                "UNWIND refs AS ref "
+                "OPTIONAL MATCH (jp:Point {jtbd_id: ref}) "
+                "WHERE jp.pointKind IN $jtbd_kinds "
+                "OPTIONAL MATCH (jo:Object {jtbd_id: ref}) "
+                "WHERE jo.objectKind IN $jtbd_kinds "
+                "WITH wf, ref, jp, jo WHERE jp IS NULL AND jo IS NULL "
+                "RETURN wf.id, ref",
+                params={"wf_kinds": wf_kind, "jtbd_kinds": jtbd_kind},
+            ).result_set
+            for wf_id, jtbd_ref in leg_rows:
+                pair = (str(wf_id), str(jtbd_ref))
+                if pair not in seen_wf_refs:
+                    seen_wf_refs.add(pair)
+                    rows.append((wf_id, jtbd_ref))
         for wf_id, jtbd_ref in rows:
             violations.append({
                 "rule": "dangling_jtbd_ref",
@@ -541,15 +621,8 @@ def validate_chain_integrity(graph) -> list[dict]:
             req_wf_rels, step_source="requirement", step_target="workflow")
         preds = sorted(set(fwd) | set(rev))
         linked = _linked_chain_ids(graph, req_kind, wf_kind, fwd, rev)
-        rows = graph.g.query(
-            "MATCH (req) WHERE (req:Point OR req:Object) "
-            "AND (req.pointKind IN $req_kinds OR req.objectKind IN $req_kinds) "
-            f"AND {_live_clause('req')} "
-            "RETURN req.id",
-            params={"req_kinds": req_kind},
-        ).result_set
-        for (req_id,) in rows:
-            if str(req_id) not in linked:
+        for req_id in _live_kind_ids(graph, req_kind):
+            if req_id not in linked:
                 violations.append({
                     "rule": "dangling_workflow_ref",
                     "kind": "requirement",
@@ -562,10 +635,19 @@ def validate_chain_integrity(graph) -> list[dict]:
                            f"manifest-declared predicates: {', '.join(preds)}",
                 })
     else:
-        rows = graph.g.query(
-            _dangling_workflow_ref_query(),
-            params={"req_kinds": req_kind, "wf_kinds": wf_kind},
-        ).result_set
+        seen_req_refs: set[tuple[str, str]] = set()
+        rows = []
+        for leg_query in _dangling_workflow_ref_queries():
+            leg_rows = _ro_query(
+                graph,
+                leg_query,
+                params={"req_kinds": req_kind, "wf_kinds": wf_kind},
+            ).result_set
+            for req_id, wf_ref in leg_rows:
+                pair = (str(req_id), str(wf_ref))
+                if pair not in seen_req_refs:
+                    seen_req_refs.add(pair)
+                    rows.append((req_id, wf_ref))
         for req_id, wf_ref in rows:
             violations.append({
                 "rule": "dangling_workflow_ref",
@@ -577,9 +659,11 @@ def validate_chain_integrity(graph) -> list[dict]:
             })
 
     # 5. orphaned_draft — drafts with zero domain edges (#131).
-    for row in graph.g.query(
+    for row in _ro_query(
+        graph,
         "MATCH (n:Point {status:'draft'}) "
         "WHERE n.is_operator = false "
+        "WITH n "
         "OPTIONAL MATCH (n)-[r]-() "
         "WHERE NOT type(r) IN ['HAS_KIND', 'HAS_GENRE'] "
         "WITH n, count(r) AS deg "
@@ -939,7 +1023,8 @@ def validate_portfolio_shape(graph) -> list[dict]:
         # (`portfolio:allocationTarget` keeps its capital) — a case-sensitive
         # `IN` over lowercased forms would miss the namespaced spelling
         # entirely, which is the wider half of the same blindness.
-        rows = graph.g.query(
+        rows = _ro_query(
+            graph,
             "MATCH (o:Object) WHERE toLower(o.objectKind) IN $kinds "
             "AND o.status IS NOT NULL "
             "RETURN o.id, o.objectKind, o.name, o.status",
@@ -999,8 +1084,10 @@ def validate_portfolio_shape(graph) -> list[dict]:
     # ``_admitted_kind_forms``) — a false CLEAN on the rule's own purpose — and
     # misses a position stored under the bare ``investment``, which would flag a
     # correctly-wired mark as an orphan. Same seam, same widening as rule 1.
-    rows = graph.g.query(
+    rows = _ro_query(
+        graph,
         "MATCH (e:Event) WHERE toLower(e.eventKind) IN $mark_forms "
+        "WITH e "
         "OPTIONAL MATCH (e)-[:aboutObject]->(o1:Object) "
         "WHERE toLower(o1.objectKind) IN $position_forms "
         "OPTIONAL MATCH (e)-[:INPUT]->(op:Point {label: $rel})"
