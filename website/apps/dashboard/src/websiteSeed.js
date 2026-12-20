@@ -179,10 +179,15 @@ export async function seedWebsite({
   if (!res.ok) throw seedError(data, res.status)
   // Synchronous preview (legacy shape) — return immediately.
   if (data && Array.isArray(data.seeded_pages)) return data
-  const statusUrl =
+  const rawStatusUrl =
     (data && data.status_url) ||
     (data && data.job_id ? `${WEBSITE_SEED_ENDPOINT}/${data.job_id}` : null)
-  if (!statusUrl) return data
+  if (!rawStatusUrl) return data
+  let statusUrl = rawStatusUrl
+  if (orgId && !/[?&]org_id=/.test(statusUrl)) {
+    const sep = statusUrl.includes('?') ? '&' : '?'
+    statusUrl = `${statusUrl}${sep}org_id=${encodeURIComponent(String(orgId))}`
+  }
   const startedAt = Date.now()
   while (true) {
     if (Date.now() - startedAt > pollTimeoutMs) {

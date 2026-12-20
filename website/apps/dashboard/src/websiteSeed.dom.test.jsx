@@ -67,7 +67,7 @@ describe('WebsiteSeedStep', () => {
     }, 202))
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
     const [pollUrl, pollInit] = fetchMock.mock.calls[1]
-    expect(pollUrl).toBe('/api/v1/onboarding/seed-website/job-1')
+    expect(pollUrl).toBe('/api/v1/onboarding/seed-website/job-1?org_id=org-1')
     expect(pollInit.method).toBe('GET')
     await waitFor(() => expect(
       screen.getByText(

@@ -583,7 +583,7 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     assert response.status_code == 202, response.text
     started = response.json()
     assert started["status"] == "started"
-    assert started["status_url"] == f"/v1/onboarding/seed-website/{started['job_id']}"
+    assert started["status_url"] == f"/v1/onboarding/seed-website/{started['job_id']}?org_id=team-seed-001"
     body = _poll_seed_job(client, started["job_id"]).json()["result"]
     assert calls == ["https://example.com/"]
     assert body["spine_path"] == "/map/spine"
@@ -595,4 +595,55 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
         "products", "segments", "pain_points", "features",
     }
     assert isinstance(body["warnings"], list)
+
+    # Cross-org polling must fail closed with 404.
+    _org_state["org"] = {**_base_org(), "org_id": "team-other-999"}
+    cross_org = client.get(started["status_url"])
+    assert cross_org.status_code == 404
+
+
+def test_reseed_does_not_over_meter_written_entities(tmp_path, monkeypatch):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+
+    def _fake_fetch(url, **_kwargs):
+        return di.FetchedDocument(
+            url=url,
+            requested_url=url,
+            content=HOMEPAGE_HTML,
+            content_type="text/html; charset=utf-8",
+        )
+
+    monkeypatch.setattr(di, "fetch_document", _fake_fetch)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "reseed.db"))
+    try:
+        pages, crawl_warnings = seed.crawl_website_pages(url="https://example.com/", max_pages=1)
+        first_stats: dict = {}
+        first = seed.ingest_crawled_pages(
+            sdk,
+            pages,
+            initial_warnings=crawl_warnings,
+            stats_out=first_stats,
+        )
+        assert first["counts"]["total_entities"] == 4
+        assert first_stats["pages_written"] == 1
+        assert first_stats["entities_written"] > 0
+
+        second_stats: dict = {}
+        second = seed.ingest_crawled_pages(
+            sdk,
+            pages,
+            initial_warnings=crawl_warnings,
+            stats_out=second_stats,
+        )
+        assert second["counts"]["total_entities"] == 4
+        assert second_stats["pages_written"] == 0
+        assert second_stats["entities_written"] == 0
+
+        # Merging two pages that reference the same entities deduplicates counts.
+        merged = seed.merge_page_results([first, second])
+        assert merged["counts"]["total_entities"] == 4
+        assert merged["counts"]["products"] == 1
+    finally:
+        sdk.close()
 

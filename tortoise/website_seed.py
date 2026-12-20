@@ -711,12 +711,22 @@ def merge_page_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     warnings: list[str] = []
     for result in results:
         seeded_pages.extend(result.get("seeded_pages") or ())
+        overlap_counts: dict[str, int] = {}
         for entity in result.get("entities") or ():
-            if entity.get("id"):
-                entities_by_id.setdefault(entity["id"], entity)
+            eid = entity.get("id")
+            if not eid:
+                continue
+            if eid in entities_by_id:
+                bucket = str(entity.get("bucket") or "")
+                if bucket in counts:
+                    overlap_counts[bucket] = overlap_counts.get(bucket, 0) + 1
+            else:
+                entities_by_id[eid] = entity
         page_counts = result.get("counts") or {}
         for key in counts:
-            counts[key] += int(page_counts.get(key) or 0)
+            added = int(page_counts.get(key) or 0) - overlap_counts.get(key, 0)
+            if added > 0:
+                counts[key] += added
         warnings.extend(str(w) for w in (result.get("warnings") or ()))
     return {
         "seeded_pages": seeded_pages,

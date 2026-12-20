@@ -14,6 +14,7 @@ import logging
 import secrets
 import time
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
@@ -317,7 +318,8 @@ async def seed_onboarding_website(
 
     now = time.time()
     _prune_jobs(now)
-    active = _active_job_for_org(scoped_org["org_id"], now)
+    org_id = str(scoped_org["org_id"])
+    active = _active_job_for_org(org_id, now)
     if active is not None:
         job_id = str(active["job_id"])
         return JSONResponse(
@@ -325,7 +327,7 @@ async def seed_onboarding_website(
             content={
                 "job_id": job_id,
                 "status": "started",
-                "status_url": f"/v1/onboarding/seed-website/{job_id}",
+                "status_url": f"/v1/onboarding/seed-website/{job_id}?org_id={quote(org_id, safe='')}",
             },
         )
     active_count = sum(
@@ -366,7 +368,7 @@ async def seed_onboarding_website(
         content={
             "job_id": job_id,
             "status": "started",
-            "status_url": f"/v1/onboarding/seed-website/{job_id}",
+            "status_url": f"/v1/onboarding/seed-website/{job_id}?org_id={quote(org_id, safe='')}",
         },
     )
 

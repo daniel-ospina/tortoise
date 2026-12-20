@@ -71,7 +71,7 @@ test('seedWebsite posts the payload, polls the job, and returns the preview', as
     extra_urls: ['https://acme.com/pricing'],
     max_pages: 3,
   })
-  assert.equal(calls[1].url, '/api/v1/onboarding/seed-website/job_1')
+  assert.equal(calls[1].url, '/api/v1/onboarding/seed-website/job_1?org_id=org_1')
   assert.equal(calls[1].init.method, 'GET')
 })
 
