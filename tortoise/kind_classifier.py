@@ -336,11 +336,28 @@ class KindClassifier:
                         and vec_dim is not None and vec_dim != idx_dim):
                     import tortoise.kind_index as ki
                     try:
-                        self.index = ki.KindIndex.build(
-                            self.index._spec_of(),
-                            encoder=ki._DefaultEncoder(force_degraded=True),
-                            persist=False)
+                        self.index = ki.build_degraded_index(
+                            self.index._spec_of())
                         self._restrict_cache.clear()
+                        vectors, _degraded = self.encoder.encode(
+                            [str(item["text"])])
+                    except Exception:
+                        pass
+            elif (not _degraded and self.index.degraded
+                    and getattr(self.index, "degraded", False)):
+                from tortoise import embed_seam
+                try:
+                    vec_dim = len(vectors[0])
+                    idx_dim = len(self.index.vectors[0])
+                except Exception:
+                    vec_dim = idx_dim = None
+                if (embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS
+                        and vec_dim is not None and vec_dim != idx_dim):
+                    try:
+                        restored = self._build_index(None)
+                        if restored is not None and not restored.degraded:
+                            self.index = restored
+                            self._restrict_cache.clear()
                     except Exception:
                         pass
             try:

@@ -935,7 +935,9 @@ def _encode_query(query: str, snap: dict):
         if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
             try:
                 import numpy as np
-                vec = embed_seam.encode_query(query)
+                vec = embed_seam.encode_query(
+                    query,
+                    max_wait_s=embed_seam.resolve_query_embed_budget_s())
                 if vec is None:
                     return None
                 arr = np.asarray(vec, dtype=np.float64)

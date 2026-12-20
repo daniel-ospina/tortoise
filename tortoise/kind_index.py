@@ -256,6 +256,20 @@ class _DefaultEncoder:
             return _TFIDF.transform(texts).toarray(), True
 
 
+def build_degraded_index(spec: dict) -> KindIndex:
+    """Build a fresh TF-IDF kind index fitted on the SPEC texts (#17024).
+
+    Resets the shared vectorizer so the degraded index's vocabulary is the
+    kind-spec vocabulary rather than whatever single item happened to be
+    encoded first, and never persists/memoizes the degraded build.
+    """
+    global _TFIDF
+    with _TFIDF_LOCK:
+        _TFIDF = None
+    return KindIndex.build(
+        spec, encoder=_DefaultEncoder(force_degraded=True), persist=False)
+
+
 class KindIndex:
     """The kind → embedding matrix + metadata for the classifier.
 

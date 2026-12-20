@@ -1601,11 +1601,13 @@ def test_fallback_snapshot_uses_seam_when_not_inprocess(monkeypatch):
     assert snap["model_id"] == "seam:external"
     assert snap["doc_vecs"].shape == (1, 2)
 
-    monkeypatch.setattr(embed_seam, "encode_query", lambda query: [1.0, 0.0])
+    monkeypatch.setattr(
+        embed_seam, "encode_query", lambda query, **kw: [1.0, 0.0])
     qv = fs._encode_query("query", snap)
     assert np.allclose(qv, [1.0, 0.0])
 
-    monkeypatch.setattr(embed_seam, "encode_query", lambda query: None)
+    monkeypatch.setattr(
+        embed_seam, "encode_query", lambda query, **kw: None)
     assert fs._encode_query("query", snap) is None
 
 
@@ -1616,18 +1618,23 @@ def test_read_paths_use_query_backing_even_when_write_lane_is_inprocess(
     _forbid_local_model(monkeypatch)
     calls: list[list[str]] = []
 
+    timeouts: list[float] = []
+
     class _ReadBacking:
         name = "external"
 
         def encode(self, texts, *, timeout_s=None):
             calls.append(list(texts))
+            timeouts.append(timeout_s)
             return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr(embed_seam, "active_backing", lambda: _ReadBacking())
-    vecs, degraded = embeddings._encode(["alpha", "beta"])
+    with embed_seam.query_encode_budget(0.4):
+        vecs, degraded = embeddings._encode(["alpha", "beta"])
     assert vecs.shape == (2, 2)
     assert degraded is False
     assert calls == [["alpha", "beta"]]
+    assert timeouts and timeouts[0] <= 0.4
 
 
 def test_search_points_external_backing_honors_armed_refusal(monkeypatch):
@@ -1643,3 +1650,38 @@ def test_search_points_external_backing_honors_armed_refusal(monkeypatch):
     with pytest.raises(EmbedderUnavailableError):
         embeddings.search_points(
             "query", [{"id": "p1", "content": "alpha"}])
+
+
+def test_kind_classifier_rebuilds_spec_fitted_degraded_index(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+    from tortoise.kind_classifier import KindClassifier
+
+    spec = {
+        "core:Event": {"text": "meeting event schedule", "section": "events"},
+        "core:Project": {"text": "project ticket workflow", "section": "objects"},
+    }
+    monkeypatch.setattr(ki, "_TFIDF", None)
+
+    class _GoodEncoder:
+        def encode(self, texts):
+            return np.asarray(
+                [[1.0, 0.0, 0.0, 0.0] if "event" in t
+                 else [0.0, 1.0, 0.0, 0.0] for t in texts]), False
+
+    good_index = ki.KindIndex.build(spec, encoder=_GoodEncoder(), persist=False)
+
+    def _remote_down(texts, **kw):
+        raise RuntimeError("cloudflare down")
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _remote_down)
+    clf = KindClassifier(
+        index=good_index, encoder=ki._DefaultEncoder(), model=None,
+        llm_tail=False)
+    out = clf.classify_items(
+        [{"id": "e1", "type": "event", "text": "meeting event schedule"}])
+    assert out["stats"]["classify_errors"] == 0
+    assert out["assignments"]["e1"]["kind"] == "core:Event"
+    assert out["assignments"]["e1"]["mode"] == "knn"

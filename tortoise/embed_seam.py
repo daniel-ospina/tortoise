@@ -3947,7 +3947,8 @@ def _encode_texts_direct_write(
 
 def encode_read_texts(
         texts: Sequence[str], *,
-        timeout_s: float | None = None) -> list[list[float]] | None:
+        timeout_s: float | None = None,
+        max_wait_s: float | None = None) -> list[list[float]] | None:
     """Encode a READ-lane batch through the configured QUERY backing (#17024).
 
     Read-side callers (kind index/classifier, embeddings batch/search, fallback
@@ -3961,6 +3962,15 @@ def encode_read_texts(
         return []
     backing = active_backing()
     budget = resolve_timeout_s() if timeout_s is None else timeout_s
+    effective_max_wait = (
+        max_wait_s if max_wait_s is not None
+        else _QUERY_ENCODE_MAX_WAIT_S.get())
+    if effective_max_wait is None:
+        effective_max_wait = resolve_query_embed_budget_s()
+    if effective_max_wait <= 0.0:
+        raise QueryEmbedBudgetExceeded(
+            "embed seam: read batch has no remaining encode budget")
+    budget = min(budget, max(0.05, float(effective_max_wait)))
     try:
         rows = backing.encode(incoming, timeout_s=budget)
     except Exception as exc:
