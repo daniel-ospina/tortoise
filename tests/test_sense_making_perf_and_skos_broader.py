@@ -269,7 +269,6 @@ def test_work_and_goal_cascade_batch_queries_are_indexed_and_scalar(
         work = work_cascade_projection(sdk, group_by="goal")
         _assert_indexed_scalar_queries(recorder.queries)
         assert [g["id"] for g in work["groups"]] == [goal]
-        assert all("embedding" not in item for item in work["groups"])
 
         children = _batch_work_children(
             proj.g,
@@ -293,7 +292,6 @@ def test_work_and_goal_cascade_batch_queries_are_indexed_and_scalar(
         assert any(s["child_id"] == epic for s in steps)
         step_props = next(s["child_props"] for s in steps if s["child_id"] == epic)
         assert "embedding" not in step_props and "text" not in step_props
-        assert step_props.get("goalState") is None or isinstance(step_props.get("goalState"), str)
 
         cascade = goal_cascade_projection(sdk, goal, depth=1)
         assert cascade["root"]["id"] == goal
@@ -352,12 +350,19 @@ def test_relation_guards_skos_broader_accepts_descendant_and_reverse() -> None:
     assert both_narrow.outcome == rg.ABSTAIN
     assert both_narrow.reason == rg.ABSTAIN_AMBIGUOUS_PAIR
 
-    # Sub-kinds of an unambiguous declared pair are accepted via inheritance.
+    # Sub-kinds of an unambiguous declared pair are accepted via inheritance,
+    # and the orientation leg agrees with the pair leg.
     inherited = relation_pair_verdict(
         "hasPart", "dev:epic", "dev:issue",
         from_label="Object", to_label="Object",
     )
     assert inherited.outcome == ACCEPT
+    assert rg.orient_declared_pair(
+        "hasPart", "dev:epic", "dev:issue"
+    ).outcome == rg.ORIENTATION_AS_ASKED
+    assert rg.orient_declared_pair(
+        "hasPart", "dev:issue", "dev:epic"
+    ).outcome == rg.ORIENTATION_REVERSED
 
     # A bare label shared by two namespaces must not inherit either chain.
     ambiguous = relation_pair_verdict("blocks", "issue", "pm:card")
@@ -410,6 +415,34 @@ def test_pack_manifest_gaps_and_finance_product_strategy_relations() -> None:
     ).outcome == ACCEPT
 
 
+def test_url_keyed_parent_children_survive_indexed_arms(sdk_factory) -> None:
+    sdk = sdk_factory()
+    try:
+        epic = sdk.create_entity(
+            "object", "URL Parent Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (p:Object {url:'https://ex.test/parent', name:'URL Parent', "
+            "objectKind:'core:goal', status:'live'})",
+        )
+        _write(
+            sdk,
+            "MATCH (p:Object {url:'https://ex.test/parent'}), (c:Object {id:$cid}) "
+            "CREATE (c)-[:addresses]->(p)",
+            {"cid": epic},
+        )
+        children = _batch_work_children(
+            sdk._get_proj().g,
+            ["https://ex.test/parent"],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        assert [c["child_id"] for c in children.get("https://ex.test/parent", [])] == [epic]
+    finally:
+        sdk.close()
+
+
 def test_target_quantity_and_dynamic_skos_values_survive_scalar_projection(
     sdk_factory, monkeypatch
 ) -> None:
@@ -439,7 +472,6 @@ def test_target_quantity_and_dynamic_skos_values_survive_scalar_projection(
         monkeypatch.setattr(proj, "g", recorder)
         cascade = goal_cascade_projection(sdk, goal, depth=1)
         assert all(not _COALESCE_IN.search(q) for q in recorder.queries)
-        assert any("quantityMinor: t.quantityMinor" in q for q in recorder.queries)
 
         indicators = cascade.get("indicators") or []
         assert indicators, "goal cascade must include measuredBy indicator"

@@ -492,7 +492,8 @@ def _meaning_orientation_outcome(predicate: object, semantics: object,
         if not pairs:
             return None
         verdict = orient_declared_pair(
-            predicate, src_kind, dst_kind, declared={predicate: pairs})
+            predicate, src_kind, dst_kind, declared={predicate: pairs},
+            inherit_skos_broader=True)
         if verdict.outcome in (ORIENTATION_AS_ASKED, ORIENTATION_REVERSED):
             return verdict.outcome
         return None
@@ -931,7 +932,8 @@ def _declared_orientation(predicate: str, src_kind: str | None,
         )
 
         verdict = orient_declared_pair(
-            predicate, src_kind, dst_kind, declared=declared)
+            predicate, src_kind, dst_kind, declared=declared,
+            inherit_skos_broader=True)
         if verdict.outcome == ORIENTATION_REVERSED:
             return verdict.payload
         # #15674 — the MEANING's declared pairs (mirroring `ownedBy`). A

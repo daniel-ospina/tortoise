@@ -698,15 +698,19 @@ def _skos_broader_ancestors(kind: str) -> frozenset[str]:
         if cache is None or not isinstance(kind, str) or not kind.strip():
             return frozenset()
         kind_l = kind.strip().lower()
+
+        def _live(rec: object) -> bool:
+            return getattr(rec, "status", "live") == "live"
+
         candidates = [
             rec for rec in cache._concepts.values()
-            if str(rec.slug).lower() == kind_l
+            if str(rec.slug).lower() == kind_l and _live(rec)
         ]
         if not candidates and ":" not in kind_l:
             core_l = f"core:{kind_l}"
             candidates = [
                 rec for rec in cache._concepts.values()
-                if str(rec.slug).lower() == core_l
+                if str(rec.slug).lower() == core_l and _live(rec)
             ]
         if not candidates:
             try:
@@ -720,6 +724,10 @@ def _skos_broader_ancestors(kind: str) -> frozenset[str]:
             # ambiguity abstention, so only an unambiguous hit contributes.
             unique = {str(r.id): r for r in pool}
             candidates = [next(iter(unique.values()))] if len(unique) == 1 else []
+        unique_slug = {str(r.id): r for r in candidates}
+        candidates = (
+            [next(iter(unique_slug.values()))] if len(unique_slug) == 1 else []
+        )
         out: set[str] = set()
         seen: set[str] = set()
         stack = [rec.id for rec in candidates]
@@ -1315,6 +1323,7 @@ def orient_declared_pair(
     from_label: str | None = None,
     to_label: str | None = None,
     declared: dict[str, tuple[tuple[str, str], ...]] | None = None,
+    inherit_skos_broader: bool | None = None,
 ) -> OrientationVerdict:
     """Which side each end belongs on, per the packs' declared pairs.
 
@@ -1337,6 +1346,10 @@ def orient_declared_pair(
     raw_predicate = predicate.strip() if isinstance(predicate, str) else ""
     if not raw_predicate:
         return _orientation_abstain(ABSTAIN_NO_PREDICATE, "", from_kind, to_kind)
+    use_skos_broader = (
+        declared is None if inherit_skos_broader is None
+        else bool(inherit_skos_broader)
+    )
     if declared is None:
         declared = declared_relation_pairs()
     if declared is None:
@@ -1357,9 +1370,16 @@ def orient_declared_pair(
             ABSTAIN_NO_DECLARED_PAIR, canonical, from_kind, to_kind)
 
     declared_for = [{"fromKind": one, "toKind": two} for one, two in pairs]
+    from_ancestors: frozenset[str] = (
+        _skos_broader_ancestors(from_kind) if use_skos_broader else frozenset()
+    )
+    to_ancestors: frozenset[str] = (
+        _skos_broader_ancestors(to_kind) if use_skos_broader else frozenset()
+    )
     # (1) the exact pair, in either orientation — the strongest evidence there is.
     matched, ambiguous = _pair_matches(
-        pairs, from_kind, to_kind, from_label, to_label)
+        pairs, from_kind, to_kind, from_label, to_label,
+        from_ancestors=from_ancestors, to_ancestors=to_ancestors)
     if ambiguous:
         return _orientation_abstain(
             ABSTAIN_AMBIGUOUS_PAIR, canonical, from_kind, to_kind)
@@ -1368,7 +1388,8 @@ def orient_declared_pair(
                                   predicate=canonical, from_kind=from_kind,
                                   to_kind=to_kind, reason="declared-pair")
     reverse_match, reverse_ambiguous = _pair_matches(
-        pairs, to_kind, from_kind, to_label, from_label)
+        pairs, to_kind, from_kind, to_label, from_label,
+        from_ancestors=to_ancestors, to_ancestors=from_ancestors)
     if reverse_ambiguous:
         return _orientation_abstain(
             ABSTAIN_AMBIGUOUS_PAIR, canonical, from_kind, to_kind)

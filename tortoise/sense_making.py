@@ -344,12 +344,11 @@ def _projection_layer_groups(
 
 
 def _layer_prop_arms(label: str) -> tuple[str, ...]:
-    """Indexed id properties for a layer (Source/Document also key by url)."""
-    if label in ("Source", "Document"):
-        return ("id", "url")
+    """Identity properties for a layer: any node may key by id or url, and an
+    Event may key by eventId."""
     if label == "Event":
-        return ("id", "eventId")
-    return ("id",)
+        return ("id", "eventId", "url")
+    return ("id", "url")
 
 # Approved canonical plain-language edge labels (ONTOLOGY §8; never `opposes` or `challenges`).
 _EDGE_DISPLAY_LABELS: dict[tuple[str, str | None], str] = {
@@ -7326,12 +7325,14 @@ def business_spine_projection(
         nbr_arms: list[str] = []
         page_groups = _projection_layer_groups(page_cards)
         nbr_params = {_layer_id_param(label): ids for label, ids in page_groups.items()}
+        nbr_params["page_ids"] = page_ids
         for label in page_groups:
             param = _layer_id_param(label)
             for prop in _layer_prop_arms(label):
                 nbr_arms.append(
                     f"UNWIND ${param} AS aid MATCH (a:{label} {{{prop}: aid}})-[r]-(b) "
-                    "WHERE coalesce(b.id, b.eventId, b.url) IS NOT NULL "
+                    "WHERE (b.id IN $page_ids OR b.eventId IN $page_ids "
+                    "OR b.url IN $page_ids) "
                     f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                     "RETURN DISTINCT aid AS aid, coalesce(b.id, b.eventId, b.url) AS bid"
                 )

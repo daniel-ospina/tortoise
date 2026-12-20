@@ -1464,8 +1464,8 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     relation unemittable, and they are named by the declarations themselves — so
     the closure is taken over THOSE. Measured over the real catalog, the
     fixpoint leaves every story narrow and leaves ZERO half-offered relations
-    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 0-32 of the 50 shipped kinds
-    across all 53 trigger entries (51 distinct words), i.e. never the all-packs set. ⛔ The range's 0 is
+    AMONG THE ENDPOINTS THE BRIEF CARRIES — measured 0-35 of the 53 shipped kinds
+    across all trigger entries, i.e. never the all-packs set. ⛔ The range's 0 is
     deliberate (#14936): a story whose only trigger match is a namespace that
     contributes NO pack kind (`agent-ops`, whose `rule` became core) selects
     nothing rather than widening to the catalog — see the fallback below, which
