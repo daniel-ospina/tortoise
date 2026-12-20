@@ -1775,22 +1775,16 @@ class ExternalBacking:
             return {"model": model, "texts": list(texts)}
         if fmt == "openai":
             return {"model": model, "input": list(texts)}
-        try:
-            from .embeddings import _truncate_for_embedding
-        except Exception:  # pragma: no cover — lazy import guard
-            def _truncate_for_embedding(content: str, max_tokens: int) -> str:
-                return " ".join(content.split()[:max_tokens])
-
         # Cloudflare Workers AI validates every string in the batch: an empty
-        # text or a >512-token text would 400 the whole request.
+        # text or a >512-token text would 400 the whole request. Bound the work
+        # with a char slice + maxsplit so a huge unspaced string is never split
+        # in full.
         cleaned: list[str] = []
         for raw in texts:
-            text = str(raw)
-            if not text or not text.strip():
-                cleaned.append(" ")
-                continue
-            truncated = _truncate_for_embedding(text, 512)
-            cleaned.append(truncated if truncated and truncated.strip() else " ")
+            s = str(raw)[:4096]
+            words = s.split(None, 350)[:350]
+            truncated = " ".join(words)[:1800]
+            cleaned.append(truncated if truncated.strip() else " ")
         body: dict[str, Any] = {"text": cleaned}
         pooling = self._pooling()
         if pooling not in ("none", "default"):
@@ -1963,13 +1957,13 @@ def _external_vector(row: Any, index: int, shape: str) -> list[float]:
             f"{type(row).__name__}, not a list of numbers")
     vector: list[float] = []
     for x in row:
-        if isinstance(x, bool):
+        if isinstance(x, bool) or not isinstance(x, (int, float)):
             raise ValueError(
                 f"external embedding answer's {shape}[{index}] contains a "
-                f"bool, not a number")
+                f"{type(x).__name__}, not a number")
         try:
             value = float(x)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(
                 f"external embedding answer's {shape}[{index}] is not a list "
                 f"of numbers: {exc}") from exc
@@ -4077,8 +4071,10 @@ def encode_read_texts(
         effective_max_wait = resolve_query_embed_budget_s()
     if effective_max_wait is not None:
         if effective_max_wait <= 0.0:
-            raise QueryEmbedBudgetExceeded(
+            exc = QueryEmbedBudgetExceeded(
                 "embed seam: read batch has no remaining encode budget")
+            _note_decline(exc)
+            raise exc
         budget = min(budget, max(0.05, float(effective_max_wait)))
     _begin_direct_write()
     backing = None
@@ -4098,6 +4094,13 @@ def encode_read_texts(
             try:
                 rows = backing.encode(incoming, timeout_s=budget)
             except BaseException as exc:
+                if (effective_max_wait is not None
+                        and isinstance(exc, TimeoutError)
+                        and not isinstance(exc, QueryEmbedBudgetExceeded)):
+                    wrapped = QueryEmbedBudgetExceeded(
+                        f"embed seam: read batch exceeded {budget:.2f}s budget")
+                    _note_decline(wrapped)
+                    raise wrapped from exc
                 _note_decline(exc)
                 raise
         else:
@@ -4110,8 +4113,8 @@ def encode_read_texts(
                 except BaseException as exc:  # propagated below
                     outcome["error"] = exc
                 finally:
-                    finished.set()
                     _end_direct_write(backing)
+                    finished.set()
 
             # Wall-clock bound: a worker backing spends its 600 s startup wait
             # inside encode() before honoring timeout_s, so waiting on the call
@@ -4127,13 +4130,23 @@ def encode_read_texts(
                 _note_decline(exc)
                 raise exc
             if "error" in outcome:
-                _note_decline(outcome["error"])
-                raise outcome["error"]
+                exc = outcome["error"]
+                if (effective_max_wait is not None
+                        and isinstance(exc, TimeoutError)
+                        and not isinstance(exc, QueryEmbedBudgetExceeded)):
+                    wrapped = QueryEmbedBudgetExceeded(
+                        f"embed seam: read batch exceeded {budget:.2f}s budget")
+                    _note_decline(wrapped)
+                    raise wrapped from exc
+                _note_decline(exc)
+                raise exc
             rows = outcome.get("rows")
         if rows is not None and len(rows) != len(incoming):
-            raise ValueError(
+            exc = ValueError(
                 f"backing {getattr(backing, 'name', '?')!r} returned "
                 f"{len(rows)} row(s) for {len(incoming)} text(s)")
+            _note_decline(exc)
+            raise exc
         return rows
     finally:
         if bound and not handoff:

@@ -941,9 +941,11 @@ def _encode_query(query: str, snap: dict):
         if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
             try:
                 import numpy as np
-                vec = embed_seam.encode_query(
-                    query,
-                    max_wait_s=embed_seam.resolve_query_embed_budget_s())
+                budget = embed_seam.resolve_query_embed_budget_s()
+                ctx_wait = embed_seam._QUERY_ENCODE_MAX_WAIT_S.get()
+                if ctx_wait is not None:
+                    budget = min(budget, float(ctx_wait))
+                vec = embed_seam.encode_query(query, max_wait_s=budget)
                 if vec is None:
                     return None
                 arr = np.asarray(vec, dtype=np.float64)

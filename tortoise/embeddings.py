@@ -2858,7 +2858,8 @@ def _encode(texts: list[str]) -> tuple[np.ndarray, bool]:
         return np.zeros((0, 0)), False
     if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
         try:
-            vecs = embed_seam.encode_read_texts(texts)
+            vecs = embed_seam.encode_read_texts(
+                texts, timeout_s=embed_seam.resolve_timeout_s())
             if (vecs is not None and len(vecs) == len(texts)
                     and all(row is not None for row in vecs)):
                 arr = np.asarray(vecs, dtype=np.float64)

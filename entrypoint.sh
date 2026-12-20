@@ -436,7 +436,7 @@ _prewarm_embedder() {
     local _flag="${TORTOISE_EMBEDDER_WARMUP:-}"
     _flag="${_flag#"${_flag%%[![:space:]]*}"}"
     _flag="${_flag%"${_flag##*[![:space:]]}"}"
-    case "${_flag,,}" in
+    case "$(printf '%s' "$_flag" | tr '[:upper:]' '[:lower:]')" in
         0|false|no|off)
             # ⛔ #13674 review F3: this switch gates the WARM-UP only
             # (`start_warm_up` / `warm_up` / the hosted lifespan pre-warm).
@@ -457,7 +457,7 @@ _prewarm_embedder() {
     local _backing="${TORTOISE_EMBED_BACKING:-}"
     _backing="${_backing#"${_backing%%[![:space:]]*}"}"
     _backing="${_backing%"${_backing##*[![:space:]]}"}"
-    if [ "${_backing,,}" = "external" ]; then
+    if [ "$(printf '%s' "$_backing" | tr '[:upper:]' '[:lower:]')" = "external" ]; then
         echo "tortoise: embedder boot pre-warm SKIPPED (TORTOISE_EMBED_BACKING=${TORTOISE_EMBED_BACKING}) — the external embed backing serves requests; the in-process model is not needed"
         return 0
     fi

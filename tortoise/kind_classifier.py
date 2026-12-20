@@ -73,7 +73,7 @@ UNCLASSIFIED = "unclassified"
 def _default_encoder():
     from tortoise.kind_index import _DefaultEncoder
 
-    return _DefaultEncoder()
+    return _DefaultEncoder(local_degrade=True)
 
 
 def _bounded_cost(value: object) -> float | None:
@@ -341,8 +341,6 @@ class KindClassifier:
                                 installed_namespaces=self._installed_namespaces)
                         self.index = rebuilt
                         self._restrict_cache.clear()
-                        vectors = self.index.encode_degraded(
-                            [str(item["text"])])
                         _degraded = True
                     except Exception:
                         pass

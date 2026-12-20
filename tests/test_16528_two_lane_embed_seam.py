@@ -2141,4 +2141,148 @@ def test_external_backing_cloudflare_sanitizes_empty_and_oversized_texts(
     sent = calls[-1]["text"]
     assert sent[0] == " "
     assert sent[1] == " "
-    assert len(sent[2].split()) == 512
+    assert len(sent[2].split()) == 350
+    assert len(sent[2]) <= 1800
+
+
+def test_default_encoder_punctuation_only_does_not_poison_global_tfidf(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+    from tortoise.kind_classifier import KindClassifier
+
+    def _remote_down(texts, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _remote_down)
+    monkeypatch.setattr(ki, "_TFIDF", None)
+
+    vectors, degraded = ki._DefaultEncoder().encode(["---"])
+    assert degraded is True
+    assert vectors.shape == (1, 1)
+    assert ki._TFIDF is None
+    vectors, degraded = ki._DefaultEncoder().encode(
+        ["meeting event schedule"])
+    assert degraded is True
+    assert ki._TFIDF is not None
+    assert ki._TFIDF.transform(["meeting event schedule"]).shape[0] == 1
+
+    spec = {
+        "core:Event": {"text": "meeting event schedule", "section": "events"},
+        "core:Project": {"text": "project ticket workflow", "section": "objects"},
+    }
+
+    class _GoodEncoder:
+        def encode(self, texts):
+            return np.asarray(
+                [[1.0, 0.0] if "event" in t else [0.0, 1.0]
+                 for t in texts]), False
+
+    good_index = ki.KindIndex.build(spec, encoder=_GoodEncoder(), persist=False)
+    clf = KindClassifier(
+        index=good_index, encoder=ki._DefaultEncoder(), model=None,
+        llm_tail=False)
+    out = clf.classify_items(
+        [{"id": "e1", "type": "event", "text": "meeting event schedule"}])
+    assert clf.index.degraded is True
+    assert out["stats"]["classify_errors"] == 0
+    assert out["assignments"]["e1"]["kind"] == "core:Event"
+
+
+def test_encode_read_texts_wraps_external_timeout_as_budget_exceeded(
+        monkeypatch):
+    class _TimingOutExternal(embed_seam.ExternalBacking):
+        def encode(self, texts, *, timeout_s=None):
+            raise TimeoutError("external embedding batch deadline exceeded")
+
+    backing = _TimingOutExternal()
+    monkeypatch.setattr(embed_seam, "active_backing", lambda: backing)
+    with pytest.raises(embed_seam.QueryEmbedBudgetExceeded):
+        embed_seam.encode_read_texts(["a"], max_wait_s=0.5)
+    decline = embed_seam.seam_status()["last_decline"]
+    assert decline is not None
+    assert "QueryEmbedBudgetExceeded" in decline
+    assert embed_seam._direct_writes_busy([backing]) is False
+
+
+def test_external_backing_cloudflare_truncates_unspaced_text(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "cloudflare")
+    calls = _install_fake_urlopen(
+        monkeypatch,
+        lambda n, request, timeout: _FakeHTTPResponse(
+            {"result": {"data": [[1.0, 2.0], [1.0, 2.0]]}}))
+    assert embed_seam.ExternalBacking().encode(
+        ["", "x" * 3000]) == [[1.0, 2.0], [1.0, 2.0]]
+    sent = calls[-1]["text"]
+    assert sent[0] == " "
+    assert 0 < len(sent[1]) <= 1800
+
+
+@pytest.mark.parametrize("row", [["1.0", 2.0], [10**400, 2.0]])
+def test_external_vector_rejects_strings_and_overflow(row):
+    with pytest.raises(ValueError):
+        embed_seam._external_vector(row, 0, "vectors")
+
+
+def test_kind_index_build_never_persists_degraded_and_encodes_edge_texts(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+
+    spec = {
+        "core:Event": {"text": "meeting event schedule", "section": "events"},
+        "core:Project": {"text": "project ticket workflow", "section": "objects"},
+    }
+    key = ki.cache_key_for(spec)
+    target = tmp_path / f"{key}.npz"
+
+    class _GoodEncoder:
+        def encode(self, texts):
+            return np.asarray(
+                [[1.0, 0.0] if "event" in t else [0.0, 1.0]
+                 for t in texts]), False
+
+    good = ki.KindIndex.build(
+        spec, encoder=_GoodEncoder(), persist=True, cache_dir=tmp_path)
+    assert good.degraded is False
+    assert target.exists()
+    before = target.read_bytes()
+
+    def _remote_down(texts, **kw):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(embed_seam, "encode_read_texts", _remote_down)
+    ki._clear_index_cache()
+    degraded = ki.KindIndex.build(spec, persist=True, cache_dir=tmp_path)
+    assert degraded.degraded is True
+    assert target.read_bytes() == before
+
+    empty = degraded.encode_degraded([])
+    assert empty.shape == (0, degraded.vectors.shape[1])
+    none_rows = degraded.encode_degraded([None])
+    assert none_rows.shape == (1, degraded.vectors.shape[1])
+    ki._clear_index_cache()
+
+
+def test_fallback_snapshot_encode_query_respects_tighter_query_budget(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    from tortoise import fallback_snapshot as fs
+
+    seen = {}
+
+    def _fake_encode_query(query, *, max_wait_s=None):
+        seen["max_wait_s"] = max_wait_s
+        return [1.0, 0.0]
+
+    monkeypatch.setattr(embed_seam, "encode_query", _fake_encode_query)
+    snap = {"model_id": "seam:external"}
+    with embed_seam.query_encode_budget(0.01):
+        qv = fs._encode_query("query", snap)
+    assert np.allclose(qv, [1.0, 0.0])
+    assert seen["max_wait_s"] is not None
+    assert seen["max_wait_s"] <= 0.01
