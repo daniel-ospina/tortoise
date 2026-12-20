@@ -2572,6 +2572,13 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     # and one in ``tortoise/subpkg/diag.py``: ``glob`` reported
     # ``['tortoise/top.py:g']``, ``rglob`` reported both. The claim above is
     # "EVERY SITE IN ``tortoise/``", so the walk must mean it.
+    # ⛔ ONE ASSERTION, EVERY OFFENDER (#14238): an assert inside the walk
+    # reported only the first site in sorted order, so fixing the named one
+    # revealed the next only in a separate run — the same edit once per
+    # offender. Collect across every walk below and assert once, so one run
+    # names them all (the sibling census in `tests/test_bounded_raw_clients_3065.py`
+    # does the same).
+    offenders: list[str] = []
     for path in sorted((root / "tortoise").rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
@@ -2581,22 +2588,11 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             if opted_out:
                 continue
             seen_pairs.add((rel, owner))
-            assert (rel, owner) in runs_the_lever, (
-                f"{rel}:{owner}'s read does not opt out of the "
-                "rerank and is not on the intentional list — with the gate "
-                "armed it re-picks which rows survive limit, undisclosed")
-    # ⛔ EXACT MEMBERSHIP, then a loose floor. The named set is the authority for
-    # WHICH sites run the lever, so a deleted site reds on ``runs_the_lever``
-    # below (a ``>=`` alone never notices one going missing); the floor only has
-    # to catch a walk that stopped seeing the package at all, so it is set BELOW
-    # the population on purpose — consolidating two call sites onto one read is
-    # a legitimate edit, and a floor equal to today's count made it a false
-    # "the trees moved".
-    assert len(scanned) >= 12, scanned
-    assert set(runs_the_lever) == set(seen_pairs), (
-        "the sites that run the lever moved: added "
-        f"{sorted(set(seen_pairs) - set(runs_the_lever))}, gone "
-        f"{sorted(set(runs_the_lever) - set(seen_pairs))}")
+            if (rel, owner) not in runs_the_lever:
+                offenders.append(
+                    f"{rel}:{owner}'s read does not opt out of the "
+                    "rerank and is not on the intentional list — with the gate "
+                    "armed it re-picks which rows survive limit, undisclosed")
 
     # The NAMED set below is the "must opt out" half; the DERIVED half (further
     # down) is what stops a NEW caller in these trees from staying green — a
@@ -2628,12 +2624,16 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
                 # it was uncensused and did not opt out).
                 "tests/repro/284_capstone_verify.py"):
         found = _sites(root / rel)
-        assert found, f"{rel} no longer reads the rerankable page — check the pin"
+        if not found:
+            offenders.append(
+                f"{rel} no longer reads the rerankable page — check the pin")
+            continue
         for owner, opted_out in found:
-            assert opted_out, (
-                f"{rel}:{owner} reads the rerankable page without opting out — "
-                "with the gate armed its page composition moves and a "
-                "membership probe returns a false diagnosis")
+            if not opted_out:
+                offenders.append(
+                    f"{rel}:{owner} reads the rerankable page without opting out — "
+                    "with the gate armed its page composition moves and a "
+                    "membership probe returns a false diagnosis")
 
     # ⛔ THE DERIVED HALF. Every AST-visible call site in these three trees must
     # either opt out or be on the INTENTIONAL-KEEP list below — a lever that must
@@ -2824,14 +2824,30 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             for owner, opted_out in found:
                 if owner in kept_owners:
                     continue
-                assert opted_out, (
-                    f"{rel}:{owner} reads the rerankable page and neither opts "
-                    "out nor is on the intentional-keep list — with the gate "
-                    "armed it re-picks which rows survive limit, undisclosed"
-                    + (f" ({rel} IS on that list, but only for "
-                       f"{sorted(kept_owners)}: a site outside those owners "
-                       "inherits a grant with no recorded reason, so name it "
-                       "or opt it out)" if kept_owners else ""))
+                if not opted_out:
+                    offenders.append(
+                        f"{rel}:{owner} reads the rerankable page and neither opts "
+                        "out nor is on the intentional-keep list — with the gate "
+                        "armed it re-picks which rows survive limit, undisclosed"
+                        + (f" ({rel} IS on that list, but only for "
+                           f"{sorted(kept_owners)}: a site outside those owners "
+                           "inherits a grant with no recorded reason, so name it "
+                           "or opt it out)" if kept_owners else ""))
+    assert len(scanned) >= 12, scanned
+    assert not offenders, (
+        f"{len(offenders)} site(s) read the rerankable page without opting out "
+        "or a recorded grant:\n" + "\n".join(offenders))
+    # ⛔ EXACT MEMBERSHIP, then a loose floor. The named set is the authority for
+    # WHICH sites run the lever, so a deleted site reds on ``runs_the_lever``
+    # below (a ``>=`` alone never notices one going missing); the floor only has
+    # to catch a walk that stopped seeing the package at all, so it is set BELOW
+    # the population on purpose — consolidating two call sites onto one read is
+    # a legitimate edit, and a floor equal to today's count made it a false
+    # "the trees moved".
+    assert set(runs_the_lever) == set(seen_pairs), (
+        "the sites that run the lever moved: added "
+        f"{sorted(set(seen_pairs) - set(runs_the_lever))}, gone "
+        f"{sorted(set(runs_the_lever) - set(seen_pairs))}")
     # Below the population on purpose (consolidation is legitimate; the NAMED
     # rows above are what makes a file's loss red).
     assert len(seen_external) >= 12, (

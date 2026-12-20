@@ -61632,6 +61632,10 @@ class TortoiseSDK:
                     _disable_structural=(kind is None and not _kinds),
                     suppress_ended_route=True,
                     _record_reads=False,
+                    # #14238: this leg's rows are merged into the parent page and
+                    # its trace is not surfaced, so a nested rerank re-picking
+                    # which Events survive `limit` would be invisible.
+                    _rerank_candidates=False,
                     leg_trace=(_decision_trace if (status_trace is not None or _truncation_out is not None or read_status_out is not None) else None),
                     read_status_out=(_decision_status if (read_status_out is not None or _truncation_out is not None) else None),
                     _truncation_out=(_decision_trunc if _truncation_out is not None else None),
