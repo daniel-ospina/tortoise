@@ -636,3 +636,61 @@ def test_value_subset_date_guards_and_no_double_resolve(
     assert res["noops"][0]["point_id"] == "pt_para_prior"
     assert resolve_calls == 1, f"expected 1 resolve_claim call, got {resolve_calls}"
     assert absorbed_calls == 1, f"expected 1 record_fold_absorbed call, got {absorbed_calls}"
+
+
+def test_value_subset_so_and_guard_eval_c_and_adversarial() -> None:
+    # Eval C doc-03 vs doc-06 pt 2: multi-value subset rewording swapping so -> and
+    # must pass only when allow_value_subset=True and fold when adjudicator affirms.
+    prior_c = (
+        "The company currently holds 18 restaurant accounts, so reaching the goal "
+        "of 40 restaurant accounts by December requires 22 more accounts."
+    )
+    cand_c = (
+        "As of this check, eighteen restaurant accounts are held and twenty-two "
+        "are outstanding."
+    )
+    assert v2.hard_never_across_difference(
+        prior_c, cand_c, allow_value_subset=False
+    ) is not None
+    assert v2.hard_never_across_difference(
+        prior_c, cand_c, allow_value_subset=True
+    ) is None
+    priors = [
+        {"id": "pt_noise", "content": "Priya Nair owns account onboarding."},
+        {"id": "pt_doc03_c", "content": prior_c},
+    ]
+    ranked = svc._rank_adjudicator_priors(priors, cand_c)
+    assert ranked[0]["id"] == "pt_doc03_c", ranked
+    dec = resolve_claim(
+        {"content": cand_c},
+        priors,
+        mode=CallerMode.EXTRACTION,
+        prior_sources={"pt_doc03_c": ("session:doc-03",)},
+        source="session:doc-06",
+        adjudicator=lambda _c, _p: {"same_claim": True, "prior_id": "pt_doc03_c"},
+    )
+    assert dec.outcome is DedupOutcome.ATTACH_SOURCE, dec
+    assert dec.prior_id == "pt_doc03_c", dec
+
+    # Single-value and minimal so/and subset swaps MUST stay refused even with
+    # allow_value_subset=True and a hostile adjudicator.
+    for pr, cd in (
+        (
+            "The goal is 40 restaurant accounts by December, so we track 18 held.",
+            "The team tracks 18 restaurant accounts and logs monthly updates.",
+        ),
+        (
+            "We sold 5 boxes so revenue rose.",
+            "We sold 5 boxes and revenue rose.",
+        ),
+    ):
+        assert v2.hard_never_across_difference(
+            pr, cd, allow_value_subset=True
+        ) is not None, (pr, cd)
+        refused = resolve_claim(
+            {"content": cd},
+            [{"id": "pt_refused", "content": pr}],
+            mode=CallerMode.EXTRACTION,
+            adjudicator=lambda _c, _p: {"same_claim": True, "prior_id": "pt_refused"},
+        )
+        assert refused.outcome not in svc.FOLD_OUTCOMES, (pr, cd, refused)

@@ -13864,10 +13864,18 @@ def hard_never_across_difference(
         if not ta or not tb:
             return "unreadable"
         vals_a, vals_b = _fold_values(a), _fold_values(b)
+        count_a, count_b = Counter(vals_a), Counter(vals_b)
         content_a, content_b = _content_tokens(a), _content_tokens(b)
+        _vals_so_and_match = (
+            (len(vals_a) >= 2 and count_a == count_b)
+            or (
+                allow_value_subset
+                and len(vals_b) >= 2
+                and all(n <= count_a[k] for k, n in count_b.items())
+            )
+        )
         _so_and_ok = (
-            len(vals_a) >= 2
-            and Counter(vals_a) == Counter(vals_b)
+            _vals_so_and_match
             and bool(content_a - content_b)
             and bool(content_b - content_a)
         )
@@ -13879,7 +13887,6 @@ def hard_never_across_difference(
             return sorted(identity)[0]
         full_a = _value_bindings(a, with_following=True)
         full_b = _value_bindings(b, with_following=True)
-        count_a, count_b = Counter(vals_a), Counter(vals_b)
         value_subset_mode = False
         if count_a != count_b:
             if not allow_value_subset:
