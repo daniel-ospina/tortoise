@@ -1,7 +1,7 @@
 {
   "_meta": {
     "issue": 13880,
-    "purpose": "The business map: architecture / strategy / product / decisions / goals / constraints judged out of the four legacy graphs (2026-11-19) and re-filed into the clean graph live-v5 (org 3326a01ea34ae595d84de5d8f9, graph g_311d79c684de4d0e8953d189ed) through the normal doors.",
+    "purpose": "The business map: architecture / strategy / product / decisions / goals / constraints judged out of the four legacy graphs (2026-11-19) and re-filed into the clean graph live-v4 (org 3326a01ea34ae595d84de5d8f9, graph g_2b7e4c9d1a6f8035) through the normal doors.",
     "law": "docs/ONTOLOGY.md v3.38 core + packs/product-strategy + packs/venture. A decision is an Event (eventKind: decision); a goal is an Object (goalState); a person/role is a Subject (subjectKind + holdsRole, distinct from memberOf); a document/url is a Source; a claim is a Point (pointKind: statement); support/contradiction between epistemic nodes is an operator (IMPL/NAND).",
     "provenance": "Every item names the legacy carrier it was judged from in `legacy`. Items whose authority is a repo document name it in `source` (filed as a :Source, and wired with `extractedFrom` where the claim came from the document). Nothing here is a copy of a legacy node: every item was re-judged and re-stated.",
     "dropped_categories": "See JUDGEMENT.md \u2014 PR-review chatter, CI/test minutiae, harness/lane ops, GraphEvent journal, Session/onboarding bookkeeping, synthetic benchmark corpora, and duplicates.",
@@ -31,6 +31,36 @@
       "name": "owner",
       "subjectKind": "role",
       "why": "The decision authority many legacy rulings name ('by owner ruling'). A role, held by Daniel \u2014 not membership."
+    },
+    {
+      "ref": "sub:comp-graphiti",
+      "name": "Graphiti",
+      "subjectKind": "product-strategy:competitor",
+      "why": "Named competitor in the legacy survey (the per-vendor profiles were retired to the private repo in #15919)."
+    },
+    {
+      "ref": "sub:comp-neo4j-memory",
+      "name": "Neo4j Agent Memory",
+      "subjectKind": "product-strategy:competitor",
+      "why": "Named competitor in the legacy survey."
+    },
+    {
+      "ref": "sub:comp-graphrag",
+      "name": "GraphRAG",
+      "subjectKind": "product-strategy:competitor",
+      "why": "Named competitor in the legacy survey."
+    },
+    {
+      "ref": "sub:comp-supermemory",
+      "name": "Supermemory",
+      "subjectKind": "product-strategy:competitor",
+      "why": "Named competitor; profiled in the legacy survey (retired to the private repo in #15919)."
+    },
+    {
+      "ref": "sub:comp-letta",
+      "name": "Letta / Cognee",
+      "subjectKind": "product-strategy:competitor",
+      "why": "Named competitor; the ecosystem the buyer compares against."
     }
   ],
   "objects": [
@@ -47,41 +77,6 @@
       "objectKind": "product-strategy:market",
       "status": "live",
       "why": "The competitive arena the product operates in; eight systems were surveyed in the legacy corpus."
-    },
-    {
-      "ref": "obj:comp-graphiti",
-      "name": "Graphiti",
-      "objectKind": "product-strategy:competitor",
-      "status": "live",
-      "why": "Named competitor in the legacy survey (the per-vendor profiles were retired to the private repo in #15919)."
-    },
-    {
-      "ref": "obj:comp-neo4j-memory",
-      "name": "Neo4j Agent Memory",
-      "objectKind": "product-strategy:competitor",
-      "status": "live",
-      "why": "Named competitor in the legacy survey."
-    },
-    {
-      "ref": "obj:comp-graphrag",
-      "name": "GraphRAG",
-      "objectKind": "product-strategy:competitor",
-      "status": "live",
-      "why": "Named competitor in the legacy survey."
-    },
-    {
-      "ref": "obj:comp-supermemory",
-      "name": "Supermemory",
-      "objectKind": "product-strategy:competitor",
-      "status": "live",
-      "why": "Named competitor; profiled in the legacy survey (retired to the private repo in #15919)."
-    },
-    {
-      "ref": "obj:comp-letta",
-      "name": "Letta / Cognee",
-      "objectKind": "product-strategy:competitor",
-      "status": "live",
-      "why": "Named competitor; the ecosystem the buyer compares against."
     },
     {
       "ref": "obj:goal-revenue",
@@ -504,7 +499,7 @@
       "ref": "pt:graphiti-three-doors",
       "content": "Graphiti exposes three write APIs \u2014 add_episode, add_episode_bulk, add_triplet \u2014 so it does not have a single write entry point.",
       "about": [
-        "obj:comp-graphiti"
+        "sub:comp-graphiti"
       ],
       "legacy": "point attached to competitor Graphiti"
     },
@@ -512,7 +507,7 @@
       "ref": "pt:neo4j-write-shapes",
       "content": "Neo4j Agent Memory documents batch, streaming and buffered writes alongside its MemoryClient, so it too has more than one write entry point.",
       "about": [
-        "obj:comp-neo4j-memory"
+        "sub:comp-neo4j-memory"
       ],
       "legacy": "point attached to competitor Neo4j Agent Memory"
     },
@@ -520,7 +515,7 @@
       "ref": "pt:graphrag-batch",
       "content": "GraphRAG is a batch pipeline with an update path rather than a single write entry point, and its documented update command offers standard and fast incremental indexing \u2014 so 'full re-index is the norm' is not a safe claim.",
       "about": [
-        "obj:comp-graphrag"
+        "sub:comp-graphrag"
       ],
       "legacy": "points attached to competitor GraphRAG"
     },
@@ -528,7 +523,7 @@
       "ref": "pt:supermemory-no-asof",
       "content": "Supermemory has no as-of / time-travel search capability: it cannot answer what the memory held at a past instant.",
       "about": [
-        "obj:comp-supermemory"
+        "sub:comp-supermemory"
       ],
       "legacy": "point attached to competitor Supermemory"
     },
@@ -803,27 +798,27 @@
       "relation": "related"
     },
     {
-      "from": "obj:comp-graphiti",
+      "from": "sub:comp-graphiti",
       "to": "obj:market",
       "relation": "related"
     },
     {
-      "from": "obj:comp-neo4j-memory",
+      "from": "sub:comp-neo4j-memory",
       "to": "obj:market",
       "relation": "related"
     },
     {
-      "from": "obj:comp-graphrag",
+      "from": "sub:comp-graphrag",
       "to": "obj:market",
       "relation": "related"
     },
     {
-      "from": "obj:comp-supermemory",
+      "from": "sub:comp-supermemory",
       "to": "obj:market",
       "relation": "related"
     },
     {
-      "from": "obj:comp-letta",
+      "from": "sub:comp-letta",
       "to": "obj:market",
       "relation": "related"
     },
@@ -858,28 +853,28 @@
     },
     {
       "from": "pt:graphiti-three-doors",
-      "to": "obj:comp-graphiti",
+      "to": "sub:comp-graphiti",
       "op": "IMPL",
       "label": "supports",
       "direction": "->"
     },
     {
       "from": "pt:neo4j-write-shapes",
-      "to": "obj:comp-neo4j-memory",
+      "to": "sub:comp-neo4j-memory",
       "op": "IMPL",
       "label": "supports",
       "direction": "->"
     },
     {
       "from": "pt:graphrag-batch",
-      "to": "obj:comp-graphrag",
+      "to": "sub:comp-graphrag",
       "op": "IMPL",
       "label": "supports",
       "direction": "->"
     },
     {
       "from": "pt:supermemory-no-asof",
-      "to": "obj:comp-supermemory",
+      "to": "sub:comp-supermemory",
       "op": "NAND",
       "label": "refutes",
       "direction": "->",

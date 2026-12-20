@@ -99,7 +99,7 @@ EVENT_KINDS = {"meeting", "decision", "experiment", "deployment", "review",
                "pointAdded", "sessionCaptured", "AgentSession",
                "humanApproval", "milestone", "occurrence", "turn"}
 SUBJECT_KINDS = {"organization", "team", "role", "legalPerson", "naturalPerson",
-                "agent", "other"}
+                "agent", "other", "product-strategy:competitor"}
 OBJECT_KINDS = {
     "Project", "WorkItem", "Problem", "tag", "user", "skill", "tool",
     "workflow", "agreement", "standard", "other", "strategy", "plan", "goal", "target",
@@ -123,7 +123,7 @@ OBJECT_KINDS = {
     # change is applied so the retired spelling is not itself a
     # reason an offline box refuses a correct write.
     "product-strategy:product", "product-strategy:feature", "product-strategy:customer",
-    "product-strategy:competitor", "product-strategy:customerSegment",
+    "product-strategy:customerSegment",
     "product-strategy:market", "product-strategy:requirement",
     "product-strategy:component", "product-strategy:interface",
     "product-strategy:customerProblem",
@@ -248,6 +248,7 @@ def shipped_vocab() -> dict | None:
 
     vocab = get_vocab()
     object_kinds = set(KIND_OWNER_AXES.get("objectKinds", ()))
+    subject_kinds = set(SUBJECT_KINDS)
     packs_dir = HERE.parents[1] / "packs"
     if packs_dir.is_dir():
         try:
@@ -255,8 +256,25 @@ def shipped_vocab() -> dict | None:
             for manifest in sorted(packs_dir.glob("*/manifest.yaml")):
                 doc = yaml.safe_load(manifest.read_text()) or {}
                 ns = doc.get("namespace")
-                for kind in (doc.get("ontology") or {}).get("objectKinds") or []:
-                    object_kinds.add(f"{ns}:{kind}" if ns else kind)
+                ont = doc.get("ontology") or {}
+                # Legacy list shape (pre-#15784)
+                for kind in ont.get("objectKinds") or []:
+                    object_kinds.add(f"{ns}:{kind}" if ns and ":" not in kind else kind)
+                for kind in ont.get("subjectKinds") or []:
+                    subject_kinds.add(f"{ns}:{kind}" if ns and ":" not in kind else kind)
+                # Unified SKOS concept manifest shape (#15784)
+                for concept in ont.get("concepts") or []:
+                    if not isinstance(concept, dict) or concept.get("schemeRole") != "kind":
+                        continue
+                    slug = concept.get("slug")
+                    if not slug:
+                        continue
+                    qualified = f"{ns}:{slug}" if ns and ":" not in slug else slug
+                    scheme = concept.get("scheme")
+                    if scheme == "core:objectTypes":
+                        object_kinds.add(qualified)
+                    elif scheme == "core:subjectTypes":
+                        subject_kinds.add(qualified)
         except Exception:  # an unreadable pack contributes no kinds
             pass
     # The structural predicate set is the writer's own (`create_edge` gates on
@@ -283,6 +301,7 @@ def shipped_vocab() -> dict | None:
         "point": set(vocab.point_kinds),
         "event": set(vocab.event_kinds),
         "source": set(vocab.source_kinds),
+        "subject": subject_kinds,
         "object": object_kinds,
         "goal_state": set(GOAL_STATE_VALUES),
         "relation": relations,
@@ -297,6 +316,7 @@ def validate(doc: dict) -> list[str]:
     point_kinds = vocab["point"] if vocab else POINT_KINDS
     event_kinds = vocab["event"] if vocab else EVENT_KINDS
     source_kinds = vocab["source"] if vocab else SOURCE_KINDS
+    subject_kinds = vocab["subject"] if vocab else SUBJECT_KINDS
     object_kinds = vocab["object"] if vocab else OBJECT_KINDS
     goal_states = vocab["goal_state"] if vocab else GOAL_STATES
     structural_rels = vocab["relation"] if vocab else STRUCTURAL_RELS
@@ -306,9 +326,9 @@ def validate(doc: dict) -> list[str]:
               "transcription in this file", file=sys.stderr)
     else:
         print(f"vocabularies: shipped (point {len(point_kinds)}, event "
-              f"{len(event_kinds)}, source {len(source_kinds)}, object "
-              f"{len(object_kinds)}, goalState {len(goal_states)}, "
-              f"relation {len(structural_rels)})")
+              f"{len(event_kinds)}, source {len(source_kinds)}, subject "
+              f"{len(subject_kinds)}, object {len(object_kinds)}, "
+              f"goalState {len(goal_states)}, relation {len(structural_rels)})")
     refs: dict[str, str] = {}   # ref -> layer
 
     def reg(ref: str, layer: str) -> None:
@@ -318,8 +338,9 @@ def validate(doc: dict) -> list[str]:
 
     for s in doc["subjects"]:
         reg(s["ref"], "subject")
-        if s["subjectKind"] not in SUBJECT_KINDS:
-            errs.append(f"{s['ref']}: subjectKind {s['subjectKind']!r} not in core §5")
+        if s["subjectKind"] not in subject_kinds:
+            errs.append(f"{s['ref']}: subjectKind {s['subjectKind']!r} "
+                        "not in core §5 or any installed pack")
     for o in doc["objects"]:
         reg(o["ref"], "object")
         if o["objectKind"] not in object_kinds:
@@ -1815,7 +1836,7 @@ def event_name(event: dict) -> str:
 
 
 # ── read-back verification (read-only, FalkorDB) ──────────────────────────
-CLEAN_GRAPH = "org_3326a01ea34ae595d84de5d8f9_g_311d79c684de4d0e8953d189ed"
+CLEAN_GRAPH = "org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035"
 
 
 #: "This node is not an operator", NULL-SAFE. A Subject/Object/Source/Event
@@ -2292,8 +2313,10 @@ def verify(doc: dict) -> int:
 
     r = redis.from_url(uri, **_bounded_server_socket_kwargs())
 
+    target_graph = os.environ.get("TORTOISE_BUSINESS_MAP_GRAPH") or CLEAN_GRAPH
+
     def q(cypher: str):
-        res = r.execute_command("GRAPH.QUERY", CLEAN_GRAPH, cypher)
+        res = r.execute_command("GRAPH.QUERY", target_graph, cypher)
         return [[c.decode() if isinstance(c, bytes) else c for c in row]
                 for row in (res[1] or [])]
 
