@@ -16,6 +16,7 @@ import pytest
 from tortoise import connection_dispatch as cd
 from tortoise import extractor_v2 as v2
 from tortoise import llm_choice
+from tortoise import s2_decision_seam as s2
 from tortoise.connection_dispatch import (
     NLI_CONTRADICTION,
     NLI_SUPERSEDE,
@@ -35,6 +36,12 @@ def test_semantic_prompts_carry_no_temporal_order_hints():
         v2.render_s4_prompt("S", {}, {}, core_only=True),
         v2.render_s4_prompt("S", {}, {}, delta=True),
         v2.OPERATOR_SEMANTICS_RULE,
+        # The Stage-1 NLI prompt surface `nli_choose` actually sends (the
+        # connection_dispatch JEV rung) — its relation criteria are model
+        # instructions too, not just the extraction renderers above.
+        s2.NLI_PROMPT,
+        s2._NLI_QUESTION,
+        *s2._NLI_CRITERIA.values(),
     ]
     for prompt in prompts:
         found = _TEMPORAL_ORDER.findall(prompt)

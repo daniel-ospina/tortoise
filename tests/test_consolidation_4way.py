@@ -1169,6 +1169,23 @@ class TestS3BatchEnrichment:
         finally:
             sdk.close()
 
+    def test_enrichment_does_not_export_the_opaque_source_id(self, tmp_path):
+        """The opaque `src_` id is NOT stateable by a capture, so it must not
+        be exported as a prior party identity — otherwise a session capture's
+        own explicit reversal reads as cross-source and is refused."""
+        from tortoise.sdk import TortoiseSDK
+        db = os.path.join(tmp_path, "s3-src.db")
+        sdk = TortoiseSDK(db)
+        try:
+            sdk._create_point("statement", "gym at 6pm", id="pt1",
+                              status="draft", extractedFrom="src_deadbeef01234567")
+            pts = [{"id": "pt1", "content": "gym at 6pm",
+                    "kind": "statement"}]
+            v2._enrich_point_priors(sdk, pts)
+            assert not v2._party_source_identities(pts[0]), pts[0]
+        finally:
+            sdk.close()
+
     def test_enrichment_without_projection_is_noop(self):
         class NoProjection:
             pass

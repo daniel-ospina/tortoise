@@ -1870,8 +1870,8 @@ _NLI_CRITERIA: dict[str, str] = {
         "requirement (the requirement itself remains true)."
     ),
     "replacement": (
-        "Same source updating its own prior claim over time: B explicitly "
-        "replaces/supersedes A's specific slot (B carries the newer updated state "
+        "Same source updating its own prior claim: B explicitly "
+        "replaces/supersedes A's specific slot (B carries the update marker "
         "like 'now', 'moved to', 'changed to', 'no longer'). NEVER across two "
         "different sources; NEVER when A is the one carrying the update marker; "
         "NEVER when B explicitly says the substance is unchanged; NEVER for a "
@@ -1882,8 +1882,8 @@ _NLI_CRITERIA: dict[str, str] = {
     "neutral": (
         "Neither incompatible nor a superseding update: compatible facts, "
         "hedges/uncertainty, a person's reported speech vs a world fact, "
-        "reversed-order updates where A is already newer, different scopes or "
-        "time periods (separate fiscal years, quarters, or dates), an explicitly "
+        "updates where A rather than B carries the update marker, different "
+        "scopes or time periods (separate fiscal years, quarters, or dates), an explicitly "
         "draft/proposed/tentative plan versus an approved target/policy, partial "
         "allocations/funding shares within a total budget or cap (including across "
         "currencies), non-compliance that leaves a stated requirement intact, or an "

@@ -4563,7 +4563,7 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
         # document's url and aliases compare as ONE party; `source_ref` is the
         # readable first one. The opaque `src_…` id is NOT exported: no capture
         # stamps it, so a session-captured prior carrying it would refuse its
-        # own explicit reversal as cross-source.
+        # own explicit reversal as cross-source — rows 7/8 are filtered below.
         _ids: list[str] = []
         if len(row) > 9 and row[9]:
             _ids.extend(str(u) for u in row[9] if u)
@@ -4575,7 +4575,7 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
                     _ids.append(str(_aliases))
         for _idx in (7, 8):
             _val = str(row[_idx] or "").strip() if len(row) > _idx else ""
-            if _val:
+            if _val and not _val.startswith("src_"):
                 _ids.append(_val)
         # A document-mode capture stamps `source_url` (falling back to
         # `session:doc:<hash16>` from the Source's contentHash when omitted,
@@ -4592,7 +4592,12 @@ def _enrich_point_priors(sdk, points: list[dict]) -> str | None:
                 _h = str(_pair[1] or "").strip().casefold()
                 if _kind != "agentsession" and _h:
                     _ids.append("doc:" + _h[:16])
-        _ids = list(dict.fromkeys(_ids))
+        # The opaque `src_…` id is NOT stateable by a capture, even when a
+        # Source row's url/alias carries it (or extractedFrom/provenanceSource
+        # did) — exporting it would make a session capture's own explicit
+        # reversal read as cross-source and be refused.
+        _ids = list(dict.fromkeys(
+            i for i in _ids if not i.casefold().startswith("src_")))
         if _ids:
             p["source_identities"] = _ids
             p["source_ref"] = _ids[0]
@@ -10982,6 +10987,11 @@ def _party_source_identities(row: object) -> set[str]:
         if not text:
             continue
         low = text.casefold()
+        # The opaque `src_…` graph Source id is not stateable by a capture; it
+        # must never turn the same party's own explicit reversal into a
+        # cross-source refusal.
+        if low.startswith("src_"):
+            continue
         if low.startswith("session:doc:"):
             # A document-mode capture stamps `session:doc:<contentHash16>`
             # (sdk.py:83944) — that names the DOCUMENT, not a session, so it is
@@ -19562,9 +19572,11 @@ def stamp_batch_source_identity(
     #: document the existing Layer-1 payload stamps (`"session.md"`), so the batch has
     #: a source to be same-as rather than no source at all. A DOCUMENT capture
     #: passes `source_url` — the document IS the party, so its URL (or the
-    #: `urn:tortoise:doc:<hash16>` fallback) is its identity, not the per-content
-    #: `session:doc:<hash16>`: a revised document (same URL, new content) is the
-    #: same party and may supersede its own earlier claim.
+    #: document ingest's `urn:tortoise:doc:<hash16>`) is its identity, not the
+    #: per-content `session:doc:<hash16>`: a revised document (same URL, new
+    #: content) is the same party and may supersede its own earlier claim. With
+    #: no `source_url` this function falls back to `session:<session_id>` /
+    #: `session.md` — it never constructs the `urn:` fallback itself.
     _session_source = (_clean_url
                        or (f"session:{_clean_sid}" if _clean_sid else "session.md"))
     _warnings: list[str] = warnings if warnings is not None else []
