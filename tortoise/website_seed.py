@@ -789,7 +789,9 @@ def ingest_crawled_pages(
                     token_budget=token_budget,
                     on_usage=on_usage,
                 )
-        except ValueError:
+        except OnboardingSeedError:
+            raise
+        except Exception:
             warnings.append("Skipped one page because it could not be ingested.")
             continue
         source_url = str(receipt.get("source_url") or page_url)

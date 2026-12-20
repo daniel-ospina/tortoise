@@ -505,10 +505,9 @@ def seed_client(tmp_path, monkeypatch):
     async def _noop_limit(*_a, **_kw):
         return {"allowed": True}
 
-    monkeypatch.setenv(
-        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
-        json.dumps({"team-seed-001": 1_000_000}),
-    )
+    # Freshly signed-up orgs have no operator grant in TORTOISE_GITHUB_DOCS_TOKEN_LIMITS.
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+    monkeypatch.delenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", raising=False)
 
     async def _limits(org_id):
         return {"org_id": org_id, "tier": "pro", "max_points": 10000}
@@ -826,6 +825,7 @@ def test_merge_page_results_dedupes_overlaps_past_the_preview_cap():
         "_entity_buckets": {eid: "products" for eid in entity_ids},
     }
     merged = seed.merge_page_results([page, dict(page)])
+    assert len(merged["seeded_pages"]) == 1
     assert merged["counts"]["products"] == total
     assert merged["counts"]["total_entities"] == total
     assert "_entity_buckets" not in merged
@@ -949,9 +949,72 @@ def test_conflicting_seed_request_is_refused_not_aliased(seed_client, monkeypatc
     graph_job_id = other_graph.json()["job_id"]
     assert graph_job_id != first_job_id
 
+    # A third concurrent graph for the SAME org hits the per-org cap (429 busy),
+    # preventing one tenant from exhausting global slots for other tenants.
+    third_graph = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "graph_id": "graph-3"},
+    )
+    assert third_graph.status_code == 429, third_graph.text
+    assert third_graph.json()["code"] == "busy"
+
+    # A DIFFERENT org is unaffected by the first org's per-org cap.
+    _org_state["org"] = {
+        **_base_org(),
+        "org_id": "team-other-002",
+        "graph_namespace": "team-other-002",
+    }
+    other_org = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/"},
+    )
+    assert other_org.status_code == 202, other_org.text
+    other_org_job_id = other_org.json()["job_id"]
+
     release_crawl.set()
+    _org_state["org"] = _base_org()
     for jid in (first_job_id, graph_job_id):
         failed = _poll_seed_job(client, jid)
         assert failed.status_code == 502, failed.text
         assert failed.json()["code"] == "fetch_failed"
+    _org_state["org"] = {
+        **_base_org(),
+        "org_id": "team-other-002",
+        "graph_namespace": "team-other-002",
+    }
+    other_failed = _poll_seed_job(client, other_org_job_id)
+    assert other_failed.status_code == 502, other_failed.text
+
+
+def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, monkeypatch):
+    """Explicit zero/exhausted token allowance stores the Source cleanly instead of 402."""
+    client, _org_state = seed_client
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({"team-seed-001": 0}),
+    )
+
+    def _fake_fetch(url, **_kwargs):
+        return di.FetchedDocument(
+            url=url,
+            requested_url=url,
+            content=HOMEPAGE_HTML,
+            content_type="text/html; charset=utf-8",
+        )
+
+    monkeypatch.setattr(di, "fetch_document", _fake_fetch)
+    started = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "max_pages": 1},
+    )
+    assert started.status_code == 202, started.text
+    done = _poll_seed_job(client, started.json()["job_id"])
+    assert done.status_code == 200, done.text
+    result = done.json()["result"]
+    assert len(result["seeded_pages"]) == 1
+    assert result["seeded_pages"][0]["url"] == "https://example.com/"
+    assert result["counts"]["total_entities"] == 0
+    assert any("could not map all of its details yet" in w for w in result["warnings"])
 

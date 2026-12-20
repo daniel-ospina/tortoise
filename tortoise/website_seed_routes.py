@@ -10,7 +10,9 @@ the request's 10 s transport wait bound (#3834).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 import secrets
 import time
 from typing import Any
@@ -40,6 +42,43 @@ logger = logging.getLogger(__name__)
 _OP = "onboarding.seed_website"
 _JOB_EVICT_S = 3600
 _MAX_ACTIVE_SEED_JOBS = 8
+_MAX_ACTIVE_SEED_JOBS_PER_ORG = 2
+_DEFAULT_ONBOARDING_TOKEN_BUDGET = 120_000
+_MAX_ONBOARDING_TOKEN_BUDGET = 1_000_000
+
+
+def _effective_seed_limits(org_id: str, limits: dict[str, Any]) -> dict[str, Any]:
+    """Ensure freshly signed-up orgs have a bounded onboarding token budget.
+
+    Honors any explicit plan ``max_extraction_tokens`` or per-org
+    ``TORTOISE_GITHUB_DOCS_TOKEN_LIMITS`` grant (including explicit ``0``).
+    When neither is configured, supplies a strictly bounded onboarding budget
+    that still passes through ``remaining_document_tokens`` (so real measured
+    capture spend is subtracted and ``MeterUnavailable`` still fails closed).
+    """
+    from tortoise.allowance_gate import ALLOWANCE_KEYS
+
+    key = ALLOWANCE_KEYS["capture_extraction"]
+    if key in limits:
+        return limits
+    raw_grants = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "")
+    if raw_grants.strip():
+        try:
+            grants = json.loads(raw_grants)
+        except (TypeError, ValueError):
+            grants = None
+        if isinstance(grants, dict) and org_id in grants:
+            return limits
+    raw_default = os.environ.get("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", "").strip()
+    budget = _DEFAULT_ONBOARDING_TOKEN_BUDGET
+    if raw_default:
+        try:
+            parsed = int(raw_default)
+            if 0 <= parsed <= _MAX_ONBOARDING_TOKEN_BUDGET:
+                budget = parsed
+        except ValueError:
+            budget = _DEFAULT_ONBOARDING_TOKEN_BUDGET
+    return {**limits, key: budget}
 
 _SAFE_ERROR_MESSAGES = {
     "invalid_url": "Enter a full public website URL.",
@@ -168,11 +207,10 @@ async def _run_seed_job(
             ha._WEBSITE_SEED_EXECUTOR, _crawl
         )
         limits = await ha._resolve_org_limits_off_loop(org_id)
+        effective_limits = _effective_seed_limits(org_id, limits)
         sdk = await _data_sdk_for_route(scoped_org, op=_OP)
         page_results: list[dict[str, Any]] = []
         warnings: list[str] = list(crawl_warnings)
-        allowance_stopped = False
-        meter_stopped = False
         dirty_roots: list[str] = []
         try:
             for page in pages:
@@ -189,17 +227,12 @@ async def _run_seed_job(
                     ha._WEBSITE_SEED_EXECUTOR,
                     remaining_document_tokens,
                     org_id,
-                    limits,
+                    effective_limits,
                 )
-                if remaining <= 0:
-                    allowance_stopped = True
-                    warnings.append(
-                        "Stopped early because the document extraction allowance was exhausted."
-                    )
-                    break
                 page_stats: dict[str, Any] = {}
+                page_budget = max(0, int(remaining))
 
-                def _do_page(page=page, remaining=remaining, page_stats=page_stats):
+                def _do_page(page=page, remaining=page_budget, page_stats=page_stats):
                     return ingest_crawled_pages(
                         sdk,
                         [page],
@@ -231,15 +264,8 @@ async def _run_seed_job(
                         page_stats.get(key) or 0
                     )
                 if page_stats.get("budget_unmeasured"):
-                    meter_stopped = True
                     warnings.append(
-                        "Stopped early because extraction usage could not be measured."
-                    )
-                    break
-                if page_stats.get("budget_exhausted"):
-                    allowance_stopped = True
-                    warnings.append(
-                        "Stopped early because the document extraction allowance was exhausted."
+                        "Saved a page from your website, but could not measure extraction usage yet."
                     )
                     break
             dirty_roots = list(getattr(sdk, "_dirty_roots", ()) or ())
@@ -280,12 +306,6 @@ async def _run_seed_job(
                     logger.warning("seed dream enqueue failed", exc_info=True)
 
         if not page_results:
-            if allowance_stopped or meter_stopped:
-                raise OnboardingSeedError(
-                    _SAFE_ERROR_MESSAGES["quota_exceeded"],
-                    code="quota_exceeded",
-                    status_code=402,
-                )
             raise OnboardingSeedError(
                 warnings[0] if warnings else "Nothing could be read from that website.",
                 code="fetch_failed",
@@ -375,6 +395,17 @@ async def seed_onboarding_website(
                 "status": "started",
                 "status_url": f"/v1/onboarding/seed-website/{job_id}?org_id={quote(org_id, safe='')}",
             },
+        )
+    org_active_count = sum(
+        1
+        for job in _WEBSITE_SEED_JOBS.values()
+        if job.get("status") == "started" and job.get("org_id") == org_id
+    )
+    if org_active_count >= _MAX_ACTIVE_SEED_JOBS_PER_ORG:
+        return JSONResponse(
+            status_code=429,
+            content={"error": _SAFE_ERROR_MESSAGES["busy"], "code": "busy"},
+            headers={"Retry-After": "30"},
         )
     active_count = sum(
         1 for job in _WEBSITE_SEED_JOBS.values() if job.get("status") == "started"
