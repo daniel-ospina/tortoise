@@ -66,18 +66,19 @@ def _effective_seed_limits(org_id: str, limits: dict[str, Any]) -> dict[str, Any
         try:
             grants = json.loads(raw_grants)
         except (TypeError, ValueError):
-            grants = None
-        if isinstance(grants, dict) and org_id in grants:
+            # Fail closed on malformed grants map, matching remaining_document_tokens.
+            return limits
+        if not isinstance(grants, dict) or org_id in grants:
             return limits
     raw_default = os.environ.get("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", "").strip()
     budget = _DEFAULT_ONBOARDING_TOKEN_BUDGET
     if raw_default:
         try:
             parsed = int(raw_default)
-            if 0 <= parsed <= _MAX_ONBOARDING_TOKEN_BUDGET:
-                budget = parsed
         except ValueError:
-            budget = _DEFAULT_ONBOARDING_TOKEN_BUDGET
+            budget = 0
+        else:
+            budget = parsed if 0 <= parsed <= _MAX_ONBOARDING_TOKEN_BUDGET else 0
     return {**limits, key: budget}
 
 _SAFE_ERROR_MESSAGES = {
