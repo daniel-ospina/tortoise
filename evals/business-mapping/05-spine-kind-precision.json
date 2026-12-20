@@ -7,7 +7,7 @@
   "label_schema": {
     "keep": "the candidate is a genuine business entity and keeps its proposed kind",
     "reclassify": "the candidate is a code symbol that stays extractable and moves out of Business Spine kinds into dev:code",
-    "drop": "the candidate is a bare ticket reference, bare kind-echo, or deictic session phrase with no entity value, or a code symbol when the universe declares no code kind (code_symbol_no_declared_kind)",
+    "drop": "the candidate is a bare ticket reference or a bare kind-echo with no entity value, or a code symbol when the universe declares no code kind (code_symbol_no_declared_kind)",
     "defer": "the deictic session phrase is a SEMANTIC judgment (#16175 / #15903), not a shape the deterministic guard may judge; excluded from this guard's scorer"
   },
   "source_of_truth": {

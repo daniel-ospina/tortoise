@@ -91,9 +91,16 @@ _CODE_FILE_PATH = re.compile(
     r"css|html|go|rs|java|rb)$",
     re.IGNORECASE,
 )
-# `X.js` is how libraries and products are named (Node.js, Next.js, Vue.js);
-# a JS/TS file path needs a separator or a snake_case stem to count as code.
+# `X.js` is how JS libraries and products are named (Node.js, Next.js, Vue.js);
+# a JS/TS name counts as a file path unless its stem is a product name (a
+# proper noun, or one of the closed list of lowercase library names). `*.ts`
+# and `*.tsx` are source filenames, never product names.
 _JS_ECOSYSTEM_EXTS = frozenset({"js", "jsx", "ts", "tsx"})
+_JS_PRODUCT_STEMS = frozenset({
+    "node", "next", "vue", "react", "express", "d3", "three", "nuxt",
+    "angular", "svelte", "ember", "preact", "jquery", "socket", "chart",
+    "moment", "lodash", "axios", "vite",
+})
 _SNAKE_STEM = re.compile(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
 _DOTTED_CODE_PATH = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}$"
@@ -111,7 +118,7 @@ _DOMAIN_TLDS: frozenset[str] = frozenset({
 _WWW_PREFIX = re.compile(r"^www\.", re.IGNORECASE)
 
 # ── bare ticket / PR references ──────────────────────────────────────────────
-_BARE_TICKET = re.compile(r"^#?\d+$")
+_BARE_TICKET = re.compile(r"^#\d+$")
 _LABELED_TICKET = re.compile(
     r"^(?:pr|pull\s+request|issue|ticket|bug)\s*#?\s*\d+$", re.IGNORECASE
 )
@@ -177,7 +184,13 @@ def _code_file_path_reason(name: str) -> str | None:
     stem, _, ext = name.rpartition(".")
     if "/" in name or _SNAKE_STEM.match(stem):
         return "code_symbol_file_path"
-    if ext.casefold() not in _JS_ECOSYSTEM_EXTS and stem.islower():
+    if ext.casefold() in _JS_ECOSYSTEM_EXTS:
+        if ext.casefold() in {"ts", "tsx"}:
+            return "code_symbol_file_path"
+        if stem[:1].isupper() or stem.casefold() in _JS_PRODUCT_STEMS:
+            return None
+        return "code_symbol_file_path"
+    if stem.islower():
         return "code_symbol_file_path"
     return None
 
@@ -216,7 +229,9 @@ def _pending_drop_reason(name: str) -> str | None:
         return "bare_ticket_ref"
     if _PREFIXED_TICKET.match(name.strip()):
         return "bare_ticket_ref"
-    if normalized in _KIND_ECHOES:
+    if normalized in _KIND_ECHOES and name == name.lower():
+        # A capitalised name ("Segment", "The Goal") is a proper noun, not a
+        # bare kind word; the live evidence is all lower-case.
         return "bare_kind_echo"
     return None
 

@@ -59,6 +59,10 @@ class TestSpineKindHygieneGuard:
             ("__init__", "product-strategy:component"),
             ("module.sub.attr", "product-strategy:customerProblem"),
             ("tortoise/admission.py", "core:goal"),
+            ("app.ts", "product-strategy:component"),
+            ("main.tsx", "product-strategy:feature"),
+            ("utils.js", "product-strategy:component"),
+            ("auth.js", "core:goal"),
         ],
     )
     def test_code_symbols_reclassified_out_of_spine_not_dropped(self, name, kind):
@@ -182,6 +186,8 @@ class TestSpineKindHygieneGuard:
             ("The Incident Runbook", "product-strategy:feature"),
             ("Node.js", "product-strategy:component"),
             ("Next.js", "product-strategy:component"),
+            ("next.js", "product-strategy:component"),
+            ("d3.js", "product-strategy:component"),
             ("SOC 2", "product-strategy:feature"),
             ("ISO 27001", "product-strategy:feature"),
             ("the pricing page", "product-strategy:feature"),
@@ -193,6 +199,8 @@ class TestSpineKindHygieneGuard:
             ("www.acme.com", "product-strategy:product"),
             ("api.example.com", "product-strategy:component"),
             ("acme.co.uk", "product-strategy:market"),
+            ("Segment", "product-strategy:customerSegment"),
+            ("The Goal", "core:goal"),
         ],
     )
     def test_genuine_business_entities_kept_with_100_percent_recall(self, name, kind):
@@ -430,6 +438,10 @@ class TestAdmissionIntegration:
             ("#16668", "bare_ticket_ref"),
         }
         assert result["stats"]["abstained"], result["stats"]
+        assert any("every other entity was kept" in w
+                   for w in result["warnings"])
+        assert not any("every entity was kept" in w
+                       for w in result["warnings"])
 
     def test_pure_abstention_without_hygiene_keeps_every_row(self):
         batch = {
@@ -457,6 +469,11 @@ class TestAdmissionIntegration:
         assert {d["name"] for d in result["demoted"]} == {
             "#16668", "the product"
         }
+        # Nothing was kept, so the gate did not abstain and its receipt must
+        # not claim an abstention.
+        assert result["stats"]["abstained"] is None
+        assert not any("every entity was kept" in w
+                       for w in result["warnings"])
 
     def test_extractor_pipeline_routes_candidates_through_hygiene(self):
         conversation = [{

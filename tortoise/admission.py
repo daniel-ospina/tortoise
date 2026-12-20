@@ -1852,16 +1852,26 @@ def admission_test(
         # grounding/telemetry finding by abstaining — which the module docstring
         # forbids. The claim/event decisions were taken against a raw source that
         # IS present, so they stand.
-        stats["abstained"] = (
-            "not one entity in this batch types into a declared kind")
-        warnings.append(
-            "admission test abstained: no entity in this batch carried a "
-            "declared concept kind, which is indistinguishable from an "
-            "unreadable kind vocabulary — every entity was kept (the claim/"
-            "event layer's own decisions stand, they were judged against a "
-            "present source)")
         admitted = [e for i, e in enumerate(rows) if i not in _hygiene_dropped]
         demoted_entities = []
+        if admitted:
+            stats["abstained"] = (
+                "not one entity in this batch types into a declared kind")
+            _kept_note = (
+                "every other entity was kept" if hygiene_drops
+                else "every entity was kept"
+            )
+            warnings.append(
+                "admission test abstained: no entity in this batch carried a "
+                "declared concept kind, which is indistinguishable from an "
+                "unreadable kind vocabulary — " + _kept_note + " (the claim/"
+                "event layer's own decisions stand, they were judged against a "
+                "present source)")
+        elif hygiene_drops:
+            warnings.append(
+                "admission test: every entity in this batch was a shape-noise "
+                "mention (bare ticket ref / bare kind echo / code symbol with "
+                "no declared code kind); none kept")
         if not demoted_items and not hygiene_drops:
             return _keep_all(rows, raw_points, raw_events, stats,
                              abstained=stats["abstained"], warnings=warnings)
