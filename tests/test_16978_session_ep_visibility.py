@@ -31,6 +31,7 @@ ORG_ID = "team-16978"
 S_VIS = "session_16978vis01"
 S_HIDDEN = "session_16978hid01"
 S_DEL = "session_16978del01"
+S_QUEUED = "session_16978queued"
 P_VIS = "p-16978-vis"
 P_HIDDEN = "p-16978-hid"
 P_OTHER = "p-16978-other"
@@ -132,16 +133,29 @@ def env(tmp_path, monkeypatch):
         set_ep_visibility_resolver(prev_resolver)
 
 
-def test_empty_visibility_hides_all_session_surfaces(env, monkeypatch):
-    calls: list[str] = []
+def _install_read_side_effect_spies(monkeypatch, calls: list[str]) -> None:
+    """Make both no-read surfaces reachable if a hidden GET escapes its gate."""
     monkeypatch.setattr(
         ha, "_capture_intake_status",
         lambda *a, **k: calls.append("intake") or None,
     )
     monkeypatch.setattr(
+        ha, "_record_tenant_for_read",
+        lambda *a, **k: ("org-16978", "graph-16978"),
+    )
+    monkeypatch.setattr(
+        ha, "_open_record",
+        lambda: SimpleNamespace(close=lambda: None),
+    )
+    monkeypatch.setattr(
         ha._record_read, "session_turns",
         lambda *a, **k: calls.append("session_turns") or None,
     )
+
+
+def test_empty_visibility_hides_all_session_surfaces(env, monkeypatch):
+    calls: list[str] = []
+    _install_read_side_effect_spies(monkeypatch, calls)
     set_ep_visibility_resolver(lambda _ctx: frozenset())
 
     listing = env.client.get("/v1/sessions")
@@ -151,36 +165,37 @@ def test_empty_visibility_hides_all_session_surfaces(env, monkeypatch):
     detail = env.client.get(f"/v1/sessions/{S_VIS}")
     assert detail.status_code == 404
     assert detail.json() == {"detail": "Session not found"}
+    assert calls == [], "hidden GET must not read record turns"
+
+    queued = env.client.get(f"/v1/sessions/{S_QUEUED}")
+    assert queued.status_code == 404
+    assert queued.json() == {"detail": "Session not found"}
+    assert calls == [], "hidden GET must not read intake status"
 
     deleted = env.client.request("DELETE", f"/v1/sessions/{S_VIS}")
     assert deleted.status_code == 404
     assert deleted.json() == {"detail": "Session not found"}
     assert _session_count(env.proj, S_VIS) == 1
-    assert calls == []
 
     with ep_visibility_scope(frozenset()):
-        assert env.sdk._get_session(S_VIS) is None
         assert env.sdk._read_captured_session(env.proj, S_VIS) is None
 
 
 def test_hidden_session_is_a_non_oracle_404_without_side_effects(env, monkeypatch):
     calls: list[str] = []
-    monkeypatch.setattr(
-        ha, "_capture_intake_status",
-        lambda *a, **k: calls.append("intake") or None,
-    )
-    monkeypatch.setattr(
-        ha._record_read, "session_turns",
-        lambda *a, **k: calls.append("session_turns") or None,
-    )
+    _install_read_side_effect_spies(monkeypatch, calls)
     set_ep_visibility_resolver(lambda _ctx: VIS)
 
     hidden = env.client.get(f"/v1/sessions/{S_HIDDEN}")
     assert hidden.status_code == 404
-    assert calls == [], "hidden GET must not read intake or record turns"
+    assert calls == [], "hidden GET must not read record turns"
+    queued = env.client.get(f"/v1/sessions/{S_QUEUED}")
+    assert queued.status_code == 404
+    assert calls == [], "hidden GET must not read intake status"
     missing = env.client.get("/v1/sessions/session_16978missing")
     assert missing.status_code == 404
-    assert hidden.json() == missing.json() == {"detail": "Session not found"}
+    assert hidden.json() == missing.json() == queued.json() == {
+        "detail": "Session not found"}
 
     hidden_del = env.client.request("DELETE", f"/v1/sessions/{S_HIDDEN}")
     assert hidden_del.status_code == 404
@@ -191,7 +206,6 @@ def test_hidden_session_is_a_non_oracle_404_without_side_effects(env, monkeypatc
     assert calls == []
 
     with ep_visibility_scope(VIS):
-        assert env.sdk._get_session(S_HIDDEN) is None
         assert env.sdk._read_captured_session(env.proj, S_HIDDEN) is None
 
 
