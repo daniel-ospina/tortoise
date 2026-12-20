@@ -4464,7 +4464,7 @@ def _provenance_line(a: Mapping, b: Mapping, scope: Mapping) -> str:
                 "unstated side is not the same source, so a replacement is not available "
                 "between them.")
     return ("No source identity distinguishes the two sides (treat them as one "
-            "conversation; a replacement still needs an explicit update cue).")
+            "conversation).")
 
 
 def _triage_one(

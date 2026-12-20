@@ -179,6 +179,9 @@ def _write_payload(sdk: TortoiseSDK, payload: dict, *, sid: str, qid: str,
         if p.get("id")]
     for op in (payload.get("operators") or []):
         batch_ids += [str(op.get("src") or ""), str(op.get("dst") or "")]
+    for cr in (payload.get("conflicts") or []):
+        if isinstance(cr, dict):
+            batch_ids += [str(cr.get("src") or ""), str(cr.get("dst") or "")]
     existing = _existing_point_ids(proj, batch_ids)
 
     # ── entities (objects) ──
@@ -432,6 +435,26 @@ def _write_payload(sdk: TortoiseSDK, payload: dict, *, sid: str, qid: str,
                 raise
             logger.warning("v2 ingest operator %s->%s failed: %s",
                            src, dst, ex)
+
+    # ── conflicts (#14198 / Decision A): cross-capture competing-evidence
+    # NANDs live in payload["conflicts"] so Layer-1 operators[] stays
+    # endpoint-closed; apply them through the shared commit_ops helper. ──
+    conflict_records = [
+        cr for cr in (payload.get("conflicts") or [])
+        if isinstance(cr, dict)
+        and str(cr.get("src", "")) in (existing | created_point_ids)
+        and str(cr.get("dst", "")) in (existing | created_point_ids)
+    ]
+    if conflict_records:
+        from tortoise.commit_ops import apply_payload_conflicts
+        try:
+            created_conflicts = apply_payload_conflicts(
+                proj, sdk, conflict_records)
+            stats["operators"] += len(created_conflicts)
+        except Exception as ex:  # noqa: BLE001, RUF100
+            if retryable_transient(ex):
+                raise
+            logger.warning("v2 ingest conflicts apply failed: %s", ex)
 
     # ── supersessions (E5 #1537 → #2164 Task 5): ONE consumer-side
     # discipline via the SHARED commit_ops.apply_supersessions helper

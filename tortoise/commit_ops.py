@@ -347,6 +347,51 @@ def remap_supersession_point_refs(records: list, id_map: dict) -> list:
     return out
 
 
+def remap_conflict_point_refs(
+    records: list,
+    id_map: dict,
+    *,
+    advisories: list[dict] | None = None,
+    warn=None,
+) -> list:
+    """Rewrite ONLY ``src`` of cross-capture conflict records to graph ids.
+
+    ``dst`` is already a prior graph ``pt_<sha>`` id (never emitted in this
+    commit), so remapping only ``src`` mirrors ``remap_supersession_point_refs``.
+    If remapping collapses ``src == dst``, the record is dropped with a warning
+    (and an optional advisory) so a re-keyed point never writes a self-NAND.
+    """
+    out: list = []
+    for record in records or []:
+        src = _op_attr(record, "src")
+        dst = _op_attr(record, "dst")
+        new_src = id_map.get(src, src) if (id_map and isinstance(src, str)) else src
+        if new_src and dst and new_src == dst:
+            msg = (
+                f"conflict skipped: remapping src {src!r} collapsed onto "
+                f"dst {dst!r} (self-NAND refused)"
+            )
+            _logger.warning("%s", msg)
+            if warn is not None:
+                warn(msg)
+            if advisories is not None:
+                advisories.append({
+                    "code": "conflict_self_edge_skipped",
+                    "src": new_src,
+                    "dst": dst,
+                    "message": msg,
+                })
+            continue
+        if new_src != src:
+            if isinstance(record, dict):
+                out.append({**record, "src": new_src})
+            else:
+                out.append(record.model_copy(update={"src": new_src}))
+        else:
+            out.append(record)
+    return out
+
+
 def apply_payload_operators(proj, sdk, operators: list, *,
                             point_content_by_id=None) -> list[str]:
     """Apply Layer-1 payload operators with commit semantics (#1532 D3).
@@ -624,6 +669,88 @@ def apply_payload_operators(proj, sdk, operators: list, *,
                 "cannot be written: %s", src, e)
             continue
     return created_ids
+
+
+def apply_payload_conflicts(
+    proj,
+    sdk,
+    conflicts: list,
+    *,
+    advisories: list[dict] | None = None,
+    warn=None,
+) -> list[str]:
+    """Materialize cross-capture competing-evidence conflicts as NAND operators.
+
+    Refuses self-edges (``src == dst``), probes endpoint existence via
+    ``sdk._probe_operator_endpoints`` (surfacing missing priors in ``warn`` /
+    ``advisories`` instead of silently dropping them), then delegates to
+    ``apply_payload_operators`` so conflicts inherit ``#4971`` idempotency and
+    created-id provenance.
+    """
+    if not conflicts:
+        return []
+    valid_ops: list[dict] = []
+    for rec in conflicts:
+        src = _op_attr(rec, "src")
+        dst = _op_attr(rec, "dst")
+        if not src or not dst:
+            continue
+        if src == dst:
+            msg = f"conflict skipped: src and dst both equal {src!r} (self-NAND refused)"
+            _logger.warning("%s", msg)
+            if warn is not None:
+                warn(msg)
+            if advisories is not None:
+                advisories.append({
+                    "code": "conflict_self_edge_skipped",
+                    "src": src,
+                    "dst": dst,
+                    "message": msg,
+                })
+            continue
+        direction = _op_attr(rec, "direction") or "unidirectional"
+        op: dict = {
+            "src": src,
+            "dst": dst,
+            "op_type": "NAND",
+            "direction": direction,
+        }
+        label = _op_attr(rec, "label")
+        if label:
+            op["label"] = label
+        valid_ops.append(op)
+    if not valid_ops:
+        return []
+    if sdk is not None and proj is not None and hasattr(sdk, "_probe_operator_endpoints"):
+        probe_ids = list(dict.fromkeys(
+            ep for op in valid_ops for ep in (op["src"], op["dst"])
+        ))
+        existing_ids, *_ = sdk._probe_operator_endpoints(proj, probe_ids)
+        surviving: list[dict] = []
+        for op in valid_ops:
+            missing = [ep for ep in (op["src"], op["dst"]) if ep not in existing_ids]
+            if missing:
+                msg = (
+                    f"conflict skipped: endpoint(s) {missing!r} not found in graph "
+                    f"(src={op['src']!r}, dst={op['dst']!r})"
+                )
+                _logger.warning("%s", msg)
+                if warn is not None:
+                    warn(msg)
+                if advisories is not None:
+                    advisories.append({
+                        "code": "conflict_target_missing",
+                        "src": op["src"],
+                        "dst": op["dst"],
+                        "missing": missing,
+                        "message": msg,
+                    })
+                continue
+            surviving.append(op)
+        valid_ops = surviving
+    if not valid_ops:
+        return []
+    return apply_payload_operators(proj, sdk, valid_ops)
 
 
 # ── Supersession application (#2164 Task 3) ────────────────────────────

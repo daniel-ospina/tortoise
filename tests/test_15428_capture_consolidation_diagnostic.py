@@ -510,7 +510,7 @@ def test_the_gates_and_the_band_are_named_by_a_case_here():
 
     # (c) the revision band: the value moved but too little of the claim did
     band = decide(
-        {"content": "Retention window is 30 days and applies to logs.",
+        {"content": "Retention window is 90 days and applies to logs.",
          "about_entities": ["prod"]},
         [{"id": "pt_c", "content": "Retention window is 30 days.",
           "about_entities": ["prod"]}],

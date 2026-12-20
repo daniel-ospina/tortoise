@@ -26294,7 +26294,8 @@ class TortoiseSDK:
         payload["client_commit_id"] = compute_client_commit_id(
             payload["session_id"], payload["points"], payload["entities"],
             payload["operators"], payload["summary"], payload["story_arc"],
-            payload.get("events", []), payload.get("supersessions", []))
+            payload.get("events", []), payload.get("supersessions", []),
+            payload.get("conflicts", []))
         if errors:
             return {"session_id": session_id, "ok": False, "errors": errors,
                     "payload": payload}
@@ -29613,6 +29614,22 @@ class TortoiseSDK:
                     _payload_point_content_by_id(
                         payload, _capture_reverse_id_map.get(pid, pid))
                     or _folded_content_by_id.get(pid, "")))
+        # #14198 / Decision A: cross-capture competing-evidence conflicts run
+        # even when `ops` is empty and contribute to `operator_ids` provenance.
+        conflicts = payload.get("conflicts", []) or []
+        if conflicts:
+            from tortoise.commit_ops import (
+                apply_payload_conflicts,
+                remap_conflict_point_refs,
+            )
+            conflict_op_ids = apply_payload_conflicts(
+                proj, self,
+                remap_conflict_point_refs(
+                    conflicts, capture_point_id_map, warn=warnings.append,
+                ),
+                warn=warnings.append,
+            )
+            operator_ids.extend(conflict_op_ids)
         # #2164: supersessions — client-derived records (the deterministic
         # channel for the Object status fold; §6b parity). pt_ → supersede_point
         # CORRECTS; entity-level → ObjectSuperseded + fold. Runs after points/
@@ -85860,7 +85877,8 @@ def _post_commit(payload: dict, *, base_url=None, api_key=None) -> dict:
     payload["client_commit_id"] = compute_client_commit_id(
         payload["session_id"], payload["points"], payload["entities"],
         payload["operators"], payload["summary"], payload["story_arc"],
-        payload.get("events", []), payload.get("supersessions", []))
+        payload.get("events", []), payload.get("supersessions", []),
+        payload.get("conflicts", []))
     base = base_url or os.environ.get("TORTOISE_API_URL", "http://localhost:8000")
     key = api_key or os.environ.get("TORTOISE_API_KEY", "")
     import requests

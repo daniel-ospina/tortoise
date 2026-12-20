@@ -7371,7 +7371,8 @@ class TestOperatorSemantics2552:
                 {"content": "roll out per-service flags instead of one "
                             "global kill flag",
                  "pointKind": "statement",
-                 "supersedes": old_content},
+                 "supersedes": old_content,
+                 "supersedes_kind": "explicit_reversal"},
             ],
             "operators": [],
         }
@@ -7458,7 +7459,8 @@ class TestOperatorSemantics2552:
             "points": [
                 # duplicates pt_dup verbatim -> NOOP
                 {"content": old_content, "pointKind": "statement",
-                 "supersedes": reversed_decision},
+                 "supersedes": reversed_decision,
+                 "supersedes_kind": "explicit_reversal"},
             ],
             "operators": [],
         }
@@ -7503,7 +7505,8 @@ class TestOperatorSemantics2552:
             "entities": [], "events": [],
             "points": [{"content": prior_content, "pointKind": "statement",
                         "about_entities": ["lease", "flags", "canary"],
-                        "supersedes": reversed_decision}],
+                        "supersedes": reversed_decision,
+                        "supersedes_kind": "explicit_reversal"}],
             "operators": [],
         }
         r = v2.execute_embed(embed, search, session_id="s1",
@@ -7548,7 +7551,8 @@ class TestOperatorSemantics2552:
                 {"content": current, "pointKind": "statement"},
                 # same content, second occurrence -> intra-batch duplicate
                 {"content": current, "pointKind": "statement",
-                 "supersedes": reversed_decision},
+                 "supersedes": reversed_decision,
+                 "supersedes_kind": "explicit_reversal"},
             ],
             "operators": [],
         }
