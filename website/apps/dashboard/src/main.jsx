@@ -11717,13 +11717,15 @@ function claimIntentInFlight() {
                       <WebsiteSeedStep
                         orgId={currentOrgId || orgIdRef.current || ''}
                         onOpenSpine={() => {
-                          setWizardDone(true)
-                          setWelcomeMode(false)
-                          setTab('map')
+                          api(`/v1/onboarding/state${onboardingTeamQ()}`, {
+                            method: 'PATCH',
+                            useSession: true,
+                            body: JSON.stringify({ data_sources_reviewed: true }),
+                          }).then(() => refreshOnboarding()).catch(() => {})
+                          wizardComplete('map')
                           const parsed = parseMapHash('#/map/spine')
                           if (parsed) setMapRoute(parsed)
                           window.history.pushState({ tab: 'map' }, '', '#/map/spine')
-                          finishWelcomeLoads('map')
                         }}
                       />
                       <MemorySources

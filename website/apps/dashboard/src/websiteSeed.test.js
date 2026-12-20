@@ -18,6 +18,11 @@ test('website URL normalization and payload build', () => {
   assert.equal(validateWebsiteSeedInput({ url: '' }), 'Enter your website URL first, or skip for now.')
   assert.match(validateWebsiteSeedInput({ url: 'ftp://acme.com' }), /public website URL/)
   assert.equal(validateWebsiteSeedInput({ url: 'acme.com' }), null)
+  assert.match(
+    validateWebsiteSeedInput({ url: 'acme.com', extraUrl: 'ftp://acme.com/pricing' }),
+    /docs or pricing URL/,
+  )
+  assert.equal(validateWebsiteSeedInput({ url: 'acme.com', extraUrl: 'acme.com/pricing' }), null)
   assert.deepEqual(
     buildWebsiteSeedPayload({ url: 'acme.com', extraUrl: 'acme.com/pricing', maxPages: 4 }),
     { url: 'https://acme.com', extra_urls: ['https://acme.com/pricing'], max_pages: 4 },

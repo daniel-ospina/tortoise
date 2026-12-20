@@ -26,7 +26,7 @@ export function WebsiteSeedStep({
   if (skipped) return null
 
   async function submit() {
-    const validation = validateWebsiteSeedInput({ url })
+    const validation = validateWebsiteSeedInput({ url, extraUrl })
     if (validation) {
       setError(validation)
       setStatus('error')

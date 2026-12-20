@@ -21,8 +21,8 @@ from fastapi.testclient import TestClient
 
 import tortoise.document_ingest as di
 import tortoise.hosted_api as ha
-import tortoise.onboarding_seed as seed
 import tortoise.sdk as sdk_mod
+import tortoise.website_seed as seed
 from tortoise.sdk import TortoiseSDK
 
 PUBLIC_IP = "93.184.216.34"
@@ -58,15 +58,15 @@ HOMEPAGE_HTML = b"""<!doctype html>
 <script>window.evil = 'script-marker'</script>
 <style>.hidden { display: none }</style>
 </head><body>
-<nav>Navigation only</nav>
+<nav>Navigation only <a href="/pricing">Pricing</a> <a href="/docs">Docs</a></nav>
 <h1>Acme Tools</h1>
 <p>Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.</p>
 <noscript>NoScript marker</noscript>
-<a href="/pricing">Pricing</a>
 <a href="/features">Features</a>
 <a href="/about">About</a>
 <a href="/blog">Blog</a>
 <a href="https://other.example.com/outside">Other site</a>
+<footer>Footer boilerplate <a href="/customers">Customers</a></footer>
 </body></html>"""
 
 PRICING_HTML = b"""<html><head><title>Acme Pricing</title></head>
@@ -123,7 +123,13 @@ class _SeedMockModel:
         ("http://127.0.0.1/", "blocked_url"),
         ("http://169.254.169.254/latest/meta-data/", "blocked_url"),
         ("http://10.0.0.1/", "blocked_url"),
+        ("http://172.16.0.1/", "blocked_url"),
+        ("http://192.168.1.1/", "blocked_url"),
+        ("http://100.64.0.1/", "blocked_url"),
+        ("http://0.0.0.0/", "blocked_url"),
+        ("http://224.0.0.1/", "blocked_url"),
         ("http://[::1]/", "blocked_url"),
+        ("http://[::ffff:127.0.0.1]/", "blocked_url"),
     ],
 )
 def test_invalid_and_ssrf_urls_are_rejected(url, expected_code):
@@ -163,6 +169,62 @@ def test_private_dns_resolution_and_redirect_to_private_ip_are_blocked():
         )
     assert excinfo.value.code == "blocked_url"
 
+    # Redirect to non-HTTP(S) scheme must be refused.
+    file_redirect = _transport({
+        ("example.com", "/"): (302, {"location": "file:///etc/passwd"}, None),
+    })
+    with pytest.raises(seed.OnboardingSeedError) as excinfo:
+        seed.seed_website_spine(
+            sdk=None,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=file_redirect,
+        )
+    assert excinfo.value.code in ("blocked_url", "invalid_url")
+
+    # Extra URL redirecting to a private IP must fail closed with blocked_url
+    # (never swallowed into HTTP 200 warnings).
+    extra_redirect = _transport({
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+        ("example.com", "/secret"): (
+            302,
+            {"location": "http://169.254.169.254/latest/meta-data/"},
+            None,
+        ),
+    })
+    with pytest.raises(seed.OnboardingSeedError) as excinfo:
+        seed.crawl_website_pages(
+            url="https://example.com/",
+            extra_urls=["https://example.com/secret"],
+            max_pages=2,
+            resolver=_resolver_for(),
+            transport=extra_redirect,
+        )
+    assert excinfo.value.code == "blocked_url"
+
+
+def test_secondary_warnings_never_leak_raw_ips_and_404_attempts_are_capped():
+    links = "".join(f'<a href="/dead-{i}">Dead {i}</a>' for i in range(30))
+    body = f"<html><head><title>Acme</title></head><body><p>Acme content.</p>{links}</body></html>".encode()
+    routes: dict[tuple[str, str], tuple[int, dict[str, str], bytes | None]] = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, body),
+        ("example.com", "/dead-0"): (302, {"location": "http://10.0.0.42/internal"}, None),
+    }
+    transport = _transport(routes)
+    pages, warnings = seed.crawl_website_pages(
+        url="https://example.com/",
+        max_pages=5,
+        resolver=_resolver_for(),
+        transport=transport,
+    )
+    assert len(pages) == 1
+    assert len(transport.calls) <= seed.MAX_FETCH_ATTEMPTS
+    assert warnings
+    for w in warnings:
+        assert "10.0.0.42" not in w
+        assert "/internal" not in w
+
 
 # ── HTML extraction and bounded page selection ─────────────────────────────
 
@@ -176,9 +238,11 @@ def test_html_extraction_strips_boilerplate_and_resolves_links():
     assert parsed.title == "Acme Tools"
     assert "Acme Tools" in parsed.text
     assert "Shared workspace" in parsed.text
-    for hidden in ("script-marker", ".hidden", "Navigation only", "NoScript marker"):
+    for hidden in ("script-marker", ".hidden", "Navigation only", "Footer boilerplate", "NoScript marker"):
         assert hidden not in parsed.text
     assert "https://example.com/pricing" in parsed.links
+    assert "https://example.com/docs" in parsed.links
+    assert "https://example.com/customers" in parsed.links
     assert "https://other.example.com/outside" in parsed.links
 
 
@@ -275,13 +339,16 @@ def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_p
         assert all(r[1] == "website" for r in src_rows)
         for entity in result["entities"]:
             rows = g.ro_query(
-                "MATCH (s:Source)-[:references]->(n) "
+                "MATCH (p:Point)-[:extractedFrom]->(s:Source) "
+                "MATCH (p)-[:aboutObject|aboutSubject]->(n) "
                 "WHERE coalesce(n.id, n.eventId) = $eid "
                 "RETURN count(DISTINCT s)",
                 params={"eid": entity["id"]},
             ).result_set
-            assert int(rows[0][0]) >= 1, f"missing Source provenance for {entity}"
-            assert entity["source_url"].startswith("https://example.com")
+            assert int(rows[0][0]) >= 1, f"missing durable Source provenance for {entity}"
+            parsed_source = urlsplit(entity["source_url"])
+            assert parsed_source.scheme == "https"
+            assert parsed_source.hostname == "example.com"
         point_rows = g.ro_query(
             "MATCH (p:Point)-[:extractedFrom]->(s:Source) RETURN count(p)"
         ).result_set
@@ -356,6 +423,15 @@ def seed_client(tmp_path, monkeypatch):
 def test_endpoint_rejects_invalid_blocked_and_unreachable_urls(seed_client, monkeypatch):
     client, org_state = seed_client
 
+    sdk_opened = []
+    orig_init = ha.TortoiseSDK.__init__
+
+    def _spy_init(self, *args, **kwargs):
+        sdk_opened.append(True)
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _spy_init)
+
     invalid = client.post("/v1/onboarding/seed-website", json={"url": "file:///etc/passwd"})
     assert invalid.status_code == 422
     assert invalid.json()["code"] == "invalid_url"
@@ -364,6 +440,14 @@ def test_endpoint_rejects_invalid_blocked_and_unreachable_urls(seed_client, monk
     blocked = client.post("/v1/onboarding/seed-website", json={"url": "http://127.0.0.1/"})
     assert blocked.status_code == 422
     assert blocked.json()["code"] == "blocked_url"
+
+    blocked_extra = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "extra_urls": ["http://127.0.0.1/admin"]},
+    )
+    assert blocked_extra.status_code == 422
+    assert blocked_extra.json()["code"] == "blocked_url"
+    assert sdk_opened == [], "invalid/blocked URLs must fail fast before opening an SDK handle"
 
     def _fail_fetch(*_args, **_kwargs):
         raise di.DocumentIngestError(

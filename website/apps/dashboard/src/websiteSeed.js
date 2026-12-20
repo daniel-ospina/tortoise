@@ -33,19 +33,30 @@ export function buildWebsiteSeedPayload({ url, extraUrl = '', maxPages = 5 } = {
   }
 }
 
-export function validateWebsiteSeedInput({ url } = {}) {
-  const primary = normalizeWebsiteUrl(url)
-  if (!primary) return 'Enter your website URL first, or skip for now.'
+function validateSingleUrl(raw, { label }) {
   let parsed
   try {
-    parsed = new URL(primary)
+    parsed = new URL(raw)
   } catch {
-    return 'Enter a public website URL like https://example.com.'
+    return `Enter a public ${label} like https://example.com.`
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    return 'Enter a public website URL that starts with https://.'
+    return `Enter a public ${label} that starts with https://.`
   }
-  if (!parsed.hostname) return 'Enter a public website URL.'
+  if (!parsed.hostname) return `Enter a public ${label}.`
+  return null
+}
+
+export function validateWebsiteSeedInput({ url, extraUrl = '' } = {}) {
+  const primary = normalizeWebsiteUrl(url)
+  if (!primary) return 'Enter your website URL first, or skip for now.'
+  const primaryErr = validateSingleUrl(primary, { label: 'website URL' })
+  if (primaryErr) return primaryErr
+  const extra = normalizeWebsiteUrl(extraUrl)
+  if (extra) {
+    const extraErr = validateSingleUrl(extra, { label: 'docs or pricing URL' })
+    if (extraErr) return extraErr
+  }
   return null
 }
 

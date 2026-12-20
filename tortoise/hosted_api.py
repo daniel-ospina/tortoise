@@ -67381,6 +67381,6 @@ from tortoise.sense_making_routes import (  # noqa: E402
 app.include_router(_sense_making_router)
 
 # ── Onboarding website seed (#16989): end-of-module mount (zero cite-census shift)
-from tortoise.onboarding_seed_routes import router as _onboarding_seed_router  # noqa: E402
+from tortoise.website_seed_routes import router as _website_seed_router  # noqa: E402
 
-app.include_router(_onboarding_seed_router)
+app.include_router(_website_seed_router)

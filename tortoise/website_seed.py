@@ -26,7 +26,8 @@ from .security import validate_public_url
 
 DEFAULT_MAX_PAGES = 5
 MAX_PAGES = 10
-DEFAULT_TIME_BUDGET_S = 15.0
+MAX_FETCH_ATTEMPTS = 15
+DEFAULT_TIME_BUDGET_S = 6.0
 MAX_PAGE_TEXT_CHARS = 24_000
 MAX_SEED_URL_LEN = 2048
 MAX_PREVIEW_ENTITIES = 25
@@ -68,10 +69,13 @@ _ASSET_EXTENSIONS = (
     ".mjs", ".json", ".xml", ".pdf", ".zip", ".gz", ".mp4", ".mp3", ".webm",
     ".woff", ".woff2", ".ttf", ".eot",
 )
-_SKIP_TAGS = frozenset({
-    "script", "style", "noscript", "template", "svg", "nav", "footer",
-    "aside",
+_OPAQUE_TAGS = frozenset({
+    "script", "style", "noscript", "template", "svg",
 })
+_BOILERPLATE_TEXT_TAGS = frozenset({
+    "nav", "footer", "aside",
+})
+_SKIP_TAGS = _OPAQUE_TAGS | _BOILERPLATE_TEXT_TAGS
 _VOID_TAGS = frozenset({
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link",
     "meta", "param", "source", "track", "wbr",
@@ -102,16 +106,20 @@ class ParsedPage:
 
 
 class _ReadableHTML(HTMLParser):
-    """Collect visible text, title and links while dropping boilerplate."""
+    """Collect visible text, title and links while dropping boilerplate text.
+
+    Navigation links inside ``<nav>``, ``<footer>``, and ``<aside>`` are still
+    collected for same-origin discovery (pricing, product, features, docs),
+    while their chrome text is kept out of the extracted page body.
+    """
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self._skip_depth = 0
+        self._opaque_depth = 0
         self._in_title = False
         self._title_parts: list[str] = []
         self._parts: list[str] = []
-        self._href: str | None = None
-        self._anchor_parts: list[str] = []
         self._raw_links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -122,26 +130,28 @@ class _ReadableHTML(HTMLParser):
         if tag in _SKIP_TAGS:
             if tag not in _VOID_TAGS:
                 self._skip_depth += 1
+                if tag in _OPAQUE_TAGS:
+                    self._opaque_depth += 1
             return
-        if self._skip_depth > 0:
-            return
-        if tag == "a":
+        if tag == "a" and self._opaque_depth == 0:
             href = dict(attrs).get("href")
             if href:
-                self._href = href
-                self._anchor_parts = []
+                self._raw_links.append(href)
+        if self._skip_depth > 0:
+            return
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
-        if self._skip_depth > 0:
-            return
-        if tag == "a":
+        if tag == "a" and self._opaque_depth == 0:
             href = dict(attrs).get("href")
             if href:
                 self._raw_links.append(href)
-        elif tag in ("br", "hr"):
+            return
+        if self._skip_depth > 0:
+            return
+        if tag in ("br", "hr"):
             self._parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
@@ -153,14 +163,11 @@ class _ReadableHTML(HTMLParser):
         if tag in _SKIP_TAGS:
             if self._skip_depth > 0:
                 self._skip_depth -= 1
+            if tag in _OPAQUE_TAGS and self._opaque_depth > 0:
+                self._opaque_depth -= 1
             return
         if self._skip_depth > 0:
             return
-        if tag == "a":
-            if self._href is not None:
-                self._raw_links.append(self._href)
-            self._href = None
-            self._anchor_parts = []
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
 
@@ -171,8 +178,6 @@ class _ReadableHTML(HTMLParser):
         if self._skip_depth > 0:
             return
         self._parts.append(data)
-        if self._href is not None:
-            self._anchor_parts.append(data)
 
     @property
     def title(self) -> str:
@@ -428,14 +433,6 @@ def _page_title(parsed: ParsedPage, url: str) -> str:
         return url[:200]
 
 
-def _entity_snapshot(sdk: Any) -> set[str]:
-    rows = sdk._get_proj().g.ro_query(
-        "MATCH (n) WHERE (n:Object OR n:Subject) AND coalesce(n.id, n.eventId) IS NOT NULL "
-        "RETURN coalesce(n.id, n.eventId)",
-    ).result_set
-    return {str(r[0]) for r in rows if r and r[0]}
-
-
 def _source_id(sdk: Any, source_url: str) -> str:
     rows = sdk._get_proj().g.ro_query(
         "MATCH (s:Source) WHERE s.url = $u OR s.canonicalUrl = $u OR s.id = $u "
@@ -458,22 +455,6 @@ def _entity_rows_for_source(sdk: Any, source_url: str) -> dict[str, tuple[list[s
         "MATCH (p)-[:aboutObject|aboutSubject]->(n) WHERE (n:Object OR n:Subject) "
         "RETURN coalesce(n.id, n.eventId) AS id, labels(n), properties(n)",
         params={"u": source_url},
-    ).result_set
-    out: dict[str, tuple[list[str], dict]] = {}
-    for eid, labels, props in rows:
-        if eid:
-            out[str(eid)] = (list(labels or ()), dict(props or {}))
-    return out
-
-
-def _entity_rows_for_ids(sdk: Any, ids: set[str]) -> dict[str, tuple[list[str], dict]]:
-    if not ids:
-        return {}
-    rows = sdk._get_proj().g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId) IN $ids "
-        "AND (n:Object OR n:Subject) "
-        "RETURN coalesce(n.id, n.eventId), labels(n), properties(n)",
-        params={"ids": sorted(ids)},
     ).result_set
     out: dict[str, tuple[list[str], dict]] = {}
     for eid, labels, props in rows:
@@ -534,23 +515,19 @@ def _int_page_cap(max_pages: Any) -> int:
     return max(1, min(MAX_PAGES, value))
 
 
-def seed_website_spine(
-    *,
-    sdk: Any,
+_SAFE_WARNING_BY_CODE = {
+    ERR_INVALID_URL: "Skipped one secondary link because its address was invalid.",
+    ERR_BLOCKED_URL: "Skipped one secondary link because its address is not public.",
+    ERR_FETCH_FAILED: "Skipped one secondary page because it could not be reached.",
+}
+
+
+def validate_seed_inputs(
     url: str,
     extra_urls: list[str] | str | None = None,
     max_pages: int = DEFAULT_MAX_PAGES,
-    time_budget_s: float = DEFAULT_TIME_BUDGET_S,
-    transport=None,
-    resolver=None,
-    stats_out: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Fetch + ingest a public website into the Business Spine, with provenance.
-
-    ``sdk`` is a tenant-scoped ``TortoiseSDK`` (already opened by the caller).
-    ``transport`` and ``resolver`` are injectable test seams forwarded to
-    :func:`document_ingest.fetch_document`; production relies on its defaults.
-    """
+) -> tuple[str, list[str], int]:
+    """Validate primary + extra URLs and page cap before any I/O or SDK open."""
     primary = validate_website_url(url)
     cap = _int_page_cap(max_pages)
     raw_extras: list[str] = []
@@ -561,13 +538,28 @@ def seed_website_spine(
     extras: list[str] = []
     seen_keys: set[str] = set()
     for raw in raw_extras:
+        if not raw.strip():
+            continue
         validated = validate_website_url(raw)
         key = _url_key(validated)
         if key in seen_keys:
             continue
         seen_keys.add(key)
         extras.append(validated)
+    return primary, extras, cap
 
+
+def crawl_website_pages(
+    *,
+    url: str,
+    extra_urls: list[str] | str | None = None,
+    max_pages: int = DEFAULT_MAX_PAGES,
+    time_budget_s: float = DEFAULT_TIME_BUDGET_S,
+    transport=None,
+    resolver=None,
+) -> tuple[list[tuple[Any, ParsedPage]], list[str]]:
+    """Bounded SSRF-safe crawl of public pages — pure HTTP I/O, no graph access."""
+    primary, extras, cap = validate_seed_inputs(url, extra_urls, max_pages)
     deadline = time.monotonic() + max(0.1, float(time_budget_s or DEFAULT_TIME_BUDGET_S))
     warnings: list[str] = []
 
@@ -587,20 +579,28 @@ def seed_website_spine(
     pages: list[tuple[Any, ParsedPage]] = [(homepage, homepage_parsed)]
     fetched_keys = {_url_key(primary), _url_key(homepage.url)}
     remaining_slots = cap - 1
+    max_attempts = min(MAX_FETCH_ATTEMPTS, max(cap * 2, cap + 2))
+    attempts = 1
+
     for extra in extras:
-        if remaining_slots <= 0:
+        if remaining_slots <= 0 or attempts >= max_attempts:
             break
         key = _url_key(extra)
         if key in fetched_keys:
             continue
         fetched_keys.add(key)
+        attempts += 1
         try:
             fetched = _fetch_page(extra, deadline=deadline, transport=transport, resolver=resolver)
         except _BudgetExhausted:
             warnings.append("Stopped early because the website took too long to respond.")
             break
         except OnboardingSeedError as exc:
-            warnings.append(f"Skipped {extra}: {exc.message}")
+            if exc.code == ERR_BLOCKED_URL:
+                raise
+            warnings.append(
+                _SAFE_WARNING_BY_CODE.get(exc.code, _SAFE_WARNING_BY_CODE[ERR_FETCH_FAILED])
+            )
             continue
         parsed = extract_readable_text(
             fetched.content,
@@ -608,7 +608,7 @@ def seed_website_spine(
             base_url=fetched.url,
         )
         if not parsed.text:
-            warnings.append(f"Skipped {extra}: no readable text.")
+            warnings.append("Skipped one secondary page because it had no readable text.")
             continue
         pages.append((fetched, parsed))
         remaining_slots -= 1
@@ -619,19 +619,22 @@ def seed_website_spine(
         skip_keys=fetched_keys,
     )
     for link in candidate_links:
-        if remaining_slots <= 0:
+        if remaining_slots <= 0 or attempts >= max_attempts:
             break
         key = _url_key(link)
         if key in fetched_keys:
             continue
         fetched_keys.add(key)
+        attempts += 1
         try:
             fetched = _fetch_page(link, deadline=deadline, transport=transport, resolver=resolver)
         except _BudgetExhausted:
             warnings.append("Stopped early because the website took too long to respond.")
             break
         except OnboardingSeedError as exc:
-            warnings.append(f"Skipped {link}: {exc.message}")
+            warnings.append(
+                _SAFE_WARNING_BY_CODE.get(exc.code, _SAFE_WARNING_BY_CODE[ERR_FETCH_FAILED])
+            )
             continue
         parsed = extract_readable_text(
             fetched.content,
@@ -639,22 +642,32 @@ def seed_website_spine(
             base_url=fetched.url,
         )
         if not parsed.text:
-            warnings.append(f"Skipped {link}: no readable text.")
+            warnings.append("Skipped one secondary page because it had no readable text.")
             continue
         pages.append((fetched, parsed))
         remaining_slots -= 1
 
+    return pages, warnings
+
+
+def ingest_crawled_pages(
+    sdk: Any,
+    pages: list[tuple[Any, ParsedPage]],
+    *,
+    initial_warnings: list[str] | None = None,
+    stats_out: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Ingest already-fetched pages via Tortoise's existing journaled pipeline."""
+    warnings = list(initial_warnings or ())
     seeded_pages: list[dict[str, str]] = []
     entities_by_id: dict[str, dict[str, Any]] = {}
     counts = {key: 0 for key in _BUCKET_KEYS}
     seen_sources: set[str] = set()
-    written_entities: set[str] = set()
     written_pages = 0
 
     for fetched, parsed in pages:
         page_url = fetched.url
         title = _page_title(parsed, page_url)
-        before = _entity_snapshot(sdk)
         try:
             receipt = sdk.ingest_knowledge(
                 text=parsed.text,
@@ -662,8 +675,8 @@ def seed_website_spine(
                 source_url=page_url,
                 source_kind="website",
             )
-        except ValueError as exc:
-            warnings.append(f"Skipped {page_url}: {exc}")
+        except ValueError:
+            warnings.append("Skipped one page because it could not be ingested.")
             continue
         source_url = str(receipt.get("source_url") or page_url)
         source_id = _source_id(sdk, source_url)
@@ -678,22 +691,15 @@ def seed_website_spine(
                 "title": seeded_title,
                 "source_id": source_id,
             })
-        status = receipt_status
-        if status in ("stored_no_extractor", "failed", "stored_pending"):
+        if receipt_status in ("stored_no_extractor", "failed", "stored_pending"):
             warnings.append(
-                f"Saved {page_url} but could not map all of its details yet."
+                "Saved a page from your website, but could not map all of its details yet."
             )
-        after = _entity_snapshot(sdk)
-        new_ids = after - before
-        written_entities.update(new_ids)
-        rows = {**_entity_rows_for_source(sdk, source_url),
-                **_entity_rows_for_ids(sdk, new_ids)}
+        # Durable provenance: read ONLY entities linked to THIS page's :Source
+        # via the journaled ingest_knowledge pipeline (zero whole-graph scans,
+        # zero unjournaled direct graph edges, zero race with other sessions).
+        rows = _entity_rows_for_source(sdk, source_url)
         for eid, (labels, props) in rows.items():
-            label = "Subject" if "Subject" in labels else "Object"
-            try:
-                sdk._link_source_to_entity(source_url, eid, label, "website")
-            except Exception as exc:  # pragma: no cover - defensive provenance warning
-                warnings.append(f"Could not link {eid} to its source: {exc}")
             if eid in entities_by_id:
                 continue
             kind = str(
@@ -716,7 +722,7 @@ def seed_website_spine(
         raise OnboardingSeedError(message, code=ERR_FETCH_FAILED, status_code=502)
 
     if stats_out is not None:
-        stats_out["entities_written"] = len(written_entities)
+        stats_out["entities_written"] = len(entities_by_id)
         stats_out["pages_written"] = written_pages
     preview_entities = list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES]
     counts_with_total = {**counts, "total_entities": sum(counts.values())}
@@ -729,19 +735,56 @@ def seed_website_spine(
     }
 
 
+def seed_website_spine(
+    *,
+    sdk: Any,
+    url: str,
+    extra_urls: list[str] | str | None = None,
+    max_pages: int = DEFAULT_MAX_PAGES,
+    time_budget_s: float = DEFAULT_TIME_BUDGET_S,
+    transport=None,
+    resolver=None,
+    stats_out: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Fetch + ingest a public website into the Business Spine, with provenance.
+
+    ``sdk`` is a tenant-scoped ``TortoiseSDK`` (already opened by the caller).
+    ``transport`` and ``resolver`` are injectable test seams forwarded to
+    :func:`document_ingest.fetch_document`; production relies on its defaults.
+    """
+    pages, warnings = crawl_website_pages(
+        url=url,
+        extra_urls=extra_urls,
+        max_pages=max_pages,
+        time_budget_s=time_budget_s,
+        transport=transport,
+        resolver=resolver,
+    )
+    return ingest_crawled_pages(
+        sdk,
+        pages,
+        initial_warnings=warnings,
+        stats_out=stats_out,
+    )
+
+
 __all__ = [
     "DEFAULT_MAX_PAGES",
     "DEFAULT_TIME_BUDGET_S",
     "ERR_BLOCKED_URL",
     "ERR_FETCH_FAILED",
     "ERR_INVALID_URL",
+    "MAX_FETCH_ATTEMPTS",
     "MAX_PAGES",
     "MAX_PREVIEW_ENTITIES",
     "SPINE_PATH",
     "OnboardingSeedError",
     "ParsedPage",
     "classify_entity_bucket",
+    "crawl_website_pages",
     "extract_readable_text",
+    "ingest_crawled_pages",
     "seed_website_spine",
+    "validate_seed_inputs",
     "validate_website_url",
 ]

@@ -1,23 +1,31 @@
 """Hosted onboarding website-seed router (#16989).
 
-One authenticated REST door: ``POST /v1/onboarding/seed-website``. Auth and the
-write pipeline reuse the sense-making router's workspace access resolver and
-``_run_write`` so graph scoping, role/scope checks, off-loop execution, limits,
-dream enqueue and audit stay identical to the rest of the hosted dashboard API.
+One authenticated REST door: ``POST /v1/onboarding/seed-website``.
+URL validation and bounded outbound HTTP crawling run BEFORE opening a graph
+SDK handle or acquiring a ``tortoise-graph`` worker slot so invalid/blocked
+URLs fail fast with zero DB overhead and slow third-party sites never starve
+the shared graph pool.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from .onboarding_seed import DEFAULT_MAX_PAGES, OnboardingSeedError, seed_website_spine
 from .sense_making_routes import (
     _authorize_workspace_access,
     _run_write,
     _session_org_dep,
+)
+from .website_seed import (
+    DEFAULT_MAX_PAGES,
+    OnboardingSeedError,
+    crawl_website_pages,
+    ingest_crawled_pages,
+    validate_seed_inputs,
 )
 
 _SAFE_ERROR_MESSAGES = {
@@ -37,6 +45,16 @@ class WebsiteSeedRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+def _seed_error_response(exc: OnboardingSeedError) -> JSONResponse:
+    return JSONResponse(
+        status_code=int(exc.status_code or 422),
+        content={
+            "error": _SAFE_ERROR_MESSAGES.get(exc.code, "Could not read that website."),
+            "code": str(exc.code or ""),
+        },
+    )
+
+
 @router.post("/onboarding/seed-website")
 async def seed_onboarding_website(
     req: WebsiteSeedRequest,
@@ -52,14 +70,32 @@ async def seed_onboarding_website(
         graph_id=req.graph_id or graph_id,
     )
 
+    # 1. Fail fast on invalid/SSRF URLs BEFORE opening any SDK or checking quota.
+    try:
+        validate_seed_inputs(req.url, req.extra_urls, req.max_pages)
+    except OnboardingSeedError as exc:
+        return _seed_error_response(exc)
+
+    # 2. Crawl public pages off the event loop and OFF the tortoise-graph pool
+    # so slow external HTTP never starves graph workers.
+    try:
+        pages, crawl_warnings = await asyncio.to_thread(
+            crawl_website_pages,
+            url=req.url,
+            extra_urls=req.extra_urls,
+            max_pages=req.max_pages,
+        )
+    except OnboardingSeedError as exc:
+        return _seed_error_response(exc)
+
+    # 3. Ingest the already-fetched clean pages through the standard write door.
     def _do(sdk: Any):
         stats: dict[str, Any] = {}
         try:
-            result = seed_website_spine(
-                sdk=sdk,
-                url=req.url,
-                extra_urls=req.extra_urls,
-                max_pages=req.max_pages,
+            result = ingest_crawled_pages(
+                sdk,
+                pages,
+                initial_warnings=crawl_warnings,
                 stats_out=stats,
             )
         except OnboardingSeedError as exc:
