@@ -26,9 +26,12 @@ class _RecordingGraph:
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self.queries: list[str] = []
+        self.calls: list[tuple[str, dict[str, Any] | None]] = []
 
     def ro_query(self, cypher: str, *args: Any, **kwargs: Any) -> Any:
-        self.queries.append(str(cypher))
+        q = str(cypher)
+        self.queries.append(q)
+        self.calls.append((q, kwargs.get("params")))
         return self._inner.ro_query(cypher, *args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
@@ -533,5 +536,86 @@ def test_focus_bar_product_tie_break_is_deterministic_by_id(sdk_factory) -> None
         opts = focus_bar_options(sdk, limit=10)
         same_ids = [p["id"] for p in opts["products"] if p["label"] == "Same Product"]
         assert same_ids == ["prod_a", "prod_z"]
+    finally:
+        sdk.close()
+
+
+def test_batch_unwind_queries_compile_to_index_scan_never_all_node_scan(
+    sdk_factory, monkeypatch
+) -> None:
+    """Every UNWIND batch arm in sense_making.py must isolate its indexed lookup
+    behind a `WITH` barrier so FalkorDB never flips the plan into an
+    `All Node Scan` or `Node By Label Scan` inside `Unwind`."""
+    from tortoise.sense_making import _collect_owners_for_entities
+
+    sdk = sdk_factory()
+    try:
+        prod = sdk.create_entity(
+            "object", "Plan Audit Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        goal = sdk.create_entity(
+            "object", "Plan Audit Goal", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        epic = sdk.create_entity(
+            "object", "Plan Audit Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        owner = sdk.create_entity(
+            "subject", "Plan Audit Team", subjectKind="core:team"
+        )["node"]["id"]
+        sdk.link_entities("addresses", epic, goal, direction="->")
+        sdk.link_entities("ownedBy", prod, owner)
+
+        proj = sdk._get_proj()
+        raw_g = proj.g
+        recorder = _RecordingGraph(raw_g)
+        monkeypatch.setattr(proj, "g", recorder)
+
+        business_spine_projection(sdk, limit=50)
+        _batch_work_children(
+            proj.g,
+            [goal],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        _collect_related_decisions(proj.g, [goal])
+        _collect_owners_for_entities(
+            proj.g,
+            [prod],
+            caches=(),
+            registry=None,
+            meta_cache={},
+            catalog={},
+            include_drafts=False,
+            visibility=None,
+        )
+
+        unwind_arms: list[tuple[str, dict[str, Any] | None]] = []
+        for q, params in recorder.calls:
+            if "UNWIND " not in q:
+                continue
+            for arm in q.split(" UNION "):
+                if "UNWIND " in arm:
+                    unwind_arms.append((arm.strip(), params))
+        assert unwind_arms, "expected UNWIND batch queries to be exercised"
+
+        indexed_arm_re = re.compile(
+            r"MATCH\s+\(\w+:(Object|Subject|Point|Event|Source)\s+\{(id|eventId|url):"
+        )
+        checked_indexed = 0
+        for arm, params in unwind_arms:
+            plan = [str(line).strip() for line in raw_g.explain(arm, params=params)]
+            assert not any("All Node Scan" in line for line in plan), (
+                f"FalkorDB flipped UNWIND arm to All Node Scan:\n{arm}\nPLAN: {plan}"
+            )
+            if indexed_arm_re.search(arm):
+                checked_indexed += 1
+                assert not any("Node By Label Scan" in line for line in plan), (
+                    f"FalkorDB flipped indexed UNWIND arm to Node By Label Scan:\n"
+                    f"{arm}\nPLAN: {plan}"
+                )
+                assert any("Node By Index Scan" in line for line in plan), (
+                    f"Expected Node By Index Scan on indexed UNWIND arm:\n{arm}\nPLAN: {plan}"
+                )
+        assert checked_indexed >= 10
     finally:
         sdk.close()
