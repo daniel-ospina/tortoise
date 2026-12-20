@@ -355,8 +355,6 @@ def _select_candidate_links(
     seen = set(skip_keys)
     candidates: list[tuple[int, int, str]] = []
     for link in links:
-        if len(candidates) >= MAX_CANDIDATE_LINKS:
-            break
         if deadline is not None and time.monotonic() > deadline:
             break
         if _origin_of(link) != origin:
@@ -373,7 +371,7 @@ def _select_candidate_links(
             continue
         candidates.append((-score, len(path), link))
     candidates.sort()
-    return [link for _, _, link in candidates]
+    return [link for _, _, link in candidates][:MAX_CANDIDATE_LINKS]
 
 
 def _classify_validation_message(message: str) -> str:

@@ -335,6 +335,16 @@ def test_link_selection_is_bounded_on_link_heavy_pages():
     )
     assert len(selected) <= seed.MAX_CANDIDATE_LINKS
 
+    # The cap applies after scoring, so a high-signal link late in the page
+    # still beats a heap of low-signal links earlier in document order.
+    noisy = tuple(f"https://example.com/page-{i}" for i in range(300))
+    ranked = seed._select_candidate_links(
+        (*noisy, "https://example.com/pricing"),
+        homepage_url="https://example.com/",
+        skip_keys=set(),
+    )
+    assert "https://example.com/pricing" in ranked
+
 
 # ── Provenance through the existing ingest pipeline ────────────────────────
 
