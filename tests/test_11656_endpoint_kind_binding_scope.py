@@ -409,7 +409,7 @@ class TestTheInventoryTheScopeCites:
         # distinct predicates remain (`decomposesInto`, `contains` ×2, `partOfSprint`).
         semantics_only = [r for r in _declared_relations()
                           if r.get("semantics") == "hasPart" and r.get("predicate") != "hasPart"]
-        assert len(semantics_only) == 4, [r["predicate"] for r in semantics_only]
+        assert len(semantics_only) == 5, [r["predicate"] for r in semantics_only]
         assert {r["predicate"] for r in semantics_only} == {
             "decomposesInto", "contains", "partOfSprint"}, sorted({r["predicate"] for r in semantics_only})
 
@@ -496,10 +496,9 @@ class TestTheInventoryTheScopeCites:
         # (`component → interface`, `component → capability`); the figures below are the
         # population at this head.
         assert repeated == {
-            "addresses": 31, "assignedTo": 2, "contains": 2, "dependsOn": 5,
-            "hasPart": 14, "hasTarget": 3, "measuredBy": 2, "ownedBy": 8,
-            "produces": 3, "realises": 6, "related": 12, "serves": 8,
-            "targets": 2}, repeated
+            "addresses": 36, "assignedTo": 2, "contains": 2, "dependsOn": 5,
+            "hasPart": 15, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
+            "realises": 6, "related": 12, "serves": 8, "targets": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
         # DISTINCT pairs. Without this leg the count assertion alone would pass over a
@@ -543,12 +542,12 @@ class TestTheInventoryTheScopeCites:
             elif any(ns and ns != r["_ns"] for ns in declared):
                 cross.append(r["predicate"])
         assert sorted(cross) == (
-            ["addresses"] * 21 + [
+            ["addresses"] * 26 + [
                 "authoredBy", "constrainedBy", "dependsOn", "deploysTo",
                 "groundedIn", "hasPart", "hasPart", "hasPart", "hasTarget",
-                "hasTarget", "hasTarget", "implements", "manifests", "marks",
-                "measuredBy", "measuredBy", "produces", "realises", "related",
-                "related", "related", "related", "related", "related", "related",
+                "implements", "manifests", "marks", "measuredBy", "partOfSprint",
+                "produces", "produces", "realises",
+                "related", "related", "related", "related", "related", "related", "related",
                 "serves"]), cross
         assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "managedBy",
                                  "ownedBy", "ownedBy", "ownedBy", "ownedBy",

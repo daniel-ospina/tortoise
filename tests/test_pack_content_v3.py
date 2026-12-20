@@ -435,12 +435,13 @@ class TestDevManifest:
         rels = {(r.get("predicate"), r.get("fromKind"), r.get("toKind"),
                  r.get("mechanism"))
                 for r in ps.relations}
-        assert {
-            ("addresses", "product-strategy:feature",
-             "product-strategy:customerProblem", "IMPL"),
-            ("manifests", "dev:incident",
-             "product-strategy:customerProblem", "IMPL"),
-        } <= rels
+        assert ("addresses", "product-strategy:feature",
+                "product-strategy:customerProblem", "IMPL") in rels
+        dev_rels = {(r.get("predicate"), r.get("fromKind"), r.get("toKind"),
+                     r.get("mechanism"))
+                    for r in registry.get_pack("dev").relations}
+        assert ("manifests", "dev:incident",
+                "product-strategy:customerProblem", "IMPL") in dev_rels
 
     def test_problem_family_kind_axis(self, registry):
         # `bug` moved pointKind -> objectKind (a Problem subclass). #15683 (owner

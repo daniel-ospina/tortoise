@@ -836,9 +836,14 @@ class TestRelationWriteVerdict:
         # `product-strategy:product —produces→ finance:revenueStream`;
         # product-strategy adds `core:risk —related→ core:goal` and
         # `core:risk —related→ product-strategy:product`.
+        # 135 -> 147 IS A NAMED MOVE (PR #17016, #11656 Option A + cross-pack hygiene):
+        # moved 4 Core<->Core duplicates out of `dev`, moved `core:risk -> core:goal`
+        # to CORE_RELATIONS, added `core:WorkItem -> core:goal` (`addresses`) and
+        # `core:goal -> core:goal` (`dependsOn`) to CORE_RELATIONS, and added
+        # cross-pack/spine bridges across `product-strategy`, `dev`, `gtm`, and `pm`.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 135, (
+        assert len(relations) == 147, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "

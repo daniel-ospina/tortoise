@@ -65,14 +65,120 @@ def test_shipped_catalog_is_acyclic_clean_and_owns_its_relations():
                 assert ref_ns in deps, f"{ns}:{rel['predicate']} missing depends_on '{ref_ns}'"
 
 
-def test_circular_depends_on_is_rejected(tmp_path):
+def test_circular_depends_on_is_rejected_on_every_member(tmp_path):
     packs = tmp_path / "packs"
     _write_pack(packs, "alpha", object_kinds=["item"], depends_on=["beta"])
     _write_pack(packs, "beta", object_kinds=["widget"], depends_on=["alpha"])
     reg = PackRegistry(str(packs))
     reg.load_all()
-    errs = [m for msgs in reg.errors.values() for m in msgs]
-    assert any("circular pack dependency" in m for m in errs), reg.errors
+    assert any("circular pack dependency" in m for m in reg.errors.get("alpha", [])), reg.errors
+    assert any("circular pack dependency" in m for m in reg.errors.get("beta", [])), reg.errors
+
+
+def test_self_cycle_is_rejected(tmp_path):
+    packs = tmp_path / "packs"
+    _write_pack(packs, "solo", object_kinds=["item"], depends_on=["solo"])
+    reg = PackRegistry(str(packs))
+    loaded = reg.load_all()
+    assert loaded == 0
+    assert any("circular pack dependency" in m for m in reg.errors.get("solo", [])), reg.errors
+
+
+def test_three_node_and_chordal_cycles_attribute_every_member_and_block_validate_manifest(tmp_path):
+    from tortoise.pack_manifest_store import validate_manifest
+
+    packs = tmp_path / "packs"
+    _write_pack(packs, "alpha", object_kinds=["a"], depends_on=["beta"])
+    _write_pack(packs, "beta", object_kinds=["b"], depends_on=["gamma"])
+    _write_pack(packs, "gamma", object_kinds=["c"], depends_on=["alpha"])
+    reg = PackRegistry(str(packs))
+    assert reg.load_all() == 0
+    for member in ("alpha", "beta", "gamma"):
+        assert any("circular pack dependency" in m for m in reg.errors.get(member, [])), reg.errors
+
+    def _yaml(ns: str, kind: str, deps: list[str]) -> str:
+        return yaml.safe_dump({
+            "namespace": ns,
+            "name": ns.title(),
+            "version": "0.1.0",
+            "tier": "free",
+            "depends_on": deps,
+            "ontology": {"extends": "core", "objectKinds": [kind]},
+        })
+
+    installed = {
+        "alpha": _yaml("alpha", "a", ["beta"]),
+        "beta": _yaml("beta", "b", []),
+        "gamma": _yaml("gamma", "c", ["alpha"]),
+    }
+    res = validate_manifest(_yaml("beta", "b", ["gamma"]), installed_manifests=installed)
+    assert not res.ok, res.errors
+    assert any("circular pack dependency" in e for e in res.errors), res.errors
+
+    # Chordal SCC: a -> b, b -> [c, d], c -> a, d -> c — all 4 members must be reported
+    chordal = tmp_path / "chordal"
+    _write_pack(chordal, "a", object_kinds=["ka"], depends_on=["b"])
+    _write_pack(chordal, "b", object_kinds=["kb"], depends_on=["c", "d"])
+    _write_pack(chordal, "c", object_kinds=["kc"], depends_on=["a"])
+    _write_pack(chordal, "d", object_kinds=["kd"], depends_on=["c"])
+    reg_c = PackRegistry(str(chordal))
+    assert reg_c.load_all() == 0
+    for member in ("a", "b", "c", "d"):
+        assert any("circular pack dependency" in m for m in reg_c.errors.get(member, [])), reg_c.errors
+
+
+def test_diamond_dag_is_not_flagged_as_cycle(tmp_path):
+    packs = tmp_path / "packs"
+    _write_pack(packs, "a", object_kinds=["ka"], depends_on=["b", "c"])
+    _write_pack(packs, "b", object_kinds=["kb"], depends_on=["d"])
+    _write_pack(packs, "c", object_kinds=["kc"], depends_on=["d"])
+    _write_pack(packs, "d", object_kinds=["kd"], depends_on=[])
+    reg = PackRegistry(str(packs))
+    assert reg.load_all() == 4
+    assert reg.errors == {}
+
+
+def test_whitespace_padded_depends_on_cycle_is_rejected(tmp_path):
+    packs = tmp_path / "packs"
+    _write_pack(
+        packs,
+        "alpha",
+        object_kinds=["item"],
+        depends_on=[" beta "],
+        relations=[{
+            "predicate": "addresses",
+            "mechanism": "IMPL",
+            "semantics": "addresses",
+            "fromKind": "alpha:item",
+            "toKind": "beta:widget",
+        }],
+    )
+    _write_pack(packs, "beta", object_kinds=["widget"], depends_on=["alpha"])
+    reg = PackRegistry(str(packs))
+    assert reg.load_all() == 0
+    assert any("circular pack dependency" in m for m in reg.errors.get("alpha", [])), reg.errors
+    assert any("circular pack dependency" in m for m in reg.errors.get("beta", [])), reg.errors
+
+
+def test_unloaded_foreign_ref_stays_in_unresolved_refs(tmp_path):
+    packs = tmp_path / "packs"
+    _write_pack(
+        packs,
+        "alpha",
+        object_kinds=["item"],
+        depends_on=[],
+        relations=[{
+            "predicate": "addresses",
+            "mechanism": "IMPL",
+            "semantics": "addresses",
+            "fromKind": "alpha:item",
+            "toKind": "ghost:thing",
+        }],
+    )
+    reg = PackRegistry(str(packs))
+    assert reg.load_all() == 1
+    assert reg.errors == {}
+    assert any("ghost" in m for m in reg.unresolved_refs.get("alpha", [])), reg.unresolved_refs
 
 
 def test_undeclared_cross_pack_depends_on_is_rejected_when_target_loaded(tmp_path):

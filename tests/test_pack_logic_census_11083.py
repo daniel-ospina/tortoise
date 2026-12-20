@@ -521,8 +521,8 @@ def test_h8c_an_orphan_declaration_only_reason_warns(tmp_path, caplog):
         "predicate": "widgetPanel",
         "mechanism": "IMPL",
         "semantics": "hasPart",
-        "fromKind": "fixture:widget",
-        "toKind": "fixture:widget",
+        "fromKind": "fixture4:widget",
+        "toKind": "fixture4:widget",
         "declarationOnlyReason": "a panel is a view",
     }])
     with caplog.at_level("WARNING"):
@@ -562,8 +562,8 @@ def test_h9_a_union_only_structural_predicate_is_flagged(tmp_path):
         "predicate": union_only,
         "mechanism": "IMPL",
         "semantics": "related",
-        "fromKind": "fixture:widget",
-        "toKind": "fixture:widget",
+        "fromKind": "fixture3:widget",
+        "toKind": "fixture3:widget",
     }])
     census = _census()
     fresh = census.build_census(packs)
