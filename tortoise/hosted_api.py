@@ -36092,6 +36092,11 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
         # against stored canonical hyphenated actor_user_id).
         import uuid as _canon_uuid
         actor_filter = str(_canon_uuid.UUID(actor_filter))
+    from tortoise.ep_visibility import resolve_visible_ids
+
+    _vis = resolve_visible_ids()
+    if _vis is not None and len(_vis) == 0:
+        return {"sessions": []}
     # #3718: the construction is off the loop (see list_points).
     #
     # CONTRACT, scoped (recorded here because the docstring above promises
@@ -36139,6 +36144,11 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
         # fail-soft handler below then serves `{"sessions": []}` for an org that
         # HAS captures (#3892) — see the helper for the measurement.
         _session_conds, _query_params = _session_list_conds(actor_filter)
+        if _vis is not None:
+            _session_conds.append("s.id IN $_ep_vis_ids")
+            _query_params["_ep_vis_ids"] = sorted(_vis)
+        _point_vis_clause = (
+            "AND p.id IN $_ep_vis_ids " if _vis is not None else "")
         query = (
             "MATCH (s:Session) WHERE " + " AND ".join(_session_conds) + " "
             + "OPTIONAL MATCH (s)-[:CONTAINS]->(p:Point) "
@@ -36158,6 +36168,7 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
             # (`pointKind='event'`), so plain `count(p)` would report turns as
             # extractions.
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _point_vis_clause +
             "RETURN s.id, s.created_at, s.turn_count, count(p), "
             "s.actor_user_id, s.harness, "
             "s.machine_id, s.model, "
@@ -36546,6 +36557,11 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # was never captured — which is what it is: the user never captured it.
     if is_demo_session_id(session_id):
         raise HTTPException(status_code=404, detail="Session not found")
+    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+
+    _vis = resolve_visible_ids()
+    if _vis is not None and not is_id_visible(session_id, _vis):
+        raise HTTPException(status_code=404, detail="Session not found")
     # #3718: the construction is off the loop (see list_points).
     #
     # CONTRACT, scoped: `#1591` covers a MISSING/BROKEN org graph — a STORE
@@ -36674,12 +36690,17 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # pointKind is NULL for M2 conversation extraction — so the legacy
     # decision/statement filter would report 0; count every non-turn Point
     # wired to the session instead).
+    _ext_vis_clause = "AND p.id IN $_ep_vis_ids " if _vis is not None else ""
+    _ext_vis_params = {"sid": session_id}
+    if _vis is not None:
+        _ext_vis_params["_ep_vis_ids"] = sorted(_vis)
     ext_rows = await asyncio.to_thread(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN count(p)",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set)
     extracted_count = ext_rows[0][0] if ext_rows else 0
 
@@ -36894,18 +36915,23 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN p.id, p.content, p.pointKind, p.createdAt "
             "ORDER BY p.createdAt",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set)
     extracted = []
     for er in ext_points_rows:
+        if _vis is not None and not is_id_visible(er[0], _vis):
+            continue
         extracted.append({
             "id": er[0],
             "content": er[1] or "",
             "kind": er[2] or "statement",
             "created_at": er[3],
         })
+    if _vis is not None:
+        extracted_count = len(extracted)
 
     # #3809: the session's graph SOURCE node (`session:<id>`, ontology v3.6 §4.6
     # agentSession) — so `tortoise session verify` can prove the session
@@ -38126,6 +38152,11 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     mid-delete outage self-heals on the retry.
     """
     _require_scope(org, "graphs:write", "delete_session")
+    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+
+    _vis = resolve_visible_ids()
+    if _vis is not None and not is_id_visible(session_id, _vis):
+        raise HTTPException(status_code=404, detail="Session not found")
     # #3718 residual (DATA plane): the SDK open, the existence/provenance
     # reads, the four DETACH DELETE statements and the receipt reconcile are
     # all SYNCHRONOUS FalkorDB socket I/O, and on the loop they were ONE

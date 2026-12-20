@@ -78728,9 +78728,10 @@ class TortoiseSDK:
             return strip_internal_ep_props(row, visible_ids=_vis)
         if _vis is not None and not is_id_visible(session_id, _vis):
             return None
-        return self._read_captured_session(proj, session_id)
+        return self._read_captured_session(proj, session_id, _vis)
 
-    def _read_captured_session(self, proj, session_id: str) -> dict | None:
+    def _read_captured_session(self, proj, session_id: str,
+                               visible_ids=None) -> dict | None:
         """The durable ``:Session`` projection — the SDK mirror of the hosted
         ``GET /v1/sessions/{id}`` read (#3557).
 
@@ -78755,6 +78756,11 @@ class TortoiseSDK:
         public read, which is the surface the hosted detail door mirrors; a
         second copy here would be a second place to forget.
         """
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids(visible_ids)
+        if _vis is not None and not is_id_visible(session_id, _vis):
+            return None
         rows = proj.g.query(
             "MATCH (s:Session {id:$sid}) RETURN s.id, s.created_at, "
             "s.turn_count, s.actor_user_id, s.harness, "
@@ -78795,11 +78801,16 @@ class TortoiseSDK:
         if not rows:
             return None
         sess = rows[0]
+        _ext_vis_clause = "AND p.id IN $_ep_vis_ids " if _vis is not None else ""
+        _ext_vis_params = {"sid": session_id}
+        if _vis is not None:
+            _ext_vis_params["_ep_vis_ids"] = sorted(_vis)
         extracted_count = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN count(p)",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set[0][0]
         # #10000: the turns are RECORD rows once the record holds them, so this
         # read asks the SAME question the capture writer asks — and reads the
@@ -78921,14 +78932,18 @@ class TortoiseSDK:
         ext_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN p.id, p.content, p.pointKind, p.createdAt "
             "ORDER BY p.createdAt",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set
         extracted_points = [{
             "id": er[0], "content": er[1] or "",
             "kind": er[2] or "statement", "created_at": er[3],
-        } for er in ext_rows]
+        } for er in ext_rows
+            if _vis is None or is_id_visible(er[0], _vis)]
+        if _vis is not None:
+            extracted_count = len(extracted_points)
         source = None
         source_rows = proj.g.query(
             "MATCH (src:Source {url:$url}) "
