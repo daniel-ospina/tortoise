@@ -222,6 +222,7 @@ from tortoise.projection import (
     EVENT_ID_IDENTITY_HEAL_META_KEY,  # #15734: runtime `:Event` heal watermark
     DirectCacheWriteRefused,  # #9233: §17.1 refusal is not a crypto failure
     _declares_apply_first_write_lane,
+    is_falkor_pending_overload,  # #16979: transient pending-queue overload
     is_missing_graph_error,  # #2163: absent-graph GRAPH.DELETE family == success
     journal_mint_write_ahead,  # #3390: journal the intended name BEFORE the CREATE
     note_live_write_target,  # #12943: this module's raw-delete lanes are graph-CHOOSING
@@ -2757,6 +2758,65 @@ _CAPTURE_INTAKE_SLOT_WAIT_S = 5.0
 _CAPTURE_INTAKE_SLOT_WAIT_TRIES = 6
 #: How long a drain sleeps when the store itself is unavailable.
 _CAPTURE_INTAKE_STORE_BACKOFF_S = 30.0
+
+
+# ── #16979: bounded backoff for FalkorDB pending-query overload ──────────────
+# FalkorDB Cloud rejects queries with `Max pending queries exceeded` once its
+# pending-query queue is full. Background sweepers must stop hammering the
+# already-saturated queue: a bounded exponential circuit breaker skips work
+# during the backoff window and clears on a successful answer. One instance per
+# sweeper keeps the two failure domains independent.
+_FALKOR_OVERLOAD_BACKOFF_BASE_S = 120.0
+_FALKOR_OVERLOAD_BACKOFF_CAP_S = 600.0
+
+
+class _FalkorOverloadBackoff:
+    """Bounded exponential circuit breaker for transient FalkorDB overload."""
+
+    __slots__ = ("streak", "until")
+
+    def __init__(self) -> None:
+        self.until: float = 0.0
+        self.streak: int = 0
+
+    def remaining(self, now: float | None = None) -> float:
+        current = time.monotonic() if now is None else float(now)
+        return max(0.0, self.until - current)
+
+    def active(self, now: float | None = None) -> bool:
+        return self.remaining(now) > 0.0
+
+    def note_overload(self, now: float | None = None) -> float:
+        current = time.monotonic() if now is None else float(now)
+        self.streak += 1
+        delay = min(
+            _FALKOR_OVERLOAD_BACKOFF_BASE_S * (2 ** (self.streak - 1)),
+            _FALKOR_OVERLOAD_BACKOFF_CAP_S,
+        )
+        self.until = max(self.until, current + delay)
+        return delay
+
+    def clear(self) -> None:
+        self.until = 0.0
+        self.streak = 0
+
+
+_WEBHOOK_OVERLOAD_BACKOFF = _FalkorOverloadBackoff()
+_CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF = _FalkorOverloadBackoff()
+
+
+def _note_webhook_overload(exc: BaseException, log, where: str) -> bool:
+    """Record a FalkorDB pending-queue overload hit by the webhook sweep."""
+    if not is_falkor_pending_overload(exc):
+        return False
+    delay = _WEBHOOK_OVERLOAD_BACKOFF.note_overload()
+    log.warning(
+        "webhook retry sweep: FalkorDB pending-query overload at %s "
+        "(Max pending queries exceeded) — transient server queue saturation, "
+        "not corruption; backing off %.0fs", where, delay)
+    return True
+
+
 #: How many CONSECUTIVE claim faults a drain absorbs before it ENDS.
 #: ⛔ BOUNDED ON PURPOSE (#14707 review P3): the claim arm used to `continue` on
 #: every store fault forever, so a permanently unreadable store left one immortal
@@ -3544,6 +3604,12 @@ async def _capture_intake_sweep(interval: float) -> None:
     """
     while True:
         await asyncio.sleep(interval)
+        remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
+        if remaining > 0.0:
+            _logger.warning(
+                "capture intake sweep skipped: FalkorDB pending-query overload "
+                "backoff active (%.1fs remaining)", remaining)
+            continue
         try:
             await _capture_intake_enrol()
         except Exception:  # noqa: BLE001, RUF100 - recovery must not end the sweep
@@ -4021,6 +4087,12 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
     """
     item_budget: int | None = None
     trickle_claimed = False
+    remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
+    if remaining > 0.0:
+        _logger.warning(
+            "capture intake drain (%s) skipped: FalkorDB pending-query overload "
+            "backoff active (%.1fs remaining)", key, remaining)
+        return
     if _capture_intake_host_overloaded():
         now = time.monotonic()
         if _capture_intake_trickle_claim(key, trickle=trickle, now=now):
@@ -4094,6 +4166,14 @@ async def _capture_intake_drain_body(
                 functools.partial(_capture_intake_claim_sync, org),
                 op="capture_intake.claim")
         except (_IntakeStoreUnavailable, HTTPException) as exc:
+            if is_falkor_pending_overload(exc):
+                delay = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.note_overload()
+                _logger.warning(
+                    "capture intake claim (%s) deferred: FalkorDB pending-query "
+                    "overload (Max pending queries exceeded) — transient server "
+                    "queue saturation, not corruption; backing off %.0fs",
+                    key, delay)
+                return
             claim_faults += 1
             _logger.warning("capture intake claim failed (%s, %s/%s): %s",
                             key, claim_faults, _CAPTURE_INTAKE_CLAIM_FAULT_TRIES,
@@ -4110,6 +4190,7 @@ async def _capture_intake_drain_body(
             await asyncio.sleep(_CAPTURE_INTAKE_STORE_BACKOFF_S)
             continue
         claim_faults = 0
+        _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.clear()
         if item is None:
             # ⛔ "NOTHING CLAIMABLE" IS NOT "NOTHING TO DO" (#14707 review P1).
             # `next_item()` answers only a `queued` row whose backoff has elapsed:
@@ -8661,6 +8742,9 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 if gid:
                     resolved = (org_id, gid)
         except Exception as e:
+            if _note_webhook_overload(e, _log, f"default tenant {org_id}"):
+                default_row_tenants[org_id] = None
+                return None
             _log.warning(
                 "webhook retry sweep: could not name the default graph's record "
                 "tenant for %s: %s", org_id, redact_error(e))
@@ -8672,6 +8756,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
         try:
             existing = set(db.list_graphs() or [])
         except Exception as e:
+            if _note_webhook_overload(e, _log, "graph list probe"):
+                return []
             _log.warning("webhook retry sweep skipped: graph list probe failed: %s",
                          redact_error(e))
             return []
@@ -8686,6 +8772,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
         try:
             org_ids = enumerate_orgs(source)
         except RuntimeError as e:
+            if _note_webhook_overload(e, _log, "org enumeration"):
+                return []
             _log.warning("webhook retry sweep skipped: org enumeration failed: %s",
                          redact_error(e))
             return []
@@ -8696,6 +8784,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
             try:
                 graphs = _sweep_graph_list(source, org_id)
             except Exception as e:
+                if _note_webhook_overload(e, _log, f"graph list {org_id}"):
+                    return []
                 _log.warning(
                     "webhook retry sweep: graph list failed for %s: %s",
                     org_id, redact_error(e))
@@ -8733,6 +8823,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                     due = _webhook_delivery.due_subscription_count(
                         db.select_graph(gname), tenant=tenant)
                 except Exception as e:
+                    if _note_webhook_overload(e, _log, f"due read {gname}"):
+                        return []
                     _log.warning(
                         "webhook retry sweep: due read failed for %s: %s",
                         gname, redact_error(e))
@@ -8793,12 +8885,20 @@ async def _webhook_retry_sweep_pass() -> dict:
     if not _webhook_delivery.dispatch_enabled() or not _webhook_delivery.sweep_enabled():
         return summary
     summary["enabled"] = True
+    remaining = _WEBHOOK_OVERLOAD_BACKOFF.remaining()
+    if remaining > 0.0:
+        _log.warning(
+            "webhook retry sweep skipped: FalkorDB pending-query overload "
+            "backoff active (%.1fs remaining)", remaining)
+        return summary
     try:
         targets = await run_on_daemon_worker(
             _webhook_retry_targets, name="tortoise-webhook-sweep-enum")
     except asyncio.CancelledError:
         raise
     except Exception as e:
+        if _note_webhook_overload(e, _log, "enumeration"):
+            return summary
         _log.warning("webhook retry sweep: enumeration failed: %s", redact_error(e))
         return summary
     fresh = [t for t in targets
@@ -8823,6 +8923,8 @@ async def _webhook_retry_sweep_pass() -> dict:
             # Per-graph isolation: one unreadable graph must not cost the pass
             # the deliveries of every other tenant (the same shape the
             # event-retention sweep uses for a per-team failure).
+            if _note_webhook_overload(e, _log, f"dispatch {gname}"):
+                return None
             _log.warning("webhook retry sweep failed for %s: %s",
                          gname, redact_error(e))
             return None
@@ -8834,6 +8936,8 @@ async def _webhook_retry_sweep_pass() -> dict:
             continue
         summary["delivered"] += int(row.get("delivered") or 0)
         summary["failed"] += int(row.get("failed") or 0)
+    if not _WEBHOOK_OVERLOAD_BACKOFF.active():
+        _WEBHOOK_OVERLOAD_BACKOFF.clear()
     if summary["delivered"] or summary["failed"] or summary["skipped"]:
         _log.info("webhook retry sweep %s", summary)
     return summary

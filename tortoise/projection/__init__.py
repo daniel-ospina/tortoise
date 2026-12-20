@@ -997,6 +997,67 @@ def _socket_timeouts() -> tuple[float, float]:
             _one("TORTOISE_FALKORDB_SOCKET_TIMEOUT_S", _DB_SOCKET_TIMEOUT_DEFAULT))
 
 
+# ── #16979: bounded default server-side FalkorDB query TIMEOUT ───────────────
+# FalkorDB Cloud caps its pending-query queue (MAX_QUEUED_QUERIES) and rejects
+# new work with `Max pending queries exceeded` once full. A client-abandoned
+# query (the client socket read timeout fires) otherwise keeps running inside
+# FalkorDB forever, so a few slow queries pin the queue at max. Giving every
+# server/remote query a bounded server-side TIMEOUT makes the server terminate
+# an abandoned statement instead of letting it accumulate.
+#
+# The default follows the ALREADY-RESOLVED client read bound (10s by default,
+# the eval lane's 120s when it raises the per-lane knob) so a query the client
+# is willing to wait for is never killed EARLIER by the server. The explicit
+# `TORTOISE_FALKOR_QUERY_TIMEOUT_MS` knob overrides it (ms; `none`/`off`/`0`
+# opts out; a non-numeric/non-finite/above-ceiling value fails loud, matching
+# the socket-timeout knobs' typo contract).
+_QUERY_TIMEOUT_ENV = "TORTOISE_FALKOR_QUERY_TIMEOUT_MS"
+_QUERY_TIMEOUT_UNBOUNDED = FALSY | {"none", "0.0", "-1"}
+_QUERY_TIMEOUT_MAX_MS = 600_000
+
+
+def _server_query_timeout_ms() -> int | None:
+    """Default server-side `GRAPH.QUERY ... TIMEOUT <ms>` for server handles."""
+    raw = os.environ.get(_QUERY_TIMEOUT_ENV)
+    if raw is not None and str(raw).strip():
+        token = str(raw).strip().lower()
+        if token in _QUERY_TIMEOUT_UNBOUNDED:
+            return None
+        try:
+            value = float(token)
+        except ValueError:
+            raise ValueError(
+                f"{_QUERY_TIMEOUT_ENV}={raw!r} is not a number of milliseconds "
+                f"(use e.g. '10000', or 'none' to disable the cap)") from None
+        if not math.isfinite(value):
+            raise ValueError(
+                f"{_QUERY_TIMEOUT_ENV}={raw!r} is not a finite number of "
+                f"milliseconds (use 'none' to opt out explicitly)")
+        if value <= 0:
+            return None
+        if value > _QUERY_TIMEOUT_MAX_MS:
+            raise ValueError(
+                f"{_QUERY_TIMEOUT_ENV}={raw!r} exceeds the "
+                f"{_QUERY_TIMEOUT_MAX_MS}ms ceiling — above it the value is a "
+                f"typo, not a request")
+        return max(1, round(value))
+    _connect_to, read_to = _socket_timeouts()
+    effective = _resolve_socket_timeout(_SOCKET_TIMEOUT_ENV, read_to)
+    if effective is None:
+        return None
+    return max(1, round(effective * 1000))
+
+
+def _effective_handle_query_timeout(proj, timeout):
+    """Honor an explicit caller timeout; apply the bounded default on server mode."""
+    if timeout is not None:
+        return timeout
+    # `is not False` keeps duck-typed/unit-test projections (no `_is_embedded`
+    # attribute) on the embedded-side behaviour — no injected kwarg — so a
+    # narrow recording stub is never handed an option it does not declare.
+    if getattr(proj, "_is_embedded", True) is not False:
+        return None
+    return _server_query_timeout_ms()
 
 
 def _promotion_point_with_operator(p: dict) -> dict:
@@ -6987,8 +7048,9 @@ class _GuardedGraph:
         kwargs: dict = {}
         if params is not None:
             kwargs["params"] = _journal_safe_params(params, cypher)
-        if timeout is not None:
-            kwargs["timeout"] = timeout
+        effective_timeout = _effective_handle_query_timeout(self._proj, timeout)
+        if effective_timeout is not None:
+            kwargs["timeout"] = effective_timeout
         return _dispatch_decided(self._g, "query", cypher, **kwargs)
 
     def ro_query(self, cypher: str, params=None, timeout=None):
@@ -7005,8 +7067,10 @@ class _GuardedGraph:
         _guard_numeric_literals(cypher)
         record_graph_op(cypher)
         cypher = self._bar(cypher)
+        effective_timeout = _effective_handle_query_timeout(self._proj, timeout)
         return _dispatch_decided(self._g, "ro_query", 
-            cypher, params=_journal_safe_params(params, cypher), timeout=timeout
+            cypher, params=_journal_safe_params(params, cypher),
+            timeout=effective_timeout
         )
 
     def _query(self, cypher: str, params=None, timeout=None, read_only=False):
@@ -7017,9 +7081,10 @@ class _GuardedGraph:
         _guard_numeric_params(params)
         _guard_numeric_literals(cypher)
         cypher = self._bar(cypher)
+        effective_timeout = _effective_handle_query_timeout(self._proj, timeout)
         return _dispatch_decided(self._g, "_query", 
             cypher, params=_journal_safe_params(params, cypher),
-            timeout=timeout, read_only=read_only,
+            timeout=effective_timeout, read_only=read_only,
         )
 
     def profile(self, cypher: str, params=None):
@@ -7818,8 +7883,37 @@ _WRITE_REFUSAL_MARKERS = (
 # it to the wrong remedy.
 #
 # (marker, cause_key)
+FALKOR_PENDING_OVERLOAD_MARKER = "max pending queries exceeded"
+
+
+def _exception_chain_texts(exc: BaseException | None,
+                           max_depth: int = 10) -> list[str]:
+    """Lowercased messages on ``exc`` and its cause/context chain."""
+    texts: list[str] = []
+    seen = 0
+    while exc is not None and seen < max_depth:
+        texts.append(str(exc).lower())
+        exc = exc.__cause__ or exc.__context__
+        seen += 1
+    return texts
+
+
+def is_falkor_pending_overload(exc: BaseException | str | None) -> bool:
+    """True when ``exc`` (or its chain) is FalkorDB's pending-queue overflow."""
+    if exc is None:
+        return False
+    if isinstance(exc, str):
+        return FALKOR_PENDING_OVERLOAD_MARKER in exc.lower()
+    return any(FALKOR_PENDING_OVERLOAD_MARKER in text
+               for text in _exception_chain_texts(exc))
+
+
+# #16979: FalkorDB Cloud's pending-query queue rejects new work with this reply
+# once MAX_QUEUED_QUERIES is full. It is a TRANSIENT SERVER-OVERLOAD condition,
+# never DB corruption, and must never reach the rebuild advice.
 _BACKEND_FAILURE_MARKERS: tuple[tuple[str, str], ...] = (
     ("redis is loading the dataset", "loading"),  # LOADING reply — RDB/AOF hydrating
+    (FALKOR_PENDING_OVERLOAD_MARKER, "server_overload"),
 )
 
 # The per-cause body. Each NAMES its own cause and states what the cause
@@ -7867,6 +7961,14 @@ _FORK_REMEDY_SERVER = _FORK_REMEDY_CAUSE_ANALYSIS + (
     "it. Do NOT rebuild. See #3845 and #3634."
 )
 _BACKEND_FAILURE_REMEDIES: dict[str, str] = {
+    "server_overload": (
+        "DB health check failed on open: FalkorDB rejected the query because "
+        "its pending-query queue is full (`Max pending queries exceeded`). "
+        "This is a TRANSIENT server-overload condition — the graph is intact "
+        "and this is NOT corruption. Wait for in-flight queries to drain and "
+        "retry; background work should back off before retrying. Do NOT "
+        "rebuild. See #16979."
+    ),
     "loading": (
         "DB health check failed on open: the server is still LOADING its "
         "dataset (the Redis/FalkorDB reply is `LOADING Redis is loading "
@@ -14218,9 +14320,9 @@ class FalkorProjection(
         # vocabulary, so this call site and hosted_backup's can never drift.
         if is_fork_refusal(exc):
             return _FORK_REMEDY_EMBEDDED if embedded else _FORK_REMEDY_SERVER
-        text = str(exc).lower()
+        texts = _exception_chain_texts(exc)
         for marker, cause in _BACKEND_FAILURE_MARKERS:
-            if marker in text:
+            if any(marker in text for text in texts):
                 return _BACKEND_FAILURE_REMEDIES[cause]
         return None
 
@@ -14283,7 +14385,7 @@ class FalkorProjection(
                 embedded=self._is_embedded,
             )
             if cause_message is not None:
-                raise RuntimeError(cause_message)
+                raise RuntimeError(cause_message) from self._probe_error
             if is_prod or not self._is_embedded:
                 # #10437: `from self._probe_error` — the two generic branches
                 # below name no cause, so WITHOUT the chain the exception that

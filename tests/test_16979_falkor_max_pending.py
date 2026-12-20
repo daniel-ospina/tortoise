@@ -1,0 +1,213 @@
+"""#16979 — FalkorDB `Max pending queries exceeded` is transient overload.
+
+Three properties are pinned:
+1. `_backend_failure_message` classifies the overload as a transient
+   FalkorDB server condition (never the rebuild/corruption message) and keeps
+   the probe error chained (`__cause__`).
+2. Server-mode `_GuardedGraph.query` / `ro_query` / `_query` apply a bounded
+   server-side `TIMEOUT` default when the caller passes none, honor explicit
+   caller timeouts (including 0), and leave embedded/test-stub handles alone.
+3. The background sweepers (`webhook retry sweep`, `capture intake claim`)
+   enter a bounded backoff circuit breaker on the overload instead of hammering
+   the saturated queue every tick.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from types import SimpleNamespace
+
+import pytest
+from redis.exceptions import ResponseError
+
+from tortoise import hosted_api as ha
+from tortoise.capture_intake import IntakeStoreUnavailable
+from tortoise.projection import (
+    FalkorProjection,
+    _GuardedGraph,
+    is_falkor_pending_overload,
+)
+
+
+def _projection(*, probe_error, embedded: bool = False):
+    proj = object.__new__(FalkorProjection)
+    proj._probe_error = probe_error
+    proj._is_embedded = embedded
+    proj._path = "/tmp/does-not-exist-16979"
+    proj._probe_ok = lambda: False  # type: ignore[method-assign]
+    return proj
+
+
+@pytest.fixture(autouse=True)
+def _reset_overload_breakers():
+    ha._WEBHOOK_OVERLOAD_BACKOFF.clear()
+    ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.clear()
+    yield
+    ha._WEBHOOK_OVERLOAD_BACKOFF.clear()
+    ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.clear()
+
+
+# ── 1. classification + exception chaining ────────────────────────────────
+
+def test_max_pending_queries_is_transient_overload_not_corruption(monkeypatch):
+    monkeypatch.delenv("FLY_APP_NAME", raising=False)
+    cause = ResponseError("Max pending queries exceeded")
+    proj = _projection(probe_error=cause, embedded=False)
+
+    with pytest.raises(RuntimeError) as err:
+        proj._auto_health_recover()
+
+    msg = str(err.value)
+    assert "max pending queries exceeded" in msg.lower(), msg
+    assert "transient" in msg.lower(), msg
+    assert "not corruption" in msg.lower(), msg
+    assert "python -m tortoise rebuild" not in msg, msg
+    assert err.value.__cause__ is cause
+
+
+@pytest.mark.parametrize("text", [
+    "Max pending queries exceeded",
+    "max pending queries exceeded",
+    "MAX PENDING QUERIES EXCEEDED",
+])
+def test_classifier_matches_case_insensitively_through_chain(text):
+    wrapped = RuntimeError("query failed")
+    wrapped.__cause__ = ResponseError(text)
+    assert is_falkor_pending_overload(wrapped) is True
+    proj = _projection(probe_error=None)
+    msg = proj._backend_failure_message(wrapped, embedded=False)
+    assert msg is not None
+    assert "do not rebuild" in msg.lower(), msg
+    assert "python -m tortoise rebuild" not in msg, msg
+
+
+def test_unrelated_failure_still_falls_through():
+    assert is_falkor_pending_overload(ResponseError("WRONGTYPE")) is False
+    proj = _projection(probe_error=None)
+    assert proj._backend_failure_message(ResponseError("WRONGTYPE")) is None
+
+
+# ── 2. bounded default server-side TIMEOUT ────────────────────────────────
+
+class _RecordingHandle:
+    name = "test_graph_16979"
+    client = None
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    def _record(self, verb, cypher, params=None, timeout=None):
+        self.calls.append((verb, timeout))
+        return SimpleNamespace(result_set=[])
+
+    def query(self, cypher, params=None, timeout=None):
+        return self._record("query", cypher, params, timeout)
+
+    def ro_query(self, cypher, params=None, timeout=None):
+        return self._record("ro_query", cypher, params, timeout)
+
+    def _query(self, cypher, params=None, timeout=None, read_only=False):
+        return self._record("_query", cypher, params, timeout)
+
+
+def _handle_proj(embedded: bool):
+    proj = SimpleNamespace(
+        _is_embedded=embedded,
+        _journal_backed=False,
+        _observe_replay_mint=None,
+        _assert_test_graph=lambda *a, **k: None,
+    )
+    return _GuardedGraph(_RecordingHandle(), proj)
+
+
+def test_server_queries_get_bounded_default_timeout(monkeypatch):
+    for var in ("TORTOISE_FALKOR_QUERY_TIMEOUT_MS",
+                "TORTOISE_DB_SOCKET_TIMEOUT",
+                "TORTOISE_FALKORDB_SOCKET_TIMEOUT_S"):
+        monkeypatch.delenv(var, raising=False)
+    graph = _handle_proj(embedded=False)
+    graph.query("RETURN 1")
+    graph.ro_query("RETURN 1")
+    graph._query("RETURN 1", read_only=True)
+    assert [t for _verb, t in graph._g.calls] == [10_000, 10_000, 10_000], (
+        graph._g.calls)
+
+
+def test_server_query_timeout_env_and_explicit_override(monkeypatch):
+    monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", "2500")
+    graph = _handle_proj(embedded=False)
+    graph.query("RETURN 1")
+    graph.query("RETURN 1", timeout=777)
+    graph.ro_query("RETURN 1", timeout=0)
+    assert graph._g.calls[0][1] == 2500
+    assert graph._g.calls[1][1] == 777
+    assert graph._g.calls[2][1] == 0
+
+
+def test_embedded_queries_are_left_without_injected_timeout(monkeypatch):
+    monkeypatch.delenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", raising=False)
+    graph = _handle_proj(embedded=True)
+    graph.query("RETURN 1")
+    graph.ro_query("RETURN 1")
+    assert all(t is None for _verb, t in graph._g.calls), graph._g.calls
+
+
+# ── 3. background sweepers back off on overload ───────────────────────────
+
+def test_webhook_sweep_circuit_breaker_skips_after_overload(monkeypatch, caplog):
+    from tortoise import webhook_delivery as wd
+
+    monkeypatch.setattr(wd, "dispatch_enabled", lambda: True)
+    monkeypatch.setattr(wd, "sweep_enabled", lambda: True)
+
+    calls: list[int] = []
+
+    def _targets():
+        calls.append(1)
+        raise ResponseError("Max pending queries exceeded")
+
+    async def _inline(fn, *, name, timeout=None):
+        return fn()
+
+    monkeypatch.setattr(ha, "_webhook_retry_targets", _targets)
+    monkeypatch.setattr(ha, "run_on_daemon_worker", _inline)
+
+    with caplog.at_level(logging.WARNING, logger="tortoise.api"):
+        first = asyncio.run(ha._webhook_retry_sweep_pass())
+        second = asyncio.run(ha._webhook_retry_sweep_pass())
+
+    assert first["enabled"] is True and second["enabled"] is True
+    assert calls == [1], "the circuit breaker did not skip the second pass"
+    assert ha._WEBHOOK_OVERLOAD_BACKOFF.active() is True
+    assert any("pending-query overload" in rec.message
+               for rec in caplog.records), caplog.text
+
+
+def test_capture_intake_claim_backs_off_on_overload(monkeypatch, caplog):
+    claim_calls: list[int] = []
+
+    def _claim(org):
+        claim_calls.append(1)
+        raise IntakeStoreUnavailable(
+            "capture intake claim unavailable: ResponseError: "
+            "Max pending queries exceeded") from ResponseError(
+            "Max pending queries exceeded")
+
+    async def _offload(fn, *, op=None, timeout=None):
+        return fn()
+
+    monkeypatch.setattr(ha, "_capture_intake_claim_sync", _claim)
+    monkeypatch.setattr(ha, "_graph_offload", _offload)
+    monkeypatch.setattr(ha, "_capture_intake_reclaim_sync", lambda org: 0)
+    monkeypatch.setattr(ha, "_capture_intake_rearm_sync", lambda org: 0)
+    monkeypatch.setattr(ha, "_capture_intake_host_overloaded", lambda: False)
+
+    org = {"org_id": "org_1", "team_id": "team_1"}
+    with caplog.at_level(logging.WARNING, logger="tortoise.api"):
+        asyncio.run(ha._capture_intake_drain(org, None, "org_1:None"))
+        assert ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active() is True
+        asyncio.run(ha._capture_intake_drain(org, None, "org_1:None"))
+
+    assert claim_calls == [1], "the breaker did not skip the second claim"
+    assert any("pending-query overload" in rec.message
+               for rec in caplog.records), caplog.text
