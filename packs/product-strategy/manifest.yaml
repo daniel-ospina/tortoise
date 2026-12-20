@@ -359,11 +359,12 @@ ontology:
     semantics: addresses
     fromKind: product-strategy:feature
     toKind: product-strategy:customerProblem
-  - predicate: manifests
+  - predicate: hasPart
     mechanism: IMPL
-    semantics: supports
-    fromKind: dev:incident
-    toKind: product-strategy:customerProblem
+    semantics: hasPart
+    fromKind: product-strategy:product
+    toKind: product-strategy:feature
+    cardinality: one_to_many
   # Bridge 3 — Product Strategy Spine (#16667)
   - predicate: hasPart
     mechanism: IMPL
@@ -396,7 +397,7 @@ ontology:
     mechanism: IMPL
     semantics: related
     fromKind: core:risk
-    toKind: core:goal
+    toKind: product-strategy:component
   - predicate: related
     mechanism: IMPL
     semantics: related
@@ -546,5 +547,4 @@ extraction:
     default: warn
 connectors: []
 tools: []
-depends_on:
-- dev
+depends_on: []

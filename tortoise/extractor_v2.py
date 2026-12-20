@@ -1457,12 +1457,12 @@ def _select_pack_kinds(story: str | None, pack_kinds: dict,
     `depends_on` list, which is how #9733 was filed. Measured at this head, the
     filing's premise ("only `portfolio` declares `depends_on` today") no longer
     holds: `dev: [product-strategy, pm]`, `marketing: [product-strategy]`,
-    `product-strategy: [dev]` and `portfolio: [venture]` all declare one. Two
-    of them form a CYCLE (`dev` ↔ `product-strategy`), so transitively
-    co-selecting whole dependency NAMESPACES collapses the narrowing this
-    function exists for — a `marketing:` story would pull
-    dev+marketing+pm+product-strategy (37 of the 50 shipped kinds), and every
-    `dev:` story would pull dev+product-strategy+pm (31). The kinds a selected
+    `finance: [product-strategy]`, `gtm: [product-strategy, finance]`,
+    `pm: [product-strategy]` and `portfolio: [venture]` all declare one.
+    Transitively co-selecting whole dependency NAMESPACES still collapses the
+    narrowing this function exists for (each namespace would drag its whole
+    dependency chain into every story), so the closure is taken over the
+    declarations' reference endpoints instead. The kinds a selected
     pack actually references are the ones whose absence makes a declared
     relation unemittable, and they are named by the declarations themselves — so
     the closure is taken over THOSE. Measured over the real catalog, the

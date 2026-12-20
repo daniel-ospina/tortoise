@@ -298,45 +298,23 @@ ontology:
     semantics: addresses
     fromKind: dev:pullRequest
     toKind: dev:issue
-  - predicate: ownedBy
-    mechanism: IMPL
-    semantics: ownedBy
-    fromKind: core:goal
-    toKind: Subject
-    cardinality: many_to_one
   - predicate: addresses
     mechanism: IMPL
     semantics: addresses
     fromKind: dev:epic
     toKind: core:goal
     cardinality: many_to_many
-  - predicate: measuredBy
+  - predicate: manifests
     mechanism: IMPL
-    semantics: addresses
-    fromKind: core:goal
-    toKind: core:indicator
-    cardinality: many_to_many
-    nearMisses:
-    - related
-    - targets
-  - predicate: hasTarget
+    semantics: supports
+    fromKind: dev:incident
+    toKind: product-strategy:customerProblem
+  - predicate: partOfSprint
     mechanism: IMPL
-    semantics: addresses
-    fromKind: core:goal
-    toKind: core:target
+    semantics: hasPart
+    fromKind: pm:sprint
+    toKind: dev:issue
     cardinality: one_to_many
-    nearMisses:
-    - related
-    - targets
-  - predicate: hasTarget
-    mechanism: IMPL
-    semantics: addresses
-    fromKind: core:indicator
-    toKind: core:target
-    cardinality: one_to_many
-    nearMisses:
-    - related
-    - targets
   # Bridge 4 — System Architecture Spine (#16667, software/infrastructure/ops half)
   - predicate: dependsOn
     mechanism: IMPL
@@ -385,11 +363,6 @@ ontology:
     semantics: related
     fromKind: dev:bug
     toKind: dev:software
-  - predicate: related
-    mechanism: IMPL
-    semantics: related
-    fromKind: core:risk
-    toKind: product-strategy:component
   - predicate: related
     mechanism: IMPL
     semantics: related

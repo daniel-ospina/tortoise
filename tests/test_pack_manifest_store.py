@@ -212,6 +212,8 @@ ontology:
 name: Tenant Fund
 version: 0.1.0
 tier: free
+depends_on:
+- tenant-hr
 ontology:
   extends: core
   objectKinds:
@@ -228,7 +230,7 @@ ontology:
         """All five starter packs are installed for every tenant, so a
         reference into one must install."""
         from tortoise.pack_manifest_store import validate_manifest
-        yaml_text = VALID_MANIFEST + """  relations:
+        yaml_text = "depends_on:\n- dev\n" + VALID_MANIFEST + """  relations:
   - predicate: addresses
     fromKind: tenant-ops:contract
     toKind: dev:issue

@@ -532,6 +532,35 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
         "cardinality": "one_to_many",
         "extractable": True,
     },
+    # Core risk-to-goal relationship (moved from product-strategy pack)
+    {
+        "predicate": "related",
+        "mechanism": "IMPL",
+        "semantics": "related",
+        "fromKind": "core:risk",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    # Core goal-cascade relationships (needed for #11656 endpoint-kind binding)
+    {
+        "predicate": "addresses",
+        "mechanism": "IMPL",
+        "semantics": "addresses",
+        "fromKind": "core:WorkItem",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
+    {
+        "predicate": "dependsOn",
+        "mechanism": "IMPL",
+        "semantics": "dependsOn",
+        "fromKind": "core:goal",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
 )
 
 
@@ -4985,10 +5014,87 @@ class PackRegistry:
             )
 
         # Check every relation's fromKind/toKind
+        # Also validate acyclic depends_on DAG (Tarjan SCC, attributing every
+        # member of every cycle), declared cross-pack depends_on, and pack
+        # ownership (at least one endpoint belongs to the declaring pack).
+        dep_adj: dict[str, list[str]] = {}
+        for _ns in sorted(self.packs):
+            _pack_obj = self.packs[_ns]
+            _norm_deps = sorted({
+                str(d).strip()
+                for d in (_pack_obj.depends_on or [])
+                if str(d).strip()
+            })
+            dep_adj[_ns] = [d for d in _norm_deps if d in self.packs]
+
+        _tarjan_idx = 0
+        _tarjan_indices: dict[str, int] = {}
+        _tarjan_lowlink: dict[str, int] = {}
+        _tarjan_stack: list[str] = []
+        _tarjan_on_stack: set[str] = set()
+        _cyclic_sccs: list[list[str]] = []
+
+        def _strongconnect(v: str) -> None:
+            nonlocal _tarjan_idx
+            _tarjan_indices[v] = _tarjan_idx
+            _tarjan_lowlink[v] = _tarjan_idx
+            _tarjan_idx += 1
+            _tarjan_stack.append(v)
+            _tarjan_on_stack.add(v)
+            for w in dep_adj.get(v, ()):
+                if w not in _tarjan_indices:
+                    _strongconnect(w)
+                    _tarjan_lowlink[v] = min(_tarjan_lowlink[v], _tarjan_lowlink[w])
+                elif w in _tarjan_on_stack:
+                    _tarjan_lowlink[v] = min(_tarjan_lowlink[v], _tarjan_indices[w])
+            if _tarjan_lowlink[v] == _tarjan_indices[v]:
+                scc: list[str] = []
+                while True:
+                    w = _tarjan_stack.pop()
+                    _tarjan_on_stack.remove(w)
+                    scc.append(w)
+                    if w == v:
+                        break
+                if len(scc) > 1 or (len(scc) == 1 and scc[0] in dep_adj.get(scc[0], ())):
+                    _cyclic_sccs.append(sorted(scc))
+
+        for _ns in sorted(self.packs):
+            if _ns not in _tarjan_indices:
+                _strongconnect(_ns)
+
+        for _scc in _cyclic_sccs:
+            _cycle_label = " -> ".join([*_scc, _scc[0]]) if len(_scc) == 1 else ", ".join(_scc)
+            for _member in _scc:
+                self.errors.setdefault(_member, []).append(
+                    f"depends_on: circular pack dependency detected ({_cycle_label}) — "
+                    f"move cross-pack relations into the dependent pack so "
+                    f"depends_on stays acyclic"
+                )
+
         for ns, pack in self.packs.items():
             rel_pack_kinds = self._pack_kind_set(pack)
+            declared_deps = {str(d).strip() for d in (pack.depends_on or []) if str(d).strip()}
             for rel in pack.relations:
                 pred = rel.get("predicate", "?")
+                fk = rel.get("fromKind", "")
+                tk = rel.get("toKind", "")
+                if fk and tk:
+                    end_namespaces = {
+                        (val.split(":", 1)[0] if ":" in val else "core")
+                        for val in (fk, tk)
+                    }
+                    if ns not in end_namespaces:
+                        self.errors.setdefault(ns, []).append(
+                            f"relation '{pred}' ({fk} -> {tk}) involves no kind owned by "
+                            f"pack '{ns}' — Core <-> Core relations belong in "
+                            f"CORE_RELATIONS; foreign relations belong in their owning pack"
+                        )
+                    for ref_ns in sorted(end_namespaces):
+                        if ref_ns not in (ns, "core") and ref_ns in loaded and ref_ns not in declared_deps:
+                            self.errors.setdefault(ns, []).append(
+                                f"relation '{pred}' ({fk} -> {tk}) references pack "
+                                f"'{ref_ns}' without declaring '{ref_ns}' in depends_on"
+                            )
                 for direction in ("fromKind", "toKind"):
                     kind_val = rel.get(direction, "")
                     if not kind_val:

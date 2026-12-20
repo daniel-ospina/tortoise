@@ -1291,6 +1291,7 @@ def test_dangling_cross_pack_ref_after_drop(tmp_path):
     dependent.mkdir()
     (dependent / "manifest.yaml").write_text(
         "namespace: dependent\nname: dependent\nversion: 0.1.0\ntier: free\n"
+        "depends_on: [badpack]\n"
         "ontology:\n  extends: core\n  objectKinds: [widget]\n  relations:\n"
         "    - predicate: contains\n      mechanism: IMPL\n      fromKind: dependent:widget\n"
         "      toKind: badpack:gadget\n")

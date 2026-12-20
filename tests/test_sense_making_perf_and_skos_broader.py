@@ -439,7 +439,7 @@ def test_relation_guards_broader_fails_open_when_registry_unavailable(monkeypatc
 
 
 def test_pack_manifest_gaps_and_finance_product_strategy_relations() -> None:
-    from tortoise.pack_registry import PackRegistry, default_packs_dir
+    from tortoise.pack_registry import CORE_RELATIONS, PackRegistry, default_packs_dir
 
     reg = PackRegistry(default_packs_dir())
     assert reg.load_all() == 9, reg.errors
@@ -448,11 +448,13 @@ def test_pack_manifest_gaps_and_finance_product_strategy_relations() -> None:
     finance = {(r["predicate"], r["fromKind"], r["toKind"]) for r in reg.get_pack("finance").relations}
     assert ("ownedBy", "finance:revenueStream", "Subject") in finance
     assert ("produces", "product-strategy:product", "finance:revenueStream") in finance
+    core = {(r["predicate"], r["fromKind"], r["toKind"]) for r in CORE_RELATIONS}
+    assert ("related", "core:risk", "core:goal") in core
     ps = {
         (r.get("predicate"), r.get("fromKind"), r.get("toKind"))
         for r in reg.get_pack("product-strategy").relations
     }
-    assert ("related", "core:risk", "core:goal") in ps
+    assert ("related", "core:risk", "product-strategy:component") in ps
     assert ("related", "core:risk", "product-strategy:product") in ps
     assert relation_pair_verdict(
         "ownedBy", "finance:revenueStream", "core:team",

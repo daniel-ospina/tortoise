@@ -333,7 +333,7 @@ class TestTheInventoryTheScopeCites:
     `main`. What IS graded is the SHAPE of the inventory — the routing, the mechanism set, the
     kind/axis map, and the per-declaration IDENTITY of which predicates and which universes are
     involved (that identity IS the shape, so `test_every_repeated_predicate_carries_kinds_on_distinct_pairs`
-    and `test_the_declarations_a_naive_binding_test_would_disable_are_fifteen` are shape assertions,
+    and `test_the_declarations_a_naive_binding_test_would_disable` are shape assertions,
     not remembered totals) — while the aggregate figures
     live in the census artifact
     (`docs/evidence/11083/pack-relation-census.json`, held to a live re-derivation by
@@ -405,11 +405,12 @@ class TestTheInventoryTheScopeCites:
         )
 
         # The miscount's source: `semantics: hasPart` rides SEVERAL DIFFERENT predicates. #16665 moved
-        # venture's `partOf` onto the canonical `hasPart` predicate itself, so four rows over three
-        # distinct predicates remain (`decomposesInto`, `contains` ×2, `partOfSprint`).
+        # venture's `partOf` onto the canonical `hasPart` predicate itself, so five rows over three
+        # distinct predicates remain (`decomposesInto`, `contains` ×2, `partOfSprint` ×2 — the second
+        # `partOfSprint` is #17016's `pm:sprint → dev:issue` bridge).
         semantics_only = [r for r in _declared_relations()
                           if r.get("semantics") == "hasPart" and r.get("predicate") != "hasPart"]
-        assert len(semantics_only) == 4, [r["predicate"] for r in semantics_only]
+        assert len(semantics_only) == 5, [r["predicate"] for r in semantics_only]
         assert {r["predicate"] for r in semantics_only} == {
             "decomposesInto", "contains", "partOfSprint"}, sorted({r["predicate"] for r in semantics_only})
 
@@ -494,12 +495,14 @@ class TestTheInventoryTheScopeCites:
         repeated = {p: n for p, n in counts.items() if n > 1}
         # `hasPart` and `realises` became multiplicity cases at `#15643`'s second rows
         # (`component → interface`, `component → capability`); the figures below are the
-        # population at this head.
+        # population at this head. #17016's spine bridges move `addresses` (+5),
+        # `produces` (+1) and add `partOfSprint` (×2), while moving `dev`'s
+        # Core↔Core duplicates back into CORE_RELATIONS drops `hasTarget` and
+        # `measuredBy` out of the pack-declared repeated set.
         assert repeated == {
-            "addresses": 31, "assignedTo": 2, "contains": 2, "dependsOn": 5,
-            "hasPart": 14, "hasTarget": 3, "measuredBy": 2, "ownedBy": 8,
-            "produces": 3, "realises": 6, "related": 12, "serves": 8,
-            "targets": 2}, repeated
+            "addresses": 36, "assignedTo": 2, "contains": 2, "dependsOn": 5,
+            "hasPart": 15, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
+            "realises": 6, "related": 12, "serves": 8, "targets": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
         # DISTINCT pairs. Without this leg the count assertion alone would pass over a
@@ -515,23 +518,26 @@ class TestTheInventoryTheScopeCites:
         addresses = [r for r in bearing if r.get("predicate") == "addresses"]
         assert len([r for r in addresses if r["_ns"] == "product-strategy"]) == 10
 
-    def test_the_declarations_a_naive_binding_test_would_disable_are_fifteen(self):
+    def test_the_declarations_a_naive_binding_test_would_disable(self):
         """D3 must bind the vocabulary a declaration NAMES, not only the declaring pack's.
 
-        11 name a foreign namespace explicitly (7 before `#7860` declared the goal-measurement spine —
-        `core:goal --measuredBy--> core:indicator` and `core:goal --hasTarget--> core:target`,
-        `core:indicator --hasTarget--> core:target` — 5 before `#11001` declared the two `addresses`
-        rows that reach `core:goal` from `dev`, and the 11th is `agent-ops`'s `groundedIn` after
-        `#14936` promoted `rule` to `core:rule`, so its from-end left the declaring namespace); 4 rows
-        over 3 predicates are layer-valued (`toKind: Subject` — `assignedTo` twice, `holds`,
-        `ownedBy`). Under the naive "both kinds in the declaring pack" test all 15 become
-        permanently `unbound` — never enforced, never warned about — and `portfolio:marks` is load-bearing
-        (`domain_validators._portfolio_mark_contract`).
+        Under the naive "both kinds in the declaring pack" test every row in the two
+        lists below becomes permanently `unbound` — never enforced, never warned
+        about — and `portfolio:marks` is load-bearing
+        (`domain_validators._portfolio_mark_contract`). The `toKind: Subject` rows
+        are layer-valued (the Subject layer, not a pack kind), and the others name a
+        foreign/dependency namespace explicitly.
 
-        ⚠️ The three `#7860` rows are counted here because the naive rule really does disable them: a
-        `core:` endpoint is not in `dev`'s OWN vocabulary list, so "both kinds in the declaring pack" would
-        leave them unenforceable even though `core:goal`/`core:indicator`/`core:target` resolve in every
+        ⚠️ The `#7860` goal-measurement rows are counted here because the naive rule
+        really does disable them: a `core:` endpoint is not in `dev`'s OWN vocabulary
+        list, so "both kinds in the declaring pack" would leave them unenforceable
+        even though `core:goal`/`core:indicator`/`core:target` resolve in every
         universe. That is the D3 argument, not an edge case of it.
+
+        ⛔ The lists are the population at this head: #17016 moved `dev`'s four
+        Core↔Core duplicates back into CORE_RELATIONS (dropping `hasTarget`×2 and
+        `measuredBy`×1 from the pack-declared cross set) and added the spine
+        bridges (`addresses`×5, `produces`, `partOfSprint`, `gtm:deal → Subject`).
         """
         bearing = _kind_bearing(_declared_relations())
         cross, layer = [], []
@@ -543,12 +549,12 @@ class TestTheInventoryTheScopeCites:
             elif any(ns and ns != r["_ns"] for ns in declared):
                 cross.append(r["predicate"])
         assert sorted(cross) == (
-            ["addresses"] * 21 + [
+            ["addresses"] * 26 + [
                 "authoredBy", "constrainedBy", "dependsOn", "deploysTo",
                 "groundedIn", "hasPart", "hasPart", "hasPart", "hasTarget",
-                "hasTarget", "hasTarget", "implements", "manifests", "marks",
-                "measuredBy", "measuredBy", "produces", "realises", "related",
-                "related", "related", "related", "related", "related", "related",
+                "implements", "manifests", "marks", "measuredBy", "partOfSprint",
+                "produces", "produces", "realises",
+                "related", "related", "related", "related", "related", "related", "related",
                 "serves"]), cross
         assert sorted(layer) == ["assignedTo", "assignedTo", "holds", "managedBy",
                                  "ownedBy", "ownedBy", "ownedBy", "ownedBy",
