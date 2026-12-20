@@ -2856,26 +2856,39 @@ def _encode(texts: list[str]) -> tuple[np.ndarray, bool]:
     """
     if not texts:
         return np.zeros((0, 0)), False
-    try:
-        model = EmbeddingModel.get()
-    except EmbedderUnavailableError:
-        # #5277: ``_encode`` is a NON-RETRIEVAL surface — semantic dedup
-        # (#880), pairwise similarity and cross-lens candidate generation
-        # (#399) — and its contract above is to degrade to deterministic
-        # TF-IDF, never to refuse. The REQUIRED flag exists so a *retrieval*
-        # result cannot be misread as hybrid; it must not hard-fail every
-        # non-retrieval caller. The read path resolves the embedder WITHOUT
-        # this handler (``search_points`` → ``fallback_tfidf``), so #5275's
-        # named refusal still propagates there.
-        model = None
-    if model is not None:
+    if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
         try:
-            ensure_embed_threads()
-            vecs = model.encode(texts, show_progress_bar=False)
-            if vecs is not None and len(vecs) > 0:
-                return np.asarray(vecs, dtype=np.float64), False
+            vecs = embed_seam.encode_texts(texts)
+            if (vecs is not None and len(vecs) == len(texts)
+                    and all(row is not None for row in vecs)):
+                arr = np.asarray(vecs, dtype=np.float64)
+                if (arr.ndim == 2 and arr.shape[0] == len(texts)
+                        and arr.shape[1] > 0):
+                    return arr, False
         except Exception:  # noqa: BLE001, RUF100
-            logger.warning("embedding encode failed — TF-IDF fallback", exc_info=True)
+            logger.warning(
+                "seam embedding encode failed — TF-IDF fallback", exc_info=True)
+    else:
+        try:
+            model = EmbeddingModel.get()
+        except EmbedderUnavailableError:
+            # #5277: ``_encode`` is a NON-RETRIEVAL surface — semantic dedup
+            # (#880), pairwise similarity and cross-lens candidate generation
+            # (#399) — and its contract above is to degrade to deterministic
+            # TF-IDF, never to refuse. The REQUIRED flag exists so a *retrieval*
+            # result cannot be misread as hybrid; it must not hard-fail every
+            # non-retrieval caller. The read path resolves the embedder WITHOUT
+            # this handler (``search_points`` → ``fallback_tfidf``), so #5275's
+            # named refusal still propagates there.
+            model = None
+        if model is not None:
+            try:
+                ensure_embed_threads()
+                vecs = model.encode(texts, show_progress_bar=False)
+                if vecs is not None and len(vecs) > 0:
+                    return np.asarray(vecs, dtype=np.float64), False
+            except Exception:  # noqa: BLE001, RUF100
+                logger.warning("embedding encode failed — TF-IDF fallback", exc_info=True)
     try:
         TfidfVectorizer = import_tfidf_vectorizer()
         return TfidfVectorizer().fit_transform(texts).toarray(), True
@@ -2982,23 +2995,39 @@ def search_points(
     # that asked for the token-overlap scorer, and under
     # TORTOISE_EMBEDDING_MODEL_REQUIRED=1 it would raise the #5275 refusal for a
     # caller that never wanted the dense leg.
-    model = None if force_sparse else EmbeddingModel.get()
-    if model is not None:
+    dense_vecs = None
+    if not force_sparse and embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
         try:
-            # #10010 review P3: the re-assert belongs at EVERY encode site, not
-            # only the three that got it — this one is reached through the
-            # production read path (`search_engine.fallback_tfidf`), and the
-            # count follows the CALLING thread's own context, so a caller
-            # thread that never ran `pin_embed_threads` would run this forward
-            # pass at torch's default `nproc` (#10296's 100x+ case). One env
-            # read plus two C calls when the count already matches.
-            ensure_embed_threads()
-            vecs = np.asarray(model.encode([query] + texts, show_progress_bar=False),  # noqa: RUF005
-                              dtype=np.float64)
-            query_vec, doc_vecs = vecs[0], vecs[1:]
+            vecs = embed_seam.encode_texts([query, *texts])
+            if (vecs is not None and len(vecs) == len(texts) + 1
+                    and all(row is not None for row in vecs)):
+                arr = np.asarray(vecs, dtype=np.float64)
+                if (arr.ndim == 2 and arr.shape[0] == len(texts) + 1
+                        and arr.shape[1] > 0):
+                    dense_vecs = (arr[0], arr[1:])
         except Exception:  # noqa: BLE001, RUF100
-            model = None
-    if model is None:
+            logger.warning(
+                "seam embedding encode failed — TF-IDF fallback", exc_info=True)
+    elif not force_sparse:
+        model = EmbeddingModel.get()
+        if model is not None:
+            try:
+                # #10010 review P3: the re-assert belongs at EVERY encode site, not
+                # only the three that got it — this one is reached through the
+                # production read path (`search_engine.fallback_tfidf`), and the
+                # count follows the CALLING thread's own context, so a caller
+                # thread that never ran `pin_embed_threads` would run this forward
+                # pass at torch's default `nproc` (#10296's 100x+ case). One env
+                # read plus two C calls when the count already matches.
+                ensure_embed_threads()
+                vecs = np.asarray(model.encode([query] + texts, show_progress_bar=False),  # noqa: RUF005
+                                  dtype=np.float64)
+                dense_vecs = (vecs[0], vecs[1:])
+            except Exception:  # noqa: BLE001, RUF100
+                dense_vecs = None
+    if dense_vecs is not None:
+        query_vec, doc_vecs = dense_vecs
+    else:
         # #2678: this is the deterministic SPARSE leg — content ∪ search_keys
         # (∪ quote, #11682) was already applied by the caller's
         # ``point_index_text`` where required.
@@ -3024,7 +3053,7 @@ def search_points(
     # #16914: which raw arm produced ``similarity`` — the dense embedder
     # cosine (``vector``) or the sklearn TF-IDF cosine (``fts``). Fallback
     # tiers label and floor a hit by the arm that actually scored it.
-    score_arm = "vector" if model is not None else "fts"
+    score_arm = "vector" if dense_vecs is not None else "fts"
     results = []
     for i, sim in enumerate(sims):
         # #16914/#15555: a zero-similarity row is not a match — prune it before

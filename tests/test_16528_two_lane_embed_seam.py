@@ -15,9 +15,11 @@ Pins the write-lane split on top of #14186/#16516:
 from __future__ import annotations
 
 import http.server
+import io
 import json
 import threading
 import time
+import urllib.error
 
 import numpy as np
 import pytest
@@ -1334,3 +1336,274 @@ def test_direct_write_records_a_failed_chunk_sample_matching_the_collector(
             f"failed chunk recorded no chunk sample: {lane!r}")
     finally:
         embed_seam.reset_seam()
+
+
+# ── #17024 — vendor-neutral formats, Cloudflare envelope, bounded retry ──────
+
+
+class _FakeHTTPResponse:
+    def __init__(self, payload) -> None:
+        self._payload = json.dumps(payload).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _install_fake_urlopen(monkeypatch, responder):
+    calls: list[dict] = []
+
+    def _urlopen(request, timeout=None):
+        calls.append(json.loads(request.data.decode("utf-8")))
+        return responder(len(calls), request, timeout)
+
+    monkeypatch.setattr(embed_seam.urllib.request, "urlopen", _urlopen)
+    return calls
+
+
+def test_external_backing_request_formats_and_pooling(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_MODEL, "test-model")
+    payload = {"vectors": [[1.0, 2.0], [3.0, 4.0]]}
+    calls = _install_fake_urlopen(
+        monkeypatch, lambda n, req, timeout: _FakeHTTPResponse(payload))
+    backing = embed_seam.ExternalBacking()
+
+    assert backing.encode(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+    assert calls[-1] == {"model": "test-model", "texts": ["a", "b"]}
+    assert backing.describe()["format"] == "default"
+
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "  OpenAI ")
+    assert backing.encode(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+    assert calls[-1] == {"model": "test-model", "input": ["a", "b"]}
+    assert backing.describe()["format"] == "openai"
+
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "cloudflare")
+    assert backing.encode(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+    assert calls[-1] == {"text": ["a", "b"], "pooling": "cls"}
+    assert backing.describe()["format"] == "cloudflare"
+
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_POOLING, "mean")
+    assert backing.encode(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+    assert calls[-1] == {"text": ["a", "b"], "pooling": "mean"}
+
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_POOLING, "none")
+    assert backing.encode(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+    assert calls[-1] == {"text": ["a", "b"]}
+
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_POOLING, "DEFAULT")
+    assert backing.encode(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+    assert calls[-1] == {"text": ["a", "b"]}
+
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "bogus")
+    with pytest.raises(ValueError, match="bogus"):
+        backing.encode(["a"])
+    # /health describe() must stay safe even on a bad lever.
+    assert backing.describe()["format"] == "bogus"
+
+
+def test_external_backing_parses_cloudflare_envelope_and_surfaces_failure(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_FORMAT, "cloudflare")
+    payloads = iter([
+        {"success": True, "result": {"data": [[1.0, 2.0], [3.0, 4.0]]}},
+        {"success": False, "errors": [{"code": 1000, "message": "bad token"}]},
+        {"success": True, "result": {"data": [[]]}},
+    ])
+    _install_fake_urlopen(
+        monkeypatch,
+        lambda n, req, timeout: _FakeHTTPResponse(next(payloads)))
+    backing = embed_seam.ExternalBacking()
+    assert backing.encode(["a", "b"]) == [[1.0, 2.0], [3.0, 4.0]]
+    with pytest.raises(ValueError, match="bad token"):
+        backing.encode(["a", "b"])
+    with pytest.raises(ValueError, match="EMPTY vector"):
+        backing.encode(["a"])
+
+
+@pytest.mark.parametrize("code", [429, 502, 503, 504])
+def test_external_backing_retries_transient_http_once(monkeypatch, code):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        if n == 1:
+            raise urllib.error.HTTPError(
+                request.full_url, code, "transient", {},
+                io.BytesIO(b'{"error":"busy"}'))
+        return _FakeHTTPResponse({"vectors": [[1.0, 2.0]]})
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    assert embed_seam.ExternalBacking().encode(["a"]) == [[1.0, 2.0]]
+    assert len(calls) == 2
+
+
+def test_external_backing_retries_url_error_once(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        if n == 1:
+            raise urllib.error.URLError("connection reset")
+        return _FakeHTTPResponse({"vectors": [[1.0, 2.0]]})
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    assert embed_seam.ExternalBacking().encode(["a"]) == [[1.0, 2.0]]
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 422])
+def test_external_backing_never_retries_client_errors(monkeypatch, code):
+    monkeypatch.setenv(embed_seam.ENV_EXTERNAL_URL, "http://example.test/embed")
+
+    def responder(n, request, timeout):
+        raise urllib.error.HTTPError(
+            request.full_url, code, "client error", {},
+            io.BytesIO(b'{"error":"denied"}'))
+
+    calls = _install_fake_urlopen(monkeypatch, responder)
+    with pytest.raises(RuntimeError, match=f"HTTP {code}"):
+        embed_seam.ExternalBacking().encode(["a"])
+    assert len(calls) == 1
+
+
+# ── #17024 — non-inprocess backings never load the local PyTorch model ───────
+
+
+def _forbid_local_model(monkeypatch) -> None:
+    def _explode(*args, **kwargs):
+        raise AssertionError("EmbeddingModel.get() must not be called")
+
+    monkeypatch.setattr(
+        embeddings.EmbeddingModel, "get", classmethod(_explode))
+
+
+def test_kind_index_default_encoder_uses_seam_when_not_inprocess(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    from tortoise.kind_index import _DefaultEncoder
+
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [[1.0, 0.0] for _ in texts])
+    vecs, degraded = _DefaultEncoder().encode(["alpha", "beta"])
+    assert vecs.shape == (2, 2)
+    assert degraded is False
+
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [None for _ in texts])
+    vecs, degraded = _DefaultEncoder().encode(["alpha", "beta"])
+    assert degraded is True
+    assert vecs.shape[0] == 2
+
+
+def test_kind_classifier_external_backing_never_loads_local_model(
+        monkeypatch, tmp_path):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    import tortoise.kind_index as ki
+    import tortoise.value_extractor as ve
+    from tortoise.kind_classifier import KindClassifier
+
+    spec = {"core:Project": {"text": "project", "section": "objects"}}
+    monkeypatch.setattr(ve, "compile_kind_index_spec", lambda **kw: spec)
+    monkeypatch.setattr(ki, "DEFAULT_CACHE_DIR", tmp_path)
+    key = ki.cache_key_for(spec)
+    ki._evict_index(key)
+
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [[1.0, 0.0] for _ in texts])
+    idx = KindClassifier._build_index(None)
+    assert idx.degraded is False
+    good_path = tmp_path / f"{key}.npz"
+    assert good_path.exists()
+    before = good_path.read_bytes()
+
+    # A degraded external encode must neither overwrite the good npz nor
+    # memo-pin the degraded build. Force the load miss so the build runs.
+    def _fail(texts, **kw):
+        raise RuntimeError("cloudflare down")
+
+    monkeypatch.setattr(embed_seam, "encode_texts", _fail)
+    monkeypatch.setattr(ki.KindIndex, "load", classmethod(lambda cls, *a, **k: None))
+    ki._evict_index(key)
+    degraded_idx = KindClassifier._build_index(None)
+    assert degraded_idx.degraded is True
+    assert ki._INDEX_CACHE.get(key) is None
+    assert good_path.read_bytes() == before
+
+
+def test_embeddings_encode_and_search_points_use_seam_when_not_inprocess(
+        monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [[1.0, 0.0] for _ in texts])
+    vecs, degraded = embeddings._encode(["a", "b"])
+    assert vecs.shape == (2, 2)
+    assert degraded is False
+
+    def _rank(texts, **kw):
+        return [[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]] if len(texts) == 3 else [
+            [1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(embed_seam, "encode_texts", _rank)
+    hits = embeddings.search_points(
+        "query", [{"id": "p1", "content": "alpha"},
+                  {"id": "p2", "content": "beta"}])
+    assert [hit["id"] for hit in hits] == ["p1"]
+    assert hits[0]["score_arm"] == "vector"
+
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [None for _ in texts])
+    vecs, degraded = embeddings._encode(["a", "b"])
+    assert degraded is True
+    assert vecs.shape[0] == 2
+
+
+def test_fallback_snapshot_uses_seam_when_not_inprocess(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+    from tortoise import fallback_snapshot as fs
+    from tortoise.projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+
+    label = sorted(PUBLISHABLE_PAYLOAD_LABELS)[0]
+
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    class _Graph:
+        def query(self, cypher, **kwargs):
+            if "count(n)" in cypher:
+                return _Result([[1]])
+            return _Result([[
+                "p1", "alpha", "Point", "active", False,
+                "", False, "", "", [label],
+            ]])
+
+    class _Proj:
+        g = _Graph()
+
+    monkeypatch.setattr(
+        embed_seam, "encode_texts",
+        lambda texts, **kw: [[1.0, 0.0] for _ in texts])
+    snap = fs.build_snapshot(_Proj())
+    assert snap is not None
+    assert snap["model_id"] == "seam:external"
+    assert snap["doc_vecs"].shape == (1, 2)
+
+    monkeypatch.setattr(embed_seam, "encode_query", lambda query: [1.0, 0.0])
+    qv = fs._encode_query("query", snap)
+    assert np.allclose(qv, [1.0, 0.0])
+
+    monkeypatch.setattr(embed_seam, "encode_query", lambda query: None)
+    assert fs._encode_query("query", snap) is None

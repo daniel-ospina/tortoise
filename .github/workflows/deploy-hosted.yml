@@ -711,6 +711,9 @@ jobs:
           [ -n "$TORTOISE_BACKUP_KEY" ] && GH_PRESENT="$GH_PRESENT TORTOISE_BACKUP_KEY"
           [ -n "$TORTOISE_BACKUP_KEY_PREVIOUS" ] && GH_PRESENT="$GH_PRESENT TORTOISE_BACKUP_KEY_PREVIOUS"
           [ -n "$TORTOISE_ENCRYPTION_KEY" ] && GH_PRESENT="$GH_PRESENT TORTOISE_ENCRYPTION_KEY"
+          # #17024: Cloudflare Workers AI embedding bearer tokens (optional until set).
+          [ -n "$TORTOISE_EMBED_EXTERNAL_TOKEN" ] && GH_PRESENT="$GH_PRESENT TORTOISE_EMBED_EXTERNAL_TOKEN"
+          [ -n "$TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN" ] && GH_PRESENT="$GH_PRESENT TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN"
           [ -n "$TORTOISE_LINK_INTENT_SECRET" ] && GH_PRESENT="$GH_PRESENT TORTOISE_LINK_INTENT_SECRET"
           # #3524 §9 step 1: the consent token's HMAC key. Declared in
           # .github/scripts/fly-managed-secrets.txt, so the provenance gate fails closed
@@ -806,6 +809,8 @@ jobs:
           TORTOISE_BACKUP_KEY: ${{ secrets.TORTOISE_BACKUP_KEY }}
           TORTOISE_BACKUP_KEY_PREVIOUS: ${{ secrets.TORTOISE_BACKUP_KEY_PREVIOUS }}
           TORTOISE_ENCRYPTION_KEY: ${{ secrets.TORTOISE_ENCRYPTION_KEY }}
+          TORTOISE_EMBED_EXTERNAL_TOKEN: ${{ secrets.TORTOISE_EMBED_EXTERNAL_TOKEN }}
+          TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN: ${{ secrets.TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN }}
           TORTOISE_LINK_INTENT_SECRET: ${{ secrets.TORTOISE_LINK_INTENT_SECRET }}
           # #3524 §9 step 1 — CONSENT_TOKEN_SECRET is read by the provenance gate's probe
           # above, so it must be in scope for this step as well as the propagation step.
@@ -1011,6 +1016,8 @@ jobs:
           GH_CLIENT_SECRET: ${{ secrets.GH_CLIENT_SECRET }}
           GH_CALLBACK_URL: ${{ secrets.GH_CALLBACK_URL }}
           TORTOISE_ENCRYPTION_KEY: ${{ secrets.TORTOISE_ENCRYPTION_KEY }}
+          TORTOISE_EMBED_EXTERNAL_TOKEN: ${{ secrets.TORTOISE_EMBED_EXTERNAL_TOKEN }}
+          TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN: ${{ secrets.TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN }}
           POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
           POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
           TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
@@ -1326,6 +1333,10 @@ jobs:
           [ -n "$GH_CLIENT_SECRET" ] && ARGS+=(GITHUB_CLIENT_SECRET="$GH_CLIENT_SECRET")
           [ -n "$GH_CALLBACK_URL" ] && ARGS+=(GITHUB_CALLBACK_URL="$GH_CALLBACK_URL")
           [ -n "$TORTOISE_ENCRYPTION_KEY" ] && ARGS+=(TORTOISE_ENCRYPTION_KEY="$TORTOISE_ENCRYPTION_KEY")
+          # #17024: Cloudflare Workers AI embedding bearer tokens (guarded like
+          # every other optional secret; absent stages nothing).
+          [ -n "$TORTOISE_EMBED_EXTERNAL_TOKEN" ] && ARGS+=(TORTOISE_EMBED_EXTERNAL_TOKEN="$TORTOISE_EMBED_EXTERNAL_TOKEN")
+          [ -n "$TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN" ] && ARGS+=(TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN="$TORTOISE_EMBED_WRITE_EXTERNAL_TOKEN")
           # #4126 adoption: the three remaining Fly-only secrets the deploy now
           # MANAGES. Their GitHub Actions secrets were created FROM the live Fly
           # value, so the first propagated deploy rewrites each to what the app

@@ -216,29 +216,42 @@ class KindClassifier:
         builds are never memoized/persisted (a stub build must never shadow
         the production index)."""
         import tortoise.kind_index as ki
+        from tortoise import embed_seam
         from tortoise.value_extractor import compile_kind_index_spec
 
         spec = compile_kind_index_spec(installed_namespaces=installed_namespaces)
         if encoder is None:
-            from tortoise.embeddings import EmbeddingModel
-            if EmbeddingModel.get() is None:
-                # Embedder down NOW: the persisted npz (real-embedder dims)
-                # would dimension-mismatch the degraded TF-IDF item lane.
-                # Rebuild in-process degraded and do NOT overwrite the good
-                # npz. The memo is evicted for this key so a previously
-                # loaded/built good-dim index can't shadow the rebuild — and
-                # the degraded build is evicted AGAIN after building (FIX-N:
-                # the classifier holds its own reference; the memo must not
-                # retain a degraded entry that a recovered embedder's
-                # load() could later memo-hit).
-                ki._evict_index(ki.cache_key_for(spec))
-                idx = ki.KindIndex.build(spec, persist=False)
-                ki._evict_index(ki.cache_key_for(spec))
-                return idx
+            in_process = (
+                embed_seam.resolve_backing() == embed_seam.BACKING_INPROCESS)
+            if in_process:
+                from tortoise.embeddings import EmbeddingModel
+                if EmbeddingModel.get() is None:
+                    # Embedder down NOW: the persisted npz (real-embedder dims)
+                    # would dimension-mismatch the degraded TF-IDF item lane.
+                    # Rebuild in-process degraded and do NOT overwrite the good
+                    # npz. The memo is evicted for this key so a previously
+                    # loaded/built good-dim index can't shadow the rebuild — and
+                    # the degraded build is evicted AGAIN after building (FIX-N:
+                    # the classifier holds its own reference; the memo must not
+                    # retain a degraded entry that a recovered embedder's
+                    # load() could later memo-hit).
+                    ki._evict_index(ki.cache_key_for(spec))
+                    idx = ki.KindIndex.build(spec, persist=False)
+                    ki._evict_index(ki.cache_key_for(spec))
+                    return idx
             idx = ki.KindIndex.load(spec)
             if idx is not None:
                 return idx
-            return ki.KindIndex.build(spec, persist=True)
+            if in_process:
+                return ki.KindIndex.build(spec, persist=True)
+            # External/worker backing: build without persisting so a degraded
+            # build (remote encoder unavailable) never overwrites a good npz.
+            idx = ki.KindIndex.build(spec, persist=False)
+            if idx.degraded:
+                ki._evict_index(ki.cache_key_for(spec))
+                return idx
+            idx.persist()
+            return idx
         return ki.KindIndex.build(spec, encoder=encoder, persist=False)
 
     # ── candidate restriction ──────────────────────────────────────────────

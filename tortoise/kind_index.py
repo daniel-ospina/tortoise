@@ -219,15 +219,30 @@ class _DefaultEncoder:
 
     def encode(self, texts: list[str]) -> tuple[np.ndarray, bool]:
         global _TFIDF
-        from tortoise.embeddings import EmbeddingModel
-        model = EmbeddingModel.get()
-        if model is not None:
+        from tortoise import embed_seam
+
+        if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
             try:
-                vecs = model.encode(texts, show_progress_bar=False)
-                if vecs is not None and len(vecs) > 0:
-                    return np.asarray(vecs, dtype=np.float64), False
+                vecs = embed_seam.encode_texts(texts)
+                if (vecs is not None and len(vecs) == len(texts)
+                        and len(vecs) > 0
+                        and all(row is not None for row in vecs)):
+                    arr = np.asarray(vecs, dtype=np.float64)
+                    if (arr.ndim == 2 and arr.shape[0] == len(texts)
+                            and arr.shape[1] > 0):
+                        return arr, False
             except Exception:  # degrade path
                 pass
+        else:
+            from tortoise.embeddings import EmbeddingModel
+            model = EmbeddingModel.get()
+            if model is not None:
+                try:
+                    vecs = model.encode(texts, show_progress_bar=False)
+                    if vecs is not None and len(vecs) > 0:
+                        return np.asarray(vecs, dtype=np.float64), False
+                except Exception:  # degrade path
+                    pass
         TfidfVectorizer = import_tfidf_vectorizer()  # lazy + serialized: [embeddings] extra
         with _TFIDF_LOCK:
             if _TFIDF is None:

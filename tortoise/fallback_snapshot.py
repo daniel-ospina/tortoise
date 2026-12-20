@@ -871,14 +871,26 @@ def build_snapshot(proj) -> dict | None:
     texts = [point_index_text(p) for p in points]
     if len(points) <= MAX_NEURAL_SNAPSHOT_POINTS and not _SKIP_NEURAL_SNAPSHOT.get():
         try:
-            from tortoise.embeddings import EmbeddingModel
-            model = EmbeddingModel.get()
-            if model is not None:
+            from tortoise import embed_seam
+            if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
                 import numpy as np
-                doc_vecs = np.asarray(
-                    model.encode(texts, show_progress_bar=False), dtype=np.float64,
-                )
-                model_id = getattr(model, "model_id", "embedding-model")
+                vecs = embed_seam.encode_texts(texts)
+                if (vecs is not None and len(vecs) == len(texts)
+                        and all(row is not None for row in vecs)):
+                    arr = np.asarray(vecs, dtype=np.float64)
+                    if (arr.ndim == 2 and arr.shape[0] == len(texts)
+                            and arr.shape[1] > 0):
+                        doc_vecs = arr
+                        model_id = f"seam:{embed_seam.resolve_backing()}"
+            else:
+                from tortoise.embeddings import EmbeddingModel
+                model = EmbeddingModel.get()
+                if model is not None:
+                    import numpy as np
+                    doc_vecs = np.asarray(
+                        model.encode(texts, show_progress_bar=False), dtype=np.float64,
+                    )
+                    model_id = getattr(model, "model_id", "embedding-model")
         except Exception as e:  # noqa: BLE001, RUF100
             logger.info("Fallback snapshot model encoding unavailable: %s", e)
     else:
@@ -919,6 +931,19 @@ def _encode_query(query: str, snap: dict):
     ``search_snapshot`` to its sparse in-memory scorer (#16908 review P2).
     """
     if snap.get("model_id") and not _SKIP_NEURAL_SNAPSHOT.get():
+        from tortoise import embed_seam
+        if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+            try:
+                import numpy as np
+                vec = embed_seam.encode_query(query)
+                if vec is None:
+                    return None
+                arr = np.asarray(vec, dtype=np.float64)
+                if arr.ndim != 1 or arr.shape[0] == 0:
+                    return None
+                return arr
+            except Exception:  # noqa: BLE001, RUF100
+                return None
         from tortoise.embeddings import EmbeddingModel
         model = EmbeddingModel.get()
         if model is not None:
