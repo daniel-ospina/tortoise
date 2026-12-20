@@ -566,7 +566,6 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     # #2291 battery campaign (hermetic per-run store tests force the
     # embedded lane; the delenv IS the point — a URI redirect would fold
     # graphs per test):
-    "test_battery_lane_matrix.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],  # hermetic env-strip test (fixture-param monkeypatch — auto-undo)
     "test_body_cap_sweep.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],  # #2032: embedded lane via delenv (the test_billing pattern — registry-lane determinism for register/agent mints)
     "test_graph_storage.py": [r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"'],  # #5331: embedded lane via delenv (the test_billing pattern — the fixture pins TORTOISE_DB_PATH to a tmp_path db, so the construction never rides the URI)
     "test_bridge_mcp.py": [r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*""'],
@@ -3642,41 +3641,6 @@ def test_bare_monkeypatch_without_undo_reds():
     assert violations, (
         "pytest.MonkeyPatch() without .undo() must be flagged — the "
         "forgotten-undo variant of the #2062 class")
-
-
-def test_battery_fixture_undo_is_evidence_not_comment():
-    """#2558 pin: the converted battery _force_embedded_lane fixtures
-    (bare pytest.MonkeyPatch + mp.undo at module teardown) must keep the
-    guard's bare-instance undo check FIRING on the REAL call — comment text
-    inside the fixture body must not launder the evidence (a naive '.undo('
-    substring scan would stay green if a comment mentioned the call and the
-    real mp.undo() were later deleted, silently re-admitting the #2062
-    leak class). Loads the real module source, strips the real call, and
-    asserts the guard reds; the real source (with the call) stays green.
-    (2026-09-09: grew 4 → 7 — #2674 converted executor_v2 +
-    exposure_liveness; r1_seed was converted by the #2558 heal but never
-    added to the pin.)"""
-    battery_fixtures = ("test_battery_ep_outcome", "test_battery_executor_v2",
-                        "test_battery_exposure_liveness", "test_battery_provenance",
-                        "test_battery_r1_seed", "test_battery_seed_ingest",
-                        "test_battery_write_channel")
-    real = [(f"{name}.py", (_TESTS_ROOT / f"{name}.py").read_text(encoding="utf-8"))
-            for name in battery_fixtures]
-    # real source: the undo call is present and in the fixture body — green
-    assert not _restoration_violations(real), (
-        "converted battery fixtures with mp.undo() present must stay green")
-    # strip the real call: the guard must RED even though the comments
-    # mention the undo pattern — a comment is not a restoration mechanism
-    stripped = []
-    for fname, src in real:
-        marker = "\n    mp.undo()\n"
-        assert marker in src, f"mp.undo() call not found in {fname}"
-        stripped.append((fname, src.replace(marker, "\n", 1)))
-    violations = _restoration_violations(stripped)
-    assert len(violations) == len(battery_fixtures), (
-        "stripping the real mp.undo() must red ALL converted battery "
-        "fixtures (comments must not launder the evidence): "
-        + "; ".join(violations))
 
 
 def test_restoration_patterns_green():

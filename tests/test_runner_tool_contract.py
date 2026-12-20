@@ -65,7 +65,7 @@ MARKER = "RUNNER-TOOL-CONTRACT-UNSATISFIED"
 #: bottom of this file (a job that shells out to `gh` and asks for a label the pool has
 #: served). Each reaches `gh` one of two ways, and which one is not obvious from the
 #: entry, so: INLINE in the workflow's own `run:` blocks (`canary-streak`,
-#: `finding-provenance`, `ci-timing`, `injection-eval-ladder`, `supabase-deploy`,
+#: `finding-provenance`, `ci-timing`, `supabase-deploy`,
 #: `ai-review-gate`, `mergify-guard-recut`'s digest step), or THROUGH a helper — `ci_check_repair.py` (`ci-check-repair`),
 #: `ci_queue_health.py` (`ci-queue-health`), `ci_timing.py` (`ci-timing`),
 #: `availability-watchdog.sh` / `availability-liveness.sh` / `availability-record.sh`,
@@ -81,7 +81,6 @@ GH_JOBS = {
     "ci-check-repair.yml": ["repair"],
     "ci-queue-health.yml": ["queue-health"],
     "ci-timing.yml": ["measure", "refresh"],
-    "injection-eval-ladder.yml": ["speed2-counterfactual-and-reopen-gate"],
     "mergify-guard-recut.yml": ["recut"],
     "skills-parity.yml": ["report"],
     "availability-record.yml": ["record"],

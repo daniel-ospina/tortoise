@@ -132,7 +132,7 @@ METRIC_MODULE = "tortoise.monitoring"
 #: ``tortoise/monitoring.py`` and this list is wrong, which the reviewer of that
 #: change should catch here).
 _NOT_PRODUCTION = (
-    "tests/", ".worktrees/", "docs/", "tools/", "battery/", "graph-scripts/"
+    "tests/", ".worktrees/", "docs/", "tools/", "graph-scripts/"
 )
 
 _MIGRATIONS = "supabase/migrations"

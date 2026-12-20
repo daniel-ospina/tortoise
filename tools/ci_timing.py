@@ -328,7 +328,7 @@ def selected_weight_s(selection: dict, durations: dict,
         # ⛔ The map is NOT the pool the gate runs. `durations` also carries
         # `on_demand` entries — eval/retrieval/test_integration.py alone is
         # 1523.4 s of the 7398.2 s map — which python-ci never runs (they live
-        # in evals-on-demand.yml). Summing the whole map inflates the
+        # in the manual eval lane). Summing the whole map inflates the
         # denominator, so a true 1.0 reads ~0.79 and the calibration inverts in
         # the other direction. `full_pool` (the run legs) restricts it to what
         # the numerator can cover; None keeps the whole map for callers that
@@ -1849,7 +1849,7 @@ def _classified_test_keys(manifest_text: str) -> set[str]:
     basename (#6092 review, F3).
 
     `on_demand` is deliberately not unioned in: it runs only under the on-demand
-    runners (`evals-on-demand.yml`, and `perf-lane.yml` for the perf lane), never
+    runners (`eval-suite-manual.yml`, and `perf-lane.yml` for the perf lane), never
     in a python-ci leg, so a python-ci collector log cannot carry one, and
     treating a stray `on_demand` measurement as registered would hide the drift.
     `uri_requiring` is not unioned either, because it is not a leg list: every

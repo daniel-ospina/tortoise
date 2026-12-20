@@ -42,9 +42,6 @@ SUBTREES = ("eval/", "longmem_eval/")
 #: The manual, non-gating runner the subtrees moved to.
 EVAL_WORKFLOW = REPO / ".github" / "workflows" / "eval-suite-manual.yml"
 
-#: The EMBEDDED-shape, non-gating runner that keeps the lane's LITERAL entries.
-EMBEDDED_WORKFLOW = REPO / ".github" / "workflows" / "evals-on-demand.yml"
-
 #: The gating workflow whose shard set the 42 files left.
 GATING_WORKFLOW = REPO / ".github" / "workflows" / "python-ci.yml"
 
@@ -114,7 +111,7 @@ def _workflow_run_bodies(path: Path) -> list[str]:
     A substring arm over a whole workflow file is how a guard silently stops
     guarding: the token it searches for also appears in comments (measured — the
     report flag occurs 2,000 lines below its step, and the selector name occurs
-    in four comments of `evals-on-demand.yml`), so the arm stays green with the
+    in comments of a workflow), so the arm stays green with the
     step deleted. Trying to fix that by scanning `run:` LINES is the mirror
     failure: the canonical `run: |` block and a wrapped command both red a
     command that is present and correct (measured, four ways).
@@ -694,49 +691,28 @@ def test_the_eval_workflow_is_manual_and_reachable_by_every_subtree_file():
         "exclude")
 
 
-def test_the_embedded_runner_keeps_the_literal_inside_the_subtree():
+def test_the_literal_runner_selector_keeps_the_literal_inside_the_subtree():
     """#10206 review: `on_demand: eval/**` must not eat the literal it contains.
 
-    `eval/retrieval/test_integration.py` is BOTH a literal lane entry (the file
-    `evals-on-demand.yml` was created for, #4711, 24.9% of all measured test
-    time) AND a file inside `eval/**` (#10194's subtree, which moved to the
-    docker-shaped runner). Resolving the embedded runner as
+    `eval/retrieval/test_integration.py` is BOTH a literal lane entry and a file
+    inside `eval/**` (#10194's subtree). Resolving the literal runner as
     `on_demand_files() - on_demand_subtree_files()` subtracted it with the
-    subtree in which it merely happens to live, so a blank dispatch of
-    `evals-on-demand.yml` ran `test_perf_lane_volunteer_context.py` — a file
-    `perf-lane.yml` already runs — and none of the file the workflow, the config
-    and `docs/ci` all name as its own.
+    subtree in which it merely happens to live, so a dispatch of the literal
+    runner ran `test_perf_lane_volunteer_context.py` — a file `perf-lane.yml`
+    already runs — and none of the file the config names as its own.
 
-    Nothing reddened, because the resolver is a `run:` heredoc no test can see.
-    It is a selector function now, and this pins it.
+    The selector function is pinned here; the remaining runner
+    (`eval-suite-manual.yml`) is pinned by the sibling workflow test.
     """
     lane = cs.on_demand_literal_runner_files(_manifest())
     assert "eval/retrieval/test_integration.py" in lane, (
-        "the embedded runner must still run the #4711 file its own entry names")
+        "the literal selector must still name the #4711 file its own entry names")
     assert "test_perf_lane_volunteer_context.py" in lane
     assert {f for f in lane if f.startswith("eval/")} == {
         "eval/retrieval/test_integration.py"}, (
-        "only the LITERAL survives from the eval subtree in this runner — every "
+        "only the LITERAL survives from the eval subtree in this selector — every "
         "other `eval/` file belongs to eval-suite-manual.yml (docker shape), not "
-        "here. This assertion states the CLASS and deliberately not a total: it "
-        "drifts with every registration (it read 'the other 25' when #10198 "
-        "landed and 27 when measured at #11675) and the drift is unobservable.")
-    # And the workflow must READ that function, not re-inline the subtraction.
-    # The bare NAME occurs in four comments in that file, so a name-substring is
-    # true with the call deleted — pin the CALL in a parsed step body, on its
-    # EXECUTABLE commands: the parsed body still carries its comments, so a
-    # body-level substring is satisfied by a commented-out call (measured).
-    # Tolerating a hoisted manifest (the argument is a local, not a shape we care
-    # about).
-    bodies = _workflow_run_bodies(EMBEDDED_WORKFLOW)
-    commands = [cmd for body in bodies for cmd in _logical_commands(body)]
-    calls = [cmd for cmd in commands if "on_demand_literal_runner_files(" in cmd]
-    assert calls, (
-        "evals-on-demand.yml must resolve its lane through the pinned selector "
-        "function rather than re-deriving the subtraction in a heredoc")
-    reinline = [cmd for cmd in commands if "on_demand_files(" in cmd]
-    assert not reinline, (
-        f"the wholesale subtraction is the bug this test pins: {reinline[:3]}")
+        "here.")
 
 
 def test_the_gating_workflow_still_logs_what_it_does_not_run():

@@ -36,9 +36,7 @@
 # full-run URI shape (TORTOISE_DB_URI + TORTOISE_TEST_EXPECT_URI), the pinned
 # dense embedder, and the team-stray sweep. Running them embedded instead would
 # be a different environment reporting under the same names — a red here would
-# say something about the harness, not about the product. `evals-on-demand.yml`
-# keeps the embedded shape for ITS lane (`eval/retrieval/test_integration.py`,
-# the perf file); it does not run these subtrees.
+# say something about the harness, not about the product.
 #
 # The `gating` words matter: this workflow is not in `python-ci-gate`'s `needs`,
 # it is skipped-not-failed on every PR (it never triggers), and a red here
