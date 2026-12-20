@@ -1400,7 +1400,7 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
 
 def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
                             out=None, kinds=None, kind_concept_ids=None,
-                            hit_props=None):
+                            hit_props=None, status_trace=None):
     """The lexical leg's RECORD searcher for THIS request — or ``None`` (#13103).
 
     The fault-in tail of :func:`search_engine.run_fts_query`. A
@@ -1556,7 +1556,8 @@ def _record_lexical_searcher(sdk=None, timeout_ms=None, projection=None,
         reader = searcher(carried=getattr(sdk, "_record_tenant", None),
                           timeout_ms=timeout_ms, kinds=kinds,
                           kind_concept_ids=kind_concept_ids,
-                          hit_props=hit_props, nominate_resident_tiers=True)
+                          hit_props=hit_props, nominate_resident_tiers=True,
+                          status_trace=status_trace)
         if reader is not None and route is not None:
             reader.residency_reason = route.reason
             reader.residency_source = declared_by
@@ -26088,7 +26089,10 @@ class TortoiseSDK:
         """v2 path: S1→S5 via extractor_v2.extract_session_v2 → Layer-1-
         validated payload → POST. Errors are surfaced (ok=False) with the
         payload for inspection — never a silent partial write."""
-        from tortoise.extractor_v2 import extract_session_v2  # noqa: I001
+        from tortoise.extractor_v2 import (  # noqa: I001
+            build_master_list,
+            extract_session_v2,
+        )
         from tortoise.commit_schema import compile_vocab, validate_payload_dict
         from datetime import datetime, timezone
         model = extractor_model or _default_byok_model()
@@ -26110,10 +26114,26 @@ class TortoiseSDK:
         # (#4897's lesson). The rules are linear, so scanning the whole turn is
         # the cheap and correct choice; ``_extract_session_v2`` (the private
         # sibling) already scans uncapped.
+        # #14910/#5163: the extractor prompt must use the SAME graph-gated
+        # vocabulary the Layer-1 gate below validates against, so a configured
+        # graph is never offered kinds its write gate will refuse. Fail-open on
+        # the vocabulary read (the Layer-1 gate still fails closed on a
+        # resolver outage); the degradation is surfaced in the warnings.
+        _master = None
+        _master_warning = None
+        try:
+            _master = build_master_list(self)
+        except Exception as e:  # noqa: BLE001, RUF100
+            _logger.warning(
+                "commit_session_v2: graph pack vocabulary unavailable — "
+                "extraction uses the default vocabulary: %s", e, exc_info=True)
+            _master_warning = (
+                "pack vocabulary unavailable — extraction used the default "
+                f"vocabulary: {type(e).__name__}: {e}")
         out = extract_session_v2(
             model, _redact_turn_contents(conversation)[0],
             sdk=self, session_id=session_id, chunk_size=chunk_size,
-            session_date=session_date)
+            session_date=session_date, master=_master)
         # ⚠️ A `MERGE` verdict decided HERE has no applier on this path: only
         # ``_extract_session_v2`` reads ``out["merges"]`` (the ``merges = out.get("merges")``
         # line below its extraction call) and executes ``apply_merge_union``. This
@@ -26166,12 +26186,15 @@ class TortoiseSDK:
                             l1_errors.append(f"Layer-1 {field}: {r}")
         if l1_errors:
             errors = l1_errors + errors
+        _warnings_out = list(out.get("warnings", []) or [])
+        if _master_warning:
+            _warnings_out.append(_master_warning)
         result = {
             "session_id": session_id,
             "ok": not errors and payload is not None,
             "errors": errors,
             "payload": payload,
-            "warnings": out.get("warnings", []),
+            "warnings": _warnings_out,
             "minted_kinds": out.get("minted_kinds", []),
             "chain_notes": out.get("chain_notes", []),
             "link_before_create": out.get("link_before_create", []),
@@ -26876,6 +26899,7 @@ class TortoiseSDK:
         # existing session_id is a NO-OP replay (extraction_mode "replayed",
         # 0 new non-episodic nodes), byte-parity with hosted_api's replay
         # branch (meta mode "replayed" + the additive warning).
+        _master_warning = None
         if no_provider:
             # #3892 (owner ruling): no provider key — the capture is still a
             # capture. The Session MERGE + the mechanical turn loop above
@@ -26938,8 +26962,28 @@ class TortoiseSDK:
             extracted, meta = self._extract_session_llm(
                 extraction, session_id, now)
         else:
+            # #14910/#5163: the prompt and the write gate must agree on WHAT
+            # THIS GRAPH CAN HOLD. The hosted lane already passes the graph-gated
+            # master; this lane passed None, so the extractor compiled the
+            # catalog UNION — offering every pack's kinds on a graph that has
+            # explicitly selected an empty or narrower pack set, and the write
+            # gate then refused those entities (`UnapprovedKindNamespace`).
+            # Fail-open on the vocabulary read (never lose a capture), loud in
+            # the receipt's warnings.
+            _master_warning = None
+            _master = None
+            try:
+                from tortoise.extractor_v2 import build_master_list
+                _master = build_master_list(self)
+            except Exception as e:  # noqa: BLE001, RUF100
+                _logger.warning(
+                    "capture: graph pack vocabulary unavailable — extraction "
+                    "uses the default vocabulary: %s", e, exc_info=True)
+                _master_warning = (
+                    "pack vocabulary unavailable — capture used the default "
+                    f"vocabulary: {type(e).__name__}: {e}")
             extracted, meta = self._extract_session_v2(
-                extraction, session_id, now,
+                extraction, session_id, now, master=_master,
                 # #15700 Rung 0: threaded, and OFF by default — see the
                 # `document_fingerprint` paragraph on `_extract_session_v2`.
                 document_fingerprint=document_fingerprint)
@@ -26947,6 +26991,8 @@ class TortoiseSDK:
         # P1 #1529: the fail-closed assembly consumes the shared contract.
         extraction_errors = list(meta.get("errors") or [])
         extraction_warnings = list(meta.get("warnings") or [])
+        if _master_warning:
+            extraction_warnings.append(_master_warning)
         # #8501: the mint/materialize half now runs BEFORE extraction, so its
         # additive warnings are collected separately and folded into the same
         # fail-closed surface (never a silent drop).
@@ -28153,11 +28199,12 @@ class TortoiseSDK:
         TORTOISE_SESSION_LLM_MOCK=1 offline seam (hosted e2e runs the seam
         with provider keys scrubbed, #1468).
 
-        #2031: ``master`` is the optional pre-compiled master list — the
-        hosted capture passes the tenant-scoped master
-        (``build_master_list(sdk)`` — the tenant-scoped SDK) so tenant pack kinds reach the
-        prompts and write gates; None → the default master (self-host
-        unchanged, byte-identical).
+        #2031/#14910: ``master`` is the optional pre-compiled master list —
+        both the hosted capture and the SDK v2 doors (``_capture_session`` and
+        ``_commit_session_v2``) pass the graph-gated master
+        (``build_master_list(self)``) so only active pack kinds reach the
+        prompts and write gates; ``master=None`` keeps the ungated default
+        master for direct callers and unconfigured graphs.
 
         #14936: ``extract_mode`` / ``piece_chars`` are the DOCUMENT front, threaded
         straight through to ``extract_session_v2`` — ``"session"`` (the default)
@@ -62342,6 +62389,10 @@ class TortoiseSDK:
         # not a verdict (#15546 review). Hoisted above the call so the sink is in
         # scope where the trace entry is written, below.
         _text_route: dict = {}
+        # #14000: declared lexical-engine fallbacks (pg_search -> tsvector) are
+        # recorded by the record searcher on this request-local sink and merged
+        # into status_trace below so a fallback is named, never silent (#2952).
+        _text_status_trace: list[dict] = []
         # Request-local to this one searcher. Read only after a successful
         # record result, never when the worker timed out and may still run.
         _text_props: dict[str, dict] = {}
@@ -62349,7 +62400,7 @@ class TortoiseSDK:
             self, timeout_ms=_leg_budget_ms, projection=proj, out=_text_route,
             kinds=tuple(expanded_kinds or ()),
             kind_concept_ids=tuple(_filter_kcids or ()),
-            hit_props=_text_props)
+            hit_props=_text_props, status_trace=_text_status_trace)
         if _asked_legs["fts"]:
             _text_miss_marker = _text_route.get("miss_marker")
         # A record-backed Point search needs the graph fallback's verdict even
@@ -62509,6 +62560,8 @@ class TortoiseSDK:
             # covers it.
             pg_text=_pg_text,
         )
+        # `run_fts_query` drains `_text_status_trace` into `status_trace`
+        # through the searcher's status_trace sink (#14000).
         # Only a completed text leg owns a stable snapshot. Other legs can
         # supply cold IDs too, even when the graph still serves the text leg.
         # The outer leg can also time out. Its late reply cannot change

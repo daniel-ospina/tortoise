@@ -12,6 +12,7 @@ import {
   DecisionRankingCard,
   GoalCascadeCard,
   EntitySummaryCard,
+  SpatialCanvas,
 } from './sense-making-ui/index.js'
 import { MapView } from './MapView.jsx'
 
@@ -2443,5 +2444,13 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
     expect(pill.getAttribute('href')).toBe('#/map/decisions/dec-1')
     fireEvent.click(pill)
     expect(onOpenDecision).toHaveBeenCalledWith('dec-1')
+  })
+
+  test('SpatialCanvas respects minInitialZoom for wide schemas while defaulting to 70%', () => {
+    const wideLayout = { width: 2200, height: 800, nodes: [], edges: [], focalIds: [] }
+    const { container, rerender } = render(<SpatialCanvas layout={wideLayout} />)
+    expect(container.querySelector('.sm-zoom-pct')?.textContent).toBe('70%')
+    rerender(<SpatialCanvas layout={wideLayout} focalKey="blueprint" minInitialZoom={0.35} />)
+    expect(container.querySelector('.sm-zoom-pct')?.textContent).toBe('38%')
   })
 })

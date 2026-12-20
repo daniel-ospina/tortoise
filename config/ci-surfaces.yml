@@ -4870,6 +4870,8 @@ surfaces:
   - test_13103_fault_in.py
   # #16614: hardened SECURITY DEFINER lexical search RPCs — static SQL 5-invariant audit, deterministic unit coverage (RPC dispatch, migration-skew 42883 fallback, fail-closed 42501), and live PG16 RLS GIN test when TEST_RECORD_DB_URI is set.
   - test_16614_lexical_rls_rpc.py
+  # #14000: Postgres BM25 (`pg_search`) keyword leg — the shipped tsvector statement carries the five `#8933` identifier fixtures, the `TORTOISE_RECORD_LEXICAL_ENGINE` switch fails safe to tsvector, pg_search BM25 SQL + declared fallback `pg_search_unavailable_fallback_tsvector` (#2952), the optional index script is guarded/not a migration, and the cost/GB evidence. DB-free except one live PG16 leg that SKIPS without `TEST_RECORD_DB_URI` and is ARMED by the `test-record-postgres` job, which names this file explicitly.
+  - test_14000_postgres_bm25.py
   # #16656: partial targetObjectId index + hardened SECURITY DEFINER batch lifecycle events RPC — static SQL 5-invariant/index-predicate audit, deterministic unit coverage (RPC dispatch, SAVEPOINT 42883 fallback, fail-closed 42501), and live PG16 RLS partial-index test when TEST_RECORD_DB_URI is set.
   - test_16656_lifecycle_events_rls_rpc.py
   # #16698: automatic cache replacing — an evicted seed's walk rehydrates the seed + closed
@@ -15427,6 +15429,7 @@ durations:
   test_10297_deleted_session_record_turns.py: 2.2  # new in #10297 (this PR), flat weight until a push-to-main junit sweep measures it — a file a PR ADDS cannot carry a CI reading (#3400/#4348), and this map forbids a LOCAL seconds figure as a shard-layout input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` + `core` registrations above put the file in `fast_pool()`. What the weight covers is three functional items on a throwaway embedded DB + temp journal — the real `DELETE /v1/sessions/{id}` route with the record seam stubbed (turn-key enumeration, the fold's identity-parent + row delete, the dedup against a legacy graph turn node), the graph-store lane's no-record-read arm, and the record-outage arm — no Postgres, no FalkorDB server, no model. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 8.0
   test_13103_fault_in.py: 1.5  # new in #13103 (this PR), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 2.0
   test_16614_lexical_rls_rpc.py: 2.0  # new in #16614, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_14000_postgres_bm25.py: 2.0  # new in #14000, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16656_lifecycle_events_rls_rpc.py: 2.0  # new in #16656, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16698_cache_rehydrate.py: 2.0  # new in #16698, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14186_embedding_coalescer.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
