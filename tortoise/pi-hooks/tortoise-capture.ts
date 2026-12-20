@@ -4200,17 +4200,21 @@ export function writeSpoolEntry(
         " marker was not (content diverged)";
   }
 
-  // #16006: Phase 1 crash-safe invalidation for non-append replacements of
-  // filed, origin-sensitive, or mid-replacement entries. It runs AFTER the
-  // orphan-link refusal above (a refusal must leave the entry byte-identical)
-  // and BEFORE the log replace, so a metadata write failure leaves the stored
-  // turns untouched and a post-log crash exposes no stale filed_key.
-  if (
-    !extendsLog &&
-    entryOnDisk &&
-    prior !== undefined &&
-    (prior.filed_key || originSensitive || prior.pending_digest)
-  ) {
+  // #16006: Phase 1 crash-safe invalidation for EVERY non-append replacement
+  // of a readable on-disk entry. It runs AFTER the orphan-link refusal above
+  // (a refusal must leave the entry byte-identical) and BEFORE the log
+  // replace, so a metadata write failure leaves the stored turns untouched
+  // and a post-log crash exposes no stale filed_key.
+  //
+  // #16627 review P2: the pending marker is written for a PLAIN, UNFILED
+  // replacement too (branch/compaction/window shift), not only filed /
+  // origin-sensitive / already-pending ones. Without it a crash between the
+  // log replace and the meta write leaves meta at the old digest while the
+  // log holds the new turns — `matchesSavedTurns` then retains the entry on
+  // every drain and the capture is never delivered. The marker is the WAL
+  // intent record: written BEFORE the log moves, so the drain accepts exactly
+  // the digest this writer authorised.
+  if (!extendsLog && entryOnDisk && prior !== undefined) {
     const pendingMeta: SpoolMeta = {
       ...prior,
       pending_digest: newDigest,
@@ -6263,22 +6267,20 @@ async function flushSpoolPass(
           // can never equal it.
           finiteInstant(onDisk.client_captured_at) === postedStamp
         ) {
-          // #16627: a pending marker whose digest is not the one just filed
-          // is a Phase-1 replacement whose log replace never landed (crash or
-          // failed write). The CAS proved THIS content is what is on disk and
-          // was accepted, so reconcile the meta to it and clear the marker —
-          // keeping it keeps `entryFiled` false and re-POSTs this content on
-          // every drain.
-          if (
-            typeof onDisk.pending_digest === "string" &&
-            onDisk.pending_digest.length > 0
-          ) {
-            onDisk.content_digest = postedDigest;
-            onDisk.capture_key = postedKey;
-            onDisk.turns_count = onDiskTurns.length;
-            delete onDisk.pending_digest;
-          }
-          onDisk.filed_key = onDisk.capture_key ?? postedKey;
+          // #16627: reconcile the meta to the content the CAS just proved is
+          // on disk and accepted. A pending marker whose digest is not the
+          // one filed is a Phase-1 replacement whose log replace never
+          // landed; a STALE digest/key with no marker is a crash-after-append
+          // (#7708) whose meta write never landed. In both cases leaving the
+          // old digest/key would mis-file the entry under the old identity
+          // (keeping a pending marker keeps `entryFiled` false and re-POSTs
+          // this content on every drain; a stale key makes the next snapshot
+          // re-POST it too).
+          onDisk.content_digest = postedDigest;
+          onDisk.capture_key = postedKey;
+          onDisk.turns_count = onDiskTurns.length;
+          delete onDisk.pending_digest;
+          onDisk.filed_key = postedKey;
           onDisk.filed_lane = postedLane;
           // `undefined` is OMITTED by JSON.stringify, which is exactly the
           // "the wire carried none" encoding the skip clause expects.

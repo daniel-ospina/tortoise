@@ -4340,16 +4340,24 @@ def write_spool_entry(
                 " carried forward — the filing marker was not (content diverged)")
 
 
-    # #16006: Phase 1 crash-safe invalidation for non-append replacements of
-    # filed, origin-sensitive, or mid-replacement entries. It runs AFTER the
-    # orphan-link refusal above (a refusal must leave the entry byte-identical)
-    # and BEFORE the log replace, so a metadata write failure leaves the stored
-    # turns untouched and a post-log crash exposes no stale filed_key.
+    # #16006: Phase 1 crash-safe invalidation for EVERY non-append replacement
+    # of a readable on-disk entry. It runs AFTER the orphan-link refusal above
+    # (a refusal must leave the entry byte-identical) and BEFORE the log
+    # replace, so a metadata write failure leaves the stored turns untouched
+    # and a post-log crash exposes no stale filed_key.
+    #
+    # #16627 review P2: the pending marker is written for a PLAIN, UNFILED
+    # replacement too (branch/compaction/window shift), not only filed /
+    # origin-sensitive / already-pending ones. Without it a crash between the
+    # log replace and the meta write leaves meta at the old digest while the
+    # log holds the new turns — `_matches_saved_turns` then retains the entry
+    # on every drain and the capture is never delivered. The marker is the
+    # WAL intent record: written BEFORE the log moves, so the drain accepts
+    # exactly the digest this writer authorised.
     if (
         not extends
         and entry_on_disk
         and prior is not None
-        and (prior.get("filed_key") or origin_sensitive or prior.get("pending_digest"))
     ):
         pending_meta = dict(prior)
         pending_meta["pending_digest"] = new_digest
@@ -6774,18 +6782,20 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                 # skip clause above: `posted_stamp` is what the WIRE carried
                 # (normalised), so the raw disk value can never equal it.
                 and _finite_instant(fresh.get("client_captured_at")) == posted_stamp):
-            # #16627: a pending marker whose digest is not the one just filed
-            # is a Phase-1 replacement whose log replace never landed (crash or
-            # failed write). The CAS proved THIS content is what is on disk and
-            # was accepted, so reconcile the meta to it and clear the marker —
-            # keeping it keeps `_entry_is_filed` false and re-POSTs this
-            # content on every drain.
-            if isinstance(fresh.get("pending_digest"), str) and fresh["pending_digest"]:
-                fresh["content_digest"] = posted_digest
-                fresh["capture_key"] = posted_key
-                fresh["turns_count"] = len(fresh_turns)
-                fresh.pop("pending_digest", None)
-            fresh["filed_key"] = fresh.get("capture_key") or posted_key
+            # #16627: reconcile the meta to the content the CAS just proved is
+            # on disk and accepted. A pending marker whose digest is not the
+            # one filed is a Phase-1 replacement whose log replace never
+            # landed; a STALE digest/key with no marker is a crash-after-append
+            # (#7708) whose meta write never landed. In both cases leaving the
+            # old digest/key would mis-file the entry under the old identity
+            # (keeping a pending marker keeps `_entry_is_filed` false and
+            # re-POSTs this content on every drain; a stale key makes the next
+            # snapshot re-POST it too).
+            fresh["content_digest"] = posted_digest
+            fresh["capture_key"] = posted_key
+            fresh["turns_count"] = len(fresh_turns)
+            fresh.pop("pending_digest", None)
+            fresh["filed_key"] = posted_key
             # OMIT the key for a lane-less filing rather than writing `null`: the
             # TS leg's `readSpoolEntry` is a raw `JSON.parse`, so it would see
             # `null` where its own writer leaves `undefined`, and its strict

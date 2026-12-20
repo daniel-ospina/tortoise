@@ -10927,17 +10927,22 @@ test("#14374: the write-failure record states what actually remains on disk", ()
     const old = '{"note":"torn"}\n';
     writeFileSync(logPath, old);
     let res: ReturnType<typeof writeSpoolEntry>;
+    const rename = fs.renameSync;
     try {
-      res = writeSpoolEntry(spool, snapshot(sid), undefined, {
-        afterLinkLogOrphan: () => {
-          // Make the META write fail after the log replace landed: a directory
-          // at the meta path is an EISDIR for the atomic rename.
-          rmSync(metaPath, { force: true });
-          mkdirSync(metaPath);
-        },
-      });
+      fs.renameSync = (from, to) => {
+        // Phase 1 writes the intent meta BEFORE the log replace; the arm under
+        // test is the LATER meta write failing after the log replace landed.
+        // Fail only the meta rename that follows a replaced log (EISDIR-like).
+        if (to === metaPath && readFileSync(logPath, "utf8") !== old) {
+          throw new Error("EISDIR: illegal operation on a directory");
+        }
+        rename(from, to);
+      };
+      syncBuiltinESMExports();
+      res = writeSpoolEntry(spool, snapshot(sid));
     } finally {
-      rmSync(metaPath, { recursive: true, force: true });
+      fs.renameSync = rename;
+      syncBuiltinESMExports();
     }
     assert.equal(res.written, false);
     const detail = res.discards.at(-1)?.detail ?? "";
@@ -11563,4 +11568,61 @@ test("a labelled crash after the fsync'd append still delivers (#16627 review)",
   assert.equal(res.filed, 1, "the labelled prefix-recovered entry is filed");
   assert.equal(calls.length, 1);
   assert.deepEqual(calls[0].body.conversation, second);
+  // The CAS reconciles the stale prefix meta to the delivered turns.
+  const done = readSpoolEntry(spool, sid)!;
+  assert.equal(done.content_digest, contentDigest(second));
+  assert.equal(done.capture_key, captureKey(sid, second));
+  assert.equal(done.turns_count, second.length);
+  assert.equal(done.filed_key, captureKey(sid, second));
+});
+
+test("a plain unfiled replacement survives a crash between log and meta (#16627 review P2)", async (t) => {
+  // A plain, UNFILED non-append replacement (branch / compaction / window
+  // shift) must write the Phase-1 intent marker BEFORE the log replace. Without
+  // it a crash between the log rename and the meta write leaves meta at the
+  // old digest and matchesSavedTurns retains the entry forever.
+  const dir = tmpSpool();
+  t.after(() => rmSync(dirname(dir), { recursive: true, force: true }));
+  const sid = "plain-replacement-crash";
+  const first = [
+    { role: "user" as const, content: "version a" },
+    { role: "assistant" as const, content: "reply a" },
+  ];
+  const second = [{ role: "user" as const, content: "version b" }];
+  writeSpoolEntry(dir, snapshot(sid, first));
+  const before = readSpoolEntry(dir, sid)!;
+  assert.equal(before.capture_key, captureKey(sid, first));
+  assert.equal(before.filed_key, undefined);
+
+  const stem = join(dir, "entries", entryKey(sid));
+  const log = `${stem}.turns.jsonl`;
+  const rename = fs.renameSync;
+  try {
+    fs.renameSync = (from, to) => {
+      rename(from, to);
+      if (to === log) throw new Error("crash after publishing the log");
+    };
+    syncBuiltinESMExports();
+    const res = writeSpoolEntry(dir, snapshot(sid, second));
+    assert.ok(!res.written && res.discards.length);
+  } finally {
+    fs.renameSync = rename;
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(readSpoolTurns(dir, sid), second);
+
+  const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+  const summary = await flushSpool(TEST_CFG, { dir, fetchImpl, now: 100 });
+  assert.equal(summary.filed, 1);
+  assert.deepEqual(calls[0].body.conversation, second);
+  const done = readSpoolEntry(dir, sid)!;
+  assert.equal(done.pending_digest, undefined);
+  assert.equal(done.content_digest, contentDigest(second));
+  assert.equal(done.capture_key, captureKey(sid, second));
+  assert.equal(done.turns_count, second.length);
+  assert.equal(done.filed_key, captureKey(sid, second));
+  // A later identical snapshot is a no-op, never a second POST.
+  writeSpoolEntry(dir, snapshot(sid, second));
+  await flushSpool(TEST_CFG, { dir, fetchImpl, now: 10 ** 12 });
+  assert.equal(calls.length, 1);
 });

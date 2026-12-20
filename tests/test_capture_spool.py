@@ -3598,6 +3598,105 @@ def test_a_labelled_crash_after_append_still_delivers(tmp_path, monkeypatch):
     assert r2.filed == 0 and r2.skipped == 1 and len(posted) == 1
 
 
+def test_a_plain_unfiled_replacement_crash_after_log_still_delivers(
+        tmp_path, monkeypatch):
+    """#16627 review P2 (a): a plain, UNFILED non-append replacement (branch /
+    compaction / window shift) must also write the Phase-1 intent marker before
+    the log replace. A crash between the log replace and the meta write
+    otherwise leaves meta at the old digest while the log holds the new turns,
+    and the pre-POST guard retains the entry forever instead of delivering it."""
+    from tortoise.capture_spool import _log_path
+
+    sid = "plain-replacement-crash"
+    first = [{"role": "user", "content": "version a"},
+             {"role": "assistant", "content": "reply a"}]
+    second = [{"role": "user", "content": "version b"}]  # compaction => replacement
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    before = read_spool_meta(tmp_path, sid)
+    assert before["capture_key"] == capture_key(sid, first)
+    assert not before.get("filed_key")
+
+    replace = os.replace
+    log = _log_path(tmp_path, sid)
+
+    def interrupt(src, dst):
+        replace(src, dst)
+        if Path(dst) == log:
+            raise OSError("crash after log publish")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        res = write_spool_entry(tmp_path, _snapshot(sid, second))
+    assert not res["written"] and res["discards"]
+    assert read_spool_turns(tmp_path, sid) == second
+
+    posted: list[list[dict]] = []
+
+    def accept(payload):
+        posted.append(payload["conversation"])
+        return PostOutcome(ok=True, status=200)
+
+    r = flush_spool(tmp_path, accept, now=100)
+    assert r.filed == 1 and posted == [second]
+    done = read_spool_meta(tmp_path, sid)
+    assert "pending_digest" not in done, done
+    assert done["content_digest"] == content_digest(second), done
+    assert done["capture_key"] == capture_key(sid, second), done
+    assert done["turns_count"] == len(second), done
+    assert done["filed_key"] == capture_key(sid, second), done
+    r2 = flush_spool(tmp_path, accept, now=10**12)
+    assert r2.filed == 0 and r2.skipped == 1 and len(posted) == 1
+    # A later identical snapshot is a no-op (meta already describes the filed
+    # content), never an extra POST.
+    write_spool_entry(tmp_path, _snapshot(sid, second))
+    r3 = flush_spool(tmp_path, accept, now=10**13)
+    assert r3.filed == 0 and len(posted) == 1
+
+
+def test_a_crash_after_append_reconciles_the_meta_identity(tmp_path, monkeypatch):
+    """#16627 review P2: after a crash-after-append the CAS must reconcile the
+    meta to the delivered turns (digest/key/count), or the next snapshot sees a
+    stale meta identity and re-POSTs an already-filed capture."""
+    from tortoise.capture_spool import _meta_path
+
+    sid = "labelled-append-reconcile"
+    first = [{**TURNS[0], "source_id": "src-1"}]
+    second = [*first, {**TURNS[1], "source_id": "src-1"}]
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+
+    replace = os.replace
+    meta_path = _meta_path(tmp_path, sid)
+
+    def interrupt(src, dst):
+        if Path(dst) == meta_path:
+            raise OSError("crash before meta publish")
+        replace(src, dst)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        assert not write_spool_entry(tmp_path, _snapshot(sid, second))["written"]
+    assert read_spool_turns(tmp_path, sid) == second
+    assert read_spool_meta(tmp_path, sid)["content_digest"] == content_digest(first)
+
+    posted: list[list[dict]] = []
+
+    def accept(payload):
+        posted.append(payload["conversation"])
+        return PostOutcome(ok=True, status=200)
+
+    assert flush_spool(tmp_path, accept, now=100).filed == 1
+    assert posted == [second]
+    done = read_spool_meta(tmp_path, sid)
+    assert done["content_digest"] == content_digest(second), done
+    assert done["capture_key"] == capture_key(sid, second), done
+    assert done["turns_count"] == len(second), done
+    assert done["filed_key"] == capture_key(sid, second), done
+
+    write_spool_entry(tmp_path, _snapshot(sid, second))
+    assert flush_spool(tmp_path, accept, now=10**12).filed == 0
+    assert posted == [second]
+
+
 def test_a_503_stays_deferred_even_when_the_session_is_durable(monkeypatch):
     """503 is `retry` to the classifier but is in the RECORDED no-receipt set,
     and the drain applies the same exclusion as `_confirm_already_captured` so
