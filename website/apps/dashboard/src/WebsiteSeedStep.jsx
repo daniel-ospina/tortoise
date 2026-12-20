@@ -112,7 +112,7 @@ export function WebsiteSeedStep({
                   className="website-seed-chip"
                 >
                   <span className="website-seed-chip-kind">
-                    {formatEntityBucketLabel(entity.bucket)}
+                    {formatEntityBucketLabel(entity.bucket, entity.kind)}
                   </span>
                   <span className="website-seed-chip-name">
                     {entity.name || entity.title || 'Untitled'}
