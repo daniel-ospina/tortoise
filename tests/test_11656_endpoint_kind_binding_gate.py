@@ -154,6 +154,8 @@ def test_pin_3_unknown_or_unclassified_kind_fails_open():
         ("unclassified", "dev:database"),
         ("dev:api", "unclassified"),
         ("core:unclassified", "dev:database"),
+        ("other", "dev:database"),
+        ("core:other", "other"),
     ]:
         v = kind_pair_verdict(
             predicate="dependsOn", from_kind=fk, to_kind=tk, registry=reg
@@ -595,8 +597,8 @@ def test_pin_15b_direct_edge_created_fold_reads_label_and_still_writes(sdk, tmp_
     log_dir = tmp_path / "replay_15b"
     log_dir.mkdir()
     events = [
-        {"type": "ObjectRegistered", "id": api, "name": "API", "objectKind": "dev:api"},
-        {"type": "ObjectRegistered", "id": db, "name": "DB", "objectKind": "dev:database"},
+        {"type": "ObjectRegistered", "id": api, "name": "API", "object_kind": "dev:api"},
+        {"type": "ObjectRegistered", "id": db, "name": "DB", "object_kind": "dev:database"},
         {
             "type": "DirectEdgeCreated",
             "id": f"{db}->{api}:IMPL",
@@ -616,7 +618,12 @@ def test_pin_15b_direct_edge_created_fold_reads_label_and_still_writes(sdk, tmp_
 
     # Reads predicate from ev["label"] (`dependsOn`), NOT edge_type (`IMPL`)
     assert proj._kind_pair_replay_stats.get("mismatch", 0) >= 1
-    assert any(m["predicate"] == "dependsOn" for m in proj._kind_pair_replay_mismatches)
+    assert any(
+        m["predicate"] == "dependsOn"
+        and m["from_kind"] == "dev:database"
+        and m["to_kind"] == "dev:api"
+        for m in proj._kind_pair_replay_mismatches
+    )
     # AND the committed edge is still written
     rows = proj.g.query(
         "MATCH (:Object {id:$src})-[r:IMPL]->(:Object {id:$tgt}) RETURN r.label",
@@ -650,10 +657,15 @@ def test_pin_17_allowed_relations_and_extractor_guidance_stay_aligned():
 _GATED_WRITERS = {
     ("tortoise/sdk.py", "_create_operator"),
     ("tortoise/sdk.py", "_create_direct_edge"),
+    ("tortoise/sdk.py", "_ingest"),
     ("tortoise/projection/edges.py", "create_edge"),
     ("tortoise/projection/edges.py", "create_about_edge"),
     ("tortoise/projection/edges.py", "_create_edges"),
     ("tortoise/projection/__init__.py", "_replay_created_edge"),
+}
+
+_NON_CYPHER_GATED_WRITERS = {
+    ("tortoise/sdk.py", "_create_structural_edge_with_denial"),
 }
 
 _EXEMPT_WRITERS = {
@@ -677,7 +689,6 @@ _EXEMPT_WRITERS = {
     ("tortoise/projection/entities.py", "_link_entity_kind_concept"): "SKOS kind-concept link",
     ("tortoise/projection/entities.py", "_repoint_superseded_concept_tags"): "concept tag repoint",
     ("tortoise/sdk.py", "_supersede_point"): "transfers existing edges during supersede",
-    ("tortoise/sdk.py", "_ingest"): "partial-absorb completion into existing operator (advisory via _relation_pair_notes)",
     ("tortoise/session_link.py", "link_entity"): "session provenance link",
 }
 
@@ -710,10 +721,29 @@ def test_pin_18_writer_census_covers_every_parameterised_rel_writer():
                 continue
             found.add((rel, _enclosing(tree, lineno)))
 
-    # Every gated writer must actually route through enforce_kind_pair
-    for rel, fn in _GATED_WRITERS:
-        src = (REPO_ROOT / rel).read_text(encoding="utf-8")
-        assert "enforce_kind_pair(" in src, f"{rel}::{fn} missing enforce_kind_pair call"
+    # Every gated writer must actually call enforce_kind_pair inside its OWN function AST
+    parsed_trees: dict[str, ast.AST] = {}
+    for rel, fn in sorted(_GATED_WRITERS | _NON_CYPHER_GATED_WRITERS):
+        tree = parsed_trees.get(rel)
+        if tree is None:
+            tree = ast.parse((REPO_ROOT / rel).read_text(encoding="utf-8"))
+            parsed_trees[rel] = tree
+        fn_nodes = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == fn
+        ]
+        assert fn_nodes, f"{rel}::{fn} function definition not found"
+        has_call = any(
+            isinstance(node, ast.Call)
+            and (
+                (isinstance(node.func, ast.Name) and node.func.id == "enforce_kind_pair")
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "enforce_kind_pair")
+            )
+            for fn_node in fn_nodes
+            for node in ast.walk(fn_node)
+        )
+        assert has_call, f"{rel}::{fn} missing enforce_kind_pair() call inside its body"
 
     unknown = found - _GATED_WRITERS - set(_EXEMPT_WRITERS)
     assert not unknown, (
@@ -783,3 +813,230 @@ def test_endpoint_namespaces_covers_subject_kinds_and_legacy_aliases():
 
     # Unregistered synthetic kind remains unbound (frozenset())
     assert _endpoint_namespaces("dev:service", reg) == frozenset()
+
+
+# ── R3 regression coverage ────────────────────────────────────────────────────
+
+
+def test_r3_p1_1_document_stewardship_and_document_haspart(sdk):
+    reg = _load_shipped_registry()
+    # Unit: Document kinds without labels match Document -> Subject stewardship
+    assert (
+        kind_pair_verdict(
+            predicate="authoredBy",
+            from_kind="strategyDoc",
+            to_kind="naturalPerson",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+    assert (
+        kind_pair_verdict(
+            predicate="authoredBy",
+            from_kind="naturalPerson",
+            to_kind="strategyDoc",
+            registry=reg,
+        ).verdict
+        == "mismatch"
+    )
+    assert (
+        kind_pair_verdict(
+            predicate="hasPart",
+            from_kind="document",
+            to_kind="document",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+    assert (
+        kind_pair_verdict(
+            predicate="hasPart",
+            from_kind="strategyDoc",
+            to_kind="brief",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+    assert (
+        kind_pair_verdict(
+            predicate="hasPart",
+            from_kind="strategyDoc",
+            to_kind="core:goal",
+            registry=reg,
+        ).verdict
+        == "mismatch"
+    )
+
+    alice = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson")["node"]["id"]
+    d1 = sdk.create_entity("document", "Q4 Strategy", documentKind="strategyDoc", authoredBy=alice)["node"]["id"]
+    d2 = sdk.create_entity("document", "Q4 Plan", documentKind="planDoc", ownedBy=alice)["node"]["id"]
+    d3 = sdk._create_document("Q4 Brief", "brief", managedBy=alice)["id"]
+    assert sdk.link_entities("authoredBy", d2, alice)
+    assert sdk.link_entities("ownedBy", d3, alice)
+    assert sdk._create_edge("hasPart", d1, d2)["created"] is True
+    with pytest.raises(KindPairViolationError):
+        sdk.link_entities("authoredBy", alice, d1)
+
+
+def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
+    reg = _load_shipped_registry()
+    for pred, fk, tk in (
+        ("addresses", "dev:epic", "core:goal"),
+        ("groundedIn", "core:rule", "agent-ops:rationale"),
+        ("ownedBy", "core:goal", "core:naturalPerson"),
+        ("dependsOn", "dev:api", "dev:database"),
+    ):
+        v = kind_pair_verdict(
+            predicate=pred,
+            from_kind=fk,
+            to_kind=tk,
+            direction="<-",
+            registry=reg,
+        )
+        assert v.verdict == "mismatch", f"{pred}({fk} <- {tk}) got {v}"
+        assert v.reversed is True, f"{pred}({fk} <- {tk}) expected reversed=True"
+
+    assert (
+        kind_pair_verdict(
+            predicate="addresses",
+            from_kind="core:goal",
+            to_kind="dev:epic",
+            direction="<-",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+    assert (
+        kind_pair_verdict(
+            predicate="dependsOn",
+            from_kind="dev:database",
+            to_kind="dev:api",
+            direction="<-",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+    # Manifest-declared `direction: "<-"` rule (`venture:holds`) preserves declared order
+    assert (
+        kind_pair_verdict(
+            predicate="holds",
+            from_kind="venture:investment",
+            to_kind="core:organization",
+            direction="<-",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+    holds_rev = kind_pair_verdict(
+        predicate="holds",
+        from_kind="core:organization",
+        to_kind="venture:investment",
+        direction="<-",
+        registry=reg,
+    )
+    assert holds_rev.verdict == "mismatch"
+    assert holds_rev.reversed is True
+
+    epic = sdk.create_entity("object", "Epic", objectKind="dev:epic")["node"]["id"]
+    goal = sdk.create_entity("object", "Goal", objectKind="core:goal")["node"]["id"]
+    api = sdk.create_entity("object", "API", objectKind="dev:api")["node"]["id"]
+    db = sdk.create_entity("object", "DB", objectKind="dev:database")["node"]["id"]
+    with pytest.raises(KindPairViolationError):
+        sdk._create_direct_edge("IMPL", epic, goal, label="addresses", direction="<-")
+    with pytest.raises(KindPairViolationError):
+        sdk._create_operator("IMPL", epic, [goal], label="addresses", direction="<-")
+    with pytest.raises(KindPairViolationError):
+        sdk._create_operator("IMPL", api, [db], label="dependsOn", direction="<-")
+    # Derived (non-explicit) direction still writes forward pair cleanly
+    assert sdk._create_operator("IMPL", api, [db], label="dependsOn")["id"]
+
+
+def test_r3_p1_3_structural_edge_enforced_under_cache_fold_denial(sdk, tmp_path, monkeypatch):
+    import json
+
+    from tortoise.allowance_gate import CacheFoldDenial
+
+    journal = tmp_path / "logs" / "events.jsonl"
+    req = sdk.create_entity("object", "Req", objectKind="product-strategy:requirement")["node"]["id"]
+    wf = sdk.create_entity("object", "WF", objectKind="core:workflow")["node"]["id"]
+    denial = CacheFoldDenial(
+        dimension="graph_storage",
+        used=200,
+        limit=100,
+        allowance=100,
+        estimated=False,
+        detail="storage cap reached",
+    )
+    monkeypatch.setattr("tortoise.sdk._published_cache_fold_denial", lambda: denial)
+    with pytest.raises(KindPairViolationError):
+        sdk._create_edge("hasPart", req, wf)
+    bad_events = []
+    if journal.exists():
+        for line in journal.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            ev = json.loads(line)
+            if ev.get("event") == "DirectEdgeCreated" and ev.get("src") == req and ev.get("tgt") == wf:
+                bad_events.append(ev)
+    assert bad_events == []
+
+
+def test_r3_p2_1_ingest_partial_absorb_enforces_kind_pair(sdk):
+    api = sdk.create_entity("object", "API", objectKind="dev:api")["node"]["id"]
+    db = sdk.create_entity("object", "DB", objectKind="dev:database")["node"]["id"]
+    epic = sdk.create_entity("object", "Epic", objectKind="dev:epic")["node"]["id"]
+    sdk._ingest({
+        "connections": [
+            {"operator": "IMPL", "from": api, "to": [db], "label": "dependsOn", "reify": True}
+        ]
+    })
+    with pytest.raises(KindPairViolationError):
+        sdk._ingest({
+            "connections": [
+                {"operator": "IMPL", "from": api, "to": [db, epic], "label": "dependsOn", "reify": True}
+            ]
+        })
+    proj = sdk._get_proj()
+    rows = proj.g.query(
+        "MATCH (o:Point {is_operator: true})-[:IMPL]->(t {id: $eid}) RETURN count(t)",
+        params={"eid": epic},
+    ).result_set
+    assert rows[0][0] == 0
+
+
+def test_r3_p3_case_insensitive_enforcement_and_weak_closure_cache():
+    import gc
+    import weakref
+
+    from tortoise.enforcement import resolve_enforcement
+    from tortoise.kind_pair_binding import _CLOSURE_CACHE, _closure_for_declared
+
+    assert (
+        resolve_enforcement(
+            kind="core:rule",
+            installed_namespaces=frozenset({"AGENT-OPS"}),
+        )
+        == "retry"
+    )
+    assert (
+        resolve_enforcement(
+            kind="dev:api",
+            installed_namespaces=frozenset({"PRODUCT-STRATEGY"}),
+        )
+        == "warn"
+    )
+
+    class _DummyReg:
+        def __init__(self):
+            self.packs = {}
+
+        def read_filter_kinds(self, kind):
+            return [kind]
+
+    dummy = _DummyReg()
+    ref = weakref.ref(dummy)
+    _closure_for_declared(dummy, "core:goal")
+    assert dummy in _CLOSURE_CACHE
+    del dummy
+    gc.collect()
+    assert ref() is None

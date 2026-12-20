@@ -86,6 +86,11 @@ def resolve_enforcement(
     # wins (an agent-ops `rule: retry` must not be downgraded by another
     # pack's warn default).
     _SEV = {"warn": 0, "retry": 1, "block": 2}
+    _installed_low = (
+        {str(ns).lower() for ns in installed_namespaces}
+        if installed_namespaces is not None
+        else None
+    )
     # Namespaced kind (ns:local — the classifier index form, #2030):
     # resolve the LOCAL name against THE declaring pack, EXCLUSIVELY
     # (namespace-scoped like KindIndex.near_misses but stricter — no
@@ -130,7 +135,7 @@ def resolve_enforcement(
                 return "warn"  # `core:`-prefixed, but not a core kind — hard-warn
             kind = local  # core kind: fold to its bare name below
         else:
-            if installed_namespaces is not None and ns not in installed_namespaces:
+            if _installed_low is not None and ns.lower() not in _installed_low:
                 return "warn"
             lv = pack.enforcement_for(local)
             return lv if lv in VALID_LEVELS else "warn"
@@ -138,7 +143,7 @@ def resolve_enforcement(
     best = "warn"
     best_sev = 0
     for pack in reg.packs.values():
-        if installed_namespaces is not None and pack.namespace not in installed_namespaces:
+        if _installed_low is not None and pack.namespace.lower() not in _installed_low:
             continue
         if kind is not None:
             lv = pack.enforcement_for(kind)

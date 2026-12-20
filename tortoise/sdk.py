@@ -46923,6 +46923,31 @@ class TortoiseSDK:
                         raise ValueError(_claim_class.override_refusal(
                             source_id=src, target_ids=list(dsts),
                             surface=f"ingest({op_type}) partial-absorb"))
+                    _absorbed_targets = list(dict.fromkeys(
+                        t for t in dsts if t not in written))
+                    # ── #11656: endpoint-kind binding gate on partial-absorb ────
+                    if (label and _absorbed_targets
+                            and not is_constraint_provenance_label(op_type, label)):
+                        from tortoise.kind_pair_binding import enforce_kind_pair
+
+                        _abs_kinds = self._endpoint_kind_map([src, *_absorbed_targets])
+                        _src_lbl, _src_k = _abs_kinds.get(src, (None, None))
+                        _bound_ns = (
+                            proj.get_installed_pack_namespaces()
+                            if hasattr(proj, "get_installed_pack_namespaces") else None
+                        )
+                        for _tid in _absorbed_targets:
+                            _tgt_lbl, _tgt_k = _abs_kinds.get(_tid, (None, None))
+                            enforce_kind_pair(
+                                predicate=label,
+                                from_kind=_src_k,
+                                to_kind=_tgt_k,
+                                from_label=_src_lbl,
+                                to_label=_tgt_lbl,
+                                bound_ns=_bound_ns,
+                                direction=direction,
+                                surface=f"ingest({op_type}) partial-absorb",
+                            )
                     _completed = 0
                     for _i, _inp in enumerate([src] + dsts):  # noqa: RUF005
                         if _inp in written:
@@ -46991,8 +47016,6 @@ class TortoiseSDK:
                     # are judged: a target the operator already held was not
                     # written again, so re-reporting it would report a write
                     # that did not happen.
-                    _absorbed_targets = list(dict.fromkeys(
-                        t for t in dsts if t not in written))
                     _absorbed_notes = self._relation_pair_notes(
                         predicate=label, source_id=src,
                         target_ids=_absorbed_targets,
@@ -84125,6 +84148,23 @@ class TortoiseSDK:
                 not _record_addressable(s) or not _record_addressable(t)
                 for s, t in pairs):
             _raise_cache_fold_quota_exceeded(_cache_denial)
+        # ── #11656: endpoint-kind binding gate (D1 default-block) ────────────
+        from .kind_pair_binding import enforce_kind_pair, extract_kind_from_props
+
+        _bound_ns = (
+            proj.get_installed_pack_namespaces()
+            if hasattr(proj, "get_installed_pack_namespaces") else None
+        )
+        for s, t in pairs:
+            enforce_kind_pair(
+                predicate=relation,
+                from_kind=extract_kind_from_props(s.get("properties")),
+                to_kind=extract_kind_from_props(t.get("properties")),
+                from_label=s.get("label"),
+                to_label=t.get("label"),
+                bound_ns=_bound_ns,
+                surface="create_edge",
+            )
         for s, t in pairs:
             _rc = self._emit_event(
                 "DirectEdgeCreated",

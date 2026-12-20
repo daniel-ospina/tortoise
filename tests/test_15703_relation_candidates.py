@@ -133,8 +133,8 @@ def test_claim_to_claim_meanings_three_mechanism_and_serves_depends_on_suppressi
         assert coh_blocked["existing_mechanism"] == "coherence"
 
         # Inverse serves/dependsOn check: Y serves X suppresses X dependsOn Y
-        svc_x = sdk.create_entity("object", "Auth Gateway", objectKind="core:Project")["node"]["id"]
-        svc_y = sdk.create_entity("object", "Token Signer", objectKind="core:Project")["node"]["id"]
+        svc_x = sdk.create_entity("object", "Auth Gateway", objectKind="product-strategy:component")["node"]["id"]
+        svc_y = sdk.create_entity("object", "Token Signer", objectKind="product-strategy:component")["node"]["id"]
         before = legal_relation_candidates(sdk, svc_x, svc_y)
         assert "dependsOn" in before["legal_ids"]
         sdk.link_entities("serves", svc_y, svc_x)

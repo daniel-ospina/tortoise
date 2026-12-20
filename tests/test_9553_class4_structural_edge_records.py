@@ -391,7 +391,8 @@ def test_every_carried_predicate_actually_journals(edge_sdk):
     # Point and which the about MINT does not accept.
     generic = sorted(RECORD_CARRIED_STRUCTURAL_RELS - ABOUT_RELS)
     for rel in generic:
-        assert proj.create_edge(ids["p1"], ids["p2"], rel) is True, rel
+        tgt = ids["subject"] if rel in ("authoredBy", "ownedBy", "managedBy") else ids["p2"]
+        assert proj.create_edge(ids["p1"], tgt, rel) is True, rel
 
     # `create_about_edge` is the about mint; each rel needs its own target label
     # (the ONTOLOGY §3.2 triples, not a guess).

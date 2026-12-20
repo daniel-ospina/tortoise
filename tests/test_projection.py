@@ -3164,10 +3164,10 @@ def test_5206_aboutdocument_target_contract_holds_on_write_and_ingest():
         # ValueError, so the type is checked exactly rather than by isinstance.
         with pytest.raises(ValueError) as ei_own:
             sdk._ingest({
-                "points": [{"kind": "statement", "content": "own A",
-                            "ref": "oa"},
-                           {"kind": "statement", "content": "own B",
-                            "ref": "ob"}],
+                "entities": [{"type": "subject", "name": "own A",
+                              "subjectKind": "organization", "ref": "oa"},
+                             {"type": "subject", "name": "own B",
+                              "subjectKind": "organization", "ref": "ob"}],
                 "connections": [{"from": "oa", "to": "ob",
                                  "relation": "ownedBy"},
                                 {"from": "ob", "to": "oa",

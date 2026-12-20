@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -64,13 +65,32 @@ CORE_UNIVERSAL_STEWARDSHIP_RULES: tuple[dict[str, Any], ...] = (
     {"pack": "core", "predicate": "ownedBy", "fromKind": "Point", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "ownedBy", "fromKind": "Event", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "ownedBy", "fromKind": "Subject", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
+    {"pack": "core", "predicate": "ownedBy", "fromKind": "Document", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
+    {"pack": "core", "predicate": "ownedBy", "fromKind": "Source", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "managedBy", "fromKind": "Object", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "managedBy", "fromKind": "Point", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "managedBy", "fromKind": "Event", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "managedBy", "fromKind": "Subject", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
+    {"pack": "core", "predicate": "managedBy", "fromKind": "Document", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
+    {"pack": "core", "predicate": "managedBy", "fromKind": "Source", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "authoredBy", "fromKind": "Object", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "authoredBy", "fromKind": "Point", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
     {"pack": "core", "predicate": "authoredBy", "fromKind": "Event", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
+    {"pack": "core", "predicate": "authoredBy", "fromKind": "Document", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
+    {"pack": "core", "predicate": "authoredBy", "fromKind": "Source", "toKind": "Subject", "mechanism": "IMPL", "vocab_namespaces": frozenset({"core"})},
+)
+
+#: Universal Core composition rules kept separate from ``CORE_RELATIONS`` so
+#: ``allowed_relations_for_pair`` and ``list_relations()`` stay unchanged.
+CORE_UNIVERSAL_COMPOSITION_RULES: tuple[dict[str, Any], ...] = (
+    {
+        "pack": "core",
+        "predicate": "hasPart",
+        "fromKind": "Document",
+        "toKind": "Document",
+        "mechanism": "IMPL",
+        "vocab_namespaces": frozenset({"core"}),
+    },
 )
 
 #: Open association predicates: matching a declared pair yields ``ok``, while
@@ -79,7 +99,9 @@ OPEN_ASSOCIATION_PREDICATES: frozenset[str] = frozenset({"related"})
 
 _CLOSURE_CACHE_MAX = 512
 _CLOSURE_LOCK = threading.Lock()
-_CLOSURE_CACHE: OrderedDict[tuple[int, str], frozenset[str]] = OrderedDict()
+_CLOSURE_CACHE: weakref.WeakKeyDictionary[Any, OrderedDict[str, frozenset[str]]] = (
+    weakref.WeakKeyDictionary()
+)
 
 
 @dataclass(frozen=True)
@@ -129,13 +151,17 @@ def _get_registry(registry: Any = None) -> Any:
         return None
 
 
+_UNKNOWN_KIND_SENTINELS = frozenset({"unclassified", "other", "unknown"})
+
+
 def _is_unknown_kind(kind: Any) -> bool:
     if not isinstance(kind, str):
         return True
     cleaned = kind.strip().lower()
     if not cleaned:
         return True
-    return cleaned == "unclassified" or cleaned.endswith(":unclassified")
+    local = cleaned.rpartition(":")[2] if ":" in cleaned else cleaned
+    return local in _UNKNOWN_KIND_SENTINELS
 
 
 def _kind_ns(raw_kind: str) -> str:
@@ -235,12 +261,16 @@ def _closure_for_declared(registry: Any, declared_kind: str) -> frozenset[str]:
     ``StatusFoldIndex.kind_forms_for`` for every member so bare, ``core:``,
     namespaced, subclass, and ``equivalentTo`` forms all resolve consistently.
     """
-    cache_key = (id(registry), declared_kind)
     with _CLOSURE_LOCK:
-        hit = _CLOSURE_CACHE.get(cache_key)
-        if hit is not None:
-            _CLOSURE_CACHE.move_to_end(cache_key)
-            return hit
+        try:
+            reg_cache = _CLOSURE_CACHE.get(registry)
+        except TypeError:
+            reg_cache = None
+        if reg_cache is not None:
+            hit = reg_cache.get(declared_kind)
+            if hit is not None:
+                reg_cache.move_to_end(declared_kind)
+                return hit
 
     members: set[str] = {declared_kind}
     try:
@@ -283,12 +313,43 @@ def _closure_for_declared(registry: Any, declared_kind: str) -> frozenset[str]:
         elif m_low in core_low:
             folded.add(f"core:{m_low}")
 
+    decl_norm = declared_kind.strip().lower()
+    if decl_norm.startswith("core:"):
+        decl_norm = decl_norm.partition(":")[2]
+    if decl_norm in ("document", "source"):
+        from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
+
+        for dk in CANONICAL_DOCUMENT_KINDS:
+            dk_low = dk.lower()
+            folded.add(dk_low)
+            folded.add(f"core:{dk_low}")
+        for p_ns, pack in getattr(registry, "packs", {}).items():
+            ns_low = str(p_ns).lower()
+            for v in getattr(pack, "document_kinds", None) or ():
+                v_low = str(v).strip().lower()
+                if v_low:
+                    folded.add(v_low)
+                    folded.add(f"{ns_low}:{v_low}")
+            if decl_norm == "source":
+                for v in getattr(pack, "source_kinds", None) or ():
+                    v_low = str(v).strip().lower()
+                    if v_low:
+                        folded.add(v_low)
+                        folded.add(f"{ns_low}:{v_low}")
+
     result = frozenset(folded)
     with _CLOSURE_LOCK:
-        _CLOSURE_CACHE[cache_key] = result
-        _CLOSURE_CACHE.move_to_end(cache_key)
-        while len(_CLOSURE_CACHE) > _CLOSURE_CACHE_MAX:
-            _CLOSURE_CACHE.popitem(last=False)
+        try:
+            reg_cache = _CLOSURE_CACHE.get(registry)
+            if reg_cache is None:
+                reg_cache = OrderedDict()
+                _CLOSURE_CACHE[registry] = reg_cache
+            reg_cache[declared_kind] = result
+            reg_cache.move_to_end(declared_kind)
+            while len(reg_cache) > _CLOSURE_CACHE_MAX:
+                reg_cache.popitem(last=False)
+        except TypeError:
+            pass
     return result
 
 
@@ -500,7 +561,7 @@ def _format_mismatch_message(
     )
 
 
-_CORE_LAYER_NAMES = frozenset({"object", "subject", "event", "point"})
+_CORE_LAYER_NAMES = frozenset({"object", "subject", "event", "point", "document", "source"})
 
 
 def _endpoint_matches_declared(
@@ -567,10 +628,12 @@ def kind_pair_verdict(
 
     active = relations_for_namespaces(reg, bound_ns)
     stewardship = list(CORE_UNIVERSAL_STEWARDSHIP_RULES)
-    canon = _canonical_predicate(predicate.strip(), active + stewardship)
+    composition = list(CORE_UNIVERSAL_COMPOSITION_RULES)
+    canon = _canonical_predicate(predicate.strip(), active + stewardship + composition)
     matching_rules = [r for r in active if r.get("predicate") == canon]
     steward_rules = [r for r in stewardship if r.get("predicate") == canon]
-    all_rules = matching_rules + steward_rules
+    comp_rules = [r for r in composition if r.get("predicate") == canon]
+    all_rules = matching_rules + steward_rules + comp_rules
     if not all_rules:
         return KindPairVerdict(
             verdict="unbound",
@@ -618,52 +681,38 @@ def kind_pair_verdict(
                 return rule
         return None
 
-    # Forward match in argument order.
-    hit = _match_forward(f_low, t_low, from_label, to_label)
-    if hit is not None:
-        return KindPairVerdict(
-            verdict="ok",
-            predicate=canon,
-            from_kind=f_clean,
-            to_kind=t_clean,
-            matched_pack=hit.get("pack"),
-        )
-
-    # Explicit reverse-orientation write (`direction="<-"`): also accept a
-    # match on swapped arguments (e.g. `dependsOn(db, api, direction="<-")`).
-    if direction == "<-":
-        swapped_hit = _match_forward(t_low, f_low, to_label, from_label)
-        if swapped_hit is not None:
-            return KindPairVerdict(
-                verdict="ok",
-                predicate=canon,
-                from_kind=t_clean,
-                to_kind=f_clean,
-                matched_pack=swapped_hit.get("pack"),
-            )
-
-    if canon in OPEN_ASSOCIATION_PREDICATES:
-        return KindPairVerdict(
-            verdict="unbound",
-            predicate=canon,
-            from_kind=f_clean,
-            to_kind=t_clean,
-        )
-
-    # Choose orientation for mismatch/reversal reporting when direction == "<-":
-    # rules whose effective_direction is "<-" are judged in argument order;
-    # otherwise judge in swapped order.
-    has_reverse_rule = any(
-        (r.get("effective_direction") == "<-" or r.get("direction") == "<-")
-        for r in matching_rules
+    # Orient the pair ONCE before matching: `direction="<-"` declares the
+    # reverse orientation (`target -> source`), so strictly judge
+    # `(target, source)` unless the matching manifest rule itself explicitly
+    # declares `direction: "<-"` (e.g. `venture:holds`).
+    has_explicit_reverse_rule = any(
+        r.get("direction") == "<-" for r in matching_rules
     )
-    if direction == "<-" and not has_reverse_rule:
+    if direction == "<-" and not has_explicit_reverse_rule:
         j_f, j_t = t_clean, f_clean
         j_fl, j_tl = to_label, from_label
     else:
         j_f, j_t = f_clean, t_clean
         j_fl, j_tl = from_label, to_label
     j_f_low, j_t_low = j_f.lower(), j_t.lower()
+
+    hit = _match_forward(j_f_low, j_t_low, j_fl, j_tl)
+    if hit is not None:
+        return KindPairVerdict(
+            verdict="ok",
+            predicate=canon,
+            from_kind=j_f,
+            to_kind=j_t,
+            matched_pack=hit.get("pack"),
+        )
+
+    if canon in OPEN_ASSOCIATION_PREDICATES:
+        return KindPairVerdict(
+            verdict="unbound",
+            predicate=canon,
+            from_kind=j_f,
+            to_kind=j_t,
+        )
 
     # Reverse match check.
     declared_pairs = tuple(
