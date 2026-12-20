@@ -4193,6 +4193,13 @@ surfaces:
   # together are what keep the suite awake on either diff class. Hermetic: no DB,
   # no graph, no docker, no network, `Path.home`/`chdir` monkeypatched.
   - test_inject_settings.py
+  # #16979: the FalkorDB pending-query overload breaker and bounded query
+  # TIMEOUT live in `tortoise/hosted_api.py`, which is an EXACT `api`
+  # SOURCE_PATTERNS match, so an `api`-only diff would otherwise leave this
+  # suite unselected. DUAL-REGISTERED with `core` (see the `#16979` entry
+  # there), because the classifier/timeout subjects live in
+  # `tortoise/projection/__init__.py`.
+  - test_16979_falkor_max_pending.py
   battery:
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
@@ -12344,6 +12351,13 @@ surfaces:
   # `test-record-postgres` in `.github/workflows/python-ci.yml`, which owns the
   # DSN and `psycopg2` this test skips without.
   - test_15103_update_knowledge_record_parity.py
+  # #16979: bounded server-side query TIMEOUT and `Max pending queries
+  # exceeded` overload classification live in `tortoise/projection/__init__.py`,
+  # a `core` subject. DUAL-REGISTERED with `api` (see the `#16979` entry there),
+  # because the overload circuit breaker lives in `tortoise/hosted_api.py`.
+  # Unlisted, `--integrity` redded the REQUIRED `manifest-integrity` leg and no
+  # shard ran the suite at all (#1262/#1349).
+  - test_16979_falkor_max_pending.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
