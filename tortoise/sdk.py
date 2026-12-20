@@ -61632,6 +61632,9 @@ class TortoiseSDK:
                     _disable_structural=(kind is None and not _kinds),
                     suppress_ended_route=True,
                     _record_reads=False,
+                    # #14238: the leg obeys the caller's own opt-out — an opted-out
+                    # read must not have its decision Events re-picked either.
+                    _rerank_candidates=_rerank_candidates,
                     leg_trace=(_decision_trace if (status_trace is not None or _truncation_out is not None or read_status_out is not None) else None),
                     read_status_out=(_decision_status if (read_status_out is not None or _truncation_out is not None) else None),
                     _truncation_out=(_decision_trunc if _truncation_out is not None else None),

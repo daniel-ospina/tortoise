@@ -2480,6 +2480,18 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             "(`tortoise_search`, hosted + self-hosted search) "
             "reach the same read through it, so the rerank is the read those "
             "surfaces price rather than a re-picked downstream order",
+        # #14238: the supplemental decision Event leg (#15525) of that same
+        # read. It is not a re-owner: `search_knowledge` is the only production
+        # caller arming it, and its rows are merged into the granted user-search
+        # page AFTER the parent rerank by rank-preserving interleave, so the leg
+        # reranks its own Event family under the CALLER'S gate — it forwards
+        # `_rerank_candidates` (default True here, named by a variable rather
+        # than a literal False, which is why this is a grant and not an
+        # opt-out). An opted-out caller's decision Events are not re-picked.
+        ("tortoise/sdk.py", "_tortoise_fts_query"):
+            "the supplemental decision Event leg — the product read's own second "
+            "family read, forwarding the caller's `_rerank_candidates`; not a "
+            "re-picked order",
     }
     # ⛔ NO ROW FOR ``volunteer_context``. It binds the read as ``_search_fn=`` and
     # the opt-out rides in its ``_search_kwargs`` — MEASURED to matter: before
@@ -2572,6 +2584,13 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     # and one in ``tortoise/subpkg/diag.py``: ``glob`` reported
     # ``['tortoise/top.py:g']``, ``rglob`` reported both. The claim above is
     # "EVERY SITE IN ``tortoise/``", so the walk must mean it.
+    # ⛔ ONE ASSERTION, EVERY OFFENDER (#14238): an assert inside the walk
+    # reported only the first site in sorted order, so fixing the named one
+    # revealed the next only in a separate run — the same edit once per
+    # offender. Collect across every walk below and assert once, so one run
+    # names them all (the sibling census in `tests/test_bounded_raw_clients_3065.py`
+    # does the same).
+    offenders: list[str] = []
     for path in sorted((root / "tortoise").rglob("*.py")):
         if "__pycache__" in path.parts:
             continue
@@ -2581,22 +2600,11 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             if opted_out:
                 continue
             seen_pairs.add((rel, owner))
-            assert (rel, owner) in runs_the_lever, (
-                f"{rel}:{owner}'s read does not opt out of the "
-                "rerank and is not on the intentional list — with the gate "
-                "armed it re-picks which rows survive limit, undisclosed")
-    # ⛔ EXACT MEMBERSHIP, then a loose floor. The named set is the authority for
-    # WHICH sites run the lever, so a deleted site reds on ``runs_the_lever``
-    # below (a ``>=`` alone never notices one going missing); the floor only has
-    # to catch a walk that stopped seeing the package at all, so it is set BELOW
-    # the population on purpose — consolidating two call sites onto one read is
-    # a legitimate edit, and a floor equal to today's count made it a false
-    # "the trees moved".
-    assert len(scanned) >= 12, scanned
-    assert set(runs_the_lever) == set(seen_pairs), (
-        "the sites that run the lever moved: added "
-        f"{sorted(set(seen_pairs) - set(runs_the_lever))}, gone "
-        f"{sorted(set(runs_the_lever) - set(seen_pairs))}")
+            if (rel, owner) not in runs_the_lever:
+                offenders.append(
+                    f"{rel}:{owner}'s read does not opt out of the "
+                    "rerank and is not on the intentional list — with the gate "
+                    "armed it re-picks which rows survive limit, undisclosed")
 
     # The NAMED set below is the "must opt out" half; the DERIVED half (further
     # down) is what stops a NEW caller in these trees from staying green — a
@@ -2628,12 +2636,16 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
                 # it was uncensused and did not opt out).
                 "tests/repro/284_capstone_verify.py"):
         found = _sites(root / rel)
-        assert found, f"{rel} no longer reads the rerankable page — check the pin"
+        if not found:
+            offenders.append(
+                f"{rel} no longer reads the rerankable page — check the pin")
+            continue
         for owner, opted_out in found:
-            assert opted_out, (
-                f"{rel}:{owner} reads the rerankable page without opting out — "
-                "with the gate armed its page composition moves and a "
-                "membership probe returns a false diagnosis")
+            if not opted_out:
+                offenders.append(
+                    f"{rel}:{owner} reads the rerankable page without opting out — "
+                    "with the gate armed its page composition moves and a "
+                    "membership probe returns a false diagnosis")
 
     # ⛔ THE DERIVED HALF. Every AST-visible call site in these three trees must
     # either opt out or be on the INTENTIONAL-KEEP list below — a lever that must
@@ -2824,14 +2836,30 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             for owner, opted_out in found:
                 if owner in kept_owners:
                     continue
-                assert opted_out, (
-                    f"{rel}:{owner} reads the rerankable page and neither opts "
-                    "out nor is on the intentional-keep list — with the gate "
-                    "armed it re-picks which rows survive limit, undisclosed"
-                    + (f" ({rel} IS on that list, but only for "
-                       f"{sorted(kept_owners)}: a site outside those owners "
-                       "inherits a grant with no recorded reason, so name it "
-                       "or opt it out)" if kept_owners else ""))
+                if not opted_out:
+                    offenders.append(
+                        f"{rel}:{owner} reads the rerankable page and neither opts "
+                        "out nor is on the intentional-keep list — with the gate "
+                        "armed it re-picks which rows survive limit, undisclosed"
+                        + (f" ({rel} IS on that list, but only for "
+                           f"{sorted(kept_owners)}: a site outside those owners "
+                           "inherits a grant with no recorded reason, so name it "
+                           "or opt it out)" if kept_owners else ""))
+    assert len(scanned) >= 12, scanned
+    assert not offenders, (
+        f"{len(offenders)} census failure(s) — every site must opt out or hold "
+        "a recorded grant:\n" + "\n".join(offenders))
+    # ⛔ EXACT MEMBERSHIP, then a loose floor. The named set is the authority for
+    # WHICH sites run the lever, so a deleted site reds on ``runs_the_lever``
+    # below (a ``>=`` alone never notices one going missing); the floor only has
+    # to catch a walk that stopped seeing the package at all, so it is set BELOW
+    # the population on purpose — consolidating two call sites onto one read is
+    # a legitimate edit, and a floor equal to today's count made it a false
+    # "the trees moved".
+    assert set(runs_the_lever) == set(seen_pairs), (
+        "the sites that run the lever moved: added "
+        f"{sorted(set(seen_pairs) - set(runs_the_lever))}, gone "
+        f"{sorted(set(runs_the_lever) - set(seen_pairs))}")
     # Below the population on purpose (consolidation is legitimate; the NAMED
     # rows above are what makes a file's loss red).
     assert len(seen_external) >= 12, (
@@ -3018,6 +3046,37 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             f"one sits inside a repeat ({type(repeat).__name__}) at line "
             f"{repeat.lineno}: every iteration adds a read, so the row's "
             "`1 + N` is wrong")
+
+
+def test_an_opted_out_read_also_does_NOT_rerank_its_decision_Events(sdk, monkeypatch):
+    """#14238: the supplemental decision leg forwards the caller's opt-out.
+
+    ``search_knowledge`` (the only production caller arming the decision leg)
+    runs the lever; a read that opts out (``_rerank_candidates=False``) must not
+    have its decision Events re-picked by the nested leg either.
+    """
+    q = f"zebra {uuid.uuid4().hex[:8]}"
+    for i in range(3):
+        sdk.create_entity(
+            "event", f"{q} decision option {i}",
+            eventKind="core:decision", content=f"{q} decision option {i}")
+    for i in range(4):
+        sdk._create_point(kind="statement", content=f"{q} claim {i}")
+
+    off = [r["id"] for r in sdk._tortoise_fts_query(
+        q, entity_type="point", limit=3, _include_decisions=True,
+        _rerank_candidates=False)]
+    assert len(off) == 3, off
+
+    scorer = _Positional()
+    _inject(scorer, monkeypatch)
+    monkeypatch.setenv(rerank.FUSED_RERANK_ENV, "1")
+    on = [r["id"] for r in sdk._tortoise_fts_query(
+        q, entity_type="point", limit=3, _include_decisions=True,
+        _rerank_candidates=False)]
+    assert on == off, (
+        "an opted-out read had its decision Events re-picked by the nested "
+        f"rerank (off={off} on={on})")
 
 
 def test_volunteer_context_keeps_its_own_selection_when_rerank_is_enabled(sdk, monkeypatch):
