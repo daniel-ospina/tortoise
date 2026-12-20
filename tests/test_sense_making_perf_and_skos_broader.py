@@ -868,8 +868,9 @@ def test_ro_resolve_entity_preserves_graph_local_skos_behavior_values(sdk_factor
 
 def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
     """A url-keyed Object identity must resolve through the indexed url arms
-    (pre-diff coalesce(id, eventId, url) semantics) in batch and anchor paths."""
-    from tortoise.sense_making import business_spine_projection
+    (pre-diff coalesce(id, eventId, url) semantics) in batch, anchor and
+    single-entity doors."""
+    from tortoise.sense_making import business_spine_projection, entity_history_and_sources
 
     sdk = sdk_factory()
     try:
@@ -907,5 +908,12 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
 
         spine = business_spine_projection(sdk, goal_id="https://ex.test/parent", limit=50)
         assert any(item["id"] == product for item in spine["items"])
+
+        url = "https://ex.test/parent"
+        assert entity_neighborhood_projection(sdk, url)["entity"]["id"] == url
+        assert isinstance(entity_history_and_sources(sdk, url), dict)
+        cascade = goal_cascade_projection(sdk, url, depth=1)
+        assert cascade["root"]["id"] == url
+        assert any(item["id"] == epic for item in work_cascade_projection(sdk, parent_id=url)["items"])
     finally:
         sdk.close()

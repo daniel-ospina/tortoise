@@ -2174,7 +2174,7 @@ def _supplement_reading_fallbacks(g: Any, indicator_id: str, reading_ids: Sequen
     if not reading_ids:
         return {}
     reading_body = (
-        "MATCH (e)-[:aboutObject]->(o) WHERE (o.id = $iid OR o.eventId = $iid) "
+        "MATCH (e)-[:aboutObject]->(o) WHERE (o.id = $iid OR o.eventId = $iid OR o.url = $iid) "
         "RETURN coalesce(e.id, e.eventId), e.amountMinor, e.currency, e.basisPoints, "
         "e.quantityMinor, e.quantityExponent, e.verbatim, e.name"
     )
@@ -2227,7 +2227,7 @@ def _collect_indicator_surface(
     ind_bodies = [
         (
             "MATCH (g)-[r:measuredBy]->(ind) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND coalesce(r.direction, '->') <> '-' "
             "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
             "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), "
@@ -2235,7 +2235,7 @@ def _collect_indicator_surface(
         ),
         (
             "MATCH (g)-[r:IMPL]->(ind) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND r.label = 'measuredBy' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(ind.is_operator, false) = false "
             "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
@@ -2244,7 +2244,7 @@ def _collect_indicator_surface(
         ),
         (
             "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(ind) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND coalesce(op.label, r.label, '') = 'measuredBy' "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -2284,7 +2284,7 @@ def _collect_indicator_surface(
         tgt_bodies = [
             (
                 "MATCH (src)-[r:hasTarget]->(t) "
-                "WHERE (src.id = $iid OR src.eventId = $iid) "
+                "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
                 "AND coalesce(r.direction, '->') <> '-' "
                 "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
                 "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), "
@@ -2292,7 +2292,7 @@ def _collect_indicator_surface(
             ),
             (
                 "MATCH (src)-[r:IMPL]->(t) "
-                "WHERE (src.id = $iid OR src.eventId = $iid) "
+                "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
                 "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
                 "AND coalesce(t.is_operator, false) = false "
                 "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
@@ -2301,7 +2301,7 @@ def _collect_indicator_surface(
             ),
             (
                 "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-                "WHERE (src.id = $iid OR src.eventId = $iid) "
+                "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
                 "AND coalesce(op.label, r.label, '') = 'hasTarget' "
                 "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -2423,13 +2423,13 @@ def _collect_indicator_surface(
     standalone_bodies = [
         (
             "MATCH (g)-[r:hasTarget]->(t) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) AND coalesce(r.direction, '->') <> '-' "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) AND coalesce(r.direction, '->') <> '-' "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
             f"RETURN coalesce(t.id, t.eventId), labels(t), {orphan_map} AS props, null AS op_id"
         ),
         (
             "MATCH (g)-[r:IMPL]->(t) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(t.is_operator, false) = false "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
@@ -2437,7 +2437,7 @@ def _collect_indicator_surface(
         ),
         (
             "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
-            "WHERE (g.id = $gid OR g.eventId = $gid) "
+            "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) "
             "AND coalesce(op.label, r.label, '') = 'hasTarget' "
             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -2552,7 +2552,7 @@ def _cascade_children_step(
     child_map = _entity_scalar_map("c")
     op_in_body = (
         "MATCH (p)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         "AND type(r) IN ['IMPL', 'NAND', 'hasPart', 'coherence'] "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -2595,7 +2595,7 @@ def _cascade_children_step(
     #     (parent)-[:INPUT {idx:0}]->(op)-[r]->(child) for hasPart/decomposesInto/...
     op_out_body = (
         "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
         "AND r.idx >= 1 AND p <> c "
@@ -2637,7 +2637,7 @@ def _cascade_children_step(
     # 2. Direct / structural incoming links: (child)-[r]->(parent) for addresses / partOf
     dir_in_body = (
         "MATCH (p)<-[r]-(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND coalesce(c.is_operator, false) = false "
         "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
@@ -2674,7 +2674,7 @@ def _cascade_children_step(
     # 3. Structural outgoing links: (parent)-[r]->(child) for hasPart / decomposesInto / dependsOn
     dir_out_body = (
         "MATCH (p)-[r]->(c) "
-        "WHERE (p.id = $pid OR p.eventId = $pid) "
+        "WHERE (p.id = $pid OR p.eventId = $pid OR p.url = $pid) "
         f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
         "AND coalesce(c.is_operator, false) = false "
         "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag "
@@ -2753,7 +2753,7 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                             "AND coalesce(op.direction, r.direction, '->') <> '-' "
                             "AND r.idx >= 1 AND c <> p "
@@ -2782,7 +2782,7 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                             "AND coalesce(op.direction, r.direction, '->') <> '-' "
                             "AND r.idx >= 1 AND p <> c "
@@ -2811,7 +2811,7 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)-[r]->(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(c.is_operator, false) = false "
                             f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                             "AND coalesce(r.direction, '->') <> '-' "
@@ -2838,7 +2838,7 @@ def _fetch_parent_contexts(
                     [
                         (
                             "MATCH (c)<-[r]-(p) "
-                            "WHERE (c.id = $nid OR c.eventId = $nid) "
+                            "WHERE (c.id = $nid OR c.eventId = $nid OR c.url = $nid) "
                             "AND coalesce(p.is_operator, false) = false "
                             "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                             "AND coalesce(r.direction, '->') <> '-' "
@@ -3169,7 +3169,7 @@ def goal_cascade_projection(
     if include_related:
         rel_body = (
             "MATCH (r_root)-[r:related]-(m) "
-            "WHERE (r_root.id = $rid OR r_root.eventId = $rid) "
+            "WHERE (r_root.id = $rid OR r_root.eventId = $rid OR r_root.url = $rid) "
             "AND coalesce(m.is_operator, false) = false "
             "AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag AND NOT m:GraphEvent "
             "RETURN DISTINCT coalesce(m.id, m.eventId, m.url) AS mid, labels(m), "
@@ -3190,7 +3190,7 @@ def goal_cascade_projection(
 
     topic_body = (
         "MATCH (r_root)-[:TAGGED|HAS_GENRE]->(c) "
-        "WHERE (r_root.id = $rid OR r_root.eventId = $rid) "
+        "WHERE (r_root.id = $rid OR r_root.eventId = $rid OR r_root.url = $rid) "
         "AND coalesce(c.prefLabel, c.name) IS NOT NULL "
         "RETURN DISTINCT coalesce(c.prefLabel, c.name) AS topic"
     )
@@ -3499,7 +3499,7 @@ def decision_argument_graph(
     )
 
     d_rows = g.ro_query(
-        "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
+        "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did OR d.url = $did "
         f"RETURN coalesce(d.id, d.eventId) AS did, labels(d), {_entity_scalar_map('d')} AS props LIMIT 1",
         params={"did": decision_id},
     ).result_set
