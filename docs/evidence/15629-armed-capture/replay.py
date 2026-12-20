@@ -64,7 +64,6 @@ the chat model must name the two it can run:
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import json
 import sys
 from collections import Counter, defaultdict
@@ -82,7 +81,9 @@ from tortoise.connection_dispatch import (  # noqa: E402
 )
 
 AUDIT = REPO / "docs" / "evidence" / "14911-nand-audit" / "nand-classification.json"
-EVAL = REPO / "evals" / "claim-relations" / "run.py"
+
+#: The mechanism names this probe can build, in the order a reader should read them.
+MECHANISMS = ("none", "jev", "llm", "llm-escalate", "jev+llm")
 
 #: The audit's own class vocabulary, so the report speaks the audit's language.
 CLASS_ORDER = ("a", "b", "c", "d")
@@ -92,12 +93,236 @@ BASELINE_SPURIOUS = 90
 BASELINE_COUNTED = 94
 
 
-def _load_eval():
-    """The eval module, for its mechanism builder and its meter — never a copy."""
-    spec = importlib.util.spec_from_file_location("claim_relations_15629", EVAL)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+class MechanismUnavailable(RuntimeError):
+    """A mechanism was asked for and its credential does not resolve here."""
+
+
+class _Meter:
+    """What the mechanism actually SPENT — counted per rung, never blended blindly.
+
+    ``triage_pairs`` reports only the closed-choice rung's charge, so a caller that
+    must state the per-capture cost of an ESCALATE / Stage-2 confirm rung would have
+    to re-implement the accounting. This wraps both rungs in SEPARATE accumulators
+    (``decider_stats`` and ``escalate_stats``) so a two-model cascade (``jev+llm``)
+    never overwrites one model's identity with the other's, never prices blended
+    tokens at the last model's rate, never presents a single-rung reported charge as
+    a total when the other rung was unpriced, and refuses if EITHER rung attempted
+    calls and answered zero (``#15834``).
+    """
+
+    def __init__(self) -> None:
+        self.decider_stats: dict = {
+            "calls": 0, "confirm_calls": 0, "attempted": 0, "failed": 0,
+            "error": None, "cost_usd": 0.0, "cost_reported": False,
+            "calls_without_cost": 0, "input_tokens": 0, "output_tokens": 0,
+            "models": set(), "providers": set(),
+            "unnamed_model": 0, "unnamed_provider": 0,
+        }
+        # The escalate / Stage-2 confirm rung writes into THIS dict directly.
+        self.escalate_stats: dict = {
+            "calls": 0, "attempted": 0, "failed": 0, "error": None,
+            "cost_usd": 0.0, "cost_reported": False, "calls_without_cost": 0,
+            "input_tokens": 0, "output_tokens": 0,
+        }
+        # Back-compat alias for callers that pass `meter.stats` directly.
+        self.stats = self.escalate_stats
+
+    def absorb(self, stats: dict | None) -> None:
+        if not isinstance(stats, dict):
+            return
+        ds = self.decider_stats
+        calls = int(stats.get("calls") or 0)
+        unavail = int(stats.get("unavailable") or 0)
+        failed = int(stats.get("failed") or 0) + unavail
+        attempted = max(int(stats.get("attempted") or 0) + unavail, calls + failed)
+        in_tok = int(stats.get("input_tokens") or 0)
+        out_tok = int(stats.get("output_tokens") or 0)
+        ds["calls"] += calls
+        ds["confirm_calls"] += int(stats.get("confirm_calls") or 0)
+        ds["attempted"] += attempted
+        ds["failed"] += failed
+        ds["input_tokens"] += in_tok
+        ds["output_tokens"] += out_tok
+        charge = stats.get("cost_usd")
+        if charge or stats.get("cost_reported"):
+            ds["cost_usd"] += float(charge or 0.0)
+            ds["cost_reported"] = True
+        elif calls:
+            ds["calls_without_cost"] += calls
+        if stats.get("calls_without_cost") is not None and (charge or stats.get("cost_reported")):
+            ds["calls_without_cost"] += int(stats.get("calls_without_cost") or 0)
+        ds["error"] = stats.get("error") or ds["error"]
+        spent_tokens = bool(in_tok or out_tok)
+        served = stats.get("model_served") or stats.get("model")
+        if isinstance(served, (list, tuple)):
+            named = [str(ver) for ver in served if ver]
+            for ver in named:
+                ds["models"].add(ver)
+            if spent_tokens and not named:
+                ds["unnamed_model"] += 1
+        elif served:
+            ds["models"].add(str(served))
+        elif spent_tokens:
+            ds["unnamed_model"] += 1
+        if stats.get("provider"):
+            ds["providers"].add(str(stats["provider"]))
+        elif spent_tokens:
+            ds["unnamed_provider"] += 1
+
+    def wrap(self, decider):
+        """A decider that meters whatever the mechanism says it spent."""
+        if decider is None:
+            return None
+
+        def metered(items):
+            assignments, stats = decider(items)
+            self.absorb(stats)
+            return assignments, stats
+
+        # ⛔ Preserve rung capability flags read by `connection_dispatch._ask`
+        # so wrapping `llm_choice.as_decider` does not strip `confirms_on_write`
+        # and wrapping `dispatch_decider` does not strip `nli_single_round`.
+        metered.confirms_on_write = getattr(decider, "confirms_on_write", False)  # type: ignore[attr-defined]
+        metered.nli_single_round = getattr(decider, "nli_single_round", False)  # type: ignore[attr-defined]
+        return metered
+
+    def summary(self) -> dict:
+        from tortoise.token_rates import price_tokens
+
+        ds, es = self.decider_stats, self.escalate_stats
+        calls = int(ds["calls"]) + int(es["calls"])
+        attempted = int(ds["attempted"]) + int(es["attempted"])
+        failed = int(ds["failed"]) + int(es["failed"])
+        in_tok = int(ds["input_tokens"]) + int(es["input_tokens"])
+        out_tok = int(ds["output_tokens"]) + int(es["output_tokens"])
+        calls_without_cost = (
+            int(ds.get("calls_without_cost") or 0)
+            + int(es.get("calls_without_cost") or 0)
+        )
+        models = set(ds["models"])
+        unnamed_model = int(ds.get("unnamed_model") or 0)
+        unnamed_provider = int(ds.get("unnamed_provider") or 0)
+        es_spent = bool(int(es.get("input_tokens") or 0)
+                        or int(es.get("output_tokens") or 0))
+        if es.get("model"):
+            models.add(str(es["model"]))
+        elif es_spent:
+            unnamed_model += 1
+        providers = set(ds["providers"])
+        if es.get("provider"):
+            providers.add(str(es["provider"]))
+        elif es_spent:
+            unnamed_provider += 1
+        single_model = (
+            next(iter(models)) if len(models) == 1 and not unnamed_model else None
+        )
+        single_provider = (
+            next(iter(providers)) if len(providers) == 1 and not unnamed_provider else None
+        )
+
+        # Only price tokens when a single model served across both rungs so a
+        # two-model cascade (`jev+llm`) never prices Jev tokens at the chat rate.
+        priced = None
+        if single_model and (in_tok or out_tok):
+            usd, _entry = price_tokens(single_provider, single_model,
+                                       prompt_tokens=in_tok,
+                                       completion_tokens=out_tok)
+            priced = usd
+        # Only report `cost_usd_reported` as a total when every succeeded call
+        # reported a charge (no silent partial floor).
+        all_reported = (
+            calls > 0
+            and calls_without_cost == 0
+            and (bool(ds.get("cost_reported")) or bool(es.get("cost_reported")))
+        )
+        reported = (
+            round(float(ds["cost_usd"]) + float(es["cost_usd"]), 6)
+            if all_reported else None
+        )
+        return {
+            "calls": calls,
+            "decider_calls": int(ds["calls"]),
+            "escalate_calls": int(es["calls"]),
+            "confirm_calls": int(ds["confirm_calls"]) + int(es.get("confirm_calls") or 0),
+            "attempted": attempted,
+            "failed": failed,
+            "error": es.get("error") or ds.get("error"),
+            "input_tokens": in_tok,
+            "output_tokens": out_tok,
+            "cost_usd_reported": reported,
+            "cost_usd_priced": priced,
+            "cost_model": single_model,
+        }
+
+
+def build_mechanism(name: str, meter: _Meter | None = None):
+    """``(decider, escalate, label)`` for a mechanism name — or a clear refusal.
+
+    ⛔ The availability question is asked BEFORE any call, by each mechanism's own
+    module (``s2_decision_seam.is_available`` / ``llm_choice.is_available``): both
+    degrade to "no answer" on a missing key, and an eval that read that as a
+    measurement would report the no-model baseline under a model's name.
+
+    ``meter`` is where the rungs report their spend (see :class:`_Meter`).
+    """
+    meter = meter if meter is not None else _Meter()
+    parts = [p for p in str(name).split("+") if p]
+    known = ("none", "jev", "llm", "llm-escalate")
+    unknown = [p for p in parts if p not in known]
+    if unknown or len(parts) > 2 or (len(parts) == 2 and "jev" not in parts):
+        raise MechanismUnavailable(
+            f"unknown mechanism {name!r} — choose one of: {', '.join(MECHANISMS)}")
+    decider = escalate = None
+    label = []
+    if "jev" in parts:
+        from tortoise import s2_decision_seam
+
+        if not s2_decision_seam.is_available():
+            raise MechanismUnavailable(
+                f"mechanism {name!r} needs a Jev credential and none resolves on "
+                "this box: set TYPESAFE_API_KEY (or JEV_API_KEY), or write "
+                "~/.pi/agent/jev-config.json. Run --mechanism none for the "
+                "no-model baseline.")
+        decider = s2_decision_seam.dispatch_decider()
+        label.append(f"jev={s2_decision_seam.MODEL}")
+    if "llm" in parts or "llm-escalate" in parts:
+        from tortoise import llm_choice
+
+        if not llm_choice.is_available():
+            raise MechanismUnavailable(
+                f"mechanism {name!r} needs a chat-model credential and none "
+                "resolves on this box (no provider key from model_adapters' own "
+                "registry is set). Run --mechanism none for the no-model baseline.")
+        # ⛔ ``is_available()`` is COARSER than the builder: it asks "is ANY
+        # provider key set", while ``build_reader_model`` raises when no configured
+        # provider can serve the RESOLVED model family (`DEEPSEEK_API_KEY` alone with
+        # a `qwen/…` override needs `OPENROUTER_API_KEY`). Unwrapped, that escapes as
+        # a raw ``ValueError`` traceback instead of the refusal this CLI promises, so
+        # the construction is wrapped and re-raised as the same typed refusal.
+        try:
+            # `llm` = the DECIDER slot (3 rounds, 2-of-3) unless Jev already holds
+            # it, in which case the model is the escalate rung. `llm-escalate` = the
+            # ESCALATE slot ALWAYS, which is the single-shot shape the capture flag
+            # arms.
+            if "llm-escalate" in parts:
+                escalate = llm_choice.as_escalate(stats=meter.escalate_stats)
+            elif decider is None:
+                decider = llm_choice.as_decider()
+            else:
+                escalate = llm_choice.as_escalate(stats=meter.escalate_stats)
+        except MechanismUnavailable:
+            raise
+        except Exception as exc:
+            raise MechanismUnavailable(
+                f"mechanism {name!r} needs a chat model that can serve "
+                f"{llm_choice.model_id() or 'the resolved reader family'}, and this "
+                f"box cannot build one ({type(exc).__name__}: {exc}). Set the "
+                "provider key that family needs, or change TORTOISE_S3_ESCALATE_MODEL"
+                " / TORTOISE_ASK_MODEL. Run --mechanism none for the no-model "
+                "baseline.") from exc
+        label.append(("llm-escalate=" if "llm-escalate" in parts else "llm=")
+                     + (llm_choice.model_id() or "default"))
+    return meter.wrap(decider), escalate, " ".join(label) or "no model"
 
 
 def audit_rows() -> list[dict]:
@@ -337,16 +562,15 @@ def main(argv: list[str] | None = None) -> int:
                         help="also write the machine-readable result here")
     args = parser.parse_args(argv)
 
-    eval_mod = _load_eval()
     mechanisms = args.mechanism or ["none", "llm-escalate", "jev"]
     rows = audit_rows()
 
     built: dict[str, tuple] = {}
     for mech in mechanisms:
-        meter = eval_mod._Meter()
+        meter = _Meter()
         try:
-            decider, escalate, label = eval_mod.build_mechanism(mech, meter)
-        except eval_mod.MechanismUnavailable as exc:
+            decider, escalate, label = build_mechanism(mech, meter)
+        except MechanismUnavailable as exc:
             # ⛔ A refused configuration is NOT a row of zeroes. Both rungs fail CLOSED
             # on a missing key, so scoring one here would print the no-model baseline
             # under a model's name — the exact defect the eval refuses.

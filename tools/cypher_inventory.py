@@ -214,7 +214,6 @@ OTHER_SURFACES = (
     "tests/",
     "graph-scripts/",
     "tools/",
-    "battery/",
     "eval/",
     "integrations/",
     "apps/",

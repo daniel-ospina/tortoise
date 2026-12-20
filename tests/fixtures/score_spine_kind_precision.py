@@ -5,9 +5,9 @@ guard over ``05-spine-kind-precision.json``. No LLM credentials are needed, so
 this is safe to run anywhere and can be used as an entry point by #16175's
 paired baseline/candidate optimization loop.
 
-    uv run python evals/business-mapping/score_spine_kind_precision.py
-    uv run python evals/business-mapping/score_spine_kind_precision.py --json
-    uv run python evals/business-mapping/score_spine_kind_precision.py --core-only
+    uv run python tests/fixtures/score_spine_kind_precision.py
+    uv run python tests/fixtures/score_spine_kind_precision.py --json
+    uv run python tests/fixtures/score_spine_kind_precision.py --core-only
 
 Exit code 0 means: zero false positives on Business Spine kinds (code symbols
 reclassified to ``dev:code`` — or dropped when the universe declares no code

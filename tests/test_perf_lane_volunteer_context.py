@@ -53,9 +53,8 @@ THE DENSE LEG IS REQUIRED — FAIL CLOSED, NEVER MEASURE FTS-ONLY
 The product's read path is HYBRID (dense + keyword). An unavailable embedder
 grades it to keyword-only retrieval, which does LESS work and would pass a
 latency assertion VACUOUSLY — a cheaper path wearing the product's label. The
-lane therefore calls the repo's own gate
-(``battery/runner/retrieval_preflight.require_hybrid_retrieval``, #2985)
-BEFORE measuring, so the number always describes the hybrid read. The workflow
+lane therefore fails closed unless the product's embedder singleton can
+load BEFORE measuring, so the number always describes the hybrid read. The workflow
 provisions the pinned model first (``tools/embedder_provision.py``); the
 manual invocation below therefore sets ``HF_HUB_OFFLINE=1`` /
 ``TRANSFORMERS_OFFLINE=1`` (a warm local cache).
@@ -113,8 +112,17 @@ os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
 import httpx
 import pytest
 
-from battery.runner.retrieval_preflight import require_hybrid_retrieval
+from tortoise.embeddings import EmbeddingModel
 from tortoise.volunteer import SLO_MS
+
+
+def require_hybrid_retrieval() -> None:
+    """Fail closed unless the product's dense retrieval leg is available."""
+    if EmbeddingModel.get() is None:
+        raise AssertionError(
+            "hybrid retrieval is UNAVAILABLE: a real retrieval lane would silently "
+            "run KEYWORD-ONLY retrieval. Install the embeddings extra and warm the "
+            "pinned model cache before measuring.")
 
 # Plan: "median of 3 runs of 50". Run count and per-run request count are the
 # stability rule; the mix below is the request-shape half.

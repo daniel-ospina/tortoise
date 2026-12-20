@@ -1056,7 +1056,7 @@ class TestTheTwoStageJudge:
 
 # ── the replacement DIRECTION gate (#15835) ────────────────────────────────
 
-#: ``report-021``'s exact pair, from ``evals/claim-relations/cases.json``: the update
+#: the measured `report-021` pair from the private claim-relations corpus: the update
 #: cue (`now`) sits on the side the question calls **A**, so a bare `replacement` marks
 #: the FRESH value superseded and leaves the STALE one live. It is the measured case the
 #: direction slot exists for, so the end-to-end test below uses its sentences verbatim.
@@ -2373,8 +2373,6 @@ class TestDeciderRungStage2Confirm15834:
       with preserved `Provenance:` tail;
     * self-confirming `llm_choice.as_decider(confirm_on_write=True)` is not double-
       confirmed, and non-NLI dispatch choices (`part_of`, `impl`) are unaffected;
-    * `evals/claim-relations` `_Meter` keeps decider vs confirm spend apart and
-      refuses a dead Stage-2 confirm rung even when Stage-1 answered.
     """
 
     @staticmethod
@@ -2777,10 +2775,8 @@ class TestDeciderRungStage2Confirm15834:
             "the non-NLI item must be asked the KIND question, not the NLI relation "
             "question")
 
-    def test_eval_meter_and_extractor_arming_guardrails(self, monkeypatch) -> None:
-        import importlib.util
+    def test_extractor_arming_guardrails(self, monkeypatch) -> None:
         import json as _json
-        from pathlib import Path
 
         from tortoise import extractor_v2, s2_decision_seam
 
@@ -2833,65 +2829,6 @@ class TestDeciderRungStage2Confirm15834:
             session_id="s-15834-nowarn")
         assert not any("armed without a Stage-2 confirm model" in w
                        for w in res_jev_off["connection_dispatch"]["warnings"])
-
-        # 2. `evals/claim-relations` `_Meter`: preserves flags across `wrap`, counts
-        # decider `confirm_calls`, refuses mixed-model/unnamed pricing and partial
-        # reported cost, and refuses a dead confirm rung.
-        run_path = (Path(__file__).resolve().parents[1]
-                    / "evals" / "claim-relations" / "run.py")
-        spec = importlib.util.spec_from_file_location("cr_run_15834", run_path)
-        cr_run = importlib.util.module_from_spec(spec)
-        assert spec and spec.loader
-        spec.loader.exec_module(cr_run)
-
-        meter = cr_run._Meter()
-        wrapped_jev = meter.wrap(dec)
-        assert getattr(wrapped_jev, "nli_single_round", False) is True
-        assert getattr(wrapped_jev, "confirms_on_write", True) is False
-        wrapped_llm = meter.wrap(llm_choice.as_decider(model=FakeModel([])))
-        assert getattr(wrapped_llm, "confirms_on_write", False) is True
-
-        # `--mechanism llm` reports `confirm_calls` recorded on the decider rung.
-        llm_meter = cr_run._Meter()
-        llm_meter.absorb({"calls": 6, "confirm_calls": 3, "input_tokens": 300,
-                          "output_tokens": 50, "model": "deepseek-flash",
-                          "provider": "deepseek"})
-        assert llm_meter.summary()["confirm_calls"] == 3
-
-        # Unnamed token-bearing decider rung vetoes single-model pricing.
-        unnamed_meter = cr_run._Meter()
-        unnamed_meter.absorb({"calls": 5, "input_tokens": 5000})  # no model
-        unnamed_meter.escalate_stats["calls"] = 2
-        unnamed_meter.escalate_stats["input_tokens"] = 1000
-        unnamed_meter.escalate_stats["model"] = "deepseek-flash"
-        unnamed_meter.escalate_stats["provider"] = "deepseek"
-        assert unnamed_meter.summary()["cost_model"] is None
-        assert unnamed_meter.summary()["cost_usd_priced"] is None
-
-        # Simulate Jev (priced) + DeepSeek confirm (unreported charge, different model).
-        meter.absorb({"calls": 78, "input_tokens": 50000, "cost_usd": 0.0021,
-                      "cost_reported": True, "model_served": "jev-1.14.0"})
-        meter.escalate_stats["calls"] = 47
-        meter.escalate_stats["attempted"] = 47
-        meter.escalate_stats["input_tokens"] = 12000
-        meter.escalate_stats["output_tokens"] = 2000
-        meter.escalate_stats["calls_without_cost"] = 47
-        meter.escalate_stats["model"] = "deepseek-flash"
-        meter.escalate_stats["provider"] = "deepseek"
-        summary = meter.summary()
-        assert summary["cost_model"] is None, "mixed-model cascade must not name one model"
-        assert summary["cost_usd_priced"] is None, "mixed-model tokens must not be priced at one rate"
-        assert summary["cost_usd_reported"] is None, "partial reported cost must not claim total"
-
-        # Dead Stage-2 confirm rung must raise MechanismUnavailable even when Jev answered.
-        dead = cr_run._Meter()
-        dead.absorb({"calls": 78, "attempted": 78, "model_served": "jev-1.14.0"})
-        dead.escalate_stats["attempted"] = 47
-        dead.escalate_stats["calls"] = 0
-        dead.escalate_stats["failed"] = 47
-        dead.escalate_stats["error"] = "HTTPError: 402"
-        with pytest.raises(cr_run.MechanismUnavailable, match="escalate/confirm"):
-            cr_run._refuse_if_nothing_answered("jev+llm", dead)
 
 
 class TestDepartureAndActivePlanTriageContract:
