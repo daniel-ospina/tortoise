@@ -2480,6 +2480,18 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
             "(`tortoise_search`, hosted + self-hosted search) "
             "reach the same read through it, so the rerank is the read those "
             "surfaces price rather than a re-picked downstream order",
+        # #14238: the supplemental decision Event leg (#15525) of that same
+        # read. It is not a re-owner: `search_knowledge` is the only production
+        # caller arming it, and its rows are merged into the granted user-search
+        # page AFTER the parent rerank by rank-preserving interleave, so the leg
+        # reranks its own Event family under the same ambient gate (default
+        # `_rerank_candidates=True` — it names no literal value, which is why
+        # this is a grant and not an opt-out). Its rerank entries are surfaced
+        # in the caller's `leg_trace` (`tortoise/sdk.py`, `provenance`
+        # `decision_leg`).
+        ("tortoise/sdk.py", "_tortoise_fts_query"):
+            "the supplemental decision Event leg — the product read's own second "
+            "family read, inheriting the caller's gate; not a re-picked order",
     }
     # ⛔ NO ROW FOR ``volunteer_context``. It binds the read as ``_search_fn=`` and
     # the opt-out rides in its ``_search_kwargs`` — MEASURED to matter: before
@@ -2835,8 +2847,8 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
                            "or opt it out)" if kept_owners else ""))
     assert len(scanned) >= 12, scanned
     assert not offenders, (
-        f"{len(offenders)} site(s) read the rerankable page without opting out "
-        "or a recorded grant:\n" + "\n".join(offenders))
+        f"{len(offenders)} census failure(s) — every site must opt out or hold "
+        "a recorded grant:\n" + "\n".join(offenders))
     # ⛔ EXACT MEMBERSHIP, then a loose floor. The named set is the authority for
     # WHICH sites run the lever, so a deleted site reds on ``runs_the_lever``
     # below (a ``>=`` alone never notices one going missing); the floor only has
