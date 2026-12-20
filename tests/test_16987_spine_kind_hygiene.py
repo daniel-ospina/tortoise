@@ -23,9 +23,9 @@ from tortoise.spine_kind_hygiene import (  # noqa: E402
     is_business_spine_kind,
 )
 
-SCORER_PATH = REPO_ROOT / "evals/business-mapping/score_spine_kind_precision.py"
+SCORER_PATH = REPO_ROOT / "tests/fixtures/score_spine_kind_precision.py"
 FIXTURE_PATH = (
-    REPO_ROOT / "evals/business-mapping/05-spine-kind-precision.json"
+    REPO_ROOT / "tests/fixtures/05-spine-kind-precision.json"
 )
 
 #: The catalog union the admission test defaults to — declares dev:code.
