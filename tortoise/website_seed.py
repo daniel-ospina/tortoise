@@ -490,10 +490,12 @@ def _source_id(sdk: Any, source_url: str) -> str:
 def _entity_rows_for_source(sdk: Any, source_url: str) -> dict[str, tuple[list[str], dict]]:
     rows = sdk._get_proj().g.ro_query(
         "MATCH (s:Source) WHERE s.url = $u OR s.canonicalUrl = $u OR s.id = $u "
+        "WITH s "
         "MATCH (s)-[:references]->(n) WHERE (n:Object OR n:Subject) "
         "RETURN coalesce(n.id, n.eventId) AS id, labels(n), properties(n) "
         "UNION "
         "MATCH (s:Source) WHERE s.url = $u OR s.canonicalUrl = $u OR s.id = $u "
+        "WITH s "
         "MATCH (p:Point)-[:extractedFrom]->(s) "
         "MATCH (p)-[:aboutObject|aboutSubject]->(n) WHERE (n:Object OR n:Subject) "
         "RETURN coalesce(n.id, n.eventId) AS id, labels(n), properties(n)",
