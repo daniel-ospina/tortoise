@@ -112,6 +112,18 @@ def test_attested_only_when_the_live_attempt_was_a_completed_success_by_the_merg
     assert red["attested"] is False
     assert red["state"] == "completed-failure"
 
+    # A run that STARTED before the merge and only completed AFTER it reads back (post-merge) as
+    # `completed/success` — but it was in flight when the merge landed, so it is NOT attested.
+    spanning = cli(
+        "decide",
+        MERGED_AT,
+        json.dumps([
+            run(check_id=14, started_at="2026-11-11T23:58:00Z", completed_at="2026-11-12T00:05:00Z")
+        ]),
+    )
+    assert spanning["attested"] is False
+    assert spanning["state"] == "not-completed-by-merge"
+
     # No attempt at all on the merged head.
     absent = cli("decide", MERGED_AT, json.dumps([]))
     assert absent["attested"] is False
@@ -129,6 +141,30 @@ def test_a_newer_attempt_live_at_the_merge_supersedes_an_earlier_success():
     d = cli("decide", MERGED_AT, json.dumps(runs))
     assert d["attested"] is False
     assert d["state"] == "not-completed-by-merge"
+
+    # A queued attempt with no timestamps at all cannot be placed in time — and the safe
+    # direction is to withhold "attested" EVEN WHEN the live attempt was a completed success.
+    withheld_runs = [
+        run(check_id=25, started_at="2026-11-11T23:00:00Z", completed_at="2026-11-11T23:10:00Z"),
+        run(check_id=26, status="queued", conclusion=None),
+    ]
+    d_withheld = cli("decide", MERGED_AT, json.dumps(withheld_runs))
+    assert d_withheld["attested"] is False
+    assert d_withheld["unplaceable_newer"] is True
+    assert d_withheld["state"] == "success-withheld-unplaceable-newer"
+    withheld_body = cli(
+        "body",
+        json.dumps({
+            "merged_sha": MERGE_SHA,
+            "merged_at": MERGED_AT,
+            "head_sha": HEAD,
+            "decision": d_withheld,
+            "marker_head": None,
+            "markers": 0,
+        }),
+    )["body"]
+    assert "withheld as NOT attested" in withheld_body
+    assert "not a green verdict" not in withheld_body
 
     # A queued attempt with no timestamps at all cannot be placed in time — and the safe
     # direction is to withhold "attested".
@@ -151,21 +187,25 @@ def test_a_newer_attempt_live_at_the_merge_supersedes_an_earlier_success():
 
 
 def test_marker_scan_names_the_newest_bound_head_and_none_when_absent():
+    older_head = "d" * 40
     body = "review recorded: reviews/1.json verdict=clean @ " + OTHER_HEAD + " (daniel-ospina/tortoise) sig=aa"
     comments = [
-        {"created_at": "2026-11-01T00:00:00Z", "body": body},
-        {"created_at": "2026-11-02T00:00:00Z", "body": "unrelated comment"},
+        # Passed in NON-chronological order on purpose: the scan must order by created_at, not
+        # by the input order, and the newest marker (not the first one read) must win.
+        {"created_at": "2026-11-03T00:00:00Z", "body": "review recorded: reviews/1.json verdict=clean @ " + older_head + " (daniel-ospina/tortoise) sig=cc"},
+        {"created_at": "2026-11-02T00:00:00Z", "body": body},
+        {"created_at": "2026-11-04T00:00:00Z", "body": "unrelated comment"},
     ]
     got = cli("marker", "", json.dumps(comments))
-    assert got["marker_head"] == OTHER_HEAD
-    assert got["markers"] == 1
+    assert got["marker_head"] == older_head
+    assert got["markers"] == 2
 
     # The body channel is still read when there are no comment markers.
     got_body = cli("marker", body, json.dumps([]))
     assert got_body["marker_head"] == OTHER_HEAD
 
     # No marker anywhere -> null, never a guessed head.
-    got_none = cli("marker", "no markers here", json.dumps(comments[1:]))
+    got_none = cli("marker", "no markers here", json.dumps(comments[2:]))
     assert got_none["marker_head"] is None
     assert got_none["markers"] == 0
 

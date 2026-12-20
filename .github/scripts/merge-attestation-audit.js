@@ -134,16 +134,21 @@ function decide(runs, mergedAt) {
     const c = parseMs(r.completed_at);
     return s === null && c === null && (Number(r.id) || 0) > liveId;
   });
-  const attested =
-    liveAtMerge !== null &&
-    liveAtMerge.status === 'completed' &&
-    liveAtMerge.conclusion === 'success' &&
-    !unplaceableNewer;
+  // A run that STARTED before the merge and only completed AFTER it reads back, in a post-merge
+  // query, as `status: completed` — so the completion timestamp is load-bearing: a gate that was
+  // still in flight when the merge landed was NOT green at the merge (the #12106 / #15065 shape).
+  const liveCompletedMs = liveAtMerge ? parseMs(liveAtMerge.completed_at) : null;
+  const liveCompletedByMerge = liveCompletedMs !== null && liveCompletedMs <= mergedMs;
+  const liveIsSuccess =
+    liveAtMerge !== null && liveAtMerge.status === 'completed' && liveAtMerge.conclusion === 'success';
+  const attested = liveIsSuccess && liveCompletedByMerge && !unplaceableNewer;
 
   let state;
   if (attested) {
     state = 'attested';
-  } else if (liveAtMerge && liveAtMerge.status === 'completed') {
+  } else if (unplaceableNewer) {
+    state = liveIsSuccess ? 'success-withheld-unplaceable-newer' : 'withheld-unplaceable-newer';
+  } else if (liveAtMerge && liveAtMerge.status === 'completed' && liveCompletedByMerge) {
     state = 'completed-' + (liveAtMerge.conclusion || 'unknown');
   } else if (attempts.length === 0) {
     state = 'absent';
@@ -220,6 +225,10 @@ const STATE_SENTENCES = {
     'The `ai-review-gate` attempt live at the merge had concluded `neutral` — not a green verdict.',
   'completed-skipped':
     'The `ai-review-gate` attempt live at the merge had concluded `skipped` — not a green verdict.',
+  'success-withheld-unplaceable-newer':
+    'The `ai-review-gate` attempt live at the merge had concluded `success`, but a newer queued attempt carries no timestamps and cannot be placed relative to the merge — the verdict is withheld as NOT attested.',
+  'withheld-unplaceable-newer':
+    'A queued `ai-review-gate` attempt carries no timestamps and cannot be placed relative to the merge — the verdict is withheld as NOT attested.',
   unplaceable: 'The merge timestamp could not be read, so the gate state at the merge is unknown.',
 };
 
@@ -258,9 +267,6 @@ function buildCommentBody(input) {
     `| newest \`review recorded:\` marker | ${markerCell} |`,
     '',
     sentence,
-    decision.unplaceable_newer
-      ? 'A newer queued `ai-review-gate` attempt carries no timestamps, so it cannot be placed relative to the merge; the verdict is withheld as NOT attested.'
-      : null,
     '',
     'This is the #11983 class (a merge landing at a head no completed review attestation covered). Nothing here',
     'blocks or reverses the merge — it records the disposition on the PR so a reader does not have to infer it',
