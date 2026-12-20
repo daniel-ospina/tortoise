@@ -36,7 +36,7 @@ from typing import Any
 
 from tortoise import supabase_control as sc
 from tortoise.exceptions import WriteNotLandedError
-from tortoise.live import TERMINAL_EXCLUDED_STATUSES
+from tortoise.live import _terminal_excluded, is_terminal_status
 from tortoise.money import PAYLOAD_MAX_DEPTH, refuse_malformed_money
 from tortoise.percent import refuse_malformed_percent
 from tortoise.quantity import (
@@ -1220,18 +1220,14 @@ def _assert_write_landed(
         )
 
 
-def _terminal_params() -> dict[str, Any]:
-    return {"terminal": sorted(TERMINAL_EXCLUDED_STATUSES)}
-
-
 def _find_live_event_by_origin_key(sdk: Any, origin_key: str) -> str | None:
     """The newest LIVE ``:Event`` carrying ``originKey == origin_key``, or ``None``."""
     rows = sdk._get_proj().g.ro_query(
         "MATCH (e:Event) WHERE e.originKey = $value "
-        "AND (e.status IS NULL OR NOT (e.status IN $terminal)) "
+        f"AND {_terminal_excluded('e.status')} "
         "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
         "RETURN e.id ORDER BY id(e) DESC LIMIT 1",
-        params={"value": origin_key, **_terminal_params()},
+        params={"value": origin_key},
     ).result_set
     return str(rows[0][0]) if rows and rows[0] and rows[0][0] else None
 
@@ -1268,10 +1264,9 @@ def _ensure_indicator(sdk: Any, spec: ReadingSpec) -> str:
     """Resolve a live indicator Object by slug, creating it durably on first use."""
     rows = sdk._get_proj().g.ro_query(
         "MATCH (o:Object) WHERE o.objectKind = 'indicator' AND o.slug = $slug "
-        "AND (o.status IS NULL OR NOT (o.status IN $terminal)) "
-        "AND coalesce(o.outdated, false) = false "
+        f"AND {_terminal_excluded('o.status')} "
         "RETURN o.id LIMIT 1",
-        params={"slug": spec.indicator_slug, **_terminal_params()},
+        params={"slug": spec.indicator_slug},
     ).result_set
     if rows and rows[0] and rows[0][0]:
         return str(rows[0][0])
@@ -1807,11 +1802,10 @@ class AnalyticFeedConnector:
     ) -> dict | None:
         rows = self.sdk._get_proj().g.ro_query(
             "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
-            "AND (e.status IS NULL OR NOT (e.status IN $terminal)) "
-            "AND coalesce(e.outdated, false) = false "
+            f"AND {_terminal_excluded('e.status')} "
             "AND (e.supersededBy IS NULL OR e.supersededBy = '') "
             "RETURN properties(e) ORDER BY id(e) DESC LIMIT 10",
-            params={"coord": coordinate, **_terminal_params()},
+            params={"coord": coordinate},
         ).result_set
         live_list = [dict(r[0]) for r in rows if r and isinstance(r[0], Mapping)]
         if not live_list:
@@ -1881,9 +1875,13 @@ class AnalyticFeedConnector:
     @staticmethod
     def _is_event_live(props: Mapping[str, Any]) -> bool:
         st = props.get("status")
-        if isinstance(st, str) and st in TERMINAL_EXCLUDED_STATUSES:
-            return False
-        return not (bool(props.get("outdated")) or bool(props.get("supersededBy")))
+        ended = is_terminal_status(
+            st if isinstance(st, str) else "",
+            bool(props.get("outdated")),
+            is_closed=props.get("isClosed"),
+            stage_slot=props.get("pipelineSlot"),
+        )
+        return not (ended or bool(props.get("supersededBy")))
 
     def _normalize_reading(
         self, reading: AnalyticReading, *, actual_generation: int,

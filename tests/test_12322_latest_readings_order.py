@@ -270,6 +270,10 @@ def test_the_read_pages_rather_than_relying_on_one_result_set(sdk, monkeypatch):
             calls.append(cypher)
             return real_g.query(cypher, **kwargs)
 
+        def ro_query(self, cypher, **kwargs):
+            calls.append(cypher)
+            return real_g.ro_query(cypher, **kwargs)
+
     monkeypatch.setattr(gj, "_READINGS_PAGE_SIZE", 2)
     monkeypatch.setattr(sdk._get_proj(), "g", _Counting(), raising=False)
 
@@ -343,6 +347,10 @@ def test_the_disclosed_page_query_count_holds_at_n_zero_and_an_exact_multiple(
         def query(self, cypher, **kwargs):
             calls.append(cypher)
             return real_g.query(cypher, **kwargs)
+
+        def ro_query(self, cypher, **kwargs):
+            calls.append(cypher)
+            return real_g.ro_query(cypher, **kwargs)
 
     monkeypatch.setattr(gj, "_READINGS_PAGE_SIZE", 2)
     monkeypatch.setattr(sdk._get_proj(), "g", _Counting(), raising=False)
@@ -513,6 +521,12 @@ def test_a_truncated_page_set_raises_instead_of_answering_from_survivors(
     class _TruncatingServer:
         def query(self, cypher, **kwargs):
             res = real_g.query(cypher, **kwargs)
+            if "LIMIT $batch" in cypher:
+                return _TruncatingPage(res.result_set[:1])  # a cap of 1 row
+            return res
+
+        def ro_query(self, cypher, **kwargs):
+            res = real_g.ro_query(cypher, **kwargs)
             if "LIMIT $batch" in cypher:
                 return _TruncatingPage(res.result_set[:1])  # a cap of 1 row
             return res
