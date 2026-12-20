@@ -1,0 +1,432 @@
+"""Tests for #16989: optional website URL seed with Source provenance.
+
+Covers the SSRF-safe bounded fetcher, HTML text extraction, provenance link on
+seeded Spine entities through the real ingest pipeline (embedded FalkorDB), and
+the authenticated REST endpoint's error/success responses. No network or DNS:
+the fetch transport and resolver are injected, or the document fetch is mocked.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import socket
+from urllib.parse import urlsplit
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("RATE_LIMIT_DISABLED", "1")
+
+import pytest
+from fastapi.testclient import TestClient
+
+import tortoise.document_ingest as di
+import tortoise.hosted_api as ha
+import tortoise.onboarding_seed as seed
+import tortoise.sdk as sdk_mod
+from tortoise.sdk import TortoiseSDK
+
+PUBLIC_IP = "93.184.216.34"
+
+
+def _resolver_for(address: str = PUBLIC_IP):
+    def resolve(host, port, *, type=None):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    return resolve
+
+
+def _transport(routes: dict[tuple[str, str], tuple[int, dict[str, str], bytes | None]]):
+    calls: list[tuple[str, str]] = []
+
+    def get(pinned_url: str, *, host_header: str, sni: str | None, timeout_s: float,
+            max_bytes: int, accept: str):
+        parts = urlsplit(pinned_url)
+        host = host_header.split(":", 1)[0].lower()
+        path = parts.path or "/"
+        calls.append((host, path))
+        status, headers, body = routes.get(
+            (host, path), (404, {"content-type": "text/html"}, b"not found")
+        )
+        return status, headers, body
+
+    get.calls = calls  # type: ignore[attr-defined]
+    return get
+
+
+HOMEPAGE_HTML = b"""<!doctype html>
+<html><head><title>Acme Tools</title>
+<script>window.evil = 'script-marker'</script>
+<style>.hidden { display: none }</style>
+</head><body>
+<nav>Navigation only</nav>
+<h1>Acme Tools</h1>
+<p>Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.</p>
+<noscript>NoScript marker</noscript>
+<a href="/pricing">Pricing</a>
+<a href="/features">Features</a>
+<a href="/about">About</a>
+<a href="/blog">Blog</a>
+<a href="https://other.example.com/outside">Other site</a>
+</body></html>"""
+
+PRICING_HTML = b"""<html><head><title>Acme Pricing</title></head>
+<body><h1>Pricing</h1><p>Our starter plan costs ten dollars per seat.</p></body></html>"""
+
+
+class _SeedMockModel:
+    """Deterministic extractor model for document mode, emitting typed entities."""
+
+    document_mode = True
+    provider = "mock"
+    last_prompt_tokens = 0
+    last_completion_tokens = 0
+
+    def complete(self, *, system: str, user: str, max_tokens: int | None = None) -> str:
+        return json.dumps({
+            "entities": [
+                {"name": "Acme Tools", "kind": "product-strategy:product",
+                 "lifecycle": "created", "note": "A workspace product"},
+                {"name": "Operations teams", "kind": "product-strategy:customerSegment",
+                 "lifecycle": "created", "note": "Teams that run operations"},
+                {"name": "Slow handoffs", "kind": "product-strategy:customerProblem",
+                 "lifecycle": "created", "note": "Handoffs are slow"},
+                {"name": "Shared workspace", "kind": "product-strategy:feature",
+                 "lifecycle": "created", "note": "A shared place to work"},
+            ],
+            "events": [],
+            "points": [{
+                "content": "Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.",
+                "pointKind": "statement",
+                "about_entities": [
+                    "Acme Tools", "Operations teams", "Slow handoffs", "Shared workspace",
+                ],
+                "quote": "Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.",
+            }],
+            "operators": [],
+            "relations": [],
+            "chain_notes": [],
+            "link_before_create": [],
+        })
+
+
+# ── SSRF / URL validation ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "url, expected_code",
+    [
+        ("file:///etc/passwd", "invalid_url"),
+        ("ftp://example.com/pricing", "invalid_url"),
+        ("https://user:pass@example.com", "invalid_url"),
+        ("not a url", "invalid_url"),
+        ("http://localhost/", "blocked_url"),
+        ("http://127.0.0.1/", "blocked_url"),
+        ("http://169.254.169.254/latest/meta-data/", "blocked_url"),
+        ("http://10.0.0.1/", "blocked_url"),
+        ("http://[::1]/", "blocked_url"),
+    ],
+)
+def test_invalid_and_ssrf_urls_are_rejected(url, expected_code):
+    with pytest.raises(seed.OnboardingSeedError) as excinfo:
+        seed.validate_website_url(url)
+    assert excinfo.value.code == expected_code
+    assert excinfo.value.status_code == 422
+
+
+def test_private_dns_resolution_and_redirect_to_private_ip_are_blocked():
+    # A public-looking name whose resolver answer is private must be refused.
+    with pytest.raises(seed.OnboardingSeedError) as excinfo:
+        seed.seed_website_spine(
+            sdk=None,
+            url="https://public-name.example.com",
+            max_pages=1,
+            resolver=_resolver_for("10.0.0.1"),
+            transport=_transport({}),
+        )
+    assert excinfo.value.code == "blocked_url"
+
+    # A public homepage redirecting to the metadata endpoint must be refused.
+    transport = _transport({
+        ("example.com", "/"): (
+            302,
+            {"location": "http://169.254.169.254/latest/meta-data/"},
+            None,
+        ),
+    })
+    with pytest.raises(seed.OnboardingSeedError) as excinfo:
+        seed.seed_website_spine(
+            sdk=None,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=transport,
+        )
+    assert excinfo.value.code == "blocked_url"
+
+
+# ── HTML extraction and bounded page selection ─────────────────────────────
+
+
+def test_html_extraction_strips_boilerplate_and_resolves_links():
+    parsed = seed.extract_readable_text(
+        HOMEPAGE_HTML,
+        content_type="text/html; charset=utf-8",
+        base_url="https://example.com/",
+    )
+    assert parsed.title == "Acme Tools"
+    assert "Acme Tools" in parsed.text
+    assert "Shared workspace" in parsed.text
+    for hidden in ("script-marker", ".hidden", "Navigation only", "NoScript marker"):
+        assert hidden not in parsed.text
+    assert "https://example.com/pricing" in parsed.links
+    assert "https://other.example.com/outside" in parsed.links
+
+
+def test_page_cap_is_bounded_to_max_pages_and_hard_cap_ten(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+    links = "".join(f'<a href="/page-{i}">Page {i}</a>' for i in range(20))
+    body = f"<html><head><title>Acme</title></head><body><p>Acme content.</p>{links}</body></html>".encode()
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, body)}
+    for i in range(20):
+        routes[("example.com", f"/page-{i}")] = (
+            200, {"content-type": "text/html"},
+            f"<html><body><p>Page {i} content about Acme.</p></body></html>".encode(),
+        )
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "cap.db"),
+        event_log_path=str(tmp_path / "cap.jsonl"),
+    )
+    try:
+        transport = _transport(routes)
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=3,
+            resolver=_resolver_for(),
+            transport=transport,
+        )
+        assert len(result["seeded_pages"]) == 3
+        assert len(transport.calls) == 3
+
+        transport_two = _transport(routes)
+        result_two = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=99,
+            resolver=_resolver_for(),
+            transport=transport_two,
+        )
+        assert len(result_two["seeded_pages"]) <= seed.MAX_PAGES
+        assert len(transport_two.calls) <= seed.MAX_PAGES
+    finally:
+        sdk.close()
+
+
+# ── Provenance through the existing ingest pipeline ────────────────────────
+
+
+def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+        ("example.com", "/pricing"): (200, {"content-type": "text/html"}, PRICING_HTML),
+    }
+    transport = _transport(routes)
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "seed.db"),
+        event_log_path=str(tmp_path / "seed.jsonl"),
+    )
+    try:
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=2,
+            resolver=_resolver_for(),
+            transport=transport,
+        )
+        assert result["spine_path"] == "/map/spine"
+        assert len(result["seeded_pages"]) == 2
+        assert {p["url"] for p in result["seeded_pages"]} == {
+            "https://example.com/",
+            "https://example.com/pricing",
+        }
+        for page in result["seeded_pages"]:
+            assert page["title"]
+            assert page["source_id"]
+        counts = result["counts"]
+        assert counts["total_entities"] == sum(
+            counts[k] for k in ("products", "segments", "pain_points", "features", "other")
+        )
+        buckets = {e["bucket"] for e in result["entities"]}
+        assert {"products", "segments", "pain_points", "features"} <= buckets
+        assert counts["products"] == 1
+        assert counts["segments"] == 1
+        assert counts["pain_points"] == 1
+        assert counts["features"] == 1
+        assert isinstance(result["warnings"], list)
+
+        g = sdk._get_proj().g
+        src_rows = g.ro_query(
+            "MATCH (s:Source) RETURN s.url, s.sourceKind, s.title"
+        ).result_set
+        assert len({r[0] for r in src_rows}) == 2
+        assert all(r[1] == "website" for r in src_rows)
+        for entity in result["entities"]:
+            rows = g.ro_query(
+                "MATCH (s:Source)-[:references]->(n) "
+                "WHERE coalesce(n.id, n.eventId) = $eid "
+                "RETURN count(DISTINCT s)",
+                params={"eid": entity["id"]},
+            ).result_set
+            assert int(rows[0][0]) >= 1, f"missing Source provenance for {entity}"
+            assert entity["source_url"].startswith("https://example.com")
+        point_rows = g.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(s:Source) RETURN count(p)"
+        ).result_set
+        assert int(point_rows[0][0]) >= 1
+    finally:
+        sdk.close()
+
+
+# ── REST endpoint ──────────────────────────────────────────────────────────
+
+
+def _base_org(*, membership_role: str | None = "owner"):
+    org = {
+        "org_id": "team-seed-001",
+        "key_id": "test-seed-key",
+        "tier": "pro",
+        "graph_id": None,
+        "graph_namespace": "team-seed-001",
+        "scopes": [],
+        "legacy_full_access": True,
+        "delegation_depth": None,
+        "created_by_key_id": None,
+        "actor_user_id": "9f2c1a40-0000-4a00-8000-000000000001",
+        "max_users": 5,
+        "max_graphs": 5,
+        "max_points": 10000,
+        "max_api_keys": 5,
+        "max_sessions": None,
+    }
+    if membership_role is not None:
+        org["membership_role"] = membership_role
+    return org
+
+
+@pytest.fixture
+def seed_client(tmp_path, monkeypatch):
+    db_file = str(tmp_path / "endpoint.db")
+    monkeypatch.setenv("TORTOISE_DB_PATH", db_file)
+    monkeypatch.setenv("TORTOISE_DASHBOARD_URL", "https://dash.example.test")
+    orig_init = TortoiseSDK.__init__
+
+    def _patched_init(self, *args, **kwargs):
+        kwargs["db_path"] = db_file
+        return orig_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
+    org_state = {"org": _base_org()}
+
+    async def _override_org():
+        return dict(org_state["org"])
+
+    async def _noop_limit(*_a, **_kw):
+        return {"allowed": True}
+
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
+    app = ha.app
+    app.dependency_overrides[ha.get_current_org_session_ungated] = _override_org
+    client = TestClient(app)
+    try:
+        yield client, org_state
+    finally:
+        app.dependency_overrides.pop(ha.get_current_org_session_ungated, None)
+        for ns in list(ha._FALLBACK_KEEPALIVE):
+            anchor = ha._FALLBACK_KEEPALIVE.pop(ns, None)
+            if anchor is not None:
+                with contextlib.suppress(Exception):
+                    anchor.close()
+
+
+def test_endpoint_rejects_invalid_blocked_and_unreachable_urls(seed_client, monkeypatch):
+    client, org_state = seed_client
+
+    invalid = client.post("/v1/onboarding/seed-website", json={"url": "file:///etc/passwd"})
+    assert invalid.status_code == 422
+    assert invalid.json()["code"] == "invalid_url"
+    assert invalid.json()["error"]
+
+    blocked = client.post("/v1/onboarding/seed-website", json={"url": "http://127.0.0.1/"})
+    assert blocked.status_code == 422
+    assert blocked.json()["code"] == "blocked_url"
+
+    def _fail_fetch(*_args, **_kwargs):
+        raise di.DocumentIngestError(
+            "cannot fetch: connection refused",
+            reason=di.REASON_URL_TRANSPORT,
+        )
+
+    monkeypatch.setattr(di, "fetch_document", _fail_fetch)
+    failed = client.post("/v1/onboarding/seed-website", json={"url": "https://example.com/"})
+    assert failed.status_code == 502
+    assert failed.json()["code"] == "fetch_failed"
+    assert "connection refused" not in failed.json()["error"]
+
+    # Read-only role is refused before any fetch.
+    org_state["org"] = _base_org(membership_role="viewer")
+    forbidden = client.post("/v1/onboarding/seed-website", json={"url": "https://example.com/"})
+    assert forbidden.status_code == 403
+    assert "INSUFFICIENT_ROLE" in forbidden.text
+
+    # Missing session is rejected rather than treated as an authorized write.
+    org_state["org"] = _base_org()
+    app = ha.app
+    app.dependency_overrides.pop(ha.get_current_org_session_ungated, None)
+    unauth = client.post("/v1/onboarding/seed-website", json={"url": "https://example.com/"})
+    assert unauth.status_code in (401, 403)
+
+
+def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
+    client, _org_state = seed_client
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+
+    calls = []
+
+    def _fake_fetch_document(url, **_kwargs):
+        calls.append(url)
+        return di.FetchedDocument(
+            url=url,
+            requested_url=url,
+            content=HOMEPAGE_HTML,
+            content_type="text/html; charset=utf-8",
+        )
+
+    monkeypatch.setattr(di, "fetch_document", _fake_fetch_document)
+    response = client.post(
+        "/v1/onboarding/seed-website",
+        json={"url": "https://example.com/", "max_pages": 1},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert calls == ["https://example.com/"]
+    assert body["spine_path"] == "/map/spine"
+    assert body["seeded_pages"][0]["url"] == "https://example.com/"
+    assert body["seeded_pages"][0]["source_id"]
+    assert body["counts"]["total_entities"] == 4
+    assert body["counts"]["products"] == 1
+    assert {e["bucket"] for e in body["entities"]} >= {
+        "products", "segments", "pain_points", "features",
+    }
+    assert isinstance(body["warnings"], list)
+
+
+def test_seed_website_route_is_classified_long_for_wait_bound():
+    from tortoise.hosted_api import _wait_bound_traffic_class
+
+    assert _wait_bound_traffic_class("/v1/onboarding/seed-website") == "long"

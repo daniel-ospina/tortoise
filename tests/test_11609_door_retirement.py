@@ -1785,7 +1785,7 @@ class TestTheClearedDoorsReasonsAreMeasured:
         # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review) —
         # unchanged: a new route-bearing module is ungraded until it is listed here.
         modules, dynamic = _route_modules(root)
-        assert modules == ("hosted_api.py", "selfhost_api.py"), (
+        assert modules == ("hosted_api.py", "onboarding_seed_routes.py", "selfhost_api.py", "sense_making_routes.py"), (
             f"the route-bearing module population moved: {modules}. This leg grades every "
             "module that declares a post/put/patch route, so a new one is ungraded until it "
             "is listed here — re-measure reason 3 against it"

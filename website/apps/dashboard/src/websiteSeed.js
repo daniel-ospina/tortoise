@@ -1,0 +1,155 @@
+// #16989: pure helpers for the optional "Start from your website" onboarding card.
+// No React and no DOM: node --test unit-tested (websiteSeed.test.js) and imported
+// by WebsiteSeedStep.jsx.
+export const WEBSITE_SEED_ENDPOINT = '/v1/onboarding/seed-website'
+export const SPINE_HREF = '#/map/spine'
+
+export const SEED_ERROR_COPY = Object.freeze({
+  invalid_url: 'Enter a full public website URL, like https://example.com.',
+  blocked_url: 'That address is not public. Enter your public website URL, or skip for now.',
+  fetch_failed: 'We could not reach that website. Check the URL and try again, or skip for now.',
+  forbidden: "You do not have permission to change this Organization's Business Spine.",
+  not_found: 'We could not find that Organization or graph.',
+  busy: 'The service is busy right now. Try again in a moment, or skip for now.',
+  server_error: 'Something went wrong while reading your website. Try again, or skip for now.',
+})
+
+const DEFAULT_ERROR = 'We could not map that website right now. Try again, or skip for now.'
+
+export function normalizeWebsiteUrl(raw) {
+  const value = String(raw ?? '').trim()
+  if (!value) return ''
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return value
+  return `https://${value}`
+}
+
+export function buildWebsiteSeedPayload({ url, extraUrl = '', maxPages = 5 } = {}) {
+  const primary = normalizeWebsiteUrl(url)
+  const extra = normalizeWebsiteUrl(extraUrl)
+  return {
+    url: primary,
+    extra_urls: extra ? [extra] : [],
+    max_pages: maxPages,
+  }
+}
+
+export function validateWebsiteSeedInput({ url } = {}) {
+  const primary = normalizeWebsiteUrl(url)
+  if (!primary) return 'Enter your website URL first, or skip for now.'
+  let parsed
+  try {
+    parsed = new URL(primary)
+  } catch {
+    return 'Enter a public website URL like https://example.com.'
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return 'Enter a public website URL that starts with https://.'
+  }
+  if (!parsed.hostname) return 'Enter a public website URL.'
+  return null
+}
+
+function pluralize(count, singular, pluralForm = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : pluralForm}`
+}
+
+export function formatSeedSummary(counts = {}) {
+  const products = Number(counts.products) || 0
+  const segments = Number(counts.segments) || 0
+  const painPoints = Number(counts.pain_points) || 0
+  const features = Number(counts.features) || 0
+  const total = products + segments + painPoints + features
+  if (!total) {
+    return 'We read your site but could not map products, customer segments, pain points, or features yet. You can continue and add them by hand.'
+  }
+  return `We mapped ${pluralize(products, 'product')}, ${pluralize(segments, 'customer segment')}, ${pluralize(painPoints, 'pain point')}, and ${pluralize(features, 'feature')} from your site. Looks right?`
+}
+
+function parseDetailObject(data) {
+  if (!data) return null
+  if (data.detail && typeof data.detail === 'object') return data.detail
+  if (typeof data.detail === 'string' && data.detail.trim()) {
+    try {
+      const parsed = JSON.parse(data.detail)
+      if (parsed && typeof parsed === 'object') return parsed
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function resolveErrorCode(data, status) {
+  const detail = parseDetailObject(data)
+  const rawCode =
+    (data && typeof data.code === 'string' && data.code) ||
+    (detail && typeof detail.code === 'string' && detail.code) ||
+    (detail && typeof detail.error_code === 'string' && detail.error_code) ||
+    (data && data.error === 'upstream_unavailable' && data.upstream_status === 502
+      ? 'fetch_failed'
+      : null)
+  if (rawCode) {
+    if (
+      rawCode === 'INSUFFICIENT_ROLE' ||
+      rawCode === 'INSUFFICIENT_SCOPE' ||
+      rawCode === 'GRAPH_SCOPE_LOCKED'
+    ) {
+      return 'forbidden'
+    }
+    return rawCode
+  }
+  if (data && data.error === 'upstream_unavailable') return 'busy'
+  if (status === 403) return 'forbidden'
+  if (status === 404) return 'not_found'
+  if (status === 422) return 'invalid_url'
+  if (status === 429) return 'busy'
+  if (status >= 500) return 'server_error'
+  return 'fetch_failed'
+}
+
+export function seedErrorMessage(error) {
+  const code = error && typeof error === 'object' ? error.code : null
+  if (code && SEED_ERROR_COPY[code]) return SEED_ERROR_COPY[code]
+  const message = error && typeof error.message === 'string' ? error.message.trim() : ''
+  return message || DEFAULT_ERROR
+}
+
+export async function seedWebsite({
+  url,
+  extraUrl = '',
+  maxPages = 5,
+  orgId = '',
+  graphId = null,
+  fetchImpl = null,
+  baseUrl = '/api',
+  signal = undefined,
+} = {}) {
+  const payload = buildWebsiteSeedPayload({ url, extraUrl, maxPages })
+  const params = new URLSearchParams()
+  if (orgId) params.set('org_id', String(orgId))
+  if (graphId && graphId !== 'default') params.set('graph_id', String(graphId))
+  const qs = params.toString()
+  const doFetch = fetchImpl || globalThis.fetch.bind(globalThis)
+  const res = await doFetch(`${baseUrl}${WEBSITE_SEED_ENDPOINT}${qs ? `?${qs}` : ''}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  })
+  let data = null
+  try {
+    data = await res.json()
+  } catch {
+    data = null
+  }
+  if (!res.ok) {
+    const code = resolveErrorCode(data, res.status)
+    const message = SEED_ERROR_COPY[code] || DEFAULT_ERROR
+    const err = new Error(message)
+    err.code = code
+    err.status = res.status
+    throw err
+  }
+  return data
+}

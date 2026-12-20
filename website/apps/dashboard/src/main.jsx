@@ -36,6 +36,8 @@ import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 // (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
+// #16989: optional website seed card in the onboarding data-sources step.
+import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 // #16045: the integration-tile tooltip dismiss/rearm state machine, extracted
 // from `MemorySources` so the DOM lane can EXECUTE it (the static pins can see
 // the structure — `role="tooltip"`, the `aria-describedby` id — never the
@@ -11712,6 +11714,18 @@ function claimIntentInFlight() {
                         Choose what Tortoise should remember. Everything here is optional, and you can
                         change it anytime in Settings → Data sources.
                       </p>
+                      <WebsiteSeedStep
+                        orgId={currentOrgId || orgIdRef.current || ''}
+                        onOpenSpine={() => {
+                          setWizardDone(true)
+                          setWelcomeMode(false)
+                          setTab('map')
+                          const parsed = parseMapHash('#/map/spine')
+                          if (parsed) setMapRoute(parsed)
+                          window.history.pushState({ tab: 'map' }, '', '#/map/spine')
+                          finishWelcomeLoads('map')
+                        }}
+                      />
                       <MemorySources
                         {...memorySourcesProps}
                         order={DATA_SOURCES_ORDER}
