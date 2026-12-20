@@ -202,6 +202,28 @@ async def _run_seed_job(
             tokens_out=completion_tokens,
         )
 
+    async def _audit_committed_pages() -> None:
+        """Audit pages an aborted job already committed before it failed."""
+        pages_written = int(total_stats.get("pages_written") or 0)
+        entities_written = int(total_stats.get("entities_written") or 0)
+        if not (pages_written or entities_written):
+            return
+        try:
+            await ha._async_audit(
+                request,
+                org_id,
+                _OP,
+                resource_type="onboarding_seed_website",
+                actor_user_id=scoped_org.get("actor_user_id"),
+                detail={
+                    "pages": pages_written,
+                    "entities": entities_written,
+                    "partial": True,
+                },
+            )
+        except Exception:
+            logger.warning("seed partial audit failed (job=%s)", job_id, exc_info=True)
+
     try:
         pages, crawl_warnings = await ha._run_off_loop(
             ha._WEBSITE_SEED_EXECUTOR, _crawl
@@ -331,6 +353,7 @@ async def _run_seed_job(
         )
         _finish_job(job_id, status="completed", result=result)
     except OnboardingSeedError as exc:
+        await _audit_committed_pages()
         _finish_job(job_id, status="failed", **_safe_error(exc))
     except Exception as exc:
         err = _error_for_exception(exc)
@@ -340,6 +363,7 @@ async def _run_seed_job(
             )
         else:
             logger.exception("website seed job failed (job=%s)", job_id)
+        await _audit_committed_pages()
         _finish_job(job_id, status="failed", **err)
     finally:
         asyncio.get_running_loop().call_later(
@@ -478,7 +502,7 @@ async def website_seed_status(
     scoped_org, _capabilities, visibility = await _authorize_workspace_access(
         org, "read", _OP, graph_id=job.get("graph_id")
     )
-    if (
+    if scoped_org.get("graph_id") != job.get("graph_id") or (
         job.get("graph_namespace") is not None
         and scoped_org.get("graph_namespace") != job.get("graph_namespace")
     ):

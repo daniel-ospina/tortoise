@@ -108,6 +108,13 @@ class ParsedPage:
     links: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class CrawledPageRef:
+    """The final URL of a crawled page — the raw body is never retained."""
+
+    url: str
+
+
 class _ReadableHTML(HTMLParser):
     """Collect visible text, title and links while dropping boilerplate text.
 
@@ -631,7 +638,9 @@ def crawl_website_pages(
             status_code=502,
         )
 
-    pages: list[tuple[Any, ParsedPage]] = [(homepage, homepage_parsed)]
+    pages: list[tuple[Any, ParsedPage]] = [
+        (CrawledPageRef(url=homepage.url), homepage_parsed)
+    ]
     fetched_keys = {_url_key(primary), _url_key(homepage.url)}
     remaining_slots = cap - 1
     max_attempts = min(MAX_FETCH_ATTEMPTS, max(cap * 2, cap + 2))
@@ -665,7 +674,7 @@ def crawl_website_pages(
         if not parsed.text:
             warnings.append("Skipped one secondary page because it had no readable text.")
             continue
-        pages.append((fetched, parsed))
+        pages.append((CrawledPageRef(url=fetched.url), parsed))
         remaining_slots -= 1
 
     candidate_links: list[str] = []
@@ -702,7 +711,7 @@ def crawl_website_pages(
         if not parsed.text:
             warnings.append("Skipped one secondary page because it had no readable text.")
             continue
-        pages.append((fetched, parsed))
+        pages.append((CrawledPageRef(url=fetched.url), parsed))
         remaining_slots -= 1
 
     return pages, warnings
@@ -719,17 +728,17 @@ def merge_page_results(results: list[dict[str, Any]]) -> dict[str, Any]:
     from the capped list alone undercounts pages with more entities than that.
     """
     seeded_pages: list[dict[str, str]] = []
-    seen_page_urls: set[str] = set()
+    seen_sources: set[str] = set()
     entities_by_id: dict[str, dict[str, Any]] = {}
     entity_buckets: dict[str, str] = {}
     warnings: list[str] = []
     for result in results:
         for page in result.get("seeded_pages") or ():
-            url = str(page.get("url") or "")
-            if url and url in seen_page_urls:
+            key = str(page.get("source_id") or page.get("url") or "")
+            if key and key in seen_sources:
                 continue
-            if url:
-                seen_page_urls.add(url)
+            if key:
+                seen_sources.add(key)
             seeded_pages.append(page)
         page_buckets = result.get("_entity_buckets")
         if not isinstance(page_buckets, dict):
@@ -960,6 +969,7 @@ __all__ = [
     "MAX_PARSED_LINKS",
     "MAX_PREVIEW_ENTITIES",
     "SPINE_PATH",
+    "CrawledPageRef",
     "OnboardingSeedError",
     "ParsedPage",
     "classify_entity_bucket",

@@ -328,6 +328,7 @@ def test_link_selection_is_bounded_on_link_heavy_pages():
     elapsed = time.monotonic() - started
     assert len(pages) == 2
     assert elapsed < 2.0, f"link selection took {elapsed:.2f}s on a link-heavy page"
+    assert all(not hasattr(page, "content") for page, _ in pages)
 
     parsed = seed.extract_readable_text(body, content_type="text/html", base_url="https://example.com/")
     assert len(parsed.links) >= 1000
@@ -413,6 +414,9 @@ def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_p
             "MATCH (p:Point)-[:extractedFrom]->(s:Source) RETURN count(p)"
         ).result_set
         assert int(point_rows[0][0]) >= 1
+        from tortoise.pack_registry import registered_source_types
+
+        assert "website" in registered_source_types()
     finally:
         sdk.close()
 
@@ -704,6 +708,14 @@ def test_seed_job_poll_requires_read_scope_and_graph_lock(seed_client):
     assert own.status_code == 200
     assert own.json()["status"] == "completed"
 
+    # A default-graph job (graph_id None) still refuses a graph-bound credential,
+    # even when the stored job carries no graph_namespace.
+    seed_routes._WEBSITE_SEED_JOBS[job_id]["graph_namespace"] = None
+    org_state["org"] = locked
+    bound_on_default = client.get(f"/v1/onboarding/seed-website/{job_id}")
+    assert bound_on_default.status_code == 404
+    org_state["org"] = _base_org()
+
     # Pruning evicts only terminal jobs; a started job is not silently dropped.
     seed_routes._WEBSITE_SEED_JOBS["stale-job"] = {
         "job_id": "stale-job", "org_id": "team-seed-001", "graph_id": None,
@@ -828,6 +840,7 @@ def test_merge_page_results_dedupes_overlaps_past_the_preview_cap():
     assert len(merged["seeded_pages"]) == 1
     assert merged["counts"]["products"] == total
     assert merged["counts"]["total_entities"] == total
+    assert len(merged["seeded_pages"]) == 1
     assert "_entity_buckets" not in merged
 
 

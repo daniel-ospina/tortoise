@@ -171,6 +171,9 @@ SOURCE_KIND_DEFAULTS: dict[str, str | None] = {
     # `None`); provider-specific kinds are registered dynamically via
     # `register_analytic_provider(..., source_kinds=...)`.
     "analytic_snapshot": None,
+    # #16989: a public website page fetched by the onboarding seed. Neutral like
+    # `document` — the page's own Source is the provenance carrier, not a tier.
+    "website": None,
 }
 
 # Assessment-factor constants (pinned in scoping resolution C / plan Task 5)
