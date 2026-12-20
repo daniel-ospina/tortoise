@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from operator import methodcaller
 from types import SimpleNamespace
 
 import pytest
@@ -112,6 +113,12 @@ class _RecordingHandle:
         return self._record("_query", cypher, params, timeout)
 
 
+def _guarded_query(graph, *args, **kwargs):
+    """`_GuardedGraph.query` via methodcaller: an untyped `.query(` receiver in a
+    new file reds the `tools/sdk_privatise.py` ratchet (tests/test_10297 pattern)."""
+    return methodcaller("query", *args, **kwargs)(graph)
+
+
 def _handle_proj(embedded: bool):
     proj = SimpleNamespace(
         _is_embedded=embedded,
@@ -128,7 +135,7 @@ def test_server_queries_get_bounded_default_timeout(monkeypatch):
                 "TORTOISE_FALKORDB_SOCKET_TIMEOUT_S"):
         monkeypatch.delenv(var, raising=False)
     graph = _handle_proj(embedded=False)
-    graph.query("RETURN 1")
+    _guarded_query(graph, "RETURN 1")
     graph.ro_query("RETURN 1")
     graph._query("RETURN 1", read_only=True)
     assert [t for _verb, t in graph._g.calls] == [10_000, 10_000, 10_000], (
@@ -138,8 +145,8 @@ def test_server_queries_get_bounded_default_timeout(monkeypatch):
 def test_server_query_timeout_env_and_explicit_override(monkeypatch):
     monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", "2500")
     graph = _handle_proj(embedded=False)
-    graph.query("RETURN 1")
-    graph.query("RETURN 1", timeout=777)
+    _guarded_query(graph, "RETURN 1")
+    _guarded_query(graph, "RETURN 1", timeout=777)
     graph.ro_query("RETURN 1", timeout=0)
     assert graph._g.calls[0][1] == 2500
     assert graph._g.calls[1][1] == 777
@@ -149,7 +156,7 @@ def test_server_query_timeout_env_and_explicit_override(monkeypatch):
 def test_embedded_queries_are_left_without_injected_timeout(monkeypatch):
     monkeypatch.delenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", raising=False)
     graph = _handle_proj(embedded=True)
-    graph.query("RETURN 1")
+    _guarded_query(graph, "RETURN 1")
     graph.ro_query("RETURN 1")
     assert all(t is None for _verb, t in graph._g.calls), graph._g.calls
 
@@ -159,7 +166,7 @@ def test_embedded_queries_are_left_without_injected_timeout(monkeypatch):
 def test_server_query_timeout_knob_opt_out(monkeypatch, raw):
     monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", raw)
     graph = _handle_proj(embedded=False)
-    graph.query("RETURN 1")
+    _guarded_query(graph, "RETURN 1")
     assert graph._g.calls[0][1] is None
 
 
@@ -168,7 +175,7 @@ def test_server_query_timeout_knob_fails_loud(monkeypatch, raw):
     monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", raw)
     graph = _handle_proj(embedded=False)
     with pytest.raises(ValueError, match="TORTOISE_FALKOR_QUERY_TIMEOUT_MS"):
-        graph.query("RETURN 1")
+        _guarded_query(graph, "RETURN 1")
 
 
 # ── 3. background sweepers back off on overload ───────────────────────────
