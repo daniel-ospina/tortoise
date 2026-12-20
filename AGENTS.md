@@ -956,7 +956,15 @@ Public repository that houses:
 
 - **Auto-continue by default.** Keep moving through research, edits, tests, and PRs without pausing for "Ready?", "Proceed?", or "Should I continue?". Stop **only** at a real gate: (1) an explicit decision/approval gate below, (2) high consequence risk (data loss, security, unrecoverable recurring cost >$10/mo), (3) genuine ambiguity after research (<50% confidence), or (4) another agent live-working on the same target.
 - **Auto-file gaps.** When you hit a bug, workflow gap, or pre-existing defect, check for an existing GitHub issue and add to it — or file a new one — without asking permission first.
-- **Research first, then ask clearly.** Before asking Daniel a question, research comparable practices and check Tortoise for existing decisions. If new evidence contradicts a recorded decision, do not silently override it: reopen that decision in Tortoise (and on its issue) with the evidence and argue it explicitly.
+- **Research first, then ask clearly (owner rulings 2026-12-20, Tortoise `1a294e94198-1c6a5c82d098`, `daniel-ospina/agent-infra#4897`).** When `orchestrator:owner_question` is available, route every candidate owner question through `action="triage"` first, and call `action="submit_brief"` only if triage routes it to Daniel (never post bare `"issue 1234 blocked, recommend option B"` asks). Match effort to complexity and domain:
+  - **Trivial / internal process glitches** → execute or fix the tooling root cause automatically (never ask Daniel).
+  - **Simple local choices** → decide locally and move on.
+  - **Medium standard questions** → check Tortoise/issues and research comparable practices / SOTA; adopt if consensus holds and no guarded domain is hit.
+  - **Moderate trade-offs** → run Light `tortoise-decide` (one pass, 3–5 criteria/findings from Tortoise).
+  - **Complex / multi-priority trade-offs** → run Full `tortoise-decide` pulling existing org priorities from Tortoise as criteria.
+  - **Deep technical / architecture trade-offs** → do **not** ask Daniel to pick low-level technical options; use `tortoise-decide` + empirical technical validation/evals, pausing for a brief **Criteria Check** only when crossing multiple org priorities or when Tortoise has low coverage.
+  - **Revisiting prior recorded decisions is allowed via Tortoise.** Old decisions were made in an older context; pull the *WHY* (criteria, findings, context, and relevance modifiers) behind the prior decision from Tortoise, add the new context/evidence, and re-rank via `tortoise-decide`. Record the updated decision logic in Tortoise (and relay to the issue); escalate to Daniel only if it lands in a guarded domain or requires strategic re-weighting of company priorities. *(Note: this 2026-12-20 ruling supersedes the stricter blanket reopen language in upstream `AGENTS.base.md` above until synced via `daniel-ospina/agent-infra#4897`.)*
+  - **Classifier outage fallback (4A).** Never silently drop or strand a candidate owner question if the primary triage classifier is unavailable (e.g., unkeyed or returning errors): use the multi-tier fallback ending in a loud `DEGRADED_UNSCORED` state with a receipt.
 - **Plain, canonical language.** Use canonical terms from `docs/ONTOLOGY.md` and product docs. Technical jargon is fine **when you explain it briefly in plain words**. Every internal reference (issue/PR numbers, env flags, internal scripts/tools, or acronyms) **must be explained** so a reader does not have to look it up. When a real decision is needed, give concise context, options, tradeoffs, and a recommendation.
 - **Short recaps.** End turns with current state, key decisions/changes, and any genuine next gate or action — never blow-by-blow debugging trivia unless it changed scope or architecture.
 
@@ -978,7 +986,7 @@ When the owner answers a question, the answer is **relayed to the artifact the n
 
 - **a comment on the decision issue** — the default; the issue is what a lane actually reads;
 - **the decision section of the plan doc** that governs the work;
-- **a Tortoise point** carrying the decision, when it outlives the issue;
+- **a Tortoise decision Event (`:Event` with `eventKind: "decision"`),** when it outlives the issue (never a `:Point`);
 - **the gate's own record**, where the work is gated by a manifest: the MCP/SDK surface rule records the owner's approval in `docs/product/canonical-mcp-tools.md` (a PR number and Daniel's handle), which the next `tools/surface_manifest.py cut` copies into `config/surface-manifest.yml` (the manifest is a committed snapshot, never a live reader) — `CONTRIBUTING.md` → "The MCP tool surface and public SDK methods cannot grow by accident" is the procedure this rule is cited from.
 
 The relay is the point. A decision that is not recorded on the artifact is not a decision — it is a default that holds until the next lane re-decides it.
@@ -987,20 +995,24 @@ The relay is the point. A decision that is not recorded on the artifact is not a
 
 Check with Daniel before changing any of the following:
 
-- **Public MCP tools or public SDK methods** *(also enforced in CI by `tools/surface-guard.py` and `config/surface-manifest.yml`; full rule below under **MCP/SDK Surface Approval**)*.
+- **Adding, removing, or renaming public MCP tools or public SDK methods** *(so the public surface list does not grow or change unchecked; also drift-checked in CI by `tools/surface-guard.py` and `config/surface-manifest.yml`; full rule below under **MCP/SDK Surface Approval**)*. Improving an **existing** tool or method (bug fixes, performance/ergonomics, backward-compatible enhancements that do not touch UX/copy/ontology or break contracts) does **not** require stopping for surface approval.
 - **Ontology** (`docs/ONTOLOGY.md` — canonical concepts, node types, and relationship semantics).
 - **User-facing copy and UX** (prompts, dashboard text, setup flows, error messages shown to users).
-- **Major architecture changes** — **exempt** from stopping to ask when grounded in Tortoise decision reasoning, research, and an objective eval optimization loop.
+- **P0 irreversible risk** (data loss, security, or unrecoverable recurring cost >$10/mo — see clause (2) under **Working With Daniel** above).
+- **Major architecture changes** — **exempt** from stopping to ask when grounded in Tortoise decision reasoning, research, and an objective eval optimization loop (pause for a brief Criteria Check only when crossing multiple org priorities or when Tortoise has low coverage).
 
 #### ⛔ HARD RULE: MCP/SDK Surface Approval — Ask Daniel Before You Change the Surface
 
-You may **not** add or remove a tool from the MCP surface, or a method from the SDK surface,
+You may **not** add, remove, or rename a tool on the MCP surface, or a method on the SDK surface,
 without **human approval from Daniel**. This is a mandated rule, not a suggestion, and it is not
 machine-enforced.
 
 - **THE RULE.** The MCP tool surface is `TOOL_REGISTRY` in `tortoise/tool_registry.py`; the SDK
   surface is the public (non-underscore) methods on `TortoiseSDK` in `tortoise/sdk.py`. Adding,
-  removing, or renaming either is a surface change.
+  removing, or renaming either is a surface change that requires approval so the list does not
+  grow or shift unchecked. **Improvements to an existing tool or method** (bug fixes, internal
+  optimizations, or backward-compatible refinements that do not alter UX/copy/ontology or break
+  existing contracts) are **allowed** without stopping for surface approval.
 - **WHY IT EXISTS.** The surface is the contract every agent and customer integration is built
   on — changing it changes what every agent can see and do, so it materially affects customer
   outcomes.
