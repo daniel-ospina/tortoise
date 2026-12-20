@@ -8,7 +8,8 @@ WAS the open PR's current head, and one of those (`41840910128`, PR #10668,
 `d5faf9ea07`) was cancelled **4 s after it was created** with no successor run
 at its sha and no tool in this repo that would have authorised it. A cancelled
 run can never produce a completed verdict, so a single wrong cancel re-arms the
-`BLOCKED-CI-UNTESTED` outage #10753 exists to close.
+rail's `tested=0` block (`BLOCKED(checks-untested)` in landability) that #10753
+exists to close.
 
 ⛔ THE RULE, AND WHY IT IS EXECUTABLE HERE RATHER THAN WRITTEN IN A BRIEF.
 A rule in a brief binds only the lanes that read it, and the failure is a
@@ -1091,7 +1092,8 @@ def render(run_id: int, verdict: str, detail: dict[str, Any], elapsed: float,
         lines.append(f"  run.head_sha  {detail.get('run_sha')}")
         lines.append(f"  PR #{detail.get('pr')} head   {detail.get('pr_head')}")
         lines.append("  verdict: CURRENT-HEAD — ⛔ REFUSED. This run is on the head the open PR "
-                     "points at; a cancelled run can never test it (BLOCKED-CI-UNTESTED).")
+                     "points at; a cancelled run can never test it (the rail refuses with "
+                     "tested=0; landability's BLOCKED(checks-untested)).")
     elif verdict == "PERMIT":
         lines.append(f"  run.head_sha  {detail.get('run_sha')}")
         lines.append(f"  PR #{detail.get('pr')} head   {detail.get('pr_head')}")
