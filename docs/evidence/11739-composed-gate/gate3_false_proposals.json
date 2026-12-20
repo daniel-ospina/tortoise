@@ -71,7 +71,7 @@
  "duration_s": 63.2,
  "provenance": {
   "probe_path": "probes/gate3_false_proposals.py",
-  "probe_sha256": "059801e57cedc5f930999454febe7098e1ae2c3be1bcb65d7251ee8dbe02655e",
+  "probe_sha256": "7a6c7ca42d173f3eea5b59ac144e5f225520d5ee7dc9d8384a8492494b124d6e",
   "payload_sha256": "6d24c24f5b837035116bcc9d515b6a6c62972064bf80e9994ec83859d0d6b79b",
   "rows_source": "cache:/tmp/11739-g3-rows.jsonl",
   "encoder": "BAAI/bge-small-en-v1.5 (tortoise.embeddings.EMBEDDING_MODEL)"

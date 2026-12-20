@@ -4193,6 +4193,13 @@ surfaces:
   # together are what keep the suite awake on either diff class. Hermetic: no DB,
   # no graph, no docker, no network, `Path.home`/`chdir` monkeypatched.
   - test_inject_settings.py
+  # #16979: the FalkorDB pending-query overload breaker and bounded query
+  # TIMEOUT live in `tortoise/hosted_api.py`, which is an EXACT `api`
+  # SOURCE_PATTERNS match, so an `api`-only diff would otherwise leave this
+  # suite unselected. DUAL-REGISTERED with `core` (see the `#16979` entry
+  # there), because the classifier/timeout subjects live in
+  # `tortoise/projection/__init__.py`.
+  - test_16979_falkor_max_pending.py
   battery:
   - test_stdlib_shadow_guard.py  # #10060 N1: repo-wide guard — see the note on the `api` entry
   - test_9127_freshness_fixture_guard.py  # #9127: repo-wide freshness-fixture guard — see the note on the `api` entry
@@ -10566,19 +10573,6 @@ surfaces:
   # `core`-only registration would leave the manifest green and the file never
   # executed (the #8488 trap recorded two rows above).
   - test_10122_point_name_not_indexed.py
-  # #8488 scope 1: the context-enriched turn-embedding write path. `tortoise/
-  # context_enrich.py` is a NEW module, so it matches no SOURCE_PATTERNS entry
-  # and falls through to `core` (its lexical sibling lives here too). ALSO in
-  # `carve_out`: its `pytestmark` is `embedded_only`, so a `core`-only
-  # registration would leave the manifest green and the file never executed.
-  - test_context_enrich_8488.py
-  # #11739: the deterministic composed embedding text (`tortoise/embed_compose.py`
-  # — a NEW module, so it matches no SOURCE_PATTERNS entry and falls through to
-  # `core`, like its lexical sibling #11682/#11706 and its vector sibling
-  # #8488 above). NOT in `carve_out:`: the file builds its own embedded store
-  # and its assertions hold on either lane, so a docker redirect changes
-  # nothing it pins.
-  - test_11739_composed_embed_text.py
   - test_determinism_tie_order_3019.py
   # #7704: the RRF positional-rank guard — two documents a leg scored
   # IDENTICALLY must not come out of fusion with different relevance (the
@@ -12344,6 +12338,13 @@ surfaces:
   # `test-record-postgres` in `.github/workflows/python-ci.yml`, which owns the
   # DSN and `psycopg2` this test skips without.
   - test_15103_update_knowledge_record_parity.py
+  # #16979: bounded server-side query TIMEOUT and `Max pending queries
+  # exceeded` overload classification live in `tortoise/projection/__init__.py`,
+  # a `core` subject. DUAL-REGISTERED with `api` (see the `#16979` entry there),
+  # because the overload circuit breaker lives in `tortoise/hosted_api.py`.
+  # Unlisted, `--integrity` redded the REQUIRED `manifest-integrity` leg and no
+  # shard ran the suite at all (#1262/#1349).
+  - test_16979_falkor_max_pending.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).
@@ -15031,11 +15032,6 @@ carve_out:
 # tests/_embedded.TEST_NO_REDIRECT_STEMS and declared in the test_markers.py pin
 # (the same three-way mirror the rows above document).
 - test_10122_point_name_not_indexed.py
-# #8488 scope 1: the context-enriched turn-embedding write path. Module-level
-# `embedded_only` (its subject is the embedded lane + the dense leg's on/off
-# behaviour), so a `core`-only registration would make the manifest green and
-# run NOTHING on a docker leg. Mirrored in tests/_embedded.TEST_NO_REDIRECT_STEMS.
-- test_context_enrich_8488.py
 # #13224: the cold-embedder write bound — `encode_for_row(bounded=True)`'s ceiling on the
 # WAIT (not on the vector), the replay-scope exemption that keeps `derived = replay(journal)`
 # deterministic across a cold rebuild, and the once-per-process cold-write report.
@@ -18102,13 +18098,6 @@ durations:
   test_ci_cancel_guard.py: 36.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 25.5
   test_ci_runner_label_coverage.py: 4.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.1
   test_container_reaper.py: 0.8  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
-  test_context_enrich_8488.py: 80.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 75.3
-  # #11739: a PR-ADDED row takes DEFAULT_FAST_WEIGHT (2.0) — the map's own
-  # rule (`test_a_file_the_fold_added_carries_the_flat_default_not_a_local_reading`),
-  # so this is NOT a hand-picked wall clock. The local reading is context only,
-  # not the weight: "33 passed in 6.46s" (33 cases from 22 `def test_`,
-  # embedded SDK fixture, this host, this head) — a later junit sweep re-cuts it.
-  test_11739_composed_embed_text.py: 2.7  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.4
   test_11739_composed_gate_probe.py: 0.1  # new in #12436; What the weight covers: SIX sha256 digests (three probe digests recomputed from the committed BYTES, three payload digests recomputed from each artifact's PARSED FIELDS plus its `rows_source`), three committed JSON artifacts parsed with their quoted figures asserted, BOTH README digest paragraphs (three `probe_sha256` and three `payload_sha256` quotations) checked per label, so a digest cannot land under another artifact's label (the payload half was unpinned until #12593's second review round — measured: swapping two payload digests left every case green), the probe-basename/row-source/encoder anchors checked, all three probes’ `--attest` refusal arms DRIVEN on temp copies of each artifact (exit 2 and the bytes untouched), including gate3’s no-`source` `ATTEST-REFUSED` arm and its `PROBE-READ` cache arm (malformed, not-a-row, empty, and a real cache all driven), plus gate3’s `PROBE-WRITE` guard driven behaviorally AND pinned by an AST walk that no write call site bypasses it (the source-scan version was defeatable by `Path.write_text`, then by a keyword-only `open(file=…)` — both measured green before the AST version), and one float-pair read from `tortoise.embeddings` (`NEAR_DUPLICATE_THRESHOLD`/`DEFAULT_THRESHOLD`; numpy only, no torch, no model, no key, no network, no DB); ⛔ Per this map's own rule, no TEST-FUNCTION, COLLECTED-CASE or PASS-COUNT figure is quoted here: each re-stales on the next case a review round adds (this row said "fourteen test functions (24 collected cases)" and was already wrong at two probes, and its "37 passed" line went stale the round a 38th case landed). `tools/ci_selection.py --integrity` is the authority and replaces this from junit once a push-to-main sweep includes it — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.2
   test_next_work.py: 6.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 6.5
   test_oauth_stray_code_refusal.py: 4.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 4.1

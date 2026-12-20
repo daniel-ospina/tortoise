@@ -1613,4 +1613,125 @@ describe('MapView', () => {
     rerender(<BusinessModelMap viewType="blueprint" blueprint={empty} includeEmpty />)
     expect(screen.getByText('Unpopulated reference map of core & installed packs')).toBeTruthy()
   })
+
+  test('renders the calm catching-up banner for degraded cache projection_status and hides it when healthy or omitted', async () => {
+    const goals = [
+      { id: 'g-proj-1', title: 'Goal Alpha', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+      { id: 'g-proj-2', title: 'Goal Beta', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+    ]
+    const fetchWithStatus = (projectionStatus) => vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals,
+          edges: [],
+          capabilities: { can_write: true },
+          ...(projectionStatus ? { projection_status: projectionStatus } : {}),
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      if (s.includes('/sense-making/model/blueprint')) {
+        return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    const degraded = render(
+      <MapView
+        orgId="org-proj"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchWithStatus({
+          healthy: false,
+          cache_degraded: true,
+          partial_cache: false,
+          reason: 'cache_fold_lag',
+        })}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Goal Alpha' })).toBeTruthy())
+    const banner = screen.getByRole('status')
+    expect(banner.textContent).toBe(
+      'Live graph view is catching up — recent changes are safely saved and will appear shortly.',
+    )
+    expect(banner.getAttribute('data-projection-status')).toBe('cache_degraded')
+    degraded.unmount()
+
+    const healthy = render(
+      <MapView
+        orgId="org-proj"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchWithStatus({
+          healthy: true,
+          cache_degraded: false,
+          partial_cache: false,
+          reason: null,
+        })}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Goal Alpha' })).toBeTruthy())
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(document.querySelector('[data-projection-status]')).toBeNull()
+    healthy.unmount()
+
+    render(
+      <MapView
+        orgId="org-proj"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchWithStatus(null)}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Goal Alpha' })).toBeTruthy())
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  test('renders the partial-cache working-memory banner when only partial_cache is true', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-part-1', title: 'Goal Alpha', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+            { id: 'g-part-2', title: 'Goal Beta', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          ],
+          edges: [],
+          capabilities: { can_write: true },
+          projection_status: {
+            healthy: false,
+            cache_degraded: false,
+            partial_cache: true,
+            reason: 'eviction_partial_cache',
+          },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      if (s.includes('/sense-making/model/blueprint')) {
+        return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      }
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-proj-part"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('article', { name: 'Goal Alpha' })).toBeTruthy())
+    const banner = screen.getByRole('status')
+    expect(banner.textContent).toBe(
+      'Showing active working memory — older archived items remain safely saved and will load on demand.',
+    )
+    expect(banner.getAttribute('data-projection-status')).toBe('partial_cache')
+  })
 })

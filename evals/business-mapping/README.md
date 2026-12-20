@@ -21,12 +21,14 @@ evals/                 the suite (the artefact of record — labels live here, n
   02-relations.json      30 items  which declared relation, which way, how many?
   03-constraints.json    25 items  do two statements conflict under a declared business rule?
   04-weakening.json       8 items  which part of an argument does an attacker attack?
+  05-spine-kind-precision.json  89 items  Business Spine kind hygiene (#16987)
 run_entities.py        mechanism A (two legs)
 run_relations.py       mechanism B (four legs)
 run_constraints.py     mechanism C (three legs)
 run_weaken.py          mechanism D (two legs)
 common.py              one Jev call shape, one scorer, two failure classes
 repeat.py              run the headline legs N times (Jev is not deterministic)
+score_spine_kind_precision.py  offline scorer for 05 (deterministic, no Jev key)
 score.py               aggregate table over everything under res/
 res/                   a RUN's output (written by the runners, not committed)
 ```
@@ -38,7 +40,20 @@ cd evals/business-mapping
 python3 run_entities.py && python3 run_relations.py \
   && python3 run_constraints.py && python3 run_weaken.py && python3 score.py
 python3 repeat.py 3          # variance, and which items flip
+uv run python evals/business-mapping/score_spine_kind_precision.py
 ```
+
+The `05` fixture and scorer are offline: they exercise
+`tortoise.spine_kind_hygiene.apply_spine_kind_hygiene` directly (zero LLM calls,
+zero keys) and exit 0 only when Business Spine false positives are 0% and
+positive-entity recall is 100%. `--core-only` grades against the core-only
+universe (the `dev` pack's `dev:code` is absent): code symbols must drop as
+`code_symbol_no_declared_kind` — never minted into a Business Spine kind and
+never into a kind the universe does not declare. The `session_phrase` items
+carry `want_action: "defer"`: a deictic phrase (`"the pause fix"`) is a
+semantic judgment the deterministic guard must not make (three review rounds
+measured its over-drop), so they are excluded from this scorer's pass/fail and
+kept in the fixture for #16175's extractor optimization loop / #15903.
 
 Requires `~/.pi/agent/jev-config.json` (endpoint, model, key) and `PyYAML`. `run_relations.py` reads
 `packs/*/manifest.yaml` from the Tortoise checkout — set `TORTOISE_REPO` to point it elsewhere.

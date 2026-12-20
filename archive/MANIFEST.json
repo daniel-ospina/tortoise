@@ -196,6 +196,44 @@
       ]
     },
     {
+      "kind": "module",
+      "symbol": "tortoise.context_enrich",
+      "batch": "retire-embed-flags-11739",
+      "reason": "Retired dead experimental TORTOISE_CONTEXT_ENRICH write-path hook (#10523/#8488)",
+      "file": "archive/modules/retire-embed-flags-11739/tortoise/context_enrich.py",
+      "archived_from": "tortoise/context_enrich.py",
+      "archived_at": "68ac74903bec28519ce7c4777afeef2c79f2f22d",
+      "sources": [
+        "tortoise/context_enrich.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/context_enrich.py",
+          "node": null,
+          "sha256": "675ec877226fec3cf02c336661f8f8e6608c87e6b3f39cad1813bff54198fdd0"
+        }
+      ]
+    },
+    {
+      "kind": "module",
+      "symbol": "tortoise.embed_compose",
+      "batch": "retire-embed-flags-11739",
+      "reason": "Retired rejected TORTOISE_COMPOSED_EMBED_TEXT experiment \u2014 all 4 designs failed live 15,008-Point gate (#11739/#12436)",
+      "file": "archive/modules/retire-embed-flags-11739/tortoise/embed_compose.py",
+      "archived_from": "tortoise/embed_compose.py",
+      "archived_at": "cca42fa5999141616d3b32ab85018bbc8487a593",
+      "sources": [
+        "tortoise/embed_compose.py"
+      ],
+      "blocks": [
+        {
+          "path": "tortoise/embed_compose.py",
+          "node": null,
+          "sha256": "b70586700cfce7869668197f55dfdee929a8038238cad417f0270aac6aa3ad30"
+        }
+      ]
+    },
+    {
       "kind": "sdk-method",
       "symbol": "annotate_ask_hits",
       "batch": "12901-sdk-final",

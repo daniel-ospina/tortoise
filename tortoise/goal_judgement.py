@@ -1355,6 +1355,30 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | Decimal | None, str
     return None, unit
 
 
+_INDICATOR_ANCHOR_PRECEDENCE: tuple[str, ...] = (
+    "Object", "Point", "Subject", "Event", "Source",
+)
+
+
+def _indicator_anchor_label(g: Any, indicator_id: str) -> str | None:
+    """Resolve an indicator node's indexed layer label for anchored queries."""
+    if not indicator_id:
+        return None
+    arms = [
+        f"MATCH (o:{label} {{id: $indicator}}) RETURN labels(o) AS labels LIMIT 1"
+        for label in _INDICATOR_ANCHOR_PRECEDENCE
+    ]
+    rows = g.ro_query(" UNION ".join(arms), params={"indicator": indicator_id}).result_set
+    found: set[str] = set()
+    for row in rows or ():
+        if row and row[0]:
+            found |= {str(x) for x in row[0]}
+    for label in _INDICATOR_ANCHOR_PRECEDENCE:
+        if label in found:
+            return label
+    return None
+
+
 def latest_readings(
     sdk: Any,
     indicator_id: str,
@@ -1410,26 +1434,14 @@ def latest_readings(
     vocabulary for a machine reading is a downstream wave (#11081), and this
     module must not become the thing that decides it.
 
-    ⛔ THE RESULT IS ONE INDICATOR'S READINGS; NO PLAN ARM IS ANCHORED ON IT. The
-    query is ``MATCH (e:Event)-[:aboutObject]->(o) WHERE o.id = $indicator``, and
-    ``(o)`` carries no label, so ``o.id`` cannot be index-anchored. MEASURED on
-    the lane with ``GRAPH.EXPLAIN`` (core ``42006``), the leaf depends on whether
-    an ``eventKind`` predicate is present — and NONE of the three is a bounded
-    subgraph:
-
-    * PAGE arm, either way: ``Node By Label and ID Scan | (e:Event)`` — the
-      ``id(e) >= $cursor`` predicate anchors the label, then ``o.id`` is filtered.
-    * ``count(e)`` guard WITH a kind: ``Node By Label Scan | (e:Event)``.
-    * ``count(e)`` guard WITHOUT a kind (``event_kind=None`` / ``""``):
-      ``All Node Scan | (o)`` → ``Conditional Traverse | (o)->(e:Event)`` — it
-      touches EVERY node in the graph, not only the ``:Event`` label.
-
-    So every page scans the whole ``:Event`` label, and the guard scans either
-    that label or the entire node set: the cost above is per PAGE, not per
-    page-worth-of-rows, and an ``event_kind=None`` caller pays the worst arm.
-    Fixing that needs an anchored pattern (or an index the schema cannot express
-    for an unlabelled ``(o)``) and is filed as **#12351**; the correctness fix in
-    this function does not depend on it.
+    THE INDICATOR ANCHOR IS LABEL-INDEXED. The reading query resolves the
+    indicator's layer label first (``_indicator_anchor_label``, indexed per
+    label) and then anchors ``(o:Label {id: $indicator}) WITH o MATCH
+    (e:Event)-[:aboutObject]->(o)``, so both the page and count arms traverse
+    from an indexed single node instead of scanning the whole ``:Event`` label or
+    the entire node set (the #12351 residual on the old unlabelled pattern).
+    An indicator whose label is outside the indexed set keeps the old
+    unlabelled fallback query.
 
     The rows are fetched by KEYSET PAGES on ``id(e)`` (see
     :data:`_READINGS_PAGE_SIZE`) rather than in one query, so a server-side
@@ -1497,19 +1509,18 @@ def latest_readings(
         partial set is the defect this guard exists to prevent, and #4515's
         incident is that it used to be silent.
     """
-    where = "MATCH (e:Event)-[:aboutObject]->(o) WHERE o.id = $indicator"
     params: dict[str, Any] = {
         "indicator": indicator_id,
         # #15910: a superseded (or otherwise terminal) reading must not be
         # served as the current one — the shared terminal vocabulary.
         "terminal": sorted(_TERMINAL_EXCLUDED_STATUSES),
     }
-    where += (
+    where_clauses = (
         " AND (e.status IS NULL OR NOT (e.status IN $terminal))"
         " AND (e.supersededBy IS NULL OR e.supersededBy = '')"
     )
     if event_kind:
-        where += " AND coalesce(e.eventKind, '') = $kind"
+        where_clauses += " AND e.eventKind = $kind"
         params["kind"] = event_kind
     # ⛔ NO INSTANT-ORDERED CUT HERE (#12322). A cut ordered by the stored string
     # keeps rows by BYTE rank, and that string is not the instant (see
@@ -1580,13 +1591,6 @@ def latest_readings(
     # No Python de-duplication is layered on top on purpose: keyed on
     # `reading_id` it could DROP a distinct reading that legitimately shares an
     # `e.id`.
-    cypher = (
-        f"{where} AND id(e) >= $cursor "
-        "RETURN id(e), coalesce(e.id, e.eventId), e.value, e.unit, e.startedAt, e.createdAt, "
-        "       e.amountMinor, e.minorUnitExponent, e.currency, e.basisPoints, "
-        "       e.quantityMinor, e.quantityExponent, e.supersedesEventId "
-        "ORDER BY id(e) LIMIT $batch"
-    )
     if limit < 0:
         raise ValueError(
             f"limit must be a non-negative cap, got {limit!r} — a negative slice "
@@ -1608,6 +1612,22 @@ def latest_readings(
             "page had been truncated"
         )
     g = sdk._get_proj().g
+    anchor_label = _indicator_anchor_label(g, indicator_id)
+    anchor = (
+        f"MATCH (o:{anchor_label} {{id: $indicator}}) WITH o "
+        if anchor_label else ""
+    )
+    where = (
+        f"{anchor}MATCH (e:Event)-[:aboutObject]->(o) "
+        f"WHERE o.id = $indicator{where_clauses}"
+    )
+    cypher = (
+        f"{where} AND id(e) >= $cursor "
+        "RETURN id(e), coalesce(e.id, e.eventId), e.value, e.unit, e.startedAt, e.createdAt, "
+        "       e.amountMinor, e.minorUnitExponent, e.currency, e.basisPoints, "
+        "       e.quantityMinor, e.quantityExponent, e.supersedesEventId "
+        "ORDER BY id(e) LIMIT $batch"
+    )
     # ⛔ THE INDEPENDENT COUNT, and it must be an AGGREGATE: #4515's incident is
     # a truncated page set that reported nothing, and `tools/turn_parity_census.py`
     # names the consequence ("silence, not an error"). One row, so a result-set
@@ -1683,7 +1703,7 @@ def latest_readings(
     if rows:
         expected_sup = int(
             g.ro_query(
-                "MATCH (s:Event)-[:aboutObject]->(o) "
+                f"{anchor}MATCH (s:Event)-[:aboutObject]->(o) "
                 "WHERE o.id = $indicator "
                 "AND s.supersedesEventId IS NOT NULL "
                 "AND s.supersedesEventId <> '' "
@@ -1693,7 +1713,7 @@ def latest_readings(
         )
         if expected_sup > 0:
             supersedes_cypher = (
-                "MATCH (s:Event)-[:aboutObject]->(o) "
+                f"{anchor}MATCH (s:Event)-[:aboutObject]->(o) "
                 "WHERE o.id = $indicator "
                 "AND s.supersedesEventId IS NOT NULL "
                 "AND s.supersedesEventId <> '' "
