@@ -7089,6 +7089,10 @@ def fast_matrix_include(shards: list[dict], routing: str | None = None) -> dict:
     including `routing=None`, which reads `CI_SHARD_ROUTING` from the
     environment) gives EVERY row `SHARD_RUNNER_HOSTED` — main's label, main's
     behaviour. See the block above the constants for why the default is off.
+    ⛔ Under `pool-split`, `include` is NO LONGER in `shards` order: hosted-label
+    rows are emitted before pool-only rows (#15293), so consumers must NOT pair
+    `include[i]` with `shards[i]` by index — match by `half` (`--emit-push-matrix`
+    and `--split` publish both lists in one object).
     """
     mode = resolve_shard_routing(
         os.environ.get(SHARD_ROUTING_ENV) if routing is None else routing)
@@ -7134,6 +7138,18 @@ def fast_matrix_include(shards: list[dict], routing: str | None = None) -> dict:
             "runner": row_runner if is_producer else resolve_fold_runner(
                 labels, row_runner, fold_declaration, warn=(i == 0)),
         })
+    # #15293: under `pool-split`, emit the hosted-label rows BEFORE the pool-only
+    # rows. GitHub creates matrix jobs in list order and admits the first
+    # `strategy.max-parallel` rows of that order; a pool-only leg that cannot get a
+    # runner still holds its window slot (measured 2026-12-10: three pool legs filled
+    # a three-wide window and every later `ubuntu-latest` leg sat queued while hosted
+    # capacity was idle). Ordering the answerable class first means a saturated pool
+    # can delay only its own rows, never the hosted rows behind them. Stable, so the
+    # relative shard order inside each class is unchanged; the default mode is not
+    # sorted at all and stays byte-identical to main's.
+    if mode == SHARD_ROUTING_POOL_SPLIT:
+        pool_only = json.dumps(SHARD_RUNNER_X64)
+        include.sort(key=lambda row: row["runner"] == pool_only)
     return {"include": include}
 
 
