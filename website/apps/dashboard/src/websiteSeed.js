@@ -22,7 +22,7 @@ const DEFAULT_ERROR = 'We could not map that website right now. Try again, or sk
 export function normalizeWebsiteUrl(raw) {
   const value = String(raw ?? '').trim()
   if (!value) return ''
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(value)) return value
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(value)) return value
   return `https://${value}`
 }
 

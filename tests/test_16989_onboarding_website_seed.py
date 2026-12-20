@@ -875,6 +875,51 @@ def test_visibility_filter_keeps_full_counts_past_preview_cap():
     assert len(filtered["entities"]) == 25
 
 
+def test_poll_visibility_filter_uses_full_entity_buckets(seed_client, monkeypatch):
+    import tortoise.sense_making_routes as smr
+
+    client, _org_state = seed_client
+    job_id = "job-vis-full"
+    result = {
+        "seeded_pages": [{"url": "https://example.com/"}],
+        "entities": [
+            {"id": f"e{i}", "bucket": "products", "name": f"E{i}"}
+            for i in range(25)
+        ],
+        "counts": {
+            "products": 30, "segments": 0, "pain_points": 0,
+            "features": 0, "other": 0, "total_entities": 30,
+        },
+        "warnings": [],
+        "spine_path": "/map/spine",
+    }
+    seed_routes._WEBSITE_SEED_JOBS[job_id] = {
+        "job_id": job_id,
+        "org_id": "team-seed-001",
+        "graph_id": None,
+        "graph_namespace": "team-seed-001",
+        "status": "completed",
+        "created_at": time.time(),
+        "result": result,
+        "entity_buckets": {f"e{i}": "products" for i in range(30)},
+        "error": None,
+        "code": None,
+        "status_code": None,
+    }
+
+    class _Policy:
+        allowed_ids = frozenset(f"e{i}" for i in range(29))
+
+        def allows_node(self, entity_id):
+            return entity_id in self.allowed_ids
+
+    monkeypatch.setattr(smr, "_resolve_read_visibility", lambda _org: _Policy())
+    res = client.get(f"/v1/onboarding/seed-website/{job_id}")
+    assert res.status_code == 200
+    body = res.json()["result"]
+    assert body["counts"]["total_entities"] == 29
+
+
 def test_cohort_cost_cap_refusal_is_402_quota_exceeded(seed_client, monkeypatch):
     """A cohort spend-cap refusal is the calm 402 limit notice, not a 500."""
     client, _org_state = seed_client
