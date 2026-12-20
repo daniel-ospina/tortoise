@@ -57,7 +57,7 @@ def test_shipped_catalog_is_acyclic_clean_and_owns_its_relations():
         deps = set(pack.depends_on)
         for rel in pack.relations:
             fk, tk = rel.get("fromKind"), rel.get("toKind")
-            if not (fk and tk) or rel.get("declarationOnly"):
+            if not (fk and tk):
                 continue
             end_ns = {v.split(":", 1)[0] if ":" in v else "core" for v in (fk, tk)}
             assert ns in end_ns, f"{ns}:{rel['predicate']} misplaced ({fk} -> {tk})"
@@ -227,6 +227,15 @@ def test_core_only_or_foreign_only_relation_in_pack_is_rejected(tmp_path):
                 "fromKind": "alpha:one",
                 "toKind": "beta:two",
             },
+            {
+                "predicate": "related",
+                "mechanism": "IMPL",
+                "semantics": "related",
+                "fromKind": "beta:two",
+                "toKind": "alpha:one",
+                "declarationOnly": True,
+                "declarationOnlyReason": "declared elsewhere",
+            },
         ],
     )
     reg = PackRegistry(str(packs))
@@ -234,3 +243,4 @@ def test_core_only_or_foreign_only_relation_in_pack_is_rejected(tmp_path):
     gamma_errs = reg.errors.get("gamma", [])
     assert any("core:risk -> core:goal" in m and "no kind owned by pack 'gamma'" in m for m in gamma_errs), reg.errors
     assert any("alpha:one -> beta:two" in m and "no kind owned by pack 'gamma'" in m for m in gamma_errs), reg.errors
+    assert any("relation 'related' (beta:two -> alpha:one) involves no kind owned by pack 'gamma'" in m for m in gamma_errs), reg.errors

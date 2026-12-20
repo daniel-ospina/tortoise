@@ -5078,7 +5078,7 @@ class PackRegistry:
                 pred = rel.get("predicate", "?")
                 fk = rel.get("fromKind", "")
                 tk = rel.get("toKind", "")
-                if fk and tk and not rel.get("declarationOnly"):
+                if fk and tk:
                     end_namespaces = {
                         (val.split(":", 1)[0] if ":" in val else "core")
                         for val in (fk, tk)

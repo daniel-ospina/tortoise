@@ -684,7 +684,10 @@ class TestClashRules:
             # NARROWING still holds — the co-selection is not the all-packs
             # fallback restored under another name.
             assert set(hit) != set(pack_kinds), (mention, "all-packs fallback")
-            assert "dev:issue" not in hit, (mention, sorted(hit))
+            # #17016's `pm:sprint → dev:issue` bridge legitimately pulls dev
+            # kinds for a pm-triggered mention; a relation-free leaf still
+            # proves the selection narrowed below the all-packs set.
+            assert "dev:technicalDebt" not in hit, (mention, sorted(hit))
 
         # …and the assertion above is not vacuous: the TRIGGER WORDS alone drop
         # the endpoint (the pre-#9733 head, i.e. the failing side) for every

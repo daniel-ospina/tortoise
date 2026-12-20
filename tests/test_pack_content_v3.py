@@ -421,11 +421,13 @@ class TestDevManifest:
             ("fixes", "dev:pullRequest", "dev:bug", "IMPL"),
             ("addresses", "dev:issue", "dev:incident", "IMPL"),
             ("addresses", "dev:pullRequest", "dev:issue", "IMPL"),
+            ("manifests", "dev:incident", "product-strategy:customerProblem", "IMPL"),
         } <= rels
 
     def test_problem_family_relations_ps(self, registry):
-        # the product-strategy half of the typed-edge delta, incl. the
-        # cross-pack bridge (a dev incident manifests a customer problem)
+        # the product-strategy half of the typed-edge delta. The cross-pack
+        # bridge (a dev incident manifests a customer problem) lives in the
+        # dependent `dev` pack per the #11656 ruling and is pinned above.
         ps = registry.get_pack("product-strategy")
         # `r.get(...)`: the pack also carries DECLARATION-ONLY rows (old format,
         # `from`/`to`, no `mechanism` — `pm:onBoard`'s shape, and since #15195 the

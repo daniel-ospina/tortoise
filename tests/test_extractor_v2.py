@@ -8843,32 +8843,32 @@ class TestCompactReferenceClosure:
         The filing asked for the dependency route and assumed "only `portfolio`
         declares `depends_on` today". Measured at this head that premise is
         stale — `dev: [product-strategy, pm]`, `marketing: [product-strategy]`,
-        `product-strategy: [dev]` and `portfolio: [venture]` all declare one,
-        and `dev` ↔ `product-strategy` is a CYCLE. Transitive namespace
-        closure would therefore collapse the narrowing compact mode exists for:
-        every `dev:` story would pull dev+product-strategy+pm (31 of the 50
-        shipped kinds), and a `marketing:` story would pull
-        dev+marketing+pm+product-strategy (37 of the 50).
+        `finance: [product-strategy]`, `gtm: [product-strategy, finance]`,
+        `pm: [product-strategy]` and `portfolio: [venture]` all declare one.
+        Transitive namespace closure would collapse the narrowing compact mode
+        exists for, so the closure follows declared reference edges instead.
 
         Pinned so a later "generalise it" change is visible rather than silent:
-        the `pm:` kinds are referenced by NO selected pack's endpoint (they are
-        reachable only through `dev`'s `depends_on`, which the reference closure
-        does NOT follow), so their absence is a stated cost of the narrowing, not
-        a dangling reference. `marketing:` is the opposite after #16667: it IS
-        reachable through the declared reference edges
-        (`marketing:campaign`/`marketing:content` → `product-strategy:feature`;
-        the reference map is UNDIRECTED, so reaching `product-strategy:feature`
-        pulls them), so the closure pulls it — asserted below as the positive
-        counterpart. If either side starts failing, the decision moved — update
-        it here and in `_select_pack_kinds`' docstring rather than deleting the
-        test.
+        a reference edge pulls the partner kinds it names — after #16667
+        `marketing:` is reachable through `marketing:campaign`/
+        `marketing:content` → `product-strategy:feature` (the reference map is
+        UNDIRECTED), and after #17016 `pm:` is reachable through the
+        `dev:partOfSprint` bridge (`pm:sprint → dev:issue`). `venture:`/
+        `portfolio:` stay out because NO selected pack's endpoint references
+        them, which is the narrowing this test pins. If either side starts
+        failing, the decision moved — update it here and in
+        `_select_pack_kinds`' docstring rather than deleting the test.
         """
         m = v2.build_master_list()
         hit = v2._select_pack_kinds(
             "deploy the hotfix and fix the CI test failure",
             m["pack_kinds"], m["pack_refs"])
         assert "dev:issue" in hit
-        assert not [k for k in hit if k.startswith("pm:")], list(hit)
+        # #17016: `dev:partOfSprint` (pm:sprint → dev:issue) is a declared
+        # reference edge, so the closure pulls the pm kinds it names.
+        assert {k for k in hit if k.startswith("pm:")} == {
+            "pm:card", "pm:sprint"}, list(hit)
+        assert not [k for k in hit if k.startswith(("venture:", "portfolio:"))], list(hit)
         # #16667: the reference closure now REACHES `marketing` — the
         # `marketing:campaign`/`marketing:content` → `product-strategy:feature`
         # bridges are declared edges (the reference map is UNDIRECTED), so a
