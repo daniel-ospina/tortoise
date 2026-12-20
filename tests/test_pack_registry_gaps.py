@@ -1374,13 +1374,23 @@ class TestCrossPackRefs:
     def test_valid_cross_pack_ref_no_error(self, tmp_path):
         """dev:issue → product-strategy:feature (both exist) → no error."""
         d = str(tmp_path / "packs")
-        # Pack 1: dev
+        # Pack 1: dev (declares dependency on product-strategy for its cross-pack relation)
         os.makedirs(f"{d}/dev", exist_ok=True)
         with open(f"{d}/dev/manifest.yaml", "w") as f:
             yaml.dump({
                 "namespace": "dev",
                 "name": "Development",
-                "ontology": {"extends": "core", "objectKinds": ["issue"]},
+                "depends_on": ["product-strategy"],
+                "ontology": {
+                    "extends": "core",
+                    "objectKinds": ["issue"],
+                    "relations": [{
+                        "predicate": "addresses",
+                        "fromKind": "dev:issue",
+                        "toKind": "product-strategy:feature",
+                        "mechanism": "IMPL",
+                    }],
+                },
             }, f)
         # Pack 2: product-strategy
         os.makedirs(f"{d}/product-strategy", exist_ok=True)
@@ -1390,33 +1400,10 @@ class TestCrossPackRefs:
                 "name": "Product Strategy",
                 "ontology": {"extends": "core", "objectKinds": ["feature"]},
             }, f)
-        # Pack 3: cross-pack relation
-        os.makedirs(f"{d}/relations", exist_ok=True)
-        with open(f"{d}/relations/manifest.yaml", "w") as f:
-            yaml.dump({
-                "namespace": "relations",
-                "name": "Relations Test",
-                "ontology": {
-                    "extends": "core",
-                    "objectKinds": ["link"],
-                    "relations": [{
-                        "predicate": "addresses",
-                        "fromKind": "dev:issue",
-                        "toKind": "product-strategy:feature",
-                        "mechanism": "IMPL",
-                    }],
-                },
-            }, f)
         registry = PackRegistry(d)
         loaded = registry.load_all()
-        assert loaded == 3
-        # No cross-pack resolution errors
-        cross_ref_errors = [
-            err for ns, errs in registry.errors.items()
-            for err in errs if "does not resolve" in err
-        ]
-        assert cross_ref_errors == [], \
-            f"Unexpected cross-pack ref errors: {cross_ref_errors}"
+        assert loaded == 2
+        assert registry.errors == {}, f"Unexpected cross-pack ref errors: {registry.errors}"
 
     def test_relation_near_misses_unresolvable_target_error(self, tmp_path):
         """A nearMisses target that is no predicate and no semantics → error."""

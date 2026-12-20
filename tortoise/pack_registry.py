@@ -532,6 +532,16 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
         "cardinality": "one_to_many",
         "extractable": True,
     },
+    # Core risk-to-goal relationship (moved from product-strategy pack)
+    {
+        "predicate": "related",
+        "mechanism": "IMPL",
+        "semantics": "related",
+        "fromKind": "core:risk",
+        "toKind": "core:goal",
+        "cardinality": "many_to_many",
+        "extractable": True,
+    },
 )
 
 
@@ -4985,10 +4995,58 @@ class PackRegistry:
             )
 
         # Check every relation's fromKind/toKind
+        # Also validate acyclic depends_on DAG, declared cross-pack depends_on,
+        # and pack ownership (at least one endpoint belongs to the declaring pack).
+        visiting: set[str] = set()
+        visited: set[str] = set()
+
+        def _check_dep_cycle(node: str, trail: list[str]) -> None:
+            if node in visited:
+                return
+            if node in visiting:
+                cycle = " -> ".join([*trail[trail.index(node):], node])
+                self.errors.setdefault(node, []).append(
+                    f"depends_on: circular pack dependency detected ({cycle}) — "
+                    f"move cross-pack relations into the dependent pack so "
+                    f"depends_on stays acyclic"
+                )
+                return
+            visiting.add(node)
+            pack_obj = self.packs.get(node)
+            if pack_obj is not None:
+                for dep in pack_obj.depends_on:
+                    if dep in self.packs:
+                        _check_dep_cycle(dep, [*trail, node])
+            visiting.remove(node)
+            visited.add(node)
+
+        for _ns in sorted(self.packs):
+            _check_dep_cycle(_ns, [])
+
         for ns, pack in self.packs.items():
             rel_pack_kinds = self._pack_kind_set(pack)
+            declared_deps = {str(d).strip() for d in (pack.depends_on or []) if str(d).strip()}
             for rel in pack.relations:
                 pred = rel.get("predicate", "?")
+                fk = rel.get("fromKind", "")
+                tk = rel.get("toKind", "")
+                if fk and tk and not rel.get("declarationOnly"):
+                    end_namespaces = {
+                        (val.split(":", 1)[0] if ":" in val else "core")
+                        for val in (fk, tk)
+                    }
+                    if ns not in end_namespaces:
+                        self.errors.setdefault(ns, []).append(
+                            f"relation '{pred}' ({fk} -> {tk}) involves no kind owned by "
+                            f"pack '{ns}' — Core <-> Core relations belong in "
+                            f"CORE_RELATIONS; foreign relations belong in their owning pack"
+                        )
+                    for ref_ns in sorted(end_namespaces):
+                        if ref_ns not in (ns, "core") and ref_ns in loaded and ref_ns not in declared_deps:
+                            self.errors.setdefault(ns, []).append(
+                                f"relation '{pred}' ({fk} -> {tk}) references pack "
+                                f"'{ref_ns}' without declaring '{ref_ns}' in depends_on"
+                            )
                 for direction in ("fromKind", "toKind"):
                     kind_val = rel.get(direction, "")
                     if not kind_val:

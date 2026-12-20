@@ -67,4 +67,5 @@ extraction:
   - document
 connectors: []
 tools: []
-depends_on: []
+depends_on:
+- product-strategy

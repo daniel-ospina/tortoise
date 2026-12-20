@@ -219,9 +219,9 @@ def test_compact_render_selects_granularity_by_the_matched_namespace():
         for line in rendered.splitlines()
         if line.startswith("- ") and " — Durable:" in line
     }
-    # dev and marketing are closure partners now that finance/product-strategy/
-    # core:risk bridges connect them; portfolio and venture are not.
-    assert headers == {"finance", "gtm", "product-strategy", "dev", "marketing"}, headers
+    # dev, marketing, and pm are closure partners now that finance/product-strategy/
+    # pm/dev bridges connect them; portfolio and venture are not.
+    assert headers == {"finance", "gtm", "product-strategy", "dev", "marketing", "pm"}, headers
     assert "portfolio" not in headers and "venture" not in headers
 
     gtm_story = "The sales deal closed after the ideal customer profile review"
@@ -231,11 +231,11 @@ def test_compact_render_selects_granularity_by_the_matched_namespace():
         for line in gtm_rendered.splitlines()
         if line.startswith("- ") and " — Durable:" in line
     }
-    assert gtm_headers == {"finance", "gtm", "product-strategy", "dev", "marketing"}, gtm_headers
+    assert gtm_headers == {"finance", "gtm", "product-strategy", "dev", "marketing", "pm"}, gtm_headers
 
-    # #16976's manifest bridges widened both stories to the same five closure
-    # packs; namespace SELECTION is still distinguishable by the pack kinds each
-    # story carries (finance does not pull gtm's ICP; gtm does).
+    # #16976's manifest bridges and cross-pack pm/dev bridges widened both stories
+    # to the same six closure packs; namespace SELECTION is still distinguishable
+    # by the pack kinds each story carries (finance does not pull gtm's ICP; gtm does).
     def _pack_kind_keys(rendered: str) -> set[str]:
         keys: set[str] = set()
         in_pack = False

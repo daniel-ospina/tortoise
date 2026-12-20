@@ -165,6 +165,27 @@ ontology:
     toKind: Subject
     cardinality: many_to_one
     extractable: true
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: pm:card
+    toKind: product-strategy:feature
+    cardinality: many_to_many
+    extractable: true
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: pm:card
+    toKind: product-strategy:requirement
+    cardinality: many_to_many
+    extractable: true
+  - predicate: addresses
+    mechanism: IMPL
+    semantics: addresses
+    fromKind: pm:sprint
+    toKind: core:goal
+    cardinality: many_to_many
+    extractable: true
   - predicate: onBoard
     from: Object
     to: Object
@@ -230,4 +251,5 @@ tools:
     boardId:
       type: string
       optional: true
-depends_on: []
+depends_on:
+- product-strategy
