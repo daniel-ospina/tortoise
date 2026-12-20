@@ -972,6 +972,7 @@ export function BusinessModelMap({
           selectedEdgeId={inspectedEdge?.id || inspectedEdge?._key || null}
           pickMode={pickMode}
           canWrite={canWrite && viewType !== 'blueprint'}
+          minInitialZoom={viewType === 'blueprint' ? 0.35 : undefined}
           onSelectEdge={handleEdgeSelect}
           onMitigateEdge={viewType !== 'blueprint' ? onMitigateEdge : null}
           onBackgroundClick={() => {

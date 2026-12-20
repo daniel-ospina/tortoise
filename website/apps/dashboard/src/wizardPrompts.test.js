@@ -451,3 +451,9 @@ test('#16016: the connect-step lede never calls Antigravity a connector', () => 
     'it still carries the fact that matters to a new user')
   assert.ok(!/[–—]/.test(WIZARD_LEDE.oauthFirst), 'the new sentence uses no em dash')
 })
+
+test('verifyWithOrgPrompt without orgId does not repeat "stop without writing"', () => {
+  const text = wizardPromptText('claude', 2, KEY, 'included')
+  assert.doesNotMatch(text, /stop without writing\.\s*stop without writing/i)
+  assert.match(text, /before writing anything, ask me to confirm/i)
+})
