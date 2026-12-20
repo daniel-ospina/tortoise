@@ -1150,8 +1150,8 @@ docker, no `uv`, no pytest, no DB, and they make no network calls themselves. So
 
 It does **NOT** discharge the proof list on the CANARY (docker / image pull / `uv sync` / a real test
 file green) — but that list is no longer met only by hope: it is MEASURED GREEN on pool hardware at
-the job class the required legs run in, and required legs ARE on the pool (the split is engaged), so
-"no required leg is pinned to the pool" was true when written and is FALSE now — see the EOF record.
+the job class the required legs run in. The 2026-11-18 pool-split engagement that pinned required legs
+is itself restored to `hosted-only` (2026-12-20), so "no required leg is pinned to the pool" holds again — see the EOF record.
 
 Two further facts measured on the canary, so the next author copies the right premise:
 
