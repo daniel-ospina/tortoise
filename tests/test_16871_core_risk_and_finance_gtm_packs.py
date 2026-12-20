@@ -233,6 +233,29 @@ def test_compact_render_selects_granularity_by_the_matched_namespace():
     }
     assert gtm_headers == {"finance", "gtm", "product-strategy", "dev", "marketing"}, gtm_headers
 
+    # #16976's manifest bridges widened both stories to the same five closure
+    # packs; namespace SELECTION is still distinguishable by the pack kinds each
+    # story carries (finance does not pull gtm's ICP; gtm does).
+    def _pack_kind_keys(rendered: str) -> set[str]:
+        keys: set[str] = set()
+        in_pack = False
+        for line in rendered.splitlines():
+            if line.strip() == "PACK KINDS":
+                in_pack = True
+                continue
+            if in_pack:
+                if not line.startswith("- "):
+                    break
+                keys.add(line[2:].split(" — ")[0])
+        return keys
+
+    finance_kinds = _pack_kind_keys(rendered)
+    gtm_kinds = _pack_kind_keys(gtm_rendered)
+    assert "finance:revenueStream" in finance_kinds, finance_kinds
+    assert "gtm:icp" not in finance_kinds, finance_kinds
+    assert {"gtm:deal", "gtm:icp"} <= gtm_kinds, gtm_kinds
+    assert finance_kinds != gtm_kinds
+
 
 def test_promoted_kind_keeps_legacy_rows_readable_and_extractor_vocab_wide():
     """Existing `dev:risk` rows stay readable (spelling + retired Concept id)
