@@ -72,7 +72,9 @@ that *something* in the batch WAS typed. If the declarations cannot be read, or
 if NOT ONE entity in the batch carries a declared concept kind, then the premise
 is absent and the test says nothing about the ENTITY layer — it returns every
 entity unchanged and records the reason; when there is nothing else to decide it
-also records ``applied: False`` and the capture lands as it would have. That is
+also records ``applied: False`` and the capture lands as it would have. A
+kind-hygiene drop is a SHAPE verdict (no vocabulary consulted), so it lands even
+on that arm: the rows it names are removed, the rest are kept. That is
 the fail-open direction every gate in this repo
 takes, and here it is also the non-destructive one: a gate that cannot
 distinguish "untyped garbage" from "this box's kind vocabulary did not load"
@@ -109,6 +111,8 @@ import re
 import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
+
+from .spine_kind_hygiene import apply_spine_kind_hygiene
 
 logger = logging.getLogger(__name__)
 
@@ -1498,6 +1502,8 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         # into `demoted`'s total without its own name.
         "ungrounded_entity": 0, "minutiae_entity": 0,
         "claim_shaped_entity": 0,
+        "bare_kind_echo": 0, "bare_ticket_ref": 0,
+        "code_symbol_no_declared_kind": 0, "reclassified_code_symbol": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
         "standalone_minutiae_events": 0,
@@ -1515,8 +1521,10 @@ def _demoted_entity(
     """One demoted mention — quote, source, what it supports, and WHY.
 
     The ``verdict`` is the class (``not_typed`` / ``not_declared`` /
-    ``ungrounded_entity`` / ``standalone_minutiae``); ``reason`` is the tier that
-    decided it, so a reader never has to re-run the check to know which.
+    ``ungrounded_entity`` / ``standalone_minutiae`` / the kind-hygiene drop
+    reasons ``bare_kind_echo`` / ``bare_ticket_ref`` /
+    ``code_symbol_no_declared_kind``); ``reason`` is the tier that decided it,
+    so a reader never has to re-run the check to know which.
     """
     name = str(entity.get("name") or "").strip()
     quote = ""
@@ -1695,7 +1703,9 @@ def admission_test(
                                 source, supports, _full_content} ],
           "stats":           {entities, admitted, entities_demoted, not_typed,
                               not_declared, ungrounded_entity, minutiae_entity,
-                              claim_shaped_entity,
+                              claim_shaped_entity, bare_kind_echo,
+                              bare_ticket_ref, code_symbol_no_declared_kind,
+                              reclassified_code_symbol,
                               points, points_admitted, points_demoted,
                               ungrounded_quote, standalone_minutiae_points,
                               standalone_minutiae_events,
@@ -1714,8 +1724,9 @@ def admission_test(
     ⛔ **Scoped abstention.** An unreadable universe or an unreadable pack catalog
     → the premise is absent, so every layer is kept and ``applied`` is ``False``.
     A batch where NOT ONE entity types into a declared kind → the ENTITY layer is
-    kept (no entity demotions) while the claim/event decisions already taken
-    STAND; ``applied`` is ``False`` only when there were none. But a positive
+    kept (no kind-based entity demotions; shape-hygiene drops still land) while
+    the claim/event decisions already taken STAND; ``applied`` is ``False`` only
+    when there were none. But a positive
     grounding/telemetry finding is evidence, not uncertainty: the test never
     abstains to suppress ``ungrounded_entity`` / ``ungrounded_quote`` /
     ``standalone_minutiae``.
@@ -1770,9 +1781,21 @@ def admission_test(
     # ── entities second ──
     admitted: list[Mapping] = []
     demoted_entities: list[tuple[Mapping, str, str]] = []
+    hygiene_drops: list[tuple[Mapping, str, str]] = []
+    _hygiene_dropped: set[int] = set()
     declared_count = 0
     _core_kinds = _core_concept_kinds()
-    for entity in rows:
+    for _idx, entity in enumerate(rows):
+        hygiene_action, hygiene_kind, hygiene_reason = apply_spine_kind_hygiene(
+            entity.get("name"), entity.get("kind"), universe=universe)
+        if hygiene_action == "drop":
+            hygiene_drops.append((entity, hygiene_reason, hygiene_reason))
+            stats[hygiene_reason] = stats.get(hygiene_reason, 0) + 1
+            _hygiene_dropped.add(_idx)
+            continue
+        if hygiene_action == "reclassify":
+            entity = {**entity, "kind": hygiene_kind}
+            stats["reclassified_code_symbol"] += 1
         kind_verdict = classify_kind(entity.get("kind"), universe)
         if kind_verdict != DECLARED:
             demoted_entities.append((entity, kind_verdict, kind_verdict))
@@ -1819,7 +1842,9 @@ def admission_test(
         # batch types into a declared kind. Either the vocabulary did not load
         # or the whole batch is untyped, and from here the two are
         # indistinguishable — so the ENTITY layer is kept whole instead of being
-        # deleted.
+        # deleted. A kind-hygiene DROP is a shape verdict, not a kind verdict
+        # (no vocabulary was consulted), so it stands on its own; only the
+        # rows hygiene left alone are kept.
         # ⛔ ENTITY LAYER ONLY, and the flag that used to decide this was the
         # bug: it was seeded from the CLAIM demotion list, so ONE unrelated
         # ungrounded claim turned this abstention into "every mention demoted,
@@ -1830,20 +1855,31 @@ def admission_test(
         # grounding/telemetry finding by abstaining — which the module docstring
         # forbids. The claim/event decisions were taken against a raw source that
         # IS present, so they stand.
-        stats["abstained"] = (
-            "not one entity in this batch types into a declared kind")
-        warnings.append(
-            "admission test abstained: no entity in this batch carried a "
-            "declared concept kind, which is indistinguishable from an "
-            "unreadable kind vocabulary — every entity was kept (the claim/"
-            "event layer's own decisions stand, they were judged against a "
-            "present source)")
-        if not demoted_items:
+        admitted = [e for i, e in enumerate(rows) if i not in _hygiene_dropped]
+        demoted_entities = []
+        if admitted:
+            stats["abstained"] = (
+                "not one entity in this batch types into a declared kind")
+            _kept_note = (
+                "every other entity was kept" if hygiene_drops
+                else "every entity was kept"
+            )
+            warnings.append(
+                "admission test abstained: no entity in this batch carried a "
+                "declared concept kind, which is indistinguishable from an "
+                "unreadable kind vocabulary — " + _kept_note + " (the claim/"
+                "event layer's own decisions stand, they were judged against a "
+                "present source)")
+        elif hygiene_drops:
+            warnings.append(
+                "admission test: every entity in this batch was a shape-noise "
+                "mention (bare ticket ref / bare kind echo / code symbol with "
+                "no declared code kind); none kept")
+        if not demoted_items and not hygiene_drops:
             return _keep_all(rows, raw_points, raw_events, stats,
                              abstained=stats["abstained"], warnings=warnings)
-        admitted = list(rows)
-        demoted_entities = []
 
+    demoted_entities = demoted_entities + hygiene_drops
     for _entity, verdict, _reason in demoted_entities:
         if verdict == NOT_TYPED:
             stats["not_typed"] += 1
