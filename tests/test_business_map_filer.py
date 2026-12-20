@@ -4811,8 +4811,8 @@ def test_shipped_vocab_reads_skos_concepts_and_validates_business_map():
     assert "product-strategy:competitor" in vocab["subject"]
     assert "product-strategy:competitor" not in vocab["object"]
     # The registry's own projection rules: `storeAs: claim` is a Point kind,
-    # and a `core:` customization is not a pack object kind.
+    # and a `core:` customization is not re-emitted as a pack-prefixed object kind.
     assert "dev:technicalDebt" not in vocab["object"]
-    assert "core:workflow" not in vocab["object"]
+    assert "product-strategy:workflow" not in vocab["object"]
     assert filer.CLEAN_GRAPH == "org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035"
     assert filer.validate(filer.load_map()) == []

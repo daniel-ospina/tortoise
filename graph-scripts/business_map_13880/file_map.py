@@ -1345,7 +1345,7 @@ def write_map(doc: dict) -> int:
         mark(item_marker("subjects", s))
         print(f"  subject  {s['name']:<34} -> {ids[s['ref']]}")
 
-    # 2. Objects — products, competitors, programmes, goals, standards.
+    # 2. Objects — products, markets, programmes, goals, standards.
     #    The lifecycle `status` is a tenant PROP, not a parameter of this door
     #    (`tortoise_create_object(name, objectKind, props, goalState)`);
     #    `goalState` is the one object field the surface names explicitly.
