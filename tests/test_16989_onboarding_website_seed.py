@@ -1079,3 +1079,16 @@ def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, mo
     assert result["counts"]["total_entities"] == 0
     assert any("could not map all of its details yet" in w for w in result["warnings"])
 
+
+def test_effective_seed_limits_fail_closed_on_malformed_env(monkeypatch):
+    monkeypatch.delenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", raising=False)
+    monkeypatch.setenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "{not-json")
+    assert seed_routes._effective_seed_limits("org-a", {}) == {}
+    monkeypatch.setenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "[1, 2]")
+    assert seed_routes._effective_seed_limits("org-a", {}) == {}
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+    monkeypatch.setenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", "not-an-int")
+    assert seed_routes._effective_seed_limits("org-a", {})["max_extraction_tokens"] == 0
+    monkeypatch.setenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", "-5")
+    assert seed_routes._effective_seed_limits("org-a", {})["max_extraction_tokens"] == 0
+
