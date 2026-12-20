@@ -1166,3 +1166,31 @@ def test_effective_seed_limits_fail_closed_on_malformed_env(monkeypatch):
     monkeypatch.setenv("TORTOISE_WEBSITE_SEED_TOKEN_BUDGET", "-5")
     assert seed_routes._effective_seed_limits("org-a", {})["max_extraction_tokens"] == 0
 
+
+
+def test_ingest_quota_fault_propagates_instead_of_blaming_the_website():
+    """Quota/infra faults must reach the job error mapper, not become a page warning."""
+    from tortoise.quota import QuotaExceededError
+
+    class _QuotaSDK:
+        def _ingest_document_text(self, *_args, **_kwargs):
+            raise QuotaExceededError("cache fold denied")
+
+    class _PageValueSDK:
+        def _ingest_document_text(self, *_args, **_kwargs):
+            raise ValueError("text is too large")
+
+    page = (
+        seed.CrawledPageRef(url="https://example.com/"),
+        seed.ParsedPage("Acme", "Acme content.", ()),
+    )
+    with pytest.raises(QuotaExceededError):
+        seed.ingest_crawled_pages(_QuotaSDK(), [page])
+    with pytest.raises(seed.OnboardingSeedError) as excinfo:
+        seed.ingest_crawled_pages(_PageValueSDK(), [page])
+    assert excinfo.value.code == seed.ERR_FETCH_FAILED
+
+    quota = seed_routes._error_for_exception(QuotaExceededError("points cap"))
+    assert (quota["code"], quota["status_code"]) == ("quota_exceeded", 402)
+    denied = seed_routes._error_for_exception(PermissionError("declined"))
+    assert (denied["code"], denied["status_code"]) == ("forbidden", 403)

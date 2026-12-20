@@ -800,7 +800,10 @@ def ingest_crawled_pages(
                 )
         except OnboardingSeedError:
             raise
-        except Exception:
+        # Page-level ingest refusals are ValueError subclasses (DocumentIngestError,
+        # TabularIngestError, oversize text). Quota and infrastructure faults must
+        # propagate so the job reports 402/500 instead of blaming the website.
+        except ValueError:
             warnings.append("Skipped one page because it could not be ingested.")
             continue
         source_url = str(receipt.get("source_url") or page_url)

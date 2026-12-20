@@ -121,6 +121,8 @@ def _error_for_exception(exc: Exception) -> dict[str, Any]:
 
     status = getattr(exc, "status_code", None)
     status = int(status) if isinstance(status, int) and 400 <= status < 600 else 500
+    if isinstance(exc, PermissionError) and status == 500:
+        status = 403
     if isinstance(exc, QuotaExceededError) or status == 402:
         code = "quota_exceeded"
         status = 402
