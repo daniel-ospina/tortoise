@@ -2301,16 +2301,28 @@ function matchesSavedTurns(
     return true;
   }
   if (originSensitive) {
-    return (
+    if (
       meta.content_digest === digest &&
       meta.capture_key === keyForDigest(meta.session_id, digest)
-    );
+    ) {
+      return true;
+    }
+  } else if (matchesSavedChat(meta, turns, digest)) {
+    return true;
   }
-  if (matchesSavedChat(meta, turns, digest)) return true;
+  // Preserve #7708 crash-after-append recovery: the fsync'd append landed but
+  // the meta write did not, so the saved meta describes the stored PREFIX.
+  // Applies to a labelled prefix too (#16627 review): the digest/key compare is
+  // the same exact identity check, and dropping it retained the entry forever.
   const tc = meta.turns_count;
   if (typeof tc === "number" && Number.isInteger(tc) && tc > 0 && tc < turns.length) {
     const prefix = turns.slice(0, tc);
-    if (matchesSavedChat(meta, prefix, contentDigest(prefix))) return true;
+    const prefixDigest = contentDigest(prefix);
+    const matched = originSensitive
+      ? meta.content_digest === prefixDigest &&
+        meta.capture_key === keyForDigest(meta.session_id, prefixDigest)
+      : matchesSavedChat(meta, prefix, prefixDigest);
+    if (matched) return true;
   }
   return false;
 }

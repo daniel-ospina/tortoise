@@ -3560,6 +3560,44 @@ def test_an_orphan_link_refusal_leaves_the_entry_byte_identical(
     assert log.read_bytes() == log_bytes
 
 
+def test_a_labelled_crash_after_append_still_delivers(tmp_path, monkeypatch):
+    """#16627 review P2: #7708 crash-after-append recovery must apply to a
+    source-identified entry too — the saved meta describes the stored prefix."""
+    from tortoise.capture_spool import _meta_path
+
+    sid = "labelled-append-crash"
+    first = [{**TURNS[0], "source_id": "src-1"}]
+    second = [*first, {**TURNS[1], "source_id": "src-1"}]
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    assert read_spool_meta(tmp_path, sid)["turns_count"] == 1
+
+    replace = os.replace
+    meta_path = _meta_path(tmp_path, sid)
+
+    def interrupt(src, dst):
+        if Path(dst) == meta_path:
+            raise OSError("crash before meta publish")
+        replace(src, dst)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        res = write_spool_entry(tmp_path, _snapshot(sid, second))
+    assert not res["written"]
+    assert read_spool_turns(tmp_path, sid) == second
+    assert read_spool_meta(tmp_path, sid)["turns_count"] == 1
+
+    posted: list[list[dict]] = []
+
+    def accept(payload):
+        posted.append(payload["conversation"])
+        return PostOutcome(ok=True, status=200)
+
+    r = flush_spool(tmp_path, accept, now=100)
+    assert r.filed == 1 and posted == [second]
+    r2 = flush_spool(tmp_path, accept, now=10**12)
+    assert r2.filed == 0 and r2.skipped == 1 and len(posted) == 1
+
+
 def test_a_503_stays_deferred_even_when_the_session_is_durable(monkeypatch):
     """503 is `retry` to the classifier but is in the RECORDED no-receipt set,
     and the drain applies the same exclusion as `_confirm_already_captured` so

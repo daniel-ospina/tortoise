@@ -11541,3 +11541,26 @@ test("invalid origins cannot replace or partially file a capture", async (t) => 
     assert.equal(readSpoolEntry(root, sid)!.filed_key, captureKey(sid, committed));
   }
 });
+
+// ── #16627 review: labelled crash-after-append recovery ────────────────────
+
+test("a labelled crash after the fsync'd append still delivers (#16627 review)", async () => {
+  // #7708 crash-after-append: the append landed but the meta write did not, so
+  // the saved meta describes the stored PREFIX. A source-identified entry must
+  // recover exactly like a plain one — the digest/key compare on the prefix is
+  // the same exact identity check.
+  const spool = tmpSpool();
+  const sid = "sess-labelled-append";
+  const first = [{ role: "user" as const, content: "a", source_id: "src-1" }];
+  const second = [...first, { role: "assistant" as const, content: "b", source_id: "src-1" }];
+  writeSpoolEntry(spool, snapshot(sid, first));
+  const logPath = join(spool, "entries", `${entryKey(sid)}.turns.jsonl`);
+  appendFileSync(logPath, `${JSON.stringify(second[1])}\n`, "utf8");
+  assert.equal(readSpoolEntry(spool, sid)?.turns_count, 1, "meta still holds the prefix");
+
+  const { fetchImpl, calls } = mockFetch([{ ok: true }]);
+  const res = await flushSpool(TEST_CFG, { dir: spool, fetchImpl, now: 100 });
+  assert.equal(res.filed, 1, "the labelled prefix-recovered entry is filed");
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].body.conversation, second);
+});

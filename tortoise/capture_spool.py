@@ -1146,17 +1146,29 @@ def _matches_saved_turns(
     if not isinstance(sid, str):
         return False
     if origin_sensitive:
-        return (
+        if (
             meta.get("content_digest") == digest
             and meta.get("capture_key") == _key_for_digest(sid, digest)
-        )
-    if _matches_saved_chat(meta, turns, digest):
+        ):
+            return True
+    elif _matches_saved_chat(meta, turns, digest):
         return True
-    # Preserve #7708 crash-after-append recovery for plain chat logs.
+    # Preserve #7708 crash-after-append recovery: the fsync'd append landed but
+    # the meta write did not, so the saved meta describes the stored PREFIX.
+    # Applies to a labelled prefix too (#16627 review): the digest/key compare is
+    # the same exact identity check, and dropping it retained the entry forever.
     tc = meta.get("turns_count")
     if isinstance(tc, int) and not isinstance(tc, bool) and 0 < tc < len(turns):
         prefix = turns[:tc]
-        if _matches_saved_chat(meta, prefix, content_digest(prefix)):
+        prefix_digest = content_digest(prefix)
+        if origin_sensitive:
+            matched = (
+                meta.get("content_digest") == prefix_digest
+                and meta.get("capture_key") == _key_for_digest(sid, prefix_digest)
+            )
+        else:
+            matched = _matches_saved_chat(meta, prefix, prefix_digest)
+        if matched:
             return True
     return False
 
