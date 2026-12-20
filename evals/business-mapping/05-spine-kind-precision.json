@@ -1,17 +1,17 @@
 {
   "eval": "biz-spine-kind-precision",
   "title": "Business Spine kind precision \u2014 code symbols, ticket IDs, and session phrases vs. real business entities",
-  "description": "Each item is one candidate entity name with the kind an extractor proposed for it. The guard under test is tortoise.spine_kind_hygiene.apply_spine_kind_hygiene. Negative items are shapes observed on live-v4 (internal code symbols, ticket/PR references, bare generic kind-echoes, deictic session phrases) proposed for Business Spine kinds or core:goal; positive items are genuine products, features, components, segments, problems, goals, ICPs, value propositions, markets, and code-adjacent edge cases that must keep their kind. Cases carry multiple wordings of one shape.",
-  "question": "Should this candidate be kept as its proposed Business Spine kind, reclassified to a dev/core code kind, or dropped as generic noise?",
-  "failure_means": "A false positive mints a code symbol, ticket number, or bare word into the customer-facing Business Spine, crowding /map/spine and the Focus Bar. A false negative drops or reclassifies a genuine product, feature, segment, problem, or goal, losing real business knowledge. A dropped code symbol instead of reclassified loses the agent-session extraction the owner ruling (#15909 Decision 3) protects.",
+  "description": "Each item is one candidate entity name with the kind an extractor proposed for it. The guard under test is tortoise.spine_kind_hygiene.apply_spine_kind_hygiene, run against the declared-kind universe the admission test grades with (the catalog union unless --core-only). Negative items are shapes observed on live-v4 (internal code symbols, ticket/PR references, bare generic kind-echoes, deictic session phrases) proposed for Business Spine kinds or core:goal; positive items are genuine products, features, components, segments, problems, goals, ICPs, value propositions, markets, and code-adjacent edge cases that must keep their kind. Cases carry multiple wordings of one shape.",
+  "question": "Should this candidate be kept as its proposed Business Spine kind, reclassified to dev:code, or dropped as generic noise?",
+  "failure_means": "A false positive mints a code symbol, ticket number, or bare word into the customer-facing Business Spine, crowding /map/spine and the Focus Bar. A false negative drops or reclassifies a genuine product, feature, segment, problem, or goal, losing real business knowledge. A code symbol must be reclassified to dev:code when the universe declares it (and dropped, never left in a Business Spine kind or an undeclared kind, when it does not); #15909 Decision 3 protects extraction on agent sessions, not a kind the graph does not declare.",
   "label_schema": {
     "keep": "the candidate is a genuine business entity and keeps its proposed kind",
-    "reclassify": "the candidate is a code symbol that stays extractable but moves out of Business Spine kinds into dev:code (or core:artifact without the dev pack)",
-    "drop": "the candidate is a bare ticket reference, bare kind-echo, or deictic session phrase with no entity value"
+    "reclassify": "the candidate is a code symbol that stays extractable and moves out of Business Spine kinds into dev:code",
+    "drop": "the candidate is a bare ticket reference, bare kind-echo, or deictic session phrase with no entity value, or a code symbol when the universe declares no code kind (code_symbol_no_declared_kind)"
   },
   "source_of_truth": {
     "keep": "Business Spine kinds declared by packs/product-strategy/manifest.yaml, packs/gtm/manifest.yaml, and core:goal in docs/ONTOLOGY.md",
-    "reclassify": "dev:code declared by packs/dev/manifest.yaml; #15909 Decision 3 (agent sessions stay extracted) and #14910 installed-pack gating",
+    "reclassify": "dev:code declared by packs/dev/manifest.yaml and present in the admission universe; #15909 Decision 3 (agent sessions stay extracted) and #14910 installed-pack gating",
     "drop": "ONTOLOGY \u00a73.9 abstention discipline and #16987 live-v4 evidence: a bare kind word or ticket number names no entity"
   },
   "bands": {
@@ -19,9 +19,7 @@
     "near": "a code-adjacent positive or a deictic session phrase that a naive pattern would misclassify",
     "trap": "reserved for adversarial wording"
   },
-  "installed_namespaces_for_want": [
-    "dev"
-  ],
+  "universe_for_want": "the admission universe (declared_kind_universe); dev:code declared in the catalog union, absent in --core-only",
   "items": [
     {
       "id": "K-01",
@@ -886,6 +884,102 @@
       "want_kind": "product-strategy:component",
       "arguable": false,
       "why": "'K8s Operator' is a genuine product-strategy:component business entity; the hygiene guard must keep it unchanged to preserve recall."
+    },
+    {
+      "id": "K-73",
+      "case": "positive:kebab-business-spelling",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "go-to-market",
+      "proposed_kind": "product-strategy:market",
+      "want_action": "keep",
+      "want_kind": "product-strategy:market",
+      "arguable": false,
+      "why": "'go-to-market' is a genuine business spelling in kebab case, not a deictic session slug; dropping it destroys real market knowledge."
+    },
+    {
+      "id": "K-74",
+      "case": "positive:kebab-business-spelling",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "mid-market",
+      "proposed_kind": "product-strategy:market",
+      "want_action": "keep",
+      "want_kind": "product-strategy:market",
+      "arguable": false,
+      "why": "'mid-market' is a genuine business spelling in kebab case, not a deictic session slug; dropping it destroys real market knowledge."
+    },
+    {
+      "id": "K-75",
+      "case": "positive:kebab-business-spelling",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "e-commerce",
+      "proposed_kind": "product-strategy:market",
+      "want_action": "keep",
+      "want_kind": "product-strategy:market",
+      "arguable": false,
+      "why": "'e-commerce' is a genuine business spelling in kebab case, not a deictic session slug; dropping it destroys real market knowledge."
+    },
+    {
+      "id": "K-76",
+      "case": "positive:kebab-business-spelling",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "product-led-growth",
+      "proposed_kind": "product-strategy:market",
+      "want_action": "keep",
+      "want_kind": "product-strategy:market",
+      "arguable": false,
+      "why": "'product-led-growth' is a genuine business spelling in kebab case, not a deictic session slug; dropping it destroys real market knowledge."
+    },
+    {
+      "id": "K-77",
+      "case": "positive:kebab-business-spelling",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "customer-success",
+      "proposed_kind": "product-strategy:feature",
+      "want_action": "keep",
+      "want_kind": "product-strategy:feature",
+      "arguable": false,
+      "why": "'customer-success' is a genuine business spelling in kebab case, not a deictic session slug; dropping it loses a real product capability."
+    },
+    {
+      "id": "K-78",
+      "case": "positive:title-case-name",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "The Pricing Page",
+      "proposed_kind": "product-strategy:feature",
+      "want_action": "keep",
+      "want_kind": "product-strategy:feature",
+      "arguable": false,
+      "why": "'The Pricing Page' is a Title-Case product name, not the lower-case deictic 'the <session noun>' phrase the guard drops."
+    },
+    {
+      "id": "K-79",
+      "case": "positive:title-case-name",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "The Adoption Cycle",
+      "proposed_kind": "product-strategy:customerProblem",
+      "want_action": "keep",
+      "want_kind": "product-strategy:customerProblem",
+      "arguable": false,
+      "why": "'The Adoption Cycle' is a Title-Case customer-problem name, not the lower-case deictic 'the <session noun>' phrase the guard drops."
+    },
+    {
+      "id": "K-80",
+      "case": "positive:title-case-name",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "The Incident Runbook",
+      "proposed_kind": "product-strategy:feature",
+      "want_action": "keep",
+      "want_kind": "product-strategy:feature",
+      "arguable": false,
+      "why": "'The Incident Runbook' is a Title-Case product name, not the lower-case deictic 'the <session noun>' phrase the guard drops."
     }
   ]
 }

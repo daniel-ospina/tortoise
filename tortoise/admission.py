@@ -1501,7 +1501,8 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         "ungrounded_entity": 0, "minutiae_entity": 0,
         "claim_shaped_entity": 0,
         "bare_kind_echo": 0, "bare_ticket_ref": 0,
-        "deictic_session_phrase": 0, "reclassified_code_symbol": 0,
+        "deictic_session_phrase": 0, "code_symbol_no_declared_kind": 0,
+        "reclassified_code_symbol": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
         "standalone_minutiae_events": 0,
@@ -1519,8 +1520,10 @@ def _demoted_entity(
     """One demoted mention — quote, source, what it supports, and WHY.
 
     The ``verdict`` is the class (``not_typed`` / ``not_declared`` /
-    ``ungrounded_entity`` / ``standalone_minutiae``); ``reason`` is the tier that
-    decided it, so a reader never has to re-run the check to know which.
+    ``ungrounded_entity`` / ``standalone_minutiae`` / the kind-hygiene drop
+    reasons ``bare_kind_echo`` / ``bare_ticket_ref`` / ``deictic_session_phrase``
+    / ``code_symbol_no_declared_kind``); ``reason`` is the tier that decided it,
+    so a reader never has to re-run the check to know which.
     """
     name = str(entity.get("name") or "").strip()
     quote = ""
@@ -1686,7 +1689,6 @@ def admission_test(
     edus: Sequence[Mapping] | None = None,
     alias_origins: Mapping[str, Sequence[str]] | None = None,
     transcript_in_prompt: bool = True,
-    installed_namespaces: object = None,
 ) -> dict:
     """Run the admission test over one batch.
 
@@ -1700,7 +1702,10 @@ def admission_test(
                                 source, supports, _full_content} ],
           "stats":           {entities, admitted, entities_demoted, not_typed,
                               not_declared, ungrounded_entity, minutiae_entity,
-                              claim_shaped_entity,
+                              claim_shaped_entity, bare_kind_echo,
+                              bare_ticket_ref, deictic_session_phrase,
+                              code_symbol_no_declared_kind,
+                              reclassified_code_symbol,
                               points, points_admitted, points_demoted,
                               ungrounded_quote, standalone_minutiae_points,
                               standalone_minutiae_events,
@@ -1780,8 +1785,7 @@ def admission_test(
     _core_kinds = _core_concept_kinds()
     for entity in rows:
         hygiene_action, hygiene_kind, hygiene_reason = apply_spine_kind_hygiene(
-            entity.get("name"), entity.get("kind"),
-            installed_namespaces=installed_namespaces)
+            entity.get("name"), entity.get("kind"), universe=universe)
         if hygiene_action == "drop":
             demoted_entities.append((entity, hygiene_reason, hygiene_reason))
             stats[hygiene_reason] = stats.get(hygiene_reason, 0) + 1
@@ -1920,7 +1924,6 @@ def admit_entities(
     edus: Sequence[Mapping] | None = None,
     alias_origins: Mapping[str, Sequence[str]] | None = None,
     transcript_in_prompt: bool = True,
-    installed_namespaces: object = None,
 ) -> dict:
     """Stage 4's entry point: the test, plus the entity list to materialise.
 
@@ -1934,7 +1937,6 @@ def admit_entities(
     """
     result = admission_test(
         embed_list, universe=universe, source=source, edus=edus,
-        alias_origins=alias_origins, transcript_in_prompt=transcript_in_prompt,
-        installed_namespaces=installed_namespaces)
+        alias_origins=alias_origins, transcript_in_prompt=transcript_in_prompt)
     result["entities"] = result["admitted"]
     return result

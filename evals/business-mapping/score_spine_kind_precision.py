@@ -10,7 +10,8 @@ paired baseline/candidate optimization loop.
     uv run python evals/business-mapping/score_spine_kind_precision.py --core-only
 
 Exit code 0 means: zero false positives on Business Spine kinds (code symbols
-reclassified out, ticket/kind-echo/session phrases dropped) AND 100% recall on
+reclassified to ``dev:code`` — or dropped when the universe declares no code
+kind — and ticket/kind-echo/session phrases dropped) AND 100% recall on
 genuine business entities. Any failure exits 1.
 """
 from __future__ import annotations
@@ -28,6 +29,7 @@ REPO_ROOT = HERE.parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tortoise.admission import declared_kind_universe  # noqa: E402
 from tortoise.spine_kind_hygiene import (  # noqa: E402
     apply_spine_kind_hygiene,
     is_business_spine_kind,
@@ -38,33 +40,30 @@ DEFAULT_FIXTURE = HERE / "05-spine-kind-precision.json"
 Guard = Callable[..., tuple[str, str, str]]
 
 
-def _dev_available(installed_namespaces: object) -> bool:
-    if installed_namespaces is None:
-        return True
-    for namespace in installed_namespaces:  # type: ignore[union-attr]
-        value = str(namespace).strip().casefold()
-        if value == "dev" or value.startswith("dev:"):
-            return True
-    return False
+def _declares_code_kind(universe: object) -> bool:
+    if universe is None:
+        universe = declared_kind_universe()
+    return any(
+        str(kind).strip().casefold() in {"dev:code", "code"}
+        for kind in universe  # type: ignore[union-attr]
+    )
 
 
 def evaluate(
     fixture_path: str | Path = DEFAULT_FIXTURE,
     *,
     guard: Guard = apply_spine_kind_hygiene,
-    installed_namespaces: object = None,
+    universe: object = None,
 ) -> dict[str, Any]:
     """Score one guard run over the fixture and return a structured report."""
     data = json.loads(Path(fixture_path).read_text())
     items = data["items"]
-    dev_ok = _dev_available(installed_namespaces)
-    expected_reclass = "dev:code" if dev_ok else "core:artifact"
+    dev_ok = _declares_code_kind(universe)
 
     rows: list[dict[str, Any]] = []
     for item in items:
         action, normalized_kind, reason = guard(
-            item["name"], item["proposed_kind"],
-            installed_namespaces=installed_namespaces,
+            item["name"], item["proposed_kind"], universe=universe,
         )
         final_kind = normalized_kind if action == "reclassify" else (
             item["proposed_kind"] if action == "keep" else ""
@@ -77,14 +76,26 @@ def evaluate(
                 f"expected keep:{item['proposed_kind']} got {action}:{normalized_kind}"
             )
         elif item["want_action"] == "reclassify":
-            ok = (
-                action == "reclassify"
-                and normalized_kind == expected_reclass
-                and not is_business_spine_kind(normalized_kind)
-            )
-            failure = None if ok else (
-                f"expected reclassify:{expected_reclass} got {action}:{normalized_kind}"
-            )
+            if dev_ok:
+                ok = (
+                    action == "reclassify"
+                    and normalized_kind == "dev:code"
+                    and not is_business_spine_kind(normalized_kind)
+                )
+                failure = None if ok else (
+                    "expected reclassify:dev:code "
+                    f"got {action}:{normalized_kind}"
+                )
+            else:
+                ok = (
+                    action == "drop"
+                    and not normalized_kind
+                    and reason == "code_symbol_no_declared_kind"
+                )
+                failure = None if ok else (
+                    "expected drop:code_symbol_no_declared_kind "
+                    f"got {action}:{normalized_kind} ({reason})"
+                )
         else:
             ok = action == "drop" and not final_kind
             failure = None if ok else (
@@ -148,11 +159,8 @@ def evaluate(
     return {
         "fixture": str(Path(fixture_path)),
         "guard": getattr(guard, "__name__", repr(guard)),
-        "installed_namespaces": (
-            None if installed_namespaces is None
-            else sorted(str(n) for n in installed_namespaces)  # type: ignore[union-attr]
-        ),
-        "expected_reclassify_kind": expected_reclass,
+        "code_kind_declared": dev_ok,
+        "expected_reclassify_kind": "dev:code" if dev_ok else None,
         "n": len(rows),
         "positives": len(positives),
         "noise": len(noise),
@@ -175,7 +183,7 @@ def render(report: Mapping[str, Any]) -> str:
     lines = [
         "Business Spine kind precision (#16987 / #16175)",
         f"  fixture: {report['fixture']}",
-        f"  installed_namespaces: {report['installed_namespaces']}",
+        f"  dev:code declared: {report['code_kind_declared']}",
         f"  expected reclassify kind: {report['expected_reclassify_kind']}",
         f"  items: {report['n']} (positive={report['positives']} noise={report['noise']})",
         f"  business_spine_precision: {report['business_spine_precision']}",
@@ -204,11 +212,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json")
     parser.add_argument(
         "--core-only", action="store_true",
-        help="score with no installed packs (expects core:artifact fallback)",
+        help="score against the core-only universe (no code kind declared)",
     )
     args = parser.parse_args(argv)
-    installed = frozenset() if args.core_only else None
-    report = evaluate(args.fixture, installed_namespaces=installed)
+    universe = (
+        declared_kind_universe(active=frozenset())
+        if args.core_only else None
+    )
+    report = evaluate(args.fixture, universe=universe)
     if args.as_json:
         print(json.dumps(report, indent=2))
     else:

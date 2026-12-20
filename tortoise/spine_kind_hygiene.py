@@ -6,26 +6,25 @@ Spine kinds (``product-strategy:*``, ``gtm:icp``, ``core:goal``). This module
 is the offline-safe post-extraction guard that fixes those shapes without any
 prompt change and without disabling extraction on agent sessions.
 
-Call :func:`apply_spine_kind_hygiene` with a candidate entity's name and
-proposed kind. It is pure and deterministic:
+Call :func:`apply_spine_kind_hygiene` with a candidate entity's name, proposed
+kind, and the declared-kind ``universe`` the admission test grades against. It
+is pure and deterministic:
 
 * ``keep`` — the kind is outside the Business Spine targets, or the name has
   none of the guarded shapes.
 * ``reclassify`` — a code-symbol shape proposed for a Business Spine kind is
-  routed to ``dev:code`` when the ``dev`` pack is installed (or available in
-  the loaded catalog), falling back to ``core:artifact`` otherwise. It is never
-  dropped as noise: agent sessions remain a first-class extraction source
-  (#15909 Decision 3).
+  routed to ``dev:code`` when the graph DECLARES that kind. Agent sessions
+  remain a first-class extraction source (#15909 Decision 3).
 * ``drop`` — a bare kind-echo (``"goal"``, ``"the product"``), a bare ticket
-  reference (``"#16668"``, ``"PR #16976"``), or a deictic session phrase
-  (``"the pause fix"``, ``"dispatch-scout"``) proposed for a Business Spine
-  kind has no semantic value as a Business Spine node.
+  reference (``"#16668"``, ``"PR #16976"``), a deictic session phrase
+  (``"the pause fix"``, ``"dispatch-scout"``), or a code symbol in a graph
+  whose universe declares no code kind (``code_symbol_no_declared_kind`` —
+  never minted into a Business Spine kind, and never into an undeclared one).
 """
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from functools import lru_cache
 from typing import Any
 
 __all__ = [
@@ -54,6 +53,9 @@ _SPINE_KINDS_FOLD: frozenset[str] = frozenset(
 _SPINE_LOCAL_KINDS: frozenset[str] = frozenset(
     k.rpartition(":")[2].casefold() for k in BUSINESS_SPINE_KINDS
 )
+
+_DEV_CODE_KIND = "dev:code"
+_CODE_KIND_SPELLINGS = frozenset({_DEV_CODE_KIND, "code"})
 
 # ── code-symbol shapes ───────────────────────────────────────────────────────
 _LEADING_UNDERSCORE = re.compile(r"^_[A-Za-z][A-Za-z0-9_]*$")
@@ -121,9 +123,7 @@ def _code_symbol_reason(name: str) -> str | None:
         return "code_symbol_leading_underscore"
     if _CALL_EXPR.match(name):
         return "code_symbol_call_expression"
-    if _FILE_PATH.match(name) and (
-        "/" in name or "." in name
-    ):
+    if _FILE_PATH.match(name):
         return "code_symbol_file_path"
     if _SNAKE_CASE.match(name):
         return "code_symbol_snake_case"
@@ -140,34 +140,34 @@ def _pending_drop_reason(name: str) -> str | None:
         return "bare_ticket_ref"
     if normalized in _KIND_ECHOES:
         return "bare_kind_echo"
-    if normalized.startswith("the "):
+    # A deictic phrase is lower-case by construction ("the pause fix"); a
+    # Title-Case name ("The Adoption Cycle", "The Pricing Page") is a name,
+    # and dropping it would destroy real business knowledge.
+    if name.startswith("the "):
         words = normalized.split()
-        if any(w in _SESSION_HEAD_NOUNS for w in words[1:]):
+        if len(words) >= 2 and words[-1] in _SESSION_HEAD_NOUNS:
             return "deictic_session_phrase"
     if _KEBAB_SLUG.match(name.strip()):
-        return "deictic_session_phrase"
+        parts = name.strip().split("-")
+        # A kebab slug is a session identifier only when a segment names a
+        # session object ("dispatch-scout") or carries an id ("prd-16991").
+        # Business spellings ("go-to-market", "mid-market", "e-commerce")
+        # stay names, never drops.
+        if any(p in _SESSION_HEAD_NOUNS for p in parts) or any(
+            p.isdigit() for p in parts
+        ):
+            return "deictic_session_phrase"
     return None
 
 
-@lru_cache(maxsize=1)
-def _catalog_carries_dev_pack() -> bool:
-    """Whether the loaded pack catalog declares the ``dev`` code kind."""
-    try:
+def _universe_declares_code_kind(universe: object) -> bool:
+    if universe is None:
         from tortoise.admission import declared_kind_universe
 
-        return "dev:code" in declared_kind_universe()
-    except Exception:
-        return False
-
-
-def _dev_pack_available(installed_namespaces: object) -> bool:
-    if installed_namespaces is None:
-        return _catalog_carries_dev_pack()
+        universe = declared_kind_universe()
     try:
-        namespaces = installed_namespaces  # type: ignore[assignment]
-        for namespace in namespaces:  # type: ignore[union-attr]
-            value = str(namespace).strip().casefold()
-            if value == "dev" or value.startswith("dev:"):
+        for kind in universe:  # type: ignore[union-attr]
+            if str(kind).strip().casefold() in _CODE_KIND_SPELLINGS:
                 return True
     except TypeError:
         return False
@@ -178,10 +178,14 @@ def apply_spine_kind_hygiene(
     name: object,
     kind: object,
     *,
-    installed_namespaces: object = None,
+    universe: object = None,
     context: Mapping[str, Any] | None = None,
 ) -> tuple[str, str, str]:
     """Classify one extracted entity candidate against Business Spine hygiene.
+
+    ``universe`` is the declared-kind set the admission test grades against
+    (``admission.declared_kind_universe``); ``None`` falls back to the catalog
+    union, the same default admission takes.
 
     Returns ``(action, normalized_kind, reason)`` where ``action`` is ``"keep"``,
     ``"reclassify"``, or ``"drop"``. ``normalized_kind`` is ``""`` for a drop.
@@ -196,9 +200,9 @@ def apply_spine_kind_hygiene(
 
     code_reason = _code_symbol_reason(raw_name)
     if code_reason is not None:
-        if _dev_pack_available(installed_namespaces):
-            return "reclassify", "dev:code", code_reason
-        return "reclassify", "core:artifact", code_reason
+        if _universe_declares_code_kind(universe):
+            return "reclassify", _DEV_CODE_KIND, code_reason
+        return "drop", "", "code_symbol_no_declared_kind"
 
     drop_reason = _pending_drop_reason(raw_name)
     if drop_reason is not None:

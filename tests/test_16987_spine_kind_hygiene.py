@@ -28,6 +28,11 @@ FIXTURE_PATH = (
     REPO_ROOT / "evals/business-mapping/05-spine-kind-precision.json"
 )
 
+#: The catalog union the admission test defaults to — declares dev:code.
+CATALOG_UNIVERSE = declared_kind_universe()
+#: A graph pinned to core alone — declares no code kind.
+CORE_ONLY_UNIVERSE = declared_kind_universe(active=frozenset())
+
 
 def _load_scorer():
     spec = importlib.util.spec_from_file_location(
@@ -58,30 +63,40 @@ class TestSpineKindHygieneGuard:
     def test_code_symbols_reclassified_out_of_spine_not_dropped(self, name, kind):
         # #15909 Decision 3: code symbols stay extractable.
         action, normalized, reason = apply_spine_kind_hygiene(
-            name, kind, installed_namespaces=frozenset({"dev"})
+            name, kind, universe=CATALOG_UNIVERSE
         )
         assert action == "reclassify"
         assert normalized == "dev:code"
         assert is_business_spine_kind(normalized) is False
         assert reason.startswith("code_symbol")
 
-    def test_code_symbol_falls_back_to_core_artifact_without_dev_pack(self):
-        for installed in (frozenset(), frozenset({"product-strategy"})):
+    def test_code_symbol_is_dropped_when_universe_declares_no_code_kind(self):
+        # A kind the universe does not declare can never be the target: on a
+        # core-only graph the symbol leaves the Business Spine instead.
+        for name in ("_absorbed_point_result", "projection_eviction.py"):
             action, normalized, reason = apply_spine_kind_hygiene(
-                "_absorbed_point_result",
-                "product-strategy:component",
-                installed_namespaces=installed,
+                name, "product-strategy:component",
+                universe=CORE_ONLY_UNIVERSE,
             )
-            assert action == "reclassify"
-            assert normalized == "core:artifact"
-            assert reason.startswith("code_symbol")
+            assert action == "drop"
+            assert normalized == ""
+            assert reason == "code_symbol_no_declared_kind"
 
-    def test_handler_allows_dev_in_catalog_when_namespaces_unspecified(self):
+    def test_guard_defaults_to_the_catalog_union(self):
         action, normalized, _ = apply_spine_kind_hygiene(
-            "foo_bar()", "product-strategy:feature", installed_namespaces=None
+            "foo_bar()", "product-strategy:feature", universe=None
         )
-        assert action == "reclassify"
-        assert normalized in {"dev:code", "core:artifact"}
+        assert (action, normalized) == ("reclassify", "dev:code")
+
+    def test_reclassified_kind_is_always_declared_by_the_universe(self):
+        for universe in (CATALOG_UNIVERSE, CORE_ONLY_UNIVERSE):
+            action, normalized, _ = apply_spine_kind_hygiene(
+                "_absorbed_point_result", "core:goal", universe=universe
+            )
+            if action == "reclassify":
+                assert normalized.casefold() in universe
+            else:
+                assert (action, normalized) == ("drop", "")
 
     @pytest.mark.parametrize(
         "name,kind,reason",
@@ -104,7 +119,7 @@ class TestSpineKindHygieneGuard:
     )
     def test_bare_kind_echoes_and_ticket_refs_dropped(self, name, kind, reason):
         action, normalized, got_reason = apply_spine_kind_hygiene(
-            name, kind, installed_namespaces=frozenset({"dev"})
+            name, kind, universe=CATALOG_UNIVERSE
         )
         assert action == "drop"
         assert normalized == ""
@@ -124,7 +139,7 @@ class TestSpineKindHygieneGuard:
     )
     def test_deictic_session_phrases_dropped(self, name, kind):
         action, normalized, reason = apply_spine_kind_hygiene(
-            name, kind, installed_namespaces=frozenset({"dev"})
+            name, kind, universe=CATALOG_UNIVERSE
         )
         assert action == "drop"
         assert normalized == ""
@@ -154,11 +169,19 @@ class TestSpineKindHygieneGuard:
             ("GraphQL API", "product-strategy:component"),
             ("v2 Onboarding", "product-strategy:feature"),
             ("SOC 2 Compliance", "product-strategy:feature"),
+            ("go-to-market", "product-strategy:market"),
+            ("mid-market", "product-strategy:market"),
+            ("e-commerce", "product-strategy:market"),
+            ("product-led-growth", "product-strategy:market"),
+            ("customer-success", "product-strategy:feature"),
+            ("The Pricing Page", "product-strategy:feature"),
+            ("The Adoption Cycle", "product-strategy:customerProblem"),
+            ("The Incident Runbook", "product-strategy:feature"),
         ],
     )
     def test_genuine_business_entities_kept_with_100_percent_recall(self, name, kind):
         action, normalized, reason = apply_spine_kind_hygiene(
-            name, kind, installed_namespaces=frozenset({"dev"})
+            name, kind, universe=CATALOG_UNIVERSE
         )
         assert action == "keep"
         assert normalized == kind
@@ -193,13 +216,14 @@ class TestOfflineBenchmarkScorer:
             assert key in data, key
         names = {item["name"] for item in data["items"]}
         assert {"C++ SDK", "OAuth 2.0 Login", "GraphQL API",
-                "v2 Onboarding", "SOC 2 Compliance"}.issubset(names)
+                "v2 Onboarding", "SOC 2 Compliance",
+                "go-to-market", "The Adoption Cycle"}.issubset(names)
         assert {"_absorbed_point_result", "projection_eviction.py",
                 "#16668", "the product", "the pause fix"}.issubset(names)
 
     def test_scorer_passes_with_zero_spine_fp_and_full_recall(self):
         scorer = _load_scorer()
-        report = scorer.evaluate(FIXTURE_PATH, installed_namespaces=None)
+        report = scorer.evaluate(FIXTURE_PATH, universe=CATALOG_UNIVERSE)
         assert report["passed"] is True, report["failures"]
         assert report["business_spine_precision"] == 1.0
         assert report["business_spine_recall"] == 1.0
@@ -212,18 +236,19 @@ class TestOfflineBenchmarkScorer:
         assert cats["positive"]["ok"] == cats["positive"]["total"]
         assert cats["positive_edge"]["ok"] == cats["positive_edge"]["total"]
 
-    def test_scorer_core_only_uses_core_artifact_fallback(self):
+    def test_scorer_core_only_never_leaves_a_code_symbol_in_a_spine_kind(self):
         scorer = _load_scorer()
         report = scorer.evaluate(
-            FIXTURE_PATH, installed_namespaces=frozenset()
+            FIXTURE_PATH, universe=CORE_ONLY_UNIVERSE
         )
         assert report["passed"] is True, report["failures"]
-        assert report["expected_reclassify_kind"] == "core:artifact"
+        assert report["code_kind_declared"] is False
+        assert report["expected_reclassify_kind"] is None
 
     def test_disabling_hygiene_guard_reddens_scorer(self):
         scorer = _load_scorer()
 
-        def disabled_guard(name, kind, *, installed_namespaces=None, context=None):
+        def disabled_guard(name, kind, *, universe=None, context=None):
             return "keep", str(kind or ""), "disabled"
 
         report = scorer.evaluate(FIXTURE_PATH, guard=disabled_guard)
@@ -262,7 +287,6 @@ class TestAdmissionIntegration:
         result = admit_entities(
             batch,
             universe=declared_kind_universe(),
-            installed_namespaces=frozenset({"dev"}),
         )
         admitted = {e["name"]: e["kind"] for e in result["entities"]}
         assert admitted["Tortoise"] == "product-strategy:product"
@@ -306,8 +330,7 @@ class TestAdmissionIntegration:
         }
         result = admit_entities(
             batch,
-            universe=declared_kind_universe(active=frozenset()),
-            installed_namespaces=frozenset(),
+            universe=CORE_ONLY_UNIVERSE,
         )
         assert result["applied"] is True
         admitted = {e["name"]: e["kind"] for e in result["entities"]}
@@ -317,10 +340,10 @@ class TestAdmissionIntegration:
             if d["section"] == "entities"
         }
         assert demoted["_absorbed_point_result"] == (
-            "not_declared", "core:artifact"
+            "code_symbol_no_declared_kind", "product-strategy:component"
         )
         assert demoted["projection_eviction.py"] == (
-            "not_declared", "core:artifact"
+            "code_symbol_no_declared_kind", "product-strategy:component"
         )
         assert all(
             not is_business_spine_kind(k) for k in admitted.values()
@@ -338,16 +361,17 @@ class TestAdmissionIntegration:
         }
         result = admit_entities(
             batch,
-            universe=declared_kind_universe(active=frozenset()),
-            installed_namespaces=frozenset(),
+            universe=CORE_ONLY_UNIVERSE,
         )
         assert result["applied"] is True
         assert result["entities"] == []
         assert {
             (d["name"], d["verdict"], d["kind"]) for d in result["demoted"]
         } == {
-            ("_absorbed_point_result", "not_declared", "core:artifact"),
-            ("projection_eviction.py", "not_declared", "core:artifact"),
+            ("_absorbed_point_result", "code_symbol_no_declared_kind",
+             "product-strategy:component"),
+            ("projection_eviction.py", "code_symbol_no_declared_kind",
+             "product-strategy:component"),
         }
 
     def test_noise_only_batch_is_judged_not_abstained(self):
@@ -361,7 +385,6 @@ class TestAdmissionIntegration:
         result = admit_entities(
             batch,
             universe=declared_kind_universe(),
-            installed_namespaces=frozenset({"dev"}),
         )
         assert result["applied"] is True
         assert result["entities"] == []
@@ -446,3 +469,62 @@ class TestAdmissionIntegration:
             }
             for n, k in by_name.items()
         )
+
+    def test_extractor_core_only_graph_never_leaves_a_dangling_reference(
+        self, monkeypatch,
+    ):
+        # A core-only graph declares no code kind, so a code symbol leaves the
+        # Business Spine — and its reference must go with it: a point naming an
+        # entity that is not in `entities` 422s the whole session.
+        import tortoise.pack_state as pack_state
+
+        monkeypatch.setattr(
+            pack_state, "graph_installed_namespaces",
+            lambda sdk, **kw: frozenset(),
+        )
+        conversation = [{
+            "role": "user",
+            "content": "The helper _absorbed_point_result helped Tortoise.",
+        }]
+        payload = {
+            "entities": [
+                {"name": "Tortoise", "kind": "product-strategy:product",
+                 "lifecycle": "created", "supersedes": None, "note": None},
+                {"name": "_absorbed_point_result",
+                 "kind": "product-strategy:component",
+                 "lifecycle": "created", "supersedes": None, "note": None},
+            ],
+            "events": [],
+            "points": [{
+                "content": "The helper _absorbed_point_result helped Tortoise.",
+                "pointKind": "statement",
+                "about_entities": ["Tortoise", "_absorbed_point_result"],
+            }],
+            "operators": [],
+            "chain_notes": [],
+            "link_before_create": [],
+        }
+
+        class _Model:
+            def complete(self, *, system, user, max_tokens=None):
+                if "STORY SUMMARIZER" in system:
+                    return "The session discussed Tortoise."
+                return json.dumps(payload)
+
+        class _Sdk:
+            pass
+
+        out = extract_session_v2(_Model(), conversation, sdk=_Sdk())
+        embed_list = out["embed_list"]
+        entity_names = {
+            e["name"] for e in (embed_list.get("entities") or [])
+        }
+        referenced = {
+            n for p in (embed_list.get("points") or [])
+            for n in (p.get("about_entities") or [])
+        }
+        assert referenced <= entity_names, (referenced, entity_names)
+        for entity in embed_list.get("entities") or []:
+            assert not is_business_spine_kind(entity.get("kind")) or (
+                entity.get("name") == "Tortoise"
+            )

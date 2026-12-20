@@ -22608,8 +22608,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                 source=(source_url or f"session:{session_id}"),
                 edus=edus,
                 alias_origins=_alias_origins,
-                transcript_in_prompt=_transcript_in_prompt,
-                installed_namespaces=_installed)
+                transcript_in_prompt=_transcript_in_prompt)
             admission = {k: _adm.get(k) for k in
                          ("stats", "demoted", "admitted_points",
                           "admitted_events", "warnings", "applied")}

@@ -21,7 +21,7 @@ evals/                 the suite (the artefact of record — labels live here, n
   02-relations.json      30 items  which declared relation, which way, how many?
   03-constraints.json    25 items  do two statements conflict under a declared business rule?
   04-weakening.json       8 items  which part of an argument does an attacker attack?
-  05-spine-kind-precision.json  72 items  Business Spine kind hygiene (#16987)
+  05-spine-kind-precision.json  80 items  Business Spine kind hygiene (#16987)
 run_entities.py        mechanism A (two legs)
 run_relations.py       mechanism B (four legs)
 run_constraints.py     mechanism C (three legs)
@@ -46,8 +46,10 @@ uv run python evals/business-mapping/score_spine_kind_precision.py
 The `05` fixture and scorer are offline: they exercise
 `tortoise.spine_kind_hygiene.apply_spine_kind_hygiene` directly (zero LLM calls,
 zero keys) and exit 0 only when Business Spine false positives are 0% and
-positive-entity recall is 100%. `--core-only` checks the `core:artifact`
-fallback when the `dev` pack is not installed.
+positive-entity recall is 100%. `--core-only` grades against the core-only
+universe (the `dev` pack's `dev:code` is absent): code symbols must drop as
+`code_symbol_no_declared_kind` — never minted into a Business Spine kind and
+never into a kind the universe does not declare.
 
 Requires `~/.pi/agent/jev-config.json` (endpoint, model, key) and `PyYAML`. `run_relations.py` reads
 `packs/*/manifest.yaml` from the Tortoise checkout — set `TORTOISE_REPO` to point it elsewhere.
