@@ -312,23 +312,17 @@ def _spine_candidate_scalar_map(var: str) -> str:
     return _scalar_cypher_map(var, _SPINE_CANDIDATE_PROPS)
 
 
+#: D10 retired the `:Document` node label (a document is a `:Source`), so no
+#: layer list here names it.
 _ALL_ENTITY_LAYER_LABELS: tuple[str, ...] = (
     "Object",
     "Point",
     "Subject",
     "Event",
     "Source",
-    "Document",
 )
-#: Layers whose identity properties carry a declared range index. `:Document`
-#: is retired (D10) and has no index, so query arms never anchor on it.
-_INDEXED_ENTITY_LAYER_LABELS: tuple[str, ...] = (
-    "Object",
-    "Point",
-    "Subject",
-    "Event",
-    "Source",
-)
+#: Layers whose identity properties carry a declared range index.
+_INDEXED_ENTITY_LAYER_LABELS: tuple[str, ...] = _ALL_ENTITY_LAYER_LABELS
 _PROJECTION_LAYER_LABELS: tuple[str, ...] = _ALL_ENTITY_LAYER_LABELS
 
 
@@ -353,12 +347,11 @@ def _projection_layer_groups(
 
 
 def _layer_prop_arms(label: str) -> tuple[str, ...]:
-    """Indexed id properties for a layer (Source/Document also key by url)."""
-    if label in ("Source", "Document"):
-        return ("id", "url")
+    """Identity properties for a layer: every layer keys by id or url, and an
+    Event also keys by eventId (all three carry a declared range index)."""
     if label == "Event":
-        return ("id", "eventId")
-    return ("id",)
+        return ("id", "eventId", "url")
+    return ("id", "url")
 
 
 def _resolve_indexed_anchor(
@@ -874,8 +867,6 @@ def _ro_resolve_entity(
         ("Event", "eventId"),
         ("Source", "id"),
         ("Source", "url"),
-        ("Document", "id"),
-        ("Document", "url"),
     )
     for label, prop in queries:
         if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
@@ -7473,10 +7464,11 @@ def business_spine_projection(
                 ):
                     goal_scope_ids.add(str(m_id))
 
-    # Query candidate live/draft entities across Object & Subject (plus Document for brandGuide)
+    # Query candidate live/draft entities across Object & Subject (documents
+    # ride the :Source(documentKind) arm below — D10 retired :Document).
     spine_map = _spine_candidate_scalar_map("n")
     spine_arms: list[str] = []
-    for label in ("Object", "Subject", "Document"):
+    for label in ("Object", "Subject"):
         spine_arms.append(
             f"MATCH (n:{label}) "
             f"WHERE {_NON_OPERATOR_CLAUSE} "
@@ -7709,9 +7701,9 @@ def business_spine_projection(
         title_arms: list[str] = []
         title_params = {
             _layer_id_param(label): sup_cand_ids
-            for label in ("Object", "Subject", "Point", "Event", "Document", "Source")
+            for label in ("Object", "Subject", "Point", "Event", "Source")
         }
-        for label in ("Object", "Subject", "Point", "Event", "Document", "Source"):
+        for label in ("Object", "Subject", "Point", "Event", "Source"):
             param = _layer_id_param(label)
             for prop in _layer_prop_arms(label):
                 title_arms.append(

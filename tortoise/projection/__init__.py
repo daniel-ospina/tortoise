@@ -7644,6 +7644,7 @@ _POINT_RANGE_INDEX_LABEL: str = "Point"
 
 _POINT_RANGE_INDEX_PROPS: tuple[str, ...] = (
     "id",
+    "url",
     "pointKind",
     "content_hash",
     # #6110/#8400: `key` is the per-kind dedup IDENTITY supplied to
@@ -7681,8 +7682,8 @@ _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # structural fact is what carries this index; the local spot measurement that
     # first surfaced it was not recorded as an artifact, so no figure is claimed
     # here). One write per merge, so none of the #522 write-amplification concern.
-    ("Subject", ("id", "name", "canonical_name", "resolved_from")),
-    ("Object", ("id", "name", "canonical_name", "resolved_from")),
+    ("Subject", ("id", "url", "name", "canonical_name", "resolved_from")),
+    ("Object", ("id", "url", "name", "canonical_name", "resolved_from")),
     # #7927: ``id`` added to Event. Every epistemic read anchors on ``id``
     # (``live.epistemic_labels_of``, the ranker sweeps, the BFS frontier legs),
     # and Event carried only an ``eventId`` index — so the id-anchored Event
@@ -7692,7 +7693,7 @@ _RANGE_INDEX_LABEL_PROPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     # document search. Same single-prop string index Subject/Object already
     # carry — not the #522 kind-field / composite class the note below
     # declines.
-    ("Event", ("eventId", "id")),
+    ("Event", ("eventId", "id", "url")),
     # canonicalUrl (#5012 S0b): the S0a canonical
     # identity S0b resolves against, so the resolver
     # is an index seek, not a label scan.
@@ -24598,6 +24599,7 @@ class FalkorProjection(
         ("Meta", "sourceUrl", "RANGE"),
         ("Meta", "sourceCanonicalUrl", "RANGE"),
         ("Point", "id", "RANGE"),
+        ("Point", "url", "RANGE"),
         ("Point", "pointKind", "RANGE"),
         ("Point", "content_hash", "RANGE"),
         # #8400: the #6110 key identity's index must be REQUIRED, not merely
@@ -24607,6 +24609,7 @@ class FalkorProjection(
         ("Point", "key", "RANGE"),
         ("Point", "lastDreamedAt", "RANGE"),
         ("Subject", "id", "RANGE"),
+        ("Subject", "url", "RANGE"),
         ("Subject", "name", "RANGE"),
         # #12047 review N5: ``canonical_name`` must be REQUIRED, not merely
         # created — the #8400 trap documented three entries above. Entity
@@ -24616,6 +24619,7 @@ class FalkorProjection(
         # forever, and that arm stays the full-label scan this index removes.
         ("Subject", "canonical_name", "RANGE"),
         ("Object", "id", "RANGE"),
+        ("Object", "url", "RANGE"),
         ("Object", "name", "RANGE"),
         ("Object", "canonical_name", "RANGE"),
         # #12296: ``resolved_from`` must be REQUIRED, not merely created — the
@@ -24632,6 +24636,7 @@ class FalkorProjection(
         # reads current, the sweep is skipped forever, and the Event leg stays
         # the full-label scan this index removes.
         ("Event", "id", "RANGE"),
+        ("Event", "url", "RANGE"),
         ("Source", "id", "RANGE"),
         ("Source", "url", "RANGE"),
         ("Source", "canonicalUrl", "RANGE"),

@@ -862,3 +862,38 @@ def test_ro_resolve_entity_preserves_graph_local_skos_behavior_values(sdk_factor
         assert values.get("Custom Widget Score") == 99
     finally:
         sdk.close()
+
+
+def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
+    """url-keyed identity on Object/Event/Subject layers must resolve through
+    the indexed url arms (pre-diff coalesce(id, eventId, url) semantics)."""
+    from tortoise.sense_making import business_spine_projection
+
+    sdk = sdk_factory()
+    try:
+        epic = sdk.create_entity(
+            "object", "URL Parent Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (p:Object {url:'https://ex.test/parent', name:'URL Parent', "
+            "objectKind:'core:goal', status:'live'})",
+        )
+        _write(
+            sdk,
+            "MATCH (p:Object {url:'https://ex.test/parent'}), (c:Object {id:$cid}) "
+            "CREATE (c)-[:addresses]->(p)",
+            {"cid": epic},
+        )
+        children = _batch_work_children(
+            sdk._get_proj().g,
+            ["https://ex.test/parent"],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        assert [c["child_id"] for c in children.get("https://ex.test/parent", [])] == [epic]
+
+        spine = business_spine_projection(sdk, goal_id="https://ex.test/parent", limit=50)
+        assert spine is not None
+    finally:
+        sdk.close()
