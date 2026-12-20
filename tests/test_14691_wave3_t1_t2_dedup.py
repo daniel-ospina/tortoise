@@ -674,13 +674,17 @@ def test_value_subset_so_and_guard_eval_c_and_adversarial() -> None:
 
     # Single-value and minimal so/and subset swaps MUST stay refused even with
     # allow_value_subset=True and a hostile adjudicator.
-    # The first pair shares identical (following_noun, value) for 18 ("booths")
-    # so only the len(vals_b) >= 2 gate blocks it (kills Mutation 4).
+    # Pair 1 keeps shared tokens ['guests', 'booths'] in order with zero anchor/
+    # following-noun conflict so ONLY len(vals_b) >= 2 blocks it (kills M3).
+    pair_m3 = (
+        "The team reserves 40 tables for guests, so 18 booths stay open.",
+        "For guests, staff monitor 18 booths and prepare menus.",
+    )
+    assert v2.hard_never_across_difference(
+        pair_m3[0], pair_m3[1], allow_value_subset=True
+    ) == "substituted_content", pair_m3
     for pr, cd in (
-        (
-            "The team reserves 40 tables for guests, so 18 booths stay open.",
-            "Staff monitor 18 booths and prepare menus for guests.",
-        ),
+        pair_m3,
         (
             "The goal is 40 restaurant accounts by December, so we track 18 held.",
             "The team tracks 18 restaurant accounts and logs monthly updates.",
@@ -783,13 +787,25 @@ def test_review_round1_p1_p2_guard_regressions_refused(
         prior_id = prior["id"]
         proj = sdk._get_proj()
 
+        class _PartialResult:
+            def __init__(self, pid: str) -> None:
+                self._pid = pid
+
+            @property
+            def result_set(self):
+                def _gen():
+                    yield (self._pid, "session:seed-s1")
+                    raise RuntimeError("simulated partial source read outage")
+
+                return _gen()
+
         class _ProxyGraph:
             def __init__(self, inner: Any) -> None:
                 self._inner = inner
 
             def ro_query(self, cypher: str, *args: Any, **kwargs: Any) -> Any:
                 if "extractedFrom" in cypher:
-                    raise RuntimeError("simulated source read outage")
+                    return _PartialResult(prior_id)
                 return self._inner.ro_query(cypher, *args, **kwargs)
 
             def __getattr__(self, name: str) -> Any:
@@ -823,6 +839,35 @@ def test_review_round1_p1_p2_guard_regressions_refused(
             (pt.get("identity_outcome") or {}).get("source_state") == "unknown"
             for pt in merged_pts
         ), merged_pts
+
+        # Also cover merges-only partial source read failure (sdk.py _merge_ids).
+        monkeypatch.setattr(
+            v2,
+            "extract_session_v2",
+            lambda model, conv, session_id=None, **kw: _extract_payload(
+                noops=[],
+                merges=[{
+                    "point_id": prior_id,
+                    "session_ref": session_id,
+                    "overlap": 0.96,
+                    "reason": "near_dup_merge",
+                    "about_entities": [],
+                }],
+            ),
+        )
+        res_m = sdk.ingest_knowledge(
+            conversation=[{"role": "user", "content": "Alpha service nightly backup merge only"}],
+            session_id="ro-fail-merge-s3",
+        )
+        assert res_m["ok"] is True, res_m
+        assert res_m["sources_attached"] == 0, res_m
+        assert any("merge source read failed" in w for w in res_m["warnings"]), res_m
+        merge_only_pts = [pt for pt in (res_m.get("points") or []) if pt.get("id") == prior_id]
+        assert merge_only_pts, res_m.get("points")
+        assert all(
+            (pt.get("identity_outcome") or {}).get("source_state") == "unknown"
+            for pt in merge_only_pts
+        ), merge_only_pts
     finally:
         sdk.close()
 
