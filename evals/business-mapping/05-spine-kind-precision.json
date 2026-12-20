@@ -614,12 +614,12 @@
       "case": "positive:product-strategy:product",
       "category": "positive",
       "band": "clear",
-      "name": "Stripe Billing",
+      "name": "Ledger Billing",
       "proposed_kind": "product-strategy:product",
       "want_action": "keep",
       "want_kind": "product-strategy:product",
       "arguable": false,
-      "why": "'Stripe Billing' is a genuine product-strategy:product business entity; the hygiene guard must keep it unchanged to preserve recall."
+      "why": "'Ledger Billing' is a genuine product-strategy:product business entity; the hygiene guard must keep it unchanged to preserve recall."
     },
     {
       "id": "K-51",
@@ -1052,6 +1052,18 @@
       "want_kind": "product-strategy:customerProblem",
       "arguable": false,
       "why": "'the adoption cycle' is a plain single-qualifier business phrase, not a deictic session reference; casing alone must not decide recall."
+    },
+    {
+      "id": "K-87",
+      "case": "positive:dotted-acronym",
+      "category": "positive_edge",
+      "band": "near",
+      "name": "U.S.A",
+      "proposed_kind": "product-strategy:market",
+      "want_action": "keep",
+      "want_kind": "product-strategy:market",
+      "arguable": false,
+      "why": "'U.S.A' is a dotted geographic acronym, not a dotted module path; must stay keep."
     }
   ]
 }

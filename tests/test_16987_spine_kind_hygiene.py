@@ -151,7 +151,8 @@ class TestSpineKindHygieneGuard:
         [
             ("Tortoise", "product-strategy:product"),
             ("Premise Cloud", "product-strategy:product"),
-            ("Stripe Billing", "product-strategy:product"),
+            ("Ledger Billing", "product-strategy:product"),
+            ("U.S.A", "product-strategy:market"),
             ("Business Spine", "product-strategy:feature"),
             ("Semantic Memory Search", "product-strategy:feature"),
             ("Hard-Constraint Feasibility Gate", "product-strategy:feature"),

@@ -80,7 +80,7 @@ _LABELED_TICKET = re.compile(
     r"^(?:pr|pull\s+request|issue|ticket|bug)\s*#?\s*\d+$", re.IGNORECASE
 )
 _PREFIXED_TICKET = re.compile(
-    r"^(?:issue|ticket|pr|bug|jira|eng)[-_]?\d+$", re.IGNORECASE
+    r"^(?:issue|ticket|pr|bug|eng)[-_]?\d+$", re.IGNORECASE
 )
 
 # ── bare generic kind-echoes ─────────────────────────────────────────────────
@@ -154,7 +154,14 @@ def _code_symbol_reason(name: str) -> str | None:
     if _SNAKE_CASE.match(name):
         return "code_symbol_snake_case"
     if _DOTTED_CODE_PATH.match(name):
-        return "code_symbol_dotted_path"
+        segments = name.split(".")
+        # Reject single-letter dotted acronyms like `U.S.A` and require at
+        # least one multi-character lowercase/underscore identifier segment.
+        if any(
+            len(seg) >= 2 and (seg.islower() or "_" in seg)
+            for seg in segments
+        ):
+            return "code_symbol_dotted_path"
     return None
 
 
