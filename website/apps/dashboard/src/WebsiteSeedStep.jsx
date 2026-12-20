@@ -14,6 +14,8 @@ export function WebsiteSeedStep({
   graphId = null,
   fetchImpl = null,
   maxPages = 5,
+  pollIntervalMs = undefined,
+  pollTimeoutMs = undefined,
   onOpenSpine = null,
 } = {}) {
   const [url, setUrl] = useState('')
@@ -42,6 +44,8 @@ export function WebsiteSeedStep({
         orgId,
         graphId,
         fetchImpl,
+        pollIntervalMs,
+        pollTimeoutMs,
       })
       setPreview(result)
       setStatus('done')

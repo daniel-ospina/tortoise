@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
@@ -120,6 +121,7 @@ class _ReadableHTML(HTMLParser):
         self._in_title = False
         self._title_parts: list[str] = []
         self._parts: list[str] = []
+        self._skipped_parts: list[str] = []
         self._raw_links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -163,6 +165,8 @@ class _ReadableHTML(HTMLParser):
         if tag in _SKIP_TAGS:
             if self._skip_depth > 0:
                 self._skip_depth -= 1
+                if self._skip_depth == 0:
+                    self._skipped_parts = []
             if tag in _OPAQUE_TAGS and self._opaque_depth > 0:
                 self._opaque_depth -= 1
             return
@@ -175,9 +179,22 @@ class _ReadableHTML(HTMLParser):
         if self._in_title:
             self._title_parts.append(data)
             return
+        if self._opaque_depth > 0:
+            return
         if self._skip_depth > 0:
+            self._skipped_parts.append(data)
             return
         self._parts.append(data)
+
+    def close(self) -> None:
+        # HTML5 auto-closes an unclosed skip tag at EOF; without this an
+        # unterminated <nav>/<footer> drops every remaining visible word.
+        if self._skip_depth > 0:
+            self._parts.extend(self._skipped_parts)
+            self._skipped_parts = []
+            self._skip_depth = 0
+            self._opaque_depth = 0
+        super().close()
 
     @property
     def title(self) -> str:
@@ -498,6 +515,25 @@ def classify_entity_bucket(kind: str | None) -> str:
     return "other"
 
 
+@contextmanager
+def _visibility_scope(visibility: Any):
+    if visibility is None:
+        yield
+        return
+    from .decision_readings import visibility_scope
+
+    with visibility_scope(visibility):
+        yield
+
+
+def _admitter(visibility: Any):
+    if visibility is None:
+        return None
+    from .sense_making import _admit_node
+
+    return lambda eid: _admit_node(visibility, eid)
+
+
 def _entity_name(props: dict, entity_id: str) -> str:
     return str(
         props.get("name")
@@ -655,6 +691,7 @@ def ingest_crawled_pages(
     pages: list[tuple[Any, ParsedPage]],
     *,
     initial_warnings: list[str] | None = None,
+    visibility: Any = None,
     stats_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Ingest already-fetched pages via Tortoise's existing journaled pipeline."""
@@ -664,17 +701,19 @@ def ingest_crawled_pages(
     counts = {key: 0 for key in _BUCKET_KEYS}
     seen_sources: set[str] = set()
     written_pages = 0
+    admit = _admitter(visibility)
 
     for fetched, parsed in pages:
         page_url = fetched.url
         title = _page_title(parsed, page_url)
         try:
-            receipt = sdk.ingest_knowledge(
-                text=parsed.text,
-                title=title,
-                source_url=page_url,
-                source_kind="website",
-            )
+            with _visibility_scope(visibility):
+                receipt = sdk.ingest_knowledge(
+                    text=parsed.text,
+                    title=title,
+                    source_url=page_url,
+                    source_kind="website",
+                )
         except ValueError:
             warnings.append("Skipped one page because it could not be ingested.")
             continue
@@ -700,6 +739,8 @@ def ingest_crawled_pages(
         # zero unjournaled direct graph edges, zero race with other sessions).
         rows = _entity_rows_for_source(sdk, source_url)
         for eid, (labels, props) in rows.items():
+            if admit is not None and not admit(eid):
+                continue
             if eid in entities_by_id:
                 continue
             kind = str(
@@ -744,6 +785,7 @@ def seed_website_spine(
     time_budget_s: float = DEFAULT_TIME_BUDGET_S,
     transport=None,
     resolver=None,
+    visibility: Any = None,
     stats_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fetch + ingest a public website into the Business Spine, with provenance.
@@ -764,6 +806,7 @@ def seed_website_spine(
         sdk,
         pages,
         initial_warnings=warnings,
+        visibility=visibility,
         stats_out=stats_out,
     )
 

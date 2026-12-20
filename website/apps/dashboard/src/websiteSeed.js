@@ -3,6 +3,8 @@
 // by WebsiteSeedStep.jsx.
 export const WEBSITE_SEED_ENDPOINT = '/v1/onboarding/seed-website'
 export const SPINE_HREF = '#/map/spine'
+export const SEED_POLL_INTERVAL_MS = 1500
+export const SEED_POLL_TIMEOUT_MS = 120000
 
 export const SEED_ERROR_COPY = Object.freeze({
   invalid_url: 'Enter a full public website URL, like https://example.com.',
@@ -125,6 +127,27 @@ export function seedErrorMessage(error) {
   return message || DEFAULT_ERROR
 }
 
+function seedError(data, status) {
+  const code = resolveErrorCode(data, status)
+  const message = SEED_ERROR_COPY[code] || DEFAULT_ERROR
+  const err = new Error(message)
+  err.code = code
+  err.status = status
+  return err
+}
+
+async function readJson(res) {
+  try {
+    return await res.json()
+  } catch {
+    return null
+  }
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 export async function seedWebsite({
   url,
   extraUrl = '',
@@ -134,6 +157,9 @@ export async function seedWebsite({
   fetchImpl = null,
   baseUrl = '/api',
   signal = undefined,
+  pollIntervalMs = SEED_POLL_INTERVAL_MS,
+  pollTimeoutMs = SEED_POLL_TIMEOUT_MS,
+  sleepImpl = defaultSleep,
 } = {}) {
   const payload = buildWebsiteSeedPayload({ url, extraUrl, maxPages })
   const params = new URLSearchParams()
@@ -148,19 +174,36 @@ export async function seedWebsite({
     body: JSON.stringify(payload),
     signal,
   })
-  let data = null
-  try {
-    data = await res.json()
-  } catch {
-    data = null
+  const data = await readJson(res)
+  if (!res.ok) throw seedError(data, res.status)
+  // Synchronous preview (legacy shape) — return immediately.
+  if (data && Array.isArray(data.seeded_pages)) return data
+  const statusUrl =
+    (data && data.status_url) ||
+    (data && data.job_id ? `${WEBSITE_SEED_ENDPOINT}/${data.job_id}` : null)
+  if (!statusUrl) return data
+  const startedAt = Date.now()
+  while (true) {
+    if (Date.now() - startedAt > pollTimeoutMs) {
+      const err = new Error(SEED_ERROR_COPY.busy)
+      err.code = 'busy'
+      throw err
+    }
+    if (pollIntervalMs > 0) await sleepImpl(pollIntervalMs)
+    const pollRes = await doFetch(`${baseUrl}${statusUrl}`, {
+      method: 'GET',
+      credentials: 'same-origin',
+      signal,
+    })
+    const pollData = await readJson(pollRes)
+    if (!pollRes.ok) throw seedError(pollData, pollRes.status)
+    if (pollData && pollData.status === 'completed') {
+      return pollData.result ?? pollData
+    }
+    if (pollData && pollData.status === 'failed') {
+      const err = new Error(SEED_ERROR_COPY[pollData.code] || pollData.error || DEFAULT_ERROR)
+      err.code = pollData.code || 'fetch_failed'
+      throw err
+    }
   }
-  if (!res.ok) {
-    const code = resolveErrorCode(data, res.status)
-    const message = SEED_ERROR_COPY[code] || DEFAULT_ERROR
-    const err = new Error(message)
-    err.code = code
-    err.status = res.status
-    throw err
-  }
-  return data
 }

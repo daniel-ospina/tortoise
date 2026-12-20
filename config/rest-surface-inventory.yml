@@ -609,5 +609,119 @@ routes:
     path: /v1/version
     class: tenant
   - method: POST
+    path: /v1/decisions/{decision_id}/promote-option
+    class: tenant
+  - method: POST
+    path: /v1/decisions/{decision_id}/select
+    class: tenant
+  - method: POST
+    path: /v1/onboarding/seed-website
+    class: tenant
+  - method: GET
+    path: /v1/onboarding/seed-website/{job_id}
+    class: tenant
+  - method: POST
+    path: /v1/operators/{operator_id}/adjust
+    class: tenant
+  - method: POST
+    path: /v1/relations/candidates
+    class: tenant
+  - method: POST
+    path: /v1/relations/link
+    class: tenant
+  - method: POST
+    path: /v1/relations/mitigate
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/clarify
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/clarify/batch-accept
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/clarify/{item_id}/dismiss
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/clarify/{item_id}/snooze
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/decisions
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/decisions/{decision_id}
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/drift
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/drift/{entity_id}/dismiss
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/drift/{entity_id}/restore
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/drift/{entity_id}/snooze
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/drift/{entity_id}/writeback
+    class: tenant
+  - method: PATCH
+    path: /v1/sense-making/entities/{entity_id}
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/entities/{entity_id}/history
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/entities/{entity_id}/neighborhood
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/entities/{entity_id}/promote
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/entities/{entity_id}/retract
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/focus-options
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/goals
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/goals
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/goals/{entity_id}
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/goals/{goal_id}/targets
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/indicators/feeds
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/model/blueprint
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/model/kinds/{kind_slug}
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/search
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/spine
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/supersessions/{entity_id}/restore
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/supersessions/{transition_id}/approve
+    class: tenant
+  - method: POST
+    path: /v1/sense-making/supersessions/{transition_id}/reject
+    class: tenant
+  - method: GET
+    path: /v1/sense-making/work
+    class: tenant
+  - method: POST
     path: /webhooks/stripe
     class: protocol

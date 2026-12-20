@@ -41,12 +41,17 @@ test('preview summary uses calm singular/plural copy', () => {
   assert.match(formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0 }), /could not map/)
 })
 
-test('seedWebsite posts the payload and returns the preview', async () => {
+test('seedWebsite posts the payload, polls the job, and returns the preview', async () => {
   const calls = []
   const preview = { seeded_pages: [{ url: 'https://acme.com', title: 'Acme', source_id: 's1' }], counts: { products: 1 } }
+  const responses = [
+    { ok: true, status: 202, json: async () => ({ job_id: 'job_1', status: 'started', status_url: '/v1/onboarding/seed-website/job_1' }) },
+    { ok: true, status: 200, json: async () => ({ job_id: 'job_1', status: 'started' }) },
+    { ok: true, status: 200, json: async () => ({ job_id: 'job_1', status: 'completed', result: preview }) },
+  ]
   const fetchImpl = async (url, init) => {
     calls.push({ url, init })
-    return { ok: true, status: 200, json: async () => preview }
+    return responses.shift()
   }
   const result = await seedWebsite({
     url: 'acme.com',
@@ -54,9 +59,10 @@ test('seedWebsite posts the payload and returns the preview', async () => {
     maxPages: 3,
     orgId: 'org_1',
     fetchImpl,
+    pollIntervalMs: 0,
   })
   assert.equal(result, preview)
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 3)
   assert.equal(calls[0].url, '/api/v1/onboarding/seed-website?org_id=org_1')
   assert.equal(calls[0].init.method, 'POST')
   assert.equal(calls[0].init.headers['Content-Type'], 'application/json')
@@ -65,9 +71,29 @@ test('seedWebsite posts the payload and returns the preview', async () => {
     extra_urls: ['https://acme.com/pricing'],
     max_pages: 3,
   })
+  assert.equal(calls[1].url, '/api/v1/onboarding/seed-website/job_1')
+  assert.equal(calls[1].init.method, 'GET')
+})
+
+test('seedWebsite surfaces a failed job with its coded calm error copy', async () => {
+  const responses = [
+    { ok: true, status: 202, json: async () => ({ job_id: 'job_2', status: 'started', status_url: '/v1/onboarding/seed-website/job_2' }) },
+    { ok: false, status: 502, json: async () => ({ error: 'raw internal', code: 'fetch_failed' }) },
+  ]
+  const fetchImpl = async () => responses.shift()
+  await assert.rejects(
+    () => seedWebsite({ url: 'https://acme.com', fetchImpl, pollIntervalMs: 0 }),
+    (err) => {
+      assert.equal(err.code, 'fetch_failed')
+      assert.equal(err.status, 502)
+      assert.equal(err.message, SEED_ERROR_COPY.fetch_failed)
+      return true
+    },
+  )
 })
 
 test('seedWebsite surfaces the coded calm error copy', async () => {
+  // POST errors (validation/auth/rate-limit) still map directly.
   const fetchImpl = async () => ({
     ok: false,
     status: 422,

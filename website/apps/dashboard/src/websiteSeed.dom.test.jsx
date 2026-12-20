@@ -30,12 +30,15 @@ describe('WebsiteSeedStep', () => {
   test('valid URL seed shows the calm preview and opens the Business Spine', async () => {
     let resolveFetch
     const pending = new Promise((resolve) => { resolveFetch = resolve })
-    const fetchMock = vi.fn(() => pending)
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => pending)
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-1', status: 'completed', result: PREVIEW }, 200))
     const onOpenSpine = vi.fn()
     render(
       <WebsiteSeedStep
         orgId="org-1"
         fetchImpl={fetchMock}
+        pollIntervalMs={0}
         onOpenSpine={onOpenSpine}
       />,
     )
@@ -57,7 +60,15 @@ describe('WebsiteSeedStep', () => {
       max_pages: 5,
     })
 
-    resolveFetch(jsonResponse(PREVIEW))
+    resolveFetch(jsonResponse({
+      job_id: 'job-1',
+      status: 'started',
+      status_url: '/v1/onboarding/seed-website/job-1',
+    }, 202))
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2))
+    const [pollUrl, pollInit] = fetchMock.mock.calls[1]
+    expect(pollUrl).toBe('/api/v1/onboarding/seed-website/job-1')
+    expect(pollInit.method).toBe('GET')
     await waitFor(() => expect(
       screen.getByText(
         'We mapped 1 product, 2 customer segments, 3 pain points, and 4 features from your site. Looks right?',
@@ -73,8 +84,13 @@ describe('WebsiteSeedStep', () => {
   test('blocked URL shows an inline calm error with Retry and Skip', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ error: 'raw internal', code: 'blocked_url' }, 422))
-      .mockResolvedValueOnce(jsonResponse(PREVIEW, 200))
-    render(<WebsiteSeedStep orgId="org-1" fetchImpl={fetchMock} />)
+      .mockResolvedValueOnce(jsonResponse({
+        job_id: 'job-2',
+        status: 'started',
+        status_url: '/v1/onboarding/seed-website/job-2',
+      }, 202))
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-2', status: 'completed', result: PREVIEW }, 200))
+    render(<WebsiteSeedStep orgId="org-1" fetchImpl={fetchMock} pollIntervalMs={0} />)
 
     fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'http://127.0.0.1' } })
     fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
@@ -88,7 +104,7 @@ describe('WebsiteSeedStep', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }))
     await waitFor(() => expect(screen.getByText(/We mapped 1 product/i)).toBeTruthy())
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
 
   test('Skip for now bypasses the card cleanly without fetching', () => {

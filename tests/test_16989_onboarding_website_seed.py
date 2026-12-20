@@ -11,6 +11,7 @@ import contextlib
 import json
 import os
 import socket
+import time
 from urllib.parse import urlsplit
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -23,6 +24,7 @@ import tortoise.document_ingest as di
 import tortoise.hosted_api as ha
 import tortoise.sdk as sdk_mod
 import tortoise.website_seed as seed
+import tortoise.website_seed_routes as seed_routes
 from tortoise.sdk import TortoiseSDK
 
 PUBLIC_IP = "93.184.216.34"
@@ -246,6 +248,16 @@ def test_html_extraction_strips_boilerplate_and_resolves_links():
     assert "https://other.example.com/outside" in parsed.links
 
 
+def test_html_extraction_recovers_text_after_unclosed_skip_tag():
+    parsed = seed.extract_readable_text(
+        b"<html><head><title>T</title></head><body>"
+        b"<nav>Menu<p>Real content about Acme</p></body></html>",
+        content_type="text/html",
+    )
+    assert parsed.title == "T"
+    assert "Real content about Acme" in parsed.text
+
+
 def test_page_cap_is_bounded_to_max_pages_and_hard_cap_ten(monkeypatch, tmp_path):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
@@ -357,6 +369,48 @@ def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_p
         sdk.close()
 
 
+def test_seed_preview_filters_entities_outside_visibility(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "vis.db"),
+        event_log_path=str(tmp_path / "vis.jsonl"),
+    )
+    try:
+        first = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        ids = [entity["id"] for entity in first["entities"]]
+        assert len(ids) > 1
+        allowed = frozenset({ids[0]})
+
+        class _Policy:
+            allowed_ids = allowed
+
+            def allows_node(self, entity_id):
+                return entity_id in allowed
+
+        second = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            visibility=_Policy(),
+        )
+        assert [entity["id"] for entity in second["entities"]] == [ids[0]]
+        assert second["counts"]["total_entities"] == 1
+    finally:
+        sdk.close()
+
+
 # ── REST endpoint ──────────────────────────────────────────────────────────
 
 
@@ -408,16 +462,32 @@ def seed_client(tmp_path, monkeypatch):
     monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
     app = ha.app
     app.dependency_overrides[ha.get_current_org_session_ungated] = _override_org
-    client = TestClient(app)
     try:
-        yield client, org_state
+        with TestClient(app) as client:
+            yield client, org_state
     finally:
         app.dependency_overrides.pop(ha.get_current_org_session_ungated, None)
+        for job_id in list(seed_routes._WEBSITE_SEED_JOBS):
+            seed_routes._WEBSITE_SEED_JOBS.pop(job_id, None)
         for ns in list(ha._FALLBACK_KEEPALIVE):
             anchor = ha._FALLBACK_KEEPALIVE.pop(ns, None)
             if anchor is not None:
                 with contextlib.suppress(Exception):
                     anchor.close()
+
+
+def _poll_seed_job(client, job_id, *, timeout_s=10.0):
+    """Pump the portal loop until the job answers (or errors)."""
+    deadline = time.time() + timeout_s
+    res = None
+    while time.time() < deadline:
+        res = client.get(f"/v1/onboarding/seed-website/{job_id}")
+        if res.status_code != 200:
+            return res
+        if res.json().get("status") == "completed":
+            return res
+        time.sleep(0.01)
+    raise AssertionError(f"seed job did not finish: {getattr(res, 'text', '')}")
 
 
 def test_endpoint_rejects_invalid_blocked_and_unreachable_urls(seed_client, monkeypatch):
@@ -456,7 +526,9 @@ def test_endpoint_rejects_invalid_blocked_and_unreachable_urls(seed_client, monk
         )
 
     monkeypatch.setattr(di, "fetch_document", _fail_fetch)
-    failed = client.post("/v1/onboarding/seed-website", json={"url": "https://example.com/"})
+    started = client.post("/v1/onboarding/seed-website", json={"url": "https://example.com/"})
+    assert started.status_code == 202, started.text
+    failed = _poll_seed_job(client, started.json()["job_id"])
     assert failed.status_code == 502
     assert failed.json()["code"] == "fetch_failed"
     assert "connection refused" not in failed.json()["error"]
@@ -496,8 +568,11 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
         "/v1/onboarding/seed-website",
         json={"url": "https://example.com/", "max_pages": 1},
     )
-    assert response.status_code == 200, response.text
-    body = response.json()
+    assert response.status_code == 202, response.text
+    started = response.json()
+    assert started["status"] == "started"
+    assert started["status_url"] == f"/v1/onboarding/seed-website/{started['job_id']}"
+    body = _poll_seed_job(client, started["job_id"]).json()["result"]
     assert calls == ["https://example.com/"]
     assert body["spine_path"] == "/map/spine"
     assert body["seeded_pages"][0]["url"] == "https://example.com/"
@@ -510,7 +585,7 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     assert isinstance(body["warnings"], list)
 
 
-def test_seed_website_route_is_classified_long_for_wait_bound():
+def test_seed_website_route_is_a_fast_202_job_not_a_long_request():
     from tortoise.hosted_api import _wait_bound_traffic_class
 
-    assert _wait_bound_traffic_class("/v1/onboarding/seed-website") == "long"
+    assert _wait_bound_traffic_class("/v1/onboarding/seed-website") == "data"
