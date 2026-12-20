@@ -5247,6 +5247,7 @@ jobs:
           timeout -s INT -k 10 12m stdbuf -oL python -m pytest \
             tests/test_16154_empty_issue_lookup.py \
             tests/test_15103_update_knowledge_record_parity.py \
+            tests/test_16304_record_repeat_preserves_content.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
             tests/test_16614_lexical_rls_rpc.py \
@@ -5531,7 +5532,7 @@ jobs:
         with:
           repository: daniel-ospina/agent-infra
           path: .ci-predicate
-          ref: cb7de2572518b7e49b6f51a0d3aec8d2a4a1135c
+          ref: 1e3d2189921aae8b106c485ed0c4a09307eb61a4
 
       # #9018: this job shells out to `gh`, which is simply ABSENT on the fallback
       # pool's minimal non-login PATH — where it reads as a test failure and is not
