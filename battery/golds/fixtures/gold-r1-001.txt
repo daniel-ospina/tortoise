@@ -1,1 +1,0 @@
-The decision is to adopt the new memory backend for the team workspace.

@@ -1197,10 +1197,6 @@ def test_no_redirect_stems_registry_exact():
         # reding on the addition is the pin working as designed, so the stem is
         # DECLARED here rather than exempted.
         "test_10122_point_name_not_indexed",
-        # #8488 scope 1: the context-enriched turn-embedding write path — the
-        # sibling of the lexical arm above, same three-way mirror (carve_out,
-        # TEST_NO_REDIRECT_STEMS, and this pin).
-        "test_context_enrich_8488",
         # #9209: the write handle's NON-CYPHER verbs. The suite's
         # `sdk_with_journal` fixture asserts `proj._is_embedded` and counts
         # real nodes on that embedded projection, and the module carries
@@ -1379,6 +1375,11 @@ def test_no_redirect_stems_registry_exact():
         # graph (#5084 class). Registered in all THREE homes —
         # config/ci-surfaces.yml `carve_out:`, TEST_NO_REDIRECT_STEMS, and here.
         "test_16682_canonical_drift",
+        # #16978: per-test embedded `TortoiseSDK(db_path=…)` stores under a fixed
+        # `team-16978` namespace; a URI-set lane would redirect those constructions
+        # onto the shared server graph (#5084 class). Registered in all THREE homes —
+        # config/ci-surfaces.yml `carve_out:`, TEST_NO_REDIRECT_STEMS, and here.
+        "test_16978_session_ep_visibility",
     })
     assert frozenset(TEST_NO_REDIRECT_STEMS) == expected, (
         "TEST_NO_REDIRECT_STEMS drifted from the pinned carve-out stems "

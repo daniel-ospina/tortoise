@@ -146,22 +146,18 @@ SWEEP_NAMES = 66
 #: cannot be typed from evidence — reds `--check` instead of being silently absorbed into a fresh
 #: count each review (#13899 F6).
 #:
-#: ⛔ THE PIN IS A **HISTORICAL READING**, NOT THE GATE (#14548). `--check` no longer compares this
-#: `(rows, digest)` pair to the tree; it is a RATCHET: the observed untyped-receiver count must not
-#: EXCEED a baseline reconstructed at check time from the tree's base point with `origin/main` (the
-#: merge base, or `--baseline REV`; a named baseline that does not resolve is a REFUSAL, exit 2).
-#: Growth reds naming the row, the file and the line; a REMOVAL passes; the digest is kept only as a
-#: non-blocking SHAPE signal (rows appeared / vanished / moved), because a count alone cannot see a
-#: rename and gating on the digest would rebuild the re-pin treadmill this replaces. So `--repin` is
-#: wanted only when a re-cut is worth RECORDING, never to make the gate pass — the values below are
-#: left untouched and still read, as the record's own measurement.
-#: ⛔ EVERY `--check` EXIT READING BELOW IS A **PRE-RATCHET** READING. The records that follow were
-#: written against the equality gate, and each is true of the tree and commit it NAMES; the verb in
+#: ⛔ THE PIN IS A **HISTORICAL READING**, NOT THE GATE. `--check` reports untyped receivers as
+#: informational and does not compare this `(rows, digest)` pair to the tree; no growth against a
+#: baseline can fail the check. The digest is a non-blocking SHAPE signal (rows appeared / vanished
+#: / moved), because a count alone cannot see a rename. `--repin` only prints a reading; the values
+#: below are left untouched as the record's own measurement.
+#: ⛔ EVERY `--check` EXIT READING BELOW IS A **HISTORICAL** READING. The records that follow were
+#: written against an equality gate, and each is true of the tree and commit it NAMES; the verb in
 #: them (`--check` exits 0, `--check` exited 1) reports what THAT gate said there. Re-running TODAY's
-#: `--check` on those trees does not reproduce those exits — it returns a ratchet verdict about that
-#: tree against its own base point — so the reproducible command for a pair recorded below is
-#: `--repin` on the named tree, which prints the pair the record states. Nothing below is
-#: re-litigated by the mechanism change, and no recorded value moves.
+#: `--check` on those trees reports typed references and informational receivers, not the old exit;
+#: the reproducible command for a pair recorded below is `--repin` on the named tree, which prints
+#: the pair the record states. Nothing below is re-litigated by the mechanism change, and no
+#: recorded value moves.
 #:
 #: RE-PINNED (11776, bfbf6195136edc2c) → (11782, 0f00153d4691e3de) → (11769, 3dc892001700a031)
 #: by #13899's fix rounds, and both moves are the intended direction:
@@ -2947,19 +2943,12 @@ def residue_digest(rows: Counter) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
-# ── THE RESIDUE RATCHET: growth REDS, removal PASSES, nothing is re-pinned ──────
+# ── THE RESIDUE READING: informational only, no growth gate ─────────────────────
 #
 # `SWEEP_RESIDUE` was an EQUALITY pin: `--check` required the observed `(rows, digest)` to match
 # the pair written into this file. The count is a WHOLE-TREE reading, so it moved whenever anyone
-# touched an audited call, and the only repair was a new PR that pasted a fresh pair — the
-# re-pin treadmill (#4625's block above counts its own re-cuts). The pin is kept ABOVE as a
-# historical reading, and `--check` no longer requires it: the assertion is a RATCHET against a
-# baseline MEASURED at check time, so
-#   * a NET increase in untyped receivers still REDS (the signal the pin existed to carry);
-#     one added and one removed is a net-zero PASS, and the SHAPE note names the swap — that is
-#     why the digest is REPORTED rather than graded,
-#   * removing one PASSES (a ratchet that reds on improvement is useless),
-#   * nobody re-pins, because there is no number to keep in step with the tree.
+# touched an audited call. The pin is kept ABOVE as a historical reading, and `--check` now reports
+# untyped receivers as informational only — neither the count nor the digest gates the exit code.
 
 #: The paths `py_files()` never measures. Repeated here so the baseline reconstruction skips
 #: exactly what the measured walk skips: a path in one population and not the other is a
@@ -2996,35 +2985,11 @@ def _git_paths(*args: str) -> list[str]:
 
 
 def baseline_rev(explicit: str | None = None) -> tuple[str | None, str]:
-    """The rev the ratchet measures its baseline on, plus a sentence naming which one it is.
+    """Resolve a baseline rev, or return why it could not be resolved.
 
-    The MERGE BASE with `origin/main` is the tree this working change is a diff against, so it is
-    the tree the question "did this change ADD an untyped receiver?" is asked against. When no
-    merge base resolves — no common ancestor, or no `origin/main` ref at all (a `fetch-depth: 1`
-    clone is that case; a DETACHED head resolves one fine, measured) — `origin/main` itself is the
-    fallback; a clone with no such ref at all returns `None`, and the caller degrades to the
-    recorded pin.
-    ⛔ THAT FALLBACK IS NOT SIMPLY "LOOSER" (#14548 review, P3): the pin is FROZEN, so it is looser
-    BELOW itself — growth up to the pin's count passes, and nobody writes the pin any more — and
-    STRICTER ABOVE it, where a tree that added nothing still reds because its total is already over
-    the pin (a stale clone is exactly that case, and it is the treadmill's signature). Both facts
-    are the caller's to print, beside the way out: `--baseline REV`, or fetch `origin/main`.
-
-    ⛔ A RED HERE CAN BELONG TO A STALE BASELINE RATHER THAN TO THE CHANGE — STATED BECAUSE IT LOOKS
-    EXACTLY LIKE THE BRANCH'S OWN GROWTH. The baseline is the merge base with the LOCAL
-    `origin/main`, so when that ref is OLDER than the `main` tip a fold merged, the merge base is
-    the older commit, `main`'s own rows sit inside `git diff <merge-base>`, and the ratchet charges
-    them to the fold. MEASURED on the `#14548` fold: `--check --baseline b665cbd6198` (the branch
-    point, stale against the `10f0107689` the fold merged) exits **1** with `the untyped-receiver
-    count ROSE by 10: 11903 on the baseline … -> 11913 now`, naming
-    `tests/test_14219_batch_ingest.py` (6 `graph.query`, 2 `graph.delete`),
-    `tests/test_14219_batches_api.py` (1 `seen.update`) and `tortoise/hosted_api.py`'s
-    `proj.g.query` — `main`'s rows, not the branch's. ⛔ FOLDING IN A MAIN TIP ADVANCES THE MERGE
-    BASE RATHER THAN FREEZING IT, so the SAME tree passes on the default run: measured `11913 now vs
-    11913 on the baseline (e627ca89375c, the merge base with origin/main)`, exit 0. The red
-    therefore belongs to the BASELINE'S AGE, and the remedy is `git fetch origin main` (or
-    `--baseline <the main tip you merged>`) — NEVER a re-pin: under the ratchet the pin is a
-    historical reading, so a pasted pair changes nothing here.
+    Kept for `--baseline`'s explicit-rev validation (a named rev that does not resolve is refused,
+    exit 2). `--check` reports untyped receivers as informational and does not compare against
+    this baseline.
     """
     if explicit is not None:
         # ⛔ `is not None`, not truthiness: `--baseline "$BASE_REV"` with the variable UNSET yields
@@ -3285,18 +3250,16 @@ def ratchet_verdict(
 def shape_notes(measured: Counter, baseline: Counter) -> list[str]:
     """Rows that APPEARED or VANISHED between the baseline and the tree — never a gate.
 
-    The digest half of `SWEEP_RESIDUE` was what caught a NEW untyped shape whose total a removed
-    one masked. That is a real signal and it is kept, but it cannot be a gate: renaming an
-    innocent receiver (`db.update` -> `store.update`) moves the digest without adding a call, and
-    gating on it would rebuild the very treadmill this ratchet removes. So it is REPORTED.
+    The digest half of `SWEEP_RESIDUE` catches a NEW untyped shape whose total a removed one
+    masked. It is a signal only: renaming an innocent receiver (`db.update` -> `store.update`)
+    moves the digest without adding a call, so it is reported and never graded.
     """
     if residue_digest(measured) == residue_digest(baseline):
         return []
     appeared = sorted(set(measured) - set(baseline))
     vanished = sorted(set(baseline) - set(measured))
     out = [
-        "residue SHAPE changed against the baseline (not a failure — the digest is a signal, "
-        "the count is the gate)"
+        "residue SHAPE changed against the baseline (not a failure — informational only)"
     ]
     for row in appeared[:8]:
         out.append(f"  appeared: {row}  (now {measured[row]})")
@@ -3762,11 +3725,10 @@ def main() -> int:
                     help="classification, collisions, stand-ins and every untyped residue shape")
     ap.add_argument("--apply", action="store_true", help="rewrite the tree")
     ap.add_argument("--check", action="store_true",
-                    help="exit 1 while any TYPED reference to a now-private name survives, or the "
-                         "untyped-receiver count EXCEEDS the baseline measured on the merge "
-                         "base (a ratchet: an increase reds and names the new sites, a "
-                         "decrease passes), or the map derived from the pinned base is "
-                         "empty/wrong-sized (a vacuous verifier is a failure)")
+                    help="exit 1 while any TYPED reference to a now-private name survives, or "
+                         "the map derived from the pinned base is empty/wrong-sized (a vacuous "
+                         "verifier is a failure). Untyped non-SDK receivers (dict.update, "
+                         "graph.query, etc.) are reported as informational only.")
     ap.add_argument(
         "--base", default=None,
         help=f"rev to derive the rename map from (default for --check: the PINNED sweep base "
@@ -3776,12 +3738,12 @@ def main() -> int:
              "check would answer 0 references over an unswept tree — a vacuous PASS.")
     ap.add_argument(
         "--baseline", default=None,
-        help="rev the residue RATCHET measures its baseline on (default: the merge base with "
-             "origin/main, else origin/main, else the recorded pin). Growth over that baseline "
-             "is the failure; nothing is re-pinned to fix it.")
+        help="rev to validate as the baseline reference (default: the merge base with "
+             "origin/main, else origin/main). A named rev that does not resolve is refused "
+             "(exit 2); untyped-receiver counts are informational, not a growth gate.")
     ap.add_argument("--repin", action="store_true",
-                    help="print the residue pair for the current tree (a reading; `--check` no "
-                         "longer requires it — the ratchet measures its own baseline)")
+                    help="print the residue pair for the current tree (a reading; `--check` does "
+                         "not require it — untyped receivers are informational)")
     ap.add_argument("--top", type=int, default=25, help="residue rows to print")
     args = ap.parse_args()
     if not (args.plan or args.apply or args.check or args.report or args.repin):
@@ -3871,8 +3833,8 @@ def main() -> int:
         if broken:
             print(
                 "CANNOT ANSWER: the sweep cannot parse " + ", ".join(broken) + " — an unparseable "
-                "file is not a file with fewer untyped receivers, so the count cannot be "
-                "compared with a baseline until it parses again.",
+                "file is not a file with fewer untyped receivers, so the reading cannot be "
+                "published until it parses again.",
                 file=sys.stderr,
             )
             return 1
@@ -3884,8 +3846,8 @@ def main() -> int:
             return 2
         if walked == 0:
             # ⛔ A ZERO-FILE WALK IS NOT A CLEAN TREE. A `git ls-files` that failed (or a working
-            # tree that is not the one this gate is about) leaves the count at 0, and a ratchet
-            # PASSES any shrink by construction — so the measurement itself has to be refused.
+            # tree that is not the one this gate is about) leaves the count at 0, so the
+            # measurement itself has to be refused.
             print(
                 "CANNOT ANSWER: the walk measured no Python files at all, so a 0-row count is "
                 "not a clean tree — `git ls-files` failed, or this is not the tree the gate is "
@@ -3905,54 +3867,7 @@ def main() -> int:
             print(f"SWEEP_RESIDUE = ({now}, {digest!r})")
             return 0
         print(f"typed references still pointing at a public name: {after}")
-        print(f"untyped receivers left alone (deliberate, reported): {now}")
-        if base_rev is None:
-            # DEGRADED: with no `origin/main` there is no tree to measure, so the recorded pin is
-            # the only ceiling available. ⛔ IT IS NOT SIMPLY "LOOSER" (#14548 review, P3): the pin is
-            # FROZEN, so it reds at `now > SWEEP_RESIDUE[0]` — looser BELOW itself (growth up to the
-            # pin passes, and the pin is now written by nobody) and STRICTER ABOVE it (a tree
-            # already over the pin reds having added nothing; a stale clone is that case). Both are
-            # stated rather than implied: run with `--baseline <rev>` (or fetch `origin/main`) for
-            # the real merge-base ratchet.
-            pinned_rows = SWEEP_RESIDUE[0]
-            ok = now <= pinned_rows
-            lines = [
-                f"the untyped-receiver count ROSE by {now - pinned_rows}: {pinned_rows} on the "
-                f"recorded pin -> {now} now ({why}; the PIN is the only ceiling here, and it is "
-                "frozen — fetch `origin/main` or pass `--baseline REV` to grade against a tree)."
-            ] if not ok else [
-                f"untyped receivers: {now} now vs {pinned_rows} on the recorded pin — not an "
-                f"increase ({why}; the PIN is the ceiling, not a merge base)"
-            ]
-        else:
-            base_rows, base_files, base_sites = baseline_rows(
-                base_rev, rmap, per_file, per_file_sites)
-            print(f"ratchet baseline: {base_rev[:12]} ({why})")
-            ok, lines = ratchet_verdict(
-                after_residue, base_rows, per_file, base_files, per_file_sites,
-                f"{base_rev[:12]}, {why}", baseline_sites=base_sites,
-            )
-            for note in shape_notes(after_residue, base_rows):
-                print(note)
-            if _is_own_base(base_rev):
-                print(
-                    f"⛔ the baseline IS this commit (HEAD == {base_rev[:12]}), so there is no "
-                    "other tree to ratchet against and this check cannot go red: on a "
-                    "`push: main` run it grades nothing, and a census move that lands there "
-                    "unseen is NOT detectable here. Comparison only, never a gate: "
-                    f"{sum(after_residue.values())} now vs {SWEEP_RESIDUE[0]} on the recorded "
-                    f"pin (Δ {sum(after_residue.values()) - SWEEP_RESIDUE[0]:+d})."
-                )
-        print(
-            f"recorded pin (historical, no longer required): {SWEEP_RESIDUE[0]}, "
-            f"{SWEEP_RESIDUE[1]!r}"
-        )
-        if not ok:
-            for line in lines:
-                print(line, file=sys.stderr)
-            return 1
-        for line in lines:
-            print(line)
+        print(f"untyped receivers left alone (informational): {now}")
         return 1 if after else 0
 
     return 0

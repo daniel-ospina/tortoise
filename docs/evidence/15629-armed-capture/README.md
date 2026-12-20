@@ -155,8 +155,9 @@ uv run python docs/evidence/15629-armed-capture/replay.py --mechanism none
 ```
 
 The machine-readable result of the run this document reports is `replay-result.json`, committed
-beside this file. Its spend meter is the eval's own (`evals/claim-relations/run.py::_Meter`),
-imported rather than copied, so a capture that costs money reports it the same way the eval does.
+beside this file. Its spend meter lives with the probe (`docs/evidence/15629-armed-capture/`
+`replay.py::_Meter`), because the `evals/claim-relations` harness moved to the private
+`premise-labs` repository; a capture that costs money still reports it the same way.
 
 ⛔ **A configuration whose credential does not resolve is REFUSED (exit 2), never scored as a row
 of zeroes.** Both rungs fail closed on a missing key, and a probe that printed the no-model

@@ -222,6 +222,7 @@ from tortoise.projection import (
     EVENT_ID_IDENTITY_HEAL_META_KEY,  # #15734: runtime `:Event` heal watermark
     DirectCacheWriteRefused,  # #9233: §17.1 refusal is not a crypto failure
     _declares_apply_first_write_lane,
+    is_falkor_pending_overload,  # #16979: transient pending-queue overload
     is_missing_graph_error,  # #2163: absent-graph GRAPH.DELETE family == success
     journal_mint_write_ahead,  # #3390: journal the intended name BEFORE the CREATE
     note_live_write_target,  # #12943: this module's raw-delete lanes are graph-CHOOSING
@@ -274,7 +275,6 @@ from tortoise.sdk import (
     _capture_diagnostics,  # #15541: the #15473 diagnostic, projected ONCE for both surfaces
     _capture_diagnostics_read,  # #15541: its persisted JSON text back to an object (None when absent)
     _capture_diagnostics_stored,  # #15541: its object as the JSON text the Session property holds
-    _capture_enriched_texts,  # #8488 scope 1: the enriched embeddingText (gate OFF → None)
     _capture_ep_target_ids,  # W5 Phase D (#2104): EP pass targets (minted + first-time folds)
     _capture_extraction_window,  # #6246: the shared extraction view (both lanes)
     _capture_filing_block,  # #15138: the receipt's filing-quality block, ONE home
@@ -463,6 +463,14 @@ _CAPTURE_WRITE_EXECUTOR = ThreadPoolExecutor(
 _ONBOARDING_WRITE_EXECUTOR = ThreadPoolExecutor(
     max_workers=4, thread_name_prefix="tortoise-onboarding-write")
 
+# #16989: the website-seed job's crawl + extraction get their OWN bounded pool.
+# Both are long/stallable I/O (up to 6 s of outbound HTTP + per-page LLM
+# extraction), so they must not park the loop's shared default executor or
+# starve the interactive onboarding write pool.
+_WEBSITE_SEED_EXECUTOR = ThreadPoolExecutor(
+    max_workers=max(1, min(_int_env("TORTOISE_WEBSITE_SEED_WORKERS", 2), 4)),
+    thread_name_prefix="tortoise-website-seed")
+
 # #16804: dedicated audit-event writer pool. Keeps sync audit appends off both
 # the loop's shared default `asyncio.to_thread` executor and the unrecoverable
 # `billing_notify` "telemetry" daemon pool, without dropping audit records on
@@ -534,6 +542,8 @@ def _dispose_capture_executor() -> None:
         _CAPTURE_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _ONBOARDING_WRITE_EXECUTOR.shutdown(wait=False, cancel_futures=True)
+    with contextlib.suppress(Exception):
+        _WEBSITE_SEED_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
         _AUDIT_EXECUTOR.shutdown(wait=False, cancel_futures=True)
     with contextlib.suppress(Exception):
@@ -2757,6 +2767,81 @@ _CAPTURE_INTAKE_SLOT_WAIT_S = 5.0
 _CAPTURE_INTAKE_SLOT_WAIT_TRIES = 6
 #: How long a drain sleeps when the store itself is unavailable.
 _CAPTURE_INTAKE_STORE_BACKOFF_S = 30.0
+
+
+# ── #16979: bounded backoff for FalkorDB pending-query overload ──────────────
+# FalkorDB Cloud rejects queries with `Max pending queries exceeded` once its
+# pending-query queue is full. Background sweepers must stop hammering the
+# already-saturated queue: a bounded exponential circuit breaker skips work
+# during the backoff window and clears on a successful answer. One instance per
+# sweeper keeps the two failure domains independent.
+_FALKOR_OVERLOAD_BACKOFF_BASE_S = 120.0
+_FALKOR_OVERLOAD_BACKOFF_CAP_S = 600.0
+#: Largest doubling exponent: 120s * 2**3 = 960s already exceeds the 600s cap,
+#: so stopping here changes no delay while keeping the exponent finite.
+_FALKOR_OVERLOAD_BACKOFF_MAX_EXPONENT = 3
+
+
+class _FalkorOverloadBackoff:
+    """Bounded exponential circuit breaker for transient FalkorDB overload."""
+
+    __slots__ = ("streak", "until")
+
+    def __init__(self) -> None:
+        self.until: float = 0.0
+        self.streak: int = 0
+
+    def remaining(self, now: float | None = None) -> float:
+        current = time.monotonic() if now is None else float(now)
+        return max(0.0, self.until - current)
+
+    def active(self, now: float | None = None) -> bool:
+        return self.remaining(now) > 0.0
+
+    def note_overload(self, now: float | None = None) -> float:
+        current = time.monotonic() if now is None else float(now)
+        self.streak += 1
+        exponent = min(self.streak - 1, _FALKOR_OVERLOAD_BACKOFF_MAX_EXPONENT)
+        delay = min(
+            _FALKOR_OVERLOAD_BACKOFF_BASE_S * (2 ** exponent),
+            _FALKOR_OVERLOAD_BACKOFF_CAP_S,
+        )
+        self.until = max(self.until, current + delay)
+        return delay
+
+    def clear(self) -> None:
+        self.until = 0.0
+        self.streak = 0
+
+
+_WEBHOOK_OVERLOAD_BACKOFF = _FalkorOverloadBackoff()
+_CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF = _FalkorOverloadBackoff()
+
+
+def _note_webhook_overload(exc: BaseException, log, where: str) -> bool:
+    """Record a FalkorDB pending-queue overload hit by the webhook sweep."""
+    if not is_falkor_pending_overload(exc):
+        return False
+    delay = _WEBHOOK_OVERLOAD_BACKOFF.note_overload()
+    log.warning(
+        "webhook retry sweep: FalkorDB pending-query overload at %s "
+        "(Max pending queries exceeded) — transient server queue saturation, "
+        "not corruption; backing off %.0fs", where, delay)
+    return True
+
+
+def _note_capture_intake_overload(exc: BaseException, where: str) -> bool:
+    """Record a FalkorDB pending-queue overload hit by capture intake."""
+    if not is_falkor_pending_overload(exc):
+        return False
+    delay = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.note_overload()
+    _logger.warning(
+        "capture intake %s deferred: FalkorDB pending-query overload "
+        "(Max pending queries exceeded) — transient server queue saturation, "
+        "not corruption; backing off %.0fs", where, delay)
+    return True
+
+
 #: How many CONSECUTIVE claim faults a drain absorbs before it ENDS.
 #: ⛔ BOUNDED ON PURPOSE (#14707 review P3): the claim arm used to `continue` on
 #: every store fault forever, so a permanently unreadable store left one immortal
@@ -3544,6 +3629,12 @@ async def _capture_intake_sweep(interval: float) -> None:
     """
     while True:
         await asyncio.sleep(interval)
+        remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
+        if remaining > 0.0:
+            _logger.warning(
+                "capture intake sweep skipped: FalkorDB pending-query overload "
+                "backoff active (%.1fs remaining)", remaining)
+            continue
         try:
             await _capture_intake_enrol()
         except Exception:  # noqa: BLE001, RUF100 - recovery must not end the sweep
@@ -3811,6 +3902,12 @@ def _capture_intake_enrol_sync() -> int:
         key = (org_id, graph)
         if key in known_cache:
             return known_cache[key]
+        if _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
+            # Mid-pass abort: an earlier tenant's read already tripped the
+            # breaker, so do not open SDKs or issue more reads against the
+            # saturated queue for the remaining tenants in this same pass.
+            known_cache[key] = None
+            return None
         box = tenancy.setdefault((org_id, graph), {})
         if not (box.get("graph_id") or box.get("default_graph_id")):
             box.update(_capture_intake_legacy_graph_ids(org_id, graph))
@@ -3820,7 +3917,8 @@ def _capture_intake_enrol_sync() -> int:
         try:
             sdk = _capture_intake_open_sdk(recovered)
             ids = _capture_intake_for_proj(sdk._get_proj()).store.item_ids()
-        except Exception:  # noqa: BLE001, RUF100 - retried on the next pass
+        except Exception as exc:  # noqa: BLE001, RUF100 - retried next pass
+            _note_capture_intake_overload(exc, f"enrolment read ({org_id})")
             _logger.exception(
                 "capture intake enrolment: could not read the index for %s "
                 "(graph %r) — this pass enrols nothing for it", org_id, graph)
@@ -3846,6 +3944,10 @@ def _capture_intake_enrol_sync() -> int:
         existing_ids=_known_ids, seen=_seen)
     total = 0
     for (org_id, graph), rows in grouped.items():
+        if _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
+            # Same mid-pass abort as `_known_ids`: no write SDKs against a
+            # queue the breaker already found saturated.
+            break
         sdk = None
         try:
             recovered = _capture_intake_recovered_org(
@@ -3855,7 +3957,10 @@ def _capture_intake_enrol_sync() -> int:
             for row in rows:
                 store.put_row(row)
                 total += 1
-        except Exception:  # noqa: BLE001, RUF100 - one tenant must not end the pass
+        except Exception as exc:  # noqa: BLE001, RUF100 - one tenant must not end the pass
+            if _note_capture_intake_overload(
+                    exc, f"enrolment write ({org_id})"):
+                return total
             _logger.exception(
                 "capture intake enrolment failed for %s (graph %r) — the bodies "
                 "stay on disk and the next pass retries them", org_id, graph)
@@ -3894,10 +3999,18 @@ def _capture_intake_enrol_sync() -> int:
 async def _capture_intake_enrol() -> int:
     """Enrol off the event loop: it lists a directory tree and opens SDKs."""
     try:
-        return await asyncio.to_thread(_capture_intake_enrol_sync)
-    except Exception:  # noqa: BLE001, RUF100 - recovery is best-effort by contract
+        total = await asyncio.to_thread(_capture_intake_enrol_sync)
+    except Exception as exc:  # noqa: BLE001, RUF100 - recovery is best-effort by contract
+        _note_capture_intake_overload(exc, "enrolment pass")
         _logger.exception("capture intake enrolment pass failed")
         return 0
+    if not _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
+        # A pass that completed without an active overload is a successful
+        # store read: reset the streak so a later isolated overload restarts at
+        # the base delay instead of resuming an old escalated one (the same
+        # reset the webhook sweep applies after a healthy enumeration).
+        _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.clear()
+    return total
 
 
 def _capture_intake_kick(org: dict, graph: str | None, *,
@@ -4021,6 +4134,15 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
     """
     item_budget: int | None = None
     trickle_claimed = False
+    remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
+    if remaining > 0.0:
+        # DEBUG: drains are kicked per accepted capture, so a WARNING here is one
+        # log line per request for the whole window (the sweep logs it once per
+        # interval, which is the operator-visible signal).
+        _logger.debug(
+            "capture intake drain (%s) skipped: FalkorDB pending-query overload "
+            "backoff active (%.1fs remaining)", key, remaining)
+        return
     if _capture_intake_host_overloaded():
         now = time.monotonic()
         if _capture_intake_trickle_claim(key, trickle=trickle, now=now):
@@ -4094,6 +4216,8 @@ async def _capture_intake_drain_body(
                 functools.partial(_capture_intake_claim_sync, org),
                 op="capture_intake.claim")
         except (_IntakeStoreUnavailable, HTTPException) as exc:
+            if _note_capture_intake_overload(exc, f"claim ({key})"):
+                return
             claim_faults += 1
             _logger.warning("capture intake claim failed (%s, %s/%s): %s",
                             key, claim_faults, _CAPTURE_INTAKE_CLAIM_FAULT_TRIES,
@@ -4110,6 +4234,7 @@ async def _capture_intake_drain_body(
             await asyncio.sleep(_CAPTURE_INTAKE_STORE_BACKOFF_S)
             continue
         claim_faults = 0
+        _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.clear()
         if item is None:
             # ⛔ "NOTHING CLAIMABLE" IS NOT "NOTHING TO DO" (#14707 review P1).
             # `next_item()` answers only a `queued` row whose backoff has elapsed:
@@ -8661,6 +8786,11 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 if gid:
                     resolved = (org_id, gid)
         except Exception as e:
+            # Re-raise an overload: the graph loop's due-read arm below notes it
+            # ONCE and aborts the whole enumeration. Swallowing it here let the
+            # pass keep sweeping a queue it had just found saturated.
+            if is_falkor_pending_overload(e):
+                raise
             _log.warning(
                 "webhook retry sweep: could not name the default graph's record "
                 "tenant for %s: %s", org_id, redact_error(e))
@@ -8672,6 +8802,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
         try:
             existing = set(db.list_graphs() or [])
         except Exception as e:
+            if _note_webhook_overload(e, _log, "graph list probe"):
+                return []
             _log.warning("webhook retry sweep skipped: graph list probe failed: %s",
                          redact_error(e))
             return []
@@ -8686,6 +8818,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
         try:
             org_ids = enumerate_orgs(source)
         except RuntimeError as e:
+            if _note_webhook_overload(e, _log, "org enumeration"):
+                return []
             _log.warning("webhook retry sweep skipped: org enumeration failed: %s",
                          redact_error(e))
             return []
@@ -8696,6 +8830,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
             try:
                 graphs = _sweep_graph_list(source, org_id)
             except Exception as e:
+                if _note_webhook_overload(e, _log, f"graph list {org_id}"):
+                    return []
                 _log.warning(
                     "webhook retry sweep: graph list failed for %s: %s",
                     org_id, redact_error(e))
@@ -8733,6 +8869,8 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                     due = _webhook_delivery.due_subscription_count(
                         db.select_graph(gname), tenant=tenant)
                 except Exception as e:
+                    if _note_webhook_overload(e, _log, f"due read {gname}"):
+                        return []
                     _log.warning(
                         "webhook retry sweep: due read failed for %s: %s",
                         gname, redact_error(e))
@@ -8793,14 +8931,24 @@ async def _webhook_retry_sweep_pass() -> dict:
     if not _webhook_delivery.dispatch_enabled() or not _webhook_delivery.sweep_enabled():
         return summary
     summary["enabled"] = True
+    remaining = _WEBHOOK_OVERLOAD_BACKOFF.remaining()
+    if remaining > 0.0:
+        _log.warning(
+            "webhook retry sweep skipped: FalkorDB pending-query overload "
+            "backoff active (%.1fs remaining)", remaining)
+        return summary
     try:
         targets = await run_on_daemon_worker(
             _webhook_retry_targets, name="tortoise-webhook-sweep-enum")
     except asyncio.CancelledError:
         raise
     except Exception as e:
+        if _note_webhook_overload(e, _log, "enumeration"):
+            return summary
         _log.warning("webhook retry sweep: enumeration failed: %s", redact_error(e))
         return summary
+    if not _WEBHOOK_OVERLOAD_BACKOFF.active():
+        _WEBHOOK_OVERLOAD_BACKOFF.clear()
     fresh = [t for t in targets
              if t["graph_name"] not in _WEBHOOK_SWEEP_INFLIGHT]
     summary["targets"] = len(fresh)
@@ -8823,6 +8971,8 @@ async def _webhook_retry_sweep_pass() -> dict:
             # Per-graph isolation: one unreadable graph must not cost the pass
             # the deliveries of every other tenant (the same shape the
             # event-retention sweep uses for a per-team failure).
+            if _note_webhook_overload(e, _log, f"dispatch {gname}"):
+                return None
             _log.warning("webhook retry sweep failed for %s: %s",
                          gname, redact_error(e))
             return None
@@ -30923,10 +31073,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # the request's re-published verdict does not reach it.
         cache_fold_denial=_capture_cache_denial,
         embed_fn=lambda texts: _capture_turn_embeddings(
-            texts, proj.required_embedding_dim),
-        # #8488 scope 1: the enriched ``embeddingText`` (owner ruling #8932),
-        # kept in parity with ``sdk.capture_session`` (the ONE shared writer).
-        enrich_fn=_capture_enriched_texts)
+            texts, proj.required_embedding_dim))
     _turn_texts = _capture_write["turn_texts"]
     _capture_redactions = _capture_write["redacted_total"]
 
@@ -36092,6 +36239,11 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
         # against stored canonical hyphenated actor_user_id).
         import uuid as _canon_uuid
         actor_filter = str(_canon_uuid.UUID(actor_filter))
+    from tortoise.ep_visibility import resolve_visible_ids
+
+    _vis = resolve_visible_ids()
+    if _vis is not None and len(_vis) == 0:
+        return {"sessions": []}
     # #3718: the construction is off the loop (see list_points).
     #
     # CONTRACT, scoped (recorded here because the docstring above promises
@@ -36139,6 +36291,11 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
         # fail-soft handler below then serves `{"sessions": []}` for an org that
         # HAS captures (#3892) — see the helper for the measurement.
         _session_conds, _query_params = _session_list_conds(actor_filter)
+        if _vis is not None:
+            _session_conds.append("s.id IN $_ep_vis_ids")
+            _query_params["_ep_vis_ids"] = sorted(_vis)
+        _point_vis_clause = (
+            "AND p.id IN $_ep_vis_ids " if _vis is not None else "")
         query = (
             "MATCH (s:Session) WHERE " + " AND ".join(_session_conds) + " "
             + "OPTIONAL MATCH (s)-[:CONTAINS]->(p:Point) "
@@ -36158,6 +36315,7 @@ async def list_sessions(request: Request, org: dict = Depends(get_current_org_se
             # (`pointKind='event'`), so plain `count(p)` would report turns as
             # extractions.
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _point_vis_clause +
             "RETURN s.id, s.created_at, s.turn_count, count(p), "
             "s.actor_user_id, s.harness, "
             "s.machine_id, s.model, "
@@ -36546,6 +36704,11 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # was never captured — which is what it is: the user never captured it.
     if is_demo_session_id(session_id):
         raise HTTPException(status_code=404, detail="Session not found")
+    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+
+    _vis = resolve_visible_ids()
+    if _vis is not None and not is_id_visible(session_id, _vis):
+        raise HTTPException(status_code=404, detail="Session not found")
     # #3718: the construction is off the loop (see list_points).
     #
     # CONTRACT, scoped: `#1591` covers a MISSING/BROKEN org graph — a STORE
@@ -36674,12 +36837,17 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
     # pointKind is NULL for M2 conversation extraction — so the legacy
     # decision/statement filter would report 0; count every non-turn Point
     # wired to the session instead).
+    _ext_vis_clause = "AND p.id IN $_ep_vis_ids " if _vis is not None else ""
+    _ext_vis_params = {"sid": session_id}
+    if _vis is not None:
+        _ext_vis_params["_ep_vis_ids"] = sorted(_vis)
     ext_rows = await asyncio.to_thread(
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN count(p)",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set)
     extracted_count = ext_rows[0][0] if ext_rows else 0
 
@@ -36894,18 +37062,23 @@ async def get_session_detail(session_id: str, org: dict = Depends(get_current_or
         lambda: proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN p.id, p.content, p.pointKind, p.createdAt "
             "ORDER BY p.createdAt",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set)
     extracted = []
     for er in ext_points_rows:
+        if _vis is not None and not is_id_visible(er[0], _vis):
+            continue
         extracted.append({
             "id": er[0],
             "content": er[1] or "",
             "kind": er[2] or "statement",
             "created_at": er[3],
         })
+    if _vis is not None:
+        extracted_count = len(extracted)
 
     # #3809: the session's graph SOURCE node (`session:<id>`, ontology v3.6 §4.6
     # agentSession) — so `tortoise session verify` can prove the session
@@ -38126,6 +38299,11 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
     mid-delete outage self-heals on the retry.
     """
     _require_scope(org, "graphs:write", "delete_session")
+    from tortoise.ep_visibility import is_id_visible, resolve_visible_ids
+
+    _vis = resolve_visible_ids()
+    if _vis is not None and not is_id_visible(session_id, _vis):
+        raise HTTPException(status_code=404, detail="Session not found")
     # #3718 residual (DATA plane): the SDK open, the existence/provenance
     # reads, the four DETACH DELETE statements and the receipt reconcile are
     # all SYNCHRONOUS FalkorDB socket I/O, and on the loop they were ONE
@@ -67348,3 +67526,8 @@ from tortoise.sense_making_routes import (  # noqa: E402
 )
 
 app.include_router(_sense_making_router)
+
+# ── Onboarding website seed (#16989): end-of-module mount (zero cite-census shift)
+from tortoise.website_seed_routes import router as _website_seed_router  # noqa: E402
+
+app.include_router(_website_seed_router)

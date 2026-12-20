@@ -2602,7 +2602,7 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     # down) is what stops a NEW caller in these trees from staying green — a
     # literal tuple does not grow by itself, which is the failure this comment's
     # own body describes.
-    for rel in ("battery/runner/setup.py", "tools/why_layer_rate.py",
+    for rel in ("tools/why_layer_rate.py",
                 "tools/longmem_eval/retrieve.py", "tools/fusion_formula_ab.py",
                 "tools/ask_pool_admission_probe.py",
                 "benchmarks/run_report.py", "benchmarks/load_test.py",
@@ -2812,7 +2812,7 @@ def test_a_caller_that_RE_OWNS_the_order_opts_the_rerank_out(sdk, monkeypatch):
     # the same class as the ``tools/`` harnesses, so they must opt out too: their
     # output is the ORDER or the COST the lever moves, and their recorded
     # numbers predate it.
-    for tree in ("tools", "battery", "benchmarks", "docs/runbook",
+    for tree in ("tools", "benchmarks", "docs/runbook",
                  "docs/evidence"):
         for path in sorted((root / tree).rglob("*.py")):
             rel = str(path.relative_to(root))

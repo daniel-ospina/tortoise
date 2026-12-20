@@ -1720,7 +1720,13 @@ class TestTheClearedDoorsReasonsAreMeasured:
         # constructor is remote-capable on the env axis, which a parameter allowlist cannot
         # see. What follows is a PARAMETER check, not a claim that the SDK cannot reach a
         # remote deployment.
-        allowed = {"self", "db_path", "namespace", "event_log_path", "graph_name"}
+        # Re-measured (#16989 merge): `_skip_embed_warmup` is a local-only boolean
+        # that opts out of the SDK's embedding warmup; it takes no endpoint/handle
+        # and cannot reach a remote deployment.
+        allowed = {
+            "self", "db_path", "namespace", "event_log_path", "graph_name",
+            "_skip_embed_warmup",
+        }
         unexpected = params - allowed
         assert not unexpected, (
             f"`TortoiseSDK.__init__` gained parameter(s) {sorted(unexpected)}. This leg "
@@ -1785,7 +1791,7 @@ class TestTheClearedDoorsReasonsAreMeasured:
         # ⛔ THE POPULATION IS DERIVED AND PINNED, not hand-typed (#11609 lane P17 review) —
         # unchanged: a new route-bearing module is ungraded until it is listed here.
         modules, dynamic = _route_modules(root)
-        assert modules == ("hosted_api.py", "selfhost_api.py"), (
+        assert modules == ("hosted_api.py", "selfhost_api.py", "sense_making_routes.py", "website_seed_routes.py"), (
             f"the route-bearing module population moved: {modules}. This leg grades every "
             "module that declares a post/put/patch route, so a new one is ungraded until it "
             "is listed here — re-measure reason 3 against it"

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
+import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 import {
   BusinessSpineView,
   ClarifyDrawer,
@@ -10,6 +11,7 @@ import {
   GoalCascadeMap,
   HistoryDrawer,
   MapFocusBar,
+  ProjectionStatusBanner,
   WorkCascadeView,
   confidenceBadgeForNode,
   driftHeadlineForSystem,
@@ -122,6 +124,7 @@ export function MapView({
   graphsStatus = 'ok',
   onRetryGraphs = null,
   initialRoute = null,
+  refreshNonce = 0,
   fetchImpl = null,
   onNavigateHash = null,
   onOpenDataSources = null,
@@ -195,6 +198,7 @@ export function MapView({
 
   const [goals, setGoals] = useState([])
   const [goalEdges, setGoalEdges] = useState([])
+  const [listProjectionStatus, setListProjectionStatus] = useState({ goals: null, decisions: null })
   const [workData, setWorkData] = useState(null)
   const [focusedWorkItem, setFocusedWorkItem] = useState(null)
   const [workMutationRev, setWorkMutationRev] = useState(0)
@@ -233,6 +237,14 @@ export function MapView({
   const autoSelectedTargetRef = useRef(null)
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
+  const prevRefreshNonceRef = useRef(refreshNonce)
+  useEffect(() => {
+    if (refreshNonce !== prevRefreshNonceRef.current) {
+      prevRefreshNonceRef.current = refreshNonce
+      lastRequestedKeyRef.current = null
+      setReloadNonce((n) => n + 1)
+    }
+  }, [refreshNonce])
   const blueprintFetchKeyRef = useRef(null)
   const focusOptionsFetchKeyRef = useRef(null)
 
@@ -664,6 +676,10 @@ export function MapView({
       const visibleDecisions = includeLoggedNotes ? rawDecisions : structuredDecisions
       setGoals(gList)
       setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
+      setListProjectionStatus({
+        goals: gRes?.projection_status || null,
+        decisions: dRes?.projection_status || null,
+      })
       setDecisions(visibleDecisions)
       setStructuredDecisionCount(nextStructuredCount)
       setLoggedNotesCount(nextLoggedNotesCount)
@@ -959,6 +975,7 @@ export function MapView({
   useEffect(() => {
     setGoals([])
     setGoalEdges([])
+    setListProjectionStatus({ goals: null, decisions: null })
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
@@ -1017,6 +1034,7 @@ export function MapView({
     // newly selected graph's name.
     setGoals([])
     setGoalEdges([])
+    setListProjectionStatus({ goals: null, decisions: null })
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
@@ -2312,6 +2330,31 @@ export function MapView({
 
   const selectedGoalObj = goals.find((g) => g.id === selectedGoalId) || null
   const selectedDecisionObj = decisions.find((d) => (d.decision_id || d.id) === selectedDecisionId) || null
+  const activeProjectionStatus = useMemo(() => {
+    if (mode === 'spine') return spineData?.projection_status || null
+    if (mode === 'work') return workData?.projection_status || null
+    if (mode === 'decision') {
+      return decisionGraph ? decisionGraph.projection_status : listProjectionStatus.decisions
+    }
+    if (mode === 'model') {
+      return modelInstances ? modelInstances.projection_status : blueprint?.projection_status
+    }
+    if (mode === 'entity') {
+      return entityNeighborhood ? entityNeighborhood.projection_status : historyState.data?.projection_status
+    }
+    return cascade ? cascade.projection_status : listProjectionStatus.goals
+  }, [
+    mode,
+    spineData,
+    workData,
+    decisionGraph,
+    modelInstances,
+    blueprint,
+    entityNeighborhood,
+    historyState.data,
+    cascade,
+    listProjectionStatus,
+  ])
   const currentFocusLabel =
     mode === 'spine'
       ? 'Business Spine'
@@ -2505,6 +2548,8 @@ export function MapView({
           </button>
         </div>
       </div>
+
+      <ProjectionStatusBanner status={activeProjectionStatus} />
 
       {showFocusBar && (
         <MapFocusBar
@@ -2704,6 +2749,27 @@ export function MapView({
           loading={loading && !spineData}
           actionBusy={supersessionBusy}
           filters={spineFilters}
+          hasActiveFilters={Boolean(
+            hasActiveFocusFilters ||
+              spineFilters.q ||
+              spineFilters.stage ||
+              spineFilters.contestedOnly,
+          )}
+          emptyStateCta={
+            canWrite ? (
+              <WebsiteSeedStep
+                orgId={orgId}
+                graphId={resolvedGraphId}
+                fetchImpl={fetchImpl || undefined}
+                showSkip={false}
+                ctaLabel="Refresh Business Spine"
+                onOpenSpine={() => {
+                  lastRequestedKeyRef.current = null
+                  setReloadNonce((n) => n + 1)
+                }}
+              />
+            ) : null
+          }
           externalInspector={externalInspector}
           onFilterChange={(partial) => {
             lastRequestedKeyRef.current = null

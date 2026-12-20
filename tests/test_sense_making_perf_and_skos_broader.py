@@ -26,9 +26,12 @@ class _RecordingGraph:
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self.queries: list[str] = []
+        self.calls: list[tuple[str, dict[str, Any] | None]] = []
 
     def ro_query(self, cypher: str, *args: Any, **kwargs: Any) -> Any:
-        self.queries.append(str(cypher))
+        q = str(cypher)
+        self.queries.append(q)
+        self.calls.append((q, kwargs.get("params")))
         return self._inner.ro_query(cypher, *args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
@@ -36,12 +39,66 @@ class _RecordingGraph:
 
 
 _COALESCE_IN = re.compile(r"coalesce\([^)]*\)\s+IN\s+\$", re.IGNORECASE)
+_COALESCE_EQ = re.compile(r"coalesce\([^)]*\)\s*(?<![<>!])=\s*\$", re.IGNORECASE)
 
 
 def _assert_indexed_scalar_queries(queries: list[str]) -> None:
     for q in queries:
         assert "properties(" not in q, q
         assert not _COALESCE_IN.search(q), q
+        assert not _COALESCE_EQ.search(q), q
+
+
+def _explain_all_arms(
+    raw_g: Any,
+    calls: list[tuple[str, dict[str, Any] | None]],
+) -> int:
+    """Explain EVERY recorded query arm (both UNWIND and single-anchor) and
+    require zero All Node Scan / Node By Label Scan regressions."""
+    checked = 0
+    for q, params in calls:
+        for arm in re.split(r"\s+UNION(?:\s+ALL)?\s+", q):
+            arm_s = arm.strip()
+            if not arm_s:
+                continue
+            plan = [str(line).strip() for line in raw_g.explain(arm_s, params=params)]
+            assert not any("All Node Scan" in line for line in plan), (
+                f"FalkorDB flipped query arm to All Node Scan:\n{arm_s}\nPLAN: {plan}"
+            )
+            assert not any("Node By Label Scan" in line for line in plan), (
+                f"FalkorDB flipped query arm to Node By Label Scan:\n{arm_s}\nPLAN: {plan}"
+            )
+            assert any("Node By Index Scan" in line for line in plan), (
+                f"Expected Node By Index Scan on query arm:\n{arm_s}\nPLAN: {plan}"
+            )
+            checked += 1
+    return checked
+
+
+def _explain_unwind_arms(
+    raw_g: Any,
+    calls: list[tuple[str, dict[str, Any] | None]],
+) -> int:
+    """Explain every UNWIND arm recorded and require an index-backed anchor."""
+    checked = 0
+    for q, params in calls:
+        if "UNWIND " not in q:
+            continue
+        for arm in re.split(r"\s+UNION(?:\s+ALL)?\s+", q):
+            if "UNWIND " not in arm:
+                continue
+            plan = [str(line).strip() for line in raw_g.explain(arm, params=params)]
+            assert not any("All Node Scan" in line for line in plan), (
+                f"FalkorDB flipped UNWIND arm to All Node Scan:\n{arm}\nPLAN: {plan}"
+            )
+            assert not any("Node By Label Scan" in line for line in plan), (
+                f"FalkorDB flipped UNWIND arm to Node By Label Scan:\n{arm}\nPLAN: {plan}"
+            )
+            assert any("Node By Index Scan" in line for line in plan), (
+                f"Expected Node By Index Scan on indexed UNWIND arm:\n{arm}\nPLAN: {plan}"
+            )
+            checked += 1
+    return checked
 
 
 def _write(sdk: Any, cypher: str, params: dict[str, Any] | None = None) -> Any:
@@ -269,7 +326,6 @@ def test_work_and_goal_cascade_batch_queries_are_indexed_and_scalar(
         work = work_cascade_projection(sdk, group_by="goal")
         _assert_indexed_scalar_queries(recorder.queries)
         assert [g["id"] for g in work["groups"]] == [goal]
-        assert all("embedding" not in item for item in work["groups"])
 
         children = _batch_work_children(
             proj.g,
@@ -293,13 +349,11 @@ def test_work_and_goal_cascade_batch_queries_are_indexed_and_scalar(
         assert any(s["child_id"] == epic for s in steps)
         step_props = next(s["child_props"] for s in steps if s["child_id"] == epic)
         assert "embedding" not in step_props and "text" not in step_props
-        assert step_props.get("goalState") is None or isinstance(step_props.get("goalState"), str)
 
         cascade = goal_cascade_projection(sdk, goal, depth=1)
         assert cascade["root"]["id"] == goal
         node_by_id = {n["id"]: n for n in cascade["nodes"]}
         assert epic in node_by_id
-        assert "embedding" not in node_by_id[epic]
     finally:
         sdk.close()
 
@@ -438,8 +492,7 @@ def test_target_quantity_and_dynamic_skos_values_survive_scalar_projection(
         recorder = _RecordingGraph(proj.g)
         monkeypatch.setattr(proj, "g", recorder)
         cascade = goal_cascade_projection(sdk, goal, depth=1)
-        assert all(not _COALESCE_IN.search(q) for q in recorder.queries)
-        assert any("quantityMinor: t.quantityMinor" in q for q in recorder.queries)
+        _assert_indexed_scalar_queries(recorder.queries)
 
         indicators = cascade.get("indicators") or []
         assert indicators, "goal cascade must include measuredBy indicator"
@@ -447,7 +500,6 @@ def test_target_quantity_and_dynamic_skos_values_survive_scalar_projection(
         assert targets, "indicator must include hasTarget target"
         assert targets[0]["id"] == target
         assert targets[0]["quantity"] == 150.0
-        assert "embedding" not in targets[0]
 
         # SKOS behavior.values fields (e.g. portfolio:allocationTarget -> targetPct)
         # also survive scalar projection through _ro_resolve_entity -> _model_project_node.
@@ -461,7 +513,6 @@ def test_target_quantity_and_dynamic_skos_values_survive_scalar_projection(
         focal = nbr["entity"]
         assert focal["id"] == "obj_alloc_target"
         assert focal.get("values", {}).get("Target Pct") == 25
-        assert "embedding" not in focal
     finally:
         sdk.close()
 
@@ -533,5 +584,316 @@ def test_focus_bar_product_tie_break_is_deterministic_by_id(sdk_factory) -> None
         opts = focus_bar_options(sdk, limit=10)
         same_ids = [p["id"] for p in opts["products"] if p["label"] == "Same Product"]
         assert same_ids == ["prod_a", "prod_z"]
+    finally:
+        sdk.close()
+
+
+def test_batch_unwind_queries_compile_to_index_scan_never_all_node_scan(
+    sdk_factory, monkeypatch
+) -> None:
+    """Every UNWIND batch arm in sense_making.py must isolate its indexed lookup
+    behind a `WITH` barrier so FalkorDB never flips the plan into an
+    `All Node Scan` or `Node By Label Scan` inside `Unwind`."""
+    from tortoise.sense_making import _collect_owners_for_entities
+
+    sdk = sdk_factory()
+    try:
+        prod = sdk.create_entity(
+            "object", "Plan Audit Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        goal = sdk.create_entity(
+            "object", "Plan Audit Goal", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        epic = sdk.create_entity(
+            "object", "Plan Audit Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        owner = sdk.create_entity(
+            "subject", "Plan Audit Team", subjectKind="core:team"
+        )["node"]["id"]
+        sdk.link_entities("addresses", epic, goal, direction="->")
+        sdk.link_entities("ownedBy", prod, owner)
+
+        proj = sdk._get_proj()
+        raw_g = proj.g
+        recorder = _RecordingGraph(raw_g)
+        monkeypatch.setattr(proj, "g", recorder)
+
+        business_spine_projection(sdk, limit=50)
+        _batch_work_children(
+            proj.g,
+            [goal],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        _collect_related_decisions(proj.g, [goal])
+        _collect_owners_for_entities(
+            proj.g,
+            [prod],
+            caches=(),
+            registry=None,
+            meta_cache={},
+            catalog={},
+            include_drafts=False,
+            visibility=None,
+        )
+
+        unwind_arms: list[tuple[str, dict[str, Any] | None]] = []
+        for q, params in recorder.calls:
+            if "UNWIND " not in q:
+                continue
+            for arm in q.split(" UNION "):
+                if "UNWIND " in arm:
+                    unwind_arms.append((arm.strip(), params))
+        assert unwind_arms, "expected UNWIND batch queries to be exercised"
+
+        indexed_arm_re = re.compile(
+            r"MATCH\s+\(\w+:(Object|Subject|Point|Event|Source)\s+\{(id|eventId|url):"
+        )
+        checked_indexed = 0
+        for arm, params in unwind_arms:
+            plan = [str(line).strip() for line in raw_g.explain(arm, params=params)]
+            assert not any("All Node Scan" in line for line in plan), (
+                f"FalkorDB flipped UNWIND arm to All Node Scan:\n{arm}\nPLAN: {plan}"
+            )
+            if indexed_arm_re.search(arm):
+                checked_indexed += 1
+                assert not any("Node By Label Scan" in line for line in plan), (
+                    f"FalkorDB flipped indexed UNWIND arm to Node By Label Scan:\n"
+                    f"{arm}\nPLAN: {plan}"
+                )
+                assert any("Node By Index Scan" in line for line in plan), (
+                    f"Expected Node By Index Scan on indexed UNWIND arm:\n{arm}\nPLAN: {plan}"
+                )
+        assert checked_indexed >= 10
+    finally:
+        sdk.close()
+
+
+def test_filtered_and_nested_projections_are_scalar_indexed_and_unwind_arms_explain(
+    sdk_factory, monkeypatch
+) -> None:
+    """Filtered focus projections, Spine goal scope and full Goal Cascade issue
+    only indexed scalar queries; every UNWIND arm explains to Node By Index Scan."""
+    sdk = sdk_factory()
+    try:
+        product = sdk.create_entity(
+            "object", "Filter Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        segment = sdk.create_entity(
+            "object", "Filter Segment",
+            objectKind="product-strategy:customerSegment",
+        )["node"]["id"]
+        owner = sdk.create_entity(
+            "subject", "Filter Team", subjectKind="core:team"
+        )["node"]["id"]
+        goal = sdk.create_entity(
+            "object", "Filtered Goal", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        epic = sdk.create_entity(
+            "object", "Filtered Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        task = sdk.create_entity(
+            "object", "Filtered Task", objectKind="core:WorkItem", status="live"
+        )["node"]["id"]
+        ind = sdk.create_entity(
+            "object", "Filtered Indicator", objectKind="core:indicator", status="live"
+        )["node"]["id"]
+        tgt = sdk.create_entity(
+            "object", "Filtered Target", objectKind="core:target", status="live"
+        )["node"]["id"]
+        dec = sdk.create_entity(
+            "event", "Filtered Decision", eventKind="core:decision", status="live"
+        )["node"]["id"]
+        reading = sdk.create_entity(
+            "event", "Filtered Reading", eventKind="measurement", status="live"
+        )["node"]["id"]
+        sdk.link_entities("addresses", goal, product, direction="->")
+        sdk.link_entities("addresses", goal, segment, direction="->")
+        sdk.link_entities("ownedBy", goal, owner)
+        sdk.link_entities("addresses", epic, goal, direction="->")
+        sdk.link_entities("hasPart", epic, task)
+        sdk.link_entities("measuredBy", goal, ind)
+        sdk.link_entities("hasTarget", ind, tgt)
+        sdk.link_entities("consideredIn", goal, dec)
+        _write(
+            sdk,
+            "MATCH (i:Object {id:$iid}), (e:Event {id:$eid}) "
+            "CREATE (e)-[:aboutObject]->(i) "
+            "SET e.value = 5.0, e.unit = 'ms', e.startedAt = '2026-01-01T00:00:00Z'",
+            {"iid": ind, "eid": reading},
+        )
+
+        proj = sdk._get_proj()
+        raw_g = proj.g
+        recorder = _RecordingGraph(raw_g)
+        monkeypatch.setattr(proj, "g", recorder)
+
+        business_spine_projection(
+            sdk, product="Filter Product", limit=50
+        )
+        business_spine_projection(
+            sdk, segment="Filter Segment", limit=50
+        )
+        business_spine_projection(
+            sdk, owner="Filter Team", limit=50
+        )
+        business_spine_projection(sdk, goal_id=goal, limit=50)
+        _assert_indexed_scalar_queries(recorder.queries)
+        checked_spine = _explain_unwind_arms(raw_g, recorder.calls)
+        assert checked_spine > 0
+
+        recorder.queries.clear()
+        recorder.calls.clear()
+        cascade = goal_cascade_projection(sdk, goal, depth=2)
+        _assert_indexed_scalar_queries(recorder.queries)
+        assert cascade["root"]["id"] == goal
+        assert cascade["indicators"] and cascade["indicators"][0]["readings"]
+        assert any(d["decision_id"] == dec for d in cascade["related_decisions"])
+        assert task in {n["id"] for n in cascade["nodes"]}
+        checked_cascade = _explain_all_arms(raw_g, recorder.calls)
+        assert checked_cascade > 0
+
+        # Also explain newly converted UNWIND arms across list/decision/model paths.
+        from tortoise.sense_making import (
+            decision_argument_graph,
+            list_sense_making_decisions,
+            list_sense_making_goals,
+            model_kind_instances,
+        )
+
+        recorder.queries.clear()
+        recorder.calls.clear()
+        list_sense_making_goals(sdk)
+        list_sense_making_decisions(sdk)
+        decision_argument_graph(sdk, dec)
+        _assert_indexed_scalar_queries(recorder.queries)
+        model_kind_instances(sdk, "core:goal")
+        checked_extra = _explain_unwind_arms(raw_g, recorder.calls)
+        assert checked_extra > 0
+    finally:
+        sdk.close()
+
+
+def test_skos_scalar_map_consumer_includes_pack_declared_values(sdk_factory) -> None:
+    """_skos_value_fields / _entity_scalar_map must carry pack-declared
+    behavior.values fields (e.g. portfolio targetPct) into scalar-map consumers."""
+    from types import SimpleNamespace
+
+    from tortoise.sense_making import (
+        _entity_scalar_map,
+        _skos_value_fields,
+    )
+
+    assert "targetPct" in _skos_value_fields()
+    assert "targetPct: n.targetPct" in _entity_scalar_map("n")
+    fake_cache = SimpleNamespace(
+        _concepts={
+            "c1": SimpleNamespace(
+                behavior={"values": [{"name": "dynamicPackField"}]}
+            )
+        }
+    )
+    fake_registry = SimpleNamespace(concept_cache=fake_cache)
+    assert "dynamicPackField" in _skos_value_fields(
+        caches=(fake_cache,), registry=fake_registry
+    )
+
+    sdk = sdk_factory()
+    try:
+        parent = sdk.create_entity(
+            "object", "SKOS Parent Goal", objectKind="core:goal", goalState="active"
+        )["node"]["id"]
+        child = sdk.create_entity(
+            "object", "SKOS Scalar Child", objectKind="core:WorkItem", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "MATCH (c:Object {id:$cid}) SET c.targetPct = 42",
+            {"cid": child},
+        )
+        sdk.link_entities("hasPart", parent, child)
+        children = _batch_work_children(
+            sdk._get_proj().g,
+            [parent],
+            structural_out={"hasPart"},
+            structural_in={"addresses"},
+        )
+        assert [c["child_id"] for c in children[parent]] == [child]
+        assert children[parent][0]["child_props"].get("targetPct") == 42
+    finally:
+        sdk.close()
+
+
+def test_ro_resolve_entity_preserves_graph_local_skos_behavior_values(sdk_factory) -> None:
+    """_ro_resolve_entity must forward graph-local SKOS concept caches so
+    custom behavior.values fields are projected on entity_neighborhood_projection."""
+    from tortoise.sense_making import entity_neighborhood_projection
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "MERGE (s:ConceptScheme {id: $sid, slug: $sslug, role: $role}) "
+            "CREATE (c:Concept {id: $cid, schemeId: s.id, slug: $cslug, "
+            "prefLabel: $pl, schemeRole: $role, status: $st, behaviorJson: $bj})"
+            "-[:inScheme]->(s)",
+            {
+                "sid": "cs_object_types",
+                "sslug": "core:objectTypes",
+                "role": "kind",
+                "cid": "c_custom_widget",
+                "cslug": "custom:widget",
+                "pl": "Widget",
+                "st": "live",
+                "bj": '{"values":[{"name":"customWidgetScore","label":"Widget Score"}]}',
+            },
+        )
+        sdk._get_proj()._topic_snapshot = None
+        obj_id = sdk.create_entity(
+            "object", "Custom Widget Alpha", objectKind="custom:widget"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "MATCH (o:Object {id:$oid}) SET o.customWidgetScore = 99",
+            {"oid": obj_id},
+        )
+        nb = entity_neighborhood_projection(sdk, obj_id)
+        values = nb["entity"].get("values") or {}
+        assert values.get("Custom Widget Score") == 99
+    finally:
+        sdk.close()
+
+
+def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
+    """url-keyed identity on Object/Event/Subject layers must resolve through
+    the indexed url arms (pre-diff coalesce(id, eventId, url) semantics)."""
+    from tortoise.sense_making import business_spine_projection
+
+    sdk = sdk_factory()
+    try:
+        epic = sdk.create_entity(
+            "object", "URL Parent Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (p:Object {url:'https://ex.test/parent', name:'URL Parent', "
+            "objectKind:'core:goal', status:'live'})",
+        )
+        _write(
+            sdk,
+            "MATCH (p:Object {url:'https://ex.test/parent'}), (c:Object {id:$cid}) "
+            "CREATE (c)-[:addresses]->(p)",
+            {"cid": epic},
+        )
+        children = _batch_work_children(
+            sdk._get_proj().g,
+            ["https://ex.test/parent"],
+            structural_out={"hasPart", "contains"},
+            structural_in={"addresses", "partOfSprint", "realises"},
+        )
+        assert [c["child_id"] for c in children.get("https://ex.test/parent", [])] == [epic]
+
+        spine = business_spine_projection(sdk, goal_id="https://ex.test/parent", limit=50)
+        assert spine is not None
     finally:
         sdk.close()

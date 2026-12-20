@@ -224,7 +224,7 @@ _SOCKET_FLAG = "unixsocket"
 #      a licence to reap anything older.
 #
 # At the time of writing the widest is `test` at 90 (`python-ci.yml`);
-# `evals-on-demand.yml::evals` 90, `test-slow` 60,
+# `test-slow` 60,
 # `post-merge-validation.yml::validate` 60, `perf-lane` 45, `test-d14-hosted-api`
 # 50, `test-carve-out` 30, `ci.yml::flip-gate` 30 (capped by #10327's review —
 # it was UNCAPPED at 360 and invisible to an earlier, narrower population),

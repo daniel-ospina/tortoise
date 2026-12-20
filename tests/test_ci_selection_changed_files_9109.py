@@ -407,7 +407,7 @@ def test_explain_records_the_reasons_list_for_every_fail_closed_cause():
     a caller that reads `explain["reason"]` as soon as `explain` is non-empty
     raises `KeyError` — e.g. `tortoise/sdk.py`, a `SHARED_MODULES` entry the
     `tortoise/` prefix fallback claims so it never reaches `unknown`, or
-    `battery/.markdownlint.json`, a policy file under a claimed surface. (A
+    `tools/longmem_eval/.markdownlint.json`, a policy file under a claimed surface. (A
     dependency-bump diff like `pyproject.toml` DOES carry `reason`: that path is
     unknown to the surface patterns too, so both causes are recorded.)
     A fourth key, `unknown_all_blast`, accompanies `reason` and is INTERNAL to
@@ -431,7 +431,7 @@ def test_explain_records_the_reasons_list_for_every_fail_closed_cause():
     # this arm needs no file on disk. The only TRACKED linter-policy file
     # (`.markdownlint-cli2.jsonc`) is unknown to every SOURCE_PATTERN as well, so
     # it cannot exercise the cause in isolation; the unknown arm is below.
-    assert _explain("battery/.markdownlint.json") == {
+    assert _explain("tools/longmem_eval/.markdownlint.json") == {
         "reasons": ["linter-policy"]}
 
     unknown = _explain("tools/ci_selection.py")

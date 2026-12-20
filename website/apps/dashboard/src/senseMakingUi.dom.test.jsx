@@ -1138,6 +1138,72 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(archStrip?.textContent).not.toContain('No items in System Architecture yet.')
   })
 
+  test('caps columns at 8 cards with Show more toggle while always surfacing traced cards past the cap', () => {
+    const manyItems = Array.from({ length: 12 }, (_, idx) => ({
+      id: `feat-${idx + 1}`,
+      name: `Feature ${idx + 1}`,
+      kind_label: 'Feature',
+      grounding: { stage: 'emerging', stage_label: 'Emerging' },
+      neighbors: idx === 0 ? ['feat-11'] : idx === 10 ? ['feat-1'] : [],
+    }))
+    const data = {
+      columns: [
+        { id: 'markets_segments', label: 'Markets & Segments', items: [], total: 0 },
+        { id: 'pain_points_jobs', label: 'Pain Points & Jobs', items: [], total: 0 },
+        { id: 'products_features', label: 'Products & Features', items: manyItems, total: 12 },
+        { id: 'journeys_workflows', label: 'Journeys & Workflows', items: [], total: 0 },
+      ],
+      strips: [],
+      items: manyItems,
+      total_count: 12,
+      contested_count: 0,
+      established_count: 0,
+      emerging_count: 12,
+    }
+    const { container, rerender } = render(<BusinessSpineView spineData={data} />)
+    const col = container.querySelector('[data-spine-column="products_features"]')
+    expect(col.querySelectorAll('.sm-spine-card')).toHaveLength(8)
+    const moreBtn = screen.getByRole('button', { name: 'Show 4 more' })
+    expect(moreBtn).toBeTruthy()
+
+    // Selecting feat-1 surfaces its traced neighbor feat-11 even while collapsed
+    rerender(<BusinessSpineView spineData={data} selectedId="feat-1" />)
+    expect(col.querySelector('[data-spine-id="feat-11"]')).toBeTruthy()
+    expect(col.querySelector('[data-spine-id="feat-11"]').className).toContain('sm-spine-card-traced')
+    expect(col.querySelectorAll('.sm-spine-card')).toHaveLength(9)
+    expect(screen.getByRole('button', { name: 'Show 3 more' })).toBeTruthy()
+
+    // Expanding shows all 12 and toggles to Show fewer
+    fireEvent.click(screen.getByRole('button', { name: 'Show 3 more' }))
+    expect(col.querySelectorAll('.sm-spine-card')).toHaveLength(12)
+    expect(screen.getByRole('button', { name: 'Show fewer' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }))
+    expect(col.querySelectorAll('.sm-spine-card')).toHaveLength(9)
+  })
+
+  test('empty Business Spine shows honest empty copy and inline CTA when unfiltered', () => {
+    const empty = { columns: [], strips: [], items: [], total_count: 0, contested_count: 0, established_count: 0, emerging_count: 0 }
+    const { rerender } = render(
+      <BusinessSpineView
+        spineData={empty}
+        hasActiveFilters={false}
+        emptyStateCta={<div data-testid="inline-seed-cta">Seed CTA</div>}
+      />,
+    )
+    expect(screen.getByText('Build your Business Spine')).toBeTruthy()
+    expect(screen.getByTestId('inline-seed-cta')).toBeTruthy()
+
+    rerender(
+      <BusinessSpineView
+        spineData={empty}
+        hasActiveFilters
+        emptyStateCta={<div data-testid="inline-seed-cta">Seed CTA</div>}
+      />,
+    )
+    expect(screen.getByText('No Business Spine items match the current filters')).toBeTruthy()
+    expect(screen.queryByTestId('inline-seed-cta')).toBeNull()
+  })
+
   test('MapView clears sticky ?drawer=supersession on close/Back/graph-switch and avoids Spine refetch on card click', async () => {
     const spineFixture = makeSpineFixture({ canPromote: true })
     const historyPayload = {

@@ -99,6 +99,8 @@ class _ApiModule:
 MODULES: tuple[_ApiModule, ...] = (
     _ApiModule("hosted_api.py", "app"),
     _ApiModule("selfhost_api.py", "router", router_prefix=True),
+    _ApiModule("sense_making_routes.py", "router", router_prefix=True),
+    _ApiModule("website_seed_routes.py", "router", router_prefix=True),
 )
 _MODULES_BY_NAME = {module.name: module for module in MODULES}
 

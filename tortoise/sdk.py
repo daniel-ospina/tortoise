@@ -3605,39 +3605,6 @@ def _capture_turn_embeddings(
         return [None] * len(turn_texts)
 
 
-def _capture_enriched_texts(turn_texts: list[str]) -> list[str] | None:
-    """#8488 scope 1: the enriched ``embeddingText`` per turn, or ``None`` when off.
-
-    The gate is ``TORTOISE_CONTEXT_ENRICH`` (fail-safe OFF, the same posture as
-    ``TORTOISE_BM25_LEXICAL``). OFF → ``None``: the writer embeds the raw stored
-    text and stores no ``embeddingText``, byte-identical to pre-#8488. ON → the
-    per-turn rewrite the owner approved on #8932 (a self-contained segment built
-    from the neighbour window, NOT a fixed session blurb — the declined variant
-    collapses turn discrimination, ``NEAR_DUPLICATE_THRESHOLD = 0.89``).
-
-    Fail-soft: a model that cannot be built, or a rewrite that fails/returns
-    blank, degrades that turn to its raw text inside ``enrich_turn_texts``; a
-    model that cannot be built AT ALL returns ``None`` here, so the caller embeds
-    the raw stored text — never a half-enriched batch (#4194: the encoded text,
-    the stored text and the hash must be one string).
-    """
-    from .context_enrich import enrich_enabled, enrich_turn_texts
-    if not enrich_enabled():
-        return None
-    try:
-        from .model_adapters import build_extractor_model
-        # Bounded and deterministic: the rewrite is a single-turn transcription,
-        # not a reasoning task; temperature 0 keeps two captures of the same
-        # window stable.
-        model = build_extractor_model(max_tokens=2048, temperature=0.0)
-    except Exception:  # noqa: BLE001, RUF100 — enrichment is optional, never fatal
-        _logger.warning(
-            "context enrichment: extractor model unavailable — embedding the "
-            "raw stored turn text (#8488)", exc_info=True)
-        return None
-    return enrich_turn_texts(turn_texts, complete_fn=model.complete)
-
-
 # ── #3086: ONE turn-stream writer, shared by both capture lanes ────────────
 # The per-turn store used to be a loop duplicated between
 # `TortoiseSDK.capture_session` and hosted `_capture_session_impl` (kept in
@@ -4921,9 +4888,11 @@ def _write_capture_turns(
             _logger.warning(
                 "capture of session %s: the record did not take %d of %d "
                 "turn(s) — writing them to the GRAPH so the transcript is not "
-                "lost (#10000). A `write_failed` refusal heals on replay from "
-                "the journal; a `journal_collision` one does NOT — it "
-                "re-raises, and needs journal identity in the key (#12894).",
+                "lost (#10000), and re-journaling each as `PointAdded` so a "
+                "rebuild recreates it (#11111). A `write_failed` refusal "
+                "heals the RECORD on a journal replay; a `journal_collision` "
+                "one does NOT — it re-raises, and needs journal identity in "
+                "the key (#12894).",
                 session_id, len(_unrecorded), len(turn_rows))
             #: the rows this fallback rescues, with their vectors RE-ATTACHED
             #: (`#14552`): see the block comment above and the row loop's gate ask.
@@ -4933,7 +4902,7 @@ def _write_capture_turns(
                 _rescued_rows.append(
                     _row if _row.get("emb") is not None
                     else {**_row, "emb": turn_embs[_i]})
-            sdk._graph_write_with_retry(
+            _fallback_rows = sdk._graph_write_with_retry(
                 lambda: proj.g.query(
                     _TURN_WRITE_CYPHER,
                     params={
@@ -4945,7 +4914,54 @@ def _write_capture_turns(
                         "redactions": redacted_total},
                 ),
                 what="capture turn fallback write",
-            )
+            ).result_set
+            # #11111: the graph is now these turns' STORE, so the journal must
+            # say so or a rebuild finds episodic Points no replay can recreate
+            # and refuses forever (`RebuildDroppedEpisodicPoints`). The carrier
+            # above was the write that was REFUSED — it folds nowhere in the
+            # graph (#10067) — so journal the node-creating `PointAdded` the
+            # graph-held lane emits, carrying the values the write LEFT.
+            _left = {_r[0]: (_r[1], _r[2], _r[3])
+                     for _r in (_fallback_rows or [])}
+            for _i in _unrecorded:
+                _record = _turn_records[_i]
+                _snapshot = dict(_record["point"])
+                _in_left = _record["id"] in _left
+                _c, _st, _emb = _left.get(_record["id"], (None, None, None))
+                if _st is not None:
+                    _snapshot["status"] = _st
+                if _c is not None:
+                    _snapshot["createdAt"] = _c
+                if _in_left:
+                    # ⛔ THE READ-BACK OWNS THE VECTOR (#11111 review P2).
+                    # `_emb` is what `_TURN_WRITE_CYPHER` LEFT on the node, and
+                    # a present-but-`None` answer is MEANINGFUL: the write
+                    # CLEARED the vector (this capture encoded none AND the
+                    # preserve arm did not apply — a fresh node, or text the
+                    # graph held differently). The snapshot we start from is
+                    # `dict(_record["point"])`, whose `embedding` is the
+                    # RECORD's prior vector (`stored_emb`), so keeping it on a
+                    # `None` read-back journals a vector the live node does not
+                    # hold — and a rebuild then stamps it, breaking
+                    # `derived = replay(journal)`. PRESENCE IS OWNERSHIP
+                    # (`stamp_journal_embedding`): assign what the node holds,
+                    # even when that is `None`.
+                    _snapshot["embedding"] = _emb
+                    if _emb is not None and turn_embs[_i] is None:
+                        # this capture encoded nothing, so a vector on the node
+                        # is the PRIOR one the preserve arm kept — its origin
+                        # is unknown and must not be mis-attested (#5004
+                        # round-3).
+                        _snapshot["embedding_preserved"] = True
+                    else:
+                        _snapshot.pop("embedding_preserved", None)
+                sdk._emit_event(
+                    "PointAdded",
+                    {"id": _record["id"], "kind": _record["kind"],
+                     "content_hash": _record["content_hash"]},
+                    point=_snapshot,
+                    contains_session=session_id,
+                )
         else:
             # The record holds every turn, so the graph keeps the Session's
             # counters and nothing else (#10000): one node write, no rows, no
@@ -5399,13 +5415,9 @@ def _write_session_and_turns(
         if _enriched is not None and len(_enriched) == len(turn_texts):
             embedding_texts = list(_enriched)
         elif _enriched is not None:
-            # #8488 review round 2 (P2): ``None`` is the DOCUMENTED "the arm did
-            # not run" answer (`_capture_enriched_texts` returns it whenever the
-            # gate is off, and the model-cannot-be-built path logs its own
-            # warning) — warning on it fired once per capture on the hottest
-            # write path in the shipped configuration, conflating a deliberate
-            # no-op with an anomaly. Only a non-None list of the WRONG LENGTH is
-            # an anomaly.
+            # #8488 review round 2 (P2): ``None`` is the documented "the arm did
+            # not run" answer; only a non-None list of the wrong length is an
+            # anomaly.
             _logger.warning(
                 "context enrichment returned %d rows for %d turns — embedding "
                 "the raw stored text instead (#8488)",
@@ -24046,24 +24058,12 @@ class TortoiseSDK:
         # BEFORE taking `claim_write_lock` so the check-then-create critical
         # section is never held across that slow I/O.
         _pre_embedding: object = _PRECOMPUTE_UNSET
-        _pre_embedding_text: object = _PRECOMPUTE_UNSET
         if "embedding" not in props:
-            _pre_embedding_text = None
-            try:
-                from . import embed_compose as _embed_compose
-                if _embed_compose.compose_enabled():
-                    _composed = _embed_compose.compose_embedding_text(
-                        props.get("quote"), content=content)
-                    if _composed != content:
-                        _pre_embedding_text = _composed
-            except Exception:  # noqa: BLE001, RUF100 — composition is optional
-                _pre_embedding_text = None
             _pre_embedding = None
             try:
                 from .embeddings import encode_for_row
                 _pre_embedding = encode_for_row(
-                    _pre_embedding_text if _pre_embedding_text is not None
-                    else content,
+                    content,
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
@@ -24075,13 +24075,11 @@ class TortoiseSDK:
                     credibility=credibility, claim_class=claim_class,
                     _pre_resolved_tags=_pre_resolved_tags,
                     _precomputed_embedding=_pre_embedding,
-                    _precomputed_embedding_text=_pre_embedding_text,
                     **props)
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class,
-                _precomputed_embedding=_pre_embedding,
-                _precomputed_embedding_text=_pre_embedding_text, **props)
+                _precomputed_embedding=_pre_embedding, **props)
 
     def _create_point_locked(self, kind: str, content: str, *,
                              is_episodic: bool | None = None,
@@ -24089,7 +24087,6 @@ class TortoiseSDK:
                              claim_class: str | None = None,
                              _pre_resolved_tags: tuple[dict, list[dict]] | None = None,
                              _precomputed_embedding: object = _PRECOMPUTE_UNSET,
-                             _precomputed_embedding_text: object = _PRECOMPUTE_UNSET,
                              **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -25368,87 +25365,10 @@ class TortoiseSDK:
         else:
             pid = ulid()
 
-        # ── #11739: the DETERMINISTIC composed embedding text (gate OFF) ──
-        # DELIVERED HERE: the `quote` VERBATIM — the vector half of #11682 that
-        # #11706's lexical change did not take, and the half a created point
-        # actually has (see the neighbour note below). The names half
-        # (`embed_compose`'s ordering / fan-out ceiling / word budget /
-        # redaction) is built and tested but NOT wired at this door; it attaches
-        # at the recompose seam, once the point's `about*` edges exist.
-        # Composed here because this is the seam the door mints a Point's vector
-        # through (`encode_for_row` below, #5008's gated submission step). ⛔ The boundary is stated in
-        # `embed_compose`'s decision 5 and is not "one seam in the tree":
-        # `update_point` is a second `:Point` mint door that does NOT recompose
-        # (composition is CREATE-only, so a `quote`/`about*` revise leaves the
-        # existing composed text and vector in place — the disclosed
-        # stale-composition residual), and `api.EventAPI.add_point` mints from
-        # raw `content` and is not routed through here at all.
-        #
-        # The composed string is written to `embeddingText` — the schema A′
-        # field (#8932 §1) `stamp_journal_embedding` ALREADY attests — so
-        # #4194's rule ("the vector can never describe different text than the
-        # node holds") stays true as written, with no new attestation path: the
-        # CREATE map carries the text as an ordinary property,
-        # `_journal_snapshot_from_create_map` journals it, and
-        # `_upsert_point_props` restores it on replay (`n.embeddingText=$et`).
-        # `derived = replay(journal)` therefore RESTORES the composed text
-        # rather than recomposing it — nothing is amended.
-        #
-        # ⛔ TWO conditions, both load-bearing, and both were review findings:
-        #  * the composed text must DIFFER from `content` (an unquoted, unbound
-        #    point stays byte-identical to the pre-#11739 write: no
-        #    `embeddingText` property appears on it at all), and
-        #  * `embeddingText` is attached ONLY once a derived vector actually
-        #    exists for it — never when the caller supplied the vector
-        #    (`"embedding" in props`: that vector describes the caller's own
-        #    text) and never when the embedder was unavailable (nothing then
-        #    describes the composed text, and a later `backfill_embeddings`
-        #    re-encode USED TO be from `content` — since #12489 it reads
-        #    `embeddingText or content`, so the backfill is no longer a reason
-        #    this rule is safe; it stands on the #4194 identity alone). Attaching
-        #    it anyway is exactly the #4194 lie `update_point`'s content arm
-        #    clears.
-        # ⛔ THE NEIGHBOUR HALF IS DELIBERATELY NOT WIRED HERE, and the reason is
-        # measured rather than assumed (#11739 review round 4): a Point has NO
-        # resolved neighbours at its own creation. `create_point` mints NO
-        # `about*` edge (its only structural writes are `extractedFrom` and
-        # `TAGGED`); its `about*` EDGES are written
-        # by later passes (`backfill_about_entities`, the capture's entity link),
-        # and the `about*` values it does receive are stored as plain string
-        # properties — an asserted relation the graph does not hold. Composing
-        # names from THOSE would put a neighbour name into the attested
-        # `embeddingText` of a point with no such neighbour, which is the
-        # fabrication the whole change must not make. So this door composes the
-        # half a created point actually HAS: its verbatim quote. The names half
-        # (ordering, fan-out ceiling, word budget, redaction — all built and
-        # tested in `embed_compose`) attaches at the recompose seam that runs once
-        # the edges exist, which is #11739's remaining scope.
         if _precomputed_embedding is not _PRECOMPUTE_UNSET:
             # #16804: precomputed by `_create_point` BEFORE `claim_write_lock`.
-            _embedding_text = (
-                None if _precomputed_embedding_text is _PRECOMPUTE_UNSET
-                else _precomputed_embedding_text)
             embedding = _precomputed_embedding
         else:
-            _embedding_text = None
-            # ⛔ FAIL-SOFT, and the shape is #5148's rule rather than a habit: this
-            # door must survive an embedder/dependency that cannot be imported
-            # (`tests/test_write_path_unreachable_seam_5148.py` replaces the seam
-            # with a raising module, and the `try/except` around `encode_for_row`
-            # below is the same posture). `embed_compose` imports
-            # `tortoise.embeddings` for its word budget, so an UNGUARDED import here
-            # made `create_point` raise with the gate OFF — review round 5 measured
-            # exactly that. A failed import means "no composition", never "no write".
-            try:
-                from . import embed_compose as _embed_compose
-                if _embed_compose.compose_enabled():
-                    _composed = _embed_compose.compose_embedding_text(
-                        props.get("quote"), content=content)
-                    if _composed != content:
-                        _embedding_text = _composed
-            except Exception:  # noqa: BLE001, RUF100 — composition is optional
-                _embedding_text = None
-
             # Compute embedding (Phase 1A, #7698) — stored as Point property.
             # #4280: the store declares the width it can hold; on the embedded
             # lane that is None (no vector index — brute-force scan), so a
@@ -25457,13 +25377,10 @@ class TortoiseSDK:
             try:
                 from .embeddings import encode_for_row
                 embedding = encode_for_row(
-                    _embedding_text if _embedding_text is not None else content,
+                    content,
                     self._get_proj().required_embedding_dim)
             except Exception:
                 pass  # Graceful — embedding is optional
-        if (_embedding_text is not None and embedding is not None
-                and "embedding" not in props):
-            props["embeddingText"] = _embedding_text
 
         # #2199 baseline — resolved BEFORE the CREATE so the ep_* provenance
         # fields land in the node's FIRST write. Embedded (FalkorDB Lite)
@@ -26845,10 +26762,6 @@ class TortoiseSDK:
             session_existed=session_existed,
             embed_fn=lambda texts: _capture_turn_embeddings(
                 texts, proj.required_embedding_dim),
-            # #8488 scope 1: the enriched ``embeddingText`` (owner ruling #8932).
-            # ``None`` when the flag is off — the writer then embeds the raw
-            # stored text, byte-identical to pre-#8488.
-            enrich_fn=_capture_enriched_texts,
         )
         _capture_redactions = _capture_write["redacted_total"]
 
@@ -78728,9 +78641,10 @@ class TortoiseSDK:
             return strip_internal_ep_props(row, visible_ids=_vis)
         if _vis is not None and not is_id_visible(session_id, _vis):
             return None
-        return self._read_captured_session(proj, session_id)
+        return self._read_captured_session(proj, session_id, _vis)
 
-    def _read_captured_session(self, proj, session_id: str) -> dict | None:
+    def _read_captured_session(self, proj, session_id: str,
+                               visible_ids=None) -> dict | None:
         """The durable ``:Session`` projection — the SDK mirror of the hosted
         ``GET /v1/sessions/{id}`` read (#3557).
 
@@ -78755,6 +78669,11 @@ class TortoiseSDK:
         public read, which is the surface the hosted detail door mirrors; a
         second copy here would be a second place to forget.
         """
+        from .ep_visibility import is_id_visible, resolve_visible_ids
+
+        _vis = resolve_visible_ids(visible_ids)
+        if _vis is not None and not is_id_visible(session_id, _vis):
+            return None
         rows = proj.g.query(
             "MATCH (s:Session {id:$sid}) RETURN s.id, s.created_at, "
             "s.turn_count, s.actor_user_id, s.harness, "
@@ -78795,11 +78714,16 @@ class TortoiseSDK:
         if not rows:
             return None
         sess = rows[0]
+        _ext_vis_clause = "AND p.id IN $_ep_vis_ids " if _vis is not None else ""
+        _ext_vis_params = {"sid": session_id}
+        if _vis is not None:
+            _ext_vis_params["_ep_vis_ids"] = sorted(_vis)
         extracted_count = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN count(p)",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set[0][0]
         # #10000: the turns are RECORD rows once the record holds them, so this
         # read asks the SAME question the capture writer asks — and reads the
@@ -78921,14 +78845,18 @@ class TortoiseSDK:
         ext_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE (p.pointKind IS NULL OR p.pointKind <> 'event') "
+            + _ext_vis_clause +
             "RETURN p.id, p.content, p.pointKind, p.createdAt "
             "ORDER BY p.createdAt",
-            params={"sid": session_id},
+            params=_ext_vis_params,
         ).result_set
         extracted_points = [{
             "id": er[0], "content": er[1] or "",
             "kind": er[2] or "statement", "created_at": er[3],
-        } for er in ext_rows]
+        } for er in ext_rows
+            if _vis is None or is_id_visible(er[0], _vis)]
+        if _vis is not None:
+            extracted_count = len(extracted_points)
         source = None
         source_rows = proj.g.query(
             "MATCH (src:Source {url:$url}) "

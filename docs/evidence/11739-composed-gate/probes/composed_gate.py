@@ -21,7 +21,7 @@ The LIVE graph carries **no resolved-neighbour material**: none of the propertie
 Point row serves begins with ``about``, and the read surface exposes no edge
 enumeration (measured on page 1 of 500, 2026-11-13; the probe RE-verifies this and
 publishes it as ``neighbour_surface``). The names half of
-``tortoise.embed_compose.compose_embedding_text`` is therefore fed an EMPTY name list,
+the frozen bundle copy of ``embed_compose.compose_embedding_text`` is therefore fed an EMPTY name list,
 which is exactly the composition that #11805 shipped: a quoted Point composes to its
 verbatim ``quote``; a Point with no quote falls back to ``content`` byte-for-byte. So
 the raw-vs-composed comparison on this graph is **content-vs-quote**, and the names
@@ -71,6 +71,7 @@ import os
 import pathlib
 import sys
 import time
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 
@@ -100,6 +101,97 @@ CROSS_LENS_SAMPLE = 1500
 CHUNK = 256
 
 
+# ── Frozen #11739 composer helpers (copied from the archived module) ──
+#
+# Source: tortoise/embed_compose.py @ cca42fa5999141616d3b32ab85018bbc8487a593,
+# archived to archive/modules/retire-embed-flags-11739/ when #11739 was retired.
+# Kept inline so each probe's probe_sha256 covers every line of the composition it runs.
+#
+# Docstrings are stripped and EMBED_WORD_BUDGET is frozen at 512 (the encoder's value at
+# the archived commit; all live runs pass names=() so only the quote/content arms run).
+#
+EMBED_WORD_BUDGET = 512
+NAME_WORD_BUDGET = 48
+NAME_FANOUT_CEILING = 12
+NAMES_LABEL = "Related:"
+
+
+def _collapse(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())
+
+
+def quote_text(quote: object) -> str:
+    if isinstance(quote, str):
+        return _collapse(quote)
+    if isinstance(quote, (list, tuple)):
+        parts = [_collapse(q) for q in quote]
+        return " ".join(p for p in parts if p)
+    return ""
+
+
+def _redact_set(redacted: Iterable[str] | None) -> set[str]:
+    return {n.casefold() for n in (_collapse(r) for r in (redacted or ())) if n}
+
+
+def _ordered_names(names: Iterable[object]) -> list[str]:
+    seen: dict[str, str] = {}
+    for raw in names:
+        name = _collapse(raw)
+        if not name:
+            continue
+        key = name.casefold()
+        current = seen.get(key)
+        if current is None or (key, name) < (key, current):
+            seen[key] = name
+    return sorted(seen.values(), key=lambda n: (n.casefold(), n))
+
+
+def names_line(
+    names: Iterable[object],
+    *,
+    redacted: Iterable[str] | None = None,
+) -> str:
+    redact = _redact_set(redacted)
+    live = [n for n in _ordered_names(names) if n.casefold() not in redact]
+    live = live[:NAME_FANOUT_CEILING]
+    kept: list[str] = []
+    words = len(NAMES_LABEL.split())
+    for name in live:
+        cost = len(name.split())
+        if words + cost > NAME_WORD_BUDGET:
+            break
+        kept.append(name)
+        words += cost
+    if not kept:
+        return ""
+    return f"{NAMES_LABEL} {', '.join(kept)}"
+
+
+def compose_embedding_text(
+    quote: object,
+    names: Sequence[str] = (),
+    *,
+    content: object = "",
+    redacted: Iterable[str] | None = None,
+) -> str:
+    base = quote_text(quote)
+    line = names_line(names, redacted=redacted)
+    if not line:
+        return base or (content if isinstance(content, str) else "")
+    if not base:
+        base = _collapse(content)
+    room = EMBED_WORD_BUDGET - len(line.split())
+    base_words = base.split()
+    if room <= 0:
+        return line
+    if len(base_words) > room:
+        base = " ".join(base_words[:room])
+    return f"{base}\n\n{line}" if base else line
+
+
+
 def _say(msg: str) -> None:
     sys.stderr.write(msg)
 
@@ -114,8 +206,6 @@ def _load_census():
 
 
 def _quote_text(quote: object) -> str:
-    from tortoise.embed_compose import quote_text  # the REAL composer, not a mirror
-
     return quote_text(quote)
 
 
@@ -300,8 +390,6 @@ def _cross_lens(raw: np.ndarray, comp: np.ndarray, ids: list[str], sessions: lis
 
 
 def measure(rows: list[dict], meta: dict) -> dict:
-    from tortoise.embed_compose import compose_embedding_text
-
     kept: list[dict] = []
     quoted = 0
     unquoted = 0
@@ -322,8 +410,8 @@ def measure(rows: list[dict], meta: dict) -> dict:
 
     ids = [str(r["id"]) for r in kept]
     raw = _unit(np.asarray([r["embedding"] for r in kept], dtype=np.float32))
-    comp_texts = [compose_embedding_text(r.get("quote"), (), content=r.get("content"))
-                  for r in kept]
+    comp_texts = [compose_embedding_text(
+        r.get("quote"), (), content=r.get("content")) for r in kept]
     comp = _unit(_encode_all(comp_texts))
     if comp.shape[1] != raw.shape[1]:
         _say(f"GATE-DIM: composed encodings are {comp.shape[1]}-d, stored vectors are "

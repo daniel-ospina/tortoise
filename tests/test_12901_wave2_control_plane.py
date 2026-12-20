@@ -62,7 +62,7 @@ WAVE2 = (
 
 #: Where a caller could be. Production code only: a suite is allowed to reach a seam, and
 #: `archive/` is the code that already left.
-CALLER_ROOTS = ("tortoise", "tools", "battery", "graph-scripts", "services", "apps")
+CALLER_ROOTS = ("tortoise", "tools", "graph-scripts", "services", "apps")
 
 
 def _public_methods() -> set[str]:
