@@ -28,7 +28,7 @@ TURN_IDS = [f"{SESSION_ID}_t{i}" for i in range(len(CONV))]
 NOW = "2026-10-25T00:00:00+00:00"
 NODE_FACTS = (
     "t.content, t.speaker, t.status, t.createdAt, t.is_episodic, "
-    "t.pointKind, t.content_hash"
+    "t.pointKind, t.content_hash, t.embedding"
 )
 
 
@@ -45,7 +45,7 @@ def _records(log_path):
     return [r for r in EventLog(log_path).read_all() if isinstance(r, dict)]
 
 
-def _declined_capture(tmp_path, monkeypatch, spelling):
+def _declined_capture(tmp_path, monkeypatch, spelling, prior=None):
     """Capture with the record armed and its write refusing (both spellings)."""
     from tortoise.record_writer import RecordWrite, RecordWriteOutcome
 
@@ -61,7 +61,9 @@ def _declined_capture(tmp_path, monkeypatch, spelling):
     monkeypatch.setattr("tortoise.record_writer.write_live_record", seam,
                         raising=False)
     # no Postgres driver here: the prior read / residue read degrade to empty
-    monkeypatch.setattr(sdk_mod, "_record_prior_vectors", lambda *a, **k: {})
+    # (or to `prior`, for a test that needs the record to HOLD a prior row)
+    monkeypatch.setattr(sdk_mod, "_record_prior_vectors",
+                        lambda *a, **k: (prior if prior is not None else {}))
     monkeypatch.setattr(sdk_mod, "_record_turn_residue", lambda *a, **k: [])
 
     log_path = str(tmp_path / "events" / "sdk.jsonl")
@@ -132,8 +134,16 @@ def test_a_purged_declined_turn_is_not_resurrected_by_a_rebuild(
 
 
 def test_a_record_replay_heals_the_rows_the_refusal_dropped(tmp_path, monkeypatch):
-    """The warning's claim — the record heals on a journal replay — is reachable:
-    the journal's carrier projects one `public.point` row per declined turn."""
+    """RESIDUAL PIN, not coverage of the #11111 re-journal.
+
+    The stated residual — on a later record replay the REFUSED carrier still
+    projects one `public.point` row per declined turn — is reachable. This is a
+    property of the pre-existing carrier/`_turn_row_statements` (already green
+    on `main` before the re-journal); reverting every line of the `sdk.py`
+    hunk leaves it green. It is kept to redden if a future carrier removal
+    drops the record rows, NOT as evidence that the declined turns are
+    re-journaled as `PointAdded` (the rebuild tests above carry that).
+    """
     sdk, log_path = _declined_capture(tmp_path, monkeypatch, "refused")
     try:
         carrier = next(r for r in _records(log_path)
@@ -145,5 +155,49 @@ def test_a_record_replay_heals_the_rows_the_refusal_dropped(tmp_path, monkeypatc
         assert len(inserts) == len(TURN_IDS), [s.sql[:60] for s in statements]
         keys = {s.params[3] for s in inserts}
         assert keys == set(TURN_IDS), keys
+    finally:
+        sdk.close()
+
+
+def test_a_refused_recapture_does_not_journal_the_records_vector(
+        tmp_path, monkeypatch):
+    """#11111 review P2: the re-journaled `PointAdded` carries the write's
+    READ-BACK vector, never the record's prior one.
+
+    The record HOLDS a prior row for each turn with a vector and unchanged
+    text; this capture encodes none (`turn_embs` are `None`) and the record
+    write is REFUSED, so the graph is the store and the fallback write leaves
+    `t.embedding = NULL` (fresh node: the preserve arm cannot apply). Keeping
+    the record snapshot's vector in the journal would make a rebuild stamp a
+    vector the live node does not hold — `derived = replay(journal)` false."""
+    from tortoise.record_read import PriorTurn
+
+    texts, _ = sdk_mod._capture_turn_texts_with_redactions(CONV)
+    prior_vector = [0.5] * 8
+    prior = {
+        tid: PriorTurn(content=texts[i], embedding=prior_vector,
+                       created_at=NOW, status="live")
+        for i, tid in enumerate(TURN_IDS)
+    }
+    sdk, log_path = _declined_capture(tmp_path, monkeypatch, "refused",
+                                      prior=prior)
+    try:
+        proj = sdk._get_proj()
+        added = [r for r in _records(log_path)
+                 if r.get("type") == "PointAdded"]
+        assert [r["point"]["id"] for r in added] == TURN_IDS, (
+            "the declined turns were not re-journaled as `PointAdded`")
+        assert all(r["point"].get("embedding") is None for r in added), (
+            "the re-journal kept the record's prior vector while the graph "
+            "node the write left holds none (#11111 P2)")
+        live = proj.g.query(
+            f"MATCH (t:Point {{id:$tid}}) RETURN {NODE_FACTS}",
+            params={"tid": TURN_IDS[0]}).result_set
+        proj.rebuild(EventLog(log_path), confirm_destructive=True)
+        rebuilt = proj.g.query(
+            f"MATCH (t:Point {{id:$tid}}) RETURN {NODE_FACTS}",
+            params={"tid": TURN_IDS[0]}).result_set
+        assert live and live == rebuilt, (
+            f"a rebuilt turn differs from the live node: {live} vs {rebuilt}")
     finally:
         sdk.close()

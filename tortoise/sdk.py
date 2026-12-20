@@ -4926,13 +4926,35 @@ def _write_capture_turns(
             for _i in _unrecorded:
                 _record = _turn_records[_i]
                 _snapshot = dict(_record["point"])
+                _in_left = _record["id"] in _left
                 _c, _st, _emb = _left.get(_record["id"], (None, None, None))
                 if _st is not None:
                     _snapshot["status"] = _st
                 if _c is not None:
                     _snapshot["createdAt"] = _c
-                if _emb is not None:
+                if _in_left:
+                    # ⛔ THE READ-BACK OWNS THE VECTOR (#11111 review P2).
+                    # `_emb` is what `_TURN_WRITE_CYPHER` LEFT on the node, and
+                    # a present-but-`None` answer is MEANINGFUL: the write
+                    # CLEARED the vector (this capture encoded none AND the
+                    # preserve arm did not apply — a fresh node, or text the
+                    # graph held differently). The snapshot we start from is
+                    # `dict(_record["point"])`, whose `embedding` is the
+                    # RECORD's prior vector (`stored_emb`), so keeping it on a
+                    # `None` read-back journals a vector the live node does not
+                    # hold — and a rebuild then stamps it, breaking
+                    # `derived = replay(journal)`. PRESENCE IS OWNERSHIP
+                    # (`stamp_journal_embedding`): assign what the node holds,
+                    # even when that is `None`.
                     _snapshot["embedding"] = _emb
+                    if _emb is not None and turn_embs[_i] is None:
+                        # this capture encoded nothing, so a vector on the node
+                        # is the PRIOR one the preserve arm kept — its origin
+                        # is unknown and must not be mis-attested (#5004
+                        # round-3).
+                        _snapshot["embedding_preserved"] = True
+                    else:
+                        _snapshot.pop("embedding_preserved", None)
                 sdk._emit_event(
                     "PointAdded",
                     {"id": _record["id"], "kind": _record["kind"],

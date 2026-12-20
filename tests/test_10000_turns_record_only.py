@@ -2808,6 +2808,11 @@ def test_a_refused_record_write_puts_the_turn_text_in_the_graph_not_in_neither(
         assert snapshot_text in journaled, (
             "the refusal arm exists to put these turns IN THE GRAPH, so the "
             "seam handing them over is what establishes the fallback was needed")
+    # #11111 review P3: this membership loop no longer shows the seam was handed
+    # the turns BY THE RECORD WRITE — since the re-journal, `point_contents()`
+    # yields each turn TWICE (the refused carrier's snapshot AND the
+    # re-journaled `PointAdded`). The exact `PointAdded` list below is what
+    # carries that proof now.
     # #11111: the carrier was the write that REFUSED, so each declined turn is
     # re-journaled as the node-creating `PointAdded` the graph-held lane emits.
     assert [r["point"]["content"] for r in seam.records
