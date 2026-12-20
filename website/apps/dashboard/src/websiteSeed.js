@@ -67,6 +67,19 @@ function pluralize(count, singular, pluralForm = `${singular}s`) {
   return `${count} ${count === 1 ? singular : pluralForm}`
 }
 
+export const BUCKET_LABELS = Object.freeze({
+  products: 'Product',
+  segments: 'Customer segment',
+  pain_points: 'Pain point',
+  features: 'Feature',
+  other: 'Item',
+})
+
+export function formatEntityBucketLabel(bucket) {
+  const key = String(bucket || '').trim()
+  return BUCKET_LABELS[key] || BUCKET_LABELS.other
+}
+
 export function formatSeedSummary(counts = {}) {
   const products = Number(counts.products) || 0
   const segments = Number(counts.segments) || 0

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   SEED_ERROR_COPY,
   buildWebsiteSeedPayload,
+  formatEntityBucketLabel,
   formatSeedSummary,
   normalizeWebsiteUrl,
   seedErrorMessage,
@@ -41,6 +42,11 @@ test('preview summary uses calm singular/plural copy', () => {
     'We mapped 1 product, 2 customer segments, 3 pain points, and 4 features from your site. Looks right?',
   )
   assert.match(formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0 }), /could not map/)
+  assert.equal(formatEntityBucketLabel('products'), 'Product')
+  assert.equal(formatEntityBucketLabel('segments'), 'Customer segment')
+  assert.equal(formatEntityBucketLabel('pain_points'), 'Pain point')
+  assert.equal(formatEntityBucketLabel('features'), 'Feature')
+  assert.equal(formatEntityBucketLabel('unknown'), 'Item')
 })
 
 test('seedWebsite posts the payload, polls the job, and returns the preview', async () => {
