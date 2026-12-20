@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   SPINE_HREF,
   formatSeedSummary,
@@ -24,6 +24,11 @@ export function WebsiteSeedStep({
   const [error, setError] = useState('')
   const [preview, setPreview] = useState(null)
   const [skipped, setSkipped] = useState(false)
+  const abortRef = useRef(null)
+
+  useEffect(() => () => {
+    abortRef.current?.abort()
+  }, [])
 
   if (skipped) return null
 
@@ -34,6 +39,9 @@ export function WebsiteSeedStep({
       setStatus('error')
       return
     }
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setStatus('loading')
     setError('')
     try {
@@ -46,12 +54,17 @@ export function WebsiteSeedStep({
         fetchImpl,
         pollIntervalMs,
         pollTimeoutMs,
+        signal: controller.signal,
       })
+      if (controller.signal.aborted) return
       setPreview(result)
       setStatus('done')
     } catch (err) {
+      if (controller.signal.aborted) return
       setError(seedErrorMessage(err))
       setStatus('error')
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null
     }
   }
 

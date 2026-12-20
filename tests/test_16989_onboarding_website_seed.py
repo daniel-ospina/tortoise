@@ -307,6 +307,35 @@ def test_page_cap_is_bounded_to_max_pages_and_hard_cap_ten(monkeypatch, tmp_path
         sdk.close()
 
 
+def test_link_selection_is_bounded_on_link_heavy_pages():
+    links = "".join(f'<a href="/page-{i}">Page {i}</a>' for i in range(4000))
+    body = f"<html><head><title>Acme</title></head><body><p>Acme content.</p>{links}</body></html>".encode()
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, body)}
+    for i in range(4000):
+        routes[("example.com", f"/page-{i}")] = (
+            200, {"content-type": "text/html"},
+            f"<html><body><p>Page {i} content about Acme.</p></body></html>".encode(),
+        )
+
+    started = time.monotonic()
+    pages, _warnings = seed.crawl_website_pages(
+        url="https://example.com/",
+        max_pages=2,
+        resolver=_resolver_for(),
+        transport=_transport(routes),
+    )
+    elapsed = time.monotonic() - started
+    assert len(pages) == 2
+    assert elapsed < 2.0, f"link selection took {elapsed:.2f}s on a link-heavy page"
+
+    parsed = seed.extract_readable_text(body, content_type="text/html", base_url="https://example.com/")
+    assert len(parsed.links) >= 1000
+    selected = seed._select_candidate_links(
+        parsed.links, homepage_url="https://example.com/", skip_keys=set()
+    )
+    assert len(selected) <= seed.MAX_CANDIDATE_LINKS
+
+
 # ── Provenance through the existing ingest pipeline ────────────────────────
 
 
@@ -600,6 +629,74 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     _org_state["org"] = {**_base_org(), "org_id": "team-other-999"}
     cross_org = client.get(started["status_url"])
     assert cross_org.status_code == 404
+
+def test_preview_visibility_filter_recomputes_counts_for_filtered_poller():
+    result = {
+        "seeded_pages": [{"url": "https://example.com/", "title": "Acme", "source_id": "s1"}],
+        "counts": {"products": 2, "segments": 0, "pain_points": 0, "features": 0, "other": 0, "total_entities": 2},
+        "entities": [
+            {"id": "e1", "name": "Acme", "bucket": "products", "source_url": "https://example.com/"},
+            {"id": "e2", "name": "Beta", "bucket": "products", "source_url": "https://example.com/"},
+        ],
+    }
+
+    class _Policy:
+        allowed_ids = frozenset({"e1"})
+
+        def allows_node(self, entity_id):
+            return entity_id in self.allowed_ids
+
+    filtered = seed.filter_preview_for_visibility(result, _Policy())
+    assert [row["id"] for row in filtered["entities"]] == ["e1"]
+    assert filtered["counts"]["total_entities"] == 1
+    assert seed.filter_preview_for_visibility(result, None) is result
+
+
+def test_seed_job_poll_requires_read_scope_and_graph_lock(seed_client):
+    client, org_state = seed_client
+    job_id = "job-poll-guard"
+    seed_routes._WEBSITE_SEED_JOBS[job_id] = {
+        "job_id": job_id,
+        "org_id": "team-seed-001",
+        "graph_id": "graph-a",
+        "status": "completed",
+        "created_at": time.time(),
+        "result": {"seeded_pages": [], "counts": {}, "entities": [], "warnings": [], "spine_path": "/map/spine"},
+        "error": None,
+        "code": None,
+        "status_code": None,
+    }
+
+    scoped = _base_org()
+    scoped["key_id"] = "scoped-key"
+    scoped["legacy_full_access"] = False
+    scoped["scopes"] = []
+    org_state["org"] = scoped
+    no_scope = client.get(f"/v1/onboarding/seed-website/{job_id}")
+    assert no_scope.status_code == 403
+    assert "INSUFFICIENT_SCOPE" in no_scope.text
+
+    locked = _base_org()
+    locked["graph_id"] = "graph-b"
+    org_state["org"] = locked
+    wrong_graph = client.get(f"/v1/onboarding/seed-website/{job_id}")
+    assert wrong_graph.status_code == 403
+    assert "GRAPH_SCOPE_LOCKED" in wrong_graph.text
+
+    org_state["org"] = _base_org()
+    seed_routes._WEBSITE_SEED_JOBS[job_id]["graph_id"] = None
+    own = client.get(f"/v1/onboarding/seed-website/{job_id}")
+    assert own.status_code == 200
+    assert own.json()["status"] == "completed"
+
+    # A job stuck in "started" past the active TTL is evicted by the prune sweep.
+    seed_routes._WEBSITE_SEED_JOBS["stale-job"] = {
+        "job_id": "stale-job", "org_id": "team-seed-001", "graph_id": None,
+        "status": "started", "created_at": time.time() - seed_routes._JOB_ACTIVE_TTL_S - 5,
+        "result": None, "error": None, "code": None, "status_code": None,
+    }
+    seed_routes._prune_jobs(time.time())
+    assert "stale-job" not in seed_routes._WEBSITE_SEED_JOBS
 
 
 def test_reseed_does_not_over_meter_written_entities(tmp_path, monkeypatch):

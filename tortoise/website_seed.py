@@ -343,7 +343,11 @@ def _link_score(url: str) -> int:
 
 
 def _select_candidate_links(
-    links: tuple[str, ...], *, homepage_url: str, skip_keys: set[str]
+    links: tuple[str, ...],
+    *,
+    homepage_url: str,
+    skip_keys: set[str],
+    deadline: float | None = None,
 ) -> list[str]:
     origin = _origin_of(homepage_url)
     if origin is None:
@@ -352,6 +356,8 @@ def _select_candidate_links(
     candidates: list[tuple[int, int, str]] = []
     for link in links:
         if len(candidates) >= MAX_CANDIDATE_LINKS:
+            break
+        if deadline is not None and time.monotonic() > deadline:
             break
         if _origin_of(link) != origin:
             continue
@@ -665,11 +671,12 @@ def crawl_website_pages(
         remaining_slots -= 1
 
     candidate_links: list[str] = []
-    if remaining_slots > 0 and attempts < max_attempts:
+    if remaining_slots > 0 and attempts < max_attempts and time.monotonic() < deadline:
         candidate_links = _select_candidate_links(
             homepage_parsed.links,
             homepage_url=homepage.url,
             skip_keys=fetched_keys,
+            deadline=deadline,
         )
     for link in candidate_links:
         if remaining_slots <= 0 or attempts >= max_attempts:
@@ -845,6 +852,26 @@ def ingest_crawled_pages(
     }
 
 
+def filter_preview_for_visibility(
+    result: dict[str, Any] | None, visibility: Any
+) -> dict[str, Any] | None:
+    """Re-apply a poller's read-visibility policy to a stored seed preview."""
+    if not result or visibility is None:
+        return result
+    admit = _admitter(visibility)
+    all_entities = list(result.get("entities") or ())
+    entities = [row for row in all_entities if admit(str(row.get("id") or ""))]
+    if len(entities) == len(all_entities):
+        return result
+    counts = {key: 0 for key in _BUCKET_KEYS}
+    for row in entities:
+        bucket = row.get("bucket")
+        if bucket in counts:
+            counts[bucket] += 1
+    counts["total_entities"] = sum(counts.values())
+    return {**result, "entities": entities, "counts": counts}
+
+
 def seed_website_spine(
     *,
     sdk: Any,
@@ -897,6 +924,7 @@ __all__ = [
     "classify_entity_bucket",
     "crawl_website_pages",
     "extract_readable_text",
+    "filter_preview_for_visibility",
     "ingest_crawled_pages",
     "merge_page_results",
     "seed_website_spine",

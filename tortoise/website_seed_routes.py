@@ -29,6 +29,7 @@ from .website_seed import (
     DEFAULT_MAX_PAGES,
     OnboardingSeedError,
     crawl_website_pages,
+    filter_preview_for_visibility,
     ingest_crawled_pages,
     merge_page_results,
     validate_seed_inputs,
@@ -193,6 +194,7 @@ async def _run_seed_job(
                     break
                 page_stats: dict[str, Any] = {}
 
+
                 def _do_page(page=page, remaining=remaining, page_stats=page_stats):
                     return ingest_crawled_pages(
                         sdk,
@@ -255,7 +257,12 @@ async def _run_seed_job(
             + int(total_stats.get("entities_written") or 0)
             + int(total_stats.get("pages_written") or 0)
         )
-        ha._record_write_op(scoped_org, nodes_written=nodes_written)
+        await ha._run_off_loop(
+            ha._WEBSITE_SEED_EXECUTOR,
+            ha._record_write_op,
+            scoped_org,
+            nodes_written=nodes_written,
+        )
         if dirty_roots:
             dream_ns = (
                 scoped_org.get("graph_namespace") if scoped_org.get("graph_id") else None
@@ -339,10 +346,11 @@ async def seed_onboarding_website(
             content={"error": _SAFE_ERROR_MESSAGES["busy"], "code": "busy"},
             headers={"Retry-After": "30"},
         )
-    job_id = secrets.token_hex(8)
+    job_id = secrets.token_hex(16)
     _WEBSITE_SEED_JOBS[job_id] = {
         "job_id": job_id,
         "org_id": scoped_org["org_id"],
+        "graph_id": scoped_org.get("graph_id"),
         "status": "started",
         "created_at": now,
         "result": None,
@@ -378,10 +386,13 @@ async def website_seed_status(
     job_id: str,
     org: dict = Depends(_session_org_dep),  # noqa: B008
 ):
-    """Poll a website seed job; org-scoped isolation."""
+    """Poll a website seed job; org-scoped isolation and workspace read guard."""
     job = _WEBSITE_SEED_JOBS.get(job_id)
     if not job or job.get("org_id") != org.get("org_id"):
         raise HTTPException(status_code=404, detail="Job not found")
+    _scoped_org, _capabilities, visibility = await _authorize_workspace_access(
+        org, "read", _OP, graph_id=job.get("graph_id")
+    )
     if job.get("status") == "failed":
         return JSONResponse(
             status_code=int(job.get("status_code") or 502),
@@ -394,7 +405,7 @@ async def website_seed_status(
         return {
             "job_id": job_id,
             "status": "completed",
-            "result": job.get("result"),
+            "result": filter_preview_for_visibility(job.get("result"), visibility),
         }
     return {"job_id": job_id, "status": "started"}
 
