@@ -4888,9 +4888,11 @@ def _write_capture_turns(
             _logger.warning(
                 "capture of session %s: the record did not take %d of %d "
                 "turn(s) — writing them to the GRAPH so the transcript is not "
-                "lost (#10000). A `write_failed` refusal heals on replay from "
-                "the journal; a `journal_collision` one does NOT — it "
-                "re-raises, and needs journal identity in the key (#12894).",
+                "lost (#10000), and re-journaling each as `PointAdded` so a "
+                "rebuild recreates it (#11111). A `write_failed` refusal "
+                "heals the RECORD on a journal replay; a `journal_collision` "
+                "one does NOT — it re-raises, and needs journal identity in "
+                "the key (#12894).",
                 session_id, len(_unrecorded), len(turn_rows))
             #: the rows this fallback rescues, with their vectors RE-ATTACHED
             #: (`#14552`): see the block comment above and the row loop's gate ask.
@@ -4900,7 +4902,7 @@ def _write_capture_turns(
                 _rescued_rows.append(
                     _row if _row.get("emb") is not None
                     else {**_row, "emb": turn_embs[_i]})
-            sdk._graph_write_with_retry(
+            _fallback_rows = sdk._graph_write_with_retry(
                 lambda: proj.g.query(
                     _TURN_WRITE_CYPHER,
                     params={
@@ -4912,7 +4914,54 @@ def _write_capture_turns(
                         "redactions": redacted_total},
                 ),
                 what="capture turn fallback write",
-            )
+            ).result_set
+            # #11111: the graph is now these turns' STORE, so the journal must
+            # say so or a rebuild finds episodic Points no replay can recreate
+            # and refuses forever (`RebuildDroppedEpisodicPoints`). The carrier
+            # above was the write that was REFUSED — it folds nowhere in the
+            # graph (#10067) — so journal the node-creating `PointAdded` the
+            # graph-held lane emits, carrying the values the write LEFT.
+            _left = {_r[0]: (_r[1], _r[2], _r[3])
+                     for _r in (_fallback_rows or [])}
+            for _i in _unrecorded:
+                _record = _turn_records[_i]
+                _snapshot = dict(_record["point"])
+                _in_left = _record["id"] in _left
+                _c, _st, _emb = _left.get(_record["id"], (None, None, None))
+                if _st is not None:
+                    _snapshot["status"] = _st
+                if _c is not None:
+                    _snapshot["createdAt"] = _c
+                if _in_left:
+                    # ⛔ THE READ-BACK OWNS THE VECTOR (#11111 review P2).
+                    # `_emb` is what `_TURN_WRITE_CYPHER` LEFT on the node, and
+                    # a present-but-`None` answer is MEANINGFUL: the write
+                    # CLEARED the vector (this capture encoded none AND the
+                    # preserve arm did not apply — a fresh node, or text the
+                    # graph held differently). The snapshot we start from is
+                    # `dict(_record["point"])`, whose `embedding` is the
+                    # RECORD's prior vector (`stored_emb`), so keeping it on a
+                    # `None` read-back journals a vector the live node does not
+                    # hold — and a rebuild then stamps it, breaking
+                    # `derived = replay(journal)`. PRESENCE IS OWNERSHIP
+                    # (`stamp_journal_embedding`): assign what the node holds,
+                    # even when that is `None`.
+                    _snapshot["embedding"] = _emb
+                    if _emb is not None and turn_embs[_i] is None:
+                        # this capture encoded nothing, so a vector on the node
+                        # is the PRIOR one the preserve arm kept — its origin
+                        # is unknown and must not be mis-attested (#5004
+                        # round-3).
+                        _snapshot["embedding_preserved"] = True
+                    else:
+                        _snapshot.pop("embedding_preserved", None)
+                sdk._emit_event(
+                    "PointAdded",
+                    {"id": _record["id"], "kind": _record["kind"],
+                     "content_hash": _record["content_hash"]},
+                    point=_snapshot,
+                    contains_session=session_id,
+                )
         else:
             # The record holds every turn, so the graph keeps the Session's
             # counters and nothing else (#10000): one node write, no rows, no
