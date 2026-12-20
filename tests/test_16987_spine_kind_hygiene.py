@@ -221,6 +221,21 @@ class TestSpineKindHygieneGuard:
         assert is_business_spine_kind("goal")
         assert not is_business_spine_kind("core:plan")
 
+    def test_every_declared_product_strategy_and_gtm_kind_is_business_spine(self):
+        # The manifests are the source of truth: a kind a pack adds later is
+        # covered by the namespace, never missed by a stale list.
+        declared = sorted(
+            k for k in CATALOG_UNIVERSE
+            if k.startswith(("product-strategy:", "gtm:"))
+        )
+        assert declared
+        for kind in declared:
+            assert is_business_spine_kind(kind), kind
+            action, normalized, _ = apply_spine_kind_hygiene(
+                "_emit_contract", kind, universe=CATALOG_UNIVERSE
+            )
+            assert (action, normalized) == ("reclassify", "dev:code"), kind
+
 
 class TestOfflineBenchmarkScorer:
     def test_fixture_contract_and_code_adjacent_positives(self):

@@ -12,7 +12,7 @@
   },
   "source_of_truth": {
     "keep": "Business Spine kinds declared by packs/product-strategy/manifest.yaml, packs/gtm/manifest.yaml, and core:goal in docs/ONTOLOGY.md",
-    "reclassify": "dev:code declared by packs/dev/manifest.yaml and present in the admission universe; #15909 Decision 3 (agent sessions stay extracted) and #14910 installed-pack gating",
+    "reclassify": "dev:code declared by packs/dev/manifest.yaml and present in the admission universe; #15909 Decision 3 (agent sessions stay extracted) and #14910 installed-pack gating. The protected set is every kind declared by packs/product-strategy/manifest.yaml and packs/gtm/manifest.yaml plus core:goal.",
     "drop": "ONTOLOGY \u00a73.9 abstention discipline and #16987 live-v4 evidence: a bare kind word or ticket number names no entity"
   },
   "bands": {
@@ -1065,6 +1065,18 @@
       "want_kind": "product-strategy:market",
       "arguable": false,
       "why": "'U.S.A' is a dotted geographic acronym, not a dotted module path; must stay keep."
+    },
+    {
+      "id": "K-88",
+      "case": "code-symbol:declared-spine-kind",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": "_emit_contract",
+      "proposed_kind": "product-strategy:interface",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "'_emit_contract' is a code symbol proposed for product-strategy:interface \u2014 every declared product-strategy:* kind is a Business Spine kind, so the guard must reclassify it too."
     }
   ]
 }

@@ -41,15 +41,32 @@ __all__ = [
 ]
 
 #: Business Spine kinds the extractor must not pollute with code symbols or
-#: ticket references.
+#: ticket references — every kind declared by the product-strategy and gtm
+#: packs (their manifests are the source of truth), plus `core:goal`.
+BUSINESS_SPINE_NAMESPACES: frozenset[str] = frozenset({"product-strategy", "gtm"})
 BUSINESS_SPINE_KINDS: frozenset[str] = frozenset({
-    "product-strategy:product",
+    "product-strategy:capability",
+    "product-strategy:competitiveAnalysis",
+    "product-strategy:competitor",
     "product-strategy:component",
-    "product-strategy:feature",
-    "product-strategy:market",
-    "product-strategy:customerSegment",
+    "product-strategy:customer",
     "product-strategy:customerProblem",
+    "product-strategy:customerSegment",
+    "product-strategy:feature",
+    "product-strategy:featureSpec",
+    "product-strategy:interface",
+    "product-strategy:jobToBeDone",
+    "product-strategy:market",
+    "product-strategy:marketResearch",
+    "product-strategy:planningCycle",
+    "product-strategy:product",
+    "product-strategy:productSpec",
+    "product-strategy:requirement",
+    "product-strategy:useCase",
+    "product-strategy:userJourney",
     "product-strategy:valueProposition",
+    "product-strategy:workflow",
+    "gtm:deal",
     "gtm:icp",
     "core:goal",
 })
@@ -60,6 +77,7 @@ _SPINE_KINDS_FOLD: frozenset[str] = frozenset(
 _SPINE_LOCAL_KINDS: frozenset[str] = frozenset(
     k.rpartition(":")[2].casefold() for k in BUSINESS_SPINE_KINDS
 )
+_CORE_SPINE_KINDS: frozenset[str] = frozenset({"core:goal"})
 
 _DEV_CODE_KIND = "dev:code"
 _CODE_KIND_SPELLINGS = frozenset({_DEV_CODE_KIND, "code"})
@@ -124,14 +142,33 @@ _KIND_ECHOES: frozenset[str] = frozenset(
 # is a semantic judgment, not a shape. The classes above are the guard.
 
 
-def is_business_spine_kind(kind: object) -> bool:
-    """True for Business Spine kinds (namespaced or bare core spelling)."""
+def is_business_spine_kind(kind: object, universe: object = None) -> bool:
+    """True for Business Spine kinds (namespaced or bare local spelling).
+
+    A namespaced kind is Business Spine by NAMESPACE (`product-strategy:*`,
+    `gtm:*`, `core:goal`), so a kind a pack adds later is covered without
+    editing a list here; a bare local (`capability`, `goal`) needs the static
+    set or the declared ``universe`` to attribute it.
+    """
     k = str(kind or "").strip().casefold()
     if not k:
         return False
     if ":" in k:
-        return k in _SPINE_KINDS_FOLD
-    return k in _SPINE_LOCAL_KINDS
+        namespace, _, local = k.partition(":")
+        if not local:
+            return False
+        return (
+            namespace in BUSINESS_SPINE_NAMESPACES
+            or k in _CORE_SPINE_KINDS
+        )
+    if k in _SPINE_LOCAL_KINDS:
+        return True
+    if universe is not None:
+        return any(
+            f"{ns}:{k}" in universe  # type: ignore[operator]
+            for ns in BUSINESS_SPINE_NAMESPACES
+        )
+    return False
 
 
 def _code_file_path_reason(name: str) -> str | None:
@@ -184,11 +221,16 @@ def _pending_drop_reason(name: str) -> str | None:
     return None
 
 
-def _universe_declares_code_kind(universe: object) -> bool:
-    if universe is None:
-        from tortoise.admission import declared_kind_universe
+def _resolve_universe(universe: object) -> object:
+    if universe is not None:
+        return universe
+    from tortoise.admission import declared_kind_universe
 
-        universe = declared_kind_universe()
+    return declared_kind_universe()
+
+
+def _universe_declares_code_kind(universe: object) -> bool:
+    universe = _resolve_universe(universe)
     try:
         return any(
             str(kind).strip().casefold() in _CODE_KIND_SPELLINGS
@@ -215,7 +257,8 @@ def apply_spine_kind_hygiene(
     ``"reclassify"``, or ``"drop"``. ``normalized_kind`` is ``""`` for a drop.
     """
     kind_text = str(kind or "").strip()
-    if not is_business_spine_kind(kind_text):
+    declared = _resolve_universe(universe)
+    if not is_business_spine_kind(kind_text, declared):
         return "keep", kind_text, "not_business_spine_kind"
 
     raw_name = str(name or "").strip()
@@ -224,7 +267,7 @@ def apply_spine_kind_hygiene(
 
     code_reason = _code_symbol_reason(raw_name)
     if code_reason is not None:
-        if _universe_declares_code_kind(universe):
+        if _universe_declares_code_kind(declared):
             return "reclassify", _DEV_CODE_KIND, code_reason
         return "drop", "", "code_symbol_no_declared_kind"
 
