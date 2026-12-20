@@ -99,7 +99,7 @@ EVENT_KINDS = {"meeting", "decision", "experiment", "deployment", "review",
                "pointAdded", "sessionCaptured", "AgentSession",
                "humanApproval", "milestone", "occurrence", "turn"}
 SUBJECT_KINDS = {"organization", "team", "role", "legalPerson", "naturalPerson",
-                "agent", "other"}
+                "agent", "other", "product-strategy:competitor"}
 OBJECT_KINDS = {
     "Project", "WorkItem", "Problem", "tag", "user", "skill", "tool",
     "workflow", "agreement", "standard", "other", "strategy", "plan", "goal", "target",
@@ -123,7 +123,7 @@ OBJECT_KINDS = {
     # change is applied so the retired spelling is not itself a
     # reason an offline box refuses a correct write.
     "product-strategy:product", "product-strategy:feature", "product-strategy:customer",
-    "product-strategy:competitor", "product-strategy:customerSegment",
+    "product-strategy:customerSegment",
     "product-strategy:market", "product-strategy:requirement",
     "product-strategy:component", "product-strategy:interface",
     "product-strategy:customerProblem",
@@ -231,32 +231,43 @@ def load_map() -> dict:
 def shipped_vocab() -> dict | None:
     """The vocabularies the WRITE GATE uses, or None when unavailable.
 
-    Object kinds are the union of core's `KIND_OWNER_AXES['objectKinds']` and
-    every `objectKinds` list declared by an installed pack manifest — which is
-    precisely ONTOLOGY §5's rule ("core values are here, pack kinds are
-    declared in the pack manifests").
+    Object and subject kinds are the union of core's axes
+    (`KIND_OWNER_AXES['objectKinds']`, `kind_layers.subject_kind_names()`) and
+    the kinds the installed pack registry declares — which is precisely
+    ONTOLOGY §5's rule ("core values are here, pack kinds are declared in the
+    pack manifests"). Pack kinds come from `PackRegistry` (its projection of
+    the unified SKOS `ontology.concepts` manifests, #15784) rather than a
+    second manifest parser here, so `storeAs: claim` and core customizations
+    follow the registry's own rules.
     """
     # Imported inside the function on purpose: a bare box with no checkout can
     # still run `--dry-run`, and the shipped registries are simply unavailable
     # there rather than a hard module-level dependency.
     try:
         from tortoise.commit_schema import get_vocab
-        from tortoise.pack_registry import KIND_OWNER_AXES
+        from tortoise.kind_layers import subject_kind_names
+        from tortoise.pack_registry import KIND_OWNER_AXES, PackRegistry
         from tortoise.sdk import GOAL_STATE_VALUES
     except Exception:  # any import failure means "no shipped vocab here"
         return None
 
     vocab = get_vocab()
     object_kinds = set(KIND_OWNER_AXES.get("objectKinds", ()))
+    # Core §5 subject kinds are declared `core:*`; the map (and the write door)
+    # spell them bare. `other` is the §5 NIL bucket `subject_kind_names` omits.
+    subject_kinds = {
+        k.split(":", 1)[1] if k.startswith("core:") else k
+        for k in subject_kind_names()
+    }
+    subject_kinds.add("other")
     packs_dir = HERE.parents[1] / "packs"
     if packs_dir.is_dir():
         try:
-            import yaml  # optional, only read when packs are installed
-            for manifest in sorted(packs_dir.glob("*/manifest.yaml")):
-                doc = yaml.safe_load(manifest.read_text()) or {}
-                ns = doc.get("namespace")
-                for kind in (doc.get("ontology") or {}).get("objectKinds") or []:
-                    object_kinds.add(f"{ns}:{kind}" if ns else kind)
+            registry = PackRegistry(packs_dir)
+            registry.load_all()
+            pack_kinds = registry.list_all_kinds()
+            object_kinds.update(pack_kinds["objectKinds"])
+            subject_kinds.update(pack_kinds["subjectKinds"])
         except Exception:  # an unreadable pack contributes no kinds
             pass
     # The structural predicate set is the writer's own (`create_edge` gates on
@@ -283,6 +294,7 @@ def shipped_vocab() -> dict | None:
         "point": set(vocab.point_kinds),
         "event": set(vocab.event_kinds),
         "source": set(vocab.source_kinds),
+        "subject": subject_kinds,
         "object": object_kinds,
         "goal_state": set(GOAL_STATE_VALUES),
         "relation": relations,
@@ -297,6 +309,7 @@ def validate(doc: dict) -> list[str]:
     point_kinds = vocab["point"] if vocab else POINT_KINDS
     event_kinds = vocab["event"] if vocab else EVENT_KINDS
     source_kinds = vocab["source"] if vocab else SOURCE_KINDS
+    subject_kinds = vocab["subject"] if vocab else SUBJECT_KINDS
     object_kinds = vocab["object"] if vocab else OBJECT_KINDS
     goal_states = vocab["goal_state"] if vocab else GOAL_STATES
     structural_rels = vocab["relation"] if vocab else STRUCTURAL_RELS
@@ -306,9 +319,9 @@ def validate(doc: dict) -> list[str]:
               "transcription in this file", file=sys.stderr)
     else:
         print(f"vocabularies: shipped (point {len(point_kinds)}, event "
-              f"{len(event_kinds)}, source {len(source_kinds)}, object "
-              f"{len(object_kinds)}, goalState {len(goal_states)}, "
-              f"relation {len(structural_rels)})")
+              f"{len(event_kinds)}, source {len(source_kinds)}, subject "
+              f"{len(subject_kinds)}, object {len(object_kinds)}, "
+              f"goalState {len(goal_states)}, relation {len(structural_rels)})")
     refs: dict[str, str] = {}   # ref -> layer
 
     def reg(ref: str, layer: str) -> None:
@@ -318,8 +331,9 @@ def validate(doc: dict) -> list[str]:
 
     for s in doc["subjects"]:
         reg(s["ref"], "subject")
-        if s["subjectKind"] not in SUBJECT_KINDS:
-            errs.append(f"{s['ref']}: subjectKind {s['subjectKind']!r} not in core §5")
+        if s["subjectKind"] not in subject_kinds:
+            errs.append(f"{s['ref']}: subjectKind {s['subjectKind']!r} "
+                        "not in core §5 or any installed pack")
     for o in doc["objects"]:
         reg(o["ref"], "object")
         if o["objectKind"] not in object_kinds:
@@ -1331,7 +1345,7 @@ def write_map(doc: dict) -> int:
         mark(item_marker("subjects", s))
         print(f"  subject  {s['name']:<34} -> {ids[s['ref']]}")
 
-    # 2. Objects — products, competitors, programmes, goals, standards.
+    # 2. Objects — products, markets, programmes, goals, standards.
     #    The lifecycle `status` is a tenant PROP, not a parameter of this door
     #    (`tortoise_create_object(name, objectKind, props, goalState)`);
     #    `goalState` is the one object field the surface names explicitly.
@@ -1815,7 +1829,7 @@ def event_name(event: dict) -> str:
 
 
 # ── read-back verification (read-only, FalkorDB) ──────────────────────────
-CLEAN_GRAPH = "org_3326a01ea34ae595d84de5d8f9_g_311d79c684de4d0e8953d189ed"
+CLEAN_GRAPH = "org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035"
 
 
 #: "This node is not an operator", NULL-SAFE. A Subject/Object/Source/Event
@@ -2292,8 +2306,10 @@ def verify(doc: dict) -> int:
 
     r = redis.from_url(uri, **_bounded_server_socket_kwargs())
 
+    target_graph = os.environ.get("TORTOISE_BUSINESS_MAP_GRAPH") or CLEAN_GRAPH
+
     def q(cypher: str):
-        res = r.execute_command("GRAPH.QUERY", CLEAN_GRAPH, cypher)
+        res = r.execute_command("GRAPH.QUERY", target_graph, cypher)
         return [[c.decode() if isinstance(c, bytes) else c for c in row]
                 for row in (res[1] or [])]
 

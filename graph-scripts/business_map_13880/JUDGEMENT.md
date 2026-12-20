@@ -1,6 +1,6 @@
 # The business map: what was kept, what was dropped, what stayed ambiguous
 
-**Issue:** #13880 · **Target:** clean graph `live-v5` (org `3326a01ea34ae595d84de5d8f9`, graph `g_311d79c684de4d0e8953d189ed`)
+**Issue:** #13880 · **Target:** clean graph `live-v4` (org `3326a01ea34ae595d84de5d8f9`, graph `g_2b7e4c9d1a6f8035`)
 **Sources judged:** the four legacy graphs, measured 2026-11-19.
 **Law applied:** `docs/ONTOLOGY.md` v3.38 (core) + `packs/product-strategy` + `packs/venture` + `skills/how-to-use-tortoise`.
 
@@ -40,10 +40,10 @@ rails, reapers and PR bodies). Filing those would be filing the process, not the
 | **Standing constraints** | 4 `standard` Objects: no per-graph caps / no node-count pricing; the MCP+SDK surface needs owner approval; no capture caps; the record is truth and the graph is a derived cache | `standard` |
 | **Architecture claims** | 8 `statement` Points: record-vs-graph, the journal is not knowledge, decision-is-an-Event, goal-is-an-Object, role-vs-member, document-is-a-Source, the 91→27 surface consolidation, retention doctrine | `statement` |
 | **Competitive findings** | the single-write-door finding **plus the three findings that REFUTE it** (Graphiti's three APIs, Neo4j's batch/streaming shapes, GraphRAG's batch pipeline), Supermemory's missing as-of search | `statement` + `NAND` operators |
-| **Who acts** | `Premise Labs` (organization), `Daniel Ospina` (naturalPerson), `epistemic-team` (team), `owner` (role — `holdsRole`, not `memberOf`) | `Subject` |
+| **Who acts** | `Premise Labs` (organization), `Daniel Ospina` (naturalPerson), `epistemic-team` (team), `owner` (role — `holdsRole`, not `memberOf`), plus the five named competitors (`Graphiti`, `Neo4j Agent Memory`, `GraphRAG`, `Supermemory`, `Letta / Cognee` as `product-strategy:competitor`) | `Subject` |
 | **Where it came from** | six documents as `Source` nodes, each `authoredBy` its author and `references` what it governs | `Source` |
 
-The map is **78 nodes / 101 edges** (4 subjects + 27 objects + 6 sources + 14 events + 27 points;
+The map is **78 nodes / 101 edges** (9 subjects + 22 objects + 6 sources + 14 events + 27 points;
 51 operator edges + 50 structural). Deliberate shape choices:
 
 - **A decision is an Event, never a Point** — so a query for *why* walks the timeline, and the belief

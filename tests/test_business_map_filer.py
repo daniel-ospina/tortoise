@@ -1373,7 +1373,7 @@ def test_MAIN_refuses_a_map_that_VALIDATE_rejected(tmp_path, monkeypatch, map_do
 
 @pytest.mark.parametrize(("mutate", "expect"), [
     (lambda d: next(o for o in d["objects"]
-                    if o["objectKind"] == "product-strategy:competitor"
+                    if o["objectKind"] == "product-strategy:product"
                     ).update(goalState="met"),
      "goalState is only meaningful"),
     (lambda d: d["points"][0].update(kind="decision"),
@@ -4796,3 +4796,23 @@ def test_a_two_mechanism_pair_is_not_a_duplicate_edge(map_doc):
         "(a census property, not a filable state: `create_operator` and "
         "`create_direct_edge` both refuse it at the door via "
         "`_mechanism_pair_conflicts`)")
+
+
+def test_shipped_vocab_reads_skos_concepts_and_validates_business_map():
+    """#15784 migrated pack manifests to `ontology.concepts`; `shipped_vocab()` must read them."""
+    vocab = filer.shipped_vocab()
+    assert vocab is not None
+    assert "product-strategy:product" in vocab["object"]
+    assert "product-strategy:market" in vocab["object"]
+    assert "venture:program" in vocab["object"]
+    # `customer` is pack-only (absent from the SUBJECT_KINDS fallback), so this
+    # assertion reds if the pack subject axis stops being read.
+    assert "product-strategy:customer" in vocab["subject"]
+    assert "product-strategy:competitor" in vocab["subject"]
+    assert "product-strategy:competitor" not in vocab["object"]
+    # The registry's own projection rules: `storeAs: claim` is a Point kind,
+    # and a `core:` customization is not re-emitted as a pack-prefixed object kind.
+    assert "dev:technicalDebt" not in vocab["object"]
+    assert "product-strategy:workflow" not in vocab["object"]
+    assert filer.CLEAN_GRAPH == "org_3326a01ea34ae595d84de5d8f9_g_2b7e4c9d1a6f8035"
+    assert filer.validate(filer.load_map()) == []
