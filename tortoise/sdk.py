@@ -49630,9 +49630,23 @@ class TortoiseSDK:
                         _scenario_overlay["nodes"] = _merged_nodes
                         _scenario_overlay["labels"] = _merged_labels
             # #16990: resolve freshly sourced Points' tier priors in memory;
-            # persist=False keeps the scenario arm strictly read-only.
-            _inherited_priors = self._apply_source_inheritance(
-                point_ids=interior, persist=False)
+            # persist=False keeps the scenario arm strictly read-only. Probe
+            # first so a decision with no sourced evidence pays one read only.
+            _need_inherit = proj.g.ro_query(
+                "MATCH (n:Point) WHERE n.id IN $ids "
+                "AND (n.is_operator IS NULL OR n.is_operator = false) "
+                "AND (n.baseline_set IS NULL OR n.baseline_set <> true "
+                "     OR n.ep_alpha IS NULL OR n.ep_beta IS NULL "
+                "     OR (n.baseline_source = 'inherited-from-source' "
+                "         AND n.inherited_at IS NULL)) "
+                "MATCH (n)-[:extractedFrom]->(:Source) "
+                "RETURN DISTINCT n.id",
+                params={"ids": interior},
+            ).result_set
+            _inherited_priors = (
+                self._apply_source_inheritance(
+                    point_ids=[r[0] for r in _need_inherit], persist=False)
+                if _need_inherit else {})
             scenario = self._get_ep().scenario(
                 interior, _overlay=_scenario_overlay,
                 _evidence=_inherited_priors)
@@ -55488,10 +55502,12 @@ class TortoiseSDK:
             # topology-only read, and it never asked for calibration — the
             # inheritance call persists a baseline, so it must not run there.
             proj = self._get_proj()
-            _needs_inherit = proj.g.query(
+            _needs_inherit = proj.g.ro_query(
                 "MATCH (n:Point {id:$id})-[:extractedFrom]->(:Source) "
                 "WHERE (n.baseline_set IS NULL OR n.baseline_set <> true "
-                "       OR n.ep_alpha IS NULL OR n.ep_beta IS NULL) "
+                "       OR n.ep_alpha IS NULL OR n.ep_beta IS NULL "
+                "       OR (n.baseline_source = 'inherited-from-source' "
+                "           AND n.inherited_at IS NULL)) "
                 "RETURN count(n)",
                 params={"id": claim_id},
             ).result_set
@@ -55670,27 +55686,10 @@ class TortoiseSDK:
         proj = self._get_proj()
         now = datetime.now(timezone.utc)  # noqa: UP017
         from collections import defaultdict
-        # Per-source assessment factors (latest per (url, assessor), outdated
-        # filtered, reputation snapshotted at write). Batched — one query.
-        factor_by_source: dict[str, float] = {}
-        arows = proj.g.query(
-            "MATCH (p:Point {pointKind:'assessment'}) "
-            "WHERE (p.outdated IS NULL OR p.outdated = false) "
-            "RETURN p.targetSource, p.assessor, p.score, "
-            "coalesce(p.assessorReputation, 0.5), p.createdAt "
-            "ORDER BY p.createdAt",
-            params={},
-        ).result_set
-        latest_by_source: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
-        for tsrc, assessor, score, rep, _created in arows:
-            if not tsrc:
-                continue
-            try:
-                latest_by_source[tsrc][assessor] = (float(rep), float(score))
-            except (TypeError, ValueError):
-                continue
-        for tsrc, by_assessor in latest_by_source.items():
-            factor_by_source[tsrc] = assessment_factor(by_assessor.values())
+
+        def _read(cypher: str, params: dict):
+            q = proj.g.query if persist else proj.g.ro_query
+            return q(cypher, params=params).result_set
 
         # The query is BROADENED to every sourced point, not only the
         # inherit-eligible ones: a `set-by-author` authored-assertion baseline
@@ -55718,13 +55717,49 @@ class TortoiseSDK:
         if target_ids is not None:
             where += "AND n.id IN $point_ids "
             row_params["point_ids"] = target_ids
-        rows = proj.g.query(
+        rows = _read(
             f"MATCH (n:Point)-[:extractedFrom]->(s:Source) {where} "
             "RETURN n.id, s.url, s.credibilityTier, s.sourceKind, "
             "s.sourceDate, s.ingestedAt, n.baseline_source, n.inherited_at, "
             "s.canonicalUrl, n.credibility, s.kindConceptId",
-            params=row_params,
-        ).result_set
+            row_params,
+        )
+
+        # Per-source assessment factors (latest per (url, assessor), outdated
+        # filtered, reputation snapshotted at write). Batched — one query.
+        factor_by_source: dict[str, float] = {}
+        arows = []
+        if target_ids is None:
+            arows = _read(
+                "MATCH (p:Point {pointKind:'assessment'}) "
+                "WHERE (p.outdated IS NULL OR p.outdated = false) "
+                "RETURN p.targetSource, p.assessor, p.score, "
+                "coalesce(p.assessorReputation, 0.5), p.createdAt "
+                "ORDER BY p.createdAt",
+                {},
+            )
+        else:
+            _urls = sorted({r[1] for r in rows if r[1]})
+            if _urls:
+                arows = _read(
+                    "MATCH (p:Point {pointKind:'assessment'}) "
+                    "WHERE (p.outdated IS NULL OR p.outdated = false) "
+                    "AND p.targetSource IN $urls "
+                    "RETURN p.targetSource, p.assessor, p.score, "
+                    "coalesce(p.assessorReputation, 0.5), p.createdAt "
+                    "ORDER BY p.createdAt",
+                    {"urls": _urls},
+                )
+        latest_by_source: dict[str, dict[str, tuple[float, float]]] = defaultdict(dict)
+        for tsrc, assessor, score, rep, _created in arows:
+            if not tsrc:
+                continue
+            try:
+                latest_by_source[tsrc][assessor] = (float(rep), float(score))
+            except (TypeError, ValueError):
+                continue
+        for tsrc, by_assessor in latest_by_source.items():
+            factor_by_source[tsrc] = assessment_factor(by_assessor.values())
 
         # Collect per-point source evidence, COLLAPSED BY SOURCE IDENTITY (#5543).
         #
@@ -55865,10 +55900,10 @@ class TortoiseSDK:
         agent_originated: set[str] = set()
         weak_bodies: dict[str, int] = defaultdict(int)
         if session_sources:
-            ref_rows = proj.g.query(
+            ref_rows = _read(
                 "MATCH (s:Source)-[:references]->(o:Source) RETURN s.url, o.url",
-                params={},
-            ).result_set
+                {},
+            )
             referenced: dict[str, set] = defaultdict(set)
             for s_url, o_url in ref_rows:
                 if s_url and o_url:
@@ -55880,11 +55915,11 @@ class TortoiseSDK:
             # NEUTRAL (untiered) source was misread as ORIGINATING. This query
             # is scoped to the session-bearing points, so it adds no row for
             # any other point.
-            attached_rows = proj.g.query(
+            attached_rows = _read(
                 "MATCH (n:Point)-[:extractedFrom]->(s:Source) "
                 "WHERE n.id IN $ids RETURN n.id, s.url",
-                params={"ids": sorted({pid for pid, _ in session_sources})},
-            ).result_set
+                {"ids": sorted({pid for pid, _ in session_sources})},
+            )
             attached_by_point: dict[str, set] = defaultdict(set)
             for _pid, _url in attached_rows:
                 if _url:
@@ -55919,14 +55954,12 @@ class TortoiseSDK:
         if target_ids is not None:
             revert_where += "AND n.id IN $point_ids "
             revert_params["point_ids"] = target_ids
-        revert_rows = proj.g.query(
+        revert_rows = _read(
             f"MATCH (n:Point) {revert_where}RETURN n.id, n.inherited_at",
-            params=revert_params,
-        ).result_set
+            revert_params,
+        )
         for pid, inherited_at in revert_rows:
             if pid in sourced_ids:
-                continue
-            if not persist:
                 continue
             # Gate check (same as write path)
             if inherited_at is not None and recompute_interval > 0:
@@ -55939,6 +55972,9 @@ class TortoiseSDK:
                     age = recompute_interval + 1
                 if age < recompute_interval:
                     continue  # within interval and not dirty-marked → keep
+            if not persist:
+                derived[pid] = (1.0, 1.0)
+                continue
             reverted = proj.g.query(
                 "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
                 "n.baseline_set, n.baseline_source, n.inherited_at, "
@@ -55990,13 +56026,13 @@ class TortoiseSDK:
         for pid in set(point_sources) | set(point_extra_support) | set(author_word):
             sources = point_sources.get(pid, [])
             # Fetch the point's current baseline marker state
-            row = proj.g.query(
+            row = _read(
                 "MATCH (n:Point {id:$id}) RETURN n.baseline_source, n.inherited_at, "
                 "coalesce(n.ep_alpha, 1.0), coalesce(n.ep_beta, 1.0), "
                 "coalesce(n.baseline_set, false), "
                 "coalesce(n.baseline_system_default, false)",
-                params={"id": pid},
-            ).result_set
+                {"id": pid},
+            )
             # #9262: an id this loop CANNOT resolve is not a point to derive a
             # baseline for, so skip it rather than call the writer with it.
             # ``MATCH (n:Point {id:$id})`` is the same labelled equality
