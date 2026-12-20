@@ -2768,6 +2768,9 @@ _CAPTURE_INTAKE_STORE_BACKOFF_S = 30.0
 # sweeper keeps the two failure domains independent.
 _FALKOR_OVERLOAD_BACKOFF_BASE_S = 120.0
 _FALKOR_OVERLOAD_BACKOFF_CAP_S = 600.0
+#: Largest doubling exponent: 120s * 2**3 = 960s already exceeds the 600s cap,
+#: so stopping here changes no delay while keeping the exponent finite.
+_FALKOR_OVERLOAD_BACKOFF_MAX_EXPONENT = 3
 
 
 class _FalkorOverloadBackoff:
@@ -2789,8 +2792,9 @@ class _FalkorOverloadBackoff:
     def note_overload(self, now: float | None = None) -> float:
         current = time.monotonic() if now is None else float(now)
         self.streak += 1
+        exponent = min(self.streak - 1, _FALKOR_OVERLOAD_BACKOFF_MAX_EXPONENT)
         delay = min(
-            _FALKOR_OVERLOAD_BACKOFF_BASE_S * (2 ** (self.streak - 1)),
+            _FALKOR_OVERLOAD_BACKOFF_BASE_S * (2 ** exponent),
             _FALKOR_OVERLOAD_BACKOFF_CAP_S,
         )
         self.until = max(self.until, current + delay)

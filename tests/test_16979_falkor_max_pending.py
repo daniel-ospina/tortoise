@@ -258,6 +258,14 @@ def test_capture_intake_enrolment_overload_trips_breaker(monkeypatch, tmp_path):
     assert ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active() is True
 
 
+def test_overload_breaker_stays_capped_under_sustained_hits():
+    breaker = ha._FalkorOverloadBackoff()
+    for _ in range(2000):
+        delay = breaker.note_overload(now=0.0)
+    assert delay == ha._FALKOR_OVERLOAD_BACKOFF_CAP_S
+    assert breaker.active(now=1.0) is True
+
+
 def test_capture_intake_sweep_skips_while_overload_breaker_active(monkeypatch):
     calls: list[int] = []
 
