@@ -231,50 +231,43 @@ def load_map() -> dict:
 def shipped_vocab() -> dict | None:
     """The vocabularies the WRITE GATE uses, or None when unavailable.
 
-    Object kinds are the union of core's `KIND_OWNER_AXES['objectKinds']` and
-    every `objectKinds` list declared by an installed pack manifest — which is
-    precisely ONTOLOGY §5's rule ("core values are here, pack kinds are
-    declared in the pack manifests").
+    Object and subject kinds are the union of core's axes
+    (`KIND_OWNER_AXES['objectKinds']`, `kind_layers.subject_kind_names()`) and
+    the kinds the installed pack registry declares — which is precisely
+    ONTOLOGY §5's rule ("core values are here, pack kinds are declared in the
+    pack manifests"). Pack kinds come from `PackRegistry` (its projection of
+    the unified SKOS `ontology.concepts` manifests, #15784) rather than a
+    second manifest parser here, so `storeAs: claim` and core customizations
+    follow the registry's own rules.
     """
     # Imported inside the function on purpose: a bare box with no checkout can
     # still run `--dry-run`, and the shipped registries are simply unavailable
     # there rather than a hard module-level dependency.
     try:
         from tortoise.commit_schema import get_vocab
-        from tortoise.pack_registry import KIND_OWNER_AXES
+        from tortoise.kind_layers import subject_kind_names
+        from tortoise.pack_registry import KIND_OWNER_AXES, PackRegistry
         from tortoise.sdk import GOAL_STATE_VALUES
     except Exception:  # any import failure means "no shipped vocab here"
         return None
 
     vocab = get_vocab()
     object_kinds = set(KIND_OWNER_AXES.get("objectKinds", ()))
-    subject_kinds = set(SUBJECT_KINDS)
+    # Core §5 subject kinds are declared `core:*`; the map (and the write door)
+    # spell them bare. `other` is the §5 NIL bucket `subject_kind_names` omits.
+    subject_kinds = {
+        k.split(":", 1)[1] if k.startswith("core:") else k
+        for k in subject_kind_names()
+    }
+    subject_kinds.add("other")
     packs_dir = HERE.parents[1] / "packs"
     if packs_dir.is_dir():
         try:
-            import yaml  # optional, only read when packs are installed
-            for manifest in sorted(packs_dir.glob("*/manifest.yaml")):
-                doc = yaml.safe_load(manifest.read_text()) or {}
-                ns = doc.get("namespace")
-                ont = doc.get("ontology") or {}
-                # Legacy list shape (pre-#15784)
-                for kind in ont.get("objectKinds") or []:
-                    object_kinds.add(f"{ns}:{kind}" if ns and ":" not in kind else kind)
-                for kind in ont.get("subjectKinds") or []:
-                    subject_kinds.add(f"{ns}:{kind}" if ns and ":" not in kind else kind)
-                # Unified SKOS concept manifest shape (#15784)
-                for concept in ont.get("concepts") or []:
-                    if not isinstance(concept, dict) or concept.get("schemeRole") != "kind":
-                        continue
-                    slug = concept.get("slug")
-                    if not slug:
-                        continue
-                    qualified = f"{ns}:{slug}" if ns and ":" not in slug else slug
-                    scheme = concept.get("scheme")
-                    if scheme == "core:objectTypes":
-                        object_kinds.add(qualified)
-                    elif scheme == "core:subjectTypes":
-                        subject_kinds.add(qualified)
+            registry = PackRegistry(packs_dir)
+            registry.load_all()
+            pack_kinds = registry.list_all_kinds()
+            object_kinds.update(pack_kinds["objectKinds"])
+            subject_kinds.update(pack_kinds["subjectKinds"])
         except Exception:  # an unreadable pack contributes no kinds
             pass
     # The structural predicate set is the writer's own (`create_edge` gates on

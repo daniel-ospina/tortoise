@@ -1,6 +1,6 @@
 # The business map: what was kept, what was dropped, what stayed ambiguous
 
-**Issue:** #13880 · **Target:** clean graph `live-v5` (org `3326a01ea34ae595d84de5d8f9`, graph `g_311d79c684de4d0e8953d189ed`)
+**Issue:** #13880 · **Target:** clean graph `live-v4` (org `3326a01ea34ae595d84de5d8f9`, graph `g_2b7e4c9d1a6f8035`)
 **Sources judged:** the four legacy graphs, measured 2026-11-19.
 **Law applied:** `docs/ONTOLOGY.md` v3.38 (core) + `packs/product-strategy` + `packs/venture` + `skills/how-to-use-tortoise`.
 
