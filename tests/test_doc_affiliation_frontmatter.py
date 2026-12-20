@@ -72,6 +72,7 @@ from tools import check_doc_affiliation as _affiliation  # noqa: E402
 
 COMPANIONS = _affiliation.COMPANIONS
 GRANDFATHERED = _affiliation.GRANDFATHERED
+PINNED_DOCS = _affiliation.PINNED_DOCS
 REQUIRED_KEYS = _affiliation.REQUIRED_KEYS
 TEAM_KEYS = _affiliation.TEAM_KEYS
 _frontmatter = _affiliation.frontmatter_lines
@@ -484,39 +485,47 @@ def test_the_changed_set_cli_reds_only_a_new_in_scope_doc_without_the_block(
     non-deferrable — so the PR that ADDS an un-affiliated in-scope doc reds on
     its own change.
 
-    One coarse behaviour check over the CLI: an in-scope bundle README with no
-    block reds; the same file with the required block is clean; and an
-    unaffiliated doc outside the guarded populations is ignored.
+    One coarse behaviour check over the CLI: an in-scope bundle README and a
+    pinned in-scope doc with no block red; the same files with the required
+    block are clean; and an unaffiliated doc outside the guarded populations is
+    ignored.
     """
     from tools.check_doc_affiliation import main
 
     bundle = tmp_path / "docs" / "evidence" / "11111-tmp" / "README.md"
     bundle.parent.mkdir(parents=True)
     bundle.write_text("# no frontmatter\n", encoding="utf-8")
+    pinned = tmp_path / PINNED_DOCS[0]
+    pinned.parent.mkdir(parents=True)
+    pinned.write_text("# stripped block\n", encoding="utf-8")
     out_of_scope = tmp_path / "docs" / "plans" / "2026-12-20-foo.md"
     out_of_scope.parent.mkdir(parents=True)
     out_of_scope.write_text("# plan\n", encoding="utf-8")
     changed = tmp_path / "changed.txt"
     changed.write_text(
-        "./docs/evidence/11111-tmp/README.md\n./docs/plans/2026-12-20-foo.md\n",
+        "./docs/evidence/11111-tmp/README.md\n"
+        f"./{PINNED_DOCS[0]}\n"
+        "./docs/plans/2026-12-20-foo.md\n",
         encoding="utf-8",
     )
     rc = main(["--root", str(tmp_path), "--files-from", str(changed)])
     err = capsys.readouterr().err
     assert rc == 1
     assert "docs/evidence/11111-tmp/README.md" in err
+    assert PINNED_DOCS[0] in err
     assert "docs/plans" not in err
 
-    bundle.write_text(
+    block = (
         "---\ntitle: tmp\ntype: evidence\ndomain: platform\n"
         "doc_status: final\ncreated: 2026-12-20\n"
-        "subjects.team: epistemic-team\n---\n\n# tmp\n",
-        encoding="utf-8",
+        "subjects.team: epistemic-team\n---\n\n# tmp\n"
     )
+    bundle.write_text(block, encoding="utf-8")
+    pinned.write_text(block, encoding="utf-8")
     rc = main(["--root", str(tmp_path), "--files-from", str(changed)])
     out = capsys.readouterr()
     assert rc == 0, out.err
-    assert "1 in-scope changed file(s) clean" in out.out
+    assert "2 in-scope changed file(s) clean" in out.out
 
 
 def test_the_required_docs_job_runs_the_changed_set_guard() -> None:
@@ -536,9 +545,13 @@ def test_the_required_docs_job_runs_the_changed_set_guard() -> None:
         ("Docs lint baseline (changed files)", "pr-md.txt"),
         ("Docs lint baseline (main health)", "changed-md.txt"),
     ):
-        run = steps[name]["run"]
-        assert "tools/check_doc_affiliation.py" in run, name
-        assert f'--files-from "$RUNNER_TEMP/{listing}"' in run, name
+        step = steps[name]
+        run = step["run"]
+        assert f"&& python3 tools/check_doc_affiliation.py --files-from \"$RUNNER_TEMP/{listing}\"" in run, (
+            name
+        )
+        assert "|| true" not in run, f"{name}: the guard must fail closed"
+        assert step.get("continue-on-error") is not True, name
 
 
 #: `ONTOLOGY.md`'s rule for itself. It is a fact of that file alone; a companion
@@ -1466,11 +1479,11 @@ def test_the_e1_e2_evidence_bundle_declares_its_affiliation() -> None:
     Non-vacuity: at the pre-fix tree ``E1-E2.md`` opens at ``# E1 + E2 on one run``,
     so this reds on it.
     """
-    bundle = ROOT / "docs/evidence/7949-capstone/E1-E2.md"
+    bundle = ROOT / PINNED_DOCS[0]
     assert bundle.exists(), "the E1+E2 evidence bundle moved — re-point this guard"
     missing = _missing(bundle)
     assert not missing, (
-        f"docs/evidence/7949-capstone/E1-E2.md must declare {missing} — the "
+        f"{PINNED_DOCS[0]} must declare {missing} — the "
         "AGENTS.md doc-filing rule and the convention of the bundle it copies."
     )
 

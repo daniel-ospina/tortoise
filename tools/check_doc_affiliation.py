@@ -10,11 +10,15 @@ why a new bundle could land green while reddening every other PR afterwards.
 
 This tool asks the narrower question the REQUIRED `docs` job can answer and
 `docs` is NOT a deferrable leg: does THIS diff's changed set carry the required
-affiliation block? A file added without one reds `docs` on its own PR.
+affiliation block? It grades every changed in-scope path, not only added ones —
+a PR that strips the block from an already-affiliated doc reds too, and a
+pre-existing offender a PR modifies must carry the block (the remedy is the
+same 6-line block the rule asks of every doc).
 
-The rule mirrors the pytest guard's presence arm exactly — same keys, same
-populations, same GRANDFATHERED exemption — and both import it from here so the
-two cannot disagree.
+The rule mirrors the pytest guard's presence arm exactly — same keys, the same
+populations (COMPANIONS, the one-level dirs, evidence READMEs, PINNED_DOCS) and
+the same GRANDFATHERED exemption — and both import it from here so the two
+cannot disagree.
 """
 
 from __future__ import annotations
@@ -51,8 +55,13 @@ GRANDFATHERED = "docs/evidence/3770-embedded-lane-preexisting-failures/README.md
 
 #: Populations the affiliation guard grades, mirroring the pytest arms:
 #: docs/architecture/*.md, docs/ops/*.md, docs/evidence/*/README.md (one level
-#: deep — a nested bundle README is #14044's separate gap) and COMPANIONS.
+#: deep — a nested bundle README is #14044's separate gap), COMPANIONS and the
+#: individual docs pinned by their own pytest arm (PINNED_DOCS).
 _ONE_LEVEL_DIRS = ("architecture", "ops")
+
+#: Individual docs pinned outside a directory glob; the changed-set guard grades
+#: them too so stripping one reds the REQUIRED `docs` job.
+PINNED_DOCS = ("docs/evidence/7949-capstone/E1-E2.md",)
 
 
 def frontmatter_lines(path: Path) -> list[str]:
@@ -81,7 +90,7 @@ def in_scope(rel: str) -> bool:
     """Whether a repo-relative POSIX path is in the guard's population."""
     if rel == GRANDFATHERED:
         return False
-    if rel in COMPANIONS:
+    if rel in COMPANIONS or rel in PINNED_DOCS:
         return True
     parts = rel.split("/")
     if len(parts) == 3 and parts[0] == "docs" and parts[1] in _ONE_LEVEL_DIRS:
