@@ -257,6 +257,8 @@ def test_c12_cost_claim_uses_live_artifact_rates_and_flags_stale_issue_quote():
 
 
 def _has_throwaway_stores() -> bool:
+    if importlib.util.find_spec("psycopg2") is None:
+        return False
     db_uri = os.environ.get("TORTOISE_CAPSTONE_DB_URI")
     pg_dsn = os.environ.get("TORTOISE_CAPSTONE_RECORD_DSN")
     if (

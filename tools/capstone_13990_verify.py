@@ -1686,7 +1686,10 @@ def run_c5_c10_c11(stores: _ThrowawayStores, tier: str, tmp: Path,
             "response": c5_response,
             "keyword_partial_declared": c5_response["partiality"]["keyword"]["partial"],
             "connectivity_partial_declared": c5_response["partiality"]["connectivity"]["partial"],
-            "same_query_one_response": True,
+            "same_query_one_response": bool(
+                c5_response["partiality"]["keyword"]["partial"]
+                and c5_response["partiality"]["connectivity"]["partial"]
+            ),
             "record_leg_finds_evicted_term": record_finds_evicted,
             "residency_declaration": declaration_before.coverage
             if declaration_before else None,
@@ -1875,10 +1878,16 @@ def run(args: argparse.Namespace) -> int:
         profile_allowances = {"solo": float(args.allowance_mb),
                               "team": float(args.allowance_mb)}
 
+    stores = None
     try:
         stores = _ThrowawayStores(keep=args.keep_containers)
         stores.start()
     except Exception as exc:
+        # A partial start may already have containers running; `close()` removes
+        # whatever `start()` appended to `started` before it raised.
+        if stores is not None:
+            with contextlib.suppress(Exception):
+                stores.close()
         print(f"REFUSED: cannot start throwaway stores: {exc}", file=sys.stderr)
         return 3
     try:
