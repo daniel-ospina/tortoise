@@ -1115,6 +1115,32 @@ EMITTED_ASSERTION = "FAILED tests/test_x.py::test_shape[2] - AssertionError: ass
 EMITTED_CLASS_LEAF = (
     "FAILED tests/test_x.py::TestShape::test_class_leaf - AssertionError: assert 3 == 1")
 
+#: A multi-line assertion failure, as pytest writes it into xunit1's junitxml: the
+#: `<failure message=...>` attribute carries the WHOLE exception message (newlines
+#: encoded as `&#10;`), while the element text carries the `E` lines the rail's
+#: signature pass reads. Measured on #16347 (recorded on #14651): emitting the
+#: `message` attribute collapsed the lines onto one — a DIFFERENT signature for
+#: the SAME failure, so the predicate blocked a killed leg on `signature differs
+#: from main's`.
+JUNIT_MULTILINE = """<?xml version="1.0" encoding="utf-8"?>\
+<testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" \
+skipped="0" tests="1" time="0.1">\
+<testcase classname="tests.test_multi" name="test_multiline_msg" \
+file="tests/test_multi.py" line="2" time="0.1">\
+<failure message="AssertionError: first line&#10;  second line&#10;  third line&#10;assert 1 == 2">\
+def test_multiline_msg():
+&gt;       assert 1 == 2, "first line\\nsecond line\\nthird line"
+E       AssertionError: first line
+E         second line
+E         third line
+E       assert 1 == 2
+
+tests/test_multi.py:2: AssertionError</failure></testcase>\
+</testsuite></testsuites>
+"""
+EMITTED_MULTILINE = (
+    "FAILED tests/test_multi.py::test_multiline_msg - AssertionError: first line")
+
 
 def _killed_leg(tmp_path: Path, junit: str | None = JUNIT_KILLED_LEG) -> tuple[Path, Path]:
     log = tmp_path / "pytest.log"
@@ -1146,6 +1172,29 @@ def test_a_killed_leg_states_its_failing_testcases_from_its_own_junitxml(
     assert _reported_failures(result.stdout) == [
         EMITTED_TIMEOUT, EMITTED_ASSERTION, EMITTED_CLASS_LEAF], (
         f"the reporter did not state the leg's own failing testcases:\n{result.stdout}")
+
+
+def test_a_multiline_failure_emits_the_first_e_line_not_the_whole_message(
+        tmp_path: Path) -> None:
+    """The emitted detail must be the E line the rail compares, not the message.
+
+    `ci_exemption.py` derives a completed run's signature from the FAILURES
+    block's first non-`+` `E` line, so a multi-line assertion must emit THAT
+    line. Collapsing `<failure message=...>` — which encodes the whole exception
+    message — produced a different signature for the identical failure (#16347).
+    """
+    log = tmp_path / "pytest.log"
+    log.write_text(
+        "==================== test session starts ====================\n"
+        "tests/test_multi.py::test_multiline_msg FAILED [100%]\n",
+        encoding="utf-8")
+    junit = tmp_path / "junit.xml"
+    junit.write_text(JUNIT_MULTILINE, encoding="utf-8")
+    result = run_script(log, "--junit", str(junit), rc="137")
+    assert result.returncode == 0, result.stderr
+    assert _reported_failures(result.stdout) == [EMITTED_MULTILINE], (
+        f"a multi-line failure must emit its first E line, not the collapsed "
+        f"message:\n{result.stdout}")
 
 
 def test_a_completed_leg_never_re_emits_its_failures_from_the_junitxml(
@@ -1331,6 +1380,43 @@ def _rail_signatures(text: str, tmp_path: Path) -> dict[str, set[str]]:
         if nodeid.strip():
             out.setdefault(nodeid.strip(), set()).add(sig.strip())
     return out
+
+
+#: The multi-line failure as a COMPLETED run renders it (FAILURES block + `-r fEs`).
+COMPLETED_MULTILINE_LOG = """\
+_____________________________ test_multiline_msg ______________________________
+    def test_multiline_msg():
+>       assert 1 == 2, "first line\\nsecond line\\nthird line"
+E       AssertionError: first line
+E         second line
+E         third line
+E       assert 1 == 2
+
+tests/test_multi.py:2: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_multi.py::test_multiline_msg - AssertionError: first line
+===================== 1 failed in 0.10s ======================
+"""
+
+
+@pytest.mark.skipif(not RAIL_AVAILABLE, reason=RAIL_ABSENT_REASON)
+def test_a_multiline_failure_reaches_the_rail_as_the_same_failure(tmp_path: Path) -> None:
+    """The killed leg's multi-line emission and a completed run must agree."""
+    log = tmp_path / "pytest.log"
+    log.write_text(
+        "==================== test session starts ====================\n"
+        "tests/test_multi.py::test_multiline_msg FAILED [100%]\n",
+        encoding="utf-8")
+    junit = tmp_path / "junit.xml"
+    junit.write_text(JUNIT_MULTILINE, encoding="utf-8")
+    killed = run_script(log, "--junit", str(junit), rc="137")
+    assert killed.returncode == 0, killed.stderr
+    emitted = _rail_signatures(killed.stdout, tmp_path / "killed")
+    completed = _rail_signatures(COMPLETED_MULTILINE_LOG, tmp_path / "completed")
+    assert emitted, killed.stdout
+    assert emitted == completed, (
+        f"the killed leg's multi-line junitxml does not reproduce the signature "
+        f"a completed run records:\nemitted:   {emitted}\ncompleted: {completed}")
 
 
 @pytest.mark.skipif(not RAIL_AVAILABLE, reason=RAIL_ABSENT_REASON)

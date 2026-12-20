@@ -567,6 +567,23 @@ def _exception_type(text: str) -> str:
     return ""
 
 
+def _primary_e_line(text: str) -> str:
+    """The first non-`+` `E` line — what the rail's FAILURES-block signature reads.
+
+    Emitting the whole `<failure message=...>` collapses a multi-line assertion
+    onto one line and yields a different signature for the same failure (#14651).
+    """
+    for line in text.splitlines():
+        m = re.match(r"^E\s+(?P<rest>\S.*)$", line)
+        if not m:
+            continue
+        rest = m.group("rest").strip()
+        if rest.startswith("+"):
+            continue
+        return rest
+    return ""
+
+
 def _class_segments(path: str, classname: str):
     """The CLASS components of `classname` for a nodeid rooted at `path` (or None).
 
@@ -638,11 +655,13 @@ for case in root.iter("testcase"):
         continue
     nodeid = "::".join([path, *classes, name])
     kind = _exception_type(el.text or "")
+    primary = " ".join(_primary_e_line(el.text or "").split())
     message = " ".join((el.get("message") or "").split())
-    if kind and message and not message.startswith(kind):
-        detail = f"{kind}: {message}"
+    core = primary or message
+    if kind and core and not core.startswith(kind):
+        detail = f"{kind}: {core}"
     else:
-        detail = message or kind
+        detail = core or kind
     keyword = "ERROR" if tag == "error" else "FAILED"
     print(f"{keyword} {nodeid}" + (f" - {detail}" if detail else ""))
     emitted += 1
