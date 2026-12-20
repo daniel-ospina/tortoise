@@ -14,6 +14,8 @@ import {
 test('website URL normalization and payload build', () => {
   assert.equal(normalizeWebsiteUrl('  acme.com  '), 'https://acme.com')
   assert.equal(normalizeWebsiteUrl('http://acme.com'), 'http://acme.com')
+  assert.equal(normalizeWebsiteUrl('acme.com:8080'), 'https://acme.com:8080')
+  assert.equal(validateWebsiteSeedInput({ url: 'acme.com:8080' }), null)
   assert.equal(normalizeWebsiteUrl(''), '')
   assert.equal(validateWebsiteSeedInput({ url: '' }), 'Enter your website URL first, or skip for now.')
   assert.match(validateWebsiteSeedInput({ url: 'ftp://acme.com' }), /public website URL/)
