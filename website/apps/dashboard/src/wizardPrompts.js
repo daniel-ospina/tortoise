@@ -203,7 +203,7 @@ export const verifyFileStepText = (harness) => (
 export function verifyWithOrgPrompt(orgId) {
   const expected = typeof orgId === 'string' && /^[0-9a-f]{26}$/.test(orgId)
     ? `Look for an exact match for org_${orgId} or team_${orgId}. If neither appears, stop without writing and ask me to check which Organization I signed into.`
-    : 'Stop without writing and ask me to confirm that the result belongs to the Organization I chose for setup.'
+    : 'Otherwise, before writing anything, ask me to confirm that the result belongs to the Organization I chose for setup.'
   return `First call tortoise_graph_overview(section="graphs") in this signed-in session. If the call fails, stop without writing. ${expected}\nOnly after confirming the Organization, follow these steps. Stop if the health check fails.\n${WIZARD_STEP2_TEXT}`
 }
 

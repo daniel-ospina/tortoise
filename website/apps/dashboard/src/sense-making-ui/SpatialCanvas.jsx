@@ -3,6 +3,7 @@ import { SpatialEdges } from './SpatialEdges.jsx'
 import {
   MAX_ZOOM,
   MIN_ZOOM,
+  READABLE_ZOOM,
   clamp,
   computeInitialViewport,
 } from './layoutEngine.js'
@@ -17,6 +18,7 @@ export function SpatialCanvas({
   pickMode = null,
   canWrite = false,
   compactPills = false,
+  minInitialZoom = READABLE_ZOOM,
   onSelectEdge = null,
   onMitigateEdge = null,
   onBackgroundClick = null,
@@ -36,6 +38,7 @@ export function SpatialCanvas({
       layout,
       roomWidth: DEFAULT_ROOM.width,
       roomHeight: DEFAULT_ROOM.height,
+      readableZoom: minInitialZoom,
     }),
   )
 
@@ -47,9 +50,10 @@ export function SpatialCanvas({
         layout,
         roomWidth: r.width,
         roomHeight: r.height,
+        readableZoom: minInitialZoom,
       }),
     )
-  }, [layout])
+  }, [layout, minInitialZoom])
 
   // Track viewport size cleanly without breaking jsdom where ResizeObserver may be absent
   useEffect(() => {
@@ -82,10 +86,11 @@ export function SpatialCanvas({
           layout,
           roomWidth: room.width,
           roomHeight: room.height,
+          readableZoom: minInitialZoom,
         }),
       )
     }
-  }, [focalKey, room.width, room.height, layout])
+  }, [focalKey, room.width, room.height, layout, minInitialZoom])
 
   useEffect(() => {
     if (!pickMode?.active) return undefined

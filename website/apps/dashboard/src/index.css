@@ -1673,8 +1673,9 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
 
 /* ── #15703: Map top toolbar, bounded selectors & loading states ───────── */
 .sm-toolbar.sm-map-toolbar {
-  flex-wrap: nowrap;
-  gap: 10px;
+  flex-wrap: wrap;
+  row-gap: 8px;
+  column-gap: 10px;
 }
 
 .sm-toolbar-controls {
@@ -1683,7 +1684,7 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   gap: 8px;
   flex-wrap: nowrap;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 760px;
 }
 
 .sm-toolbar-actions {
@@ -1691,6 +1692,7 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
+  margin-left: auto;
 }
 
 .sm-toolbar-field {
@@ -1718,8 +1720,8 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
 
 .sm-search-wrap {
   position: relative;
-  flex: 1 1 240px;
-  min-width: 180px;
+  flex: 1 1 220px;
+  min-width: 210px;
   max-width: 420px;
 }
 
