@@ -29387,22 +29387,24 @@ class TortoiseSDK:
         # extractor-side with an additive warning: never a fabricated
         # verdict, never a phantom id, never an unprovenanced memory join.
         noops = out.get("noops") or []
+        merges = out.get("merges") or []
         #: #14910 stage 2 — source links written onto SURVIVING nodes by this
         #: capture. A fold that attaches a second source mints NO node: the
         #: canonical already exists, and the only thing the plain fold dropped
         #: was the new document's provenance. Counted, not just warned, so
         #: "node count unchanged, +1 source" is a number the receipt carries.
         sources_attached = 0
+        canonical_rows: dict[str, tuple[str, str]] = {}
+        #: #14910 stage 2: the canonical's EXISTING sources, read once for the
+        #: whole fold population. This is what makes NOOP (same fact + same
+        #: source) and ATTACH_SOURCE (same fact, new source) two different
+        #: outcomes rather than a guess: the question "is this source already
+        #: on the claim?" is answerable from the graph and nowhere else.
+        canonical_sources: dict[str, set[str]] = {}
+        _failed_source_read_ids: set[str] = set()
         if noops:
             nop_ids = [str(n.get("point_id") or "") for n in noops
                        if n.get("point_id")]
-            canonical_rows: dict[str, tuple[str, str]] = {}
-            #: #14910 stage 2: the canonical's EXISTING sources, read once for the
-            #: whole fold population. This is what makes NOOP (same fact + same
-            #: source) and ATTACH_SOURCE (same fact, new source) two different
-            #: outcomes rather than a guess: the question "is this source already
-            #: on the claim?" is answerable from the graph and nowhere else.
-            canonical_sources: dict[str, set[str]] = {}
             if nop_ids:
                 try:
                     rows = proj.g.query(
@@ -29441,6 +29443,7 @@ class TortoiseSDK:
                 except Exception as e:  # noqa: BLE001, RUF100 — additive
                     # An unreadable source set degrades to NOOP-with-unknown,
                     # never to a fabricated ATTACH_SOURCE (the ladder's rule).
+                    _failed_source_read_ids.update(nop_ids)
                     warnings.append(
                         f"{type(e).__name__}: noop source read failed — "
                         "source attach skipped for this capture")
@@ -29497,7 +29500,11 @@ class TortoiseSDK:
                     {"content": content_txt}, [],
                     decision={"decision": "NOOP", "prior_id": nid,
                               "reason": reason},
-                    prior_sources=canonical_sources,
+                    prior_sources=(
+                        canonical_sources
+                        if nid not in _failed_source_read_ids
+                        else None
+                    ),
                     source=source_key)
                 if _stage2["outcome"] == ATTACH_SOURCE:
                     try:
@@ -29512,6 +29519,7 @@ class TortoiseSDK:
                         self._fold_source_evidence(
                             nid, sorted(canonical_sources.get(nid) or ()),
                             [source_key])
+                        canonical_sources.setdefault(nid, set()).add(source_key)
                         sources_attached += 1
                     except Exception as e:  # noqa: BLE001, RUF100 — additive
                         warnings.append(
@@ -29550,11 +29558,6 @@ class TortoiseSDK:
                     f"{same_source_noops} folded claim(s) already carried this "
                     "capture's source — nothing written for them (no new point, "
                     "no new source link)")
-            if sources_attached:
-                warnings.append(
-                    f"{sources_attached} folded claim(s) gained a NEW source "
-                    f"— source(s) attached to the surviving node, 0 new points "
-                    "(#14910 stage 2)")
 
         # #5006 (D12/O4): execute the near-duplicate FUSIONs the extractor's S3
         # decided. Unlike the noop surface above this is NOT a display path —
@@ -29574,15 +29577,56 @@ class TortoiseSDK:
         # It is data-driven, not flag-driven: with no arbiter and
         # `TORTOISE_VET` unset there are no `MERGE` verdicts, so `merges` is
         # empty and this block is a no-op on every default capture.
-        merges = out.get("merges") or []
         if merges:
+            from tortoise.batch_normalise import (
+                ATTACH_SOURCE,
+                identity_outcome,
+            )
             from tortoise.near_dup_merge import apply_merge_union
+
+            _merge_ids = sorted({
+                str(_m.get("point_id") or "")
+                for _m in merges
+                if _m.get("point_id") and str(_m.get("point_id") or "") not in canonical_rows
+            })
+            if _merge_ids:
+                try:
+                    _mrows = proj.g.query(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "RETURN n.id, n.content, n.eventId",
+                        params={"ids": _merge_ids},
+                    ).result_set
+                    for _mr in _mrows:
+                        canonical_rows[_mr[0]] = ((_mr[1] or ""), _mr[2])
+                except Exception as e:  # noqa: BLE001, RUF100 — additive
+                    warnings.append(
+                        f"{type(e).__name__}: merge content read failed")
+                try:
+                    _msrows = proj.g.ro_query(
+                        "MATCH (n:Point) WHERE n.id IN $ids "
+                        "WITH n "
+                        "MATCH (n)-[:extractedFrom]->(s:Source) "
+                        "RETURN n.id, s.url",
+                        params={"ids": _merge_ids},
+                    ).result_set
+                    for _pid, _url in _msrows:
+                        if _pid and _url:
+                            canonical_sources.setdefault(
+                                str(_pid), set()).add(str(_url))
+                except Exception as e:  # noqa: BLE001, RUF100 — additive
+                    _failed_source_read_ids.update(_merge_ids)
+                    warnings.append(
+                        f"{type(e).__name__}: merge source read failed — "
+                        "source attach skipped for merge survivor(s)")
 
             for _m in merges:
                 _m_res = apply_merge_union(proj, _m, session_id=point_session_id,
-                                           source_url=document_source,
+                                           source_url=None,
                                            sdk=self,
                                            subject_names=subject_entity_names)
+                for _link in (_m_res.get("linked_targets") or []):
+                    _record_write_link(
+                        _link.get("src_id"), _link.get("dst_id"), _link.get("rel", ""))
                 for _w in (_m_res.get("warnings") or []):
                     warnings.append(f"merge {_m_res.get('point_id')}: {_w}")
                 if _m_res.get("unresolved"):
@@ -29606,6 +29650,42 @@ class TortoiseSDK:
                         ": subject-kind attachment(s) skipped (the binder owns "
                         "the gated aboutSubject edge): " +
                         ", ".join(_m_res["skipped_subject"][:5]))
+                _mid = str(_m.get("point_id") or "")
+                _mrow = canonical_rows.get(_mid) if _mid else None
+                if _mrow is not None:
+                    _m_content_txt, _m_event_id = _mrow
+                    _m_stage2 = identity_outcome(
+                        {"content": _m_content_txt}, [],
+                        decision={"decision": "NOOP", "prior_id": _mid,
+                                  "reason": "near_dup_merge"},
+                        prior_sources=(
+                            canonical_sources
+                            if _mid not in _failed_source_read_ids
+                            else None
+                        ),
+                        source=source_key)
+                    if _m_stage2["outcome"] == ATTACH_SOURCE:
+                        try:
+                            self._fold_source_evidence(
+                                _mid, sorted(canonical_sources.get(_mid) or ()),
+                                [source_key])
+                            canonical_sources.setdefault(_mid, set()).add(source_key)
+                            sources_attached += 1
+                        except Exception as e:  # noqa: BLE001, RUF100 — additive
+                            warnings.append(
+                                f"{type(e).__name__}: source attach failed for "
+                                f"{_mid}: {e}")
+                    extracted.append({
+                        "id": _mid, "kind": "statement",
+                        "text": _m_content_txt[:200],
+                        "props": self._read_capture_passthrough_props(proj, _mid),
+                        "dedup": DEDUP_CONTENT_HASH_HIT,
+                        "identity_outcome": _m_stage2})
+        if sources_attached:
+            warnings.append(
+                f"{sources_attached} folded claim(s) gained a NEW source "
+                f"— source(s) attached to the surviving node, 0 new points "
+                "(#14910 stage 2)")
 
         # ── events ──
         # #2552: payload events are created under their CONTENT-ADDRESSED
@@ -85340,8 +85420,11 @@ class TortoiseSDK:
             _conv_denial = _published_cache_fold_denial()
             if _conv_denial is not None:
                 _raise_cache_fold_quota_exceeded(_conv_denial)
+            _fp_env = os.environ.get("TORTOISE_DOCUMENT_FINGERPRINT")
+            _doc_fp = True if (_fp_env is None or not _fp_env.strip()) else None
             out = self._capture_session(conversation, session_id,
-                                       max_turns=max_turns, harness=harness)
+                                       max_turns=max_turns, harness=harness,
+                                       document_fingerprint=_doc_fp)
             return out if isinstance(out, dict) else {"result": out}
         raise ValueError(
             "ingest_knowledge: nothing to ingest — pass `text=` for a document/"
@@ -85902,6 +85985,8 @@ class _V2SessionMock:
                 "operators": [],
                 "points": points,
             }).replace("`", r"\u0060")
+        if "CLAIM DEDUPLICATION ADJUDICATOR" in system:
+            return _json.dumps({"decisions": []})
         if "STORY SUMMARIZER" in system:
             return "The session revealed a new strategy."
         if "ENTITY RESOLUTION" in system:

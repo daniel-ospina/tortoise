@@ -73,6 +73,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import threading
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -721,11 +722,29 @@ def resolve_claim(
                         if mode is CallerMode.AUTHORED else ()))
 
     # ── Rung 3c — the OPTIONAL closed-choice adjudicator, bounded ──────────
+    from tortoise.extractor_v2 import (
+        _date_tokens,
+        _fold_values,
+        _marker_free_pronoun_resubjection,
+    )
+
+    cand_has_values = bool(_fold_values(content))
+    cand_has_dates = bool(_date_tokens(content))
     gray = [
         row for row in priors
         if str(row.get("id") or "")
-        and hard_never_across_difference(str(row.get("content") or ""), content)
+        and hard_never_across_difference(
+            str(row.get("content") or ""), content,
+            allow_value_subset=(adjudicator is not None))
         is None
+        and not (
+            not cand_has_values
+            and not _fold_values(str(row.get("content") or ""))
+            and not cand_has_dates
+            and not _date_tokens(str(row.get("content") or ""))
+            and _marker_free_pronoun_resubjection(
+                str(row.get("content") or ""), content)
+        )
     ]
     if adjudicator is not None and gray:
         # ⛔ THE ADJUDICATOR'S ID IS UNTRUSTED (#15700 review P2), so the reply is
@@ -742,7 +761,8 @@ def resolve_claim(
         gray_by_id = {
             str(row.get("id") or ""): row for row in gray if row.get("id")}
         verdict = _run_adjudicator(adjudicator, content, gray,
-                                  timeout_s=policy.adjudicator_timeout_s)
+                                  timeout_s=policy.adjudicator_timeout_s,
+                                  point=point)
         if verdict is not None:
             pid = str(verdict.get("prior_id") or "")
             if pid and pid not in gray_by_id:
@@ -865,14 +885,33 @@ def _union_needed(prior: Mapping[str, Any], point: Mapping[str, Any]
     """The attachment UNION a fold must apply (D12/O4) — empty when none needed.
 
     A fold emits no payload point, so any entity the CANDIDATE names that the
-    prior does not would simply vanish. Those are exactly the ids returned here;
-    the caller unions them onto the survivor, which is what makes the fold
-    lossless instead of a silent merge that discards one side's evidence.
+    prior does not would simply vanish. Returns the full deterministic union
+    (prior spelling winning on case-fold collisions, matching
+    ``near_dup_merge._entity_names``) so the caller can union them onto the
+    survivor without losing either side's evidence.
     """
-    if not _attachments_preserved(prior, dict(point)):
-        return tuple(sorted(
-            set(_entity_ids(point)) - set(_entity_ids(prior))))
-    return ()
+    if _attachments_preserved(prior, dict(point)):
+        return ()
+    prior_map: dict[str, str] = {}
+    for name in sorted(_entity_ids(prior)):
+        prior_map.setdefault(name.lower(), name)
+    prior_subject_keys = {
+        v.strip().lower()
+        for v in (prior.get("about_subject_entities") or ())
+        if isinstance(v, str) and v.strip()
+    }
+    cand_map: dict[str, str] = {}
+    for name in sorted(_entity_ids(point)):
+        cand_map.setdefault(name.lower(), name)
+    added = {
+        k: v for k, v in cand_map.items()
+        if k not in prior_map and k not in prior_subject_keys
+    }
+    if not added:
+        return ()
+    union = dict(prior_map)
+    union.update(added)
+    return tuple(union[k] for k in sorted(union))
 
 
 def _entity_ids(row: Mapping[str, Any]) -> list[str]:
@@ -887,9 +926,88 @@ def _entity_ids(row: Mapping[str, Any]) -> list[str]:
     return out
 
 
+def _adjudicator_prior_relevance(
+    prior: Mapping[str, Any],
+    content: str,
+    *,
+    point: Mapping[str, Any] | None = None,
+) -> float:
+    """Relevance score for ranking guard-clean priors for Rung 3c adjudication.
+
+    Returns ``0.0`` when the prior shares no normalized value, no
+    ``about_entities``, and fewer than 2 content tokens with ``content``.
+    """
+    from tortoise.extractor_v2 import _fold_values
+
+    prior_content = str(prior.get("content") or "")
+    if not prior_content.strip() or not content.strip():
+        return 0.0
+    vals_p = _fold_values(prior_content)
+    vals_c = _fold_values(content)
+    cp, cc = Counter(vals_p), Counter(vals_c)
+    exact_val = bool(vals_c) and cp == cc
+    subset_val = bool(vals_c) and all(n <= cp[k] for k, n in cc.items())
+    shared_val = bool(set(vals_p) & set(vals_c))
+
+    toks_p = _content_tokens(prior_content)
+    toks_c = _content_tokens(content)
+    shared_content = len(toks_p & toks_c)
+
+    ents_p = {
+        name.lower()
+        for name in (
+            *_entity_ids(prior),
+            *(
+                v.strip()
+                for v in (prior.get("about_subject_entities") or ())
+                if isinstance(v, str) and v.strip()
+            ),
+        )
+    }
+    ents_c = {name.lower() for name in _entity_ids(point or {})}
+    shared_ent = bool(ents_p & ents_c)
+
+    if not (shared_val or shared_ent or shared_content >= 2):
+        return 0.0
+
+    norm_p = toks_p | set(vals_p)
+    norm_c = toks_c | set(vals_c)
+    union_size = max(len(norm_p), len(norm_c), 1)
+    overlap = len(norm_p & norm_c) / union_size
+
+    score = overlap
+    if exact_val:
+        score += 2.0
+    elif subset_val:
+        score += 1.0
+    if shared_ent:
+        score += 0.3
+    return score
+
+
+def _rank_adjudicator_priors(
+    gray: Sequence[Mapping[str, Any]],
+    content: str,
+    *,
+    point: Mapping[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Sort guard-clean priors by descending adjudicator relevance."""
+    scored = [
+        (
+            _adjudicator_prior_relevance(row, content, point=point),
+            idx,
+            dict(row),
+        )
+        for idx, row in enumerate(gray)
+    ]
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [row for _score, _idx, row in scored]
+
+
 def _run_adjudicator(adjudicator: Callable[[str, str], Any], content: str,
                      gray: Sequence[Mapping[str, Any]], *,
-                     timeout_s: float | None) -> dict[str, Any] | None:
+                     timeout_s: float | None,
+                     point: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """Run the injected closed-choice adjudicator, bounded, fail-safe.
 
     The contract is deliberately closed: the callable is asked ONE question and
@@ -904,14 +1022,18 @@ def _run_adjudicator(adjudicator: Callable[[str, str], Any], content: str,
     """
     if timeout_s is None or timeout_s <= 0:
         return None
-    best = max(gray, key=lambda row: _token_overlap(
-        str(row.get("content") or ""), content))
+    ranked = _rank_adjudicator_priors(gray, content, point=point)
+    best = ranked[0]
+    batch_fn = getattr(adjudicator, "adjudicate_candidates", None)
     box: list[dict[str, Any]] = []
     error: list[BaseException] = []
 
     def _call() -> None:
         try:
-            raw = adjudicator(content, str(best.get("content") or ""))
+            if callable(batch_fn):
+                raw = batch_fn(content, ranked[:5])
+            else:
+                raw = adjudicator(content, str(best.get("content") or ""))
             if isinstance(raw, Mapping):
                 box.append(dict(raw))
         except BaseException as exc:  # a bounded, daemon-thread model call

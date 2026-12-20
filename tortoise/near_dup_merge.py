@@ -473,7 +473,8 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
     `extractor_v2._attachment_ids` already has.
     """
     out: dict = {"point_id": "", "contained": 0, "linked": 0,
-                 "unresolved": [], "skipped_subject": [], "warnings": []}
+                 "linked_targets": [], "unresolved": [],
+                 "skipped_subject": [], "warnings": []}
     point_id = str((record or {}).get("point_id") or "")
     out["point_id"] = point_id
     if not point_id:
@@ -622,8 +623,14 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
                         if isinstance(h, str) and h]
         for _tid in _targets:
             try:
-                out["linked"] += link_entity(proj, "Point", point_id, _tid,
-                                             sdk=sdk)
+                _added = link_entity(proj, "Point", point_id, _tid, sdk=sdk)
+                out["linked"] += _added
+                if _added > 0:
+                    out["linked_targets"].append({
+                        "src_id": point_id,
+                        "dst_id": _tid,
+                        "rel": "aboutObject",
+                    })
             except Exception as e:  # noqa: BLE001, RUF100
                 out["warnings"].append(
                     f"merge attachment failed for {_n!r} "
