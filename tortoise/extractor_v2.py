@@ -14050,7 +14050,19 @@ def hard_never_across_difference(
                 return "number"
         date_a = tuple(t for t in _date_tokens(a) if t not in _FOLD_DATE_FRAME)
         date_b = tuple(t for t in _date_tokens(b) if t not in _FOLD_DATE_FRAME)
-        if date_a != date_b and not (value_subset_mode and not date_b):
+        _dateless_subclaim_ok = (
+            not date_b
+            and (
+                value_subset_mode
+                or (
+                    allow_value_subset
+                    and len(vals_b) >= 2
+                    and count_a == count_b
+                    and vals_a != vals_b
+                )
+            )
+        )
+        if date_a != date_b and not _dateless_subclaim_ok:
             return "date"
         if (not clause_permutation and _reordered_content(a, b)) \
                 or _reversed_shared_content(a, b):

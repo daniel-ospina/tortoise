@@ -825,3 +825,41 @@ def test_review_round1_p1_p2_guard_regressions_refused(
         ), merged_pts
     finally:
         sdk.close()
+
+
+def test_dateless_reordered_multivalue_paraphrase_and_deadline_drop_guard() -> None:
+    # Eval E doc-03 vs doc-06 pt 2: reordered 3-value paraphrase dropping the
+    # parent deadline ("by December") must pass only under allow_value_subset=True
+    # and fold when the adjudicator affirms.
+    prior_e = (
+        "The growth goal is to reach 40 restaurant accounts by December, "
+        "from a current base of 18 restaurant accounts — a gap of 22 accounts to close."
+    )
+    cand_e = (
+        "Eighteen restaurant accounts are held today, leaving twenty-two "
+        "outstanding against the target of forty."
+    )
+    assert v2.hard_never_across_difference(
+        prior_e, cand_e, allow_value_subset=False
+    ) == "date"
+    assert v2.hard_never_across_difference(
+        prior_e, cand_e, allow_value_subset=True
+    ) is None
+    dec = resolve_claim(
+        {"content": cand_e},
+        [{"id": "pt_doc03_e", "content": prior_e}],
+        mode=CallerMode.EXTRACTION,
+        prior_sources={"pt_doc03_e": ("session:doc-03",)},
+        source="session:doc-06",
+        adjudicator=lambda _c, _p: {"same_claim": True, "prior_id": "pt_doc03_e"},
+    )
+    assert dec.outcome is DedupOutcome.ATTACH_SOURCE, dec
+    assert dec.prior_id == "pt_doc03_e", dec
+
+    # Same-order multi-value deadline drop MUST stay refused under both flags.
+    drop_prior = "We ship 18 boxes and 22 crates in December."
+    drop_cand = "We ship 18 boxes and 22 crates."
+    for flag in (False, True):
+        assert v2.hard_never_across_difference(
+            drop_prior, drop_cand, allow_value_subset=flag
+        ) == "date", flag
