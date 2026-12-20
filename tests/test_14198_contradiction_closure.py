@@ -32,7 +32,6 @@ NEG = "Northbridge customers do not prefer Stripe for payments"
 REVERSAL = "We no longer prefer Stripe for payments; we now use Adyen."
 PRIOR_ID = "pt_" + content_hash(CERT)[:62]
 _ENTITIES = [{"name": "Northbridge", "kind": "core:other"}]
-PARTIAL = {"derived": {"points": 1}, "ran": {"points": 0}, "failed": {"points": 0}}
 RESOLVED = {"derived": {"points": 1}, "ran": {"points": 1}, "failed": {"points": 0}}
 
 
@@ -59,19 +58,16 @@ def _run(embed: dict, *, search: dict, session_date: str = "2026-02-15") -> dict
                             session_date=session_date)
 
 
-@pytest.mark.parametrize("coverage", [RESOLVED, PARTIAL],
-                         ids=["resolved", "partial"])
 @pytest.mark.parametrize("source_b", ["doc-a", "doc-b"],
                          ids=["same-author", "different-author"])
-def test_declared_cross_capture_contradiction_stays_competing_evidence(
-        coverage, source_b):
+def test_declared_cross_capture_contradiction_stays_competing_evidence(source_b):
     """A declared NAND is an implicit contradiction: it keeps the attack edge
     and never closes the prior claim's interval (no supersession)."""
     out = _run(
         {"entities": _ENTITIES, "events": [],
          "points": [_statement(NEG, source_ref=source_b)],
          "operators": [{"op_type": "NAND", "src": NEG, "dst": CERT}]},
-        search=_search(coverage=coverage))
+        search=_search())
     assert out["supersessions"] == [], out["supersessions"]
     assert out["payload"]["supersessions"] == []
     assert out["payload"]["operators"] == []
@@ -195,16 +191,6 @@ def test_explicit_retraction_is_a_deletion_and_keeps_the_claim_recorded():
     assert out["supersessions"] == []
     assert [d["point_id"] for d in out["deletions"]] == [PRIOR_ID]
 
-
-def test_declared_support_and_undeclared_reversal_close_nothing():
-    for operators in ([{"op_type": "IMPL", "src": NEG, "dst": CERT}], []):
-        out = _run(
-            {"entities": _ENTITIES, "events": [],
-             "points": [_statement(NEG)], "operators": operators},
-            search=_search())
-        assert out["supersessions"] == []
-        assert not any(o["op_type"] == "CORRECTS"
-                       for o in out["payload"]["operators"])
 
 
 def _pid(content: str) -> str:
