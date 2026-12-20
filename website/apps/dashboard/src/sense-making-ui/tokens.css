@@ -1374,7 +1374,35 @@
 
 .sm-spine-card-emerging {
   border-style: dashed;
-  border-color: rgba(245, 158, 11, 0.55);
+  border-color: rgba(148, 163, 184, 0.35);
+}
+
+.sm-spine-card-emerging .sm-spine-card-top .sm-pill {
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.28);
+  color: var(--sm-text-dim);
+}
+
+.sm-spine-column-more {
+  width: 100%;
+  background: transparent;
+  color: var(--sm-text-dim);
+  border: 1px dashed rgba(148, 163, 184, 0.28);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease;
+}
+
+.sm-spine-column-more:hover,
+.sm-spine-column-more:focus-visible {
+  color: var(--sm-text);
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.06);
+  outline: none;
 }
 
 .sm-spine-card-active {

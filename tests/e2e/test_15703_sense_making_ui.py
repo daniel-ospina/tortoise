@@ -903,3 +903,148 @@ def test_w4b_clarify_drawer_badge_batch_accept_snooze_dismiss_and_deep_link(
         assert errors == [], f"Unexpected console/page errors on Clarify drawer: {errors}"
     finally:
         context.close()
+
+
+def test_spine_inline_website_seed_degraded_banner_and_search_placeholder(
+    browser: Browser, e2e_server: dict
+) -> None:
+    """Clickthrough regressions: degraded ProjectionStatusBanner on /map/spine,
+    inline WebsiteSeedStep on an empty Spine (Enter submit, preview chips,
+    warnings, Refresh), and no duplicate (⌘K) inside MapSearchBar placeholder."""
+    import json as _json
+
+    base_url = e2e_server["base_url"]
+    context = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    seeded_state = {"done": False}
+    preview_payload = {
+        "seeded_pages": [{"url": "https://acme.com/", "title": "Acme", "source_id": "src_e2e"}],
+        "counts": {
+            "products": 1,
+            "segments": 1,
+            "pain_points": 0,
+            "features": 1,
+            "other": 0,
+            "total_entities": 3,
+        },
+        "entities": [
+            {"id": "e1", "name": "Acme Cloud", "bucket": "products"},
+            {"id": "e2", "name": "DevOps teams", "bucket": "segments"},
+            {"id": "e3", "name": "Canary gates", "bucket": "features"},
+        ],
+        "warnings": ["Skipped /changelog (no main content)."],
+        "spine_path": "/map/spine",
+    }
+
+    def _handle_spine(route):
+        if seeded_state["done"]:
+            item = {
+                "id": "e1",
+                "name": "Acme Cloud",
+                "title": "Acme Cloud",
+                "kind_label": "Product",
+                "grounding": {"stage": "emerging", "stage_label": "Emerging"},
+                "neighbors": [],
+                "capabilities": {"can_write": True, "can_promote": False},
+            }
+            body = {
+                "columns": [
+                    {"id": "markets_segments", "label": "Markets & Segments", "items": [], "total": 0},
+                    {"id": "pain_points_jobs", "label": "Pain Points & Jobs", "items": [], "total": 0},
+                    {"id": "products_features", "label": "Products & Features", "items": [item], "total": 1},
+                    {"id": "journeys_workflows", "label": "Journeys & Workflows", "items": [], "total": 0},
+                ],
+                "strips": [],
+                "items": [item],
+                "total_count": 1,
+                "contested_count": 0,
+                "established_count": 0,
+                "emerging_count": 1,
+                "projection_status": {
+                    "healthy": False,
+                    "cache_degraded": True,
+                    "partial_cache": False,
+                    "reason": "projection_storage_pressure",
+                },
+                "capabilities": {"can_write": True, "can_promote": False},
+            }
+        else:
+            body = {
+                "columns": [
+                    {"id": "markets_segments", "label": "Markets & Segments", "items": [], "total": 0},
+                    {"id": "pain_points_jobs", "label": "Pain Points & Jobs", "items": [], "total": 0},
+                    {"id": "products_features", "label": "Products & Features", "items": [], "total": 0},
+                    {"id": "journeys_workflows", "label": "Journeys & Workflows", "items": [], "total": 0},
+                ],
+                "strips": [],
+                "items": [],
+                "total_count": 0,
+                "contested_count": 0,
+                "established_count": 0,
+                "emerging_count": 0,
+                "projection_status": {
+                    "healthy": False,
+                    "cache_degraded": True,
+                    "partial_cache": False,
+                    "reason": "projection_storage_pressure",
+                },
+                "capabilities": {"can_write": True, "can_promote": False},
+            }
+        route.fulfill(status=200, content_type="application/json", body=_json.dumps(body))
+
+    def _handle_seed(route):
+        if route.request.method == "POST":
+            seeded_state["done"] = True
+            route.fulfill(
+                status=202,
+                content_type="application/json",
+                body=_json.dumps({
+                    "job_id": "job-e2e-1",
+                    "status": "started",
+                    "status_url": "/v1/onboarding/seed-website/job-e2e-1",
+                }),
+            )
+            return
+        route.fulfill(
+            status=200,
+            content_type="application/json",
+            body=_json.dumps({
+                "job_id": "job-e2e-1",
+                "status": "completed",
+                "result": preview_payload,
+            }),
+        )
+
+    page.route("**/api/v1/sense-making/spine**", _handle_spine)
+    page.route("**/api/v1/onboarding/seed-website**", _handle_seed)
+
+    try:
+        page.goto(f"{base_url}/#/map/spine", wait_until="domcontentloaded", timeout=20_000)
+        expect(page.get_by_text("Build your Business Spine")).to_be_visible(timeout=15_000)
+        expect(
+            page.get_by_text(
+                "Live graph view is catching up — recent changes are safely saved and will appear shortly."
+            )
+        ).to_be_visible()
+
+        placeholder = page.get_by_label("Search map").get_attribute("placeholder") or ""
+        assert "(⌘K)" not in placeholder, f"Duplicate (⌘K) in placeholder: {placeholder!r}"
+
+        # Enter key submits the form and renders preview chips + warnings
+        url_input = page.get_by_label("Website URL")
+        url_input.fill("https://acme.com")
+        url_input.press("Enter")
+        expect(page.get_by_role("list", name="Mapped items preview")).to_be_visible(timeout=10_000)
+        expect(page.get_by_text("Acme Cloud")).to_be_visible()
+        expect(page.get_by_text("Skipped /changelog (no main content).")).to_be_visible()
+
+        # Refresh CTA pulls the newly seeded Spine immediately
+        page.get_by_role("link", name="Refresh Business Spine").click()
+        expect(page.locator('[data-spine-id="e1"]')).to_be_visible(timeout=10_000)
+        assert errors == [], f"Unexpected console/page errors: {errors}"
+    finally:
+        context.close()

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
+import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 import {
   BusinessSpineView,
   ClarifyDrawer,
@@ -123,6 +124,7 @@ export function MapView({
   graphsStatus = 'ok',
   onRetryGraphs = null,
   initialRoute = null,
+  refreshNonce = 0,
   fetchImpl = null,
   onNavigateHash = null,
   onOpenDataSources = null,
@@ -235,6 +237,14 @@ export function MapView({
   const autoSelectedTargetRef = useRef(null)
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
+  const prevRefreshNonceRef = useRef(refreshNonce)
+  useEffect(() => {
+    if (refreshNonce !== prevRefreshNonceRef.current) {
+      prevRefreshNonceRef.current = refreshNonce
+      lastRequestedKeyRef.current = null
+      setReloadNonce((n) => n + 1)
+    }
+  }, [refreshNonce])
   const blueprintFetchKeyRef = useRef(null)
   const focusOptionsFetchKeyRef = useRef(null)
 
@@ -2739,6 +2749,27 @@ export function MapView({
           loading={loading && !spineData}
           actionBusy={supersessionBusy}
           filters={spineFilters}
+          hasActiveFilters={Boolean(
+            hasActiveFocusFilters ||
+              spineFilters.q ||
+              spineFilters.stage ||
+              spineFilters.contestedOnly,
+          )}
+          emptyStateCta={
+            canWrite ? (
+              <WebsiteSeedStep
+                orgId={orgId}
+                graphId={resolvedGraphId}
+                fetchImpl={fetchImpl || undefined}
+                showSkip={false}
+                ctaLabel="Refresh Business Spine"
+                onOpenSpine={() => {
+                  lastRequestedKeyRef.current = null
+                  setReloadNonce((n) => n + 1)
+                }}
+              />
+            ) : null
+          }
           externalInspector={externalInspector}
           onFilterChange={(partial) => {
             lastRequestedKeyRef.current = null

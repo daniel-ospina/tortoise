@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import {
   SPINE_HREF,
+  formatEntityBucketLabel,
   formatSeedSummary,
   seedErrorMessage,
   seedWebsite,
   validateWebsiteSeedInput,
 } from './websiteSeed.js'
+
+const MAX_VISIBLE_PREVIEW_CHIPS = 8
 
 // #16989: optional onboarding card. Skipping hides the card and leaves the
 // existing wizard (Data sources + Continue) untouched.
@@ -16,8 +19,14 @@ export function WebsiteSeedStep({
   maxPages = 5,
   pollIntervalMs = undefined,
   pollTimeoutMs = undefined,
+  showSkip = true,
+  ctaLabel = 'Open Business Spine',
   onOpenSpine = null,
+  onSeeded = null,
 } = {}) {
+  const titleId = useId()
+  const urlId = useId()
+  const extraId = useId()
   const [url, setUrl] = useState('')
   const [extraUrl, setExtraUrl] = useState('')
   const [status, setStatus] = useState('idle')
@@ -59,6 +68,7 @@ export function WebsiteSeedStep({
       if (controller.signal.aborted) return
       setPreview(result)
       setStatus('done')
+      if (typeof onSeeded === 'function') onSeeded(result)
     } catch (err) {
       if (controller.signal.aborted) return
       setError(seedErrorMessage(err))
@@ -68,14 +78,20 @@ export function WebsiteSeedStep({
     }
   }
 
+  const previewEntities = Array.isArray(preview?.entities) ? preview.entities : []
+  const visiblePreviewEntities = previewEntities.slice(0, MAX_VISIBLE_PREVIEW_CHIPS)
+  const extraEntityCount = Math.max(0, previewEntities.length - visiblePreviewEntities.length)
+  const previewWarnings = Array.isArray(preview?.warnings)
+    ? preview.warnings.map((w) => String(w || '').trim()).filter(Boolean)
+    : []
+
   return (
     <section
       className="card website-seed"
-      aria-labelledby="website-seed-title"
-      style={{ marginBottom: '1rem' }}
+      aria-labelledby={titleId}
     >
-      <h2 id="website-seed-title">Start from your website</h2>
-      <p className="dim" style={{ lineHeight: 1.6 }}>
+      <h2 id={titleId}>Start from your website</h2>
+      <p className="dim website-seed-lead">
         We can read your public website and map your first products, customer
         segments, pain points, and features. This is optional.
       </p>
@@ -88,7 +104,36 @@ export function WebsiteSeedStep({
               {preview.seeded_pages.length === 1 ? 'page' : 'pages'} from your site.
             </p>
           )}
-          <div className="wizard-nav-actions">
+          {visiblePreviewEntities.length > 0 && (
+            <ul className="website-seed-chips" aria-label="Mapped items preview">
+              {visiblePreviewEntities.map((entity, idx) => (
+                <li
+                  key={entity.id || `${entity.name || 'item'}-${idx}`}
+                  className="website-seed-chip"
+                >
+                  <span className="website-seed-chip-kind">
+                    {formatEntityBucketLabel(entity.bucket, entity.kind)}
+                  </span>
+                  <span className="website-seed-chip-name">
+                    {entity.name || entity.title || 'Untitled'}
+                  </span>
+                </li>
+              ))}
+              {extraEntityCount > 0 && (
+                <li className="website-seed-chip website-seed-chip-more">
+                  +{extraEntityCount} more
+                </li>
+              )}
+            </ul>
+          )}
+          {previewWarnings.length > 0 && (
+            <ul className="website-seed-warnings" role="note" aria-label="Website read notes">
+              {previewWarnings.map((warning, idx) => (
+                <li key={`${idx}-${warning.slice(0, 24)}`}>{warning}</li>
+              ))}
+            </ul>
+          )}
+          <div className="wizard-nav-actions website-seed-actions">
             <a
               className="btn-primary"
               href={SPINE_HREF}
@@ -99,16 +144,23 @@ export function WebsiteSeedStep({
                 }
               }}
             >
-              Open Business Spine
+              {ctaLabel}
             </a>
           </div>
         </div>
       ) : (
-        <>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-            <label htmlFor="website-seed-url">Website URL</label>
+        <form
+          className="website-seed-form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (status !== 'loading') submit()
+          }}
+        >
+          <div className="website-seed-fields">
+            <label htmlFor={urlId}>Website URL</label>
             <input
-              id="website-seed-url"
+              id={urlId}
+              className="website-seed-input"
               type="text"
               inputMode="url"
               placeholder="https://example.com"
@@ -116,9 +168,10 @@ export function WebsiteSeedStep({
               onChange={(event) => setUrl(event.target.value)}
               disabled={status === 'loading'}
             />
-            <label htmlFor="website-seed-extra">Docs or pricing URL (optional)</label>
+            <label htmlFor={extraId}>Docs or pricing URL (optional)</label>
             <input
-              id="website-seed-extra"
+              id={extraId}
+              className="website-seed-input"
               type="text"
               inputMode="url"
               placeholder="https://example.com/pricing"
@@ -128,36 +181,37 @@ export function WebsiteSeedStep({
             />
           </div>
           {status === 'loading' && (
-            <p className="dim" role="status">Reading your website...</p>
+            <p className="dim website-seed-status" role="status">Reading your website...</p>
           )}
           {status === 'error' && (
-            <p className="error" role="alert">{error}</p>
+            <p className="error website-seed-status" role="alert">{error}</p>
           )}
-          <div className="wizard-nav-actions">
+          <div className="wizard-nav-actions website-seed-actions">
             {status === 'error' ? (
-              <button type="button" className="btn-primary" onClick={submit}>
+              <button type="submit" className="btn-primary">
                 Retry
               </button>
             ) : (
               <button
-                type="button"
+                type="submit"
                 className="btn-primary"
-                onClick={submit}
                 disabled={status === 'loading'}
               >
                 Map my website
               </button>
             )}
-            <button
-              type="button"
-              className="ghost"
-              onClick={() => setSkipped(true)}
-              disabled={status === 'loading'}
-            >
-              Skip for now
-            </button>
+            {showSkip && (
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => setSkipped(true)}
+                disabled={status === 'loading'}
+              >
+                Skip for now
+              </button>
+            )}
           </div>
-        </>
+        </form>
       )}
     </section>
   )

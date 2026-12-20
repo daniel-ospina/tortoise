@@ -383,8 +383,8 @@ export function MapSearchBar({
   }
 
   const placeholderText = currentFocusLabel
-    ? `${truncateLabel(currentFocusLabel, 34)} · Search map (⌘K)`
-    : 'Search goals, work, people, decisions… (⌘K)'
+    ? `${truncateLabel(currentFocusLabel, 34)} · Search map`
+    : 'Search goals, work, people, decisions…'
 
   let flatCursor = -1
 

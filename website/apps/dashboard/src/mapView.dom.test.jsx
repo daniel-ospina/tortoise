@@ -1612,6 +1612,51 @@ describe('MapView', () => {
     }
     rerender(<BusinessModelMap viewType="blueprint" blueprint={empty} includeEmpty />)
     expect(screen.getByText('Unpopulated reference map of core & installed packs')).toBeTruthy()
+
+    const mixed = {
+      total_entities: 45,
+      kinds: [
+        { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering', count: 30, layer: 'Object', is_empty: false },
+        { canonical_kind: 'core:Team', kind_label: 'Teams', family: 'actor', count: 15, layer: 'Subject', is_empty: false },
+        { canonical_kind: 'dev:api', kind_label: 'API', family: 'offering', count: 0, layer: 'Object', is_empty: true },
+      ],
+      edges: [],
+    }
+    rerender(<BusinessModelMap viewType="blueprint" blueprint={mixed} includeEmpty />)
+    expect(screen.getByText('45 entities across 2 active concepts (showing 3)')).toBeTruthy()
+
+    const singular = {
+      total_entities: 1,
+      kinds: [
+        { canonical_kind: 'dev:service', kind_label: 'Services', family: 'offering', count: 1, layer: 'Object', is_empty: false },
+      ],
+      edges: [],
+    }
+    rerender(<BusinessModelMap viewType="blueprint" blueprint={singular} />)
+    expect(screen.getByText('1 entity across 1 active concept')).toBeTruthy()
+
+    // Family filter narrows visible concepts without falsely claiming all active concepts are shown
+    rerender(<BusinessModelMap viewType="blueprint" blueprint={mixed} />)
+    fireEvent.click(screen.getByRole('button', { name: 'People & teams' }))
+    expect(screen.getByText('45 entities across 2 active concepts (showing 1)')).toBeTruthy()
+  })
+
+  test('MapSearchBar omits redundant (⌘K) suffix from placeholder text', () => {
+    render(
+      <MapView
+        orgId="org-search"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'spine', graphId: 'default' }}
+        fetchImpl={async (url) => {
+          if (String(url).includes('/sense-making/spine')) {
+            return new Response(JSON.stringify({ columns: [], strips: [], items: [], total_count: 0, capabilities: { can_write: true } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+          }
+          return new Response(JSON.stringify({ items: [], goals: [], decisions: [], kinds: [], edges: [], capabilities: { can_write: true } }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }}
+      />,
+    )
+    const searchInput = screen.getByLabelText('Search map')
+    expect(searchInput.getAttribute('placeholder') || '').not.toContain('(⌘K)')
   })
 
   test('renders the calm catching-up banner for degraded cache projection_status and hides it when healthy or omitted', async () => {
