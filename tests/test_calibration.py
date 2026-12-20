@@ -6,6 +6,7 @@ migrated in #398; the stale live-FalkorDB skip probe was removed as part of
 """
 import os  # noqa: I001
 import shutil
+import uuid
 
 import pytest
 from tortoise.sdk import TortoiseSDK
@@ -2184,3 +2185,164 @@ def test_an_id_less_claim_in_scope_is_refused_even_when_it_only_receives(sdk):
     star = [f for f in factors if None in f[2]]
     assert star and star[0][5] == "->", star
     assert ep._null_input_sends(star[0]) is False
+
+
+# ── #16990 — freshly sourced Points inherit before the read gate ──
+
+def test_get_confidence_inherits_fresh_source_tier_before_gate(sdk):
+    """#16990: a freshly extractedFrom-sourced Point carries no baseline yet;
+    the per-claim read must apply its registered T0 source prior instead of
+    raising CalibrationError."""
+    ns = uuid.uuid4().hex[:12]
+    url = f"https://example.org/16990/source-t0-{ns}"
+    sdk.register_source(url, "web", tier="T0")
+    p = sdk._create_point(
+        "statement", f"Freshly sourced claim {ns}",
+        extractedFrom=url, status="live", dedup=False)
+
+    out = sdk._get_confidence(p["id"], require_calibration=True)
+
+    assert out["alpha"] > 1.0
+    assert out["beta"] == pytest.approx(1.0)
+    assert out["mean"] > 0.5
+    assert out["alpha"] == pytest.approx(10.0)
+
+    # An invalidated source tier recomputes on the next read (the gate stamp
+    # cleared by _set_source_tier is honoured, not served stale).
+    sdk.manage_source_trust(url, tier="T4")
+    refreshed = sdk._get_confidence(p["id"], require_calibration=True)
+    assert refreshed["alpha"] == pytest.approx(1.1)
+
+
+def test_get_confidence_unsourced_and_untiered_still_fail_closed(sdk):
+    """#16990 keeps the #7739 fail-closed gate AND adds nothing behind it.
+
+    The gate itself is pre-existing behaviour
+    (``test_get_confidence_require_calibration_raises`` owns the bare case).
+    What THIS row defends is the NEW pre-gate inheritance call: for a claim
+    with no source, or with only a NEUTRAL (untiered ``document``) source, the
+    call must derive nothing, so the read still raises AND the refused read
+    writes no baseline prior (``ep_alpha``/``ep_beta``/``inherited_at``/
+    ``confidence``) onto the claim. A neutral source resolving a prior, or the
+    block writing before it has derived one, reddens both halves.
+    """
+    ns = uuid.uuid4().hex[:12]
+    bare = sdk._create_point(
+        "statement", f"Bare unsourced claim {ns}",
+        status="live", dedup=False)
+    untiered_url = f"https://example.org/16990/untiered-{ns}"
+    sdk.register_source(untiered_url, "document")
+    untiered = sdk._create_point(
+        "statement", f"Untiered-sourced claim {ns}",
+        extractedFrom=untiered_url, status="live", dedup=False)
+
+    g = sdk._get_proj().g
+
+    def _calib_state(pid):
+        return g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.baseline_set, "
+            "       n.baseline_source, n.ep_alpha, n.ep_beta, "
+            "       n.inherited_at, n.confidence",
+            params={"id": pid}).result_set
+
+    pids = (bare["id"], untiered["id"])
+    before = {pid: _calib_state(pid) for pid in pids}
+    for pid in pids:
+        with pytest.raises(CalibrationError, match=r"get_confidence.*uncalibrated"):
+            sdk._get_confidence(pid, require_calibration=True)
+    # The refused read wrote nothing: no baseline, no prior, no gate stamp.
+    assert {pid: _calib_state(pid) for pid in pids} == before
+    _bs, _bsrc, alpha, beta, inherited_at, conf = _calib_state(untiered["id"])[0]
+    assert alpha is None and beta is None
+    assert inherited_at is None and conf is None
+
+
+def test_get_confidence_opt_out_read_does_not_persist_inheritance(sdk):
+    """The ``require_calibration=False`` opt-out (#7478) is a topology-only
+    read, so the #16990 pre-gate inheritance — which PERSISTS a baseline via
+    ``_set_point_baseline`` — must not run on it: a freshly sourced Point read
+    with the opt-out leaves no baseline prior on the graph."""
+    ns = uuid.uuid4().hex[:12]
+    url = f"https://example.org/16990/optout-{ns}"
+    sdk.register_source(url, "web", tier="T0")
+    p = sdk._create_point(
+        "statement", f"Opt-out sourced claim {ns}",
+        extractedFrom=url, status="live", dedup=False)
+
+    g = sdk._get_proj().g
+
+    def _calib_state():
+        return g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.baseline_set, "
+            "       n.baseline_source, n.ep_alpha, n.ep_beta, "
+            "       n.inherited_at",
+            params={"id": p["id"]}).result_set
+
+    before = _calib_state()
+    out = sdk._get_confidence(p["id"], require_calibration=False)
+    assert _calib_state() == before, (
+        "a require_calibration=False read must not persist a source baseline")
+    assert "mean" in out
+
+
+def test_rank_options_resolves_fresh_source_priors_without_writing(sdk):
+    """#16990: rank_options on a decision backed by freshly sourced T0/T1
+    evidence Points must resolve their tier priors in memory (differentiated,
+    non-0.50 scores) and leave committed graph state byte-identical."""
+    ns = uuid.uuid4().hex[:12]
+    opt_a = sdk.create_entity(
+        "object", f"T0-supported option {ns}",
+        objectKind="WorkItem", status="draft")["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", f"T1-supported option {ns}",
+        objectKind="WorkItem", status="draft")["node"]["id"]
+    dec = sdk.create_entity(
+        "event", f"Source-prior decision {ns}", eventKind="decision")["node"]["id"]
+    sdk.link_entities("consideredIn", opt_a, dec)
+    sdk.link_entities("consideredIn", opt_b, dec)
+    sdk.link_entities("selectedIn", opt_a, dec)
+
+    url_t0 = f"https://example.org/16990/rank-t0-{ns}"
+    url_t1 = f"https://example.org/16990/rank-t1-{ns}"
+    sdk.register_source(url_t0, "web", tier="T0")
+    sdk.register_source(url_t1, "web", tier="T1")
+    ev_t0 = sdk._create_point(
+        "statement", f"T0 evidence for A {ns}",
+        extractedFrom=url_t0, status="live", dedup=False)["id"]
+    ev_t1 = sdk._create_point(
+        "statement", f"T1 evidence for B {ns}",
+        extractedFrom=url_t1, status="live", dedup=False)["id"]
+    sdk._create_operator("IMPL", ev_t0, [opt_a], direction="->")
+    sdk._create_operator("IMPL", ev_t1, [opt_b], direction="->")
+
+    g = sdk._get_proj().g
+
+    def _snapshot():
+        nodes = g.ro_query(
+            "MATCH (n) WHERE n:Point OR n:Subject OR n:Object OR n:Event "
+            "RETURN coalesce(n.id, n.eventId), n.confidence, n.posterior_alpha, "
+            "       n.posterior_beta, n.ep_alpha, n.ep_beta, n.ep_dirty, "
+            "       n.ep_dirty_at, n.ep_version, n.baseline_set, "
+            "       n.baseline_source, n.baseline_alpha, n.baseline_beta, "
+            "       n.inherited_at, n.credibility, n.baseline_system_default "
+            "ORDER BY coalesce(n.id, n.eventId)").result_set
+        edges = g.ro_query(
+            "MATCH (a)-[r:IMPL|NAND]->(b) "
+            "RETURN coalesce(a.id, a.eventId), coalesce(b.id, b.eventId), "
+            "       r.msg_alpha, r.msg_beta, r.back_msg_alpha, r.back_msg_beta "
+            "ORDER BY coalesce(a.id, a.eventId), coalesce(b.id, b.eventId)"
+        ).result_set
+        meta = g.ro_query("MATCH (m:EpMeta) RETURN m.ep_version").result_set
+        return repr((nodes, edges, meta, sorted(sdk._evidence.items()),
+                     sorted(sdk._dirty_roots)))
+
+    before = _snapshot()
+    ranked = sdk._rank_options(dec)
+    assert _snapshot() == before, (
+        "rank_options mutated committed graph state for freshly sourced "
+        "evidence Points")
+
+    rows = {row["option_id"]: row for row in ranked["options"]}
+    assert rows[opt_a]["confidence"] > rows[opt_b]["confidence"]
+    assert rows[opt_b]["confidence"] > 0.5
+    assert rows[opt_a]["confidence"] != pytest.approx(0.5)
