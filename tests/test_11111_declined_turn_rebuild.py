@@ -116,6 +116,10 @@ def test_a_purged_declined_turn_is_not_resurrected_by_a_rebuild(
     sdk, log_path = _declined_capture(tmp_path, monkeypatch, "refused")
     try:
         proj = sdk._get_proj()
+        # There IS a creation record to resurrect before the purge — this pin
+        # makes the leg red on a revert of the #11111 re-journal (review P3).
+        assert [r["point"]["id"] for r in _records(log_path)
+                if r.get("type") == "PointAdded"] == TURN_IDS
         rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
             "WHERE p.is_episodic = true AND p.pointKind = 'event' "
