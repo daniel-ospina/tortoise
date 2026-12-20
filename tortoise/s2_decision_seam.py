@@ -321,6 +321,8 @@ def resolve_provider(
         explicit = True
         spec = provider
     else:
+        # Named providers are authoritative over ambient overrides (#16948).
+        explicit = provider is not None
         raw = (provider if provider is not None
                else os.environ.get(PROVIDER_ENV)
                or _dotenv_value((PROVIDER_ENV,))
@@ -334,7 +336,7 @@ def resolve_provider(
                 + ", ".join(sorted(defaults)))
         spec = defaults[canonical]
     if explicit:
-        # An already-resolved Provider is authoritative: env must not override
+        # An explicit Provider instance OR provider name is authoritative: env must not override
         # the fields a caller (e.g. the benchmark's --model) set explicitly.
         resolved_model = model or spec.model
         resolved_base = (base_url or spec.base_url).rstrip("/")

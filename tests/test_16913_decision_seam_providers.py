@@ -589,3 +589,35 @@ def test_benchmark_harness_scores_and_pairs_providers():
     fixture = bench.load_fixture(bench.DEFAULT_FIXTURE)
     for suite in bench.SUITES:
         assert fixture[suite], f"fixture suite {suite} is empty"
+
+
+def test_named_provider_ignores_ambient_overrides(monkeypatch):
+    from tools import benchmark_decision_seam as bench
+    for v in (seam.PROVIDER_ENV, seam.MODEL_ENV, seam.BASE_URL_ENV, "HS_DECIDE_BASE_URL"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv(seam.PROVIDER_ENV, "hindsight")
+    monkeypatch.setenv(seam.MODEL_ENV, "ambient-model")
+    monkeypatch.setenv(seam.BASE_URL_ENV, "http://localhost:8001")
+    e = seam.resolve_provider()
+    assert (e.name, e.model, e.base_url) == ("hindsight", "ambient-model", "http://localhost:8001")
+    ts = seam.resolve_provider("typesafe")
+    assert (ts.name, ts.model, ts.base_url) == ("typesafe", "jev-latest", "https://api.typesafe.ai")
+    kw = seam.resolve_provider("typesafe", model="jev-x", base_url="https://alt.typesafe.ai/")
+    assert (kw.model, kw.base_url) == ("jev-x", "https://alt.typesafe.ai")
+    monkeypatch.setenv("HS_DECIDE_BASE_URL", "http://gpu:9000/")
+    hs = seam.resolve_provider("hindsight")
+    assert (hs.name, hs.model, hs.base_url) == ("hindsight", "hs-decide-1-flash", "http://gpu:9000")
+    monkeypatch.delenv(seam.MODEL_ENV, raising=False)
+    monkeypatch.delenv(seam.BASE_URL_ENV, raising=False)
+    dm = {seam.MODEL_ENV: "dotenv-m", seam.BASE_URL_ENV: "http://dotenv:8001"}
+    monkeypatch.setattr(seam, "_dotenv_value", lambda ns: next((dm[n] for n in ns if n in dm), None))
+    td = seam.resolve_provider("typesafe")
+    assert (td.name, td.model, td.base_url) == ("typesafe", "jev-latest", "https://api.typesafe.ai")
+    monkeypatch.setenv(seam.BASE_URL_ENV, "http://localhost:8001")
+    seen = {}
+    orig = seam.resolve_provider
+    monkeypatch.setattr(seam, "resolve_provider", lambda pr=None, *, model=None, base_url=None: seen.setdefault(orig(pr, model=model, base_url=base_url).name, orig(pr, model=model, base_url=base_url)))
+    cases = {"narrative": "n", "vet": [{"id": "v1", "text": "c", "expected": "KEEP"}], "classify": [], "nli": [], "could_change": []}
+    bench.evaluate_provider(cases, "typesafe", transport_factory=lambda _n: (lambda pl: {"model": "jev-1.14.0", **_answers_for_questions(pl)}))
+    assert seen["typesafe"].base_url == "https://api.typesafe.ai"
+    assert seen["typesafe"].model == "jev-latest"
