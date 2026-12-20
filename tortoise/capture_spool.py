@@ -2285,6 +2285,38 @@ def _link_log_orphan(log: Path) -> Path | None:
     return _orphan_slot(log, log)
 
 
+def _failed_write_orphan_note(
+    orphaned_log: Path | None, log_path: Path, divergent_bytes: int
+) -> str | None:
+    """Release a linked-aside orphan after a failed write, and describe it.
+
+    Shared by the Phase-1 meta write failure and the log/meta write failure so
+    neither path can leave a second link the other collapses (#16627 review).
+    """
+    if orphaned_log is None:
+        return None
+    if _same_inode(orphaned_log, log_path):
+        dropped = False
+        try:
+            orphaned_log.unlink()
+            dropped = True
+        except OSError:
+            pass
+        return (
+            f"the stored turn log was linked aside to {orphaned_log.name}"
+            " and then re-collapsed onto the live name because the"
+            " replace never landed — the entry still holds its stored"
+            " bytes" if dropped else
+            f"the stored turn log was linked aside to {orphaned_log.name}"
+            " and the replace never landed — the entry still holds its"
+            " stored bytes, and the extra link stayed (it could not be"
+            " removed) and still counts against the byte ceiling")
+    return (
+        f"the stored turn log ({divergent_bytes} byte(s)) was"
+        f" QUARANTINED to {orphaned_log.name} — preserved on disk for"
+        " forensics and still counted against the byte ceiling")
+
+
 def _quarantine_log(log: Path) -> Path | None:
     """Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
 
@@ -2800,9 +2832,14 @@ def _quarantine_entry(root: Path, meta: dict, reason: str, detail: str,
         if _entry_is_filed(fresh) or not fresh_turns or content_digest(fresh_turns) != posted_digest:
             return record
         pending_val = fresh.get("pending_digest")
-        if isinstance(pending_val, str) and pending_val:
-            key_matches = pending_val == posted_digest
+        if isinstance(pending_val, str) and pending_val == posted_digest:
+            key_matches = True
         else:
+            # #16627: a pending marker for ANOTHER digest names a replacement
+            # whose log replace never landed, so it does not outrank the
+            # on-disk turns the server just rejected (their digest was verified
+            # == posted_digest above). Fall back to the saved-content match and
+            # let the reconcile below clear the stale marker.
             origin_sens = _has_source_identity(fresh_turns) or fresh.get("origin_sensitive") is True
             key_matches = (
                 fresh.get("capture_key") == posted_key
@@ -4227,47 +4264,6 @@ def write_spool_entry(
 
     quarantine_note: str | None = None
     orphaned_log: Path | None = None
-    # #16006: Phase 1 crash-safe invalidation for non-append replacements of
-    # filed, origin-sensitive, or mid-replacement entries. Runs before any
-    # orphan link or log replace so a metadata write failure leaves the stored
-    # entry untouched and a post-log crash exposes no stale filed_key.
-    if (
-        not extends
-        and entry_on_disk
-        and prior is not None
-        and (prior.get("filed_key") or origin_sensitive or prior.get("pending_digest"))
-    ):
-        pending_meta = dict(prior)
-        pending_meta["pending_digest"] = new_digest
-        if origin_sensitive:
-            pending_meta["origin_sensitive"] = True
-        for _k in ("filed_key", "filed_lane", "filed_stamp", "filed_at"):
-            pending_meta.pop(_k, None)
-        if (
-            new_digest != prior.get("content_digest")
-            or meta["capture_key"] != prior.get("capture_key")
-        ):
-            pending_meta.pop("rejected_key", None)
-            pending_meta.pop("rejected_failure", None)
-            pending_meta.pop("terminal_failure", None)
-            _sync_terminal_failure(pending_meta)
-        try:
-            _atomic_write(
-                meta_path,
-                json.dumps(pending_meta, ensure_ascii=False, indent=2) + "\n",
-            )
-        except OSError as exc:
-            discards.append(record_discard(root, {
-                "session_id": snapshot.session_id,
-                "capture_key": meta["capture_key"],
-                "reason": DISCARD_WRITE_FAILED,
-                "detail": str(exc),
-            }))
-            return {
-                "written": False,
-                "bytes": _entry_bytes(root, snapshot.session_id),
-                "discards": discards,
-            }
     if divergent_bytes:
         # ⛔ THE LOG IS NEVER ABSENT (#14374). Link the old bytes into a fresh
         # orphan slot FIRST — the log KEEPS its name and its bytes — and let the
@@ -4332,6 +4328,52 @@ def write_spool_entry(
                 " carried forward — the filing marker was not (content diverged)")
 
 
+    # #16006: Phase 1 crash-safe invalidation for non-append replacements of
+    # filed, origin-sensitive, or mid-replacement entries. It runs AFTER the
+    # orphan-link refusal above (a refusal must leave the entry byte-identical)
+    # and BEFORE the log replace, so a metadata write failure leaves the stored
+    # turns untouched and a post-log crash exposes no stale filed_key.
+    if (
+        not extends
+        and entry_on_disk
+        and prior is not None
+        and (prior.get("filed_key") or origin_sensitive or prior.get("pending_digest"))
+    ):
+        pending_meta = dict(prior)
+        pending_meta["pending_digest"] = new_digest
+        if origin_sensitive:
+            pending_meta["origin_sensitive"] = True
+        for _k in ("filed_key", "filed_lane", "filed_stamp", "filed_at"):
+            pending_meta.pop(_k, None)
+        if (
+            new_digest != prior.get("content_digest")
+            or meta["capture_key"] != prior.get("capture_key")
+        ):
+            pending_meta.pop("rejected_key", None)
+            pending_meta.pop("rejected_failure", None)
+            pending_meta.pop("terminal_failure", None)
+            _sync_terminal_failure(pending_meta)
+        try:
+            _atomic_write(
+                meta_path,
+                json.dumps(pending_meta, ensure_ascii=False, indent=2) + "\n",
+            )
+        except OSError as exc:
+            phase1_orphan_note = _failed_write_orphan_note(
+                orphaned_log, log_path, divergent_bytes)
+            discards.append(record_discard(root, {
+                "session_id": snapshot.session_id,
+                "capture_key": meta["capture_key"],
+                "reason": DISCARD_WRITE_FAILED,
+                "detail": (f"{exc}; {phase1_orphan_note}"
+                           if phase1_orphan_note is not None else str(exc)),
+            }))
+            return {
+                "written": False,
+                "bytes": _entry_bytes(root, snapshot.session_id),
+                "discards": discards,
+            }
+
     try:
         if extends:
             fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
@@ -4347,34 +4389,8 @@ def write_spool_entry(
         # ⛔ THE FAILURE RECORD DESCRIBES WHAT ACTUALLY REMAINS ON DISK (#14374):
         # reusing the success note would claim the orphan is preserved even
         # after the cleanup just below unlinked it.
-        orphan_note: str | None = None
-        if orphaned_log is not None:
-            if _same_inode(orphaned_log, log_path):
-                # The live log is still the SAME inode, so the replace never
-                # landed and the orphan is only a second name for bytes that
-                # remain addressable at the live name; drop the extra link.
-                dropped = False
-                try:
-                    orphaned_log.unlink()
-                    dropped = True
-                except OSError:
-                    pass
-                orphan_note = (
-                    f"the stored turn log was linked aside to {orphaned_log.name}"
-                    " and then re-collapsed onto the live name because the"
-                    " replace never landed — the entry still holds its stored"
-                    " bytes" if dropped else
-                    f"the stored turn log was linked aside to {orphaned_log.name}"
-                    " and the replace never landed — the entry still holds its"
-                    " stored bytes, and the extra link stayed (it could not be"
-                    " removed) and still counts against the byte ceiling")
-            else:
-                # The replace DID land (or the live name is gone): the orphan is
-                # the only copy of the OLD bytes and stays.
-                orphan_note = (
-                    f"the stored turn log ({divergent_bytes} byte(s)) was"
-                    f" QUARANTINED to {orphaned_log.name} — preserved on disk for"
-                    " forensics and still counted against the byte ceiling")
+        orphan_note = _failed_write_orphan_note(
+            orphaned_log, log_path, divergent_bytes)
         # A filesystem failure (full disk, read-only home) is a LOSS — record
         # it with a reason rather than returning an empty discard list.
         # When the link already ran, its bytes' disposition is stated in the
@@ -6746,7 +6762,13 @@ def _flush_one(root: Path, meta: dict, sid: str, summary: FlushSummary, post: Po
                 # skip clause above: `posted_stamp` is what the WIRE carried
                 # (normalised), so the raw disk value can never equal it.
                 and _finite_instant(fresh.get("client_captured_at")) == posted_stamp):
-            if fresh.get("pending_digest") == posted_digest:
+            # #16627: a pending marker whose digest is not the one just filed
+            # is a Phase-1 replacement whose log replace never landed (crash or
+            # failed write). The CAS proved THIS content is what is on disk and
+            # was accepted, so reconcile the meta to it and clear the marker —
+            # keeping it keeps `_entry_is_filed` false and re-POSTs this
+            # content on every drain.
+            if isinstance(fresh.get("pending_digest"), str) and fresh["pending_digest"]:
                 fresh["content_digest"] = posted_digest
                 fresh["capture_key"] = posted_key
                 fresh["turns_count"] = len(fresh_turns)

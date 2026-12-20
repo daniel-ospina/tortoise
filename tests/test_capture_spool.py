@@ -400,6 +400,7 @@ def test_16627_overlapping_409_and_422_across_python_and_pi(
 
     from tortoise.capture_spool import DISCARD_HTTP_REJECTED
 
+    node = _node_that_can_strip_ts()
     ts_module = Path(__file__).resolve().parents[1] / "tortoise" / "pi-hooks" / "tortoise-capture.ts"
     sid = "overlap-409-422"
     a_turns = [{"role": "user", "content": "version a"}]
@@ -429,7 +430,7 @@ const s = await flushSpool(
 console.log(JSON.stringify({{ filed: s.filed, terminal: s.terminal, deferred: s.deferred, posts }}));
 """
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", script],
+            [node, "--experimental-strip-types", "--input-type=module", "-e", script],
             capture_output=True, text=True, check=True,
         )
         return json.loads(proc.stdout.strip().splitlines()[-1])
@@ -487,7 +488,10 @@ quarantineEntry(
   {{ key: {json.dumps(posted_key)}, digest: {json.dumps(posted_digest)} }},
 );
 """
-            subprocess.run(["node", "--input-type=module", "-e", script], check=True)
+            subprocess.run(
+                [node, "--experimental-strip-types", "--input-type=module", "-e", script],
+                check=True,
+            )
         if edit_to_c_after:
             write_spool_entry(tmp_path, _snapshot(sid, c_turns))
         return meta_after_1
@@ -3476,6 +3480,84 @@ def test_phase1_replacement_clears_stale_422_on_post_log_crash(tmp_path, monkeyp
     done = read_spool_meta(tmp_path, sid)
     assert done["filed_key"] == capture_key(sid, second)
     assert "pending_digest" not in done
+
+
+def test_phase1_crash_before_log_replace_does_not_repost_forever(
+        tmp_path, monkeypatch):
+    """#16627 review P1: a crash between Phase 1 and the log replace leaves a
+    pending marker for a digest that never landed. The drain must reconcile it
+    to the turns that ARE on disk rather than re-POST them on every drain."""
+    from tortoise.capture_spool import _log_path
+
+    sid = "replace-before-log-crash"
+    first = [{"role": "user", "content": "version a"}]
+    second = [{"role": "user", "content": "version b"}]
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    posted: list[list[dict]] = []
+
+    def accept(payload):
+        posted.append(payload["conversation"])
+        return PostOutcome(ok=True, status=200)
+
+    assert flush_spool(tmp_path, accept, now=100).filed == 1
+    assert posted == [first]
+    assert read_spool_meta(tmp_path, sid)["filed_key"] == capture_key(sid, first)
+
+    replace = os.replace
+    log = _log_path(tmp_path, sid)
+
+    def interrupt(src, dst):
+        if Path(dst) == log:
+            raise OSError("crash before log publish")
+        replace(src, dst)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "replace", interrupt)
+        res = write_spool_entry(tmp_path, _snapshot(sid, second))
+    assert not res["written"] and res["discards"]
+    mid = read_spool_meta(tmp_path, sid)
+    assert mid["pending_digest"] == content_digest(second), mid
+    assert read_spool_turns(tmp_path, sid) == first
+
+    r1 = flush_spool(tmp_path, accept, now=200)
+    assert r1.filed == 1 and posted == [first, first]
+    done = read_spool_meta(tmp_path, sid)
+    assert "pending_digest" not in done, done
+    assert done["filed_key"] == capture_key(sid, first), done
+    r2 = flush_spool(tmp_path, accept, now=10**12)
+    assert r2.filed == 0 and r2.skipped == 1 and len(posted) == 2
+
+
+def test_an_orphan_link_refusal_leaves_the_entry_byte_identical(
+        tmp_path, monkeypatch):
+    """#16627 review P2: the Phase-1 pending invalidation must not mutate meta
+    when the divergent-log refusal promises 'the entry left byte-identical'."""
+    import tortoise.capture_spool as sp
+
+    sid = "refuse-before-phase1"
+    first = [{"role": "user", "content": "version a"}]
+    write_spool_entry(tmp_path, _snapshot(sid, first))
+    flush_spool(
+        tmp_path, lambda _p: PostOutcome(ok=True, status=200), now=100)
+    meta_before = read_spool_meta(tmp_path, sid)
+    assert meta_before["filed_key"] == capture_key(sid, first)
+    log = sp._log_path(tmp_path, sid)
+    # A torn tail makes the stored log divergent, routing the write through the
+    # orphan-link refusal.
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write('{"role": "user", "content": "torn')
+    log_bytes = log.read_bytes()
+
+    with monkeypatch.context() as fault:
+        fault.setattr(sp, "_link_log_orphan", lambda _log: None)
+        res = write_spool_entry(tmp_path, _snapshot(
+            sid, [*first, {"role": "assistant", "content": "new"}]))
+    assert not res["written"] and res["discards"]
+    assert "left byte-identical" in res["discards"][-1]["detail"]
+    meta_after = read_spool_meta(tmp_path, sid)
+    assert meta_after == meta_before, meta_after
+    assert "pending_digest" not in meta_after, meta_after
+    assert log.read_bytes() == log_bytes
 
 
 def test_a_503_stays_deferred_even_when_the_session_is_durable(monkeypatch):

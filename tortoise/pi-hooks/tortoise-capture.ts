@@ -2880,6 +2880,39 @@ function linkLogOrphan(log: string, nameBase: string = log): string | undefined 
   }
 }
 
+/** Release a linked-aside orphan after a failed write, and describe it.
+ *  Shared by the Phase-1 meta write failure and the log/meta write failure so
+ *  neither path can leave a second link the other collapses (#16627 review). */
+function failedWriteOrphanNote(
+  orphanedLog: string | undefined,
+  logPath: string,
+  divergentBytes: number,
+): string | undefined {
+  if (orphanedLog === undefined) return undefined;
+  if (sameInode(orphanedLog, logPath)) {
+    let dropped = false;
+    try {
+      unlinkSync(orphanedLog);
+      dropped = true;
+    } catch {
+      // best effort
+    }
+    return dropped
+      ? `the stored turn log was linked aside to ${basename(orphanedLog)}` +
+          " and then re-collapsed onto the live name because the replace never" +
+          " landed — the entry still holds its stored bytes"
+      : `the stored turn log was linked aside to ${basename(orphanedLog)}` +
+          " and the replace never landed — the entry still holds its stored" +
+          " bytes, and the extra link stayed (it could not be removed) and" +
+          " still counts against the byte ceiling";
+  }
+  return (
+    `the stored turn log (${divergentBytes} byte(s)) was QUARANTINED to` +
+    ` ${basename(orphanedLog)} — preserved on disk for forensics and` +
+    " still counted against the byte ceiling"
+  );
+}
+
 /** Move a turn log ASIDE instead of unlinking it — kept FOR FORENSICS.
  *  Used when the META is corrupt and the transcript (which the corruption never
  *  touched, and which is the only copy) must survive (#7708). The live name is
@@ -3416,15 +3449,24 @@ export function quarantineEntry(
       }
       const hasPending =
         typeof fresh.pending_digest === "string" && fresh.pending_digest.length > 0;
-      const keyMatches = hasPending
-        ? fresh.pending_digest === posted.digest
-        : fresh.capture_key === posted.key ||
+      let keyMatches: boolean;
+      if (hasPending && fresh.pending_digest === posted.digest) {
+        keyMatches = true;
+      } else {
+        // #16627: a pending marker for ANOTHER digest names a replacement whose
+        // log replace never landed, so it does not outrank the on-disk turns
+        // the server just rejected (their digest was verified == posted.digest
+        // above). Fall back to the saved-content match and let the reconcile
+        // below clear the stale marker.
+        keyMatches =
+          fresh.capture_key === posted.key ||
           matchesSavedTurns(
             fresh,
             freshTurns,
             posted.digest,
             hasSourceIdentity(freshTurns) || fresh.origin_sensitive === true,
           );
+      }
       if (!keyMatches) {
         // An in-flight edit superseded the rejected payload (or a peer filed it).
         return record;
@@ -4083,48 +4125,6 @@ export function writeSpoolEntry(
 
   let quarantineNote: string | undefined;
   let orphanedLog: string | undefined;
-  // #16006: Phase 1 crash-safe invalidation for non-append replacements of
-  // filed, origin-sensitive, or mid-replacement entries. Runs before any orphan
-  // link or log replace so a metadata write failure leaves the stored entry
-  // untouched and a post-log crash exposes no stale filed_key.
-  if (
-    !extendsLog &&
-    entryOnDisk &&
-    prior !== undefined &&
-    (prior.filed_key || originSensitive || prior.pending_digest)
-  ) {
-    const pendingMeta: SpoolMeta = {
-      ...prior,
-      pending_digest: newDigest,
-      ...(originSensitive ? { origin_sensitive: true } : {}),
-    };
-    delete pendingMeta.filed_key;
-    delete pendingMeta.filed_lane;
-    delete pendingMeta.filed_stamp;
-    delete pendingMeta.filed_at;
-    if (
-      newDigest !== prior.content_digest ||
-      newCaptureKey !== prior.capture_key
-    ) {
-      delete pendingMeta.rejected_key;
-      delete pendingMeta.rejected_failure;
-      delete pendingMeta.terminal_failure;
-      syncTerminalFailure(pendingMeta);
-    }
-    try {
-      atomicWrite(metaPath, `${JSON.stringify(pendingMeta, null, 2)}\n`);
-    } catch (err) {
-      discards.push(
-        recordDiscard(dir, {
-          session_id: snapshot.sessionId,
-          capture_key: meta.capture_key,
-          reason: DISCARD_WRITE_FAILED,
-          detail: err instanceof Error ? err.message : String(err),
-        }),
-      );
-      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
-    }
-  }
   if (divergentBytes > 0) {
     // ⛔ THE LOG IS NEVER ABSENT (#14374). Link the old bytes into a fresh
     // orphan slot FIRST — the log KEEPS its name and its bytes — and let the
@@ -4188,6 +4188,57 @@ export function writeSpoolEntry(
         " marker was not (content diverged)";
   }
 
+  // #16006: Phase 1 crash-safe invalidation for non-append replacements of
+  // filed, origin-sensitive, or mid-replacement entries. It runs AFTER the
+  // orphan-link refusal above (a refusal must leave the entry byte-identical)
+  // and BEFORE the log replace, so a metadata write failure leaves the stored
+  // turns untouched and a post-log crash exposes no stale filed_key.
+  if (
+    !extendsLog &&
+    entryOnDisk &&
+    prior !== undefined &&
+    (prior.filed_key || originSensitive || prior.pending_digest)
+  ) {
+    const pendingMeta: SpoolMeta = {
+      ...prior,
+      pending_digest: newDigest,
+      ...(originSensitive ? { origin_sensitive: true } : {}),
+    };
+    delete pendingMeta.filed_key;
+    delete pendingMeta.filed_lane;
+    delete pendingMeta.filed_stamp;
+    delete pendingMeta.filed_at;
+    if (
+      newDigest !== prior.content_digest ||
+      newCaptureKey !== prior.capture_key
+    ) {
+      delete pendingMeta.rejected_key;
+      delete pendingMeta.rejected_failure;
+      delete pendingMeta.terminal_failure;
+      syncTerminalFailure(pendingMeta);
+    }
+    try {
+      atomicWrite(metaPath, `${JSON.stringify(pendingMeta, null, 2)}\n`);
+    } catch (err) {
+      const phase1OrphanNote = failedWriteOrphanNote(
+        orphanedLog,
+        logPath,
+        divergentBytes,
+      );
+      const errText = err instanceof Error ? err.message : String(err);
+      discards.push(
+        recordDiscard(dir, {
+          session_id: snapshot.sessionId,
+          capture_key: meta.capture_key,
+          reason: DISCARD_WRITE_FAILED,
+          detail:
+            phase1OrphanNote === undefined ? errText : `${errText}; ${phase1OrphanNote}`,
+        }),
+      );
+      return { written: false, bytes: spoolEntryBytes(dir, snapshot.sessionId), discards };
+    }
+  }
+
   try {
     if (extendsLog) {
       // fsync the append: this is the path holding the MOST RECENT turns, and a
@@ -4209,36 +4260,11 @@ export function writeSpoolEntry(
     // ⛔ THE FAILURE RECORD DESCRIBES WHAT ACTUALLY REMAINS ON DISK (#14374):
     // reusing the success note would claim the orphan is preserved even after
     // the cleanup just below unlinked it.
-    let orphanNote: string | undefined;
-    if (orphanedLog !== undefined) {
-      if (sameInode(orphanedLog, logPath)) {
-        // The live log is still the SAME inode, so the replace never landed and
-        // the orphan is only a second name for bytes still addressable at the
-        // live name; drop the extra link.
-        let dropped = false;
-        try {
-          unlinkSync(orphanedLog);
-          dropped = true;
-        } catch {
-          // best effort
-        }
-        orphanNote = dropped
-          ? `the stored turn log was linked aside to ${basename(orphanedLog)}` +
-            " and then re-collapsed onto the live name because the replace never" +
-            " landed — the entry still holds its stored bytes"
-          : `the stored turn log was linked aside to ${basename(orphanedLog)}` +
-            " and the replace never landed — the entry still holds its stored" +
-            " bytes, and the extra link stayed (it could not be removed) and" +
-            " still counts against the byte ceiling";
-      } else {
-        // The replace DID land (or the live name is gone): the orphan is the
-        // only copy of the OLD bytes and stays.
-        orphanNote =
-          `the stored turn log (${divergentBytes} byte(s)) was QUARANTINED to` +
-          ` ${basename(orphanedLog)} — preserved on disk for forensics and` +
-          " still counted against the byte ceiling";
-      }
-    }
+    const orphanNote = failedWriteOrphanNote(
+      orphanedLog,
+      logPath,
+      divergentBytes,
+    );
     // A filesystem failure (full disk, read-only home) is a LOSS — record it
     // with a reason rather than returning an empty discard list (the silent
     // drop this issue exists to remove). When the link already ran its bytes'
@@ -6225,7 +6251,16 @@ async function flushSpoolPass(
           // can never equal it.
           finiteInstant(onDisk.client_captured_at) === postedStamp
         ) {
-          if (onDisk.pending_digest === postedDigest) {
+          // #16627: a pending marker whose digest is not the one just filed
+          // is a Phase-1 replacement whose log replace never landed (crash or
+          // failed write). The CAS proved THIS content is what is on disk and
+          // was accepted, so reconcile the meta to it and clear the marker —
+          // keeping it keeps `entryFiled` false and re-POSTs this content on
+          // every drain.
+          if (
+            typeof onDisk.pending_digest === "string" &&
+            onDisk.pending_digest.length > 0
+          ) {
             onDisk.content_digest = postedDigest;
             onDisk.capture_key = postedKey;
             onDisk.turns_count = onDiskTurns.length;
