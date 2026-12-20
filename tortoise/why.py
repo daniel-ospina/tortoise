@@ -956,11 +956,13 @@ def _text_expr(alias: str) -> str:
 # ``epistemic_disjunction``. The operator itself stays ``:Point`` — every operator
 # is one, and an operator-shaped Object would be a different model.
 _SUPPORT_OP_CYPHER = (
-    "MATCH (n:{label}) WHERE n.id IN $ids "
-    # #6976: load-bearing `WITH n` — without it FalkorDB 6.0.0 drops the id
-    # predicate at the re-binding MATCH below (foreign rows).
-    "WITH n "
-    "MATCH (sup)-[r:INPUT]->(op:Point {is_operator:true})-[:IMPL]->(n) "
+    "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    # load-bearing `WITH n` barrier: keeps the indexed anchor from flipping to
+    # a label/all-node scan when the operator leg traverses into it.
+    "WITH nid, n "
+    "MATCH (op:Point)-[:IMPL]->(n) "
+    "WHERE coalesce(op.is_operator, false) = true "
+    "MATCH (sup)-[r:INPUT]->(op) "
     f"WHERE r.idx = 0 AND id(sup) <> id(n) AND {epistemic_disjunction('sup')} "
     f"AND (sup.is_operator = false OR sup.is_operator IS NULL) AND {_exclude_status_clause('sup')} "
     # #3990: the operator that mediates THIS support rides the same traversal
@@ -1001,9 +1003,9 @@ _SUPPORT_OP_CYPHER = (
     "  id(sup)"
 )
 _SUPPORT_DIRECT_CYPHER = (
-    "MATCH (n:{label}) WHERE n.id IN $ids "
-    "WITH n "
-    "MATCH (sup)-[r:IMPL]->(n) "
+    "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    "WITH nid, n "
+    "MATCH (n)<-[r:IMPL]-(sup) "
     f"WHERE id(sup) <> id(n) AND {epistemic_disjunction('sup')} "
     f"AND (sup.is_operator = false OR sup.is_operator IS NULL) AND {_exclude_status_clause('sup')} "
     f"RETURN n.id, {epistemic_identity('sup')}, {_text_expr('sup')}, "
@@ -1019,9 +1021,9 @@ _SUPPORT_DIRECT_CYPHER = (
 # surface the actual counterargument statement; the snippet prefers the
 # counterargument's own content over the operator label).
 _CONFLICTS_CYPHER = (
-    "MATCH (n:{label}) WHERE n.id IN $ids "
-    "WITH n "
-    "MATCH (c)-[r:NAND]->(n) "
+    "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    "WITH nid, n "
+    "MATCH (n)<-[r:NAND]-(c) "
     "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
     "WITH n, c, r, src, ri "
     # ⛔ #11928: BOTH widened positions are filtered in ONE WHERE after the WITH,
@@ -1083,7 +1085,7 @@ _CONFLICTS_CYPHER = (
 # once per PRESENT label (``assemble_why_blocks``), which is also what narrows
 # the dependent reads.
 _EP_CYPHER = (
-    "MATCH (n:{label}) WHERE n.id IN $ids "
+    "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
     "RETURN n.id, "
     "  coalesce(n.posterior_alpha, n.ep_alpha, 1.0), "
     "  coalesce(n.posterior_beta, n.ep_beta, 1.0), "
@@ -1124,10 +1126,11 @@ _EP_CYPHER = (
 # file_decision / option structure — idx 0 is the operator's source self-link,
 # never an alternative); mitigations ride the connecting operator.
 _TRADEOFFS_CYPHER = (
-    "MATCH (n:{label}) WHERE n.id IN $ids "
-    "WITH n "
-    "MATCH (n)-[ri:INPUT]->(op:Point {is_operator:true})-[r2:IMPL]->(alt) "
-    f"WHERE ri.idx = 0 AND r2.idx > 0 AND {epistemic_disjunction('alt')} "
+    "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    "WITH nid, n "
+    "MATCH (n)-[ri:INPUT]->(op:Point)-[r2:IMPL]->(alt) "
+    "WHERE coalesce(op.is_operator, false) = true "
+    f"AND ri.idx = 0 AND r2.idx > 0 AND {epistemic_disjunction('alt')} "
     f"AND (alt.is_operator = false OR alt.is_operator IS NULL) AND {_exclude_status_clause('alt')} "
     # #9962 — the SAME liveness predicate the support leg above applies, for
     # the same reason: a withdrawn (or draft) mitigation computes no dampening,
@@ -1190,10 +1193,11 @@ _TRADEOFFS_CYPHER = (
 # id rather than dropping the whole assessment. ⛔ A consumer that branches on
 # ``content_snippet is None`` never fires — test the empty string.
 _ASSESSMENTS_CYPHER = (
-    "MATCH (n:{label}) WHERE n.id IN $ids "
-    "WITH n "
-    "MATCH (j:Point)-[ri:INPUT]->(op:Point {is_operator:true})-[:IMPL]->(n) "
-    "WHERE ri.idx = 0 AND id(j) <> id(n) "
+    "UNWIND $ids AS nid MATCH (n:{label} {id: nid}) "
+    "WITH nid, n "
+    "MATCH (n)<-[:IMPL]-(op:Point)<-[ri:INPUT]-(j:Point) "
+    "WHERE coalesce(op.is_operator, false) = true "
+    "AND ri.idx = 0 AND id(j) <> id(n) "
     "  AND j.claimClass = 'derived' AND j.judgementState IS NOT NULL "
     f"  AND {_live_only('j.status')} "
     "OPTIONAL MATCH (rd:Event {id: j.readingId}) "
