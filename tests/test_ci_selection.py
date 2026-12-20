@@ -14582,6 +14582,57 @@ def test_every_fast_row_names_a_runner_and_the_split_uses_both_classes():
         f"the fast matrix must split across both classes, got {sorted(classes)}")
 
 
+def test_pool_split_emits_the_hosted_rows_before_the_pool_only_rows(monkeypatch):
+    """#15293: the pool-only rows are admitted LAST, never ahead of a hosted half.
+
+    GitHub creates matrix jobs in list order and admits the first
+    `strategy.max-parallel` of them; a pool-only leg waiting for a runner still
+    holds its window slot (measured 2026-12-10: three pool legs filled a 3-wide
+    window, so the remaining `ubuntu-latest` rows sat queued while hosted
+    capacity was idle). Emitting every hosted-label row before every pool-only
+    row keeps a saturated pool from withholding the rows that have a hosted half.
+
+    The default stays byte-identical: hosted-only has no class to order, so the
+    emitted list is the shard order unchanged.
+    """
+    from tools.ci_selection import (
+        FOLD_RUNNER_ENV,
+        PR_LABELS_ENV,
+        SHARD_ROUTING_ENV,
+        SHARD_ROUTING_HOSTED_ONLY,
+        SHARD_ROUTING_POOL_SPLIT,
+        SHARD_RUNNER_HOSTED,
+        SHARD_RUNNER_X64,
+        fast_matrix_include,
+        load_manifest,
+        push_legs,
+    )
+    for name in (SHARD_ROUTING_ENV, FOLD_RUNNER_ENV, PR_LABELS_ENV):
+        monkeypatch.delenv(name, raising=False)
+    shards = push_legs(load_manifest())["shards"]
+    hosted = json.dumps(SHARD_RUNNER_HOSTED)
+    pool = json.dumps(SHARD_RUNNER_X64)
+
+    default = fast_matrix_include(shards, routing=SHARD_ROUTING_HOSTED_ONLY)["include"]
+    assert [r["half"] for r in default] == [s["name"] for s in shards], (
+        "hosted-only emission must stay the shard order (main's behaviour)")
+
+    split = fast_matrix_include(shards, routing=SHARD_ROUTING_POOL_SPLIT)["include"]
+    runners = [r["runner"] for r in split]
+    assert pool in runners and hosted in runners, (
+        f"the split must emit both classes: {sorted(set(runners))}")
+    first_pool = runners.index(pool)
+    assert all(r == hosted for r in runners[:first_pool]), (
+        "a pool-only row was emitted before a hosted-label row: a saturated pool "
+        f"can then fill the max-parallel window ahead of the hosted rows (#15293): {runners}")
+    assert set(runners[first_pool:]) == {pool}, (
+        f"a hosted row appeared after the pool rows began: {runners}")
+    assert sorted(r["half"] for r in split) == sorted(s["name"] for s in shards), (
+        "reordering must not change the shard set")
+    assert [r["half"] for r in split if r["canary_producer"]] == [shards[-1]["name"]], (
+        "the canary producer row must survive the reorder")
+
+
 def test_runner_routing_is_positional_and_the_last_shard_is_always_on_the_hosted_label():
     """#6897: the routing rule, on SYNTHETIC shard counts.
 

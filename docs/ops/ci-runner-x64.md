@@ -936,13 +936,13 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
 3. **`ubuntu-latest` remains ambiguous by design.** Any job asking for it can land on
    GitHub-hosted, an ARM64 runner, or one of these — that ambiguity is what the fallback is
    for, and why the legs that need a specific class are version-pinned.
-4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 5 of 12 required legs,
+4. **The OPT-IN split (`CI_SHARD_ROUTING=pool-split`) makes the pool a PIN on 7 of 16 required legs,
    and that exposure is deliberate but uncomfortable.** It is off as a DEFAULT and it is recorded in
    its own section, with an `OVERRIDES:` line (`→ The fast-matrix split is OPT-IN`). In one line:
-   under `pool-split`, `test (b)`, `(d)`, `(f)`, `(h)` and `(j)` name `[self-hosted, self-hosted-x64]`,
+   under `pool-split`, `test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)` and `(n)` name `[self-hosted, self-hosted-x64]`,
    so a pool outage or a contended box holds those required checks **pending** rather than answering
    them from GitHub-hosted — the exact trade the "any POOL-ONLY label" rule refuses, taken
-   deliberately for those five rows and nowhere else. ⛔ It is LIVE in this repo: see the EOF record.
+   deliberately for those seven rows and nowhere else. ⛔ It is LIVE in this repo: see the EOF record.
 5. **Two housekeeping jobs are POOL-ONLY pins too (#13596).** `closes-coherence` and `redis-guard`
    now name `[self-hosted, self-hosted-x64]` — neither is a required context, and both carry their
    own `OVERRIDES:` record with the three failure modes and the idling measurement (`→ Residual: the
@@ -1040,10 +1040,10 @@ head `3eaf43fda`, the job-scope form red
 a REQUIRED fast shard (run `41002293616`, `test (e)`). `tests/test_ci_selection.py::test_the_changes_job_carries_no_job_scope_env`
 now forbids the job-scope form, so "put it back on the job" is a red check, not a simplification.
 
-### Residual: under `pool-split` the pool is a PIN on 5 of 12 required legs
+### Residual: under `pool-split` the pool is a PIN on 7 of 16 required legs
 
 **OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `pool-split` names
-`[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), because a mode
+`[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`), because a mode
 whose odd rows still raced for a hosted label would not route at all; the departure is OPT-IN, off as a
 DEFAULT — ⛔ but ENGAGED here (`CI_SHARD_ROUTING=pool-split`, 2026-11-18), so its cost is LIVE; EOF record.
 
@@ -1051,9 +1051,9 @@ Label matching is cumulative — a runner must carry EVERY label named in `runs-
 `[self-hosted, self-hosted-x64]` matches only these x64 runners, which carry both; a bare
 `self-hosted-x64` would select them too. What that costs is exactly the trade the rule refuses:
 
-- **No hosted half on those five legs.** With the gate in `fallback_off` (the normal state on a
+- **No hosted half on those seven legs.** With the gate in `fallback_off` (the normal state on a
   healthy day), or the box simply down, a `self-hosted` pin does not degrade to anything — it
-  WAITS. `test (b)`, `(d)`, `(f)`, `(h)`, `(j)` sit `queued`/`pending` with no hosted runner able to
+  WAITS. `test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)` sit `queued`/`pending` with no hosted runner able to
   answer them, so `python-ci-gate` stays pending and the PR does not merge until the pool is back.
   This is what turns "the pool is slower" (residual 2 above) into "the gate is blocked": measured
   2026-10-27..30, three pool legs were killed at their own watchdogs while hosted legs finished in
@@ -1127,7 +1127,7 @@ costs a re-run before that head can land — `repo-harnesses` here, and the two 
 pins recorded in *Residual: the two #13596 housekeeping pins* below. A required leg's red also
 reddens the aggregate, which is why
 no required leg is pinned **by default**: the one exception is `pool-split`, which is OPT-IN, pins
-the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`), and records its own cost
+the ODD rows of a REQUIRED shard (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`), and records its own cost
 under its `OVERRIDES:` block above (`:1043-1068`). It bypasses the label attachment
 `scripts/ci_runner_gate.sh` performs, so it has no hosted fallback at all — see the EOF record.
 
@@ -1616,3 +1616,28 @@ running in production, and the 28 m kill recorded in this section is #6897's own
 job wall within ~1.2× hosted on these rows" — coming out unmet. So the engagement is a state this page
 *records* because it is live and its cost is real; the decision that would authorise it belongs to issue #6897, and the measurement is relayed there
 (2026-11-27) rather than assumed here.
+
+## Measured 2026-12-20 — #15293: split-mode window deadlock fixed, unratified engagement restored
+
+`#15293` (P1) recorded `python-ci-gate` never posting because the live
+`CI_SHARD_ROUTING=pool-split` engagement pinned required fast shards
+(`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`) to `[self-hosted,
+self-hosted-x64]`, a class with no GitHub-hosted half. Two defects, both fixed:
+
+- **The engagement was an unrecorded adoption.** The recorded decision is the
+  fallback-only pool and the hosted-only default (`#6897` / `#10186`); the repo
+  variable set 2026-11-18 was never authorised on `#6897`. Restoring the
+  recorded default is `hosted-only`; measured 2026-12-20 the repo variable now
+  reads `hosted-only`, so every required fast row keeps `ubuntu-latest`
+  (GitHub-hosted or the fallback pool) and the required aggregate can always be
+  answered.
+- **Split mode also had a max-parallel window deadlock independent of pool
+  state.** GitHub admits the first `strategy.max-parallel` rows of the emitted
+  matrix; a pool-only leg waiting for a runner still holds its slot (measured
+  2026-12-10 on `#15719`, run `48441251554`: three pool legs filled the
+  three-wide window and every later `ubuntu-latest` leg sat queued while hosted
+  capacity was idle). `tools/ci_selection.py::fast_matrix_include` now emits
+  every hosted-label row BEFORE every pool-only row under `pool-split`, so a
+  re-enabled split can delay only its own pool rows and never the hosted half.
+  The default emission is unchanged and the split remains opt-in and off; this
+  does not reopen `#6897`'s decision.
