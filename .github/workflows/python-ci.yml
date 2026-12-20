@@ -5532,7 +5532,7 @@ jobs:
         with:
           repository: daniel-ospina/agent-infra
           path: .ci-predicate
-          ref: cb7de2572518b7e49b6f51a0d3aec8d2a4a1135c
+          ref: 1e3d2189921aae8b106c485ed0c4a09307eb61a4
 
       # #9018: this job shells out to `gh`, which is simply ABSENT on the fallback
       # pool's minimal non-login PATH — where it reads as a test failure and is not
