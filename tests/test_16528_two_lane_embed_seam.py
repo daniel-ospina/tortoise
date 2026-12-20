@@ -1685,3 +1685,21 @@ def test_kind_classifier_rebuilds_spec_fitted_degraded_index(
     assert out["stats"]["classify_errors"] == 0
     assert out["assignments"]["e1"]["kind"] == "core:Event"
     assert out["assignments"]["e1"]["mode"] == "knn"
+
+
+def test_encode_read_texts_bounds_a_slow_backing_wall_clock(monkeypatch):
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    monkeypatch.setenv(embed_seam.ENV_WRITE_BACKING, embed_seam.BACKING_INPROCESS)
+
+    class _SlowBacking:
+        name = "worker"
+
+        def encode(self, texts, *, timeout_s=None):
+            time.sleep(2.0)
+            return [[1.0, 0.0] for _ in texts]
+
+    monkeypatch.setattr(embed_seam, "active_backing", lambda: _SlowBacking())
+    started = time.monotonic()
+    with pytest.raises(embed_seam.QueryEmbedBudgetExceeded):
+        embed_seam.encode_read_texts(["alpha"], max_wait_s=0.1)
+    assert time.monotonic() - started < 0.8

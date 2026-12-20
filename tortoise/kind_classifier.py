@@ -164,6 +164,7 @@ class KindClassifier:
         back-compat path for a graph with no ``:PackInstall`` records).
         Ignored when ``index`` is injected (the caller supplied its own)."""
         self.encoder = encoder if encoder is not None else _default_encoder()
+        self._installed_namespaces = installed_namespaces
         # Pass the RAW constructor arg: None (the production default path)
         # → load-then-build with persist+memoize; an injected stub encoder
         # → stub build (never memoized — the vector space differs).
@@ -354,7 +355,8 @@ class KindClassifier:
                 if (embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS
                         and vec_dim is not None and vec_dim != idx_dim):
                     try:
-                        restored = self._build_index(None)
+                        restored = self._build_index(
+                            None, self._installed_namespaces)
                         if restored is not None and not restored.degraded:
                             self.index = restored
                             self._restrict_cache.clear()

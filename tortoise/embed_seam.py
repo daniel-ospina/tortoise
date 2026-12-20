@@ -3971,11 +3971,31 @@ def encode_read_texts(
         raise QueryEmbedBudgetExceeded(
             "embed seam: read batch has no remaining encode budget")
     budget = min(budget, max(0.05, float(effective_max_wait)))
-    try:
-        rows = backing.encode(incoming, timeout_s=budget)
-    except Exception as exc:
+    outcome: dict[str, Any] = {}
+    finished = threading.Event()
+
+    def _encode() -> None:
+        try:
+            outcome["rows"] = backing.encode(incoming, timeout_s=budget)
+        except BaseException as exc:  # propagated on the caller thread below
+            outcome["error"] = exc
+        finally:
+            finished.set()
+
+    # Wall-clock bound: a worker backing spends its 600 s startup wait inside
+    # encode() before honoring timeout_s, so waiting on the call itself would
+    # let a cold worker outlive the read budget (finding: #17024 review round 3).
+    threading.Thread(
+        target=_encode, name="embed-seam-read-batch", daemon=True).start()
+    if not finished.wait(budget):
+        exc = QueryEmbedBudgetExceeded(
+            f"embed seam: read batch exceeded {budget:.2f}s budget")
         _note_decline(exc)
-        raise
+        raise exc
+    if "error" in outcome:
+        _note_decline(outcome["error"])
+        raise outcome["error"]
+    rows = outcome.get("rows")
     if rows is not None and len(rows) != len(incoming):
         raise ValueError(
             f"backing {getattr(backing, 'name', '?')!r} returned {len(rows)} "
