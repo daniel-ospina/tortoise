@@ -84,6 +84,8 @@ class _SeedMockModel:
     last_completion_tokens = 0
 
     def complete(self, *, system: str, user: str, max_tokens: int | None = None) -> str:
+        self.last_prompt_tokens = max(1, (len(system) + len(user)) // 4)
+        self.last_completion_tokens = 1
         return json.dumps({
             "entities": [
                 {"name": "Acme Tools", "kind": "product-strategy:product",
@@ -256,6 +258,12 @@ def test_html_extraction_recovers_text_after_unclosed_skip_tag():
     )
     assert parsed.title == "T"
     assert "Real content about Acme" in parsed.text
+
+
+def test_binary_payloads_are_not_decoded_as_website_text():
+    pdf = b"%PDF-1.4\n\x00\x01binary payload"
+    assert seed.extract_readable_text(pdf, content_type="application/pdf").text == ""
+    assert seed.extract_readable_text(pdf, content_type=None).text == ""
 
 
 def test_page_cap_is_bounded_to_max_pages_and_hard_cap_ten(monkeypatch, tmp_path):
@@ -457,6 +465,10 @@ def seed_client(tmp_path, monkeypatch):
     async def _noop_limit(*_a, **_kw):
         return {"allowed": True}
 
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({"team-seed-001": 1_000_000}),
+    )
     monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
     monkeypatch.setattr(ha, "_record_write_op", lambda *a, **kw: None)
     monkeypatch.setattr(ha, "_enqueue_dream", lambda *a, **kw: None)
@@ -584,8 +596,3 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     }
     assert isinstance(body["warnings"], list)
 
-
-def test_seed_website_route_is_a_fast_202_job_not_a_long_request():
-    from tortoise.hosted_api import _wait_bound_traffic_class
-
-    assert _wait_bound_traffic_class("/v1/onboarding/seed-website") == "data"

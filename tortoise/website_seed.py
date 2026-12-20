@@ -28,6 +28,8 @@ from .security import validate_public_url
 DEFAULT_MAX_PAGES = 5
 MAX_PAGES = 10
 MAX_FETCH_ATTEMPTS = 15
+MAX_PARSED_LINKS = 2000
+MAX_CANDIDATE_LINKS = 200
 DEFAULT_TIME_BUDGET_S = 6.0
 MAX_PAGE_TEXT_CHARS = 24_000
 MAX_SEED_URL_LEN = 2048
@@ -137,7 +139,7 @@ class _ReadableHTML(HTMLParser):
             return
         if tag == "a" and self._opaque_depth == 0:
             href = dict(attrs).get("href")
-            if href:
+            if href and len(self._raw_links) < MAX_PARSED_LINKS:
                 self._raw_links.append(href)
         if self._skip_depth > 0:
             return
@@ -148,7 +150,7 @@ class _ReadableHTML(HTMLParser):
         tag = tag.lower()
         if tag == "a" and self._opaque_depth == 0:
             href = dict(attrs).get("href")
-            if href:
+            if href and len(self._raw_links) < MAX_PARSED_LINKS:
                 self._raw_links.append(href)
             return
         if self._skip_depth > 0:
@@ -266,13 +268,22 @@ def extract_readable_text(
     """Bytes -> (title, clean text, resolved links), stdlib only."""
     if not content or not content.strip():
         return ParsedPage("", "", ())
+    if content.startswith((b"%PDF-", b"PK\x03\x04")) or b"\x00" in content[:1024]:
+        return ParsedPage("", "", ())
+    ctype = (content_type or "").split(";", 1)[0].strip().lower()
     text_raw = _decode_html(content, content_type)
     looks_html = (
-        "html" in (content_type or "").lower()
+        "html" in ctype
         or text_raw.lstrip()[:1] == "<"
         or "<html" in text_raw.lower()
         or "<body" in text_raw.lower()
     )
+    if ctype and not (
+        ctype.startswith("text/")
+        or ctype in ("application/xhtml+xml", "application/xml")
+        or looks_html
+    ):
+        return ParsedPage("", "", ())
     if not looks_html:
         return ParsedPage("", _clean_text(text_raw), ())
     parser = _ReadableHTML()
@@ -337,13 +348,17 @@ def _select_candidate_links(
     origin = _origin_of(homepage_url)
     if origin is None:
         return []
+    seen = set(skip_keys)
     candidates: list[tuple[int, int, str]] = []
     for link in links:
+        if len(candidates) >= MAX_CANDIDATE_LINKS:
+            break
         if _origin_of(link) != origin:
             continue
         key = _url_key(link)
-        if key in skip_keys or key in {_url_key(c[2]) for c in candidates}:
+        if key in seen:
             continue
+        seen.add(key)
         path = (urlsplit(link).path or "/").lower()
         if path.endswith(_ASSET_EXTENSIONS):
             continue
@@ -649,11 +664,13 @@ def crawl_website_pages(
         pages.append((fetched, parsed))
         remaining_slots -= 1
 
-    candidate_links = _select_candidate_links(
-        homepage_parsed.links,
-        homepage_url=homepage.url,
-        skip_keys=fetched_keys,
-    )
+    candidate_links: list[str] = []
+    if remaining_slots > 0 and attempts < max_attempts:
+        candidate_links = _select_candidate_links(
+            homepage_parsed.links,
+            homepage_url=homepage.url,
+            skip_keys=fetched_keys,
+        )
     for link in candidate_links:
         if remaining_slots <= 0 or attempts >= max_attempts:
             break
@@ -686,12 +703,38 @@ def crawl_website_pages(
     return pages, warnings
 
 
+def merge_page_results(results: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge per-page ingest previews into the single onboarding preview."""
+    seeded_pages: list[dict[str, str]] = []
+    entities_by_id: dict[str, dict[str, Any]] = {}
+    counts = {key: 0 for key in _BUCKET_KEYS}
+    warnings: list[str] = []
+    for result in results:
+        seeded_pages.extend(result.get("seeded_pages") or ())
+        for entity in result.get("entities") or ():
+            if entity.get("id"):
+                entities_by_id.setdefault(entity["id"], entity)
+        page_counts = result.get("counts") or {}
+        for key in counts:
+            counts[key] += int(page_counts.get(key) or 0)
+        warnings.extend(str(w) for w in (result.get("warnings") or ()))
+    return {
+        "seeded_pages": seeded_pages,
+        "counts": {**counts, "total_entities": sum(counts.values())},
+        "entities": list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES],
+        "warnings": list(dict.fromkeys(warnings)),
+        "spine_path": SPINE_PATH,
+    }
+
+
 def ingest_crawled_pages(
     sdk: Any,
     pages: list[tuple[Any, ParsedPage]],
     *,
     initial_warnings: list[str] | None = None,
     visibility: Any = None,
+    token_budget: int | None = None,
+    on_usage=None,
     stats_out: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Ingest already-fetched pages via Tortoise's existing journaled pipeline."""
@@ -708,11 +751,13 @@ def ingest_crawled_pages(
         title = _page_title(parsed, page_url)
         try:
             with _visibility_scope(visibility):
-                receipt = sdk.ingest_knowledge(
-                    text=parsed.text,
+                receipt = sdk._ingest_document_text(
+                    parsed.text,
                     title=title,
                     source_url=page_url,
                     source_kind="website",
+                    token_budget=token_budget,
+                    on_usage=on_usage,
                 )
         except ValueError:
             warnings.append("Skipped one page because it could not be ingested.")
@@ -730,6 +775,20 @@ def ingest_crawled_pages(
                 "title": seeded_title,
                 "source_id": source_id,
             })
+        if stats_out is not None:
+            stats_out["points_written"] = int(stats_out.get("points_written") or 0) + int(
+                receipt.get("points") or 0
+            )
+            stats_out["operators_written"] = int(
+                stats_out.get("operators_written") or 0
+            ) + int(receipt.get("operators") or 0)
+            stats_out["entities_written"] = int(
+                stats_out.get("entities_written") or 0
+            ) + int(receipt.get("entities_written") or 0)
+            if receipt.get("budget_exhausted"):
+                stats_out["budget_exhausted"] = True
+            if receipt.get("budget_unmeasured"):
+                stats_out["budget_unmeasured"] = True
         if receipt_status in ("stored_no_extractor", "failed", "stored_pending"):
             warnings.append(
                 "Saved a page from your website, but could not map all of its details yet."
@@ -763,8 +822,8 @@ def ingest_crawled_pages(
         raise OnboardingSeedError(message, code=ERR_FETCH_FAILED, status_code=502)
 
     if stats_out is not None:
-        stats_out["entities_written"] = len(entities_by_id)
         stats_out["pages_written"] = written_pages
+        stats_out["entities_reported"] = len(entities_by_id)
     preview_entities = list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES]
     counts_with_total = {**counts, "total_entities": sum(counts.values())}
     return {
@@ -817,8 +876,10 @@ __all__ = [
     "ERR_BLOCKED_URL",
     "ERR_FETCH_FAILED",
     "ERR_INVALID_URL",
+    "MAX_CANDIDATE_LINKS",
     "MAX_FETCH_ATTEMPTS",
     "MAX_PAGES",
+    "MAX_PARSED_LINKS",
     "MAX_PREVIEW_ENTITIES",
     "SPINE_PATH",
     "OnboardingSeedError",
@@ -827,6 +888,7 @@ __all__ = [
     "crawl_website_pages",
     "extract_readable_text",
     "ingest_crawled_pages",
+    "merge_page_results",
     "seed_website_spine",
     "validate_seed_inputs",
     "validate_website_url",

@@ -13,6 +13,7 @@ export const SEED_ERROR_COPY = Object.freeze({
   forbidden: "You do not have permission to change this Organization's Business Spine.",
   not_found: 'We could not find that Organization or graph.',
   busy: 'The service is busy right now. Try again in a moment, or skip for now.',
+  quota_exceeded: 'Your Organization has reached its Business Spine limit. Try again later or skip for now.',
   server_error: 'Something went wrong while reading your website. Try again, or skip for now.',
 })
 
