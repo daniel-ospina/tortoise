@@ -98,7 +98,7 @@ _SNAKE_STEM = re.compile(r"^_?[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
 _DOTTED_CODE_PATH = re.compile(
     r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,}$"
 )
-#: A dotted name whose final segment is a TLD is a DOMAIN (`api.stripe.com`),
+#: A dotted name whose final segment is a TLD is a DOMAIN (`api.example.com`),
 #: never a module path (`module.sub.attr`) — a closed-vocabulary check.
 _DOMAIN_TLDS: frozenset[str] = frozenset({
     "com", "org", "net", "edu", "gov", "mil", "int", "io", "ai", "app",

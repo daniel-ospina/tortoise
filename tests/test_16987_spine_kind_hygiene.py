@@ -191,7 +191,7 @@ class TestSpineKindHygieneGuard:
             ("the sign-up page", "product-strategy:feature"),
             ("the plan comparison table", "product-strategy:feature"),
             ("www.acme.com", "product-strategy:product"),
-            ("api.stripe.com", "product-strategy:component"),
+            ("api.example.com", "product-strategy:component"),
             ("acme.co.uk", "product-strategy:market"),
         ],
     )
