@@ -64,10 +64,18 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
-#: The required `docs/` affiliation fields (AGENTS.md -> document-conventions).
-REQUIRED_KEYS = ("type", "domain", "doc_status", "created")
-TEAM_KEYS = ("subjects.team", "ownedBy")
+# #13396: the affiliation rule and its populations live in the tool the REQUIRED
+# `docs` job runs on the changed set, so the two guards cannot disagree.
+from tools import check_doc_affiliation as _affiliation  # noqa: E402
+
+COMPANIONS = _affiliation.COMPANIONS
+GRANDFATHERED = _affiliation.GRANDFATHERED
+REQUIRED_KEYS = _affiliation.REQUIRED_KEYS
+TEAM_KEYS = _affiliation.TEAM_KEYS
+_frontmatter = _affiliation.frontmatter_lines
+_missing = _affiliation.missing_fields
 
 # ── #13452: presence is not SURVIVAL ───────────────────────────────────────
 
@@ -141,17 +149,6 @@ def _type_mismatch(key: str, raw: str, got: object, unit: str) -> str:
         f"`{key}` {unit} {raw!r} resolves to {type(got).__name__} ({got!r}), "
         f"not a string — YAML implicit typing, nothing was lost. Quote the {unit}."
     )
-
-
-def _frontmatter(path: Path) -> list[str]:
-    """Return the lines of the leading YAML block (empty list if there is none)."""
-    lines = path.read_text(encoding="utf-8").splitlines()
-    if not lines or lines[0].strip() != "---":
-        return []
-    for i in range(1, len(lines)):
-        if lines[i].strip() == "---":
-            return lines[1:i]
-    return []
 
 
 def _values(fm: list[str]) -> list[tuple[str, str, object]]:
@@ -430,26 +427,6 @@ def _quoted_style(raw: str) -> tuple[str, str | None]:
     return "single-quoted", body.replace("''", "'")
 
 
-#: The changelog companions this change adds — the files the review flagged.
-COMPANIONS = (
-    "docs/ONTOLOGY-CHANGELOG.md",
-    "docs/architecture/EXTRACTOR-V4-ARCHITECTURE-CHANGELOG.md",
-    "docs/architecture/STORAGE-ARCHITECTURE-CHANGELOG.md",
-)
-
-
-def _missing(path: Path) -> list[str]:
-    fm = _frontmatter(path)
-    missing = [
-        key
-        for key in REQUIRED_KEYS
-        if not any(ln.startswith(f"{key}:") for ln in fm)
-    ]
-    if not any(any(ln.startswith(f"{key}:") for ln in fm) for key in TEAM_KEYS):
-        missing.append("subjects.team|ownedBy")
-    return missing
-
-
 @pytest.mark.parametrize("rel", COMPANIONS)
 def test_companion_changelogs_declare_the_required_frontmatter(rel: str) -> None:
     missing = _missing(ROOT / rel)
@@ -496,6 +473,74 @@ def test_ops_docs_declare_the_required_frontmatter() -> None:
     )
 
 
+def test_the_changed_set_cli_reds_only_a_new_in_scope_doc_without_the_block(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#13396: the REQUIRED `docs` job's changed-set guard.
+
+    The population test is deferred to `ci-introduced-failure` (per test node
+    id): once one offender is on main, that id is excused for every later PR
+    carrying another. This tool runs in `docs` instead — required and
+    non-deferrable — so the PR that ADDS an un-affiliated in-scope doc reds on
+    its own change.
+
+    One coarse behaviour check over the CLI: an in-scope bundle README with no
+    block reds; the same file with the required block is clean; and an
+    unaffiliated doc outside the guarded populations is ignored.
+    """
+    from tools.check_doc_affiliation import main
+
+    bundle = tmp_path / "docs" / "evidence" / "11111-tmp" / "README.md"
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("# no frontmatter\n", encoding="utf-8")
+    out_of_scope = tmp_path / "docs" / "plans" / "2026-12-20-foo.md"
+    out_of_scope.parent.mkdir(parents=True)
+    out_of_scope.write_text("# plan\n", encoding="utf-8")
+    changed = tmp_path / "changed.txt"
+    changed.write_text(
+        "./docs/evidence/11111-tmp/README.md\n./docs/plans/2026-12-20-foo.md\n",
+        encoding="utf-8",
+    )
+    rc = main(["--root", str(tmp_path), "--files-from", str(changed)])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "docs/evidence/11111-tmp/README.md" in err
+    assert "docs/plans" not in err
+
+    bundle.write_text(
+        "---\ntitle: tmp\ntype: evidence\ndomain: platform\n"
+        "doc_status: final\ncreated: 2026-12-20\n"
+        "subjects.team: epistemic-team\n---\n\n# tmp\n",
+        encoding="utf-8",
+    )
+    rc = main(["--root", str(tmp_path), "--files-from", str(changed)])
+    out = capsys.readouterr()
+    assert rc == 0, out.err
+    assert "1 in-scope changed file(s) clean" in out.out
+
+
+def test_the_required_docs_job_runs_the_changed_set_guard() -> None:
+    """#13396 wiring: the guard must be reachable from the required `docs` job.
+
+    `docs` is a required, path-filter-free context and is not one of
+    `ci-introduced-failure`'s deferrable legs, so a red there blocks; without
+    this invocation the tool is dead code and the class recurs.
+    """
+    import yaml
+
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    )
+    steps = {step.get("name"): step for step in workflow["jobs"]["docs"]["steps"]}
+    for name, listing in (
+        ("Docs lint baseline (changed files)", "pr-md.txt"),
+        ("Docs lint baseline (main health)", "changed-md.txt"),
+    ):
+        run = steps[name]["run"]
+        assert "tools/check_doc_affiliation.py" in run, name
+        assert f'--files-from "$RUNNER_TEMP/{listing}"' in run, name
+
+
 #: `ONTOLOGY.md`'s rule for itself. It is a fact of that file alone; a companion
 #: that repeats it asserts an approval gate that was never established for it.
 ONTOLOGY_OWNER_GATE = (
@@ -531,11 +576,6 @@ def test_architecture_changelogs_do_not_assert_the_ontology_owner_gate() -> None
         "gate, which was never established for it and contradicts a changelog's "
         "purpose: " + ", ".join(offenders)
     )
-
-
-#: `docs/` file that predates the affiliation rule (and already carries baseline
-#: `docs`-job findings). Listed, never silently skipped.
-GRANDFATHERED = "docs/evidence/3770-embedded-lane-preexisting-failures/README.md"
 
 
 def test_every_evidence_bundle_readme_declares_its_affiliation() -> None:
