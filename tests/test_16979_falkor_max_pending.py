@@ -295,3 +295,125 @@ def test_capture_intake_sweep_skips_while_overload_breaker_active(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(ha._capture_intake_sweep(60.0))
     assert calls == [], "the sweep ran enrolment while the overload breaker was active"
+
+
+def test_query_timeout_knob_typo_is_not_reported_as_rebuild_advice(monkeypatch):
+    """A bad TORTOISE_FALKOR_QUERY_TIMEOUT_MS is a CONFIG error, not corruption.
+
+    The ValueError raised inside the probe query used to fall through
+    `_auto_health_recover` to the generic `python -m tortoise rebuild` advice —
+    the exact misdiagnosis #16979 exists to remove.
+    """
+    from tortoise import projection as proj_mod
+
+    monkeypatch.delenv("FLY_APP_NAME", raising=False)
+    monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", "bogus")
+    with pytest.raises(ValueError) as cfg_err:
+        proj_mod._server_query_timeout_ms()
+
+    proj = _projection(probe_error=cfg_err.value, embedded=False)
+    with pytest.raises(RuntimeError) as raised:
+        proj._auto_health_recover()
+
+    msg = str(raised.value)
+    assert "TORTOISE_FALKOR_QUERY_TIMEOUT_MS" in msg, msg
+    assert "python -m tortoise rebuild" not in msg, msg
+    assert raised.value.__cause__ is cfg_err.value
+
+
+def test_default_tenant_overload_aborts_webhook_enumeration(monkeypatch):
+    """An overload in `_default_row_tenant` aborts the WHOLE enumeration.
+
+    Every other overload arm in `_webhook_retry_targets` returns []; this one
+    used to swallow the overload and let the graph loop keep issuing due reads
+    against the saturated queue.
+    """
+    import tortoise.backup_sweep as bs
+    import tortoise.supabase_control as sc
+    from tortoise import webhook_delivery as wd
+
+    class _Db:
+        def list_graphs(self):
+            return ["g1", "g2"]
+
+        def select_graph(self, name):
+            raise AssertionError(f"due read attempted for {name} after overload")
+
+    held = SimpleNamespace(closed=0)
+    monkeypatch.setattr(ha, "_data_plane_db", lambda: (held, _Db()))
+    monkeypatch.setattr(ha, "_control_plane_source_on_worker", lambda: object())
+    monkeypatch.setattr(bs, "enumerate_orgs", lambda _source: ["org_1"])
+    monkeypatch.setattr(bs, "_sweep_graph_list", lambda _source, org_id: [
+        {"graph_id": "default", "kind": "default",
+         "namespace": "g1", "graph_name": "g1"},
+        {"graph_id": "default", "kind": "default",
+         "namespace": "g2", "graph_name": "g2"},
+    ])
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(sc, "get_control_plane", lambda: object())
+
+    def _overload(_cp, _org):
+        raise ResponseError("Max pending queries exceeded")
+
+    monkeypatch.setattr(sc, "default_graph_id_for", _overload)
+    monkeypatch.setattr(wd, "due_subscription_count",
+                        lambda _g, *, tenant=None: 1)
+
+    assert ha._webhook_retry_targets() == []
+    assert ha._WEBHOOK_OVERLOAD_BACKOFF.active() is True
+    assert ha._WEBHOOK_OVERLOAD_BACKOFF.streak == 1, (
+        "the overload was noted more than once for one aborted pass")
+
+
+def test_capture_intake_enrol_success_resets_overload_streak(monkeypatch):
+    """A healthy enrolment pass resets the breaker's streak, not only a claim."""
+    breaker = ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF
+    breaker.note_overload()
+    assert breaker.streak == 1
+    breaker.until = 0.0  # the window elapsed; the streak is still elevated
+    monkeypatch.setattr(ha, "_capture_intake_enrol_sync", lambda: 0)
+
+    assert asyncio.run(ha._capture_intake_enrol()) == 0
+    assert breaker.streak == 0, (
+        "a successful enrolment pass left a stale escalated streak behind")
+
+
+def test_enrolment_aborts_remaining_tenants_once_overload_trips(
+        monkeypatch, tmp_path):
+    """Mid-pass: one tenant's overload stops SDK opens for the others."""
+    root = tmp_path / "staging"
+    older, _sha = ci.stage_body(
+        str(root), item_id="ci_0000000000011_aaaaaaaaaaaa",
+        org_id="org_a", graph="org_a_g_1111111111111111",
+        session_id="s1", enqueued_at=1000.0,
+        payload={"conversation": [{"role": "user", "content": "hi"}]},
+        graph_id="g_1111111111111111")
+    newer, _sha2 = ci.stage_body(
+        str(root), item_id="ci_0000000000012_bbbbbbbbbbbb",
+        org_id="org_b", graph="org_b_g_2222222222222222",
+        session_id="s2", enqueued_at=2000.0,
+        payload={"conversation": [{"role": "user", "content": "yo"}]},
+        graph_id="g_2222222222222222")
+    os.utime(older, (1000.0, 1000.0))
+    os.utime(newer, (2000.0, 2000.0))
+
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", ci.IntakeCounters())
+
+    opened: list[str] = []
+
+    def _open(org):
+        opened.append(org["org_id"])
+        raise IntakeStoreUnavailable(
+            "capture intake store unavailable: Max pending queries exceeded"
+        ) from ResponseError("Max pending queries exceeded")
+
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk", _open)
+
+    assert ha._capture_intake_enrol_sync() == 0
+    assert opened == ["org_a"], (
+        "enrolment kept opening SDKs for remaining tenants after the overload "
+        "tripped the breaker in the same pass")
+    assert ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active() is True

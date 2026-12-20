@@ -1002,18 +1002,26 @@ def _socket_timeouts() -> tuple[float, float]:
 # new work with `Max pending queries exceeded` once full. A client-abandoned
 # query (the client socket read timeout fires) otherwise keeps running inside
 # FalkorDB forever, so a few slow queries pin the queue at max. Giving every
-# server/remote query a bounded server-side TIMEOUT makes the server terminate
-# an abandoned statement instead of letting it accumulate.
+# `_GuardedGraph` server query a bounded server-side TIMEOUT makes the server
+# terminate an abandoned statement instead of letting it accumulate. Raw
+# `db.select_graph(...)` handles bypass this seam (follow-up: #16986).
 #
 # The default follows the ALREADY-RESOLVED client read bound (10s by default,
 # the eval lane's 120s when it raises the per-lane knob) so a query the client
 # is willing to wait for is never killed EARLIER by the server. The explicit
 # `TORTOISE_FALKOR_QUERY_TIMEOUT_MS` knob overrides it (ms; `none`/`off`/`0`
-# opts out; a non-numeric/non-finite/above-ceiling value fails loud, matching
-# the socket-timeout knobs' typo contract).
+# opts out; a non-numeric/non-finite/above-ceiling value fails loud — unlike the
+# product socket knobs, which warn-and-fall-back, this one is a per-request
+# server cap and a silent fallback would hide the typo the operator meant to
+# fix. `_auto_health_recover` surfaces that ValueError with its own message
+# instead of the rebuild advice).
 _QUERY_TIMEOUT_ENV = "TORTOISE_FALKOR_QUERY_TIMEOUT_MS"
 _QUERY_TIMEOUT_UNBOUNDED = FALSY | {"none", "0.0", "-1"}
 _QUERY_TIMEOUT_MAX_MS = 600_000
+
+
+class _QueryTimeoutConfigError(ValueError):
+    """A bad `TORTOISE_FALKOR_QUERY_TIMEOUT_MS` value — a config error."""
 
 
 def _server_query_timeout_ms() -> int | None:
@@ -1026,17 +1034,17 @@ def _server_query_timeout_ms() -> int | None:
         try:
             value = float(token)
         except ValueError:
-            raise ValueError(
+            raise _QueryTimeoutConfigError(
                 f"{_QUERY_TIMEOUT_ENV}={raw!r} is not a number of milliseconds "
                 f"(use e.g. '10000', or 'none' to disable the cap)") from None
         if not math.isfinite(value):
-            raise ValueError(
+            raise _QueryTimeoutConfigError(
                 f"{_QUERY_TIMEOUT_ENV}={raw!r} is not a finite number of "
                 f"milliseconds (use 'none' to opt out explicitly)")
         if value <= 0:
             return None
         if value > _QUERY_TIMEOUT_MAX_MS:
-            raise ValueError(
+            raise _QueryTimeoutConfigError(
                 f"{_QUERY_TIMEOUT_ENV}={raw!r} exceeds the "
                 f"{_QUERY_TIMEOUT_MAX_MS}ms ceiling — above it the value is a "
                 f"typo, not a request")
@@ -7872,13 +7880,13 @@ _WRITE_REFUSAL_MARKERS = (
 #
 # The FORK family has exactly ONE classifier — ``fork_slot.is_fork_refusal``,
 # which owns the marker vocabulary (its single home) and walks the
-# ``__cause__``/``__context__`` chain — so this table carries only the LOADING
-# cause and ``_backend_failure_message`` delegates fork detection. Do NOT
-# restate fork markers here: a second, parallel list is how ``could not fork``
-# (FalkorDB's own reply, ``cmd_copy.c``) went unrecognised while the table
-# matched only the invented ``fork failed`` stem.
+# ``__cause__``/``__context__`` chain — so this table carries the LOADING and
+# server-overload causes and ``_backend_failure_message`` delegates fork
+# detection. Do NOT restate fork markers here: a second, parallel list is how
+# ``could not fork`` (FalkorDB's own reply, ``cmd_copy.c``) went unrecognised
+# while the table matched only the invented ``fork failed`` stem.
 #
-# The one marker is a deliberately long phrase, NOT a bare cause word: a bare
+# Each marker is a deliberately long phrase, NOT a bare cause word: a bare
 # ``"loading"`` would swallow unrelated text (a path, a docstring) and route
 # it to the wrong remedy.
 #
@@ -14300,9 +14308,11 @@ class FalkorProjection(
 
         The maxmemory refusal has its own classifier (``_write_refusal_message``)
         and keeps its message verbatim; this covers the other causes that are
-        still NOT corruption — a server that has not finished LOADING and a
-        server refusing a module fork. Returns ``None`` when no cause matches,
-        so a genuine corruption failure still reaches the rebuild advice.
+        still NOT corruption — a server that has not finished LOADING, a
+        server whose pending-query queue is full (``Max pending queries
+        exceeded``), and a server refusing a module fork. Returns ``None`` when
+        no cause matches, so a genuine corruption failure still reaches the
+        rebuild advice.
 
         ``embedded`` selects the lane-specific FORK remedy and tracks ONE
         axis: whether this handle is an embedded unix-socket server, i.e.
@@ -14373,6 +14383,11 @@ class FalkorProjection(
         is_prod = bool(os.environ.get("FLY_APP_NAME"))
 
         if not self._probe_ok():
+            # #16979 review P3: a bad TORTOISE_FALKOR_QUERY_TIMEOUT_MS raises
+            # from inside the probe query. That is a CONFIG error, not
+            # corruption — surface it instead of the generic rebuild advice.
+            if isinstance(self._probe_error, _QueryTimeoutConfigError):
+                raise RuntimeError(str(self._probe_error)) from self._probe_error
             # Full-but-healthy is NOT corrupt: a maxmemory write-refusal gets
             # its own error and must never be sent down the rebuild path.
             refusal = self._write_refusal_message(self._probe_error)

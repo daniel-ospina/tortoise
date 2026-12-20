@@ -3893,6 +3893,12 @@ def _capture_intake_enrol_sync() -> int:
         key = (org_id, graph)
         if key in known_cache:
             return known_cache[key]
+        if _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
+            # Mid-pass abort: an earlier tenant's read already tripped the
+            # breaker, so do not open SDKs or issue more reads against the
+            # saturated queue for the remaining tenants in this same pass.
+            known_cache[key] = None
+            return None
         box = tenancy.setdefault((org_id, graph), {})
         if not (box.get("graph_id") or box.get("default_graph_id")):
             box.update(_capture_intake_legacy_graph_ids(org_id, graph))
@@ -3929,6 +3935,10 @@ def _capture_intake_enrol_sync() -> int:
         existing_ids=_known_ids, seen=_seen)
     total = 0
     for (org_id, graph), rows in grouped.items():
+        if _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
+            # Same mid-pass abort as `_known_ids`: no write SDKs against a
+            # queue the breaker already found saturated.
+            break
         sdk = None
         try:
             recovered = _capture_intake_recovered_org(
@@ -3980,11 +3990,18 @@ def _capture_intake_enrol_sync() -> int:
 async def _capture_intake_enrol() -> int:
     """Enrol off the event loop: it lists a directory tree and opens SDKs."""
     try:
-        return await asyncio.to_thread(_capture_intake_enrol_sync)
+        total = await asyncio.to_thread(_capture_intake_enrol_sync)
     except Exception as exc:  # noqa: BLE001, RUF100 - recovery is best-effort by contract
         _note_capture_intake_overload(exc, "enrolment pass")
         _logger.exception("capture intake enrolment pass failed")
         return 0
+    if not _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
+        # A pass that completed without an active overload is a successful
+        # store read: reset the streak so a later isolated overload restarts at
+        # the base delay instead of resuming an old escalated one (the same
+        # reset the webhook sweep applies after a healthy enumeration).
+        _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.clear()
+    return total
 
 
 def _capture_intake_kick(org: dict, graph: str | None, *,
@@ -4110,7 +4127,10 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
     trickle_claimed = False
     remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
     if remaining > 0.0:
-        _logger.warning(
+        # DEBUG: drains are kicked per accepted capture, so a WARNING here is one
+        # log line per request for the whole window (the sweep logs it once per
+        # interval, which is the operator-visible signal).
+        _logger.debug(
             "capture intake drain (%s) skipped: FalkorDB pending-query overload "
             "backoff active (%.1fs remaining)", key, remaining)
         return
@@ -8757,9 +8777,11 @@ def _webhook_retry_targets() -> list[dict[str, str]]:
                 if gid:
                     resolved = (org_id, gid)
         except Exception as e:
-            if _note_webhook_overload(e, _log, f"default tenant {org_id}"):
-                default_row_tenants[org_id] = None
-                return None
+            # Re-raise an overload: the graph loop's due-read arm below notes it
+            # ONCE and aborts the whole enumeration. Swallowing it here let the
+            # pass keep sweeping a queue it had just found saturated.
+            if is_falkor_pending_overload(e):
+                raise
             _log.warning(
                 "webhook retry sweep: could not name the default graph's record "
                 "tenant for %s: %s", org_id, redact_error(e))
