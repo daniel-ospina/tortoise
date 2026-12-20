@@ -2803,9 +2803,18 @@ def test_a_refused_record_write_puts_the_turn_text_in_the_graph_not_in_neither(
     assert any(r.get("type") == "TurnsRecorded" for r in seam.records), (
         "the record-first carrier was never emitted, so this capture took the "
         "UNARMED branch and this is not the refusal arm at all")
-    assert seam.point_contents() == [f"[user] {needle}", "[assistant] ok"], (
-        "the refusal arm exists to put these turns IN THE GRAPH, so the seam "
-        "handing them over is what establishes the fallback was needed")
+    journaled = seam.point_contents()
+    for snapshot_text in (f"[user] {needle}", "[assistant] ok"):
+        assert snapshot_text in journaled, (
+            "the refusal arm exists to put these turns IN THE GRAPH, so the "
+            "seam handing them over is what establishes the fallback was needed")
+    # #11111: the carrier was the write that REFUSED, so each declined turn is
+    # re-journaled as the node-creating `PointAdded` the graph-held lane emits.
+    assert [r["point"]["content"] for r in seam.records
+            if r.get("type") == "PointAdded"] == [
+        f"[user] {needle}", "[assistant] ok"], (
+        "the declined turns were not re-journaled as `PointAdded`, so a "
+        "rebuild would refuse the episodic turns it cannot recreate (#11111)")
     _assert_the_text_is_in_exactly_one_store(
         sdk._get_proj(), needle, in_graph=True)
 
