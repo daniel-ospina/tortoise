@@ -421,6 +421,39 @@ def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_p
         sdk.close()
 
 
+def test_provenance_read_failure_degrades_to_warning_and_keeps_stats(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
+
+    def _boom(_sdk, _url):
+        raise RuntimeError("provenance read failed")
+
+    monkeypatch.setattr(seed, "_entity_rows_for_source", _boom)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "prov.db"),
+        event_log_path=str(tmp_path / "prov.jsonl"),
+    )
+    try:
+        stats: dict = {}
+        pages, crawl_warnings = seed.crawl_website_pages(
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        result = seed.ingest_crawled_pages(
+            sdk, pages, initial_warnings=crawl_warnings, stats_out=stats
+        )
+        assert stats["pages_written"] == 1
+        assert result["seeded_pages"][0]["url"] == "https://example.com/"
+        assert any("could not read back" in w for w in result["warnings"])
+    finally:
+        sdk.close()
+
+
 def test_seed_preview_filters_entities_outside_visibility(monkeypatch, tmp_path):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)

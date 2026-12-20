@@ -275,19 +275,20 @@ async def _run_seed_job(
                 except OnboardingSeedError:
                     warnings.append("Skipped one page because it could not be ingested.")
                     continue
+                finally:
+                    for key in (
+                        "points_written",
+                        "operators_written",
+                        "entities_written",
+                        "pages_written",
+                    ):
+                        total_stats[key] = int(total_stats.get(key) or 0) + int(
+                            page_stats.get(key) or 0
+                        )
                 page_results.append(page_result)
                 warnings.extend(
                     str(w) for w in (page_result.get("warnings") or ())
                 )
-                for key in (
-                    "points_written",
-                    "operators_written",
-                    "entities_written",
-                    "pages_written",
-                ):
-                    total_stats[key] = int(total_stats.get(key) or 0) + int(
-                        page_stats.get(key) or 0
-                    )
                 if page_stats.get("budget_unmeasured"):
                     warnings.append(
                         "Saved a page from your website, but could not measure extraction usage yet."
