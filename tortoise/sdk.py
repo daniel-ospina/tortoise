@@ -49583,7 +49583,13 @@ class TortoiseSDK:
                                 _merged_labels[_veid] = _menu_lbl[_veid]
                         _scenario_overlay["nodes"] = _merged_nodes
                         _scenario_overlay["labels"] = _merged_labels
-            scenario = self._get_ep().scenario(interior, _overlay=_scenario_overlay)
+            # #16990: resolve freshly sourced Points' tier priors in memory;
+            # persist=False keeps the scenario arm strictly read-only.
+            _inherited_priors = self._apply_source_inheritance(
+                point_ids=interior, persist=False)
+            scenario = self._get_ep().scenario(
+                interior, _overlay=_scenario_overlay,
+                _evidence=_inherited_priors)
         nodes = scenario.get("nodes") or {}
         scenario_basis = scenario.get("basis") or {}
         ep_version = scenario_basis.get("ep_version")
@@ -55427,6 +55433,20 @@ class TortoiseSDK:
             return ep_boundary_refusal(claim_id, inspection)
         if require_calibration is None:
             require_calibration = _ep_require_calibration_default()
+        # #16990: freshly sourced Points have no baseline until inheritance
+        # runs; resolve it for THIS claim before the calibration gate so a
+        # source-backed read sees its registered tier prior, while unsourced
+        # or untiered claims still fail closed.
+        proj = self._get_proj()
+        _needs_inherit = proj.g.query(
+            "MATCH (n:Point {id:$id})-[:extractedFrom]->(:Source) "
+            "WHERE (n.baseline_set IS NULL OR n.baseline_set <> true "
+            "       OR n.ep_alpha IS NULL OR n.ep_beta IS NULL) "
+            "RETURN count(n)",
+            params={"id": claim_id},
+        ).result_set
+        if _needs_inherit and _needs_inherit[0][0]:
+            self._apply_source_inheritance(point_ids=[claim_id])
         if require_calibration:
             # #7739: the read itself consumes exactly ONE claim —
             # ``ep.compute_confidence`` just reads that node's params — so the
@@ -55458,7 +55478,9 @@ class TortoiseSDK:
         return view
 
     def _apply_source_inheritance(self, recency_decay: float | None = None,
-                                   recompute_interval: float | None = None):
+                                   recompute_interval: float | None = None,
+                                   *, point_ids: set[str] | list[str] | None = None,
+                                   persist: bool = True) -> dict[str, tuple[float, float]]:
         """Apply source credibility (tier → Beta prior) to Points via extractedFrom.
 
         Issue #398 — log-scale multi-source aggregation (replaces
@@ -55576,6 +55598,12 @@ class TortoiseSDK:
             recompute_interval = float(
                 os.environ.get("TORTOISE_EP_REINHERIT_INTERVAL", "3600")
             )
+        target_ids = None
+        if point_ids is not None:
+            target_ids = [pid for pid in point_ids if pid is not None]
+            if not target_ids:
+                return {}
+        derived: dict[str, tuple[float, float]] = {}
         proj = self._get_proj()
         now = datetime.now(timezone.utc)  # noqa: UP017
         from collections import defaultdict
@@ -55623,12 +55651,16 @@ class TortoiseSDK:
             "AND (s.credibilityTier IS NOT NULL OR s.sourceKind IS NOT NULL "
             "OR s.kindConceptId IS NOT NULL) "
         )
+        row_params: dict[str, Any] = {}
+        if target_ids is not None:
+            where += "AND n.id IN $point_ids "
+            row_params["point_ids"] = target_ids
         rows = proj.g.query(
             f"MATCH (n:Point)-[:extractedFrom]->(s:Source) {where} "
             "RETURN n.id, s.url, s.credibilityTier, s.sourceKind, "
             "s.sourceDate, s.ingestedAt, n.baseline_source, n.inherited_at, "
             "s.canonicalUrl, n.credibility, s.kindConceptId",
-            params={},
+            params=row_params,
         ).result_set
 
         # Collect per-point source evidence, COLLAPSED BY SOURCE IDENTITY (#5543).
@@ -55813,17 +55845,25 @@ class TortoiseSDK:
             sourced_ids = set(point_sources)
         else:
             sourced_ids = set()
-        revert_rows = proj.g.query(
-            "MATCH (n:Point) WHERE n.baseline_source = 'inherited-from-source' "
+        revert_where = (
+            "WHERE n.baseline_source = 'inherited-from-source' "
             "AND (n.pointKind IS NULL OR n.pointKind <> 'assessment') "
             # #398: a label-bearing Point is never reverted to neutral — its
             # authored assertion is itself a source, so it always keeps a prior.
             "AND n.credibility IS NULL "
-            "RETURN n.id, n.inherited_at",
-            params={},
+        )
+        revert_params: dict[str, Any] = {}
+        if target_ids is not None:
+            revert_where += "AND n.id IN $point_ids "
+            revert_params["point_ids"] = target_ids
+        revert_rows = proj.g.query(
+            f"MATCH (n:Point) {revert_where}RETURN n.id, n.inherited_at",
+            params=revert_params,
         ).result_set
         for pid, inherited_at in revert_rows:
             if pid in sourced_ids:
+                continue
+            if not persist:
                 continue
             # Gate check (same as write path)
             if inherited_at is not None and recompute_interval > 0:
@@ -56039,12 +56079,20 @@ class TortoiseSDK:
             # Epsilon guard: skip identical rewrites (no dirty churn).
             if is_inherited and abs(alpha - cur_a) < 1e-9 * max(1.0, abs(alpha)) \
                     and abs(beta - cur_b) < 1e-9 * max(1.0, abs(beta)):
-                # Refresh the gate stamp so dirty points settle after one pass.
-                self._touch_inherited_at(pid, now)
+                if persist:
+                    # Refresh the gate stamp so dirty points settle after one pass.
+                    self._touch_inherited_at(pid, now)
+                else:
+                    derived[pid] = (alpha, beta)
                 continue
 
-            self._set_point_baseline(pid, alpha, beta, source=BASELINE_SOURCE_INHERITED)
-            self._touch_inherited_at(pid, now)
+            if persist:
+                self._set_point_baseline(
+                    pid, alpha, beta, source=BASELINE_SOURCE_INHERITED)
+                self._touch_inherited_at(pid, now)
+            else:
+                derived[pid] = (alpha, beta)
+        return derived
 
     def _touch_inherited_at(self, point_id: str, now) -> None:
         """Stamp the per-point inheritance gate timestamp (graph-persisted)."""

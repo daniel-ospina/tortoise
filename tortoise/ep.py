@@ -4252,7 +4252,8 @@ class TortoiseEP:
 
     def scenario(self, scope, *, max_iter: int | None = None,
                  tol: float | None = None, seed: int = 0,
-                 _overlay: dict | None = None) -> dict:
+                 _overlay: dict | None = None,
+                 _evidence: dict[str, tuple[float, float]] | None = None) -> dict:
         """Compute EP over a caller-supplied scope WITHOUT persisting anything.
 
         #15147 S8 — the non-persisting calculation arm. Computes the posterior
@@ -4388,11 +4389,12 @@ class TortoiseEP:
         # or the two arms disagree about the same node. A DICT COPY, for the same
         # reason `run()` copies: `__init__` only stores it, so nothing is
         # written, and no later mutation of this engine's map can reach a sibling.
+        scenario_evidence = {**dict(self._evidence), **(_evidence or {})}
         work = TortoiseEP(
             self.proj, damping=self.damping, n_quad=self.n_quad,
             max_iter=run_max_iter,
             tol=run_tol,
-            evidence=dict(self._evidence), emit=None,
+            evidence=scenario_evidence, emit=None,
         )
         if _overlay is None:
             _provider = getattr(self, "_record_overlay_provider", None)

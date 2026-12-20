@@ -6,6 +6,7 @@ migrated in #398; the stale live-FalkorDB skip probe was removed as part of
 """
 import os  # noqa: I001
 import shutil
+import uuid
 
 import pytest
 from tortoise.sdk import TortoiseSDK
@@ -2184,3 +2185,102 @@ def test_an_id_less_claim_in_scope_is_refused_even_when_it_only_receives(sdk):
     star = [f for f in factors if None in f[2]]
     assert star and star[0][5] == "->", star
     assert ep._null_input_sends(star[0]) is False
+
+
+# ── #16990 — freshly sourced Points inherit before the read gate ──
+
+def test_get_confidence_inherits_fresh_source_tier_before_gate(sdk):
+    """#16990: a freshly extractedFrom-sourced Point carries no baseline yet;
+    the per-claim read must apply its registered T0 source prior instead of
+    raising CalibrationError."""
+    ns = uuid.uuid4().hex[:12]
+    url = f"https://example.org/16990/source-t0-{ns}"
+    sdk.register_source(url, "web", tier="T0")
+    p = sdk._create_point(
+        "statement", f"Freshly sourced claim {ns}",
+        extractedFrom=url, status="live", dedup=False)
+
+    out = sdk._get_confidence(p["id"], require_calibration=True)
+
+    assert out["alpha"] > 1.0
+    assert out["beta"] == pytest.approx(1.0)
+    assert out["mean"] > 0.5
+    assert out["alpha"] == pytest.approx(10.0)
+
+
+def test_get_confidence_unsourced_and_untiered_still_fail_closed(sdk):
+    """#16990 keeps the #7739 fail-closed gate: no source and an untiered
+    source both still raise CalibrationError on the per-claim read."""
+    ns = uuid.uuid4().hex[:12]
+    bare = sdk._create_point(
+        "statement", f"Bare unsourced claim {ns}",
+        status="live", dedup=False)
+    untiered_url = f"https://example.org/16990/untiered-{ns}"
+    sdk.register_source(untiered_url, "document")
+    untiered = sdk._create_point(
+        "statement", f"Untiered-sourced claim {ns}",
+        extractedFrom=untiered_url, status="live", dedup=False)
+
+    for pid in (bare["id"], untiered["id"]):
+        with pytest.raises(CalibrationError, match=r"get_confidence.*uncalibrated"):
+            sdk._get_confidence(pid, require_calibration=True)
+
+
+def test_rank_options_resolves_fresh_source_priors_without_writing(sdk):
+    """#16990: rank_options on a decision backed by freshly sourced T0/T1
+    evidence Points must resolve their tier priors in memory (differentiated,
+    non-0.50 scores) and leave committed graph state byte-identical."""
+    ns = uuid.uuid4().hex[:12]
+    opt_a = sdk.create_entity(
+        "object", f"T0-supported option {ns}",
+        objectKind="WorkItem", status="draft")["node"]["id"]
+    opt_b = sdk.create_entity(
+        "object", f"T1-supported option {ns}",
+        objectKind="WorkItem", status="draft")["node"]["id"]
+    dec = sdk.create_entity(
+        "event", f"Source-prior decision {ns}", eventKind="decision")["node"]["id"]
+    sdk.link_entities("consideredIn", opt_a, dec)
+    sdk.link_entities("consideredIn", opt_b, dec)
+    sdk.link_entities("selectedIn", opt_a, dec)
+
+    url_t0 = f"https://example.org/16990/rank-t0-{ns}"
+    url_t1 = f"https://example.org/16990/rank-t1-{ns}"
+    sdk.register_source(url_t0, "web", tier="T0")
+    sdk.register_source(url_t1, "web", tier="T1")
+    ev_t0 = sdk._create_point(
+        "statement", f"T0 evidence for A {ns}",
+        extractedFrom=url_t0, status="live", dedup=False)["id"]
+    ev_t1 = sdk._create_point(
+        "statement", f"T1 evidence for B {ns}",
+        extractedFrom=url_t1, status="live", dedup=False)["id"]
+    sdk._create_operator("IMPL", ev_t0, [opt_a], direction="->")
+    sdk._create_operator("IMPL", ev_t1, [opt_b], direction="->")
+
+    g = sdk._get_proj().g
+
+    def _snapshot():
+        nodes = g.ro_query(
+            "MATCH (n) WHERE n:Point OR n:Subject OR n:Object OR n:Event "
+            "RETURN coalesce(n.id, n.eventId), n.confidence, n.posterior_alpha, "
+            "       n.posterior_beta, n.ep_alpha, n.ep_beta, n.ep_dirty, "
+            "       n.ep_dirty_at, n.ep_version, n.baseline_set "
+            "ORDER BY coalesce(n.id, n.eventId)").result_set
+        edges = g.ro_query(
+            "MATCH (a)-[r:IMPL|NAND]->(b) "
+            "RETURN coalesce(a.id, a.eventId), coalesce(b.id, b.eventId), "
+            "       r.msg_alpha, r.msg_beta, r.back_msg_alpha, r.back_msg_beta "
+            "ORDER BY coalesce(a.id, a.eventId), coalesce(b.id, b.eventId)"
+        ).result_set
+        meta = g.ro_query("MATCH (m:EpMeta) RETURN m.ep_version").result_set
+        return repr((nodes, edges, meta))
+
+    before = _snapshot()
+    ranked = sdk._rank_options(dec)
+    assert _snapshot() == before, (
+        "rank_options mutated committed graph state for freshly sourced "
+        "evidence Points")
+
+    rows = {row["option_id"]: row for row in ranked["options"]}
+    assert rows[opt_a]["confidence"] > rows[opt_b]["confidence"]
+    assert rows[opt_b]["confidence"] > 0.5
+    assert rows[opt_a]["confidence"] != pytest.approx(0.5)
