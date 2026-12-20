@@ -222,6 +222,56 @@ def test_saturated_hybrid_search_burns_query_budget_once_and_discloses(
         sdk.close()
 
 
+def test_query_embed_budget_decline_marks_the_truncation_marker_incomplete(
+    sdk_factory, monkeypatch,
+):
+    """#13108: a dense leg whose bounded query encode timed out is a LOST leg.
+
+    The plain point read (hosted GET /v1/search, MCP tortoise_search) runs no
+    decision leg; the dense leg is never submitted because its query encode
+    raised ``QueryEmbedBudgetExceeded``.  That is the leg's own deadline
+    expiring — not the absent-embedder capability gap — so the always-on
+    completeness marker must report the delivered rows as incomplete.
+    """
+    class _FakeEncoder:
+        def encode(self, texts, batch_size=32, show_progress_bar=False):
+            return [[0.1, 0.2, 0.3, 0.4] for _ in texts]
+
+    def _timeout_encode_query(text: str, *, max_wait_s=None):
+        raise embed_seam.QueryEmbedBudgetExceeded("saturated")
+
+    monkeypatch.setattr(embed_seam, "encode_query", _timeout_encode_query)
+    monkeypatch.setattr(
+        EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: _FakeEncoder()))
+    monkeypatch.setattr(
+        EmbeddingModel, "await_read_ready_reason",
+        classmethod(lambda cls, budget: None))
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point(
+            "statement", "unique dense-leg budget decline marker claim")
+        trace: list[dict] = []
+        status: dict = {}
+        trunc: dict = {}
+        rows = sdk._tortoise_fts_query(
+            "unique dense-leg budget decline marker",
+            limit=10,
+            leg_trace=trace,
+            read_status_out=status,
+            _truncation_out=trunc,
+        )
+        assert rows, "the keyword leg should still answer"
+        vec_entries = [e for e in trace if e.get("leg") == "vector"]
+        assert vec_entries and vec_entries[0].get("reason") == QUERY_EMBED_BUDGET_EXCEEDED
+        assert status.get("retrieval") == "keyword_only", status
+        assert trunc.get("truncated") is True, trunc
+        assert "total_available" not in trunc, trunc
+    finally:
+        sdk.close()
+
+
 def test_background_capture_chunks_shrink_to_one_under_host_overload(monkeypatch):
     """#16154: overloaded host splits background capture batches into 1-text chunks."""
     started = threading.Event()

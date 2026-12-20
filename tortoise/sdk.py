@@ -62625,6 +62625,12 @@ class TortoiseSDK:
         from .truncation import lost_leg_owners as _lost_leg_owners
         _lost_legs = _lost_leg_owners(
             _asked_legs, status_trace, skip_from=_bm25_trace_start)
+        # #13108: the dense leg's bounded query-encode wait expiring IS the leg
+        # missing its deadline — the vector strategy was on and a query was
+        # asked; only the query vector never arrived, so it is a lost leg (not
+        # the absent-embedder capability gap) and its rows are unreachable.
+        if _vec_reason == QUERY_EMBED_BUDGET_EXCEEDED:
+            _lost_legs.add("vector")
         # A graph fallback can serve the FTS slot but cannot cover cold
         # matches when the router required the record and it failed. An
         # empty record answer, by contrast, leaves no cold matches unseen.
