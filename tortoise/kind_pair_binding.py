@@ -237,10 +237,19 @@ def _endpoint_namespaces(kind: str, registry: Any) -> frozenset[str]:
         CORE_ENTITY_TYPES,
         CORE_KINDS,
         LEGACY_KIND_ALIASES,
+        SOURCE_TYPE_ESCAPE_HATCH,
+        registered_source_types,
     )
 
     core_low = frozenset(
-        k.lower() for k in (CORE_KINDS | CORE_ENTITY_TYPES | CORE_ALIASED_KINDS)
+        k.lower()
+        for k in (
+            CORE_KINDS
+            | CORE_ENTITY_TYPES
+            | CORE_ALIASED_KINDS
+            | registered_source_types()
+            | SOURCE_TYPE_ESCAPE_HATCH
+        )
     )
     direct = _declared_namespaces_direct(cleaned, registry, core_low)
     if direct:
@@ -261,16 +270,23 @@ def _closure_for_declared(registry: Any, declared_kind: str) -> frozenset[str]:
     ``StatusFoldIndex.kind_forms_for`` for every member so bare, ``core:``,
     namespaced, subclass, and ``equivalentTo`` forms all resolve consistently.
     """
-    with _CLOSURE_LOCK:
-        try:
-            reg_cache = _CLOSURE_CACHE.get(registry)
-        except TypeError:
-            reg_cache = None
-        if reg_cache is not None:
-            hit = reg_cache.get(declared_kind)
-            if hit is not None:
-                reg_cache.move_to_end(declared_kind)
-                return hit
+    decl_norm = declared_kind.strip().lower()
+    if decl_norm.startswith("core:"):
+        decl_norm = decl_norm.partition(":")[2]
+    # `registered_source_types()` is a live mutable registry (pack_registry.py),
+    # so never read/store the `source` closure in `_CLOSURE_CACHE`.
+    is_live_source_closure = decl_norm == "source"
+    if not is_live_source_closure:
+        with _CLOSURE_LOCK:
+            try:
+                reg_cache = _CLOSURE_CACHE.get(registry)
+            except TypeError:
+                reg_cache = None
+            if reg_cache is not None:
+                hit = reg_cache.get(declared_kind)
+                if hit is not None:
+                    reg_cache.move_to_end(declared_kind)
+                    return hit
 
     members: set[str] = {declared_kind}
     try:
@@ -313,10 +329,7 @@ def _closure_for_declared(registry: Any, declared_kind: str) -> frozenset[str]:
         elif m_low in core_low:
             folded.add(f"core:{m_low}")
 
-    decl_norm = declared_kind.strip().lower()
-    if decl_norm.startswith("core:"):
-        decl_norm = decl_norm.partition(":")[2]
-    if decl_norm in ("document", "source"):
+    if decl_norm == "document":
         from tortoise.pack_registry import CANONICAL_DOCUMENT_KINDS
 
         for dk in CANONICAL_DOCUMENT_KINDS:
@@ -330,26 +343,38 @@ def _closure_for_declared(registry: Any, declared_kind: str) -> frozenset[str]:
                 if v_low:
                     folded.add(v_low)
                     folded.add(f"{ns_low}:{v_low}")
-            if decl_norm == "source":
-                for v in getattr(pack, "source_kinds", None) or ():
-                    v_low = str(v).strip().lower()
-                    if v_low:
-                        folded.add(v_low)
-                        folded.add(f"{ns_low}:{v_low}")
+    elif decl_norm == "source":
+        from tortoise.pack_registry import (
+            SOURCE_TYPE_ESCAPE_HATCH,
+            registered_source_types,
+        )
+
+        for sk in registered_source_types() | SOURCE_TYPE_ESCAPE_HATCH:
+            sk_low = sk.lower()
+            folded.add(sk_low)
+            folded.add(f"core:{sk_low}")
+        for p_ns, pack in getattr(registry, "packs", {}).items():
+            ns_low = str(p_ns).lower()
+            for v in getattr(pack, "source_kinds", None) or ():
+                v_low = str(v).strip().lower()
+                if v_low:
+                    folded.add(v_low)
+                    folded.add(f"{ns_low}:{v_low}")
 
     result = frozenset(folded)
-    with _CLOSURE_LOCK:
-        try:
-            reg_cache = _CLOSURE_CACHE.get(registry)
-            if reg_cache is None:
-                reg_cache = OrderedDict()
-                _CLOSURE_CACHE[registry] = reg_cache
-            reg_cache[declared_kind] = result
-            reg_cache.move_to_end(declared_kind)
-            while len(reg_cache) > _CLOSURE_CACHE_MAX:
-                reg_cache.popitem(last=False)
-        except TypeError:
-            pass
+    if not is_live_source_closure:
+        with _CLOSURE_LOCK:
+            try:
+                reg_cache = _CLOSURE_CACHE.get(registry)
+                if reg_cache is None:
+                    reg_cache = OrderedDict()
+                    _CLOSURE_CACHE[registry] = reg_cache
+                reg_cache[declared_kind] = result
+                reg_cache.move_to_end(declared_kind)
+                while len(reg_cache) > _CLOSURE_CACHE_MAX:
+                    reg_cache.popitem(last=False)
+            except TypeError:
+                pass
     return result
 
 
@@ -674,37 +699,68 @@ def kind_pair_verdict(
                 to_kind=t_clean,
             )
 
-    def _match_forward(fk_low: str, tk_low: str, fl: str | None, tl: str | None) -> dict[str, Any] | None:
-        for rule in all_rules:
+    def _match_rules(
+        rules: list[dict[str, Any]],
+        fk_low: str,
+        tk_low: str,
+        fl: str | None,
+        tl: str | None,
+    ) -> dict[str, Any] | None:
+        for rule in rules:
             if (_endpoint_matches_declared(reg, rule["fromKind"], fk_low, fl)
                     and _endpoint_matches_declared(reg, rule["toKind"], tk_low, tl)):
                 return rule
         return None
 
-    # Orient the pair ONCE before matching: `direction="<-"` declares the
-    # reverse orientation (`target -> source`), so strictly judge
-    # `(target, source)` unless the matching manifest rule itself explicitly
-    # declares `direction: "<-"` (e.g. `venture:holds`).
-    has_explicit_reverse_rule = any(
-        r.get("direction") == "<-" for r in matching_rules
-    )
-    if direction == "<-" and not has_explicit_reverse_rule:
-        j_f, j_t = t_clean, f_clean
-        j_fl, j_tl = to_label, from_label
+    # Orientation dispatch (#11656):
+    # - `direction != "<-"`: match strictly forward `(from, to)` against all rules.
+    # - `direction == "<-"`:
+    #   1. First check rules whose declared or semantics-derived direction is
+    #      `"<-"` in forward order `(from, to)`.
+    #   2. Next check rules that do NOT carry an explicit row-level
+    #      `direction: "<-"` in swapped order `(to, from)`.
+    #   3. Fall through to the matching orientation for open-association,
+    #      reversal, and mismatch reporting.
+    if direction != "<-":
+        hit = _match_rules(all_rules, f_low, t_low, from_label, to_label)
+        if hit is not None:
+            return KindPairVerdict(
+                verdict="ok",
+                predicate=canon,
+                from_kind=f_clean,
+                to_kind=t_clean,
+                matched_pack=hit.get("pack"),
+            )
+        j_f, j_t, j_fl, j_tl = f_clean, t_clean, from_label, to_label
     else:
-        j_f, j_t = f_clean, t_clean
-        j_fl, j_tl = from_label, to_label
+        rev_effective_rules = [
+            r for r in all_rules
+            if r.get("effective_direction") == "<-" or r.get("direction") == "<-"
+        ]
+        hit = _match_rules(rev_effective_rules, f_low, t_low, from_label, to_label)
+        if hit is not None:
+            return KindPairVerdict(
+                verdict="ok",
+                predicate=canon,
+                from_kind=f_clean,
+                to_kind=t_clean,
+                matched_pack=hit.get("pack"),
+            )
+        swappable_rules = [r for r in all_rules if r.get("direction") != "<-"]
+        hit = _match_rules(swappable_rules, t_low, f_low, to_label, from_label)
+        if hit is not None:
+            return KindPairVerdict(
+                verdict="ok",
+                predicate=canon,
+                from_kind=t_clean,
+                to_kind=f_clean,
+                matched_pack=hit.get("pack"),
+            )
+        if rev_effective_rules:
+            j_f, j_t, j_fl, j_tl = f_clean, t_clean, from_label, to_label
+        else:
+            j_f, j_t, j_fl, j_tl = t_clean, f_clean, to_label, from_label
     j_f_low, j_t_low = j_f.lower(), j_t.lower()
-
-    hit = _match_forward(j_f_low, j_t_low, j_fl, j_tl)
-    if hit is not None:
-        return KindPairVerdict(
-            verdict="ok",
-            predicate=canon,
-            from_kind=j_f,
-            to_kind=j_t,
-            matched_pack=hit.get("pack"),
-        )
 
     if canon in OPEN_ASSOCIATION_PREDICATES:
         return KindPairVerdict(

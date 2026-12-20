@@ -884,7 +884,8 @@ def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
         ("addresses", "dev:epic", "core:goal"),
         ("groundedIn", "core:rule", "agent-ops:rationale"),
         ("ownedBy", "core:goal", "core:naturalPerson"),
-        ("dependsOn", "dev:api", "dev:database"),
+        ("serves", "product-strategy:feature", "product-strategy:userJourney"),
+        ("realises", "dev:code", "dev:software"),
     ):
         v = kind_pair_verdict(
             predicate=pred,
@@ -906,6 +907,35 @@ def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
         ).verdict
         == "ok"
     )
+    # Rules with effective_direction == "<-" (explicit or semantics-derived)
+    # accept their declared `(fromKind, toKind, direction="<-")` orientation.
+    for pred, fk, tk in (
+        ("dependsOn", "dev:api", "dev:database"),
+        ("decomposesInto", "dev:epic", "dev:issue"),
+        ("producedBy", "venture:asset", "venture:program"),
+        ("holds", "venture:investment", "core:organization"),
+    ):
+        assert (
+            kind_pair_verdict(
+                predicate=pred,
+                from_kind=fk,
+                to_kind=tk,
+                direction="<-",
+                registry=reg,
+            ).verdict
+            == "ok"
+        ), f"{pred}({fk} <- {tk}) should be accepted"
+
+    # Without `direction="<-"`, reversed `dependsOn` is rejected; with
+    # `direction="<-"`, non-explicitly-reversed `dependsOn` accepts swapped order.
+    dep_rev = kind_pair_verdict(
+        predicate="dependsOn",
+        from_kind="dev:database",
+        to_kind="dev:api",
+        registry=reg,
+    )
+    assert dep_rev.verdict == "mismatch"
+    assert dep_rev.reversed is True
     assert (
         kind_pair_verdict(
             predicate="dependsOn",
@@ -916,17 +946,7 @@ def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
         ).verdict
         == "ok"
     )
-    # Manifest-declared `direction: "<-"` rule (`venture:holds`) preserves declared order
-    assert (
-        kind_pair_verdict(
-            predicate="holds",
-            from_kind="venture:investment",
-            to_kind="core:organization",
-            direction="<-",
-            registry=reg,
-        ).verdict
-        == "ok"
-    )
+    # Explicit row-level `direction: "<-"` rule (`venture:holds`) never swaps.
     holds_rev = kind_pair_verdict(
         predicate="holds",
         from_kind="core:organization",
@@ -946,9 +966,63 @@ def test_r3_p1_2_reverse_direction_rejects_reversed_orientation(sdk):
     with pytest.raises(KindPairViolationError):
         sdk._create_operator("IMPL", epic, [goal], label="addresses", direction="<-")
     with pytest.raises(KindPairViolationError):
-        sdk._create_operator("IMPL", api, [db], label="dependsOn", direction="<-")
-    # Derived (non-explicit) direction still writes forward pair cleanly
+        sdk._create_operator("IMPL", db, [api], label="dependsOn")
+    # Effective-direction `"<-"` accepts both implicit and explicit `direction="<-"`.
     assert sdk._create_operator("IMPL", api, [db], label="dependsOn")["id"]
+    assert sdk._create_operator("IMPL", api, [db], label="dependsOn", direction="<-")["id"]
+
+
+def test_r4_p1_2_operator_replay_respects_direction_basis(sdk, tmp_path):
+    epic = sdk.create_entity("object", "Epic", objectKind="dev:epic")["node"]["id"]
+    goal = sdk.create_entity("object", "Goal", objectKind="core:goal")["node"]["id"]
+    api = sdk.create_entity("object", "API", objectKind="dev:api")["node"]["id"]
+    db = sdk.create_entity("object", "DB", objectKind="dev:database")["node"]["id"]
+    sdk._create_operator("IMPL", api, [db], label="dependsOn", semantics="dependsOn")
+    # Forward-only `addresses` paired with `semantics="dependsOn"` records
+    # `direction="<-", direction_basis="semantics"`; replay must ignore the
+    # derived direction just like live `create_operator` (sdk.py:38706).
+    sdk._create_operator("IMPL", epic, [goal], label="addresses", semantics="dependsOn")
+    proj = sdk._get_proj()
+    proj._kind_pair_replay_stats.clear()
+    proj._kind_pair_replay_mismatches.clear()
+    proj._rebuild_all_replay(str(tmp_path / "logs"), confirm_destructive=True)
+    assert proj._kind_pair_replay_stats.get("mismatch", 0) == 0, (
+        f"unexpected replay mismatches: {proj._kind_pair_replay_mismatches}"
+    )
+
+
+def test_r4_p2_source_stewardship_enforced(sdk):
+    reg = _load_shipped_registry()
+    # Unit checks without labels verify Document and Source closures stay distinct
+    # and registered source types resolve to `core`.
+    assert (
+        kind_pair_verdict(
+            predicate="authoredBy",
+            from_kind="conversation",
+            to_kind="naturalPerson",
+            registry=reg,
+        ).verdict
+        == "ok"
+    )
+    assert (
+        kind_pair_verdict(
+            predicate="authoredBy",
+            from_kind="conversation",
+            to_kind="core:goal",
+            from_label="Source",
+            to_label="Object",
+            registry=reg,
+        ).verdict
+        == "mismatch"
+    )
+    src = sdk.register_source("conv://r4-p2-test", "conversation")
+    src_id = src.get("id") or src.get("node", {}).get("id")
+    assert src_id
+    alice = sdk.create_entity("subject", "Alice", subjectKind="naturalPerson")["node"]["id"]
+    goal = sdk.create_entity("object", "Goal", objectKind="core:goal")["node"]["id"]
+    assert sdk.link_entities("authoredBy", src_id, alice)
+    with pytest.raises(KindPairViolationError):
+        sdk.link_entities("authoredBy", src_id, goal)
 
 
 def test_r3_p1_3_structural_edge_enforced_under_cache_fold_denial(sdk, tmp_path, monkeypatch):
@@ -959,6 +1033,8 @@ def test_r3_p1_3_structural_edge_enforced_under_cache_fold_denial(sdk, tmp_path,
     journal = tmp_path / "logs" / "events.jsonl"
     req = sdk.create_entity("object", "Req", objectKind="product-strategy:requirement")["node"]["id"]
     wf = sdk.create_entity("object", "WF", objectKind="core:workflow")["node"]["id"]
+    goal_a = sdk.create_entity("object", "Goal A", objectKind="core:goal")["node"]["id"]
+    goal_b = sdk.create_entity("object", "Goal B", objectKind="core:goal")["node"]["id"]
     denial = CacheFoldDenial(
         dimension="graph_storage",
         used=200,
@@ -970,15 +1046,22 @@ def test_r3_p1_3_structural_edge_enforced_under_cache_fold_denial(sdk, tmp_path,
     monkeypatch.setattr("tortoise.sdk._published_cache_fold_denial", lambda: denial)
     with pytest.raises(KindPairViolationError):
         sdk._create_edge("hasPart", req, wf)
+    # Valid structural edge under the same denial must journal DirectEdgeCreated,
+    # proving the journal filter below is non-vacuous.
+    sdk._create_edge("hasPart", goal_a, goal_b)
     bad_events = []
+    good_events = []
     if journal.exists():
         for line in journal.read_text(encoding="utf-8").splitlines():
             if not line.strip():
                 continue
             ev = json.loads(line)
-            if ev.get("event") == "DirectEdgeCreated" and ev.get("src") == req and ev.get("tgt") == wf:
+            if ev.get("type") == "DirectEdgeCreated" and ev.get("src") == req and ev.get("tgt") == wf:
                 bad_events.append(ev)
+            if ev.get("type") == "DirectEdgeCreated" and ev.get("src") == goal_a and ev.get("tgt") == goal_b:
+                good_events.append(ev)
     assert bad_events == []
+    assert len(good_events) == 1
 
 
 def test_r3_p2_1_ingest_partial_absorb_enforces_kind_pair(sdk):

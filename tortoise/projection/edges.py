@@ -1979,7 +1979,11 @@ class _EdgeHandlers:
         _epi_s = epistemic_disjunction("s")
         _kind_expr_s = kind_coalesce_cypher("s")
         _kp_label = p.get("label") or op.get("label")
-        _kp_direction = p.get("direction") or op.get("direction")
+        _kp_raw_dir = p.get("direction") or op.get("direction")
+        _kp_dir_basis = p.get("direction_basis") or op.get("direction_basis")
+        _kp_direction = (
+            _kp_raw_dir if _kp_dir_basis not in ("semantics", "default") else None
+        )
         _kp_source_kind: str | None = None
         _kp_source_label: str | None = None
         for idx, src in enumerate(op.get("inputs") or []):
