@@ -2669,14 +2669,16 @@ def _collect_related_decisions(
         for prop in _layer_prop_arms(label):
             arms.append(
                 f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}})-[r:consideredIn|selectedIn]->(e:Event) "
+                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (n)-[r:consideredIn|selectedIn]->(e:Event) "
                 f"WHERE ({_DECISION_KIND_PREFILTER}) "
                 f"RETURN DISTINCT coalesce(e.id, e.eventId) AS did, {ev_map} AS props, "
                 "       collect(DISTINCT nid) AS via_ids"
             )
             arms.append(
                 f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}})-[r]-(o) "
+                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (n)-[r]-(o) "
                 "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
                 "'realises', 'serves'] "
                 "AND coalesce(o.is_operator, false) = false "
@@ -2690,7 +2692,8 @@ def _collect_related_decisions(
             )
             arms.append(
                 f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}})-[r]-(e:Event) "
+                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (n)-[r]-(e:Event) "
                 "WHERE type(r) IN ['addresses', 'dependsOn', 'produces', 'causes', "
                 "'realises', 'serves'] "
                 f"AND ({_DECISION_KIND_PREFILTER}) "
@@ -2699,7 +2702,8 @@ def _collect_related_decisions(
             )
             arms.append(
                 f"UNWIND ${param} AS nid "
-                f"MATCH (n:{label} {{{prop}: nid}})-[:INPUT]->(op:Point {{is_operator:true}})-[:IMPL|NAND]->(o) "
+                f"MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (n)-[:INPUT]->(op:Point {is_operator:true})-[:IMPL|NAND]->(o) "
                 "WHERE coalesce(op.status, 'live') = 'live' "
                 "AND coalesce(op.outdated, false) = false "
                 "AND coalesce(o.id, o.eventId, '') <> '' "
@@ -4631,7 +4635,8 @@ def _collect_owners_for_entities(
         param = _layer_id_param(label)
         for prop in _layer_prop_arms(label):
             dir_arms.append(
-                f"UNWIND ${param} AS eid MATCH (n:{label} {{{prop}: eid}})-[r]->(s:Subject) "
+                f"UNWIND ${param} AS eid MATCH (n:{label} {{{prop}: eid}}) WITH eid, n "
+                "MATCH (n)-[r]->(s:Subject) "
                 "WHERE type(r) <> 'INPUT' "
                 "AND coalesce(s.is_operator, false) = false "
                 "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
@@ -4640,8 +4645,8 @@ def _collect_owners_for_entities(
                 "coalesce(r.label, type(r)) AS pred, r.direction AS dir, null AS op_id"
             )
             op_arms.append(
-                f"UNWIND ${param} AS eid MATCH (n:{label} {{{prop}: eid}})"
-                "-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
+                f"UNWIND ${param} AS eid MATCH (n:{label} {{{prop}: eid}}) WITH eid, n "
+                "MATCH (n)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(s:Subject) "
                 "WHERE coalesce(op.status, 'live') = 'live' "
                 "AND coalesce(op.outdated, false) = false "
                 "AND r.idx >= 1 AND coalesce(s.is_operator, false) = false "
@@ -5799,7 +5804,8 @@ def _batch_work_children(
     # 1. Direct incoming: (child)-[r]->(parent) for addresses / partOf / partOfSprint / realises
     in_rows = g.ro_query(
         " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (c)-[r]->(p:{label} {{{prop}: pid}}) "
+            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+            "MATCH (c)-[r]->(p) "
             f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
             "AND coalesce(c.is_operator, false) = false "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
@@ -5820,7 +5826,8 @@ def _batch_work_children(
     # 2. Direct outgoing: (parent)-[r]->(child) for hasPart / decomposesInto / contains / dependsOn
     out_rows = g.ro_query(
         " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}})-[r]->(c) "
+            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+            "MATCH (p)-[r]->(c) "
             f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
             "AND coalesce(c.is_operator, false) = false "
             "AND NOT c:Concept AND NOT c:ConceptScheme AND NOT c:Tag AND NOT c:GraphEvent "
@@ -5841,8 +5848,8 @@ def _batch_work_children(
     # 3. Operator-mediated incoming: (child)-[:INPUT {idx:0}]->(op)-[r]->(parent)
     op_in_rows = g.ro_query(
         " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (c)-[:INPUT {{idx:0}}]->(op:Point {{is_operator:true}})"
-            f"-[r]->(p:{label} {{{prop}: pid}}) "
+            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+            "MATCH (c)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(p) "
             "WHERE coalesce(op.status, 'live') = 'live' "
             "AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -5866,8 +5873,8 @@ def _batch_work_children(
     # 4. Operator-mediated outgoing: (parent)-[:INPUT {idx:0}]->(op)-[r]->(child)
     op_out_rows = g.ro_query(
         " UNION ".join(_work_arms(lambda label, param, prop: (
-            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}})"
-            "-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
+            f"UNWIND ${param} AS pid MATCH (p:{label} {{{prop}: pid}}) WITH pid, p "
+            "MATCH (p)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(c) "
             "WHERE coalesce(op.status, 'live') = 'live' "
             "AND coalesce(op.outdated, false) = false "
             "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -6852,23 +6859,24 @@ def _batch_compute_spine_grounding(
         param = _layer_id_param(label)
         for prop in _layer_prop_arms(label):
             direct_arms.append(
-                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}})"
-                "-[:references|extractedFrom]->(s:Source) "
+                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (n)-[:references|extractedFrom]->(s:Source) "
                 f"RETURN DISTINCT nid AS nid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
             )
             direct_arms.append(
-                f"UNWIND ${param} AS nid MATCH (s:Source)-[:references]->"
-                f"(n:{label} {{{prop}: nid}}) "
+                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (s:Source)-[:references]->(n) "
                 f"RETURN DISTINCT nid AS nid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
             )
             claim_arms.append(
-                f"UNWIND ${param} AS nid MATCH (p:Point)"
-                f"-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n:{label} {{{prop}: nid}}) "
+                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
                 "MATCH (p)-[:references|extractedFrom]->(s:Source) "
                 f"RETURN DISTINCT nid AS nid, p.id AS pid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
             )
             nbr_arms.append(
-                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}})-[r]-(m) "
+                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+                "MATCH (n)-[r]-(m) "
                 "WHERE coalesce(m.id, m.eventId, m.url) IS NOT NULL "
                 "AND coalesce(m.id, m.eventId, m.url) <> nid "
                 "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
@@ -7330,7 +7338,8 @@ def business_spine_projection(
             param = _layer_id_param(label)
             for prop in _layer_prop_arms(label):
                 nbr_arms.append(
-                    f"UNWIND ${param} AS aid MATCH (a:{label} {{{prop}: aid}})-[r]-(b) "
+                    f"UNWIND ${param} AS aid MATCH (a:{label} {{{prop}: aid}}) WITH aid, a "
+                    "MATCH (a)-[r]-(b) "
                     "WHERE coalesce(b.id, b.eventId, b.url) IS NOT NULL "
                     f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                     "RETURN DISTINCT aid AS aid, coalesce(b.id, b.eventId, b.url) AS bid"
