@@ -2674,6 +2674,11 @@ class _EntityHandlers:
         # rejects in `sdk._sanitize_props` / mcp `_SERVER_MANAGED_PROPS` are
         # where a tenant is told no.
         "contains_session",
+        # #14691 Wave 2 PR-B: additive Event provenance source carrier
+        # (`(Source)-[:references]->(Event)` on both live write and replay,
+        # without triggering `_materialize_connector_source`'s edge sweep).
+        "provenance_source_url",
+        "provenance_source_kind",
         # #15707 axis 3: the recording audit trail is ENVELOPE metadata (beside
         # `actor_user_id`, which is not here because `#2600` scopes it to the
         # event payload). It must never become a node property: a per-node copy
@@ -7875,6 +7880,11 @@ class _EntityHandlers:
             materialized = self._materialize_connector_source(inner, eid)
             if _source_keys is not None and materialized is not None:
                 _source_keys.extend(materialized)
+            prov_materialized = self._materialize_provenance_source(
+                event, inner, eid, record_ts=event.get("ts"),
+            )
+            if _source_keys is not None and prov_materialized is not None:
+                _source_keys.extend(prov_materialized)
             return None
         # ── MEETING GUARD path (cycle-12/13/17/18; the ONLY guard consumer) ──
         _g_res = self._event_guarded_merge(inner, eid, props, guard_source_file)
@@ -8920,6 +8930,33 @@ class _EntityHandlers:
             "MATCH (n:Event {eventId: $eid})", {"eid": eid},
             inner, self._EVENT_HANDLED,
         )
+
+    def _materialize_provenance_source(
+        self,
+        event: dict,
+        inner: dict,
+        eid: str,
+        *,
+        record_ts: str | None = None,
+    ) -> tuple[str, str] | None:
+        """#14691 Wave 2 PR-B: additively wire ``(Source)-[:references]->(Event)``.
+
+        Unlike :meth:`_materialize_connector_source`, this helper never sweeps
+        or deletes existing ``(old:Source)-[:references]->(Event)`` edges, so
+        an Event referenced by multiple sessions or documents accumulates every
+        provenance edge cleanly on both live writes and replay.
+        """
+        raw_url = inner.get("provenance_source_url") or event.get("provenance_source_url")
+        if not isinstance(raw_url, str) or not raw_url.strip():
+            return None
+        raw_kind = inner.get("provenance_source_kind") or event.get("provenance_source_kind")
+        prov_kind = raw_kind.strip() if isinstance(raw_kind, str) and raw_kind.strip() else None
+        from tortoise.projection.edges import _mint_source_identity
+        src = _mint_source_identity(self.g, raw_url.strip(), prov_kind, now=record_ts)
+        if src is None:
+            return None
+        self.link_source_to_event(src.url, eid)
+        return (src.url, src.id)
 
     def _materialize_connector_source(self, inner: dict, eid: str) -> tuple[str, str] | None:
         """#388: materialize a Source and return its address and ID only on success.

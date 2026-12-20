@@ -221,6 +221,23 @@ def relation_rows(receipt: dict, pass_no: int | None = None) -> list[dict]:
     return rows
 
 
+def write_link_rows(receipt: dict, pass_no: int | None = None) -> list[dict]:
+    """Every structural/provenance link the capture receipt recorded."""
+    rows: list[dict] = []
+    for p in receipt.get("passes") or []:
+        if pass_no is not None and p.get("pass") != pass_no:
+            continue
+        for doc in p.get("documents") or []:
+            links = ((doc.get("result") or {}).get("write_links") or [])
+            if not isinstance(links, list):
+                continue
+            for edge in links:
+                if isinstance(edge, dict):
+                    rows.append({**edge, "pass": p.get("pass"),
+                                 "doc_id": doc.get("doc_id")})
+    return rows
+
+
 def points(receipt: dict, pass_no: int | None = None) -> list[dict]:
     rows: list[dict] = []
     for p in receipt.get("passes") or []:
@@ -597,8 +614,8 @@ def t3(receipt: dict, corpus: dict) -> dict:
     readback = load("readback.json")
     entities = readback.get("entities") or []
     linked_ids = {eid for eid in
-                  {x for row in relation_rows(receipt) for x in
-                   (row.get("src_id"), row.get("dst_id")) if x}}
+                  {x for row in (*relation_rows(receipt), *write_link_rows(receipt))
+                   for x in (row.get("src_id"), row.get("dst_id")) if x}}
     neighbours = readback.get("neighbours") or {}
 
     rows = []

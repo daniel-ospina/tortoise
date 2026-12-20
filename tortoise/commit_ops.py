@@ -393,7 +393,8 @@ def remap_conflict_point_refs(
 
 
 def apply_payload_operators(proj, sdk, operators: list, *,
-                            point_content_by_id=None) -> list[str]:
+                            point_content_by_id=None,
+                            written_links: list[dict[str, str]] | None = None) -> list[str]:
     """Apply Layer-1 payload operators with commit semantics (#1532 D3).
 
     IMPL/NAND first via ``sdk.create_operator`` (promote_source=False, #780);
@@ -513,6 +514,13 @@ def apply_payload_operators(proj, sdk, operators: list, *,
     """
     target_op_ids: dict[tuple, str] = {}
     created_ids: list[str] = []
+
+    def _record_link(src_id: str | None, dst_id: str | None, rel: str) -> None:
+        if written_links is None or not src_id or not dst_id or not rel:
+            return
+        entry = {"src_id": str(src_id), "dst_id": str(dst_id), "rel": str(rel)}
+        if entry not in written_links:
+            written_links.append(entry)
     for op in operators:
         op_type = _op_attr(op, "op_type")
         if op_type == "MITIGATES":
@@ -541,13 +549,17 @@ def apply_payload_operators(proj, sdk, operators: list, *,
             f"MATCH (o:Point {{is_operator:true, op_type:$t}})-"
             f"[:{_edge_type} {{idx:0}}]->(s) WHERE s.id = $src "
             f"MATCH (o)-[:{_edge_type} {{idx:1}}]->(d) WHERE d.id = $dst "
-            "RETURN count(*) LIMIT 1",
+            "RETURN o.id LIMIT 1",
             params={"t": op_type, "src": src, "dst": dst}).result_set
-        if _dup and _dup[0][0]:
+        if _dup:
             # Already bridged by an earlier commit/retry — a no-op. Do NOT
-            # record it in target_op_ids: the MITIGATES second pass falls
-            # back to its own Cypher probe and finds the pre-existing operator
-            # (whose ``mitigate_operator`` is itself idempotent).
+            # record it in target_op_ids or created_ids: the MITIGATES second
+            # pass falls back to its own Cypher probe and finds the pre-existing
+            # operator, and a provenance stamp must never claim a prior node.
+            _dup_id = _dup[0][0]
+            if _dup_id:
+                _record_link(_dup_id, src, _edge_type)
+                _record_link(_dup_id, dst, _edge_type)
             continue
         try:
             # #14924: a NAND the ARITHMETIC leg proved carries the constraint that
@@ -576,6 +588,8 @@ def apply_payload_operators(proj, sdk, operators: list, *,
             continue
         target_op_ids[(src, dst, op_type)] = result["id"]
         created_ids.append(result["id"])
+        _record_link(result["id"], src, _edge_type)
+        _record_link(result["id"], dst, _edge_type)
     for op in operators:
         if _op_attr(op, "op_type") != "MITIGATES":
             continue
@@ -640,6 +654,7 @@ def apply_payload_operators(proj, sdk, operators: list, *,
         try:
             sdk._mitigate_operator(op_id, reason=reason,
                                   strength=_op_attr(op, "strength") or 0.5)
+            _record_link(src, op_id, "MITIGATES")
         except UnaddressableClaimError as e:
             # #9754 (owner prescription, option 1): one unaddressable
             # mitigation is a PER-ITEM skip, not an abort. ``mitigate_operator``
