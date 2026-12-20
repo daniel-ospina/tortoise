@@ -817,9 +817,13 @@ class TestCaller4SdkCaptureMaster:
 
     @staticmethod
     def _sdk(tmp_path):
+        import uuid
+
         from tortoise.sdk import TortoiseSDK
-        return TortoiseSDK(db_path=str(tmp_path / "g14910.db"),
-                           namespace="test_g14910_master")
+        return TortoiseSDK(
+            db_path=str(tmp_path / "g14910.db"),
+            namespace=f"test_g14910_master_{uuid.uuid4().hex[:10]}",
+        )
 
     @staticmethod
     def _entity_kinds(sdk):

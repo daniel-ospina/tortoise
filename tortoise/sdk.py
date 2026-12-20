@@ -28197,11 +28197,12 @@ class TortoiseSDK:
         TORTOISE_SESSION_LLM_MOCK=1 offline seam (hosted e2e runs the seam
         with provider keys scrubbed, #1468).
 
-        #2031: ``master`` is the optional pre-compiled master list — the
-        hosted capture passes the tenant-scoped master
-        (``build_master_list(sdk)`` — the tenant-scoped SDK) so tenant pack kinds reach the
-        prompts and write gates; None → the default master (self-host
-        unchanged, byte-identical).
+        #2031/#14910: ``master`` is the optional pre-compiled master list —
+        both the hosted capture and the SDK v2 doors (``_capture_session`` and
+        ``_commit_session_v2``) pass the graph-gated master
+        (``build_master_list(self)``) so only active pack kinds reach the
+        prompts and write gates; ``master=None`` keeps the ungated default
+        master for direct callers and unconfigured graphs.
 
         #14936: ``extract_mode`` / ``piece_chars`` are the DOCUMENT front, threaded
         straight through to ``extract_session_v2`` — ``"session"`` (the default)
