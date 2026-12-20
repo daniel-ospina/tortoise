@@ -7,7 +7,7 @@ subjects.team: epistemic-team
 aboutSubjects: ci-runner-pool, ci-headroom-guards
 aboutObjects: tortoise, tools/install-ci-runner-x64.sh, scripts/ci_runner_gate.sh
 created: 2026-10-22
-updated: 2026-12-16
+updated: 2026-12-20
 ---
 
 # x86_64 CI runners — the fallback pool's second architecture
@@ -942,7 +942,7 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
    under `pool-split`, `test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)` and `(n)` name `[self-hosted, self-hosted-x64]`,
    so a pool outage or a contended box holds those required checks **pending** rather than answering
    them from GitHub-hosted — the exact trade the "any POOL-ONLY label" rule refuses, taken
-   deliberately for those seven rows and nowhere else. ⛔ It is LIVE in this repo: see the EOF record.
+   deliberately for those seven rows and nowhere else. ⛔ Restored to hosted-only 2026-12-20: see the EOF record.
 5. **Two housekeeping jobs are POOL-ONLY pins too (#13596).** `closes-coherence` and `redis-guard`
    now name `[self-hosted, self-hosted-x64]` — neither is a required context, and both carry their
    own `OVERRIDES:` record with the three failure modes and the idling measurement (`→ Residual: the
@@ -1045,7 +1045,7 @@ now forbids the job-scope form, so "put it back on the job" is a red check, not 
 **OVERRIDES:** the "any POOL-ONLY label" rule recorded above — `pool-split` names
 `[self-hosted, self-hosted-x64]` on the odd rows (`test (b)`, `(d)`, `(f)`, `(h)`, `(j)`, `(l)`, `(n)`), because a mode
 whose odd rows still raced for a hosted label would not route at all; the departure is OPT-IN, off as a
-DEFAULT — ⛔ but ENGAGED here (`CI_SHARD_ROUTING=pool-split`, 2026-11-18), so its cost is LIVE; EOF record.
+DEFAULT — ⛔ engaged 2026-11-18..2026-12-20 (restored to hosted-only; when engaged its cost is LIVE); EOF record.
 
 Label matching is cumulative — a runner must carry EVERY label named in `runs-on` — so the pair
 `[self-hosted, self-hosted-x64]` matches only these x64 runners, which carry both; a bare
@@ -1526,7 +1526,7 @@ Knobs (all validated at startup; a value systemd would silently drop is REFUSED)
 (30s), `CI_RUNNER_START_LIMIT_INTERVAL` (1h), `CI_RUNNER_START_LIMIT_BURST` (20),
 `CI_RUNNER_MEM_MAX_FACTOR` (4).
 
-## Measured 2026-11-27 — `pool-split` is LIVE, and #10237's ask-1 capability list is discharged
+## Measured 2026-11-27 — `pool-split` was LIVE then (restored to hosted-only 2026-12-20), and #10237's ask-1 capability list is discharged
 
 Appended at EOF on purpose: this page's cited `:NNN` references are read by name, so the corrections
 in the body above keep their line count and any NEW record lands here.
@@ -1608,11 +1608,11 @@ regression #6135/#6145 exists to prevent. The leg names its own class and its ow
 attributable rather than silent; what it is not is free, because the rail merges with `--admin` and
 any red on the PR's tree blocks that head until it is re-run.
 
-⚠️ **The live engagement is itself an unrecorded adoption, and this page does not ratify it.** The only
+⚠️ **The 2026-11-18 engagement was itself an unrecorded adoption (restored to hosted-only 2026-12-20), and this page does not ratify it.** The only
 recorded decision on this departure is #6897 (2026-10-30): *"Making the pool a primary class for those
 legs is still **this issue's decision** … it is not a side effect of #10186, which ships the split off."*
-The variable measured above (`CI_SHARD_ROUTING=pool-split`, 2026-11-18) **is** that adoption already
-running in production, and the 28 m kill recorded in this section is #6897's own precondition — "a pool
+The variable measured above (`CI_SHARD_ROUTING=pool-split`, 2026-11-18) **was** that adoption already
+running in production at that measurement, and the 28 m kill recorded in this section is #6897's own precondition — "a pool
 job wall within ~1.2× hosted on these rows" — coming out unmet. So the engagement is a state this page
 *records* because it is live and its cost is real; the decision that would authorise it belongs to issue #6897, and the measurement is relayed there
 (2026-11-27) rather than assumed here.
@@ -1629,8 +1629,8 @@ self-hosted-x64]`, a class with no GitHub-hosted half. Two defects, both fixed:
   variable set 2026-11-18 was never authorised on `#6897`. Restoring the
   recorded default is `hosted-only`; measured 2026-12-20 the repo variable now
   reads `hosted-only`, so every required fast row keeps `ubuntu-latest`
-  (GitHub-hosted or the fallback pool) and the required aggregate can always be
-  answered.
+  (GitHub-hosted or the fallback pool) with a hosted half that can answer the
+  check — unlike a pool-only pin, which can only wait for the pool.
 - **Split mode also had a max-parallel window deadlock independent of pool
   state.** GitHub admits the first `strategy.max-parallel` rows of the emitted
   matrix; a pool-only leg waiting for a runner still holds its slot (measured
@@ -1641,3 +1641,7 @@ self-hosted-x64]`, a class with no GitHub-hosted half. Two defects, both fixed:
   re-enabled split can delay only its own pool rows and never the hosted half.
   The default emission is unchanged and the split remains opt-in and off; this
   does not reopen `#6897`'s decision.
+
+Correction to the dated 2026-11-27 record above: its sentence "which is why '4 of 9'
+above reads '5 of 12'" is superseded by this record — the page now reads 7 of 16
+(7 pool rows of 16 required legs).

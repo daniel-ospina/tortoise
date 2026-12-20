@@ -8938,10 +8938,22 @@ def _shard_manifest(count: int, heavy: dict[str, float] | None = None,
     return m
 
 
-def test_every_file_rides_exactly_one_shard_at_s_greater_than_two():
+def test_every_file_rides_exactly_one_shard_at_s_greater_than_two(monkeypatch):
     """#6135 verification: a generated matrix with S>2 covers every selected
-    file EXACTLY once (set-equality against the selector's own pool)."""
-    from tools.ci_selection import fast_pool, push_legs
+    file EXACTLY once (set-equality against the selector's own pool).
+
+    ⛔ `CI_SHARD_ROUTING` is CLEARED here: the documented `pool-split` opt-in
+    reorders the emitted rows (hosted before pool), so reading the ambient lever
+    would find this untouched suite red on an operator's box (#15293)."""
+    from tools.ci_selection import (
+        FOLD_RUNNER_ENV,
+        PR_LABELS_ENV,
+        SHARD_ROUTING_ENV,
+        fast_pool,
+        push_legs,
+    )
+    for name in (SHARD_ROUTING_ENV, FOLD_RUNNER_ENV, PR_LABELS_ENV):
+        monkeypatch.delenv(name, raising=False)
     m = _shard_manifest(5)
     legs = push_legs(m)
     assert len(legs["shards"]) == 5
@@ -14629,8 +14641,10 @@ def test_pool_split_emits_the_hosted_rows_before_the_pool_only_rows(monkeypatch)
         f"a hosted row appeared after the pool rows began: {runners}")
     assert sorted(r["half"] for r in split) == sorted(s["name"] for s in shards), (
         "reordering must not change the shard set")
-    assert [r["half"] for r in split if r["canary_producer"]] == [shards[-1]["name"]], (
-        "the canary producer row must survive the reorder")
+    producer_at = [i for i, r in enumerate(split) if r["canary_producer"]]
+    assert len(producer_at) == 1 and producer_at[0] < first_pool, (
+        "the canary producer row must be emitted among the hosted rows, ahead of "
+        f"every pool-only row (first pool at {first_pool}): {producer_at}")
 
 
 def test_runner_routing_is_positional_and_the_last_shard_is_always_on_the_hosted_label():

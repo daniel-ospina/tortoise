@@ -7089,6 +7089,10 @@ def fast_matrix_include(shards: list[dict], routing: str | None = None) -> dict:
     including `routing=None`, which reads `CI_SHARD_ROUTING` from the
     environment) gives EVERY row `SHARD_RUNNER_HOSTED` — main's label, main's
     behaviour. See the block above the constants for why the default is off.
+    ⛔ Under `pool-split`, `include` is NO LONGER in `shards` order: hosted-label
+    rows are emitted before pool-only rows (#15293), so consumers must NOT pair
+    `include[i]` with `shards[i]` by index — match by `half` (`--emit-push-matrix`
+    and `--split` publish both lists in one object).
     """
     mode = resolve_shard_routing(
         os.environ.get(SHARD_ROUTING_ENV) if routing is None else routing)
