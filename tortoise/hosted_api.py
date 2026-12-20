@@ -2817,6 +2817,18 @@ def _note_webhook_overload(exc: BaseException, log, where: str) -> bool:
     return True
 
 
+def _note_capture_intake_overload(exc: BaseException, where: str) -> bool:
+    """Record a FalkorDB pending-queue overload hit by capture intake."""
+    if not is_falkor_pending_overload(exc):
+        return False
+    delay = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.note_overload()
+    _logger.warning(
+        "capture intake %s deferred: FalkorDB pending-query overload "
+        "(Max pending queries exceeded) — transient server queue saturation, "
+        "not corruption; backing off %.0fs", where, delay)
+    return True
+
+
 #: How many CONSECUTIVE claim faults a drain absorbs before it ENDS.
 #: ⛔ BOUNDED ON PURPOSE (#14707 review P3): the claim arm used to `continue` on
 #: every store fault forever, so a permanently unreadable store left one immortal
@@ -3886,7 +3898,8 @@ def _capture_intake_enrol_sync() -> int:
         try:
             sdk = _capture_intake_open_sdk(recovered)
             ids = _capture_intake_for_proj(sdk._get_proj()).store.item_ids()
-        except Exception:  # noqa: BLE001, RUF100 - retried on the next pass
+        except Exception as exc:  # noqa: BLE001, RUF100 - retried next pass
+            _note_capture_intake_overload(exc, f"enrolment read ({org_id})")
             _logger.exception(
                 "capture intake enrolment: could not read the index for %s "
                 "(graph %r) — this pass enrols nothing for it", org_id, graph)
@@ -3921,7 +3934,10 @@ def _capture_intake_enrol_sync() -> int:
             for row in rows:
                 store.put_row(row)
                 total += 1
-        except Exception:  # noqa: BLE001, RUF100 - one tenant must not end the pass
+        except Exception as exc:  # noqa: BLE001, RUF100 - one tenant must not end the pass
+            if _note_capture_intake_overload(
+                    exc, f"enrolment write ({org_id})"):
+                return total
             _logger.exception(
                 "capture intake enrolment failed for %s (graph %r) — the bodies "
                 "stay on disk and the next pass retries them", org_id, graph)
@@ -3961,7 +3977,8 @@ async def _capture_intake_enrol() -> int:
     """Enrol off the event loop: it lists a directory tree and opens SDKs."""
     try:
         return await asyncio.to_thread(_capture_intake_enrol_sync)
-    except Exception:  # noqa: BLE001, RUF100 - recovery is best-effort by contract
+    except Exception as exc:  # noqa: BLE001, RUF100 - recovery is best-effort by contract
+        _note_capture_intake_overload(exc, "enrolment pass")
         _logger.exception("capture intake enrolment pass failed")
         return 0
 
@@ -4166,13 +4183,7 @@ async def _capture_intake_drain_body(
                 functools.partial(_capture_intake_claim_sync, org),
                 op="capture_intake.claim")
         except (_IntakeStoreUnavailable, HTTPException) as exc:
-            if is_falkor_pending_overload(exc):
-                delay = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.note_overload()
-                _logger.warning(
-                    "capture intake claim (%s) deferred: FalkorDB pending-query "
-                    "overload (Max pending queries exceeded) — transient server "
-                    "queue saturation, not corruption; backing off %.0fs",
-                    key, delay)
+            if _note_capture_intake_overload(exc, f"claim ({key})"):
                 return
             claim_faults += 1
             _logger.warning("capture intake claim failed (%s, %s/%s): %s",
@@ -8901,6 +8912,8 @@ async def _webhook_retry_sweep_pass() -> dict:
             return summary
         _log.warning("webhook retry sweep: enumeration failed: %s", redact_error(e))
         return summary
+    if not _WEBHOOK_OVERLOAD_BACKOFF.active():
+        _WEBHOOK_OVERLOAD_BACKOFF.clear()
     fresh = [t for t in targets
              if t["graph_name"] not in _WEBHOOK_SWEEP_INFLIGHT]
     summary["targets"] = len(fresh)
@@ -8936,8 +8949,6 @@ async def _webhook_retry_sweep_pass() -> dict:
             continue
         summary["delivered"] += int(row.get("delivered") or 0)
         summary["failed"] += int(row.get("failed") or 0)
-    if not _WEBHOOK_OVERLOAD_BACKOFF.active():
-        _WEBHOOK_OVERLOAD_BACKOFF.clear()
     if summary["delivered"] or summary["failed"] or summary["skipped"]:
         _log.info("webhook retry sweep %s", summary)
     return summary

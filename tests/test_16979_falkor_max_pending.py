@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from types import SimpleNamespace
 
 import pytest
 from redis.exceptions import ResponseError
 
+from tortoise import capture_intake as ci
 from tortoise import hosted_api as ha
 from tortoise.capture_intake import IntakeStoreUnavailable
 from tortoise.projection import (
@@ -152,6 +154,23 @@ def test_embedded_queries_are_left_without_injected_timeout(monkeypatch):
     assert all(t is None for _verb, t in graph._g.calls), graph._g.calls
 
 
+
+@pytest.mark.parametrize("raw", ["none", "off", "0"])
+def test_server_query_timeout_knob_opt_out(monkeypatch, raw):
+    monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", raw)
+    graph = _handle_proj(embedded=False)
+    graph.query("RETURN 1")
+    assert graph._g.calls[0][1] is None
+
+
+@pytest.mark.parametrize("raw", ["bogus", "inf", "999999"])
+def test_server_query_timeout_knob_fails_loud(monkeypatch, raw):
+    monkeypatch.setenv("TORTOISE_FALKOR_QUERY_TIMEOUT_MS", raw)
+    graph = _handle_proj(embedded=False)
+    with pytest.raises(ValueError, match="TORTOISE_FALKOR_QUERY_TIMEOUT_MS"):
+        graph.query("RETURN 1")
+
+
 # ── 3. background sweepers back off on overload ───────────────────────────
 
 def test_webhook_sweep_circuit_breaker_skips_after_overload(monkeypatch, caplog):
@@ -211,3 +230,53 @@ def test_capture_intake_claim_backs_off_on_overload(monkeypatch, caplog):
     assert claim_calls == [1], "the breaker did not skip the second claim"
     assert any("pending-query overload" in rec.message
                for rec in caplog.records), caplog.text
+
+
+def test_capture_intake_enrolment_overload_trips_breaker(monkeypatch, tmp_path):
+    root = tmp_path / "staging"
+    path, _sha = ci.stage_body(
+        str(root), item_id="ci_0000000000011_aaaaaaaaaaaa",
+        org_id="org_1", graph="org_1_g_1111111111111111",
+        session_id="s1", enqueued_at=1000.0,
+        payload={"conversation": [{"role": "user", "content": "hi"}]},
+        graph_id="g_1111111111111111")
+    os.utime(path, (1000.0, 1000.0))
+
+    monkeypatch.setattr(ha, "_capture_intake_stage_root", lambda: str(root))
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TENANTS", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_GENERATION", {})
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", ci.IntakeCounters())
+
+    def _open(org):
+        raise IntakeStoreUnavailable(
+            "capture intake store unavailable: Max pending queries exceeded"
+        ) from ResponseError("Max pending queries exceeded")
+
+    monkeypatch.setattr(ha, "_capture_intake_open_sdk", _open)
+
+    assert ha._capture_intake_enrol_sync() == 0
+    assert ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active() is True
+
+
+def test_capture_intake_sweep_skips_while_overload_breaker_active(monkeypatch):
+    calls: list[int] = []
+
+    async def _enrol():
+        calls.append(1)
+        return 0
+
+    sleeps = {"n": 0}
+
+    async def _sleep(_interval):
+        sleeps["n"] += 1
+        if sleeps["n"] == 1:
+            return None
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(ha, "_capture_intake_enrol", _enrol)
+    monkeypatch.setattr(ha.asyncio, "sleep", _sleep)
+    ha._CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.note_overload()
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(ha._capture_intake_sweep(60.0))
+    assert calls == [], "the sweep ran enrolment while the overload breaker was active"
