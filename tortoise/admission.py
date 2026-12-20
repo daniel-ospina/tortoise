@@ -110,6 +110,8 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .spine_kind_hygiene import apply_spine_kind_hygiene
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
@@ -1498,6 +1500,8 @@ def _stats_skeleton(rows: int, points: int, events: int) -> dict:
         # into `demoted`'s total without its own name.
         "ungrounded_entity": 0, "minutiae_entity": 0,
         "claim_shaped_entity": 0,
+        "bare_kind_echo": 0, "bare_ticket_ref": 0,
+        "deictic_session_phrase": 0, "reclassified_code_symbol": 0,
         "points": points, "points_admitted": 0, "points_demoted": 0,
         "ungrounded_quote": 0, "standalone_minutiae_points": 0,
         "standalone_minutiae_events": 0,
@@ -1682,6 +1686,7 @@ def admission_test(
     edus: Sequence[Mapping] | None = None,
     alias_origins: Mapping[str, Sequence[str]] | None = None,
     transcript_in_prompt: bool = True,
+    installed_namespaces: object = None,
 ) -> dict:
     """Run the admission test over one batch.
 
@@ -1771,8 +1776,21 @@ def admission_test(
     admitted: list[Mapping] = []
     demoted_entities: list[tuple[Mapping, str, str]] = []
     declared_count = 0
+    hygiene_touched = 0
     _core_kinds = _core_concept_kinds()
     for entity in rows:
+        hygiene_action, hygiene_kind, hygiene_reason = apply_spine_kind_hygiene(
+            entity.get("name"), entity.get("kind"),
+            installed_namespaces=installed_namespaces)
+        if hygiene_action == "drop":
+            demoted_entities.append((entity, hygiene_reason, hygiene_reason))
+            stats[hygiene_reason] = stats.get(hygiene_reason, 0) + 1
+            hygiene_touched += 1
+            continue
+        if hygiene_action == "reclassify":
+            entity = {**entity, "kind": hygiene_kind}
+            stats["reclassified_code_symbol"] += 1
+            hygiene_touched += 1
         kind_verdict = classify_kind(entity.get("kind"), universe)
         if kind_verdict != DECLARED:
             demoted_entities.append((entity, kind_verdict, kind_verdict))
@@ -1814,7 +1832,7 @@ def admission_test(
                 continue
         admitted.append(entity)
 
-    if declared_count == 0:
+    if declared_count == 0 and not hygiene_touched:
         # ⛔ THE PREMISE IS ABSENT FOR THE ENTITY LAYER: not one entity in this
         # batch types into a declared kind. Either the vocabulary did not load
         # or the whole batch is untyped, and from here the two are
@@ -1902,6 +1920,7 @@ def admit_entities(
     edus: Sequence[Mapping] | None = None,
     alias_origins: Mapping[str, Sequence[str]] | None = None,
     transcript_in_prompt: bool = True,
+    installed_namespaces: object = None,
 ) -> dict:
     """Stage 4's entry point: the test, plus the entity list to materialise.
 
@@ -1915,6 +1934,7 @@ def admit_entities(
     """
     result = admission_test(
         embed_list, universe=universe, source=source, edus=edus,
-        alias_origins=alias_origins, transcript_in_prompt=transcript_in_prompt)
+        alias_origins=alias_origins, transcript_in_prompt=transcript_in_prompt,
+        installed_namespaces=installed_namespaces)
     result["entities"] = result["admitted"]
     return result
