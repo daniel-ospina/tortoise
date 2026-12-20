@@ -601,7 +601,11 @@ class TestDoors:
     `_create_edge`, which is also what `ingest`'s connection writer reaches.
     """
 
-    def test_the_plain_edge_door_reports_an_undeclared_pair_and_WRITES(self, sdk):
+    def test_the_plain_edge_door_reports_an_undeclared_pair_and_WRITES(self, sdk, monkeypatch):
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
+        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
         api = _obj(sdk, "API", "dev:api")
         db = _obj(sdk, "DB", "dev:database")
         epic = _obj(sdk, "Epic", "dev:epic")
@@ -625,7 +629,11 @@ class TestDoors:
         # and the edge really is in the graph
         assert _edge_exists(sdk, epic, issue, "dependsOn")
 
-    def test_the_plain_edge_door_reports_reversal_distinctly(self, sdk):
+    def test_the_plain_edge_door_reports_reversal_distinctly(self, sdk, monkeypatch):
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
+        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
         api = _obj(sdk, "API", "dev:api")
         db = _obj(sdk, "DB", "dev:database")
         out = sdk.link_entities("dependsOn", db, api)
@@ -916,7 +924,11 @@ class TestAReportedTargetIsAttributable:
     there they could not be attributed to the target they are about.
     """
 
-    def test_every_reported_target_carries_its_own_id(self, sdk):
+    def test_every_reported_target_carries_its_own_id(self, sdk, monkeypatch):
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
+        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
         epic = _obj(sdk, "Epic", "dev:epic")
         issue = _obj(sdk, "Issue", "dev:issue")
         db = _obj(sdk, "DB", "dev:database")
@@ -1066,7 +1078,7 @@ class TestIngestCarriesTheReport:
             "absent, not null: §3.3 assigns `null` no meaning, and every other "
             f"surface in this leg omits — got {result.get('relation_declaration')!r}")
 
-    def test_the_RELATION_route_reports_too(self, sdk):
+    def test_the_RELATION_route_reports_too(self, sdk, monkeypatch):
         """Round-3 review F1 — `{"relation": …}` is a connect door as well.
 
         That connection is written through the projection primitive, so it
@@ -1076,6 +1088,10 @@ class TestIngestCarriesTheReport:
         with the shipped catalogs — the exact fail-silent class #14263 exists
         for.
         """
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
+        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
         out = sdk._ingest(_relation_bundle("hasPart"))
         assert out["relation_declarations"], (
             "the relation route wrote the edge and reported NOTHING — the "
@@ -1094,7 +1110,7 @@ class TestIngestCarriesTheReport:
                            if r["section"] == "connections")["result"]
         assert conn_result["relation_declaration"]["outcome"] == UNDECLARED_PAIR
 
-    def test_the_ids_descriptor_keeps_its_documented_shape(self, sdk):
+    def test_the_ids_descriptor_keeps_its_documented_shape(self, sdk, monkeypatch):
         """Round-4 review F2 — the report must not leak into `ids`.
 
         `_carry_relation_declaration` mutates the connection's result dict IN
@@ -1104,6 +1120,10 @@ class TestIngestCarriesTheReport:
         key the envelope reserves for key-prefixed strings. The direct route
         keeps its report out of `ids` for exactly this reason.
         """
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
+        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
         out = sdk._ingest(_relation_bundle("hasPart"))
         descriptor = out["ids"]["connections"][0]
         assert set(descriptor) == {"relation", "from", "to", "deduped"}, (
@@ -1359,8 +1379,12 @@ class TestTheJudgedPairFollowsTheDeclaredDirection:
         out = sdk._create_operator("IMPL", api, [db], label="dependsOn")
         assert "relation_declaration" not in out
 
-    def test_the_wrong_way_round_is_still_REPORTED(self, sdk):
+    def test_the_wrong_way_round_is_still_REPORTED(self, sdk, monkeypatch):
         """The pin must not become "never report again": a real reversal is."""
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
+        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
         api = _obj(sdk, "API", "dev:api")
         db = _obj(sdk, "DB", "dev:database")
         # forward declaration on the reversed pair -> the pack declares the
@@ -1436,6 +1460,10 @@ class TestCostAndSurface:
         """
         import tortoise.embeddings as embeddings_mod
         import tortoise.extractor_v2 as ext
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934 default block; test exercises warn-mode report.
+        monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
 
         def _no_model(*_a, **_kw):  # pragma: no cover - only fires on failure
             raise AssertionError("the relation-pair guard issued a model call")

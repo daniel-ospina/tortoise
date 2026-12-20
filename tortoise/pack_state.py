@@ -483,6 +483,7 @@ def ensure_tenant_packs(sdk: TortoiseSDK, *, starter: list[str] | tuple[str, ...
             log.warning(
                 "pack_state: activation of %r failed — skipped (best-effort, "
                 "self-heals on next introspection): %s", ns, e)
+    _invalidate_sdk_pack_cache(sdk)
     return activated
 
 
@@ -954,6 +955,37 @@ def _bump_selection(g, *, expected: int, revision: int,
     return bool(rows)
 
 
+def _invalidate_sdk_pack_cache(sdk: TortoiseSDK) -> None:
+    """Invalidate the cached ``:PackInstall`` namespace set on *sdk*'s projection."""
+    proj = getattr(sdk, "_proj", None)
+    fn = getattr(proj, "invalidate_pack_namespace_cache", None)
+    if callable(fn):
+        fn()
+
+
+def installed_pack_namespaces_for_graph(g) -> frozenset[str] | None:
+    """Lightweight ``:PackInstall`` + ``:PackSelection``-only namespace set (#11656).
+
+    Matches ``resolved_pack_set_for_graph``'s tri-state semantics WITHOUT the
+    O(nodes) ``graph_kind_namespaces(g)`` scan (so write-path gates never walk
+    every node in the graph):
+    - no ``:PackInstall`` rows and no ``:PackSelection`` node → ``None``
+    - ``:PackInstall`` rows without selection marker → all recorded namespaces
+    - ``:PackSelection`` marker present → active recorded namespaces only
+      (``frozenset()`` expresses a deliberate empty set)
+    """
+    rows = _read_installs(g)
+    selection = _read_selection(g)
+    if not rows and selection is None:
+        return None
+    if selection is None:
+        return frozenset(ns for ns, _v, _status, _src, _at in rows if ns)
+    return frozenset(
+        ns for ns, _v, status, _src, _at in rows
+        if ns and (status or PACK_STATUS_ACTIVE) == PACK_STATUS_ACTIVE
+    )
+
+
 def resolved_pack_set_for_graph(g) -> ResolvedPackSet:
     """#2728/#5475 — the read core over ``:PackInstall`` + selection, for a GRAPH.
 
@@ -1164,6 +1196,7 @@ def set_graph_packs(sdk: TortoiseSDK, *,
                             "now": now, "by": updated_by},
                 )
 
+    _invalidate_sdk_pack_cache(sdk)
     return resolved_pack_set(sdk, graph_name=graph_name)
 
 

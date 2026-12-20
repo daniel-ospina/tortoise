@@ -148,7 +148,7 @@ def _hub_with_non_point_peers(sdk):
     team = _subject(sdk, "the on-call team")
     cause = _point(sdk, "the outage was caused by a bad deploy")
 
-    sdk._create_operator("IMPL", hub, [svc_a], label="addresses")
+    sdk._create_operator("IMPL", hub, [svc_a], label="related")
     sdk._create_operator("NAND", hub, [cause])
     sdk._create_operator("composedOf", hub, [svc_b, team])
     return hub, {"svc_a": svc_a, "svc_b": svc_b, "team": team, "cause": cause}

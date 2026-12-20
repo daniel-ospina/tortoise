@@ -1,6 +1,7 @@
 """Task 1 tests (#15703): core auth-free sense-making read projections."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from operator import methodcaller
@@ -96,7 +97,7 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
 
         from tortoise.projection import _GuardedGraph
 
-        write_markers = ("CREATE ", "MERGE ", "SET ", "DELETE ", "DETACH ", "REMOVE ")
+        write_marker_re = re.compile(r"(?<![.\w])(?:CREATE|MERGE|SET|DELETE|DETACH|REMOVE)\s")
         orig_ro_query = _GuardedGraph.ro_query
 
         def _forbid_query(self, cypher, *a, **kw):
@@ -104,7 +105,7 @@ def test_read_projections_work_when_write_query_is_disabled(sdk_factory, monkeyp
 
         def _guarded_ro(self, cypher, *a, **kw):
             upper = str(cypher).upper()
-            if any(m in upper for m in write_markers):
+            if write_marker_re.search(upper):
                 raise AssertionError(f"read projection attempted a write: {str(cypher)[:80]}")
             return orig_ro_query(self, cypher, *a, **kw)
 
@@ -148,7 +149,7 @@ def test_goal_cascade_projection_zoom_measurement_cycle_skos_and_decisions(sdk_f
         sdk.link_entities("addresses", init_a, goal, direction="->")
         sdk.link_entities("IMPL", init_b, goal, operator=True, label="addresses", direction="->")
         sdk.link_entities("hasPart", init_a, sub_task)
-        dep_child = sdk.create_entity("object", "Depends-on deploy step", objectKind="dev:issue")["node"]["id"]
+        dep_child = sdk.create_entity("object", "Depends-on deploy step", objectKind="core:budget")["node"]["id"]
         sdk.link_entities("dependsOn", init_a, dep_child)
         sdk.link_entities("addresses", draft_init, goal, direction="->")
         sdk.link_entities("related", goal, related_obj)

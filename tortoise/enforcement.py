@@ -68,12 +68,14 @@ def resolve_enforcement(
     kind: str | None = None,
     relation: str | None = None,
     chain_id: str | None = None,
+    installed_namespaces: frozenset[str] | None = None,
 ) -> str:
     """Resolve the enforcement level for a kind / relation / chain.
 
     Consumes ``PackManifest.enforcement_for*`` (pack_registry) — the ladder
     is no longer dead config — and falls back to ``warn`` (governance D1).
-    ``block`` resolves but callers treat it as reserved (out of scope).
+    When *installed_namespaces* is supplied (not ``None``), only packs in
+    that set may decide enforcement (#11656 Pin 16).
     """
     from tortoise.domain_loader import _get_registry
 
@@ -84,6 +86,11 @@ def resolve_enforcement(
     # wins (an agent-ops `rule: retry` must not be downgraded by another
     # pack's warn default).
     _SEV = {"warn": 0, "retry": 1, "block": 2}
+    _installed_low = (
+        {str(ns).lower() for ns in installed_namespaces}
+        if installed_namespaces is not None
+        else None
+    )
     # Namespaced kind (ns:local — the classifier index form, #2030):
     # resolve the LOCAL name against THE declaring pack, EXCLUSIVELY
     # (namespace-scoped like KindIndex.near_misses but stricter — no
@@ -128,12 +135,16 @@ def resolve_enforcement(
                 return "warn"  # `core:`-prefixed, but not a core kind — hard-warn
             kind = local  # core kind: fold to its bare name below
         else:
+            if _installed_low is not None and ns.lower() not in _installed_low:
+                return "warn"
             lv = pack.enforcement_for(local)
             return lv if lv in VALID_LEVELS else "warn"
     # Bare kind / relation / chain — the cross-pack max-severity scan.
     best = "warn"
     best_sev = 0
     for pack in reg.packs.values():
+        if _installed_low is not None and pack.namespace.lower() not in _installed_low:
+            continue
         if kind is not None:
             lv = pack.enforcement_for(kind)
         elif relation is not None:

@@ -90,7 +90,7 @@ def _full_bundle():
             {"ref": "c1", "from": "p1", "to": "p2", "operator": "IMPL",
              "reify": True},
             # Structural edge (stays plain)
-            {"ref": "c2", "from": "s1", "to": "p1", "relation": "authoredBy"},
+            {"ref": "c2", "from": "p1", "to": "s1", "relation": "authoredBy"},
             # Point → Source provenance
             {"ref": "c3", "from": "p1", "to": "src1", "relation": "extractedFrom"},
         ],
@@ -137,7 +137,7 @@ class TestIngestFullBundle:
         s1 = res["ids"]["entities"][0]
         assert _count(
             sdk,
-            "MATCH (s:Subject {id:$sid})-[:authoredBy]->(p:Point {id:$pid}) RETURN count(*)",
+            "MATCH (p:Point {id:$pid})-[:authoredBy]->(s:Subject {id:$sid}) RETURN count(*)",
             {"sid": s1, "pid": p1},
         ) == 1
 
@@ -864,10 +864,10 @@ class TestLocalRefs:
             {"a": p1, "b": p2},
         ) == 1
 
-        # authoredBy wired subject → point
+        # authoredBy wired point → subject
         assert _count(
             sdk,
-            "MATCH (s:Subject {id:$sid})-[:authoredBy]->(p:Point {id:$pid}) RETURN count(*)",
+            "MATCH (p:Point {id:$pid})-[:authoredBy]->(s:Subject {id:$sid}) RETURN count(*)",
             {"sid": s1, "pid": p1},
         ) == 1
 
