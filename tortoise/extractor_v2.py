@@ -750,40 +750,34 @@ def _pack_relations_text(master: dict | None = None) -> str:
                 doc_kinds_norm.add(dk_s.casefold())
                 doc_kinds_norm.add(f"{ns_all}:{dk_s}".casefold())
 
-    def _endpoint_allowed(ep: str) -> bool:
-        if gate is None:
-            return True
-        if ":" not in ep:
-            return True
-        ep_ns = ep.split(":", 1)[0]
-        return ep_ns == "core" or f"{ep_ns}:" in gate
+    from tortoise.kind_pair_binding import relations_for_namespaces
 
+    bound_ns = (
+        frozenset(g.rstrip(":") for g in gate)
+        if gate is not None else None
+    )
     by_pack: dict[str, list[str]] = {}
     seen: set[tuple[str, str, str, str]] = set()
-    for ns, pack in reg.packs.items():
-        if gate is not None and f"{ns}:" not in gate:
+    for row in relations_for_namespaces(reg, bound_ns):
+        ns = str(row.get("pack") or "")
+        if not ns or ns == "core":
             continue
-        for row in (getattr(pack, "relations", None) or ()):
-            if not isinstance(row, dict):
-                continue
-            if row.get("declarationOnly"):
-                continue
-            pred = str(row.get("predicate") or "").strip()
-            fk = str(row.get("fromKind") or row.get("from_kind") or "").strip()
-            tk = str(row.get("toKind") or row.get("to_kind") or "").strip()
-            if not (pred and fk and tk):
-                continue
-            if pred in SEMANTICS_VALUES:
-                continue
-            if not (_endpoint_allowed(fk) and _endpoint_allowed(tk)):
-                continue
-            if fk.casefold() in doc_kinds_norm or tk.casefold() in doc_kinds_norm:
-                continue
-            sig = (ns, pred, fk, tk)
-            if sig in seen:
-                continue
-            seen.add(sig)
-            by_pack.setdefault(ns, []).append(f"{pred}({fk}->{tk})")
+        if row.get("declarationOnly"):
+            continue
+        pred = str(row.get("predicate") or "").strip()
+        fk = str(row.get("fromKind") or row.get("from_kind") or "").strip()
+        tk = str(row.get("toKind") or row.get("to_kind") or "").strip()
+        if not (pred and fk and tk):
+            continue
+        if pred in SEMANTICS_VALUES:
+            continue
+        if fk.casefold() in doc_kinds_norm or tk.casefold() in doc_kinds_norm:
+            continue
+        sig = (ns, pred, fk, tk)
+        if sig in seen:
+            continue
+        seen.add(sig)
+        by_pack.setdefault(ns, []).append(f"{pred}({fk}->{tk})")
     if not by_pack:
         return ""
     lines = [

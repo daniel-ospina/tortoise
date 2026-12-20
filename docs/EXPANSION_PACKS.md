@@ -297,8 +297,13 @@ ontology:
 
 A `fromKind`/`toKind` in another pack's namespace requires that namespace in the top-level `depends_on` list; `core` and your own namespace always resolve.
 
+- **Endpoint-kind binding (`#11656`):** Declared relations bind endpoint kinds at write time via `tortoise/kind_pair_binding.py` (Option A + Explicit Cross-Pack Enforcement):
+  - **Core ↔ Core** rules live in `CORE_RELATIONS` (`tortoise/pack_registry.py`) and bind on every graph.
+  - **Same-pack and Pack ↔ Core** rules bind whenever that pack is installed on the graph (`pack ∪ core`).
+  - **Cross-pack** rules declared by pack `P` naming foreign pack `Q` require an explicit, acyclic `depends_on` entry for `Q` and bind **only when both `P` and `Q` are installed** (or under the unconfigured catalog union).
+  - **Verdicts:** `ok` (endpoints match a declared pair's downward/equivalence closure), `mismatch` (pair contradicts an active rule inside its vocabulary or reverses it — **blocks by default** under D1 unless `extraction.enforcement.relations.<predicate>: warn`), `unknown_kind` (missing, blank, or `unclassified` endpoint kind — fails open and writes), and `unbound` (no active rule owns the predicate and both endpoints' vocabularies — writes unchanged). Replay folds classify and count without raising or skipping writes.
 - **Writable vs declaration-only:** Declaring `mechanism: IMPL` or `NAND` binds the verb to the epistemic operator write path (`tortoise_link_entities`). Structural core predicates (such as `hasPart`, `dependsOn`, `ownedBy`, `managedBy`, `authoredBy`, `participatesIn`, `related`, `wasDerivedFrom`, `references`, `realises`, `serves`, `access`) bind to the structural edge path. If a relation is meant purely for documentation with no write mechanism, add `declarationOnly: true` to silence validation warnings.
-- **Warn-not-block:** Validation reports relation write verdicts (`writable`, `declaration-only`, or `predicate-not-in-allowlist`) as warnings rather than blocking pack load.
+- **Warn-not-block for undeclared labels:** Predicate-declaredness validation reports relation write verdicts (`writable`, `declaration-only`, or `predicate-not-in-allowlist`) as warnings rather than blocking pack load. Declared-pair endpoint mismatches default to `block`; override per predicate with `extraction.enforcement.relations.<predicate>: warn`.
 - **Qualified `access`:** When `semantics: access`, also declare `qualifier: read | write | read-write`.
 
 ### Hierarchies and chains

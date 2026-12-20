@@ -22105,31 +22105,37 @@ class TortoiseSDK:
             return self._owned_by_path_pg(pg_scope, starts, sorted(goals), max_hops=max_hops)
         return self._owned_by_path_jsonl(starts, goals, max_hops=max_hops)
 
-    def _probe_operator_endpoints(self, proj, inputs: list[str]
+    def _probe_operator_endpoints(self, proj, inputs: list[str], *,
+                                  endpoint_kinds: dict[str, str | None] | None = None,
+                                  endpoint_labels: dict[str, str] | None = None,
                                   ) -> tuple[set[str], set[str], dict[str, set[str]], dict[str, str]]:
         """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385).
 
         Returns ``(existing_ids, point_ids, endpoint_classes, canonical_ids)`` where
         ``canonical_ids`` maps every requested id or ``eventId`` alias to the node's
         canonical identity, so an operator addressed by alias writes and journals
-        the node's canonical id.
+        the node's canonical id. When *endpoint_kinds* is supplied, populates
+        ``{canonical_or_alias: kind_or_None}`` from the same query (#11656).
         """
+        from tortoise.kind_pair_binding import kind_coalesce_cypher
+
         existing_ids: set[str] = set()
         point_ids: set[str] = set()
         endpoint_classes: dict[str, set[str]] = {}
         canonical_ids: dict[str, str] = {}
+        _kind_expr = kind_coalesce_cypher("n")
         queries = dict(zip(
             EPISTEMIC_LABELS,
             epistemic_label_queries(
                 "MATCH (n:{label}) WHERE n.id IN $ids "
                 "RETURN n.id AS canonical, coalesce(n.claimClass, 'asserted') AS cls, "
-                "n.id AS node_id, n.eventId AS event_id"),
+                f"n.id AS node_id, n.eventId AS event_id, {_kind_expr} AS kind"),
             strict=True))
         queries["Event"] = (
             "MATCH (n:Event) WHERE (n.id IN $ids OR n.eventId IN $ids) "
             "RETURN coalesce(n.id, n.eventId) AS canonical, "
             "coalesce(n.claimClass, 'asserted') AS cls, "
-            "n.id AS node_id, n.eventId AS event_id")
+            f"n.id AS node_id, n.eventId AS event_id, {_kind_expr} AS kind")
         for _label, _q in queries.items():
             for _row in proj.g.ro_query(
                     _q, params={"ids": inputs}).result_set:
@@ -22141,10 +22147,20 @@ class TortoiseSDK:
                 # is never overwritten by a later label's ``eventId`` alias, the
                 # same precedence ``choice_sets.read_nodes`` uses (setdefault).
                 canonical_ids.setdefault(str(canonical), str(canonical))
+                if endpoint_kinds is not None:
+                    raw_k = _row[4] if len(_row) > 4 else None
+                    clean_k = raw_k.strip() if isinstance(raw_k, str) and raw_k.strip() else None
+                    endpoint_kinds.setdefault(str(canonical), clean_k)
+                if endpoint_labels is not None:
+                    endpoint_labels.setdefault(str(canonical), _label)
                 for alias in (_row[2], _row[3]):
                     if alias:
                         existing_ids.add(alias)
                         canonical_ids.setdefault(str(alias), str(canonical))
+                        if endpoint_kinds is not None:
+                            endpoint_kinds.setdefault(str(alias), clean_k)
+                        if endpoint_labels is not None:
+                            endpoint_labels.setdefault(str(alias), _label)
                 if _label == "Point":
                     point_ids.add(canonical)
                     endpoint_classes.setdefault(canonical, set()).add(_row[1])
@@ -22183,21 +22199,35 @@ class TortoiseSDK:
         return self._lookup_active_mitigation_in_record(op_id)
 
     def _probe_direct_edge_endpoints(
-        self, proj, source_id: str, target_id: str,
+        self, proj, source_id: str, target_id: str, *,
+        endpoint_kinds: dict[str, str | None] | None = None,
     ) -> tuple[dict[str, tuple[str, bool, str | None, bool]], dict[str, set[str]]]:
-        """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385)."""
+        """Read-only endpoint + claimClass lookup across ``EPISTEMIC_LABELS`` (#16385).
+
+        When *endpoint_kinds* is supplied, adds the node kind property as a 6th
+        RETURN column without an extra round trip (#11656).
+        """
+        from tortoise.kind_pair_binding import kind_coalesce_cypher
+
         found: dict[str, tuple[str, bool, str | None, bool]] = {}
         endpoint_classes: dict[str, set[str]] = {}
+        _kind_expr = kind_coalesce_cypher("p")
         for _label in EPISTEMIC_LABELS:
             rows = proj.g.ro_query(
                 f"MATCH (p:{_label}) WHERE p.id IN $ids "
                 "RETURN p.id, coalesce(p.is_operator, false), p.status, "
                 "coalesce(p.outdated, false), "
-                "coalesce(p.claimClass, 'asserted')",
+                f"coalesce(p.claimClass, 'asserted'), {_kind_expr}",
                 params={"ids": [source_id, target_id]},
             ).result_set
             for r in rows:
                 found.setdefault(r[0], (_label, bool(r[1]), r[2], bool(r[3])))
+                if endpoint_kinds is not None:
+                    raw_k = r[5] if len(r) > 5 else None
+                    endpoint_kinds.setdefault(
+                        r[0],
+                        raw_k.strip() if isinstance(raw_k, str) and raw_k.strip() else None,
+                    )
                 if _label == "Point":
                     endpoint_classes.setdefault(r[0], set()).add(r[4])
         return found, endpoint_classes
@@ -38515,17 +38545,27 @@ class TortoiseSDK:
         # read widening). The probe is id-anchored, so it sweeps the labels
         # once each to keep the per-(label, property) index rather than
         # full-scanning (live.epistemic_label_queries).
+        _op_kinds: dict[str, str | None] = {}
+        _op_labels: dict[str, str] = {}
         existing_ids, point_ids, endpoint_classes, canonical_ids = (
-            self._probe_operator_endpoints(proj, inputs))
+            self._probe_operator_endpoints(
+                proj, inputs, endpoint_kinds=_op_kinds, endpoint_labels=_op_labels))
         missing = [i for i in inputs if i not in existing_ids]
         if missing:
             # #16385: an endpoint created while the derived cache was over cap
             # lives in the truth store (Postgres / journal) rather than FalkorDB.
+            from tortoise.kind_pair_binding import extract_kind_from_props
+
             for _rid, (_rlabel, _rprops) in self._lookup_nodes_in_record(
                     missing, labels=tuple(EPISTEMIC_LABELS)).items():
                 existing_ids.add(_rid)
                 _canon = str(_rprops.get("id") or _rid) if _rlabel == "Event" else str(_rid)
                 canonical_ids.setdefault(str(_rid), _canon)
+                _rk = extract_kind_from_props(_rprops)
+                _op_kinds.setdefault(str(_rid), _rk)
+                _op_kinds.setdefault(_canon, _rk)
+                _op_labels.setdefault(str(_rid), _rlabel)
+                _op_labels.setdefault(_canon, _rlabel)
                 if _rlabel == "Point":
                     point_ids.add(_rid)
                     endpoint_classes.setdefault(_rid, set()).add(
@@ -38537,6 +38577,27 @@ class TortoiseSDK:
         source_id = inputs[0]
         target_ids = _distinct_preserving_order(inputs[1:])
         inputs = [source_id] + list(target_ids)  # noqa: RUF005
+
+        # ── #11656: endpoint-kind binding gate (D1 default-block) ────────────
+        if label and not is_constraint_provenance_label(op_type, label):
+            from tortoise.kind_pair_binding import enforce_kind_pair
+
+            _bound_ns = (
+                proj.get_installed_pack_namespaces()
+                if hasattr(proj, "get_installed_pack_namespaces") else None
+            )
+            _kp_dir = direction if direction_basis == "explicit" else None
+            for _tid in target_ids:
+                enforce_kind_pair(
+                    predicate=label,
+                    from_kind=_op_kinds.get(source_id),
+                    to_kind=_op_kinds.get(_tid),
+                    from_label=_op_labels.get(source_id),
+                    to_label=_op_labels.get(_tid),
+                    bound_ns=_bound_ns,
+                    direction=_kp_dir,
+                    surface=f"create_operator({op_type})",
+                )
 
         # ── CLOSED SET, refused at the door (#12067, ONTOLOGY §8) ────────────
         # “Every epistemic relation between two beliefs is exactly one of three
@@ -47587,12 +47648,15 @@ class TortoiseSDK:
         # edge shape, so the same four labels apply). The probe is id-anchored:
         # sweep the labels once each (index-preserving) and remember WHICH
         # label resolved each id so the MERGE below can anchor on it.
+        _de_kinds: dict[str, str | None] = {}
         found, endpoint_classes = self._probe_direct_edge_endpoints(
-            proj, source_id, target_id)
+            proj, source_id, target_id, endpoint_kinds=_de_kinds)
         _missing_de = [pid for pid in (source_id, target_id) if pid not in found]
         if _missing_de:
             # #16385: endpoints created while the derived cache was over cap
             # live in the truth store (Postgres / journal) rather than FalkorDB.
+            from tortoise.kind_pair_binding import extract_kind_from_props
+
             for _rid, (_rlabel, _rprops) in self._lookup_nodes_in_record(
                     _missing_de, labels=tuple(EPISTEMIC_LABELS)).items():
                 found.setdefault(
@@ -47600,6 +47664,7 @@ class TortoiseSDK:
                     (_rlabel, bool(_rprops.get("is_operator", False)),
                      _rprops.get("status"), bool(_rprops.get("outdated", False))),
                 )
+                _de_kinds.setdefault(_rid, extract_kind_from_props(_rprops))
                 if _rlabel == "Point":
                     endpoint_classes.setdefault(_rid, set()).add(
                         _rprops.get("claimClass") or "asserted")
@@ -47679,6 +47744,31 @@ class TortoiseSDK:
                 f"claim."
             )
 
+        # #14263 (review F3): normalise the declared predicate spelling BEFORE
+        # the #11656 gate and emission so the gate, record, cache edge and reply
+        # carry one token.
+        _declared_spelling = self._canonical_relation_spelling(label)
+        if _declared_spelling:
+            label = _declared_spelling
+        # ── #11656: endpoint-kind binding gate (D1 default-block, label only) ─
+        if label:
+            from tortoise.kind_pair_binding import enforce_kind_pair
+
+            _bound_ns = (
+                proj.get_installed_pack_namespaces()
+                if hasattr(proj, "get_installed_pack_namespaces") else None
+            )
+            enforce_kind_pair(
+                predicate=label,
+                from_kind=_de_kinds.get(source_id),
+                to_kind=_de_kinds.get(target_id),
+                from_label=label_src,
+                to_label=label_tgt,
+                bound_ns=_bound_ns,
+                direction=direction,
+                surface=f"create_direct_edge({op_type})",
+            )
+
         # BARE-pattern MERGE + attribute SET (last-writer-wins; exactly one
         # edge per (src,tgt,type)). `created` is detected by a pre-count
         # BEFORE the MERGE (the MERGE's stats aren't reliably surfaced, and a
@@ -47686,11 +47776,6 @@ class TortoiseSDK:
         rel_type = op_type  # IMPL / NAND
         created = not self._probe_direct_edge_exists(
             proj, label_src, label_tgt, rel_type, source_id, target_id)
-        # #14263 (review F3): normalise the declared predicate spelling BEFORE
-        # emitting so the record, the cache edge and the reply carry one token.
-        _declared_spelling = self._canonical_relation_spelling(label)
-        if _declared_spelling:
-            label = _declared_spelling
         attrs = {"direction": direction}
         if confidence is not None:
             attrs["confidence"] = float(confidence)

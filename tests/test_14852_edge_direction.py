@@ -102,6 +102,11 @@ def sdk_mcp(sdk_factory, monkeypatch):
     rather than left to the ambient process.
     """
     sdk = sdk_factory()
+    # #11656 D1 overrides #1934: these read-door tests deliberately seed legacy
+    # inverted `ownedBy` edges (`Subject -> Object`) to verify read reporting.
+    import tortoise.kind_pair_binding as _kpb
+
+    monkeypatch.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
     monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
     # `tortoise_traverse` resolves its graph from the transport (`#236`/`#9340`),
     # not from the projection, so pin it to the SDK's own graph — otherwise the

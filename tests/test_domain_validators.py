@@ -694,10 +694,12 @@ class TestGraphValidators:
         orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
         assert not any(v["ref"] == uc["id"] for v in orphans), orphans
 
-    def test_a_reversed_haspart_edge_does_not_parent_a_use_case(self, graph_sdk):
+    def test_a_reversed_haspart_edge_does_not_parent_a_use_case(self, graph_sdk, monkeypatch):
         """ONTOLOGY §3.7: ``hasPart`` is whole -> part. An inverted
         ``useCase -[:hasPart]-> jobToBeDone`` edge is not a parent link, so
         the useCase is still an orphan (no false clean on the inversion)."""
+        import tortoise.kind_pair_binding as _kpb
+
         jtbd = graph_sdk.create_entity(
             "object", "reversed hasPart JTBD",
             objectKind="product-strategy:jobToBeDone", jtbd_id="JTBD-REV-405",
@@ -706,7 +708,10 @@ class TestGraphValidators:
             "object", "reversed hasPart use case",
             objectKind="product-strategy:useCase", uc_id="UC-REV-405",
         )["node"]
-        graph_sdk._create_edge("hasPart", uc["id"], jtbd["id"])
+        # #11656 D1 overrides #1934: deliberately seed inverted edge to test validator.
+        with monkeypatch.context() as mp:
+            mp.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
+            graph_sdk._create_edge("hasPart", uc["id"], jtbd["id"])
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         orphans = [v for v in res["violations"] if v["rule"] == "orphan_use_case"]
         assert any(v["ref"] == uc["id"] for v in orphans), orphans
@@ -740,9 +745,14 @@ class TestGraphValidators:
         orphan_uj = graph_sdk.create_entity(
             "object", "unwired journey", objectKind="product-strategy:userJourney",
         )["node"]
-        graph_sdk._create_operator(
-            "IMPL", wiring_uj["id"], [uc["id"]],
-            label="addresses", semantics="addresses")
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934: synthetic chain rule fixture.
+        with monkeypatch.context() as mp:
+            mp.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
+            graph_sdk._create_operator(
+                "IMPL", wiring_uj["id"], [uc["id"]],
+                label="addresses", semantics="addresses")
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         dangling = [v for v in res["violations"]
                     if v["rule"] == "dangling_use_case_ref"]
@@ -773,9 +783,14 @@ class TestGraphValidators:
             "object", "reversed operator journey",
             objectKind="product-strategy:userJourney",
         )["node"]
-        graph_sdk._create_operator(
-            "IMPL", uc["id"], [uj["id"]],
-            label="addresses", semantics="addresses")
+        import tortoise.kind_pair_binding as _kpb
+
+        # #11656 D1 overrides #1934: synthetic reversed chain rule fixture.
+        with monkeypatch.context() as mp:
+            mp.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
+            graph_sdk._create_operator(
+                "IMPL", uc["id"], [uj["id"]],
+                label="addresses", semantics="addresses")
         res = graph_sdk.graph_overview("validate_domain", domain="product-strategy")
         dangling = [v for v in res["violations"]
                     if v["rule"] == "dangling_use_case_ref"]
@@ -1331,9 +1346,10 @@ class TestDomainValidatorsPerfAndRoQuery16999:
             )
 
     def test_operator_bridge_direction_enforced_for_reverse_and_forward(
-        self, graph_sdk
+        self, graph_sdk, monkeypatch
     ):
         """Anchored operator-bridge walks must preserve INPUT.idx directionality."""
+        import tortoise.kind_pair_binding as _kpb
         from tortoise.domain_validators import _linked_chain_ids
 
         proj = graph_sdk._get_proj()
@@ -1347,8 +1363,11 @@ class TestDomainValidatorsPerfAndRoQuery16999:
         graph_sdk._create_operator(
             "IMPL", jtbd["id"], [uc_ok["id"]], label="hasPart", semantics="hasPart")
         # Inverted direction: useCase (idx 0) -> jtbd (idx 1) must NOT match reverse_preds
-        graph_sdk._create_operator(
-            "IMPL", uc_rev["id"], [jtbd["id"]], label="hasPart", semantics="hasPart")
+        # #11656 D1 overrides #1934: deliberately seed inverted edge to test walker.
+        with monkeypatch.context() as mp:
+            mp.setattr(_kpb, "resolve_kind_pair_severity", lambda *a, **kw: "warn")
+            graph_sdk._create_operator(
+                "IMPL", uc_rev["id"], [jtbd["id"]], label="hasPart", semantics="hasPart")
 
         linked_rev = _linked_chain_ids(
             proj,

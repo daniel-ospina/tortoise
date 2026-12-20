@@ -1961,6 +1961,10 @@ class _EdgeHandlers:
         # home for the mechanism half; the composition spellings are the fold's
         # own.
         from tortoise.ep import MECHANISM_REL_TYPES as _MECH
+        from tortoise.kind_pair_binding import (
+            enforce_kind_pair,
+            kind_coalesce_cypher,
+        )
         rel_type = ({**_MECH, "composedOf": "hasPart", "decomposesInto": "hasPart",
                      "contains": "hasPart", "wraps": "hasPart"}
                     .get(op.get("op_type")))
@@ -1973,11 +1977,18 @@ class _EdgeHandlers:
         # otherwise a non-Point input is skipped (long id) or phantom-stubbed
         # (short id) on replay, diverging live from rebuilt.
         _epi_s = epistemic_disjunction("s")
+        _kind_expr_s = kind_coalesce_cypher("s")
+        _kp_label = p.get("label") or op.get("label")
+        _kp_direction = p.get("direction") or op.get("direction")
+        _kp_source_kind: str | None = None
+        _kp_source_label: str | None = None
         for idx, src in enumerate(op.get("inputs") or []):
             # #331 (review r4): non-string inputs members are malformed —
             # skip (len()/Cypher param would raise).
             if not isinstance(src, str):
                 continue
+            _src_kind: str | None = None
+            _src_label: str | None = None
             # ponytail: auto-create stub if source endpoint doesn't exist.
             # Short numeric IDs are orphan refs from cross-file wiring scripts.
             if len(src) < 20:  # short IDs (non-ULID) are suspect
@@ -1997,11 +2008,17 @@ class _EdgeHandlers:
                         src,
                     )
                     continue
-                exists = self.g.query(
+                _rows = self.g.query(
                     "MATCH (s) WHERE " + _epi_s + " "
-                    "AND (s.id = $sid OR s.eventId = $sid) RETURN count(s) > 0",
+                    f"AND (s.id = $sid OR s.eventId = $sid) "
+                    f"RETURN s.id, {_kind_expr_s}, labels(s)[0] LIMIT 1",
                     params={"sid": src}
-                ).result_set[0][0]
+                ).result_set
+                exists = bool(_rows)
+                if exists and len(_rows[0]) > 1 and isinstance(_rows[0][1], str):
+                    _src_kind = _rows[0][1].strip() or None
+                if exists and len(_rows[0]) > 2 and isinstance(_rows[0][2], str):
+                    _src_label = _rows[0][2]
                 if not exists:
                     # #329: bounded stub auto-creation — at the per-instance cap
                     # we STOP creating stubs and SKIP the edge to the missing
@@ -2025,11 +2042,17 @@ class _EdgeHandlers:
                 # #1917: long IDs are presumed real ULIDs — never stub them.
                 # A source that doesn't resolve would silently match nothing
                 # in the MERGE below; warn instead of dropping the input.
-                exists = self.g.query(
+                _rows = self.g.query(
                     "MATCH (s) WHERE " + _epi_s + " "
-                    "AND (s.id = $sid OR s.eventId = $sid) RETURN count(s) > 0",
+                    f"AND (s.id = $sid OR s.eventId = $sid) "
+                    f"RETURN s.id, {_kind_expr_s}, labels(s)[0] LIMIT 1",
                     params={"sid": src},
-                ).result_set[0][0]
+                ).result_set
+                exists = bool(_rows)
+                if exists and len(_rows[0]) > 1 and isinstance(_rows[0][1], str):
+                    _src_kind = _rows[0][1].strip() or None
+                if exists and len(_rows[0]) > 2 and isinstance(_rows[0][2], str):
+                    _src_label = _rows[0][2]
                 if not exists:
                     _log.warning(
                         "input source %r (id length %d >= 20) does not "
@@ -2038,6 +2061,26 @@ class _EdgeHandlers:
                         src, len(src),
                     )
                     continue
+            if idx == 0:
+                _kp_source_kind = _src_kind
+                _kp_source_label = _src_label
+            elif _kp_label:
+                # #11656 Pin 15: classify & count on operator replay fold.
+                # NEVER raise and NEVER skip the MERGE below.
+                _ns_fn = getattr(self, "get_installed_pack_namespaces", None)
+                enforce_kind_pair(
+                    predicate=_kp_label,
+                    from_kind=_kp_source_kind,
+                    to_kind=_src_kind,
+                    from_label=_kp_source_label,
+                    to_label=_src_label,
+                    bound_ns=_ns_fn() if callable(_ns_fn) else None,
+                    direction=_kp_direction,
+                    replay=True,
+                    stats=getattr(self, "_kind_pair_replay_stats", None),
+                    mismatch_sink=getattr(self, "_kind_pair_replay_mismatches", None),
+                    surface="OperatorAdded.replay",
+                )
             if rel_type is not None:
                 # Known op_type → typed edge + reverse INPUT
                 self.g.query(
@@ -2889,6 +2932,22 @@ class _EdgeHandlers:
             targets = [t for t in targets if t["label"] == target_label]
         if not sources or not targets:
             return False
+        # #11656: endpoint-kind binding gate on create_about_edge (uses resolved props).
+        from tortoise.kind_pair_binding import enforce_kind_pair, extract_kind_from_props
+
+        _ns_fn = getattr(self, "get_installed_pack_namespaces", None)
+        _bound_ns = _ns_fn() if callable(_ns_fn) else None
+        for s in sources:
+            for t in targets:
+                enforce_kind_pair(
+                    predicate=edge_type,
+                    from_kind=extract_kind_from_props(s.get("properties")),
+                    to_kind=extract_kind_from_props(t.get("properties")),
+                    from_label=s.get("label"),
+                    to_label=t.get("label"),
+                    bound_ns=_bound_ns,
+                    surface="create_about_edge",
+                )
         created = False
         # §17.1 (#9195): the about-lane's ONE mutating statement, DECLARED. Both
         # endpoints were just resolved by `MATCH` above, so this writes a bare
@@ -3752,6 +3811,22 @@ class _EdgeHandlers:
                     if cycle.result_set and cycle.result_set[0][0]:
                         raise ValueError(
                             f"Circular ownership: {target_id} already owned by {source_id}")
+        # #11656: endpoint-kind binding gate on create_edge (uses resolved props).
+        from tortoise.kind_pair_binding import enforce_kind_pair, extract_kind_from_props
+
+        _ns_fn = getattr(self, "get_installed_pack_namespaces", None)
+        _bound_ns = _ns_fn() if callable(_ns_fn) else None
+        for s in sources:
+            for t in targets:
+                enforce_kind_pair(
+                    predicate=predicate,
+                    from_kind=extract_kind_from_props(s.get("properties")),
+                    to_kind=extract_kind_from_props(t.get("properties")),
+                    from_label=s.get("label"),
+                    to_label=t.get("label"),
+                    bound_ns=_bound_ns,
+                    surface="create_edge",
+                )
         created = False
         # §17.1 (#9195): the lane's ONE mutating statement, DECLARED. Both
         # endpoints were just resolved by `MATCH` above, so this writes a bare

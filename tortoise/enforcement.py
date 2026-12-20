@@ -68,12 +68,14 @@ def resolve_enforcement(
     kind: str | None = None,
     relation: str | None = None,
     chain_id: str | None = None,
+    installed_namespaces: frozenset[str] | None = None,
 ) -> str:
     """Resolve the enforcement level for a kind / relation / chain.
 
     Consumes ``PackManifest.enforcement_for*`` (pack_registry) — the ladder
     is no longer dead config — and falls back to ``warn`` (governance D1).
-    ``block`` resolves but callers treat it as reserved (out of scope).
+    When *installed_namespaces* is supplied (not ``None``), only packs in
+    that set may decide enforcement (#11656 Pin 16).
     """
     from tortoise.domain_loader import _get_registry
 
@@ -128,12 +130,16 @@ def resolve_enforcement(
                 return "warn"  # `core:`-prefixed, but not a core kind — hard-warn
             kind = local  # core kind: fold to its bare name below
         else:
+            if installed_namespaces is not None and ns not in installed_namespaces:
+                return "warn"
             lv = pack.enforcement_for(local)
             return lv if lv in VALID_LEVELS else "warn"
     # Bare kind / relation / chain — the cross-pack max-severity scan.
     best = "warn"
     best_sev = 0
     for pack in reg.packs.values():
+        if installed_namespaces is not None and pack.namespace not in installed_namespaces:
+            continue
         if kind is not None:
             lv = pack.enforcement_for(kind)
         elif relation is not None:

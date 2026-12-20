@@ -13776,6 +13776,11 @@ class FalkorProjection(
         # the pre-delete point). ``None`` outside a replay.
         self._replay_session_deleted_seq: dict[str, int] | None = None
         self._replay_tag_concept_hints: dict[str, list[tuple[int, str, Any]]] | None = None
+        # #11656: cached :PackInstall + :PackSelection namespace set (no O(nodes) scan).
+        self._installed_pack_ns_cached: bool = False
+        self._installed_pack_ns_value: frozenset[str] | None = None
+        self._kind_pair_replay_stats: dict[str, int] = {}
+        self._kind_pair_replay_mismatches: list[dict[str, Any]] = []
         # #5119: `_vector_index_api` MUST exist before the health check below.
         # Recovery replays the journal through `apply()` -> `_upsert_point_props`,
         # which reads `self.required_embedding_dim` to guard a journalled
@@ -16789,6 +16794,29 @@ class FalkorProjection(
         EventLog.clear_cache_skipped_dir(log_dir)
         return res
 
+    def get_installed_pack_namespaces(self) -> frozenset[str] | None:
+        """Return cached ``:PackInstall`` + ``:PackSelection`` namespaces (#11656).
+
+        Avoids the O(nodes) ``graph_kind_namespaces`` scan on write hot paths.
+        Fail-open to ``None`` (catalog union) only if the read itself fails.
+        """
+        if getattr(self, "_installed_pack_ns_cached", False):
+            return self._installed_pack_ns_value
+        try:
+            from tortoise.pack_state import installed_pack_namespaces_for_graph
+
+            val = installed_pack_namespaces_for_graph(self.g)
+        except Exception:  # noqa: BLE001, RUF100
+            return None
+        self._installed_pack_ns_value = val
+        self._installed_pack_ns_cached = True
+        return val
+
+    def invalidate_pack_namespace_cache(self) -> None:
+        """Clear the cached ``:PackInstall`` namespace set (#11656)."""
+        self._installed_pack_ns_cached = False
+        self._installed_pack_ns_value = None
+
     def _rebuild_all_replay(self, log_dir: str, *,
                             confirm_destructive: bool = False,
                             require_empty: bool = False) -> dict:
@@ -16889,6 +16917,7 @@ class FalkorProjection(
         # about to perform instead of performing it silently. Read, never
         # proven-absent: the count is informational, so a read that cannot
         # answer reports "unknown" rather than aborting a recovery.
+        self.invalidate_pack_namespace_cache()
         try:
             _ep_edges_before_rows = self.g.query(
                 "MATCH ()-[r:IMPL|NAND]->() "
@@ -21916,14 +21945,29 @@ class FalkorProjection(
                     # descriptor is emitted for it, so this skip drops the edge on
                     # the journal route while live still moved it.
                     return
+                from tortoise.kind_pair_binding import (
+                    enforce_kind_pair,
+                    kind_coalesce_cypher,
+                )
+
                 labels: dict[str, str] = {}
+                kinds: dict[str, str | None] = {}
+                _kind_expr = kind_coalesce_cypher("p")
                 for _label in EPISTEMIC_LABELS:
                     rows = self.g.query(
-                        f"MATCH (p:{_label}) WHERE p.id IN $ids RETURN p.id",
+                        f"MATCH (p:{_label}) WHERE p.id IN $ids "
+                        f"RETURN p.id, {_kind_expr}",
                         params={"ids": [src, tgt]},
                     ).result_set
                     for r in rows:
-                        labels.setdefault(r[0], _label)
+                        if r[0] not in labels:
+                            labels[r[0]] = _label
+                            raw_k = r[1] if len(r) > 1 else None
+                            kinds[r[0]] = (
+                                raw_k.strip()
+                                if isinstance(raw_k, str) and raw_k.strip()
+                                else None
+                            )
                 if src not in labels or tgt not in labels:
                     # Endpoint absent at replay (hard-deleted live, or an
                     # unjournaled producer). SKIP — this fold mirrors a live
@@ -21931,6 +21975,24 @@ class FalkorProjection(
                     # structural stub path): inventing one would fabricate a
                     # node the live graph does not have.
                     return
+                # #11656 Pin 15b: classify & count on DirectEdgeCreated replay.
+                # Predicate lives in ev["label"] for create_direct_edge records
+                # and in edge_type for structural-edge lane records.
+                # NEVER raise and NEVER skip the MERGE below.
+                _kp_pred = ev.get("label") or etype
+                enforce_kind_pair(
+                    predicate=_kp_pred,
+                    from_kind=kinds.get(src),
+                    to_kind=kinds.get(tgt),
+                    from_label=labels.get(src),
+                    to_label=labels.get(tgt),
+                    bound_ns=self.get_installed_pack_namespaces(),
+                    direction=ev.get("direction"),
+                    replay=True,
+                    stats=self._kind_pair_replay_stats,
+                    mismatch_sink=self._kind_pair_replay_mismatches,
+                    surface="DirectEdgeCreated.replay",
+                )
                 # Two-step MERGE (never duplicate nodes), mirroring
                 # create_direct_edge byte-for-byte on the edge shape.
                 self.g.query(
