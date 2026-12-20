@@ -852,14 +852,20 @@ def _decision_node_role(node: Mapping[str, Any], goal_kinds: set[str]) -> str:
 def _ro_resolve_entity(
     g: Any,
     entity_id: str,
+    *,
+    caches: Sequence[Any] = (),
+    registry: Any = None,
 ) -> tuple[list[str], dict[str, Any]] | None:
     """Resolve one non-SKOS entity node by id, eventId, or url using ``ro_query``.
 
-    Single-node ``LIMIT 1`` lookup preserves all node properties (including
-    canonical drift bindings and arbitrary SKOS ``behavior.values`` fields) while
-    stripping raw vector ``embedding`` arrays and full ``text`` blobs before
-    returning.
+    Single-node ``LIMIT 1`` lookup projects scalar node properties (including
+    canonical drift bindings and both built-in and graph-local SKOS
+    ``behavior.values`` fields when ``caches``/``registry`` are provided) while
+    excluding raw vector ``embedding`` arrays and full ``text`` blobs on the
+    database side.
     """
+    extra_fields = _skos_value_fields(caches=caches, registry=registry)
+    scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
     queries = (
         ("Point", "id"),
         ("Object", "id"),
@@ -879,7 +885,7 @@ def _ro_resolve_entity(
         rows = g.ro_query(
             f"MATCH (n:{label} {{{prop}: $eid}}) "
             "WHERE NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            f"RETURN labels(n) AS labels, {_entity_scalar_map('n')} AS props LIMIT 1",
+            f"RETURN labels(n) AS labels, {scalar_map} AS props LIMIT 1",
             params={"eid": entity_id},
         ).result_set
         if rows:
@@ -897,6 +903,7 @@ def _ro_resolve_batch(
     g: Any,
     entity_ids: Sequence[str],
     *,
+    caches: Sequence[Any] = (),
     registry: Any = None,
     visibility: ReadVisibilityPolicy | None = None,
 ) -> dict[str, dict[str, Any]]:
@@ -905,7 +912,8 @@ def _ro_resolve_batch(
         return {}
     out: dict[str, dict[str, Any]] = {}
     pending = set(requested)
-    scalar_map = _entity_scalar_map("n")
+    extra_fields = _skos_value_fields(caches=caches, registry=registry)
+    scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
     for label in _INDEXED_ENTITY_LAYER_LABELS:
         if not pending:
             break
@@ -3984,7 +3992,7 @@ def entity_history_and_sources(
     registry = _safe_registry()
     cap = max(1, min(int(limit or 25), 100))
 
-    resolved = _ro_resolve_entity(g, entity_id)
+    resolved = _ro_resolve_entity(g, entity_id, registry=registry)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
     labels_list, raw_props = resolved
@@ -5786,7 +5794,7 @@ def entity_neighborhood_projection(
     catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
     cap = max(1, min(int(limit or 36), 100))
 
-    resolved = _ro_resolve_entity(g, entity_id)
+    resolved = _ro_resolve_entity(g, entity_id, caches=caches, registry=registry)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
     root_labels, root_raw = resolved
@@ -6398,7 +6406,7 @@ def work_cascade_projection(
     # Mode 1: Lazy 1-level child expansion for a specific parent_id
     if isinstance(parent_id, str) and parent_id.strip():
         req_pid = parent_id.strip()
-        resolved = _ro_resolve_entity(g, req_pid)
+        resolved = _ro_resolve_entity(g, req_pid, caches=caches, registry=registry)
         if resolved is None:
             raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
         p_labels, p_props = resolved

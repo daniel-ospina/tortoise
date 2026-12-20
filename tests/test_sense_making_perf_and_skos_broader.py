@@ -49,6 +49,32 @@ def _assert_indexed_scalar_queries(queries: list[str]) -> None:
         assert not _COALESCE_EQ.search(q), q
 
 
+def _explain_all_arms(
+    raw_g: Any,
+    calls: list[tuple[str, dict[str, Any] | None]],
+) -> int:
+    """Explain EVERY recorded query arm (both UNWIND and single-anchor) and
+    require zero All Node Scan / Node By Label Scan regressions."""
+    checked = 0
+    for q, params in calls:
+        for arm in re.split(r"\s+UNION(?:\s+ALL)?\s+", q):
+            arm_s = arm.strip()
+            if not arm_s:
+                continue
+            plan = [str(line).strip() for line in raw_g.explain(arm_s, params=params)]
+            assert not any("All Node Scan" in line for line in plan), (
+                f"FalkorDB flipped query arm to All Node Scan:\n{arm_s}\nPLAN: {plan}"
+            )
+            assert not any("Node By Label Scan" in line for line in plan), (
+                f"FalkorDB flipped query arm to Node By Label Scan:\n{arm_s}\nPLAN: {plan}"
+            )
+            assert any("Node By Index Scan" in line for line in plan), (
+                f"Expected Node By Index Scan on query arm:\n{arm_s}\nPLAN: {plan}"
+            )
+            checked += 1
+    return checked
+
+
 def _explain_unwind_arms(
     raw_g: Any,
     calls: list[tuple[str, dict[str, Any] | None]],
@@ -724,8 +750,26 @@ def test_filtered_and_nested_projections_are_scalar_indexed_and_unwind_arms_expl
         assert cascade["indicators"] and cascade["indicators"][0]["readings"]
         assert any(d["decision_id"] == dec for d in cascade["related_decisions"])
         assert task in {n["id"] for n in cascade["nodes"]}
-        checked_cascade = _explain_unwind_arms(raw_g, recorder.calls)
+        checked_cascade = _explain_all_arms(raw_g, recorder.calls)
         assert checked_cascade > 0
+
+        # Also explain newly converted UNWIND arms across list/decision/model paths.
+        from tortoise.sense_making import (
+            decision_argument_graph,
+            list_sense_making_decisions,
+            list_sense_making_goals,
+            model_kind_instances,
+        )
+
+        recorder.queries.clear()
+        recorder.calls.clear()
+        list_sense_making_goals(sdk)
+        list_sense_making_decisions(sdk)
+        decision_argument_graph(sdk, dec)
+        _assert_indexed_scalar_queries(recorder.queries)
+        model_kind_instances(sdk, "core:goal")
+        checked_extra = _explain_unwind_arms(raw_g, recorder.calls)
+        assert checked_extra > 0
     finally:
         sdk.close()
 
@@ -776,5 +820,45 @@ def test_skos_scalar_map_consumer_includes_pack_declared_values(sdk_factory) -> 
         )
         assert [c["child_id"] for c in children[parent]] == [child]
         assert children[parent][0]["child_props"].get("targetPct") == 42
+    finally:
+        sdk.close()
+
+
+def test_ro_resolve_entity_preserves_graph_local_skos_behavior_values(sdk_factory) -> None:
+    """_ro_resolve_entity must forward graph-local SKOS concept caches so
+    custom behavior.values fields are projected on entity_neighborhood_projection."""
+    from tortoise.sense_making import entity_neighborhood_projection
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "MERGE (s:ConceptScheme {id: $sid, slug: $sslug, role: $role}) "
+            "CREATE (c:Concept {id: $cid, schemeId: s.id, slug: $cslug, "
+            "prefLabel: $pl, schemeRole: $role, status: $st, behaviorJson: $bj})"
+            "-[:inScheme]->(s)",
+            {
+                "sid": "cs_object_types",
+                "sslug": "core:objectTypes",
+                "role": "kind",
+                "cid": "c_custom_widget",
+                "cslug": "custom:widget",
+                "pl": "Widget",
+                "st": "live",
+                "bj": '{"values":[{"name":"customWidgetScore","label":"Widget Score"}]}',
+            },
+        )
+        sdk._get_proj()._topic_snapshot = None
+        obj_id = sdk.create_entity(
+            "object", "Custom Widget Alpha", objectKind="custom:widget"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "MATCH (o:Object {id:$oid}) SET o.customWidgetScore = 99",
+            {"oid": obj_id},
+        )
+        nb = entity_neighborhood_projection(sdk, obj_id)
+        values = nb["entity"].get("values") or {}
+        assert values.get("Custom Widget Score") == 99
     finally:
         sdk.close()
