@@ -107,7 +107,7 @@ def evaluate(
                     f"got {action}:{normalized_kind} ({reason})"
                 )
         else:
-            ok = action == "drop" and not final_kind
+            ok = action == "drop" and not normalized_kind
             failure = None if ok else (
                 f"expected drop got {action}:{normalized_kind}"
             )

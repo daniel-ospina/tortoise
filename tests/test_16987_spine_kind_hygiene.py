@@ -63,6 +63,12 @@ class TestSpineKindHygieneGuard:
             ("main.tsx", "product-strategy:feature"),
             ("utils.js", "product-strategy:component"),
             ("auth.js", "core:goal"),
+            ("Foo.py", "product-strategy:feature"),
+            ("Main.py", "core:goal"),
+            ("Schema.sql", "product-strategy:component"),
+            ("Settings.json", "product-strategy:feature"),
+            ("App.jsx", "product-strategy:feature"),
+            ("Utils.py", "core:workflow"),
         ],
     )
     def test_code_symbols_reclassified_out_of_spine_not_dropped(self, name, kind):
@@ -227,6 +233,7 @@ class TestSpineKindHygieneGuard:
         for kind in BUSINESS_SPINE_KINDS:
             assert is_business_spine_kind(kind)
         assert is_business_spine_kind("goal")
+        assert is_business_spine_kind("core:workflow")
         assert not is_business_spine_kind("core:plan")
 
     def test_every_declared_product_strategy_and_gtm_kind_is_business_spine(self):
@@ -241,6 +248,13 @@ class TestSpineKindHygieneGuard:
             assert is_business_spine_kind(kind), kind
             action, normalized, _ = apply_spine_kind_hygiene(
                 "_emit_contract", kind, universe=CATALOG_UNIVERSE
+            )
+            assert (action, normalized) == ("reclassify", "dev:code"), kind
+        # The core kinds the product-strategy pack declares are spine kinds too.
+        for kind in ("core:workflow", "core:goal"):
+            assert is_business_spine_kind(kind), kind
+            action, normalized, _ = apply_spine_kind_hygiene(
+                "Utils.py", kind, universe=CATALOG_UNIVERSE
             )
             assert (action, normalized) == ("reclassify", "dev:code"), kind
 

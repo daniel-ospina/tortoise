@@ -72,7 +72,9 @@ that *something* in the batch WAS typed. If the declarations cannot be read, or
 if NOT ONE entity in the batch carries a declared concept kind, then the premise
 is absent and the test says nothing about the ENTITY layer — it returns every
 entity unchanged and records the reason; when there is nothing else to decide it
-also records ``applied: False`` and the capture lands as it would have. That is
+also records ``applied: False`` and the capture lands as it would have. A
+kind-hygiene drop is a SHAPE verdict (no vocabulary consulted), so it lands even
+on that arm: the rows it names are removed, the rest are kept. That is
 the fail-open direction every gate in this repo
 takes, and here it is also the non-destructive one: a gate that cannot
 distinguish "untyped garbage" from "this box's kind vocabulary did not load"
@@ -1722,8 +1724,9 @@ def admission_test(
     ⛔ **Scoped abstention.** An unreadable universe or an unreadable pack catalog
     → the premise is absent, so every layer is kept and ``applied`` is ``False``.
     A batch where NOT ONE entity types into a declared kind → the ENTITY layer is
-    kept (no entity demotions) while the claim/event decisions already taken
-    STAND; ``applied`` is ``False`` only when there were none. But a positive
+    kept (no kind-based entity demotions; shape-hygiene drops still land) while
+    the claim/event decisions already taken STAND; ``applied`` is ``False`` only
+    when there were none. But a positive
     grounding/telemetry finding is evidence, not uncertainty: the test never
     abstains to suppress ``ungrounded_entity`` / ``ungrounded_quote`` /
     ``standalone_minutiae``.

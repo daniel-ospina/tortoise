@@ -71,13 +71,10 @@ BUSINESS_SPINE_KINDS: frozenset[str] = frozenset({
     "core:goal",
 })
 
-_SPINE_KINDS_FOLD: frozenset[str] = frozenset(
-    k.casefold() for k in BUSINESS_SPINE_KINDS
-)
 _SPINE_LOCAL_KINDS: frozenset[str] = frozenset(
     k.rpartition(":")[2].casefold() for k in BUSINESS_SPINE_KINDS
 )
-_CORE_SPINE_KINDS: frozenset[str] = frozenset({"core:goal"})
+_CORE_SPINE_KINDS: frozenset[str] = frozenset({"core:goal", "core:workflow"})
 
 _DEV_CODE_KIND = "dev:code"
 _CODE_KIND_SPELLINGS = frozenset({_DEV_CODE_KIND, "code"})
@@ -184,15 +181,16 @@ def _code_file_path_reason(name: str) -> str | None:
     stem, _, ext = name.rpartition(".")
     if "/" in name or _SNAKE_STEM.match(stem):
         return "code_symbol_file_path"
-    if ext.casefold() in _JS_ECOSYSTEM_EXTS:
-        if ext.casefold() in {"ts", "tsx"}:
+    ext_fold = ext.casefold()
+    if ext_fold in _JS_ECOSYSTEM_EXTS:
+        if ext_fold in {"ts", "tsx", "jsx"}:
             return "code_symbol_file_path"
+        # `X.js` is how JS libraries/products are named (Node.js, next.js,
+        # d3.js); anything else with a `.js` suffix is a file.
         if stem[:1].isupper() or stem.casefold() in _JS_PRODUCT_STEMS:
             return None
         return "code_symbol_file_path"
-    if stem.islower():
-        return "code_symbol_file_path"
-    return None
+    return "code_symbol_file_path"
 
 
 def _is_domain_like(name: str) -> bool:

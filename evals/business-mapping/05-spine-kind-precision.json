@@ -1077,6 +1077,18 @@
       "want_kind": "dev:code",
       "arguable": false,
       "why": "'_emit_contract' is a code symbol proposed for product-strategy:interface \u2014 every declared product-strategy:* kind is a Business Spine kind, so the guard must reclassify it too."
+    },
+    {
+      "id": "K-89",
+      "case": "code-symbol:core-spine-kind",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": "Utils.py",
+      "proposed_kind": "core:workflow",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "'Utils.py' is a capitalized-stem file path proposed for core:workflow, a core kind the product-strategy pack declares as Business Spine \u2014 the guard must reclassify it."
     }
   ]
 }
