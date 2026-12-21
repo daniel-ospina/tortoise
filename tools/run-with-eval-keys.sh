@@ -147,9 +147,9 @@ esac
 
 # The provider keys this wrapper owns — the set the extraction/reader paths
 # actually read:
-#   tortoise/ingest.py::_PROVIDERS          → OPENROUTER / DEEPSEEK / OPENAI / GEMINI
+#   tortoise/ingest.py::_PROVIDERS          → OPENROUTER / DEEPSEEK / OPENAI / GEMINI / VENICE / FIREWORKS / TOGETHER
 #   tortoise/analyze.py::_LLM_PROVIDERS     → DEEPSEEK / OPENAI
-#   tortoise/model_adapters.py              → VENICE (ask + longmem lanes)
+#   tortoise/model_adapters.py              → VENICE / FIREWORKS / TOGETHER
 # ANTHROPIC_API_KEY is deliberately NOT managed: no tortoise provider reads it
 # (hosted_api.py::_llm_provider_keys documents the same exclusion), so managing
 # it would only mask unrelated host noise. Hand-maintained here, but PINNED
@@ -162,6 +162,8 @@ _RWEK_MANAGED_KEYS=(
   VENICE_API_KEY
   OPENAI_API_KEY
   GEMINI_API_KEY
+  FIREWORKS_API_KEY
+  TOGETHER_API_KEY
 )
 # Which managed keys THIS run took from the env file (space-delimited, so it is
 # safe under `set -u` in bash 3.2, where an empty array's `"${a[@]}"` is an

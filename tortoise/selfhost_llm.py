@@ -7,9 +7,10 @@ registries, never a second hand-written list:
 
   1. hosted provider keys — the session-extraction provider registry
      (``tortoise.ingest._PROVIDERS``: OPENROUTER_API_KEY → DEEPSEEK_API_KEY →
-     OPENAI_API_KEY → GEMINI_API_KEY → VENICE_API_KEY). This is the same key
-     set ``hosted_api._llm_provider_keys`` derives and the session-extraction
-     lane routes, so a reported provider is one the daemon can really route.
+     OPENAI_API_KEY → GEMINI_API_KEY → VENICE_API_KEY → FIREWORKS_API_KEY →
+     TOGETHER_API_KEY). This is the same key set and order
+     ``hosted_api._llm_provider_keys`` / ``sdk._SESSION_LLM_PROVIDER_PRIORITY``
+     route, so a reported provider is one the daemon can really route.
      (``analyze._LLM_PROVIDERS`` is narrower — DEEPSEEK_API_KEY /
      OPENAI_API_KEY — so not every reported key arms classification.) First
      key present wins.

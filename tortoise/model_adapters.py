@@ -9,12 +9,14 @@ unchanged; production imports only this module (``test_no_tests_imports_in_
 production.py`` stays green by construction).
 
 Routing env vars (documented here; ``.env.example`` entries deferred to P4):
-  - ``TORTOISE_EXTRACTOR_PROVIDER`` = ``deepseek-direct`` | ``openrouter`` —
-    selects the PRIMARY; the other provider is the fallback when its key is
-    configured. Unset infers DEEPSEEK first (owner-confirmed production
-    decision: DeepSeek direct = primary extractor provider, OpenRouter =
-    fallback — epic #1509 00-scope item 6). An explicit value whose key is
-    absent fails closed with ValueError (never silently route elsewhere).
+  - ``TORTOISE_EXTRACTOR_PROVIDER`` = ``deepseek-direct`` | ``openrouter`` |
+    ``fireworks`` | ``together`` — selects the PRIMARY; the ordered chain
+    fails over to the configured providers behind it. Unset infers the Western
+    zero-retention chain (Fireworks -> Together -> strict-ZDR OpenRouter, #16265)
+    when either Western key is configured, else DEEPSEEK first (owner-confirmed
+    production decision: DeepSeek direct = primary extractor provider,
+    OpenRouter = fallback — epic #1509 00-scope item 6). An explicit value whose
+    key is absent fails closed with ValueError (never silently route elsewhere).
   - ``TORTOISE_EXTRACTOR_FAILOVER_COOLDOWN`` seconds — process-local flap
     guard: a primary that failed transiently is skipped for this window
     (default 300; ``0`` disables). #1350 protection: without it every
@@ -416,6 +418,84 @@ class VeniceModel(OpenRouterModel):
             params = dict(body.get("venice_parameters") or {})
             params["disable_thinking"] = True
             body["venice_parameters"] = params
+
+
+# Default wire ids for the Western zero-retention lanes (#16265). Both
+# providers serve the DeepSeek V4.1 Flash family under their own snapshot
+# naming, so the canonical extractor spec (``deepseek/deepseek-v4-flash`` /
+# bare) maps to the provider's slug here instead of leaking an OpenRouter id
+# (which 404s). The env overrides tune a snapshot without a code edit —
+# verify the live slug against the provider's GET /models before cutover.
+_FIREWORKS_FLASH_MODEL = "accounts/fireworks/models/deepseek-v4p1-flash"
+_TOGETHER_FLASH_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
+
+
+def _western_flash_wire_id(model_id: str, *, env_var: str, default: str) -> str:
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        return override
+    if _runs_non_thinking(model_id):
+        return default
+    # Never leak an OpenRouter-shaped ``family/model`` id to a Western provider
+    # for a non-flash spec (it 404s and 404 is fatal). Strip only the canonical
+    # ``deepseek/`` family prefix; provider-native slugs pass through unchanged.
+    # The pool builder excludes Western lanes for non-flash specs unless the
+    # provider's env override names a slug it serves (#16265 review).
+    if model_id.startswith("deepseek/"):
+        return model_id.split("/", 1)[1]
+    return model_id
+
+
+def _western_override_env(provider: str) -> str:
+    return "TORTOISE_FIREWORKS_MODEL" if provider == "fireworks" else "TORTOISE_TOGETHER_MODEL"
+
+
+def _western_can_serve(provider: str, model_id: str) -> bool:
+    """True when a Western lane can be wired for ``model_id``: the flash family
+    (its documented default slug) or an explicit snapshot override."""
+    if os.environ.get(_western_override_env(provider), "").strip():
+        return True
+    return _runs_non_thinking(model_id)
+
+
+class FireworksModel(OpenRouterModel):
+    """Fireworks AI adapter — primary Western zero-retention lane (#16265).
+
+    OpenAI-compatible, dials its own endpoint and takes NO OpenRouter vendor
+    routing block. JSON mode, temperature 0, reasoning suppression and the
+    usage/cache-hit capture all come from ``OpenRouterModel.complete``."""
+    provider = "fireworks"
+    base_url = "https://api.fireworks.ai/inference/v1/chat/completions"
+    key_env = "FIREWORKS_API_KEY"
+    _sends_openrouter_provider = False
+
+    def __init__(self, model_id: str, max_tokens: int | None = None,
+                 temperature: float = 0.0, **kw):
+        wire_id = _western_flash_wire_id(
+            model_id, env_var="TORTOISE_FIREWORKS_MODEL",
+            default=_FIREWORKS_FLASH_MODEL)
+        super().__init__(wire_id, max_tokens=max_tokens,
+                         temperature=temperature, **kw)
+
+
+class TogetherModel(OpenRouterModel):
+    """Together AI adapter — secondary Western zero-retention lane (#16265).
+
+    OpenAI-compatible, dials its own endpoint and takes NO OpenRouter vendor
+    routing block. JSON mode, temperature 0, reasoning suppression and the
+    usage/cache-hit capture all come from ``OpenRouterModel.complete``."""
+    provider = "together"
+    base_url = "https://api.together.xyz/v1/chat/completions"
+    key_env = "TOGETHER_API_KEY"
+    _sends_openrouter_provider = False
+
+    def __init__(self, model_id: str, max_tokens: int | None = None,
+                 temperature: float = 0.0, **kw):
+        wire_id = _western_flash_wire_id(
+            model_id, env_var="TORTOISE_TOGETHER_MODEL",
+            default=_TOGETHER_FLASH_MODEL)
+        super().__init__(wire_id, max_tokens=max_tokens,
+                         temperature=temperature, **kw)
 
 
 class DeepSeekDirectModel(OpenRouterModel):
@@ -955,6 +1035,8 @@ def _alert_provider_billing_exhausted(adapter, exc: BaseException,
 _PROVIDER_KEY_ENV = {
     "deepseek-direct": "DEEPSEEK_API_KEY",
     "openrouter": "OPENROUTER_API_KEY",
+    "fireworks": "FIREWORKS_API_KEY",
+    "together": "TOGETHER_API_KEY",
     "venice": "VENICE_API_KEY",
 }
 
@@ -966,7 +1048,7 @@ _PROVIDER_KEY_ENV = {
 #: question is ruled; the two are allowed to differ in exactly this one
 #: direction, and `test_the_v2_resolver_honours_exactly_the_provider_key_map`
 #: states so instead of asserting equality.
-_PROVIDER_NAMES = ("deepseek-direct", "openrouter")
+_PROVIDER_NAMES = ("deepseek-direct", "openrouter", "fireworks", "together")
 
 
 def _provider_keys_present() -> dict[str, bool]:
@@ -1000,6 +1082,8 @@ def resolve_extractor_provider() -> tuple[str, str | None]:
     # crash where `main` was indifferent to the map).
     ds_key = _keys.get("deepseek-direct", False)
     or_key = _keys.get("openrouter", False)
+    fw_key = _keys.get("fireworks", False)
+    tg_key = _keys.get("together", False)
 
     # Pilot #1549 — 3-provider rotation: the fallback chain extends to
     # venice when its key is configured. The ordered pool is
@@ -1027,10 +1111,35 @@ def resolve_extractor_provider() -> tuple[str, str | None]:
                 "key that isn't configured; never silently routing elsewhere "
                 "(#1530 fail-closed)")
         return _chain("openrouter", "deepseek-direct", "venice")
+    if explicit == "fireworks":
+        if not fw_key:
+            raise ValueError(
+                "TORTOISE_EXTRACTOR_PROVIDER=fireworks but "
+                "FIREWORKS_API_KEY is not set — an explicit provider names a "
+                "key that isn't configured; never silently routing elsewhere "
+                "(#1530 fail-closed)")
+        return _chain("fireworks", "together", "openrouter")
+    if explicit == "together":
+        if not tg_key:
+            raise ValueError(
+                "TORTOISE_EXTRACTOR_PROVIDER=together but "
+                "TOGETHER_API_KEY is not set — an explicit provider names a "
+                "key that isn't configured; never silently routing elsewhere "
+                "(#1530 fail-closed)")
+        return _chain("together", "fireworks", "openrouter")
     if explicit:
         raise ValueError(
             f"TORTOISE_EXTRACTOR_PROVIDER={explicit!r} invalid — valid values: "
             f"{' | '.join(_PROVIDER_NAMES)}")
+    # Western zero-retention chain (#16265): Fireworks -> Together -> strict-ZDR
+    # OpenRouter. When either Western key is configured the auto path NEVER
+    # includes deepseek-direct or venice, so a ZDR deployment cannot spill onto
+    # a lane outside the chain. With neither Western key set, the legacy
+    # DeepSeek -> OpenRouter -> Venice order is unchanged.
+    if fw_key:
+        return _chain("fireworks", "together", "openrouter")
+    if tg_key:
+        return _chain("together", "openrouter")
     if ds_key:
         return _chain("deepseek-direct", "openrouter", "venice")
     if or_key:
@@ -1058,7 +1167,8 @@ _SPEC_FAMILY_PROVIDERS = {
     "qwen": {"openrouter"},
     "upstage": {"openrouter"},
     "anthropic": {"openrouter"},
-    "deepseek": {"deepseek-direct", "openrouter", "venice"},
+    "deepseek": {
+        "deepseek-direct", "openrouter", "venice", "fireworks", "together"},
 }
 
 #: Ask-lane provider enum (``TORTOISE_ASK_PROVIDER`` valid values).
@@ -1181,8 +1291,14 @@ def resolve_reader_provider(model_id: str) -> tuple[str | None, list[str]]:
     # every other family fails LOUD at build time naming the key it needs.
     if "deepseek-direct" in servable and not any(keyed.values()):
         return (None, ["openrouter"])
+    # Only name providers the ASK lane can actually select: _SPEC_FAMILY_PROVIDERS
+    # is the capability map (which now includes the Western extraction lanes),
+    # while _ASK_PROVIDERS is this lane's policy set. Naming a registered but
+    # unroutable provider here would tell an operator to set a key that still
+    # raises the enum refusal (#16265 review).
     missing = sorted({_PROVIDER_KEY_ENV.get(p, f"{p} (no key env var)")
-                      for p in servable if not keyed.get(p, False)})
+                      for p in servable
+                      if p in _ASK_PROVIDERS and not keyed.get(p, False)})
     raise ValueError(
         f"no configured provider can serve {model_id!r}: the "
         f"{', '.join(sorted(servable))} lane(s) need "
@@ -1201,13 +1317,37 @@ def _build_routing_model(model_id: str, pool_names: list[str], *,
     gate (``_runs_non_thinking``) is applied inside ``_build_single`` on top of
     it, so the two are independent and a v4-pro extraction keeps its default.
     """
+    # Western lanes publish provider-specific DeepSeek flash slugs, so a
+    # non-flash canonical spec must not leak to them (it 404s and 404 is fatal,
+    # preventing failover). Keep them in the pool only for the flash family or
+    # when the provider's snapshot env override explicitly tunes its wire id.
+    usable_names = [
+        p for p in pool_names
+        if p not in ("fireworks", "together") or _western_can_serve(p, model_id)
+    ]
+    if not usable_names:
+        openrouter_key = _PROVIDER_KEY_ENV.get("openrouter") or "an OpenRouter key"
+        raise ValueError(
+            f"model spec {model_id!r} is not a Western flash-family model and "
+            "no other configured provider can serve it — set "
+            "TORTOISE_FIREWORKS_MODEL / TORTOISE_TOGETHER_MODEL to a snapshot "
+            f"slug the provider serves, or configure {openrouter_key}")
     providers = [_build_single(p, model_id, max_tokens=max_tokens,
                                temperature=temperature, json_mode=json_mode,
                                suppress_reasoning=suppress_reasoning)
-                 for p in pool_names]
+                 for p in usable_names]
     # Pilot #1549: 3+ configured providers → the rotating pool (spread the
     # sustained load + redundancy); 1-2 → the existing RoutingModel semantics.
     if len(providers) >= 3:
+        # Western zero-retention chain (#16265): strict ordered failover, NOT
+        # round-robin — Fireworks (primary) -> Together -> strict-ZDR
+        # OpenRouter preserves prompt-cache hits on the primary and reaches the
+        # tertiary only when both earlier lanes fail or are in cooldown.
+        if any(p.provider in ("fireworks", "together") for p in providers):
+            return RoutingModel(
+                providers[0], providers[1],
+                tertiary=providers[2] if len(providers) > 2 else None,
+                cooldown_s=_failover_cooldown_seconds())
         # Scale-optimized weights (pilot #1549 research): order the pool
         # Venice-first (1000 RPM backbone), OpenRouter (cheapest lane), then
         # DeepSeek direct as the small spare (expensive + starves under load).
@@ -1332,9 +1472,11 @@ class RoutingModel:
     kept the alert and changed the ROUTING: a 402 now fails over, so the
     operator is told the primary is out of credits while the call continues on
     the backup lane."""
-    def __init__(self, primary, fallback=None, *, cooldown_s: float = 300.0):
+    def __init__(self, primary, fallback=None, tertiary=None, *,
+                 cooldown_s: float = 300.0):
         self.primary = primary
         self.fallback = fallback
+        self.tertiary = tertiary
         self.cooldown_s = cooldown_s
         self.provider = primary.provider
         self.route = primary.provider     # active route (flips on failover, forward-only)
@@ -1349,6 +1491,10 @@ class RoutingModel:
         # stalls resets its count in ``_call``, so two stalls only trip when
         # no primary success intervened (circuit breaker: never trip on one).
         self._stall_strikes: dict[str, int] = {}
+        # Ordered 3-tier chain (#16265): a lane that stalled twice consecutively
+        # is skipped for the session while another lane is available (half-open
+        # probing is left to the cooldown window).
+        self._downed: set[str] = set()
         # M3 (#1524, GATE-2): surfaced from the inner adapter after each call.
         self.last_finish_reason: str | None = None
         # #1987 Task 3: the RESOLVED SPEC (the wire id the serving adapter
@@ -1398,8 +1544,65 @@ class RoutingModel:
                 _note_failure(self.fallback.provider, self.cooldown_s)
             raise
 
+    def _lanes(self) -> tuple:
+        return tuple(a for a in (self.primary, self.fallback, self.tertiary)
+                     if a is not None)
+
+    def _complete_ordered(self, *, system: str, user: str,
+                          max_tokens: int | None = None) -> str:
+        """Strict ordered failover for a 3-tier chain (#16265).
+
+        Always prefers the primary while healthy (prompt-cache hits), falls to
+        the secondary on a transient/429/402/stall cooldown, and reaches the
+        tertiary only when both earlier lanes failed or are in cooldown."""
+        lanes = list(self._lanes())
+
+        def usable(adapter) -> bool:
+            return not (
+                _primary_in_cooldown(adapter.provider, self.cooldown_s)
+                or _is_in_billing_cooldown(adapter.provider, self.cooldown_s)
+            )
+
+        candidates = [a for a in lanes
+                      if usable(a) and a.provider not in self._downed]
+        if not candidates:
+            candidates = [a for a in lanes if a.provider not in self._downed]
+        if not candidates:
+            candidates = lanes
+
+        last_exc: BaseException | None = None
+        for idx, adapter in enumerate(candidates):
+            has_later = idx < len(candidates) - 1
+            try:
+                out = self._call(adapter, system, user,
+                                 failover=(adapter is not self.primary),
+                                 max_tokens=max_tokens,
+                                 can_failover=has_later)
+            except Exception as e:  # noqa: BLE001, RUF100 — classify first
+                self.errors.append(f"{type(e).__name__}: {e}")
+                billing = is_billing_exhausted(e)
+                if is_fatal(e) and not billing:
+                    raise
+                if billing:
+                    _note_billing_exhausted(adapter.provider, self.cooldown_s)
+                _note_failure(adapter.provider, self.cooldown_s)
+                last_exc = e
+                continue
+            self._stall_strikes[adapter.provider] = 0
+            self._downed.discard(adapter.provider)
+            self.route = adapter.provider
+            if adapter is not self.primary:
+                self.failover_used = True
+            return out
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError("no eligible provider to serve this call")
+
     def complete(self, *, system: str, user: str,
                  max_tokens: int | None = None) -> str:
+        if self.tertiary is not None:
+            return self._complete_ordered(system=system, user=user,
+                                          max_tokens=max_tokens)
         # #16568: never strand calls on a billing-exhausted fallback while the
         # primary is not itself billing-exhausted (e.g. a transient primary
         # timeout/stall followed by HTTP 402 on an un-funded fallback key).
@@ -1580,7 +1783,7 @@ class RoutingModel:
     def close(self) -> None:
         """Close the inner adapters (deadline interrupt — mirrors
         RotatingModel.close; RoutingModel was missed by the #1655 fix)."""
-        for adapter in (self.primary, self.fallback):
+        for adapter in self._lanes():
             if adapter is None:
                 continue
             close = getattr(adapter, "close", None)
@@ -1608,7 +1811,7 @@ class RoutingModel:
         """
         target = None
         if provider is not None:
-            for adapter in (self.primary, self.fallback):
+            for adapter in self._lanes():
                 if adapter is not None and adapter.provider == provider:
                     target = adapter
                     break
@@ -1624,7 +1827,10 @@ class RoutingModel:
         # would lock the session onto the wedged fallback forward-only).
         self._stall_strikes[target.provider] = (
             self._stall_strikes.get(target.provider, 0) + 1)
-        if (self.fallback is not None and target is self.primary
+        if self.tertiary is not None:
+            if self._stall_strikes[target.provider] >= 2:
+                self._downed.add(target.provider)
+        elif (self.fallback is not None and target is self.primary
                 and self._stall_strikes[target.provider] >= 2):
             self._failed_over = True
         close = getattr(target, "close", None)
@@ -1740,6 +1946,14 @@ def _build_single(provider: str, model_id: str, *, max_tokens, temperature,
         return VeniceModel(
             _strip_family_prefix(model_id),
             max_tokens=max_tokens, temperature=temperature,
+            disable_reasoning=suppress, json_mode=json_mode)
+    if provider == "fireworks":
+        return FireworksModel(
+            model_id, max_tokens=max_tokens, temperature=temperature,
+            disable_reasoning=suppress, json_mode=json_mode)
+    if provider == "together":
+        return TogetherModel(
+            model_id, max_tokens=max_tokens, temperature=temperature,
             disable_reasoning=suppress, json_mode=json_mode)
     return OpenRouterModel(model_id, max_tokens=max_tokens,
                            temperature=temperature,

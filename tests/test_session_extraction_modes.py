@@ -364,7 +364,8 @@ def test_the_v2_resolver_honours_exactly_the_provider_key_map(no_provider_keys):
     #: Providers the AUTO path promotes to a standalone primary TODAY.
     #: Adding a provider to ``_PROVIDER_KEY_ENV`` does not change this set; a
     #: provider that should also be a primary is added HERE, on purpose.
-    _AUTO_PATH_PRIMARIES = {"deepseek-direct", "openrouter", "venice"}
+    _AUTO_PATH_PRIMARIES = {
+        "deepseek-direct", "openrouter", "venice", "fireworks", "together"}
 
     honoured = set()
     for key_env in _PROVIDER_KEY_ENV.values():

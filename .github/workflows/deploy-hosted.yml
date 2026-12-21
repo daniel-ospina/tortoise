@@ -556,6 +556,8 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
           STRIPE_PRICE_IDS: ${{ secrets.STRIPE_PRICE_IDS }}
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           BILLING_NOTIFY_TO: ${{ secrets.BILLING_NOTIFY_TO }}
@@ -608,8 +610,10 @@ jobs:
              [ -z "$DEEPSEEK_API_KEY" ] && \
              [ -z "$OPENAI_API_KEY" ] && \
              [ -z "$GEMINI_API_KEY" ] && \
-             [ -z "$VENICE_API_KEY" ]; then
-            echo "::warning::No LLM provider key set — POST /v1/sessions stores captures but skips LLM extraction into memory until configured. Set at least one of OPENROUTER_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / VENICE_API_KEY (docs/infra-runbook.md §4.6)"
+             [ -z "$VENICE_API_KEY" ] && \
+             [ -z "$FIREWORKS_API_KEY" ] && \
+             [ -z "$TOGETHER_API_KEY" ]; then
+            echo "::warning::No LLM provider key set — POST /v1/sessions stores captures but skips LLM extraction into memory until configured. Set at least one of OPENROUTER_API_KEY / DEEPSEEK_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY / VENICE_API_KEY / FIREWORKS_API_KEY / TOGETHER_API_KEY (docs/infra-runbook.md §4.6)"
           fi
           if [ -z "$STRIPE_PRICE_IDS" ]; then
             echo "::warning::STRIPE_PRICE_IDS not set — checkout/webhook tier resolution disabled until configured"
@@ -690,6 +694,8 @@ jobs:
           [ -n "$OPENAI_API_KEY" ] && GH_PRESENT="$GH_PRESENT OPENAI_API_KEY"
           [ -n "$OPENROUTER_API_KEY" ] && GH_PRESENT="$GH_PRESENT OPENROUTER_API_KEY"
           [ -n "$VENICE_API_KEY" ] && GH_PRESENT="$GH_PRESENT VENICE_API_KEY"
+          [ -n "$FIREWORKS_API_KEY" ] && GH_PRESENT="$GH_PRESENT FIREWORKS_API_KEY"
+          [ -n "$TOGETHER_API_KEY" ] && GH_PRESENT="$GH_PRESENT TOGETHER_API_KEY"
           [ -n "$POSTHOG_API_KEY" ] && GH_PRESENT="$GH_PRESENT POSTHOG_API_KEY"
           [ -n "$POSTHOG_HOST" ] && GH_PRESENT="$GH_PRESENT POSTHOG_HOST"
           [ -n "$R2_ACCESS_KEY_ID" ] && GH_PRESENT="$GH_PRESENT R2_ACCESS_KEY_ID"
@@ -820,6 +826,10 @@ jobs:
           # reports the name ABSENT, and the gate fails a deploy for a secret
           # that IS configured (the #4334 "reference it but never wire it" drift).
           VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
+          # #16265: the probe above reads $FIREWORKS_API_KEY / $TOGETHER_API_KEY,
+          # so those variables must be bound here too (#4334).
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
           # #4759: the bypass report's window start and its per-job audit marker.
           SKIP_FLY_SECRET_PROVENANCE_SET_AT: ${{ vars.SKIP_FLY_SECRET_PROVENANCE_SET_AT }}
           DEPLOY_BYPASS_MARKER: ${{ runner.temp }}/deploy-bypass-marker.txt
@@ -982,6 +992,8 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           VENICE_API_KEY: ${{ secrets.VENICE_API_KEY }}
+          FIREWORKS_API_KEY: ${{ secrets.FIREWORKS_API_KEY }}
+          TOGETHER_API_KEY: ${{ secrets.TOGETHER_API_KEY }}
           TORTOISE_SESSION_LLM_MODEL: ${{ secrets.TORTOISE_SESSION_LLM_MODEL }}
           TORTOISE_BACKUP_KEY: ${{ secrets.TORTOISE_BACKUP_KEY }}
           TORTOISE_BACKUP_KEY_PREVIOUS: ${{ secrets.TORTOISE_BACKUP_KEY_PREVIOUS }}
@@ -1252,6 +1264,9 @@ jobs:
           [ -n "$OPENAI_API_KEY" ] && ARGS+=(OPENAI_API_KEY="$OPENAI_API_KEY")
           [ -n "$GEMINI_API_KEY" ] && ARGS+=(GEMINI_API_KEY="$GEMINI_API_KEY")
           [ -n "$VENICE_API_KEY" ] && ARGS+=(VENICE_API_KEY="$VENICE_API_KEY")
+          # #16265: Western zero-retention failover keys — optional, guarded.
+          [ -n "$FIREWORKS_API_KEY" ] && ARGS+=(FIREWORKS_API_KEY="$FIREWORKS_API_KEY")
+          [ -n "$TOGETHER_API_KEY" ] && ARGS+=(TOGETHER_API_KEY="$TOGETHER_API_KEY")
           # Session-capture extraction model (#1197/#1358, #4126): the model id
           # is NOT a credential, so the default lives HERE — in version control,
           # where a reviewer can see it — and is assigned UNCONDITIONALLY. Before
@@ -1262,18 +1277,32 @@ jobs:
           # exists. Unset on both → the per-provider default (deepseek-flash)
           # applies at runtime.
           #
-          # #4259 review: the versioned default NAMES a provider, so it requires
-          # that provider's key. Removing OPENROUTER_API_KEY while another
-          # provider key is set would leave the override pointing at a provider
-          # the app is no longer configured for (sdk raises on the mismatch), so
-          # warn here rather than let the deploy ship that state silently.
-          if [ -z "$OPENROUTER_API_KEY" ] && [ -n "$TORTOISE_SESSION_LLM_MODEL" ]; then
-            echo "::notice::TORTOISE_SESSION_LLM_MODEL comes from a GitHub secret — the key it names must be configured"
-          elif [ -z "$TORTOISE_SESSION_LLM_MODEL" ] && [ -z "$OPENROUTER_API_KEY" ]; then
-            echo "::warning::TORTOISE_SESSION_LLM_MODEL is the versioned openrouter default but OPENROUTER_API_KEY is not set on GitHub — session-capture extraction will fail until that key is configured or the model override is changed (docs/infra-runbook.md §4.6)"
+          # #4259 review / #16265: the versioned default NAMES a provider, so
+          # it must match the provider sdk will actually select (priority:
+          # openrouter > deepseek > openai > gemini > venice > fireworks >
+          # together). A mismatch makes sdk raise ValueError and every capture
+          # 500/503. Pick the default for the first configured provider; with no
+          # provider key at all keep the historical openrouter constant (the
+          # earlier warn-only gate still reports the missing key).
+          if [ -n "$TORTOISE_SESSION_LLM_MODEL" ] && [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::notice::TORTOISE_SESSION_LLM_MODEL comes from a GitHub secret — the provider it names must have a key configured"
           fi
           if [ -n "$TORTOISE_SESSION_LLM_MODEL" ]; then
             ARGS+=(TORTOISE_SESSION_LLM_MODEL="$TORTOISE_SESSION_LLM_MODEL")
+          elif [ -n "$OPENROUTER_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=openrouter:google/gemini-2.5-flash)
+          elif [ -n "$DEEPSEEK_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=deepseek:deepseek-flash)
+          elif [ -n "$OPENAI_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=openai:gpt-4o-mini)
+          elif [ -n "$GEMINI_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=gemini:gemini-2.0-flash)
+          elif [ -n "$VENICE_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=venice:deepseek-v4-flash)
+          elif [ -n "$FIREWORKS_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=fireworks:accounts/fireworks/models/deepseek-v4p1-flash)
+          elif [ -n "$TOGETHER_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=together:deepseek-ai/DeepSeek-V4.1-Flash)
           else
             ARGS+=(TORTOISE_SESSION_LLM_MODEL=openrouter:google/gemini-2.5-flash)
           fi

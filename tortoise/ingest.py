@@ -87,6 +87,12 @@ _PROVIDERS = {
     # either routing lane; the ask lane's hand-written ``keyed`` dict was
     # replaced by the same derivation).
     "venice": ("https://api.venice.ai/api/v1", "VENICE_API_KEY"),
+    # Western zero-retention failover lanes (#16265) — OpenAI-compatible at
+    # ``/v1``; Fireworks is the primary and Together the secondary behind the
+    # strict ordered chain in ``model_adapters.resolve_extractor_provider``.
+    # Both are OPTIONAL deploy secrets, so the deploy gates stay warn-only.
+    "fireworks": ("https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY"),
+    "together": ("https://api.together.xyz/v1", "TOGETHER_API_KEY"),
 }
 
 
