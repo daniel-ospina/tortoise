@@ -2283,6 +2283,12 @@ function claimIntentInFlight() {
       if (normalized.enabled !== prev.enabled) dirty.enabled = true
       if (normalized.windowMode !== prev.windowMode) dirty.windowMode = true
       if (normalized.windowDays !== prev.windowDays) dirty.windowDays = true
+      // An explicit lookback CHOICE change (e.g. picking Custom days while the
+      // local default is days/90) must not let a server 'lifetime' win the merge.
+      if (nextChoice !== windowChoiceFor(prev)) {
+        dirty.windowMode = true
+        dirty.windowDays = true
+      }
     }
     issueAnalysisRef.current = normalized
     issueAnalysisTouchedRef.current = true
@@ -2297,12 +2303,14 @@ function claimIntentInFlight() {
     const _teamAtCall = orgIdRef.current
     const finish = (ok) => {
       if (ok) {
-        if (orgIdRef.current === _teamAtCall) {
-          issueAnalysisPersistedJsonRef.current = nextJson
-        }
+        if (orgIdRef.current !== _teamAtCall) return
+        issueAnalysisPersistedJsonRef.current = nextJson
+        if (issueAnalysisRequestedJsonRef.current === nextJson) setRowError('analysis', '')
         return
       }
       if (orgIdRef.current !== _teamAtCall) return
+      // A newer queued change owns the UI now; let its own callback settle it.
+      if (issueAnalysisRequestedJsonRef.current !== nextJson) return
       // Revert to the last persisted settings so the control shows what the
       // server actually holds and the same change can be retried.
       const persisted = normalizeIssueAnalysisSettings(
@@ -2314,8 +2322,9 @@ function claimIntentInFlight() {
       setIssueAnalysisChoice(windowChoiceFor(persisted))
     }
     persistScope(wire, () => finish(true), (e) => {
+      const wasLatest = issueAnalysisRequestedJsonRef.current === nextJson
       finish(false)
-      if (orgIdRef.current !== _teamAtCall) return
+      if (!wasLatest || orgIdRef.current !== _teamAtCall) return
       setRowError('analysis', (e && e.message) || 'Could not update GitHub issue analysis — try again.')
     })
   }
@@ -3303,7 +3312,21 @@ function claimIntentInFlight() {
       const nextJson = JSON.stringify(wire)
       if (nextJson !== seededJson) {
         issueAnalysisRequestedJsonRef.current = nextJson
-        persistScope(wire, () => { issueAnalysisPersistedJsonRef.current = nextJson })
+        const _teamAtCall = orgIdRef.current
+        persistScope(wire, () => {
+          if (orgIdRef.current === _teamAtCall) {
+            issueAnalysisPersistedJsonRef.current = nextJson
+          }
+        }, (e) => {
+          if (orgIdRef.current !== _teamAtCall) return
+          if (issueAnalysisRequestedJsonRef.current !== nextJson) return
+          issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
+          issueAnalysisRef.current = seeded
+          setIssueAnalysis(seeded)
+          setIssueAnalysisChoice(windowChoiceFor(seeded))
+          setRowError('analysis',
+            (e && e.message) || 'Could not update GitHub issue analysis — try again.')
+        })
       }
     }
     issueAnalysisTouchedRef.current = false

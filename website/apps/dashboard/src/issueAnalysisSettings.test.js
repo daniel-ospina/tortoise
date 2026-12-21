@@ -79,8 +79,11 @@ test('#1843: pre-hydration edits merge over server-seeded values without clobber
     'only the edited field overrides the server value',
   )
   assert.deepEqual(
-    mergeIssueAnalysisWithHydrated({ enabled: true, windowMode: 'days', windowDays: 30 }, seeded, { windowDays: true }),
-    { enabled: true, windowMode: 'lifetime', windowDays: 30 },
+    mergeIssueAnalysisWithHydrated(
+      { enabled: true, windowMode: 'days', windowDays: 30 }, seeded,
+      { windowMode: true, windowDays: true }),
+    { enabled: true, windowMode: 'days', windowDays: 30 },
+    'an explicit lookback choice change overrides a seeded lifetime mode',
   )
   assert.deepEqual(
     mergeIssueAnalysisWithHydrated({ enabled: false, windowMode: 'days', windowDays: 90 }, seeded, {}),
@@ -214,8 +217,10 @@ function skipString(src, i) {
 
 const HANDLER_TEXT = extractFunction(mainJsx, 'handleIssueAnalysisChange')
 
-function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETTINGS } = {}) {
+function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETTINGS, deferred = false } = {}) {
   const calls = []
+  const pending = []
+  const dirtyRef = { current: {} }
   const state = {
     issueAnalysis: initial,
     choice: windowChoiceFor(initial),
@@ -228,7 +233,12 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
   let rejectNext = false
   const persistScope = (payload, onPersisted, onFailed) => {
     calls.push(payload)
-    if (rejectNext) {
+    if (deferred) {
+      pending.push({
+        succeed: () => onPersisted({}),
+        fail: () => onFailed(new Error('patch failed')),
+      })
+    } else if (rejectNext) {
       rejectNext = false
       onFailed(new Error('patch failed'))
     } else {
@@ -249,7 +259,7 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
     windowChoiceFor,
     { get current() { return state.issueAnalysis }, set current(v) { state.issueAnalysis = v } },
     { get current() { return state.touched }, set current(v) { state.touched = v } },
-    { current: {} },
+    dirtyRef,
     { current: JSON.stringify(serializeIssueAnalysisSettings(initial)) },
     (v) => { state.issueAnalysis = v },
     (v) => { state.choice = v },
@@ -265,6 +275,8 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
     handler,
     state,
     calls,
+    pending,
+    dirtyRef,
     setRejectNext: (v) => { rejectNext = v },
   }
 }
@@ -299,10 +311,30 @@ test('#1843: a failed PATCH reverts local state to the persisted value and the s
   assert.equal(h.calls.length, 2, 'the same selection retries instead of being swallowed')
 })
 
+test('#1843: a failed PATCH does not revert over a newer queued change', () => {
+  const h = handlerHarness({ deferred: true })
+  const a = { enabled: true, windowMode: 'days', windowDays: 30 }
+  const b = { enabled: true, windowMode: 'lifetime', windowDays: 30 }
+  h.handler(a, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  h.handler(b, ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME)
+  assert.equal(h.pending.length, 2, 'both changes are queued in order')
+  h.pending[0].fail()
+  assert.deepEqual(h.state.issueAnalysis, b, 'the newer queued selection is not reverted')
+  assert.equal(h.state.errors.filter(([, msg]) => msg).length, 0,
+    'a superseded failure is not surfaced over the newer change')
+  h.pending[1].succeed()
+  assert.equal(h.state.persisted, JSON.stringify(serializeIssueAnalysisSettings(b)))
+  assert.deepEqual(h.state.issueAnalysis, b)
+})
+
 test('#1843: no analysis PATCH is sent before hydration resolves', () => {
   const h = handlerHarness({ hydrated: false })
   h.handler({ enabled: true, windowMode: 'days', windowDays: 30 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
   assert.equal(h.calls.length, 0, 'pre-hydration changes stay local until the team state exists')
+  assert.equal(h.dirtyRef.current.windowMode, true,
+    'a pre-hydration lookback choice change marks the mode dirty so a seeded lifetime cannot win')
+  assert.equal(h.dirtyRef.current.windowDays, true)
+  assert.equal(h.dirtyRef.current.enabled, undefined, 'an unchanged field is not marked dirty')
 })
 
 test('#1843: main.jsx hydrates on its own team-scoped guard and resets on logout + team switch', () => {
@@ -321,6 +353,10 @@ test('#1843: main.jsx hydrates on its own team-scoped guard and resets on logout
     'hydration opens the analysis persist gate')
   assert.match(effectBody, /mergeIssueAnalysisWithHydrated\(/,
     'pre-hydration edits merge over the server-seeded values')
+  assert.match(effectBody, /orgIdRef\.current !== _teamAtCall/,
+    'the hydration persist callback must be team-scoped')
+  assert.match(effectBody, /issueAnalysisRequestedJsonRef\.current = issueAnalysisPersistedJsonRef\.current/,
+    'a failed hydration persist must re-arm retry of the same value')
   const seedText = extractFunction(mainJsx, 'seedIssueAnalysisSettings')
   assert.match(seedText, /hydrateIssueAnalysisSettings\(onboardingState\)/,
     'seeding must hydrate from the onboarding projection')
