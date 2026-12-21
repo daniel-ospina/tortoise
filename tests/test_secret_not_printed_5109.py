@@ -127,9 +127,9 @@ def test_the_real_resolution_constant_actually_resolves(tmp_path) -> None:
 
 
 def test_resolution_expr_points_at_the_path_it_was_given(tmp_path) -> None:
-    """The path must be threaded, not hard-coded: `init --api-key` saves to
-    `<cwd>/.tortoise`, so a hard-coded `~/.tortoise/credentials.json` would
-    export a stale or absent key (review finding, #5109)."""
+    """The path must be threaded, not hard-coded: a legacy `<cwd>/.tortoise`
+    can still win over `~/.tortoise/credentials.json`, so a hard-coded global
+    path would export a stale or absent key (review finding, #5109)."""
     from tortoise.__main__ import _key_resolution_expr
 
     a = tmp_path / "a" / "credentials.json"
@@ -344,12 +344,12 @@ def test_the_setter_is_printed_before_any_consumer_of_the_variable() -> None:
 def test_the_printed_resolution_carries_the_config_path_it_was_given() -> None:
     """#5109: the resolution must name the file the CLI actually wrote.
 
-    `init --api-key` persists to `<cwd>/.tortoise` while the global store is
-    `~/.tortoise/credentials.json`, so an expression that hard-coded the
-    default would silently export a stale global key (or nothing). The helper
-    takes the path; the THREADING at the call sites is the actual fix, and
-    nothing pinned it — the recover test's config-path assertion is satisfied
-    by the unrelated "Config saved to …" line printed beneath the resolution.
+    A legacy `<cwd>/.tortoise` may still shadow the global store, so an
+    expression that hard-coded `~/.tortoise/credentials.json` would silently
+    export the wrong key (or nothing). The helper takes the path; the
+    THREADING at the call sites is the actual fix, and nothing pinned it — the
+    recover test's config-path assertion is satisfied by the unrelated
+    "Config saved to …" line printed beneath the resolution.
 
     Every harness arm is exercised: `_print_mcp_configs` resolves the path in
     FOUR places (codex, claude ×2, cursor/pi), and codex/cursor/pi are the ONLY
@@ -393,10 +393,9 @@ def test_init_threads_the_config_path_into_the_printed_resolution(
 ) -> None:
     """#5109: the CALL SITE — not the helper — must supply the path.
 
-    `init --api-key` saves to `<cwd>/.tortoise`, so a call that drops
-    `config_path` prints a resolution against the global
-    `~/.tortoise/credentials.json` and silently exports the wrong key (or
-    nothing). The helper test above cannot see that — it passes the path
+    `init --api-key` saves to the global store, so a call that drops
+    `config_path` prints a resolution against a default path rather than the
+    file init wrote. The helper test above cannot see that — it passes the path
     itself. Driving the real `init` command is what pins `_cmd_init`'s
     threading; without it, removing the `config_path` argument at
     `tortoise/__main__.py`'s `_print_mcp_configs` call leaves every test green.
@@ -405,7 +404,12 @@ def test_init_threads_the_config_path_into_the_printed_resolution(
 
     from tortoise.__main__ import main as cli_main
 
-    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(project)
     monkeypatch.setenv("TORTOISE_API_URL", "https://api.premiselabs.co")
 
     resp = mock.MagicMock()
@@ -417,11 +421,12 @@ def test_init_threads_the_config_path_into_the_printed_resolution(
     assert rc == 0
     printed = [ln for ln in capsys.readouterr().out.splitlines() if "python3 -c" in ln]
     assert printed, "init printed no resolution instruction"
-    assert all(str(tmp_path / ".tortoise") in ln for ln in printed), (
-        "the printed resolution must name <cwd>/.tortoise — the file init just "
-        f"wrote. A dropped config_path resolves the global store instead: {printed}"
+    expected = str(home / ".tortoise" / "credentials.json")
+    assert all(expected in ln for ln in printed), (
+        "the printed resolution must name the global store init just wrote — a "
+        f"dropped config_path resolves a default path instead: {printed}"
     )
-    assert all("credentials.json" not in ln for ln in printed), printed
+    assert all(str(project / ".tortoise") not in ln for ln in printed), printed
 
 
 def test_every_write_mcp_config_call_site_threads_the_config_path(
@@ -432,18 +437,23 @@ def test_every_write_mcp_config_call_site_threads_the_config_path(
     `_print_mcp_configs` has its own pin above. The three
     `_write_mcp_config_file` sites are: fresh non-json, fresh `--json`, and the
     already-connected short-circuit. On the last two `_print_mcp_configs` is
-    never reached, so a dropped `config_path` leaves a resolution against the
-    global `~/.tortoise/credentials.json` as the ONLY instruction printed —
-    the "silently exports the wrong key" failure the threading exists to stop.
+    never reached, so a dropped `config_path` leaves a resolution against a
+    default path as the ONLY instruction printed — the "silently exports the
+    wrong key" failure the threading exists to stop.
     """
     from unittest import mock
 
     from tortoise.__main__ import main as cli_main
 
     key = "tt_" + "12" * 16
-    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(project)
     monkeypatch.setenv("TORTOISE_API_URL", "https://api.premiselabs.co")
-    expected = str(tmp_path / ".tortoise")
+    expected = str(home / ".tortoise" / "credentials.json")
 
     def _response():
         resp = mock.MagicMock()
@@ -464,7 +474,7 @@ def test_every_write_mcp_config_call_site_threads_the_config_path(
     ]
     for reset, argv in runs:
         if reset:
-            (tmp_path / ".tortoise").unlink()
+            (home / ".tortoise" / "credentials.json").unlink()
         with mock.patch("urllib.request.urlopen", return_value=_response()):
             assert cli_main(argv) == 0, argv
 
@@ -475,10 +485,10 @@ def test_every_write_mcp_config_call_site_threads_the_config_path(
     ]
     assert len(printed) >= 3, f"expected a setter from each call site: {printed}"
     assert all(expected in ln for ln in printed), (
-        "every printed setter must name the <cwd>/.tortoise this init wrote — a "
-        f"dropped config_path resolves the global store instead: {printed}"
+        "every printed setter must name the global store this init wrote — a "
+        f"dropped config_path resolves a default path instead: {printed}"
     )
-    assert all(".tortoise/credentials.json" not in ln for ln in printed), printed
+    assert all(str(project / ".tortoise") not in ln for ln in printed), printed
 
 
 def test_init_prints_no_literal_key_on_any_arm(monkeypatch, tmp_path, capsys) -> None:
@@ -496,7 +506,12 @@ def test_init_prints_no_literal_key_on_any_arm(monkeypatch, tmp_path, capsys) ->
     from tortoise.__main__ import main as cli_main
 
     sentinel = "tt_" + "12" * 16
-    monkeypatch.chdir(tmp_path)
+    home = tmp_path / "home"
+    project = tmp_path / "project"
+    home.mkdir()
+    project.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(project)
     monkeypatch.setenv("TORTOISE_API_URL", "https://api.premiselabs.co")
 
     def _response():
@@ -517,7 +532,7 @@ def test_init_prints_no_literal_key_on_any_arm(monkeypatch, tmp_path, capsys) ->
         ["init", "--api-key", sentinel, "--json", "--harness", "codex", "--write-mcp-config", "--force"],
     ]
     for argv in arms:
-        (tmp_path / ".tortoise").unlink(missing_ok=True)
+        (home / ".tortoise" / "credentials.json").unlink(missing_ok=True)
         with mock.patch("urllib.request.urlopen", return_value=_response()):
             assert cli_main(argv) == 0, argv
         captured = capsys.readouterr()

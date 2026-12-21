@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from urllib.error import HTTPError, URLError  # noqa: I001
 from http.client import IncompleteRead
 
-from tortoise.__main__ import main
+from tortoise.__main__ import _resolve_config_path, main
 
 
 def _http_error(code: int, msg: str = "err", body: bytes = b"") -> HTTPError:
@@ -36,14 +36,29 @@ def _ok_response(body: bytes = b'{"team": "premise"}') -> mock.MagicMock:
     return resp
 
 
+def _global_cfg_path(tmp_path):
+    # #10656 (option c): init --api-key writes the user-global store under
+    # $HOME; the test cwd stays tmp_path so <cwd>/.tortoise is a separate path.
+    return tmp_path / "home" / ".tortoise" / "credentials.json"
+
+
+def _seed_global(tmp_path, payload: dict):
+    cfg = _global_cfg_path(tmp_path)
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps(payload))
+    cfg.chmod(0o600)
+    return cfg
+
+
 class TestInitApiKeyValidation:
     def _run(self, monkeypatch, tmp_path, urlopen_mock):
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("TORTOISE_API_URL", "https://api.premiselabs.co")
         return main(["init", "--api-key", "tt_testkey"])
 
     def _config(self, tmp_path):
-        cfg = tmp_path / ".tortoise"
+        cfg = _global_cfg_path(tmp_path)
         return cfg.read_text() if cfg.exists() else None
 
     # ── valid key (200) → saved ────────────────────────────────
@@ -152,6 +167,7 @@ class TestInitApiKeyValidation:
     # ── trailing-slash base URL → normalized before request ────
     def test_trailing_slash_normalized(self, monkeypatch, tmp_path, capsys):
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("TORTOISE_API_URL", "https://api.premiselabs.co/")
         with mock.patch("urllib.request.urlopen", return_value=_ok_response()) as urlopen:
             rc = main(["init", "--api-key", "tt_testkey"])
@@ -170,11 +186,12 @@ class TestInitApiKeyEnhancements:
 
     def _run(self, monkeypatch, tmp_path, argv):
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         monkeypatch.setenv("TORTOISE_API_URL", "https://api.premiselabs.co")
         return main(argv)
 
     def _config(self, tmp_path):
-        cfg = tmp_path / ".tortoise"
+        cfg = _global_cfg_path(tmp_path)
         return cfg.read_text() if cfg.exists() else None
 
     # ── --json success shape (agent consumption) ──────────────
@@ -199,12 +216,14 @@ class TestInitApiKeyEnhancements:
         assert "type" not in out["mcp"]["configs"]["cursor"]["config"]["mcpServers"]["tortoise"]
         assert out["mcp"]["configs"]["codex"]["command"].startswith("codex mcp add tortoise")
         assert out["onboarding_prompt_url"] == "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
-        assert out["config_path"].endswith(".tortoise")
+        assert out["config_path"] == str(_global_cfg_path(tmp_path))
         assert out["next_steps"]
-        # config still saved with 600 perms
-        cfg_path = tmp_path / ".tortoise"
+        # config saved to the global store with 600/700 perms, nothing in cwd
+        cfg_path = _global_cfg_path(tmp_path)
         assert '"api_key": "tt_testkey"' in cfg_path.read_text()
         assert (cfg_path.stat().st_mode & 0o777) == 0o600
+        assert (cfg_path.parent.stat().st_mode & 0o777) == 0o700
+        assert not (tmp_path / ".tortoise").exists()
 
     # ── --json error shapes (all 5 paths → parseable JSON) ────
     def test_json_output_rejected_key(self, monkeypatch, tmp_path, capsys):
@@ -307,8 +326,7 @@ class TestInitApiKeyEnhancements:
     def test_write_mcp_config_existing_tortoise_entry_warns(self, monkeypatch, tmp_path, capsys):
         # Pre-seed .tortoise with a DIFFERENT key so both runs validate
         # (otherwise the 2nd run short-circuits on already-connected).
-        (tmp_path / ".tortoise").write_text(
-            json.dumps({"api_key": "tt_cfg", "api_url": "https://api.premiselabs.co"}))
+        _seed_global(tmp_path, {"api_key": "tt_cfg", "api_url": "https://api.premiselabs.co"})
         (tmp_path / ".mcp.json").write_text(
             json.dumps({"mcpServers": {"tortoise": {"url": "old"}}}))
         # without --force: refused, file untouched
@@ -361,8 +379,7 @@ class TestInitApiKeyEnhancements:
         assert not (tmp_path / ".mcp.json").exists()  # codex is command-based
     # ── already-connected re-runs --write-mcp-config (#875 P2) ──
     def test_already_connected_writes_mcp_config_json(self, monkeypatch, tmp_path, capsys):
-        (tmp_path / ".tortoise").write_text(
-            json.dumps({"api_key": "tt_same", "api_url": "https://api.premiselabs.co"}))
+        _seed_global(tmp_path, {"api_key": "tt_same", "api_url": "https://api.premiselabs.co"})
         with mock.patch("urllib.request.urlopen") as urlopen:
             rc = self._run(monkeypatch, tmp_path,
                            ["init", "--api-key", "tt_same", "--json", "--harness", "claude", "--write-mcp-config"])
@@ -381,11 +398,10 @@ class TestInitApiKeyEnhancements:
         assert set(out["mcp"]["configs"]) == {"claude", "codex", "cursor", "pi"}
         assert out["onboarding_prompt_url"] == "https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"
         assert out["next_steps"]
-        assert out["config_path"].endswith(".tortoise")
+        assert out["config_path"] == str(_global_cfg_path(tmp_path))
 
     def test_already_connected_writes_mcp_config_human(self, monkeypatch, tmp_path, capsys):
-        (tmp_path / ".tortoise").write_text(
-            json.dumps({"api_key": "tt_same", "api_url": "https://api.premiselabs.co"}))
+        _seed_global(tmp_path, {"api_key": "tt_same", "api_url": "https://api.premiselabs.co"})
         with mock.patch("urllib.request.urlopen") as urlopen:
             rc = self._run(monkeypatch, tmp_path,
                            ["init", "--api-key", "tt_same", "--harness", "claude", "--write-mcp-config"])
@@ -399,8 +415,7 @@ class TestInitApiKeyEnhancements:
     def test_already_connected_mcp_config_force_needed(self, monkeypatch, tmp_path, capsys):
         # Existing tortoise entry → refused without --force, even on the
         # already-connected path — with the JSON error contract on stdout.
-        (tmp_path / ".tortoise").write_text(
-            json.dumps({"api_key": "tt_same", "api_url": "https://api.premiselabs.co"}))
+        _seed_global(tmp_path, {"api_key": "tt_same", "api_url": "https://api.premiselabs.co"})
         (tmp_path / ".mcp.json").write_text(
             json.dumps({"mcpServers": {"tortoise": {"url": "old"}}}))
         with mock.patch("urllib.request.urlopen") as urlopen:
@@ -417,10 +432,101 @@ class TestInitApiKeyEnhancements:
 
     # ── already-connected (idempotent, no API call) ───────────
     def test_already_connected_same_key(self, monkeypatch, tmp_path, capsys):
-        (tmp_path / ".tortoise").write_text(
-            json.dumps({"api_key": "tt_same", "api_url": "https://api.premiselabs.co"}))
+        _seed_global(tmp_path, {"api_key": "tt_same", "api_url": "https://api.premiselabs.co"})
         with mock.patch("urllib.request.urlopen") as urlopen:
             rc = self._run(monkeypatch, tmp_path, ["init", "--api-key", "tt_same"])
         assert rc == 0
         assert not urlopen.called  # no API call
         assert "Already connected" in capsys.readouterr().out
+
+
+class TestInitGlobalCredentialsOptionC:
+    """#10656 option (c): init --api-key writes the global store atomically."""
+
+    def _setup(self, monkeypatch, tmp_path):
+        home = tmp_path / "home"
+        project = tmp_path / "project"
+        home.mkdir()
+        project.mkdir()
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("TORTOISE_API_URL", "https://api.premiselabs.co")
+        monkeypatch.delenv("TORTOISE_API_KEY", raising=False)
+        monkeypatch.chdir(project)
+        return home, project, home / ".tortoise" / "credentials.json"
+
+    def test_init_writes_global_store_only_and_config_show_reads_it(
+            self, monkeypatch, tmp_path, capsys):
+        _home, project, global_cfg = self._setup(monkeypatch, tmp_path)
+        key = "tt_" + "12" * 16
+        with mock.patch("urllib.request.urlopen",
+                        return_value=_ok_response(b'{"org_id": "team-c"}')):
+            rc = main(["init", "--api-key", key, "--json"])
+        assert rc == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["config_path"] == str(global_cfg)
+        assert not (project / ".tortoise").exists()
+        assert global_cfg.is_file()
+        assert (global_cfg.stat().st_mode & 0o777) == 0o600
+        assert (global_cfg.parent.stat().st_mode & 0o777) == 0o700
+        assert json.loads(global_cfg.read_text())["api_key"] == key
+
+        rc = main(["config", "show", "--json"])
+        assert rc == 0
+        cred = json.loads(capsys.readouterr().out)["credential"]
+        assert cred["source"] == str(global_cfg)
+        assert cred["org_id"] == "team-c"
+
+    def test_legacy_cwd_store_still_wins_and_init_warns_once(
+            self, monkeypatch, tmp_path, capsys):
+        _home, project, global_cfg = self._setup(monkeypatch, tmp_path)
+        legacy = project / ".tortoise"
+        old_key = "tt_old"
+        legacy.write_text(json.dumps({
+            "api_key": old_key, "api_url": "https://legacy.example.test"}))
+        new_key = "tt_" + "12" * 16
+        with mock.patch("urllib.request.urlopen",
+                        return_value=_ok_response(b'{"org_id": "team-c"}')):
+            rc = main(["init", "--api-key", new_key, "--json"])
+        assert rc == 0
+        captured = capsys.readouterr()
+        out = json.loads(captured.out)  # warning did not corrupt stdout
+        assert out["config_path"] == str(global_cfg)
+        err = captured.err
+        assert err.count(str(legacy)) == 1
+        assert str(global_cfg) in err
+        assert "shadows" in err
+        # read precedence unchanged: the legacy file still wins for this dir
+        path, _cfg, key, _url = _resolve_config_path()
+        assert path == legacy and key == old_key
+        assert json.loads(legacy.read_text())["api_key"] == old_key
+        assert json.loads(global_cfg.read_text())["api_key"] == new_key
+
+    def test_atomic_write_failure_preserves_previous_store(self, monkeypatch, tmp_path, capsys):
+        _home, _project, global_cfg = self._setup(monkeypatch, tmp_path)
+        old = {"api_key": "tt_old", "api_url": "https://api.premiselabs.co"}
+        global_cfg.parent.mkdir(parents=True)
+        global_cfg.write_text(json.dumps(old))
+        global_cfg.chmod(0o600)
+        new_key = "tt_" + "12" * 16
+        with mock.patch("urllib.request.urlopen",
+                        return_value=_ok_response(b'{"org_id": "team-c"}')), \
+             mock.patch("os.replace", side_effect=OSError("read-only fs")):
+            rc = main(["init", "--api-key", new_key])
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert new_key not in captured.out + captured.err
+        assert json.loads(global_cfg.read_text()) == old
+        store_files = list(global_cfg.parent.iterdir())
+        assert store_files == [global_cfg]
+        assert all((p.stat().st_mode & 0o777) == 0o600 for p in store_files if p.is_file())
+
+    def test_global_flag_remains_accepted_noop(self, monkeypatch, tmp_path, capsys):
+        _home, project, global_cfg = self._setup(monkeypatch, tmp_path)
+        key = "tt_" + "12" * 16
+        with mock.patch("urllib.request.urlopen",
+                        return_value=_ok_response(b'{"org_id": "team-c"}')):
+            rc = main(["init", "--api-key", key, "--global"])
+        assert rc == 0
+        assert not (project / ".tortoise").exists()
+        assert json.loads(global_cfg.read_text())["api_key"] == key
+        assert str(global_cfg) in capsys.readouterr().out

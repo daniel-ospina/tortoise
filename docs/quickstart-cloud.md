@@ -52,7 +52,7 @@ Clients that support remote MCP with OAuth 2.1 connect directly to `https://api.
 
 ### Option B — Stdio bridge with an API key
 
-The hosted MCP endpoint is `https://api.premiselabs.co/mcp/`. For harnesses using an API key, connect through the local bridge (`python3 -m tortoise.mcp_bridge`), which reads your key on every request from `TORTOISE_API_KEY`, `./.tortoise`, or `~/.tortoise/credentials.json` without storing credentials inside config files.
+The hosted MCP endpoint is `https://api.premiselabs.co/mcp/`. For harnesses using an API key, connect through the local bridge (`python3 -m tortoise.mcp_bridge`), which reads your key on every request from `TORTOISE_API_KEY` or `~/.tortoise/credentials.json` (and a legacy `./.tortoise` if present) without storing credentials inside config files.
 
 Export your API key in your shell (add to `~/.zshrc` or `~/.bashrc` to persist):
 
@@ -125,14 +125,16 @@ The installer updates only the section between `<!-- tortoise:start -->` and `<!
 
 ## 3. Use the CLI (optional)
 
-Install the package from PyPI (`tortoise-graph`) or GitHub and link a working directory:
+Install the package from PyPI (`tortoise-graph`) or GitHub and connect to Tortoise Cloud:
 
 ```bash
 pip install tortoise-graph
 tortoise init --api-key tt_YOUR_KEY
 ```
 
-`tortoise init --api-key` writes a `.tortoise` config file in the current directory. For user-wide configuration across all directories, export `TORTOISE_API_KEY` or use `~/.tortoise/credentials.json`.
+`tortoise init --api-key` saves your credentials to `~/.tortoise/credentials.json` (mode `0600` in a `0700` directory, written atomically) — it does not create any file in your working directory. Export `TORTOISE_API_KEY` to override the stored key in a shell.
+
+If your working directory already has a legacy `.tortoise` file from an older setup, it still takes precedence for that directory; `init` warns and names the file. Remove that legacy file to use the global credentials instead.
 
 Verify your setup:
 
