@@ -547,6 +547,9 @@ class GitHubIndexer:
         retry issues whose analysis was deferred by budget/disablement on an
         earlier run, without storing raw bodies in onboarding state (#3998).
         """
+        if (not isinstance(repo, str) or repo.count("/") != 1
+                or ".." in repo or any(c in repo for c in "?# ")):
+            raise ValueError(f"invalid repo name for analysis fetch: {repo!r}")
         client = await self._get_client()
         try:
             items, _total, _cap_hit, _complete, _boundary = (

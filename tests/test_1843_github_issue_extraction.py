@@ -600,6 +600,13 @@ def test_hosted_settings_validation_and_persistence(hosted):
     assert ok.status_code == 200, ok.text
     assert ok.json()["onboarding"]["github_issues_analysis_window_days"] == 3650
 
+    # The server-owned pending-analysis retry queue is not client-writable.
+    bad_queue = tc.patch("/v1/onboarding/state", json={
+        "github_issues_analysis_pending_repos": ["../victim/x"]})
+    assert bad_queue.status_code == 200, bad_queue.text
+    assert bad_queue.json()["onboarding"].get(
+        "github_issues_analysis_pending_repos") == []
+
 
 def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
         hosted, monkeypatch):

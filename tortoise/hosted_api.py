@@ -54581,10 +54581,12 @@ class OnboardingStatePatchRequest(BaseModel):
     github_issues_scope: list[str] | None = None
     github_docs_scope: list[dict] | None = None
     # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
+    # (The server-owned pending-analysis retry queue is deliberately NOT on
+    # this client PATCH surface — it is written only by the index job and is
+    # validated before any GitHub fetch.)
     github_issues_analysis_enabled: bool | None = None
     github_issues_analysis_window_mode: str | None = None
     github_issues_analysis_window_days: int | None = None
-    github_issues_analysis_pending_repos: list[str] | None = None
 
     @field_validator("github_issues_analysis_enabled", mode="before")
     @classmethod
@@ -59763,6 +59765,17 @@ def _issue_analysis_settings(state: dict) -> tuple[bool, str, int]:
     return enabled, mode, days
 
 
+def _is_safe_full_repo_name(repo: object) -> bool:
+    """True when ``owner/name`` is two allowlisted short repo slugs (#1845)."""
+    if not isinstance(repo, str):
+        return False
+    owner, sep, name = repo.partition("/")
+    if not sep or "/" in name:
+        return False
+    return bool(_SHORT_REPO_NAME_RE.match(owner)
+                and _SHORT_REPO_NAME_RE.match(name))
+
+
 def _validate_repo_scope(repos: list[str] | None) -> list[str] | None:
     """#1845 (review P1): allowlist SHORT repo names (the ONE
     client-supplied value that reaches the GitHub URL path). Rejects (400)
@@ -59967,9 +59980,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
               "issues_pending_budget": 0, "analysis_tokens_used": 0,
               "issues_failed": 0,
               "analysis_pending_repos": [
-                  str(_r) for _r in (
+                  _r for _r in (
                       state.get("github_issues_analysis_pending_repos") or [])
-                  if isinstance(_r, str)]}
+                  if _is_safe_full_repo_name(_r)]}
     analysis_pending_repos = list(totals["analysis_pending_repos"])
     analysis_issues: list[dict] = []
     analysis_enabled, analysis_window_mode, analysis_window_days = (
@@ -60116,6 +60129,11 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             # re-fetch them read-only from GitHub rather than storing raw
             # bodies in state (#3998).
             for _pending_repo in analysis_pending_repos:
+                if not _is_safe_full_repo_name(_pending_repo):
+                    _logger.warning(
+                        "dropping invalid pending analysis repo %r (team=%s)",
+                        _pending_repo, org_id)
+                    continue
                 try:
                     _pending_items = await indexer.fetch_analysis_items(
                         _pending_repo, on_progress=_beat)
