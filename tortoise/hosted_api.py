@@ -18121,6 +18121,10 @@ DEFAULT_ONBOARDING_STATE = {
     # allowlist filter never drops them).
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
+    "github_issues_analysis_enabled": True,
+    "github_issues_analysis_window_mode": "days",
+    "github_issues_analysis_window_days": 90,
     # #16013 (owner decision 2026-12-12, Option 2): tracks whether the user
     # explicitly continued past Step 4 (Additional data sources) so resumeStep()
     # lands on Step 4 instead of jumping over it to Done until either a data
@@ -38758,6 +38762,8 @@ def _org_limits_from_node(org_node: dict) -> dict:
         # #4010: sessions are unlimited for every tier — the stored value is
         # deliberately NOT honoured as a cap (see quota.resolve_org_limits).
         "max_sessions": None,
+        **({"max_extraction_tokens": lim["max_extraction_tokens"]}
+           if "max_extraction_tokens" in lim else {}),
     }
 
 
@@ -52456,6 +52462,10 @@ _ONBOARDING_DEFAULT_STATE = {
     # PATCH model — the state-key registration test pins all four surfaces.
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
+    "github_issues_analysis_enabled": True,
+    "github_issues_analysis_window_mode": "days",
+    "github_issues_analysis_window_days": 90,
     # #16013 (owner decision 2026-12-12, Option 2): dashboard Step 4 Continue
     # PATCHes this so resumeStep() stops landing on Step 4 once reviewed.
     "data_sources_reviewed": False,
@@ -54564,6 +54574,35 @@ class OnboardingStatePatchRequest(BaseModel):
     # (appended at class end for #1894 merge hygiene — keep append-only)
     github_issues_scope: list[str] | None = None
     github_docs_scope: list[dict] | None = None
+    # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
+    github_issues_analysis_enabled: bool | None = None
+    github_issues_analysis_window_mode: str | None = None
+    github_issues_analysis_window_days: int | None = None
+
+    @field_validator("github_issues_analysis_enabled", mode="before")
+    @classmethod
+    def _strict_issues_analysis_enabled(cls, v):
+        if type(v) is not bool:
+            raise ValueError("github_issues_analysis_enabled must be a boolean")
+        return v
+
+    @field_validator("github_issues_analysis_window_mode", mode="before")
+    @classmethod
+    def _strict_issues_analysis_window_mode(cls, v):
+        if not isinstance(v, str) or v not in ("days", "lifetime"):
+            raise ValueError(
+                "github_issues_analysis_window_mode must be 'days' or 'lifetime'")
+        return v
+
+    @field_validator("github_issues_analysis_window_days", mode="before")
+    @classmethod
+    def _strict_issues_analysis_window_days(cls, v):
+        if type(v) is not int or not (1 <= v <= 3650):
+            raise ValueError(
+                "github_issues_analysis_window_days must be an integer between "
+                "1 and 3650")
+        return v
+
     # #16013 (owner decision 2026-12-12): persisted Step 4 Continue marker.
     data_sources_reviewed: bool | None = None
     # #2001 (W5): FLOW keys DECLARED on the PATCH surface so a stray client
@@ -59654,6 +59693,24 @@ def _validate_scope_payload(updates: dict) -> dict:
     if "github_issues_scope" in updates and updates["github_issues_scope"] is not None:
         repos = _validate_repo_scope(updates["github_issues_scope"])
         updates["github_issues_scope"] = repos if repos is not None else []
+    if ("github_issues_analysis_enabled" in updates
+            and updates["github_issues_analysis_enabled"] is not None
+            and type(updates["github_issues_analysis_enabled"]) is not bool):
+        raise HTTPException(
+            status_code=400,
+            detail="github_issues_analysis_enabled must be a boolean")
+    if "github_issues_analysis_window_mode" in updates and updates["github_issues_analysis_window_mode"] is not None:
+        mode = updates["github_issues_analysis_window_mode"]
+        if not isinstance(mode, str) or mode not in ("days", "lifetime"):
+            raise HTTPException(
+                status_code=400,
+                detail="github_issues_analysis_window_mode must be 'days' or 'lifetime'")
+    if "github_issues_analysis_window_days" in updates and updates["github_issues_analysis_window_days"] is not None:
+        days = updates["github_issues_analysis_window_days"]
+        if type(days) is not int or not (1 <= days <= 3650):
+            raise HTTPException(
+                status_code=400,
+                detail="github_issues_analysis_window_days must be an integer between 1 and 3650")
     if "github_docs_scope" in updates and updates["github_docs_scope"] is not None:
         scopes: list[dict] = []
         seen_repos: set[str] = set()  # FIRST-WINS dedupe (API boundary — see note)
@@ -59683,6 +59740,20 @@ def _validate_scope_payload(updates: dict) -> dict:
                 scopes.append({"repo": repo, "branch": branch})
         updates["github_docs_scope"] = scopes
     return updates
+
+
+def _issue_analysis_settings(state: dict) -> tuple[bool, str, int]:
+    """Resolve the org's GitHub issue analysis settings with safe defaults."""
+    enabled = state.get("github_issues_analysis_enabled", True)
+    if type(enabled) is not bool:
+        enabled = True
+    mode = state.get("github_issues_analysis_window_mode", "days")
+    if mode not in ("days", "lifetime"):
+        mode = "days"
+    days = state.get("github_issues_analysis_window_days", 90)
+    if type(days) is not int or not (1 <= days <= 3650):
+        days = 90
+    return enabled, mode, days
 
 
 def _validate_repo_scope(repos: list[str] | None) -> list[str] | None:
@@ -59854,6 +59925,11 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             # guard can tell a LONG run from a DEAD one.
             _heartbeat_index_job(job_id, owner)
 
+    # #1843 (Slice 2a): stamp honest zeroed analysis counters up front.
+    _job(issues_analyzed=0, issues_skipped_window=0,
+         issues_skipped_filter=0, issues_skipped_unchanged=0,
+         issues_pending_budget=0, analysis_tokens_used=0)
+
     try:
         encrypted, _gh_org = await _github_credentials_off_loop(org_id)
     except Exception:
@@ -59878,7 +59954,13 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     totals = {"points_created": 0, "statements_superseded": 0,
               "events_minted": 0, "issues_beyond_window": 0,
               "repos_processed": 0, "errors": [], "quota_hit": False,
-              "backfill_minted": 0, "cleared_truncated": False}
+              "backfill_minted": 0, "cleared_truncated": False,
+              "issues_analyzed": 0, "issues_skipped_window": 0,
+              "issues_skipped_filter": 0, "issues_skipped_unchanged": 0,
+              "issues_pending_budget": 0, "analysis_tokens_used": 0}
+    analysis_issues: list[dict] = []
+    analysis_enabled, analysis_window_mode, analysis_window_days = (
+        _issue_analysis_settings(state))
     # #4709: the terminal status is DECIDED in the walk try/except and WRITTEN
     # in that try's `finally`, AFTER the single state persist — so no terminal
     # status (`completed` or `failed`) is ever observable before the cursor is
@@ -59990,6 +60072,10 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             if result.get("quota_hit"):
                 totals["quota_hit"] = True
                 break
+            for _raw_item in (result.get("analysis_items") or []):
+                if isinstance(_raw_item, dict):
+                    analysis_issues.append({
+                        "repo": repo_name, "issue": _raw_item})
             totals["repos_processed"] += 1
             # #1989 review round 2: surface the DRAIN→DIFF heal so an
             # operator can distinguish a fully-drained backlog from a stuck
@@ -60007,6 +60093,56 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                  points_created=totals["points_created"],
                  repos_processed=totals["repos_processed"],
                  repos_total=len(walk_repos))
+
+        # #1843 (Slice 2a): optional issue impact analysis runs AFTER the
+        # deterministic sync (which is never gated by extraction tokens) and
+        # never fails the walk or drops its cursor.
+        if analysis_issues:
+            limits: dict = {}
+            if analysis_enabled:
+                try:
+                    limits = await _resolve_org_limits_off_loop(org_id)
+                except Exception as _lim_exc:
+                    _logger.warning(
+                        "issue analysis limits resolve failed (team=%s): %s",
+                        org_id, _lim_exc)
+                    limits = {}
+            try:
+                from tortoise.indexer.github_impact import extract_issue_batch
+                _analysis = await _run_off_loop(
+                    _INDEX_EXECUTOR, extract_issue_batch,
+                    org_sdk, analysis_issues,
+                    org_id=org_id, limits=limits,
+                    enabled=analysis_enabled,
+                    window_mode=analysis_window_mode,
+                    window_days=analysis_window_days,
+                    on_progress=_beat,
+                    should_stop=lambda: _INDEX_JOB_OWNERS.get(job_id) != owner,
+                )
+            except Exception as _analysis_exc:
+                _logger.warning(
+                    "issue impact analysis failed (team=%s): %s",
+                    org_id, _analysis_exc)
+                _analysis = {}
+            if isinstance(_analysis, dict):
+                totals["issues_analyzed"] = int(
+                    _analysis.get("issues_analyzed") or 0)
+                totals["issues_skipped_window"] = int(
+                    _analysis.get("issues_skipped_window") or 0)
+                totals["issues_skipped_filter"] = int(
+                    _analysis.get("issues_skipped_filter") or 0)
+                totals["issues_skipped_unchanged"] = int(
+                    _analysis.get("issues_skipped_unchanged") or 0)
+                totals["issues_pending_budget"] = int(
+                    _analysis.get("issues_pending_budget") or 0)
+                totals["analysis_tokens_used"] = int(
+                    _analysis.get("analysis_tokens_used") or 0)
+            _job(issues_analyzed=totals["issues_analyzed"],
+                 issues_skipped_window=totals["issues_skipped_window"],
+                 issues_skipped_filter=totals["issues_skipped_filter"],
+                 issues_skipped_unchanged=totals["issues_skipped_unchanged"],
+                 issues_pending_budget=totals["issues_pending_budget"],
+                 analysis_tokens_used=totals["analysis_tokens_used"])
 
         # The terminal status is DECIDED here (a normal return) and written in
         # the `finally` below, AFTER the single state persist — see that
@@ -60127,6 +60263,12 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                      backfill_minted=totals["backfill_minted"],
                      quota_hit=totals["quota_hit"],
                      cleared_truncated=totals["cleared_truncated"],
+                     issues_analyzed=totals["issues_analyzed"],
+                     issues_skipped_window=totals["issues_skipped_window"],
+                     issues_skipped_filter=totals["issues_skipped_filter"],
+                     issues_skipped_unchanged=totals["issues_skipped_unchanged"],
+                     issues_pending_budget=totals["issues_pending_budget"],
+                     analysis_tokens_used=totals["analysis_tokens_used"],
                      errors=totals["errors"],
                      error=None)
                 # #1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking

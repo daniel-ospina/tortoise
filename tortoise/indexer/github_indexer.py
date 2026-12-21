@@ -2079,6 +2079,9 @@ class GitHubIndexer:
             "quota_hit": False,
             "cleared_truncated": False,
             "cursor": cursor,
+            # #1843: raw walked items (processed prefix only), consumed by the
+            # hosted job's optional issue-impact extraction; never persisted.
+            "analysis_items": [],
         }
         # A fetch failure (mid-walk 401/429 after bounded retries) RAISES
         # GitHubFetchError — the caller marks the job failed with a readable
@@ -2176,6 +2179,7 @@ class GitHubIndexer:
         # same pair is never probed twice.
         projected_issue_oids: list[str] = []
         linked_pairs: set[tuple[str, str]] = set()
+        processed_items: list[dict] = []
         for item in items:
             if quota_check is not None:
                 try:
@@ -2238,6 +2242,7 @@ class GitHubIndexer:
                 if s_stats.get("object_id"):
                     projected_issue_oids.append(s_stats["object_id"])
             stats["processed"] += 1
+            processed_items.append(item)
             # #3539 §D progress beat: the projection loop is synchronous (it
             # never yields), so without this a long single-repo walk beats
             # only at the repo boundary — the stale window this heartbeat
@@ -2458,6 +2463,7 @@ class GitHubIndexer:
                     # complete drain (plan §Follow-ups gap audit).
                     "gap_audit_required": True,
                 }
+        stats["analysis_items"] = processed_items
 
 
 def _content_hash(text: str) -> str:

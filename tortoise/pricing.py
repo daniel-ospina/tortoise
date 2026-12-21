@@ -139,7 +139,7 @@ def tier_limits(tier: str) -> dict:
         raise KeyError(
             f"pricing.json tier {tier!r} missing required limit keys: {missing}"
         )
-    return {
+    out = {
         "max_graphs_per_team": t.get("max_graphs_per_team"),  # None = unlimited
         "max_users_per_team": t.get("max_users_per_team"),
         "max_api_keys": t.get("max_api_keys"),
@@ -147,6 +147,33 @@ def tier_limits(tier: str) -> dict:
         "max_graph_nodes": t.get("max_graph_nodes"),
         "overage": bool(t.get("overage", False)),
     }
+    # #1843: paid tiers publish a monthly Ingest-token allowance under
+    # `included_ingest_tokens_per_month`; expose it under the allowance gate's
+    # own key only when the tier declares it (free/anon omit the key rather
+    # than carrying None, which would fail-closed and shadow per-org grants).
+    out.update(extraction_limits(tier))
+    return out
+
+
+def extraction_limits(tier: str) -> dict:
+    """Return a tier's included Ingest-token allowance keyed by the gate's key.
+
+    Reads ``included_ingest_tokens_per_month`` from ``product/pricing.json``
+    (paid tiers; free carries a separate one-off ``included_ingest_tokens`` and
+    therefore no monthly key). An explicit missing key returns ``{}``; a
+    present malformed value fails loudly (same posture as ``storage_limits``).
+    """
+    data = _load()
+    tiers = data.get("tiers", {})
+    t = tiers.get(tier) or tiers.get("free", {})
+    if "included_ingest_tokens_per_month" not in t:
+        return {}
+    raw = t.get("included_ingest_tokens_per_month")
+    if type(raw) is not int or raw < 0:
+        raise KeyError(
+            f"pricing.json tier {tier!r} included_ingest_tokens_per_month="
+            f"{raw!r} is not a non-negative integer")
+    return {"max_extraction_tokens": raw}
 
 
 def storage_limits(tier: str) -> dict:

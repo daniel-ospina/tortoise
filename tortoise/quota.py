@@ -948,6 +948,8 @@ def resolve_org_limits(org_id: str) -> dict:
             "max_sessions": None,
         }
         _arm_graph_storage(out, tier)
+        if "max_extraction_tokens" in lim:
+            out["max_extraction_tokens"] = lim["max_extraction_tokens"]
         return out
     reg = _make_sdk(namespace="registry")
     rows = reg._get_registry().query(
@@ -998,6 +1000,8 @@ def resolve_org_limits(org_id: str) -> dict:
         "max_sessions": None,
     }
     _arm_graph_storage(out, tier)
+    if "max_extraction_tokens" in lim:
+        out["max_extraction_tokens"] = lim["max_extraction_tokens"]
     return out
 
 

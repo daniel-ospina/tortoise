@@ -1,0 +1,654 @@
+"""#1843 Slice 2a — adapted Extractor v4 issue impact analysis + settings/metering."""
+from __future__ import annotations
+
+import json
+import os
+import time
+import uuid
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
+os.environ.setdefault("TORTOISE_ENCRYPTION_KEY",
+                      "I2n-E3K857hF9ENLgrOZ8YBPkEB4tu4jyrb1aJMUtnI=")
+os.environ.setdefault("GITHUB_CLIENT_ID", "test-client-id")
+os.environ.setdefault("GITHUB_CLIENT_SECRET", "test-client-secret")
+
+import httpx
+import pytest
+
+from tests._github_mock import MockGitHubTransport, gh_issue
+from tests._http_fixtures import patched_tortoise_sdk
+from tests._verdict import verdict_client
+from tortoise import sdk as sdk_mod
+from tortoise.indexer import github_impact as gi
+from tortoise.indexer.github_indexer import GitHubIndexer
+from tortoise.sdk import TortoiseSDK
+
+ORG = "org-impact-1843"
+
+LONG_BODY = (
+    "The parser crashes when the input contains an unclosed quote character "
+    "and more than fifty tokens in a row. "
+    "Billing Strategy is owned by Platform Team. "
+    "The billing strategy adopts annual seat pricing. "
+    "enterprise customers require SSO in annual seat pricing."
+)
+
+DOC_PAYLOAD = {
+    "entities": [
+        {"name": "Billing Strategy", "kind": "core:strategy",
+         "lifecycle": "created", "note": "annual seat pricing"},
+        {"name": "Platform Team", "kind": "core:team",
+         "lifecycle": "created", "note": "owns Billing Strategy"},
+    ],
+    "events": [{
+        "content": "the billing strategy adopts annual seat pricing",
+        "eventKind": "core:decision",
+        "about_entities": ["Billing Strategy"],
+    }],
+    "points": [
+        {
+            "content": "Billing Strategy is owned by Platform Team",
+            "pointKind": "statement",
+            "about_entities": ["Billing Strategy"],
+            "quote": "Billing Strategy is owned by Platform Team.",
+            "slots": {
+                "subject": [{"name": "Platform Team", "kind": "core:team",
+                             "confidence": 0.95}],
+                "object": [{"name": "Billing Strategy",
+                            "kind": "core:strategy", "confidence": 0.95}],
+            },
+        },
+        {
+            "content": "enterprise customers require SSO in annual seat pricing",
+            "pointKind": "statement",
+            "about_entities": ["Billing Strategy"],
+            "quote": "enterprise customers require SSO in annual seat pricing",
+        },
+    ],
+    "relations": [{"src": "Billing Strategy", "predicate": "ownedBy",
+                   "dst": "Platform Team"}],
+    "operators": [{
+        "src": "enterprise customers require SSO in annual seat pricing",
+        "dst": "the billing strategy adopts annual seat pricing",
+        "op_type": "IMPL",
+    }],
+    "chain_notes": [],
+    "link_before_create": [],
+}
+
+
+@pytest.fixture(autouse=True)
+def _no_embeddings(monkeypatch):
+    monkeypatch.setattr("tortoise.embeddings.compute_embedding",
+                        lambda *a, **k: None)
+
+
+def _install_doc_model(monkeypatch, payload=None, *, burn=False):
+    """Deterministic document-mode mock with measured token accounting."""
+    orig = sdk_mod._V2SessionMock
+    state = {"calls": 0, "burn": burn}
+
+    class _DocModel(orig):
+        def __init__(self):
+            self.last_prompt_tokens = 1
+            self.last_completion_tokens = 1
+            self.last_cost_usd = 0.0
+            self.provider = "mock"
+            self.route = "mock"
+            self.failover_used = False
+
+        def complete(self, *, system, user, max_tokens=None):
+            state["calls"] += 1
+            if payload is not None and "GRAPH MAPPER" in system:
+                text = json.dumps(payload)
+            else:
+                text = super().complete(
+                    system=system, user=user, max_tokens=max_tokens)
+            if state["burn"]:
+                self.last_prompt_tokens = 100_000
+                self.last_completion_tokens = 100_000
+            else:
+                self.last_prompt_tokens = max(1, len(system) + len(user))
+                self.last_completion_tokens = max(1, len(text) // 4)
+            self.last_cost_usd = 0.0
+            return text
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _DocModel)
+    return state
+
+
+@pytest.fixture
+def impact_sdk(tmp_path, monkeypatch):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+    monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "impact.db"))
+    sdk = TortoiseSDK(str(tmp_path / "impact.db"))
+    sdk._get_registry().query(
+        "CREATE (t:Team {id:$id, name:$id, tier:'free', max_users:1, "
+        "max_graphs:1, max_api_keys:2, max_points:10000})",
+        params={"id": ORG})
+    yield sdk, ORG
+    sdk.close()
+
+
+def _issue(number=1, *, state="open", title="Crash in parser",
+           body=LONG_BODY, updated_at=None, closed_at=None,
+           author="user1", repo="acme/repo1"):
+    d = gh_issue(number, state=state, title=title, body=body,
+                 updated_at=updated_at or datetime.now(UTC).isoformat(),
+                 closed_at=closed_at)
+    d["user"] = {"login": author}
+    d["html_url"] = f"https://github.com/{repo}/issues/{number}"
+    return d
+
+
+# ── 1. Document-mode full business map + idempotency ──────────────────────
+
+def test_extract_issue_document_mode_full_map_and_idempotent(
+        impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+
+    calls = []
+    orig_extract = TortoiseSDK._extract_session_v2
+
+    def _spy(self, conversation, session_id, now, *args, **kwargs):
+        calls.append({
+            "conversation": conversation, "session_id": session_id,
+            "extract_mode": kwargs.get("extract_mode"),
+            "source_url": kwargs.get("source_url"),
+            "token_budget": kwargs.get("token_budget"),
+            "on_usage": kwargs.get("on_usage"),
+        })
+        return orig_extract(self, conversation, session_id, now,
+                            *args, **kwargs)
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _spy)
+
+    issue = _issue(1)
+    # A user-authored claim that extraction must never disturb.
+    user_point = sdk._create_point(
+        "statement", "user-authored claim about the billing strategy",
+        is_episodic=False)
+    user_points_before = sdk._get_proj().g.ro_query(
+        "MATCH (p:Point) WHERE p.id = $id RETURN p.content, p.status",
+        params={"id": user_point["id"]}).result_set
+
+    res = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert res["issues_analyzed"] == 1, res
+    assert res["issues_skipped_unchanged"] == 0, res
+    assert res["issues_pending_budget"] == 0, res
+    assert res["analysis_tokens_used"] > 0, res
+    assert calls, "the Extractor v4 document pipeline must be invoked"
+    assert calls[0]["extract_mode"] == "document", calls[0]
+    assert calls[0]["source_url"] == issue["html_url"], calls[0]
+    assert calls[0]["token_budget"] == 5_000_000, calls[0]
+    assert callable(calls[0]["on_usage"])
+
+    proj = sdk._get_proj()
+    # Subjects + Objects + Events + Points + relationship/operator all mapped.
+    subj = proj.g.ro_query(
+        "MATCH (s:Subject) RETURN s.name").result_set
+    assert any(r[0] == "Platform Team" for r in subj), subj
+    objs = proj.g.ro_query("MATCH (o:Object) RETURN o.name").result_set
+    assert any(r[0] == "Billing Strategy" for r in objs), objs
+    evs = proj.g.ro_query(
+        "MATCH (e:Event) RETURN e.content").result_set
+    assert any("billing strategy adopts" in str(r[0]) for r in evs), evs
+    pts = proj.g.ro_query(
+        "MATCH (p:Point)-[:extractedFrom]->(s:Source {url:$u}) "
+        "RETURN p.content, p.is_operator",
+        params={"u": issue["html_url"]}).result_set
+    assert any("Billing Strategy is owned by Platform Team" in str(r[0])
+               for r in pts), pts
+    ops = proj.g.ro_query(
+        "MATCH (p:Point) WHERE p.is_operator = true RETURN p.op_type").result_set
+    assert ops, "IMPL/relationship operator must be written"
+    rels = proj.g.ro_query(
+        "MATCH (:Object {name:'Billing Strategy'})-[r]->"
+        "(:Subject {name:'Platform Team'}) RETURN type(r)").result_set
+    assert rels, "S5 entity relation edge must be written"
+
+    # #3998: raw issue body bytes are not stored on Source/Object/Event.
+    for label in ("Source", "Object", "Event"):
+        rows = proj.g.ro_query(
+            f"MATCH (n:{label}) RETURN properties(n)").result_set
+        for (props,) in rows:
+            assert LONG_BODY not in json.dumps(props, default=str), (label, props)
+
+    # Extracted hash recorded idempotently on the issue Source.
+    source = sdk.get_entity(issue["html_url"], cache_only=True)
+    assert source.get("issueAnalysisHash") == gi.issue_content_hash(
+        issue, "acme/repo1")
+
+    # Shared Ingest token metering recorded the measured spend.
+    from tortoise.metering import get_capture_usage
+    usage = get_capture_usage(org_id)
+    assert usage["measured"] is True and usage["capture_tokens_total"] > 0
+
+    # Re-poll unchanged: 0 LLM calls, 0 spend, skipped_unchanged=1.
+    calls_before = len(calls)
+    usage_before = usage["capture_tokens_total"]
+    res2 = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert res2["issues_analyzed"] == 0, res2
+    assert res2["issues_skipped_unchanged"] == 1, res2
+    assert res2["analysis_tokens_used"] == 0, res2
+    assert len(calls) == calls_before
+    assert get_capture_usage(org_id)["capture_tokens_total"] == usage_before
+
+    # Completion/edit re-extracts; entities do not duplicate.
+    entity_count_before = proj.g.ro_query(
+        "MATCH (n) WHERE n:Object OR n:Subject RETURN count(n)"
+    ).result_set[0][0]
+    edited = _issue(1, state="closed", closed_at=datetime.now(UTC).isoformat())
+    res3 = gi.extract_issue_batch(
+        sdk, [edited], repo="acme/repo1", org_id=org_id, limits={})
+    assert res3["issues_analyzed"] == 1, res3
+    assert res3["issues_skipped_unchanged"] == 0, res3
+    entity_count_after = proj.g.ro_query(
+        "MATCH (n) WHERE n:Object OR n:Subject RETURN count(n)"
+    ).result_set[0][0]
+    assert entity_count_after == entity_count_before, (
+        "re-extraction must resolve existing entities, not duplicate them")
+    assert proj.g.ro_query(
+        "MATCH (p:Point) WHERE p.id = $id RETURN p.content, p.status",
+        params={"id": user_point["id"]}).result_set == user_points_before, (
+        "user-authored claims must not be touched")
+
+
+# ── 2. Window modes, enabled toggle, pre-filter & estimator ───────────────
+
+def test_settings_window_enabled_and_estimator(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 2_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    now = datetime(2026, 12, 21, 12, 0, tzinfo=UTC)
+    old_ts = (now - timedelta(days=200)).isoformat()
+    recent_ts = (now - timedelta(days=10)).isoformat()
+
+    open_old = _issue(1, updated_at=old_ts)
+    closed_old = _issue(2, state="closed", updated_at=old_ts,
+                        closed_at=old_ts)
+    closed_recent = _issue(3, state="closed", updated_at=recent_ts,
+                           closed_at=recent_ts)
+    pr = dict(_issue(4, updated_at=recent_ts))
+    pr["pull_request"] = {"url": "https://api.github.com/repos/acme/repo1/pulls/4"}
+    bot = _issue(5, author="dependabot[bot]", updated_at=recent_ts)
+    renovate = _issue(6, author="renovate", updated_at=recent_ts)
+    trivial = _issue(7, body="Fix bug.", updated_at=recent_ts)
+    boilerplate = _issue(
+        8, body="<!-- template -->\n### Steps to reproduce\n\nN/A\n",
+        updated_at=recent_ts)
+
+    assert gi.is_issue_eligible(open_old, "acme/repo1", now=now) is True
+    assert gi.is_issue_eligible(closed_old, "acme/repo1", now=now) is False
+    assert gi.is_issue_eligible(closed_recent, "acme/repo1", now=now) is True
+    assert gi.is_issue_eligible(
+        closed_old, "acme/repo1", now=now, window_mode="lifetime") is True
+    assert gi.is_issue_eligible(pr, "acme/repo1", now=now) is False
+    assert gi.is_issue_eligible(bot, "acme/repo1", now=now) is False
+    assert gi.is_issue_eligible(renovate, "acme/repo1", now=now) is False
+    assert gi.is_issue_eligible(trivial, "acme/repo1", now=now) is False
+    assert gi.is_issue_eligible(boilerplate, "acme/repo1", now=now) is False
+
+    # Custom N-day window: closed 30d old passes 60d, fails 20d.
+    closed_30d = _issue(9, state="closed",
+                        updated_at=(now - timedelta(days=30)).isoformat(),
+                        closed_at=(now - timedelta(days=30)).isoformat())
+    assert gi.is_issue_eligible(
+        closed_30d, "acme/repo1", now=now, window_days=60) is True
+    assert gi.is_issue_eligible(
+        closed_30d, "acme/repo1", now=now, window_days=20) is False
+
+    issues = [open_old, closed_old, closed_recent, pr, bot, renovate,
+              trivial, boilerplate]
+    est = gi.estimate_issue_analysis_tokens(
+        issues, repo="acme/repo1", sdk=sdk, org_id=org_id, limits={}, now=now)
+    assert set(est) == {
+        "eligible_issues", "skipped_window", "skipped_filter",
+        "skipped_unchanged", "estimated_ingest_tokens",
+        "remaining_ingest_tokens"}
+    assert est["eligible_issues"] == 2, est  # open_old + closed_recent
+    assert est["skipped_window"] == 1, est     # closed_old
+    assert est["skipped_filter"] == 5, est     # pr, bots, trivial, boilerplate
+    assert est["estimated_ingest_tokens"] > 0
+    assert est["remaining_ingest_tokens"] == 2_000_000
+
+    # Lifetime window includes the old closed issue.
+    est_life = gi.estimate_issue_analysis_tokens(
+        issues, repo="acme/repo1", sdk=sdk, org_id=org_id, limits={},
+        now=now, window_mode="lifetime")
+    assert est_life["eligible_issues"] == 3, est_life
+    assert est_life["skipped_window"] == 0, est_life
+
+    # enabled=False leaves deterministic work untouched and spends 0 tokens.
+    res = gi.extract_issue_batch(
+        sdk, [open_old, closed_recent], repo="acme/repo1", org_id=org_id,
+        limits={}, now=now, enabled=False)
+    assert res["issues_analyzed"] == 0, res
+    assert res["issues_pending_budget"] == 2, res
+    assert res["analysis_tokens_used"] == 0, res
+
+    # Extraction records the hash; estimator counts unchanged afterwards.
+    res2 = gi.extract_issue_batch(
+        sdk, [open_old], repo="acme/repo1", org_id=org_id,
+        limits={}, now=now)
+    assert res2["issues_analyzed"] == 1, res2
+    est_after = gi.estimate_issue_analysis_tokens(
+        [open_old], repo="acme/repo1", sdk=sdk, org_id=org_id,
+        limits={}, now=now)
+    assert est_after["eligible_issues"] == 0, est_after
+    assert est_after["skipped_unchanged"] == 1, est_after
+    assert est_after["estimated_ingest_tokens"] == 0, est_after
+
+
+def test_pricing_included_ingest_tokens_maps_to_extraction_allowance(tmp_path):
+    from tortoise import pricing
+    from tortoise.quota import resolve_org_limits
+
+    assert pricing.tier_limits("solo")["max_extraction_tokens"] == 2_500_000
+    assert pricing.tier_limits("pro")["max_extraction_tokens"] == 3_500_000
+    assert pricing.tier_limits("team")["max_extraction_tokens"] == 20_000_000
+    assert "max_extraction_tokens" not in pricing.tier_limits("free")
+    with patched_tortoise_sdk(str(tmp_path / "pricing.db")):
+        reg = TortoiseSDK(db_path=str(tmp_path / "pricing.db"),
+                          namespace="registry")
+        try:
+            for tid, tier in (("org-impact-solo", "solo"),
+                              ("org-impact-free", "free")):
+                reg._get_registry().query(
+                    "CREATE (t:Team {id:$id, name:$id, tier:$tier})",
+                    params={"id": tid, "tier": tier})
+        finally:
+            reg.close()
+        assert resolve_org_limits("org-impact-solo")["max_extraction_tokens"] == 2_500_000
+        assert "max_extraction_tokens" not in resolve_org_limits("org-impact-free")
+
+
+# ── 3. Shared capture_extraction metering + graceful budget halt ──────────
+
+def test_budget_exhaustion_and_metering_fail_soft(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    issue_a = _issue(1)
+    issue_b = _issue(2)
+
+    # Zero remaining allowance: 0 LLM calls, 0 tokens, all eligible pending.
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", json.dumps({org_id: 0}))
+    zero = gi.extract_issue_batch(
+        sdk, [issue_a, issue_b], repo="acme/repo1", org_id=org_id,
+        limits={})
+    assert zero["issues_analyzed"] == 0, zero
+    assert zero["issues_pending_budget"] == 2, zero
+    assert zero["analysis_tokens_used"] == 0, zero
+
+    # Tiny positive allowance stops inside DocumentBudget (fail-closed),
+    # leaving both issues pending without touching graph points.
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", json.dumps({org_id: 10}))
+    tiny = gi.extract_issue_batch(
+        sdk, [issue_a, issue_b], repo="acme/repo1", org_id=org_id,
+        limits={})
+    assert tiny["issues_analyzed"] == 0, tiny
+    assert tiny["issues_pending_budget"] == 2, tiny
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
+
+    # Budget that supports one extraction then exhausts: second issue pending,
+    # first analyzed and metered through record_capture_usage.
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    first = gi.extract_issue_batch(
+        sdk, [issue_a], repo="acme/repo1", org_id=org_id, limits={})
+    assert first["issues_analyzed"] == 1, first
+    used = first["analysis_tokens_used"]
+    assert used > 0
+    from tortoise.metering import get_capture_usage
+    assert get_capture_usage(org_id)["capture_tokens_total"] >= used
+
+    # Set remaining to just below the next issue's cost: it must defer.
+    cap = get_capture_usage(org_id)["capture_tokens_total"] + 100
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", json.dumps({org_id: cap}))
+    second = gi.extract_issue_batch(
+        sdk, [issue_b], repo="acme/repo1", org_id=org_id, limits={})
+    assert second["issues_analyzed"] == 0, second
+    assert second["issues_pending_budget"] == 1, second
+    assert second["analysis_tokens_used"] == 0, second
+
+
+# ── 4. Hosted API settings validation + /v1/index/github integration ──────
+
+def _provision_hosted(db_path: str, org_id: str) -> None:
+    from tortoise.crypto import encrypt_token
+    reg_sdk = TortoiseSDK(db_path=db_path, namespace="registry")
+    try:
+        reg_sdk._get_registry().query(
+            "CREATE (t:Team {id:$id, name:$id, tier:'free', "
+            "max_users:1, max_graphs:1, max_api_keys:2, max_points:10000})",
+            params={"id": org_id})
+        reg_sdk._get_registry().query(
+            "MATCH (t:Team {id:$id}) "
+            "SET t.github_token_enc=$tok, t.github_org=$org",
+            params={"id": org_id, "tok": encrypt_token("fake-token"),
+                    "org": "acme"})
+    finally:
+        reg_sdk.close()
+
+
+@pytest.fixture
+def hosted(tmp_path, monkeypatch):
+    db_path = str(tmp_path / "hosted-impact.db")
+    org_id = f"test-impact-{uuid.uuid4().hex[:10]}"
+    with patched_tortoise_sdk(db_path):
+        from tortoise.hosted_api import _INDEX_JOBS, app, get_current_org
+        app.dependency_overrides[get_current_org] = lambda: {
+            "org_id": org_id, "tier": "free", "key_id": "k1",
+            "legacy_full_access": True, "max_users": 1, "max_graphs": 1,
+            "max_teams": 1, "max_points": 10000, "max_sessions": None,
+        }
+        _INDEX_JOBS.clear()
+        try:
+            with verdict_client(app) as tc:
+                ctx = SimpleNamespace(tc=tc, db_path=db_path, org_id=org_id)
+                _provision_hosted(db_path, org_id)
+                yield ctx
+                deadline = time.time() + 5.0
+                while _INDEX_JOBS and time.time() < deadline:
+                    if all(j.get("status") in ("completed", "failed")
+                           for j in _INDEX_JOBS.values()):
+                        break
+                    with suppress(Exception):
+                        tc.get("/v1/onboarding/state")
+                    time.sleep(0.02)
+                _INDEX_JOBS.clear()
+        finally:
+            app.dependency_overrides.pop(get_current_org, None)
+
+
+def _mock_github(monkeypatch, issues):
+    transport = MockGitHubTransport(issues=issues, repos=["acme/repo1"])
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubIndexer, "_get_client", _fake_get_client)
+    return transport
+
+
+def _poll_job(hosted, job_id, timeout=15.0):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        r = hosted.tc.get(f"/v1/index/github/{job_id}")
+        if r.status_code == 200:
+            last = r.json()
+            if last.get("status") in ("completed", "failed"):
+                return last
+        time.sleep(0.02)
+    raise AssertionError(f"index job did not finish: {last}")
+
+
+def test_hosted_settings_validation_and_persistence(hosted):
+    tc = hosted.tc
+    state = tc.get("/v1/onboarding/state").json()["onboarding"]
+    assert state["github_issues_analysis_enabled"] is True
+    assert state["github_issues_analysis_window_mode"] == "days"
+    assert state["github_issues_analysis_window_days"] == 90
+
+    r = tc.patch("/v1/onboarding/state", json={
+        "github_issues_analysis_enabled": False,
+        "github_issues_analysis_window_mode": "lifetime",
+        "github_issues_analysis_window_days": 30,
+    })
+    assert r.status_code == 200, r.text
+    got = r.json()["onboarding"]
+    assert got["github_issues_analysis_enabled"] is False
+    assert got["github_issues_analysis_window_mode"] == "lifetime"
+    assert got["github_issues_analysis_window_days"] == 30
+    got_get = tc.get("/v1/onboarding/state").json()["onboarding"]
+    assert got_get["github_issues_analysis_enabled"] is False
+    assert got_get["github_issues_analysis_window_mode"] == "lifetime"
+
+    for body in (
+        {"github_issues_analysis_window_mode": "weeks"},
+        {"github_issues_analysis_window_mode": 7},
+        {"github_issues_analysis_window_days": 0},
+        {"github_issues_analysis_window_days": 3651},
+        {"github_issues_analysis_window_days": "90"},
+        {"github_issues_analysis_window_days": True},
+        {"github_issues_analysis_enabled": "yes"},
+        {"github_issues_analysis_enabled": 1},
+    ):
+        bad = tc.patch("/v1/onboarding/state", json=body)
+        assert bad.status_code == 422, (body, bad.status_code, bad.text)
+
+    ok = tc.patch("/v1/onboarding/state", json={
+        "github_issues_analysis_enabled": True,
+        "github_issues_analysis_window_mode": "days",
+        "github_issues_analysis_window_days": 3650,
+    })
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["onboarding"]["github_issues_analysis_window_days"] == 3650
+
+
+def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
+        hosted, monkeypatch):
+    tc = hosted.tc
+    transport = _mock_github(monkeypatch, [_issue(1)])
+    monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+
+    # 1. Disabled: deterministic sync still runs; analysis pending; cursor saved.
+    r = tc.patch("/v1/onboarding/state",
+                 json={"github_issues_analysis_enabled": False})
+    assert r.status_code == 200, r.text
+    post = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post.status_code == 200, post.text
+    body = _poll_job(hosted, post.json()["job_id"])
+    assert body["status"] == "completed", body
+    assert body["issues_analyzed"] == 0, body
+    assert body["issues_pending_budget"] == 1, body
+    assert body["analysis_tokens_used"] == 0, body
+    sdk = TortoiseSDK(db_path=hosted.db_path, namespace=hosted.org_id)
+    try:
+        proj = sdk._get_proj()
+        assert proj.g.ro_query(
+            "MATCH (o:Object {id:'github-issue-acme/repo1-1'}) "
+            "RETURN o.id").result_set, "deterministic Object sync must run"
+        assert proj.g.ro_query(
+            "MATCH (e:Event {eventId:'github-issue-acme/repo1-1-created'}) "
+            "RETURN e.eventId").result_set, "deterministic Event sync must run"
+        assert proj.g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
+    finally:
+        sdk.close()
+    cursor = tc.get("/v1/onboarding/state").json()["onboarding"]
+    assert cursor.get("github_index_cursor", {}).get("acme/repo1"), cursor
+
+    # 2. Enabled but exhausted budget: same cursor/sync guarantee, 0 LLM calls.
+    transport.issues_by_repo["acme/repo1"] = [
+        _issue(2, updated_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat())]
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 0}))
+    r = tc.patch("/v1/onboarding/state", json={
+        "github_issues_analysis_enabled": True,
+        "github_issues_analysis_window_mode": "days",
+        "github_issues_analysis_window_days": 90,
+    })
+    assert r.status_code == 200, r.text
+    post2 = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post2.status_code == 200, post2.text
+    body2 = _poll_job(hosted, post2.json()["job_id"])
+    assert body2["status"] == "completed", body2
+    assert body2["issues_analyzed"] == 0, body2
+    assert body2["issues_pending_budget"] == 1, body2
+    assert body2["analysis_tokens_used"] == 0, body2
+    cursor2 = tc.get("/v1/onboarding/state").json()["onboarding"]
+    assert cursor2.get("github_index_cursor", {}).get("acme/repo1"), cursor2
+
+
+def test_hosted_index_extracts_with_budget_and_skips_unchanged(
+        hosted, monkeypatch):
+    tc = hosted.tc
+    transport = _mock_github(monkeypatch, [_issue(1)])
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 5_000_000}))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    model_state = _install_doc_model(monkeypatch, DOC_PAYLOAD)
+
+    post = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post.status_code == 200, post.text
+    body = _poll_job(hosted, post.json()["job_id"])
+    assert body["status"] == "completed", body
+    assert body["issues_analyzed"] == 1, body
+    assert body["issues_skipped_unchanged"] == 0, body
+    assert body["issues_pending_budget"] == 0, body
+    assert body["analysis_tokens_used"] > 0, body
+    assert model_state["calls"] > 0
+    sdk = TortoiseSDK(db_path=hosted.db_path, namespace=hosted.org_id)
+    try:
+        proj = sdk._get_proj()
+        assert proj.g.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(s:Source {url:$u}) "
+            "RETURN count(p)", params={"u": _issue(1)["html_url"]}
+        ).result_set[0][0] >= 1
+    finally:
+        sdk.close()
+
+    calls_before = model_state["calls"]
+    # A re-poll that fetches the same issue content (updated_at moved, content
+    # unchanged) must skip extraction with 0 tokens / 0 LLM calls.
+    transport.issues_by_repo["acme/repo1"] = [
+        _issue(1, updated_at=(datetime.now(UTC) + timedelta(hours=1)).isoformat())]
+    post2 = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post2.status_code == 200, post2.text
+    body2 = _poll_job(hosted, post2.json()["job_id"])
+    assert body2["status"] == "completed", body2
+    assert body2["issues_analyzed"] == 0, body2
+    assert body2["issues_skipped_unchanged"] == 1, body2
+    assert body2["analysis_tokens_used"] == 0, body2
+    assert model_state["calls"] == calls_before
