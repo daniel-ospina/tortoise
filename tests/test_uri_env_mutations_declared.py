@@ -193,6 +193,14 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_13989_eviction_arming.py": [
         r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI"',
     ],
+    # #13990: the throwaway-store guard cases assert that the capstone harness
+    # IGNORES an ambient TORTOISE_DB_URI (only the explicit TORTOISE_CAPSTONE_*
+    # pair is admitted). The hostile ambient value IS the subject, so a real URI
+    # would defeat the assertion rather than exercise anything; `monkeypatch`-
+    # scoped, and the value never dialled.
+    "test_13990_storage_capstone.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
+    ],
     # #12855: the stored-rows rewrite drives `main` against a TEMP embedded DB and
     # a TEMP journal — a URI redirect would fold the run onto the shared server
     # graph and the tool would rewrite somebody else's data. The delenv IS the
