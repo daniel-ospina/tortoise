@@ -10948,29 +10948,43 @@ def test_the_census_freshness_claim_is_scoped_to_the_lines_it_actually_re_measur
         "the note dropped the sha its '2 lines' was measured at — a count with no "
         "tree is the stale-flag class, not a correction of it"
     )
-    # The pin series for THIS census starts at the R6 correction, and the LAST pin
-    # in that series is the live reading; earlier ones are dated records.
+    # The pin series for THIS census starts at the R6 correction; every count in it
+    # must carry its tree, and each pinned count is re-measured at the tree it names.
     series = text.split("**2 lines at `ff6379eb2`**", 1)[1]
     series_pins = re.findall(r"\*\*(\d+) lines at `([0-9a-f]{7,40})`\*\*", series)
     assert series_pins, (
         "the census note carries no tree-pinned `app.current_org_id` count after "
         "the R6 correction — the live reading is unpinned again (#15375)"
     )
-    stated, pinned_sha = int(series_pins[-1][0]), series_pins[-1][1]
-    if not _census_deepen_to(_REPO_ROOT, pinned_sha):
-        pytest.skip(
-            f"`{pinned_sha}` is not an object in this checkout (shallow: "
-            f"{_census_is_shallow(_REPO_ROOT)}) and a bounded fetch to depth "
-            f"{_CENSUS_SHALLOW_DEPTHS[-1]} did not reach it, so the census pinned "
-            "to that tree cannot be MEASURED here. This SKIP is not a pass; the "
-            "textual pins above still ran"
-        )
-    measured = _guc_census_count_at(_REPO_ROOT, pinned_sha)
-    assert measured == stated, (
-        f"the note states {stated} `app.current_org_id` line(s) at `{pinned_sha}`, "
-        f"but running the census at that tree returns {measured} — the number and "
-        "its tree are then two different measurements of the same claim"
+    unpinned = re.findall(r"\*\*\d+ lines(?! at `[0-9a-f]{7,40}`\*\*)", series)
+    assert not unpinned, (
+        f"the census series carries unpinned count(s) {unpinned} — a count with no "
+        "tree re-stales on the next main-side edit (#15375)"
     )
+    live_sha = series_pins[-1][1]
+    for stated, pinned_sha in series_pins:
+        stated, pinned_sha = int(stated), pinned_sha
+        if not _census_deepen_to(_REPO_ROOT, pinned_sha):
+            if pinned_sha == live_sha:
+                shallow = _census_is_shallow(_REPO_ROOT)
+                how = (
+                    f"a bounded fetch to depth {_CENSUS_SHALLOW_DEPTHS[-1]} did not reach it"
+                    if shallow
+                    else "the checkout is not shallow, so no fetch is attempted"
+                )
+                pytest.skip(
+                    f"`{pinned_sha}` is not an object in this checkout (shallow: "
+                    f"{shallow}); {how}, so the live census pinned to that tree "
+                    "cannot be MEASURED here. This SKIP is not a pass; the textual "
+                    "pins above still ran"
+                )
+            continue
+        measured = _guc_census_count_at(_REPO_ROOT, pinned_sha)
+        assert measured == stated, (
+            f"the note states {stated} `app.current_org_id` line(s) at `{pinned_sha}`, "
+            f"but running the census at that tree returns {measured} — the number and "
+            "its tree are then two different measurements of the same claim"
+        )
 
 
 def test_the_record_arming_append_is_guarded_not_merely_present():
