@@ -1305,5 +1305,15 @@ def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logg
         claim_hits = {it["id"]: it for it in search_entities(sdk, "Choose Billing Path")["items"]}
         assert claim_hits[dec_claim]["linked_goal_count"] == 0
         assert decision_argument_graph(sdk, dec_claim)["affected_goals"] == []
+
+        # A retracted direct Goal link is excluded on every surface too.
+        goal_ret = sdk.create_entity("object", "Retired Goal", objectKind="core:goal")["node"]["id"]
+        dec_ret = sdk.create_entity("event", "Choose Retired Path", eventKind="decision")["node"]["id"]
+        sdk.link_entities("addresses", dec_ret, goal_ret, direction="->")
+        sdk._update_entity(goal_ret, status="retracted")
+        assert entity_history_and_sources(sdk, dec_ret)["grounding"]["goal_links"] == 0
+        ret_hits = {it["id"]: it for it in search_entities(sdk, "Choose Retired Path")["items"]}
+        assert ret_hits[dec_ret]["linked_goal_count"] == 0
+        assert decision_argument_graph(sdk, dec_ret)["affected_goals"] == []
     finally:
         sdk.close()
