@@ -2453,4 +2453,149 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
     rerender(<SpatialCanvas layout={wideLayout} focalKey="blueprint" minInitialZoom={0.35} />)
     expect(container.querySelector('.sm-zoom-pct')?.textContent).toBe('38%')
   })
+
+  test('DecisionArgumentGraph truncates long goal pill, styles low confidence as bad, and uses kind label for non-Point nodes', () => {
+    const fixture = makeDecisionFixture({
+      affected_goals: [{ id: 'g-long', title: 'Cut median customer onboarding time below two minutes worldwide' }],
+      options: [
+        {
+          option_id: 'opt-win',
+          id: 'opt-win',
+          title: 'Option A',
+          rank: 1,
+          ep_state: 'measured',
+          confidence: 0.78,
+          belief: 0.78,
+          belief_label: '78% scenario confidence',
+        },
+        {
+          option_id: 'opt-lose',
+          id: 'opt-lose',
+          title: 'Option B',
+          rank: 2,
+          ep_state: 'measured',
+          confidence: 0.27,
+          belief: 0.27,
+          belief_label: 'Refuted · 27% scenario confidence',
+        },
+      ],
+      nodes: [
+        {
+          id: 'proj-1',
+          layer: 'Object',
+          kind_label: 'Project',
+          title: 'Onboarding Seed & Spine Launch',
+          role: 'claim',
+          ep_state: 'absent',
+        },
+      ],
+      edges: [
+        {
+          id: 'e-proj',
+          from_id: 'proj-1',
+          to_id: 'opt-win',
+          predicate: 'addresses',
+          display_label: 'Addresses',
+          mechanism: 'IMPL',
+          mitigations: [],
+        },
+      ],
+    })
+    render(<DecisionArgumentGraph decisionGraph={fixture} canWrite={false} />)
+    fireEvent.click(screen.getByRole('button', { name: /All Options \(2\)/i }))
+    const goalPill = screen.getByTitle('Cut median customer onboarding time below two minutes worldwide')
+    expect(goalPill.className).toContain('sm-pill-truncate')
+    const lowConfPill = screen.getByText('Refuted · 27% scenario confidence')
+    expect(lowConfPill.className).toContain('bad')
+    expect(lowConfPill.className).not.toContain('good')
+
+    fireEvent.click(screen.getByRole('button', { name: /Argument Graph/i }))
+    expect(screen.getByText('Project')).toBeTruthy()
+  })
+
+  test('SpatialEdges omits upward glyph on structural edges while keeping it on epistemic support edges', () => {
+    const edges = [
+      {
+        id: 'e-struct',
+        from_id: 'a',
+        to_id: 'b',
+        display_label: 'Includes',
+        visual_role: 'containment',
+        edge_class: 'structural',
+        d: 'M 0 0 L 100 100',
+        pillX: 50,
+        pillY: 50,
+        mitigations: [],
+      },
+      {
+        id: 'e-ep',
+        from_id: 'c',
+        to_id: 'd',
+        display_label: 'Supports',
+        mechanism: 'IMPL',
+        visual_role: 'epistemic',
+        d: 'M 200 0 L 300 100',
+        pillX: 250,
+        pillY: 50,
+        mitigations: [],
+      },
+    ]
+    const { container } = render(<SpatialEdges edges={edges} overlay width={400} height={200} />)
+    const structBtn = container.querySelector('button[title="Includes"]')
+    const epBtn = container.querySelector('button[title="Supports"]')
+    expect(structBtn.querySelector('svg')).toBeNull()
+    expect(epBtn.querySelector('svg')).not.toBeNull()
+  })
+
+  test('GoalCascadeMap renders direct hasTarget orphanTargets on the zoomed root Goal card', () => {
+    const cascade = makeCascadeFixture({
+      indicators: [],
+      targets: [
+        { id: 't-1', display_text: 'Under 1.5s p95', title: 'Under 1.5s p95' },
+      ],
+    })
+    render(<GoalCascadeMap cascade={cascade} canWrite={false} />)
+    expect(screen.getByText('Under 1.5s p95')).toBeTruthy()
+    expect(screen.getByText('Target')).toBeTruthy()
+  })
+
+  test('BusinessSpineView excludes off-spine neighbor IDs from card, trace bar, and drawer counts', () => {
+    const spineData = {
+      total_count: 2,
+      established_count: 1,
+      emerging_count: 1,
+      contested_count: 0,
+      columns: [
+        {
+          id: 'products_features',
+          label: 'Products & Features',
+          total: 2,
+          items: [
+            {
+              id: 'sp-1',
+              name: 'Spine Alpha',
+              kind_label: 'Product',
+              grounding: { stage: 'established', distinct_sources: 2, decision_links: 0, goal_links: 0 },
+              neighbors: ['sp-2', 'off-spine-team-1'],
+            },
+            {
+              id: 'sp-2',
+              name: 'Spine Beta',
+              kind_label: 'Feature',
+              grounding: { stage: 'emerging', distinct_sources: 0, decision_links: 0, goal_links: 0 },
+              neighbors: ['sp-1'],
+            },
+          ],
+        },
+      ],
+      strips: [],
+    }
+    render(<BusinessSpineView spineData={spineData} selectedId="sp-1" />)
+    const card = document.querySelector('[data-spine-id="sp-1"]')
+    expect(card.textContent).toContain('1 link')
+    expect(card.textContent).not.toContain('2 links')
+    const statusBar = screen.getByRole('status')
+    expect(statusBar.textContent).toContain('1 connected item')
+    expect(screen.getByText('Connected Spine items (1)')).toBeTruthy()
+  })
 })

@@ -28,6 +28,7 @@ const DEFAULT_STRIPS = [
 function SpineCard({
   card,
   drift = null,
+  resolvedNeighborCount = null,
   isSelected,
   isTraced,
   isDimmed,
@@ -43,7 +44,12 @@ function SpineCard({
   const showDriftBadge = Boolean(drift && drift.has_drift !== false)
   const driftHeadline = showDriftBadge ? driftHeadlineForSystem(drift.system_name) : null
   const driftLastSynced = showDriftBadge ? formatLastSyncedAgo(drift.last_synced_at) : null
-  const neighborCount = Array.isArray(card?.neighbors) ? card.neighbors.length : 0
+  const neighborCount =
+    typeof resolvedNeighborCount === 'number'
+      ? resolvedNeighborCount
+      : Array.isArray(card?.neighbors)
+        ? card.neighbors.length
+        : 0
 
   const classes = [
     'sm-spine-card',
@@ -227,6 +233,10 @@ export function BusinessSpineView({
       .map((nid) => cardById.get(nid))
       .filter(Boolean)
   }, [selectedCard, cardById])
+  const tracedSpineNeighborCount = useMemo(() => {
+    if (!traceSourceCard || !Array.isArray(traceSourceCard.neighbors)) return 0
+    return traceSourceCard.neighbors.filter((nid) => cardById.has(nid)).length
+  }, [traceSourceCard, cardById])
 
   return (
     <div className="sm-spine-layout" aria-label="Business Spine">
@@ -274,8 +284,8 @@ export function BusinessSpineView({
           <div className="sm-spine-trace-bar" role="status" aria-live="polite">
             <span>
               Highlighting <strong>{traceSourceCard.name || traceSourceCard.title}</strong>
-              {Array.isArray(traceSourceCard.neighbors) && traceSourceCard.neighbors.length > 0
-                ? ` and ${traceSourceCard.neighbors.length} connected ${traceSourceCard.neighbors.length === 1 ? 'item' : 'items'}`
+              {tracedSpineNeighborCount > 0
+                ? ` and ${tracedSpineNeighborCount} connected ${tracedSpineNeighborCount === 1 ? 'item' : 'items'}`
                 : ' (no direct cross-column links yet)'}
             </span>
             {selectedId && (
@@ -367,6 +377,7 @@ export function BusinessSpineView({
                                 key={card.id}
                                 card={card}
                                 drift={lookupDrift(card.id)}
+                                resolvedNeighborCount={Array.isArray(card.neighbors) ? card.neighbors.filter((nid) => cardById.has(nid)).length : 0}
                                 isSelected={isSelected}
                                 isTraced={isTraced}
                                 isDimmed={isDimmed}
@@ -439,6 +450,7 @@ export function BusinessSpineView({
                                 key={card.id}
                                 card={card}
                                 drift={lookupDrift(card.id)}
+                                resolvedNeighborCount={Array.isArray(card.neighbors) ? card.neighbors.filter((nid) => cardById.has(nid)).length : 0}
                                 isSelected={isSelected}
                                 isTraced={isTraced}
                                 isDimmed={isDimmed}

@@ -1480,6 +1480,29 @@ def search_entities(
 
     collected.sort(key=_sort_key)
     items = collected[:cap]
+    dec_ids = [
+        str(it["id"])
+        for it in items
+        if it.get("search_group") == "decision" and it.get("id")
+    ]
+    if dec_ids:
+        counts = decision_participation_counts(
+            g, dec_ids, admit=lambda eid: _admit_node(visibility, eid)
+        )
+        choice_set_dids, linked_goal_counts = _decision_structured_signals(
+            g, proj, dec_ids, registry=registry, visibility=visibility
+        )
+        for it in items:
+            if it.get("search_group") != "decision":
+                continue
+            did = str(it.get("id") or "")
+            opt_cnt = counts.get(did, {}).get("option_count", 0)
+            goal_cnt = linked_goal_counts.get(did, 0)
+            is_structured = bool(opt_cnt > 0 or did in choice_set_dids or goal_cnt > 0)
+            it["option_count"] = opt_cnt
+            it["linked_goal_count"] = goal_cnt
+            it["structured"] = is_structured
+            it["decision_class"] = "structured" if is_structured else "logged_note"
     return {"items": items, "query": needle, "count": len(items)}
 
 

@@ -1217,3 +1217,45 @@ def test_investment_holds_subject_surfaces_stewardship_owner_chip(sdk_factory):
         assert [o["id"] for o in nh["entity"]["owners"]] == [holder]
     finally:
         sdk.close()
+
+
+def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logged_notes(sdk_factory):
+    """Decision grounding counts 2-hop Goals reached via considered/selected options,
+    and search_entities annotates Decision Events with option_count/decision_class."""
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import entity_history_and_sources, search_entities
+
+        goal = sdk.create_entity("object", "Faster Onboarding", objectKind="core:goal")["node"]["id"]
+        opt_a = sdk.create_entity("object", "Website Seed Opt", objectKind="core:WorkItem", status="draft")["node"]["id"]
+        dec_struct = sdk.create_entity("event", "Choose Onboarding Path", eventKind="decision")["node"]["id"]
+        dec_note = sdk.create_entity("event", "Fix ro_query timeout", eventKind="decision")["node"]["id"]
+
+        sdk.link_entities("consideredIn", opt_a, dec_struct)
+        sdk.link_entities("addresses", opt_a, goal)
+
+        hist = entity_history_and_sources(sdk, dec_struct)
+        assert hist["grounding"]["goal_links"] == 1
+
+        # Also verify visibility filtering hides the 2-hop goal link when the option is invisible.
+        restricted = _DenySetPolicy({opt_a}, allowed_ids=frozenset({dec_struct, goal}))
+        hist_restricted = entity_history_and_sources(sdk, dec_struct, visibility=restricted)
+        assert hist_restricted["grounding"]["goal_links"] == 0
+
+        # Direct + 2-hop link to the same Goal must deduplicate to 1.
+        sdk.link_entities("addresses", dec_struct, goal)
+        hist_dedup = entity_history_and_sources(sdk, dec_struct)
+        assert hist_dedup["grounding"]["goal_links"] == 1
+
+        # search_entities annotates structured decision vs 0-option logged note.
+        hits = {it["id"]: it for it in search_entities(sdk, "Onboarding Path")["items"]}
+        assert hits[dec_struct]["option_count"] == 1
+        assert hits[dec_struct]["structured"] is True
+        assert hits[dec_struct]["decision_class"] == "structured"
+
+        note_hits = {it["id"]: it for it in search_entities(sdk, "ro_query")["items"]}
+        assert note_hits[dec_note]["option_count"] == 0
+        assert note_hits[dec_note]["structured"] is False
+        assert note_hits[dec_note]["decision_class"] == "logged_note"
+    finally:
+        sdk.close()

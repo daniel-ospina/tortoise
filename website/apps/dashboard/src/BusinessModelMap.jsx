@@ -13,6 +13,7 @@ import {
   layoutEntityNeighborhood,
   layoutModelBlueprint,
   layoutModelInstances,
+  packLabelForKey,
   sanitizeDisplayText,
   statusBadgeForNode,
 } from './sense-making-ui/index.js'
@@ -256,7 +257,7 @@ export function BusinessModelMap({
     const isSelected = inspectedNode?.id === node.id
     const fam = node.family || 'offering'
     const famLabel = familyLabelForKey(fam)
-    const layerLabel = node.layer ? layerLabelForKey(node.layer) : null
+    const sourceBadge = packLabelForKey(node.pack, node.canonical_kind) || (node.layer ? layerLabelForKey(node.layer) : null)
 
     return (
       <article
@@ -290,7 +291,7 @@ export function BusinessModelMap({
 
         <div className="sm-node-foot">
           <div className="sm-pill-group">
-            {layerLabel && <span className="sm-pill">{layerLabel}</span>}
+            {sourceBadge && <span className="sm-pill">{sourceBadge}</span>}
           </div>
         </div>
       </article>
@@ -425,7 +426,7 @@ export function BusinessModelMap({
   }
 
   function renderKindInspector(node) {
-    const layerLabel = node.layer ? layerLabelForKey(node.layer) : null
+    const sourceBadge = packLabelForKey(node.pack, node.canonical_kind) || (node.layer ? layerLabelForKey(node.layer) : null)
     const connectedEdges = layoutEdges.filter(
       (e) => e.from_id === node.id || e.to_id === node.id,
     )
@@ -448,7 +449,7 @@ export function BusinessModelMap({
 
         <div className="sm-pill-group">
           <span className="sm-pill dim">Conceptual schema</span>
-          {layerLabel && <span className="sm-pill">{layerLabel}</span>}
+          {sourceBadge && <span className="sm-pill">{sourceBadge}</span>}
         </div>
 
         <p className="sm-dim" style={{ margin: 0 }}>
@@ -918,25 +919,29 @@ export function BusinessModelMap({
             </div>
           )}
 
-          <button
-            type="button"
-            className={`sm-chip-btn sm-btn-xs ${showFeedback ? 'active' : ''}`}
-            aria-pressed={showFeedback}
-            onClick={() => setShowFeedback((v) => !v)}
-          >
-            Feedback loops
-          </button>
+          <span className="sm-toolbar-divider" aria-hidden="true" />
 
-          {viewType === 'blueprint' && (emptyKindCount > 0 || !includeEmpty) && typeof onToggleIncludeEmpty === 'function' && (
+          <div className="sm-pill-group" role="group" aria-label="Display options">
             <button
               type="button"
-              className={`sm-chip-btn sm-btn-xs ${includeEmpty ? 'active' : ''}`}
-              aria-pressed={includeEmpty}
-              onClick={onToggleIncludeEmpty}
+              className={`sm-chip-btn sm-btn-xs ${showFeedback ? 'active' : ''}`}
+              aria-pressed={showFeedback}
+              onClick={() => setShowFeedback((v) => !v)}
             >
-              {includeEmpty ? 'All pack concepts' : `Show all pack concepts (+${emptyKindCount})`}
+              Feedback loops
             </button>
-          )}
+
+            {viewType === 'blueprint' && (emptyKindCount > 0 || !includeEmpty) && typeof onToggleIncludeEmpty === 'function' && (
+              <button
+                type="button"
+                className={`sm-chip-btn sm-btn-xs ${includeEmpty ? 'active' : ''}`}
+                aria-pressed={includeEmpty}
+                onClick={onToggleIncludeEmpty}
+              >
+                {includeEmpty ? 'All pack concepts' : `Show all pack concepts (+${emptyKindCount})`}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -967,7 +972,7 @@ export function BusinessModelMap({
       <div className={`sm-workspace ${inspectorOpen ? 'has-inspector' : ''}`}>
         <SpatialCanvas
           layout={layout}
-          focalKey={`${viewType}:${activeKindSlug || focalEntityId || 'blueprint'}:${familyFilter}:${showFeedback ? 1 : 0}:${layoutNodes.length}`}
+          focalKey={`${viewType}:${activeKindSlug || focalEntityId || 'blueprint'}:${familyFilter}:${showFeedback ? 1 : 0}:${includeEmpty ? 1 : 0}:${layoutNodes.length}`}
           focusLineage={focusLineage}
           selectedEdgeId={inspectedEdge?.id || inspectedEdge?._key || null}
           pickMode={pickMode}

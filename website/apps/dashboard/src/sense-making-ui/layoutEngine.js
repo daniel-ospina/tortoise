@@ -68,7 +68,7 @@ function estimateTitleLines(title, charsPerLine) {
   return clamp(Math.ceil(len / charsPerLine), 1, 3)
 }
 
-function cascadeNodeSize(node, { isRoot = false, isRelated = false, zoomMode = 'Balanced', indicators = [] } = {}) {
+function cascadeNodeSize(node, { isRoot = false, isRelated = false, zoomMode = 'Balanced', indicators = [], targets = [] } = {}) {
   if (isRoot) {
     const titleLines = estimateTitleLines(node?.title, 26)
     const indCount = zoomMode === 'Overview'
@@ -76,11 +76,12 @@ function cascadeNodeSize(node, { isRoot = false, isRelated = false, zoomMode = '
       : zoomMode === 'Detailed'
         ? Math.min(indicators.length, 4)
         : Math.min(indicators.length, 2)
+    const targetCount = zoomMode === 'Overview' ? 0 : Math.min((targets || []).length, 2)
     const perInd = zoomMode === 'Detailed' ? 50 : 40
     const base = zoomMode === 'Overview' ? 104 : 118
     return {
       w: CASCADE_GEO.ROOT_W,
-      h: base + titleLines * 20 + indCount * perInd,
+      h: base + titleLines * 20 + indCount * perInd + targetCount * 34,
     }
   }
   if (isRelated) {
@@ -908,6 +909,7 @@ export function layoutGoalCascade({
   keepId = null,
   zoomMode = 'Balanced',
   indicators = [],
+  targets = [],
 } = {}) {
   if (!root || !root.id) {
     return { nodes: [], stubs: [], mitigations: [], edges: [], width: 320, height: 200, focalIds: [] }
@@ -1015,7 +1017,7 @@ export function layoutGoalCascade({
   }
 
   // Assemble items + synthetic stub/related edges
-  const rootSz = cascadeNodeSize(root, { isRoot: true, zoomMode, indicators })
+  const rootSz = cascadeNodeSize(root, { isRoot: true, zoomMode, indicators, targets })
   const items = [
     {
       ...root,
@@ -1908,55 +1910,159 @@ function routeConnectedAndStandalone({ items, edges, levelGap = 86 }) {
   let connHeight = 0
 
   if (connectedItems.length > 0) {
-    const rankCandidates = visibleEdges
-      .filter((e) => RANK_MODEL_ROLES.has(e.visual_role))
-      .map((e) => ({ ...e, ...orientRankEdge(e) }))
+    const routeComponent = (compItems, compEdges) => {
+      const rankCandidates = compEdges
+        .filter((e) => RANK_MODEL_ROLES.has(e.visual_role))
+        .map((e) => ({ ...e, ...orientRankEdge(e) }))
 
-    const inDeg = new Map(connectedItems.map((it) => [it.id, 0]))
-    for (const re of rankCandidates) {
-      inDeg.set(re.flowTo, (inDeg.get(re.flowTo) || 0) + 1)
+      const inDeg = new Map(compItems.map((it) => [it.id, 0]))
+      for (const re of rankCandidates) {
+        inDeg.set(re.flowTo, (inDeg.get(re.flowTo) || 0) + 1)
+      }
+      let roots = compItems.filter((it) => (inDeg.get(it.id) || 0) === 0).map((it) => it.id)
+      if (!roots.length) roots = [compItems[0].id]
+
+      const acyclicRank = breakCycles(roots, compItems.map((it) => it.id), rankCandidates)
+      const tierOf = new Map(compItems.map((it) => [it.id, 0]))
+      for (let pass = 0; pass < compItems.length; pass++) {
+        let changed = false
+        for (const re of acyclicRank) {
+          if (re.isBackEdge) continue
+          const nextT = Math.min(8, (tierOf.get(re.flowFrom) ?? 0) + 1)
+          if (nextT > (tierOf.get(re.flowTo) ?? 0)) {
+            tierOf.set(re.flowTo, nextT)
+            changed = true
+          }
+        }
+        if (!changed) break
+      }
+
+      const tieredConnected = compItems.map((it) => ({ ...it, tier: tierOf.get(it.id) ?? 0 }))
+      const finalEdges = compEdges.map((e) => {
+        const ta = tierOf.get(e.from_id) ?? 0
+        const tb = tierOf.get(e.to_id) ?? 0
+        const isFeedback = e.visual_role === 'feedback'
+        return {
+          ...e,
+          isBackEdge: Boolean(
+            e.isBackEdge
+            || isFeedback
+            || (RANK_MODEL_ROLES.has(e.visual_role) && orientRankEdge(e).flowFrom !== (ta <= tb ? e.from_id : e.to_id) && ta !== tb),
+          ),
+        }
+      })
+
+      const routed = routeLayeredGraph({
+        items: tieredConnected,
+        edges: finalEdges,
+        levelGap,
+      })
+      return {
+        nodes: [...routed.placedItems.values()],
+        edges: routed.routedEdges,
+        width: routed.width,
+        height: routed.height,
+        itemCount: compItems.length,
+        firstId: String(compItems[0]?.id || ''),
+      }
     }
-    let roots = connectedItems.filter((it) => (inDeg.get(it.id) || 0) === 0).map((it) => it.id)
-    if (!roots.length) roots = [connectedItems[0].id]
 
-    const acyclicRank = breakCycles(roots, connectedItems.map((it) => it.id), rankCandidates)
-    const tierOf = new Map(connectedItems.map((it) => [it.id, 0]))
-    for (let pass = 0; pass < connectedItems.length; pass++) {
-      let changed = false
-      for (const re of acyclicRank) {
-        if (re.isBackEdge) continue
-        const nextT = Math.min(8, (tierOf.get(re.flowFrom) ?? 0) + 1)
-        if (nextT > (tierOf.get(re.flowTo) ?? 0)) {
-          tierOf.set(re.flowTo, nextT)
-          changed = true
+    const orderIndex = new Map(connectedItems.map((it, idx) => [it.id, idx]))
+    const adj = new Map(connectedItems.map((it) => [it.id, []]))
+    for (const e of visibleEdges) {
+      adj.get(e.from_id)?.push(e.to_id)
+      adj.get(e.to_id)?.push(e.from_id)
+    }
+    const visited = new Set()
+    const components = []
+    for (const item of connectedItems) {
+      if (visited.has(item.id)) continue
+      const compIds = new Set()
+      const queue = [item.id]
+      visited.add(item.id)
+      for (let qi = 0; qi < queue.length; qi++) {
+        const cur = queue[qi]
+        compIds.add(cur)
+        for (const nxt of adj.get(cur) || []) {
+          if (!visited.has(nxt)) {
+            visited.add(nxt)
+            queue.push(nxt)
+          }
         }
       }
-      if (!changed) break
+      const compItems = connectedItems
+        .filter((it) => compIds.has(it.id))
+        .sort((a, b) => (orderIndex.get(a.id) ?? 0) - (orderIndex.get(b.id) ?? 0))
+      const compEdges = visibleEdges.filter((e) => compIds.has(e.from_id) && compIds.has(e.to_id))
+      components.push({ compItems, compEdges })
     }
 
-    const tieredConnected = connectedItems.map((it) => ({ ...it, tier: tierOf.get(it.id) ?? 0 }))
-    const finalEdges = visibleEdges.map((e) => {
-      const ta = tierOf.get(e.from_id) ?? 0
-      const tb = tierOf.get(e.to_id) ?? 0
-      const isFeedback = e.visual_role === 'feedback'
-      return {
-        ...e,
-        isBackEdge: Boolean(e.isBackEdge || isFeedback || (RANK_MODEL_ROLES.has(e.visual_role) && orientRankEdge(e).flowFrom !== (ta <= tb ? e.from_id : e.to_id) && ta !== tb)),
+    if (components.length === 1) {
+      const routed = routeComponent(components[0].compItems, components[0].compEdges)
+      connNodes = routed.nodes
+      routedEdges = routed.edges
+      connWidth = routed.width
+      connHeight = routed.height
+    } else {
+      const COMP_GAP_X = 48
+      const COMP_GAP_Y = 56
+      const routedComps = components
+        .map((c) => routeComponent(c.compItems, c.compEdges))
+        .sort((a, b) => b.itemCount - a.itemCount || a.firstId.localeCompare(b.firstId))
+      const targetRowW = Math.max(1320, ...routedComps.map((c) => c.width))
+      const compRows = []
+      let curRow = []
+      let curRowW = 0
+      for (const rc of routedComps) {
+        const nextW = curRow.length === 0 ? rc.width : curRowW + COMP_GAP_X + rc.width
+        if (curRow.length > 0 && nextW > targetRowW) {
+          compRows.push({ comps: curRow, rowWidth: curRowW, rowHeight: Math.max(...curRow.map((x) => x.height)) })
+          curRow = [rc]
+          curRowW = rc.width
+        } else {
+          curRow.push(rc)
+          curRowW = nextW
+        }
       }
-    })
-
-    const routed = routeLayeredGraph({
-      items: tieredConnected,
-      edges: finalEdges,
-      levelGap,
-    })
-    connNodes = [...routed.placedItems.values()]
-    routedEdges = routed.routedEdges
-    connWidth = routed.width
-    connHeight = routed.height
+      if (curRow.length > 0) {
+        compRows.push({ comps: curRow, rowWidth: curRowW, rowHeight: Math.max(...curRow.map((x) => x.height)) })
+      }
+      connWidth = Math.max(...compRows.map((r) => r.rowWidth), 320)
+      let compY = 0
+      for (const row of compRows) {
+        let compX = Math.max(0, Math.round((connWidth - row.rowWidth) / 2))
+        for (const rc of row.comps) {
+          const dx = compX
+          const dy = compY
+          for (const n of rc.nodes) {
+            n.x += dx
+            n.y += dy
+            n.cx += dx
+            n.bottom += dy
+            connNodes.push(n)
+          }
+          for (const e of rc.edges) {
+            if (typeof e.pillX === 'number') e.pillX += dx
+            if (typeof e.pillY === 'number') e.pillY += dy
+            e.segs = (e.segs || []).map((seg) => seg.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })))
+            e.d = segmentsToPathD(e.segs)
+            routedEdges.push(e)
+          }
+          compX += rc.width + COMP_GAP_X
+        }
+        compY += row.rowHeight + COMP_GAP_Y
+      }
+      connHeight = Math.max(compY - COMP_GAP_Y, 200)
+    }
   }
 
-  const cols = Math.min(4, Math.max(1, standaloneItems.length))
+  const targetStandaloneW = Math.max(connWidth, 1280)
+  const maxCardW = standaloneItems.length ? Math.max(...standaloneItems.map((it) => it.w)) : 224
+  const cols = Math.min(
+    6,
+    Math.max(4, Math.floor((targetStandaloneW - PAD * 2 + GAP_X) / (maxCardW + GAP_X))),
+    Math.max(1, standaloneItems.length),
+  )
   const rows = []
   for (let i = 0; i < standaloneItems.length; i += cols) {
     const slice = standaloneItems.slice(i, i + cols)

@@ -54,8 +54,8 @@ function edgeMarkerId(kind, isSelected) {
   return 'url(#sm-arrow-slate)'
 }
 
-function EdgeGlyph({ kind, mitigations, mechanism }) {
-  if (mitigations.length > 0 || mechanism === 'coherence') {
+function EdgeGlyph({ kind, mitigations, mechanism, edge }) {
+  if ((Array.isArray(mitigations) && mitigations.length > 0) || mechanism === 'coherence') {
     return (
       <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M6.8 1.5L2.5 6.8h3.4L5.2 10.5l4.3-5.3H6.1l.7-3.7z" />
@@ -71,6 +71,13 @@ function EdgeGlyph({ kind, mitigations, mechanism }) {
     )
   }
   if (kind === 'ok' || kind === 'cyan') {
+    if (
+      edge?.edge_class === 'structural'
+      || edge?.edge_kind === 'structural'
+      || (edge?.visual_role && edge.visual_role !== 'epistemic')
+    ) {
+      return null
+    }
     return (
       <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M6 10V2M2.5 5.5L6 2l3.5 3.5" />
@@ -225,7 +232,7 @@ export function SpatialEdges({
                   }}
                   title={edge.signal_label || label}
                 >
-                  <EdgeGlyph kind={kind} mitigations={mitigationsList} mechanism={edge?.mechanism} />
+                  <EdgeGlyph kind={kind} mitigations={mitigationsList} mechanism={edge?.mechanism} edge={edge} />
                   <span>{label}</span>
                 </button>
                 {showPlus && (

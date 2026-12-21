@@ -54,6 +54,7 @@ export {
   groundingBadgeForNode,
   layerLabelForKey,
   measurementBadgeForNode,
+  packLabelForKey,
   plainSignalCredibilityLabel,
   realityConfidenceBadge,
   realityConfidenceSummary,

@@ -1779,4 +1779,163 @@ describe('MapView', () => {
     )
     expect(banner.getAttribute('data-projection-status')).toBe('partial_cache')
   })
+
+  test('renders unfiltered Goals empty state when Spine items exist with zero goals', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/spine?')) {
+        return jsonResponse({ total_count: 2, columns: [], strips: [], items: [] })
+      }
+      if (s.includes('/sense-making/model/blueprint')) {
+        return jsonResponse({ total_entities: 2, active_kind_count: 1, empty_kind_count: 0, kinds: [{ canonical_kind: 'product-strategy:product', kind_label: 'Product', family: 'offering', count: 2, layer: 'Object', pack: 'product-strategy' }], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-empty-goals"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Goals (0)' }).disabled).toBe(false)
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /\+ Create your first Goal/i })).toBeTruthy()
+  })
+
+  test('renders pack badges on Data Model blueprint cards to disambiguate duplicate kind labels and separates Display options toolbar group', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      if (s.includes('/sense-making/model/blueprint')) {
+        return jsonResponse({
+          total_entities: 6,
+          active_kind_count: 2,
+          empty_kind_count: 1,
+          kinds: [
+            { canonical_kind: 'dev:issue', kind_label: 'Issue', family: 'execution', count: 3, layer: 'Object', pack: 'dev' },
+            { canonical_kind: 'pm:issue', kind_label: 'Issue', family: 'execution', count: 2, layer: 'Object', pack: 'project-management' },
+            { canonical_kind: 'core:goal', kind_label: 'Goal', family: 'governance', count: 1, layer: 'Object', pack: 'core' },
+          ],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-pack-badges"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'data-model', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Data Model conceptual schema')).toBeTruthy())
+    expect(screen.getByRole('group', { name: 'Display options' })).toBeTruthy()
+    const issueCards = screen.getAllByRole('article', { name: 'Issue' })
+    expect(issueCards.length).toBe(2)
+    expect(issueCards.some((el) => el.textContent.includes('Dev'))).toBe(true)
+    expect(issueCards.some((el) => el.textContent.includes('Project Management'))).toBe(true)
+    const goalCard = screen.getByRole('article', { name: 'Goal' })
+    expect(goalCard.textContent).toContain('Core')
+    expect(goalCard.textContent).not.toContain('Business Model')
+  })
+
+  test('renders decision switcher when logged notes are included alongside structured decisions and labels logged notes in search', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) {
+        const includeNotes = s.includes('include_logged_notes=true')
+        return jsonResponse({
+          decisions: [
+            { decision_id: 'd-struct', id: 'd-struct', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' },
+            ...(includeNotes
+              ? [{ decision_id: 'd-note', id: 'd-note', title: 'Fix ro_query timeout', option_count: 0, structured: false, decision_class: 'logged_note' }]
+              : []),
+          ],
+          structured_count: 1,
+          logged_notes_count: 1,
+          include_logged_notes: includeNotes,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-struct')) {
+        return jsonResponse({
+          decision: { id: 'd-struct', decision_id: 'd-struct', title: 'Adopt Canary', status: 'live' },
+          options: [{ option_id: 'o-1', id: 'o-1', title: 'Gradual', status: 'live' }],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-note')) {
+        return jsonResponse({
+          decision: { id: 'd-note', decision_id: 'd-note', title: 'Fix ro_query timeout', status: 'live' },
+          options: [],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/search?')) {
+        return jsonResponse({
+          items: [
+            { id: 'd-note', title: 'Fix ro_query timeout', layer: 'Event', kind: 'decision', search_group: 'decision', option_count: 0, structured: false, decision_class: 'logged_note' },
+          ],
+          query: 'ro_query',
+          count: 1,
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-dec-switcher"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'decisions', id: 'd-struct', graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Adopt Canary')).toBeTruthy())
+    expect(screen.queryByRole('navigation', { name: 'Switch decision' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Include logged notes (1)' }))
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Switch decision' })).toBeTruthy())
+    const switcher = screen.getByRole('navigation', { name: 'Switch decision' })
+    expect(switcher.textContent).toContain('Logged note')
+
+    fireEvent.click(screen.getByRole('button', { name: /Fix ro_query timeout/i }))
+    await waitFor(() => expect(screen.getByText('Recorded decision · no options linked')).toBeTruthy())
+
+    const searchInput = screen.getByLabelText('Search map')
+    fireEvent.change(searchInput, { target: { value: 'ro_query' } })
+    await waitFor(() => {
+      const group = screen.getByRole('group', { name: 'Decisions' })
+      expect(group.textContent).toContain('Logged note')
+    })
+  })
 })

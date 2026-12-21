@@ -1757,6 +1757,13 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   outline: none;
 }
 
+.sm-search-input:focus,
+.sm-search-input:focus-visible {
+  outline: none;
+  outline-offset: 0;
+  box-shadow: none;
+}
+
 .sm-search-input::placeholder {
   color: var(--sm-text-dim, #94a3b8);
 }
@@ -1785,8 +1792,9 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   position: absolute;
   top: calc(100% + 6px);
   left: 0;
-  right: 0;
-  min-width: 340px;
+  min-width: 420px;
+  width: max(100%, 420px);
+  max-width: min(520px, calc(100vw - 32px));
   max-height: 400px;
   overflow-y: auto;
   z-index: 80;
@@ -1852,6 +1860,14 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
 .sm-search-empty {
   padding: 8px 10px;
   font-size: 12px;
+}
+
+.sm-decision-switcher {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
 }
 
 @media (max-width: 960px) {

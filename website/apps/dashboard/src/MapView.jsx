@@ -16,6 +16,7 @@ import {
   confidenceBadgeForNode,
   driftHeadlineForSystem,
   formatLastSyncedAgo,
+  sanitizeDisplayText,
   statusBadgeForNode,
 } from './sense-making-ui/index.js'
 import { createWorkspaceApi } from './workspaceApi.js'
@@ -863,8 +864,6 @@ export function MapView({
           setCascade(null)
           setDecisionGraph(null)
         }
-      } else if (!hasFocusFilters && Number(bpRes?.total_entities || 0) > 0) {
-        await loadModelDetail(bpRes, { autoSelected: true })
       } else {
         setCascade(null)
         setDecisionGraph(null)
@@ -2435,7 +2434,6 @@ export function MapView({
                 <button
                   type="button"
                   className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
-                  disabled={goals.length === 0 && !hasActiveFocusFilters}
                   onClick={() => {
                     if (goals.length === 1 && goals[0]?.id) {
                       handleOpenGoal(goals[0].id)
@@ -2863,6 +2861,42 @@ export function MapView({
         </div>
       )}
 
+      {mode === 'goal' && goals.length === 0 && !hasActiveFocusFilters && !isLoadingCanvas && !unavailableError && !isEmptyGraph && (
+        <div className="sm-card" role="region" aria-label="Goals empty state">
+          <h3 className="sm-card-title">No goals yet</h3>
+          <p className="sm-dim">
+            Create your first goal to track targets, indicators, linked work, and decisions here.
+          </p>
+          <div className="sm-pill-group">
+            {canWrite && (
+              <button type="button" className="sm-btn primary" onClick={() => setCreateGoalOpen((v) => !v)}>
+                + Create your first Goal
+              </button>
+            )}
+            {typeof onOpenDataSources === 'function' && (
+              <button type="button" className="sm-btn" onClick={onOpenDataSources}>
+                Connect Data sources →
+              </button>
+            )}
+          </div>
+          {createGoalOpen && canWrite && (
+            <form className="sm-form-panel" onSubmit={handleCreateFirstGoal}>
+              <label className="sm-field">
+                <span>Goal title</span>
+                <input
+                  className="sm-input"
+                  value={firstGoalTitle}
+                  onChange={(e) => setFirstGoalTitle(e.target.value)}
+                  placeholder="e.g. Achieve 99.9% checkout reliability"
+                  required
+                />
+              </label>
+              <button type="submit" className="sm-btn primary">Create Goal</button>
+            </form>
+          )}
+        </div>
+      )}
+
       {mode === 'goal' && (cascade || isAllGoalsOverview) && (
         <GoalCascadeMap
           cascade={cascade}
@@ -2939,6 +2973,32 @@ export function MapView({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {mode === 'decision' && decisions.length > 1 && decisionGraph && (
+        <div className="sm-decision-switcher" role="navigation" aria-label="Switch decision">
+          {decisions.map((d) => {
+            const did = d.decision_id || d.id
+            const activeDid = decisionGraph?.decision?.decision_id || decisionGraph?.decision?.id || selectedDecisionId
+            const isActive = Boolean(did && did === activeDid)
+            const fullTitle = sanitizeDisplayText(d.title || did, 'Decision')
+            const shortTitle = fullTitle.length > 42 ? `${fullTitle.slice(0, 41).trimEnd()}…` : fullTitle
+            const isNote = !isStructuredDecision(d)
+            return (
+              <button
+                key={did}
+                type="button"
+                className={`sm-chip-btn sm-btn-xs ${isActive ? 'active' : ''}`}
+                aria-pressed={isActive}
+                title={fullTitle}
+                onClick={() => handleOpenDecision(did)}
+              >
+                <span>{shortTitle}</span>
+                {isNote && <span className="sm-pill dim">Logged note</span>}
+              </button>
+            )
+          })}
         </div>
       )}
 
