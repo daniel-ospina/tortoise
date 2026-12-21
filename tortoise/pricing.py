@@ -149,6 +149,27 @@ def tier_limits(tier: str) -> dict:
     }
 
 
+def extraction_limits(tier: str) -> dict:
+    """Return a tier's included Ingest-token allowance keyed by the gate's key.
+
+    Reads ``included_ingest_tokens_per_month`` from ``product/pricing.json``
+    (paid tiers; free carries a separate one-off ``included_ingest_tokens`` and
+    therefore no monthly key). An explicit missing key returns ``{}``; a
+    present malformed value fails loudly (same posture as ``storage_limits``).
+    """
+    data = _load()
+    tiers = data.get("tiers", {})
+    t = tiers.get(tier) or tiers.get("free", {})
+    if "included_ingest_tokens_per_month" not in t:
+        return {}
+    raw = t.get("included_ingest_tokens_per_month")
+    if type(raw) is not int or raw < 0:
+        raise KeyError(
+            f"pricing.json tier {tier!r} included_ingest_tokens_per_month="
+            f"{raw!r} is not a non-negative integer")
+    return {"max_extraction_tokens": raw}
+
+
 def storage_limits(tier: str) -> dict:
     """Return a tier's two storage allowances, keyed by the GATE's own keys (#11758).
 

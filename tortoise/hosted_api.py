@@ -18121,6 +18121,14 @@ DEFAULT_ONBOARDING_STATE = {
     # allowlist filter never drops them).
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
+    "github_issues_analysis_enabled": True,
+    "github_issues_analysis_window_mode": "days",
+    "github_issues_analysis_window_days": 90,
+    # #1843 server-owned retry queue: {repo, number, attempts} entries for
+    # issues deferred by budget/disablement, re-fetched read-only later (never
+    # raw bodies in state).
+    "github_issues_analysis_pending": [],
     # #16013 (owner decision 2026-12-12, Option 2): tracks whether the user
     # explicitly continued past Step 4 (Additional data sources) so resumeStep()
     # lands on Step 4 instead of jumping over it to Done until either a data
@@ -52456,6 +52464,14 @@ _ONBOARDING_DEFAULT_STATE = {
     # PATCH model — the state-key registration test pins all four surfaces.
     "github_issues_scope": [],  # list of short repo names; [] = all repos
     "github_docs_scope": [],    # list of {repo, branch}; [] = all repos
+    # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
+    "github_issues_analysis_enabled": True,
+    "github_issues_analysis_window_mode": "days",
+    "github_issues_analysis_window_days": 90,
+    # #1843 server-owned retry queue: {repo, number, attempts} entries for
+    # issues deferred by budget/disablement, re-fetched read-only later (never
+    # raw bodies in state).
+    "github_issues_analysis_pending": [],
     # #16013 (owner decision 2026-12-12, Option 2): dashboard Step 4 Continue
     # PATCHes this so resumeStep() stops landing on Step 4 once reviewed.
     "data_sources_reviewed": False,
@@ -54564,6 +54580,39 @@ class OnboardingStatePatchRequest(BaseModel):
     # (appended at class end for #1894 merge hygiene — keep append-only)
     github_issues_scope: list[str] | None = None
     github_docs_scope: list[dict] | None = None
+    # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
+    # The pending-analysis retry queue stays on the model so the key is
+    # REGISTERED, but it is server-owned (`_OPERATIONAL_SERVER_OWNED_KEYS`) — a
+    # client PATCH is refused 403 and the index job writes it directly.
+    github_issues_analysis_enabled: bool | None = None
+    github_issues_analysis_window_mode: str | None = None
+    github_issues_analysis_window_days: int | None = None
+    github_issues_analysis_pending: list[dict] | None = None
+
+    @field_validator("github_issues_analysis_enabled", mode="before")
+    @classmethod
+    def _strict_issues_analysis_enabled(cls, v):
+        if type(v) is not bool:
+            raise ValueError("github_issues_analysis_enabled must be a boolean")
+        return v
+
+    @field_validator("github_issues_analysis_window_mode", mode="before")
+    @classmethod
+    def _strict_issues_analysis_window_mode(cls, v):
+        if not isinstance(v, str) or v not in ("days", "lifetime"):
+            raise ValueError(
+                "github_issues_analysis_window_mode must be 'days' or 'lifetime'")
+        return v
+
+    @field_validator("github_issues_analysis_window_days", mode="before")
+    @classmethod
+    def _strict_issues_analysis_window_days(cls, v):
+        if type(v) is not int or not (1 <= v <= 3650):
+            raise ValueError(
+                "github_issues_analysis_window_days must be an integer between "
+                "1 and 3650")
+        return v
+
     # #16013 (owner decision 2026-12-12): persisted Step 4 Continue marker.
     data_sources_reviewed: bool | None = None
     # #2001 (W5): FLOW keys DECLARED on the PATCH surface so a stray client
@@ -54684,6 +54733,7 @@ _CAPTURE_SERVER_OWNED_KEYS = _capture_server_owned_keys()
 _OPERATIONAL_SERVER_OWNED_KEYS = {
     "github_index_cursor",
     "github_legacy_backfill_done",
+    "github_issues_analysis_pending",
 }
 _PATCH_SERVER_OWNED_KEYS = {
     "fork", "compact", "status", "version",
@@ -59654,6 +59704,24 @@ def _validate_scope_payload(updates: dict) -> dict:
     if "github_issues_scope" in updates and updates["github_issues_scope"] is not None:
         repos = _validate_repo_scope(updates["github_issues_scope"])
         updates["github_issues_scope"] = repos if repos is not None else []
+    if ("github_issues_analysis_enabled" in updates
+            and updates["github_issues_analysis_enabled"] is not None
+            and type(updates["github_issues_analysis_enabled"]) is not bool):
+        raise HTTPException(
+            status_code=400,
+            detail="github_issues_analysis_enabled must be a boolean")
+    if "github_issues_analysis_window_mode" in updates and updates["github_issues_analysis_window_mode"] is not None:
+        mode = updates["github_issues_analysis_window_mode"]
+        if not isinstance(mode, str) or mode not in ("days", "lifetime"):
+            raise HTTPException(
+                status_code=400,
+                detail="github_issues_analysis_window_mode must be 'days' or 'lifetime'")
+    if "github_issues_analysis_window_days" in updates and updates["github_issues_analysis_window_days"] is not None:
+        days = updates["github_issues_analysis_window_days"]
+        if type(days) is not int or not (1 <= days <= 3650):
+            raise HTTPException(
+                status_code=400,
+                detail="github_issues_analysis_window_days must be an integer between 1 and 3650")
     if "github_docs_scope" in updates and updates["github_docs_scope"] is not None:
         scopes: list[dict] = []
         seen_repos: set[str] = set()  # FIRST-WINS dedupe (API boundary — see note)
@@ -59683,6 +59751,36 @@ def _validate_scope_payload(updates: dict) -> dict:
                 scopes.append({"repo": repo, "branch": branch})
         updates["github_docs_scope"] = scopes
     return updates
+
+
+#: Upper bound on the persisted deferred-analysis retry queue so a free org
+#: with no spendable allowance cannot grow the onboarding jsonb without limit.
+_MAX_ANALYSIS_PENDING = 2000
+
+
+def _issue_analysis_settings(state: dict) -> tuple[bool, str, int]:
+    """Resolve the org's GitHub issue analysis settings with safe defaults."""
+    enabled = state.get("github_issues_analysis_enabled", True)
+    if type(enabled) is not bool:
+        enabled = True
+    mode = state.get("github_issues_analysis_window_mode", "days")
+    if mode not in ("days", "lifetime"):
+        mode = "days"
+    days = state.get("github_issues_analysis_window_days", 90)
+    if type(days) is not int or not (1 <= days <= 3650):
+        days = 90
+    return enabled, mode, days
+
+
+def _is_safe_full_repo_name(repo: object) -> bool:
+    """True when ``owner/name`` is two allowlisted short repo slugs (#1845)."""
+    if not isinstance(repo, str):
+        return False
+    owner, sep, name = repo.partition("/")
+    if not sep or "/" in name or ".." in repo:
+        return False
+    return bool(_SHORT_REPO_NAME_RE.match(owner)
+                and _SHORT_REPO_NAME_RE.match(name))
 
 
 def _validate_repo_scope(repos: list[str] | None) -> list[str] | None:
@@ -59854,6 +59952,11 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             # guard can tell a LONG run from a DEAD one.
             _heartbeat_index_job(job_id, owner)
 
+    # #1843 (Slice 2a): stamp honest zeroed analysis counters up front.
+    _job(issues_analyzed=0, issues_skipped_window=0,
+         issues_skipped_filter=0, issues_skipped_unchanged=0,
+         issues_pending_budget=0, analysis_tokens_used=0, issues_failed=0)
+
     try:
         encrypted, _gh_org = await _github_credentials_off_loop(org_id)
     except Exception:
@@ -59878,7 +59981,85 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     totals = {"points_created": 0, "statements_superseded": 0,
               "events_minted": 0, "issues_beyond_window": 0,
               "repos_processed": 0, "errors": [], "quota_hit": False,
-              "backfill_minted": 0, "cleared_truncated": False}
+              "backfill_minted": 0, "cleared_truncated": False,
+              "issues_analyzed": 0, "issues_skipped_window": 0,
+              "issues_skipped_filter": 0, "issues_skipped_unchanged": 0,
+              "issues_pending_budget": 0, "analysis_tokens_used": 0,
+              "issues_failed": 0,
+              "analysis_pending": []}
+    _raw_pending = state.get("github_issues_analysis_pending") or []
+    _seen_pending: set[tuple[str, int]] = set()
+    for _p in (_raw_pending if isinstance(_raw_pending, list) else []):
+        if not isinstance(_p, dict):
+            continue
+        _repo = _p.get("repo")
+        _num = _p.get("number")
+        if not _is_safe_full_repo_name(_repo):
+            continue
+        if type(_num) is not int or not (1 <= _num <= 10_000_000):
+            continue
+        if (_repo, _num) in _seen_pending:
+            continue
+        _seen_pending.add((_repo, _num))
+        _attempts = _p.get("attempts")
+        total_attempts = (_attempts if type(_attempts) is int and _attempts >= 0
+                          else 0)
+        _queued_at = _p.get("queued_at")
+        totals["analysis_pending"].append({
+            "repo": _repo, "number": _num, "attempts": total_attempts,
+            "queued_at": (_queued_at if isinstance(_queued_at, str)
+                          and _queued_at else datetime.now(UTC).isoformat())})
+    analysis_pending = list(totals["analysis_pending"])
+    _prev_pending = {
+        (_p["repo"], _p["number"]): _p for _p in analysis_pending}
+
+    def _with_queued_at(rec: dict, prev: dict | None = None) -> dict:
+        ts = (prev.get("queued_at")
+              if isinstance(prev, dict)
+              and isinstance(prev.get("queued_at"), str) else None)
+        if not ts and isinstance(rec.get("queued_at"), str):
+            ts = rec["queued_at"]
+        rec["queued_at"] = ts or datetime.now(UTC).isoformat()
+        return rec
+    analysis_issues: list[dict] = []
+    analysis_completed = False
+    analysis_enabled, analysis_window_mode, analysis_window_days = (
+        _issue_analysis_settings(state))
+
+    def _analyzable_issue(repo: str, iss: dict) -> bool:
+        try:
+            from tortoise.indexer.github_impact import classify_issue
+            reason, _ = classify_issue(
+                iss, repo=repo, window_mode=analysis_window_mode,
+                window_days=analysis_window_days)
+            return reason == "eligible"
+        except Exception:
+            return False
+
+    def _retain_walked_analysis_issues() -> None:
+        """Queue already-walked issues when analysis could not run."""
+        if not analysis_issues:
+            return
+        _by_key = {(_p["repo"], _p["number"]): _p
+                   for _p in totals["analysis_pending"]}
+        for _entry in analysis_issues:
+            _iss = _entry.get("issue") if isinstance(_entry, dict) else None
+            if not isinstance(_iss, dict):
+                continue
+            _repo = str(_entry.get("repo") or "")
+            _num = _iss.get("number")
+            if not _is_safe_full_repo_name(_repo):
+                continue
+            if type(_num) is not int or not (1 <= _num <= 10_000_000):
+                continue
+            if not _analyzable_issue(_repo, _iss):
+                continue
+            _by_key.setdefault(
+                (_repo, _num),
+                _with_queued_at({"repo": _repo, "number": _num,
+                                 "attempts": 0}))
+        totals["analysis_pending"] = [
+            _by_key[k] for k in sorted(_by_key)]
     # #4709: the terminal status is DECIDED in the walk try/except and WRITTEN
     # in that try's `finally`, AFTER the single state persist — so no terminal
     # status (`completed` or `failed`) is ever observable before the cursor is
@@ -59888,6 +60069,63 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     # status — the pre-#4709 shape (the job stayed `started`).
     terminal_status: str | None = None
     terminal_error: str | None = None
+    org_sdk = None
+    _walked_retained = False
+
+    async def _classify_pending(entries: list[dict]) -> list[dict] | None:
+        """Classify candidate issues for the retry queue off the loop."""
+        if not entries:
+            return []
+        if org_sdk is None:
+            return None
+        try:
+            from tortoise.indexer.github_impact import classify_issue_entries
+            _eligible = await _run_off_loop(
+                _INDEX_EXECUTOR, classify_issue_entries,
+                org_sdk, entries, window_mode=analysis_window_mode,
+                window_days=analysis_window_days)
+        except Exception as _class_exc:
+            _logger.warning(
+                "issue analysis pending classification failed (team=%s): %s",
+                org_id, _class_exc)
+            return None
+        if not isinstance(_eligible, list):
+            return None
+        out: list[dict] = []
+        for _p in _eligible:
+            if not isinstance(_p, dict):
+                continue
+            _repo = _p.get("repo")
+            _num = _p.get("number")
+            if not _is_safe_full_repo_name(_repo):
+                continue
+            if type(_num) is not int or not (1 <= _num <= 10_000_000):
+                continue
+            out.append({"repo": _repo, "number": _num})
+        return out
+
+    async def _retain_walked_analysis_issues_async() -> None:
+        nonlocal _walked_retained
+        if not analysis_issues or _walked_retained:
+            return
+        _classified = await _classify_pending(analysis_issues)
+        if _classified is None:
+            return
+        _by_key = {(_p["repo"], _p["number"]): dict(_p)
+                   for _p in totals["analysis_pending"]}
+        _prev_attempts = {
+            (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
+            for _p in analysis_pending}
+        for _p in _classified:
+            _key = (_p["repo"], _p["number"])
+            _by_key[_key] = _with_queued_at(
+                {"repo": _key[0], "number": _key[1],
+                 "attempts": int(_prev_attempts.get(_key, 0))},
+                _prev_pending.get(_key))
+        totals["analysis_pending"] = [
+            _by_key[k] for k in sorted(_by_key)]
+        _walked_retained = True
+
     try:
         # The default-graph answers are resolved in a worker (one control-plane
         # round trip, which must not run on the loop), but the SDK is
@@ -59907,20 +60145,20 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         _bind_default_graph_record_tenant(org_sdk, org_id,
                                          default_graph_id=tenant)
 
-        # #1844: the index job writes zero non-episodic :Point nodes, so it never
-        # trips the POINT arm of the "points" resource.
+        # #1844: the deterministic index job writes zero non-episodic :Point
+        # nodes, so it never trips the POINT arm of the "points" resource.
         #
         # #1975: that is no longer the whole count. Since #1911 the points resource
         # ALSO counts Object/Subject nodes unconditionally (quota.py), and this job
         # MINTS objects. So the gate decision below is unchanged but its reason is
-        # NOT "this job mints nothing countable". The job is deliberately left
-        # UNGATED, and the accepted consequence is that an indexing-heavy org CAN be
-        # pushed past max_points by the objects it mints, after which its
-        # points-gated writes 402 until an upgrade. That is a recorded DECISION, not
-        # an oversight: an org at its points cap must still be able to index issues.
-        # Adding a preflight here would gate the index job itself; the #1843
-        # statement-write resurrection (point/statement mints) would re-add the
-        # points gate.
+        # NOT "this job mints nothing countable". The deterministic walk is
+        # deliberately left UNGATED, and the accepted consequence is that an
+        # indexing-heavy org CAN be pushed past max_points by the objects it
+        # mints, after which its points-gated writes 402 until an upgrade. That is
+        # a recorded DECISION, not an oversight: an org at its points cap must
+        # still be able to index issues. The #1843 extraction below mints
+        # non-episodic :Point nodes, so it enforces the points gate per issue in
+        # `github_impact.extract_issue_batch`.
         indexer = GitHubIndexer(token)
 
         # ── One-time legacy `-closed` backfill (T1-P1 + T2-P3). Gated on the
@@ -59987,6 +60225,10 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 result["errors"], org_id=org_id, job_id=job_id))
             if result.get("cursor"):
                 cursors[repo_name] = result["cursor"]
+            for _raw_item in (result.get("analysis_items") or []):
+                if isinstance(_raw_item, dict):
+                    analysis_issues.append({
+                        "repo": repo_name, "issue": _raw_item})
             if result.get("quota_hit"):
                 totals["quota_hit"] = True
                 break
@@ -60008,11 +60250,258 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                  repos_processed=totals["repos_processed"],
                  repos_total=len(walk_repos))
 
+        # #1843 (Slice 2a): optional issue impact analysis runs AFTER the
+        # deterministic sync (which is never gated by extraction tokens) and
+        # never fails the walk or drops its cursor.
+        _analysis_limits: dict = {}
+        if analysis_enabled:
+            try:
+                _analysis_limits = await _resolve_org_limits_off_loop(org_id)
+            except Exception as _lim_exc:
+                _logger.warning(
+                    "issue analysis limits resolve failed (team=%s): %s",
+                    org_id, _lim_exc)
+                _analysis_limits = {}
+        _retry_pending: dict[tuple[str, int], dict] = {}
+        _MAX_PENDING_ATTEMPTS = 3
+        _MAX_FETCH_ATTEMPTS = 30
+        if analysis_enabled and analysis_pending:
+            from tortoise.indexer.github_impact import analysis_preflight
+            try:
+                _can_spend, _pre_quota_hit, _analysis_limits, _ = (
+                    await _run_off_loop(
+                        _INDEX_EXECUTOR, analysis_preflight, org_sdk,
+                        org_id=org_id, limits=_analysis_limits))
+            except Exception as _pre_exc:
+                _logger.warning(
+                    "issue analysis preflight failed (team=%s): %s",
+                    org_id, _pre_exc)
+                _can_spend, _pre_quota_hit = False, False
+            if _pre_quota_hit:
+                totals["quota_hit"] = True
+            if not _can_spend:
+                # Nothing can be spent this run (budget 0 / no key / points or
+                # cohort cap): keep the queue untouched and skip the per-issue
+                # GitHub fetches that would only be deferred again.
+                for _p in analysis_pending:
+                    _retry_pending[(_p["repo"], _p["number"])] = (
+                        _with_queued_at({
+                            "repo": _p["repo"], "number": _p["number"],
+                            "attempts": int(_p.get("attempts") or 0)}, _p))
+            else:
+                # Retry deferred issues individually by number (no 500-item
+                # cap loss and no raw bodies in state, #3998).
+                for _p in analysis_pending:
+                    _pending_repo = _p["repo"]
+                    _pending_num = _p["number"]
+                    if not _is_safe_full_repo_name(_pending_repo):
+                        _logger.warning(
+                            "dropping invalid pending analysis repo %r "
+                            "(team=%s)", _pending_repo, org_id)
+                        continue
+                    try:
+                        _raw_item = await indexer.fetch_issue(
+                            _pending_repo, _pending_num, on_progress=_beat)
+                    except Exception as _fetch_exc:
+                        # Transient/auth/rate-limit failures keep the entry
+                        # (the walk cursor has moved past it), bounded by a
+                        # higher fetch-attempt cap than extraction failures.
+                        _attempts = int(_p.get("attempts") or 0) + 1
+                        if _attempts >= _MAX_FETCH_ATTEMPTS:
+                            _logger.warning(
+                                "dropping pending analysis issue %s#%s after "
+                                "%d fetch attempts (team=%s)",
+                                _pending_repo, _pending_num, _attempts,
+                                org_id)
+                            continue
+                        _retry_pending[(_pending_repo, _pending_num)] = (
+                            _with_queued_at({
+                                "repo": _pending_repo,
+                                "number": _pending_num,
+                                "attempts": _attempts}, _p))
+                        _logger.warning(
+                            "pending analysis issue fetch failed for %s#%s "
+                            "(attempt %d, team=%s): %s",
+                            _pending_repo, _pending_num, _attempts, org_id,
+                            _fetch_exc)
+                        continue
+                    if _raw_item is None:
+                        _logger.warning(
+                            "dropping pending analysis issue %s#%s (gone on "
+                            "GitHub, team=%s)", _pending_repo, _pending_num,
+                            org_id)
+                        continue
+                    if isinstance(_raw_item, dict):
+                        analysis_issues.append({
+                            "repo": _pending_repo, "issue": _raw_item})
+            if not analysis_issues:
+                # Only deferred entries were attempted: keep/advance their
+                # retry state even when nothing needs extraction this run.
+                totals["analysis_pending"] = [
+                    _with_queued_at(_retry_pending[k], _prev_pending.get(k))
+                    for k in sorted(_retry_pending)]
+        if analysis_issues:
+            _seen_analysis: set[tuple[str, object]] = set()
+            _deduped_analysis: list[dict] = []
+            for _entry in analysis_issues:
+                _iss = _entry.get("issue") if isinstance(_entry, dict) else None
+                _num = _iss.get("number") if isinstance(_iss, dict) else None
+                _key = (str(_entry.get("repo") or ""), _num)
+                if _num is not None and _key in _seen_analysis:
+                    continue
+                _seen_analysis.add(_key)
+                _deduped_analysis.append(_entry)
+            analysis_issues = _deduped_analysis
+            limits = _analysis_limits
+            try:
+                from tortoise.indexer.github_impact import extract_issue_batch
+                _analysis = await _run_off_loop(
+                    _INDEX_EXECUTOR, extract_issue_batch,
+                    org_sdk, analysis_issues,
+                    org_id=org_id, limits=limits,
+                    enabled=analysis_enabled,
+                    window_mode=analysis_window_mode,
+                    window_days=analysis_window_days,
+                    on_progress=_beat,
+                    should_stop=lambda: _INDEX_JOB_OWNERS.get(job_id) != owner,
+                )
+            except Exception as _analysis_exc:
+                _logger.warning(
+                    "issue impact analysis failed (team=%s): %s",
+                    org_id, _analysis_exc)
+                totals["errors"].extend(hosted_index_item_errors(
+                    [f"issue impact analysis: {_analysis_exc}"],
+                    org_id=org_id, job_id=job_id))
+                _analysis = None
+            _prev_attempts = {
+                (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
+                for _p in analysis_pending}
+            if isinstance(_analysis, dict):
+                totals["issues_analyzed"] = int(
+                    _analysis.get("issues_analyzed") or 0)
+                totals["issues_skipped_window"] = int(
+                    _analysis.get("issues_skipped_window") or 0)
+                totals["issues_skipped_filter"] = int(
+                    _analysis.get("issues_skipped_filter") or 0)
+                totals["issues_skipped_unchanged"] = int(
+                    _analysis.get("issues_skipped_unchanged") or 0)
+                totals["issues_pending_budget"] = int(
+                    _analysis.get("issues_pending_budget") or 0)
+                totals["issues_failed"] = int(
+                    _analysis.get("issues_failed") or 0)
+                totals["analysis_tokens_used"] = int(
+                    _analysis.get("analysis_tokens_used") or 0)
+                if _analysis.get("quota_hit"):
+                    totals["quota_hit"] = True
+                _analysis_errors = _analysis.get("errors") or []
+                if _analysis_errors:
+                    totals["errors"].extend(hosted_index_item_errors(
+                        [str(_e) for _e in _analysis_errors],
+                        org_id=org_id, job_id=job_id))
+                elif totals["issues_failed"] > 0:
+                    totals["errors"].append(
+                        f"{totals['issues_failed']} GitHub issue(s) could not "
+                        "be analyzed; re-run indexing to retry")
+                _new_pending: dict[tuple[str, int], dict] = {}
+                for _p in (_analysis.get("pending_issues") or []):
+                    if not isinstance(_p, dict):
+                        continue
+                    _repo = _p.get("repo")
+                    _num = _p.get("number")
+                    if not _is_safe_full_repo_name(_repo):
+                        continue
+                    if type(_num) is not int or not (1 <= _num <= 10_000_000):
+                        continue
+                    _key = (_repo, _num)
+                    if _p.get("failed"):
+                        _attempts = _prev_attempts.get(_key, 0) + 1
+                        if _attempts >= _MAX_PENDING_ATTEMPTS:
+                            _logger.warning(
+                                "dropping failed analysis issue %s#%s after %d "
+                                "attempts (team=%s)", _repo, _num,
+                                _attempts, org_id)
+                            continue
+                        _new_pending[_key] = _with_queued_at({
+                            "repo": _repo, "number": _num,
+                            "attempts": _attempts}, _prev_pending.get(_key))
+                    else:
+                        _new_pending[_key] = _with_queued_at({
+                            "repo": _repo, "number": _num,
+                            "attempts": int(_prev_attempts.get(_key, 0))},
+                            _prev_pending.get(_key))
+                _new_pending.update(_retry_pending)
+                if not analysis_enabled:
+                    for _p in analysis_pending:
+                        _new_pending.setdefault(
+                            (_p["repo"], _p["number"]),
+                            _with_queued_at(
+                                {"repo": _p["repo"], "number": _p["number"],
+                                 "attempts": int(_p.get("attempts") or 0)},
+                                _p))
+                for _key, _rec in list(_new_pending.items()):
+                    _new_pending[_key] = _with_queued_at(
+                        _rec, _prev_pending.get(_key))
+                totals["analysis_pending"] = [
+                    _new_pending[k] for k in sorted(_new_pending)]
+            else:
+                # Wholesale analysis failure: retain pending entries the retry
+                # loop carried (with its computed attempts) plus eligible
+                # walked items (filters PRs, bots, trivial, window, unchanged).
+                _seen_fail: dict[tuple[str, int], dict] = {}
+                _seen_fail.update(_retry_pending)
+                _classified = await _classify_pending(analysis_issues)
+                if _classified is None:
+                    for _entry in analysis_issues:
+                        _iss = (_entry.get("issue")
+                                if isinstance(_entry, dict) else None)
+                        if not isinstance(_iss, dict):
+                            continue
+                        _repo = str(_entry.get("repo") or "")
+                        _num = _iss.get("number")
+                        if not _is_safe_full_repo_name(_repo):
+                            continue
+                        if type(_num) is not int or not (
+                                1 <= _num <= 10_000_000):
+                            continue
+                        if not _analyzable_issue(_repo, _iss):
+                            continue
+                        _key = (_repo, _num)
+                        _seen_fail.setdefault(
+                            _key,
+                            _with_queued_at(
+                                {"repo": _repo, "number": _num,
+                                 "attempts": int(_prev_attempts.get(_key, 0))},
+                                _prev_pending.get(_key)))
+                else:
+                    for _p in _classified:
+                        _key = (_p["repo"], _p["number"])
+                        _seen_fail.setdefault(
+                            _key,
+                            _with_queued_at(
+                                {"repo": _key[0], "number": _key[1],
+                                 "attempts": int(_prev_attempts.get(_key, 0))},
+                                _prev_pending.get(_key)))
+                totals["analysis_pending"] = [
+                    _seen_fail[k] for k in sorted(_seen_fail)]
+            _job(issues_analyzed=totals["issues_analyzed"],
+                 issues_skipped_window=totals["issues_skipped_window"],
+                 issues_skipped_filter=totals["issues_skipped_filter"],
+                 issues_skipped_unchanged=totals["issues_skipped_unchanged"],
+                 issues_pending_budget=totals["issues_pending_budget"],
+                 analysis_tokens_used=totals["analysis_tokens_used"],
+                 issues_failed=totals["issues_failed"],
+                 quota_hit=totals["quota_hit"])
+
+
         # The terminal status is DECIDED here (a normal return) and written in
         # the `finally` below, AFTER the single state persist — see that
         # block's comment for the ordering and the exit coverage.
+        analysis_completed = True
         terminal_status = "completed"
     except GitHubFetchError as e:
+        await _retain_walked_analysis_issues_async()
+        if not _walked_retained:
+            _retain_walked_analysis_issues()
         # Mid-walk 401/429 / unresolved org (T1-P13 + P2): honest "failed"
         # status with a readable error; the cursor was NOT advanced past
         # unprocessed items (the indexer only returns it for processed
@@ -60043,12 +60532,17 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         else:
             terminal_error = str(e)
     except Exception as e:
+        await _retain_walked_analysis_issues_async()
+        if not _walked_retained:
+            _retain_walked_analysis_issues()
         # #16026: an UNEXPECTED exception is by definition not something we worded
         # for the customer — fail closed with a ref the operator can correlate.
         terminal_status = "failed"
         terminal_error = hosted_job_failure(
             "index_job_unexpected", e, org_id=org_id, job_id=job_id)
     finally:
+        if not analysis_completed and not _walked_retained:
+            _retain_walked_analysis_issues()
         # ── #4709: THE single state persist, then the terminal status. ──
         #
         # Persisting BEFORE the status write makes `completed` AND `failed`
@@ -60127,6 +60621,13 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                      backfill_minted=totals["backfill_minted"],
                      quota_hit=totals["quota_hit"],
                      cleared_truncated=totals["cleared_truncated"],
+                     issues_analyzed=totals["issues_analyzed"],
+                     issues_skipped_window=totals["issues_skipped_window"],
+                     issues_skipped_filter=totals["issues_skipped_filter"],
+                     issues_skipped_unchanged=totals["issues_skipped_unchanged"],
+                     issues_pending_budget=totals["issues_pending_budget"],
+                     issues_failed=totals["issues_failed"],
+                     analysis_tokens_used=totals["analysis_tokens_used"],
                      errors=totals["errors"],
                      error=None)
                 # #1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking
@@ -60167,7 +60668,26 @@ def _index_state_updates(cursors: dict, totals: dict) -> dict:
     ``github_indexed_at`` is stamped in the SAME branch (#1894 parity:
     "last time indexing ran and made progress").
     """
-    updates: dict = {"github_index_cursor": cursors}
+    _now_iso = datetime.now(UTC).isoformat()
+    _pending_out = []
+    for _p in (totals.get("analysis_pending") or []):
+        if (isinstance(_p, dict) and _is_safe_full_repo_name(_p.get("repo"))
+                and type(_p.get("number")) is int
+                and 1 <= _p["number"] <= 10_000_000):
+            _qa = _p.get("queued_at")
+            _pending_out.append({
+                "repo": _p["repo"], "number": _p["number"],
+                "attempts": int(_p.get("attempts") or 0),
+                "queued_at": _qa if isinstance(_qa, str) and _qa else _now_iso})
+    _pending_out.sort(key=lambda p: (p["queued_at"], p["repo"], p["number"]))
+    if len(_pending_out) > _MAX_ANALYSIS_PENDING:
+        _drop = len(_pending_out) - _MAX_ANALYSIS_PENDING
+        _logger.warning(
+            "dropping %d oldest deferred analysis entries (cap=%d)",
+            _drop, _MAX_ANALYSIS_PENDING)
+        _pending_out = _pending_out[_drop:]
+    updates: dict = {"github_index_cursor": cursors,
+                     "github_issues_analysis_pending": _pending_out}
     if totals["repos_processed"] > 0:
         updates["github_indexed"] = True
         updates["github_indexed_at"] = datetime.now(UTC).isoformat()

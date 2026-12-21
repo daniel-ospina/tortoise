@@ -538,6 +538,44 @@ class GitHubIndexer:
             await self._client.aclose()
         self._client = None
 
+    async def fetch_issue(self, repo: str, number: int, *,
+                          on_progress=None) -> dict | None:
+        """Fetch ONE raw issue read-only for deferred impact analysis (#1843).
+
+        Returns the issue dict, or ``None`` when GitHub reports it gone
+        (404/410) or the payload does not contain it. Projects nothing and does
+        not touch the walk cursor; no raw body is ever persisted in state
+        (#3998). A 401/403 or retry-exhausted failure raises GitHubFetchError.
+        """
+        if (not isinstance(repo, str) or repo.count("/") != 1
+                or ".." in repo or any(c in repo for c in "?# ")):
+            raise ValueError(f"invalid repo name for analysis fetch: {repo!r}")
+        if type(number) is not int or not (1 <= number <= _SANE_ISSUE_NUMBER_MAX):
+            raise ValueError(f"invalid issue number for analysis fetch: {number!r}")
+        client = await self._get_client()
+        try:
+            url = f"{_GITHUB_API}/repos/{repo}/issues/{number}"
+            r = await self._get(client, url, on_progress=on_progress)
+            if r.status_code in (404, 410):
+                return None
+            if r.status_code != 200:
+                raise GitHubFetchError(
+                    f"GitHub issue fetch failed ({r.status_code}) for "
+                    f"{repo}#{number}")
+            data = r.json()
+            if isinstance(data, dict):
+                return data
+            # Some mock/test transports answer the collection endpoint; pick
+            # the matching number when the payload is a list.
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict) and str(item.get("number")) == str(number):
+                        return item
+                return None
+            return None
+        finally:
+            await self._close()
+
     async def _get(self, client: httpx.AsyncClient, url: str, *,
                    on_progress=None) -> httpx.Response:
         """GET with bounded retry-with-backoff on 429/5xx (T1-P13).
@@ -2079,6 +2117,9 @@ class GitHubIndexer:
             "quota_hit": False,
             "cleared_truncated": False,
             "cursor": cursor,
+            # #1843: raw walked items (processed prefix only), consumed by the
+            # hosted job's optional issue-impact extraction; never persisted.
+            "analysis_items": [],
         }
         # A fetch failure (mid-walk 401/429 after bounded retries) RAISES
         # GitHubFetchError — the caller marks the job failed with a readable
@@ -2176,6 +2217,7 @@ class GitHubIndexer:
         # same pair is never probed twice.
         projected_issue_oids: list[str] = []
         linked_pairs: set[tuple[str, str]] = set()
+        processed_items: list[dict] = []
         for item in items:
             if quota_check is not None:
                 try:
@@ -2238,6 +2280,7 @@ class GitHubIndexer:
                 if s_stats.get("object_id"):
                     projected_issue_oids.append(s_stats["object_id"])
             stats["processed"] += 1
+            processed_items.append(item)
             # #3539 §D progress beat: the projection loop is synchronous (it
             # never yields), so without this a long single-repo walk beats
             # only at the repo boundary — the stale window this heartbeat
@@ -2458,6 +2501,7 @@ class GitHubIndexer:
                     # complete drain (plan §Follow-ups gap audit).
                     "gap_audit_required": True,
                 }
+        stats["analysis_items"] = processed_items
 
 
 def _content_hash(text: str) -> str:

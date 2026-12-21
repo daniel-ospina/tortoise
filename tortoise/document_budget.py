@@ -75,6 +75,10 @@ def remaining_document_tokens(org_id: str, limits: dict) -> int:
     key = ALLOWANCE_KEYS["capture_extraction"]
     if key in limits:
         cap = limits[key]
+    elif "_extraction_token_allowance" in limits:
+        # #1843: tier's monthly Ingest-token allowance resolved for the
+        # extraction budget without arming the sessions capture gate.
+        cap = limits["_extraction_token_allowance"]
     else:
         raw = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "{")
         try:
@@ -119,10 +123,12 @@ class DocumentBudget:
     def __init__(
         self,
         model: Any,
-        token_budget: int,
+        token_budget: int | None,
         on_usage: Callable[[Any, int, int], None] | None = None,
     ) -> None:
         self._model = model
+        # ``None`` = metering-only wrapper (no per-call ceiling), used when a
+        # caller supplies ``on_usage`` without a token budget.
         self.remaining = token_budget
         self._on_usage = on_usage
         self._lock = threading.Lock()
@@ -148,18 +154,21 @@ class DocumentBudget:
             if self.unmeasured:
                 raise DocumentBudgetUnmeasured(
                     "Document extraction usage unavailable")
-            output = (
-                self.remaining
-                - len(system.encode("utf-8"))
-                - len(user.encode("utf-8"))
-                - 64
-            )
-            if max_tokens is not None:
-                output = min(output, max_tokens)
-            if self.exhausted or output < 1:
-                self.exhausted = True
-                raise DocumentBudgetExhausted(
-                    "Document extraction token budget exhausted")
+            if self.remaining is None:
+                output = max_tokens
+            else:
+                output = (
+                    self.remaining
+                    - len(system.encode("utf-8"))
+                    - len(user.encode("utf-8"))
+                    - 64
+                )
+                if max_tokens is not None:
+                    output = min(output, max_tokens)
+                if self.exhausted or output < 1:
+                    self.exhausted = True
+                    raise DocumentBudgetExhausted(
+                        "Document extraction token budget exhausted")
 
             try:
                 result = self._model.complete(
@@ -199,14 +208,15 @@ class DocumentBudget:
                 raise DocumentBudgetUnmeasured(
                     "Document extraction usage unavailable")
 
-            self.remaining -= incoming + outgoing
+            if self.remaining is not None:
+                self.remaining -= incoming + outgoing
             if self._on_usage is not None:
                 try:
                     self._on_usage(self._model, incoming, outgoing)
                 except Exception:
                     self.unmeasured = True
                     raise
-            if self.remaining < 0:
+            if self.remaining is not None and self.remaining < 0:
                 self.exhausted = True
             return result
         finally:

@@ -2968,6 +2968,9 @@ class _EntityHandlers:
         # producer, so these must survive the read filter. Omitting them made
         # `get_provenance_chain` silently drop the cache it had just returned.
         "reliability", "reliabilityComponents", "reliability_derived_at",
+        # #1843 (Slice 2a): issue impact-analysis fingerprint / stamp written
+        # by `indexer.github_impact._record_analysis_hash` on the issue Source.
+        "issueAnalysisHash", "issueAnalysisAt",
         # D10 B6 non-over-reach (#228, #5026): a document IS a :Source, and
         # these ride either the document fixed clause or a deliberate
         # main-side allowance — `domain` is written through `update_entity` and
