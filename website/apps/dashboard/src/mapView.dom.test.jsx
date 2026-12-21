@@ -2082,4 +2082,37 @@ describe('MapView', () => {
     )
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Canary' })).toBeTruthy())
   })
+
+  test('a selected goal cascade does not render beside the Goals empty state', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals/g-closed')) {
+        return jsonResponse({
+          root: { id: 'g-closed', title: 'Closed Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [], targets: [], nodes: [], edges: [],
+          related_neighbors: [], parent_contexts: [], related_decisions: [], topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-goal-cascade-empty"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goals', id: 'g-closed', graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Closed Goal')).toBeTruthy())
+    expect(screen.queryByText('No goals yet')).toBeNull()
+  })
 })
