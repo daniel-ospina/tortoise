@@ -1419,8 +1419,9 @@ class _Model:
         })
 
 
-def _conv():
-    return [{"role": "user", "content": "the plan doc is stale; pytest ran"}]
+def _conv(extra: str = ""):
+    content = "the plan doc is stale; pytest ran" + (f"; {extra}" if extra else "")
+    return [{"role": "user", "content": content}]
 
 
 def _discard(cands, _story):
@@ -1473,9 +1474,14 @@ def test_the_default_arm_arms_the_pass_and_witnesses_it(monkeypatch):
     for env in ("TORTOISE_VET", "TORTOISE_S2_DECISION_SEAM"):
         monkeypatch.delenv(env, raising=False)
 
+    # Pin the session identity: without one `extract_session_v2` mints a fresh
+    # id per call and every point's `source_ref` embeds it, so the paired arms
+    # would differ on that stamp alone rather than on the pass's emission.
+    sid = "s-vet-gate-5005"
+
     # (a) default arm — armed AND witnessed, changing nothing
     monkeypatch.delenv("TORTOISE_VALUE_GATE", raising=False)
-    on = v2.extract_session_v2(_Model(), _conv())
+    on = v2.extract_session_v2(_Model(), _conv(), session_id=sid)
     assert on["vet"]["enabled"] is True, (
         "the S2.2 pass is off-path on the default arm, so no selection step "
         "runs on the door at all (EXTRACTOR-V4-ARCHITECTURE.md §S2.2)")
@@ -1489,17 +1495,22 @@ def test_the_default_arm_arms_the_pass_and_witnesses_it(monkeypatch):
     assert stats["discarded"] == 0, "a clean emission was not left alone"
 
     monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
-    off = v2.extract_session_v2(_Model(), _conv())
+    off = v2.extract_session_v2(_Model(), _conv(), session_id=sid)
     assert off["vet"]["enabled"] is False
     assert on["embed_list"] == off["embed_list"], (
         "the all-KEEP pass changed the emitted list — the flip must be "
         "behaviour-identical on a population the predicate keeps entirely")
 
-    # (b) one identifier-only candidate ⇒ exactly one item fewer
+    # (b) one identifier-only candidate ⇒ exactly one item fewer. The candidate
+    # must be grounded in the source turn: admission demotes an entity the
+    # conversation never mentions before the S2.2 pass can judge it.
+    conv_with_id = _conv("the ticket is #4118")
     monkeypatch.delenv("TORTOISE_VALUE_GATE", raising=False)
-    dropping = v2.extract_session_v2(_Model(extra_entities=("#4118",)), _conv())
+    dropping = v2.extract_session_v2(
+        _Model(extra_entities=("#4118",)), conv_with_id, session_id=sid)
     monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
-    control = v2.extract_session_v2(_Model(extra_entities=("#4118",)), _conv())
+    control = v2.extract_session_v2(
+        _Model(extra_entities=("#4118",)), conv_with_id, session_id=sid)
 
     on_names = [e["name"] for e in dropping["embed_list"]["entities"]]
     off_names = [e["name"] for e in control["embed_list"]["entities"]]
