@@ -538,6 +538,24 @@ class GitHubIndexer:
             await self._client.aclose()
         self._client = None
 
+    async def fetch_analysis_items(self, repo: str, *,
+                                   cap: int = _MAX_ITEMS_PER_RUN,
+                                   on_progress=None) -> list[dict]:
+        """Fetch raw repo issues for optional impact analysis (#1843).
+
+        Read-only: projects nothing and does not touch the walk cursor. Used to
+        retry issues whose analysis was deferred by budget/disablement on an
+        earlier run, without storing raw bodies in onboarding state (#3998).
+        """
+        client = await self._get_client()
+        try:
+            items, _total, _cap_hit, _complete, _boundary = (
+                await self._fetch_items(client, repo, None, cap,
+                                        on_progress=on_progress))
+            return list(items)
+        finally:
+            await self._close()
+
     async def _get(self, client: httpx.AsyncClient, url: str, *,
                    on_progress=None) -> httpx.Response:
         """GET with bounded retry-with-backoff on 429/5xx (T1-P13).

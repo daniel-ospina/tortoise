@@ -325,6 +325,9 @@ def test_settings_window_enabled_and_estimator(impact_sdk, monkeypatch):
     assert est["skipped_filter"] == 5, est     # pr, bots, trivial, boilerplate
     assert est["estimated_ingest_tokens"] > 0
     assert est["remaining_ingest_tokens"] == 2_000_000
+    # #14277 fitted document-mode token math (T=100 -> 45,503+2.159*100 +
+    # 22,802+0.180*100 = 68,538.9 -> 68,539).
+    assert gi.estimate_document_ingest_tokens("x" * 400) == 68_539
 
     # Lifetime window includes the old closed issue.
     est_life = gi.estimate_issue_analysis_tokens(
@@ -429,6 +432,56 @@ def test_budget_exhaustion_and_metering_fail_soft(impact_sdk, monkeypatch):
     assert second["issues_analyzed"] == 0, second
     assert second["issues_pending_budget"] == 1, second
     assert second["analysis_tokens_used"] == 0, second
+
+
+def test_no_key_and_cohort_cap_fail_closed_without_spending(
+        impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    issue = _issue(1)
+
+    # No routing-usable LLM provider/mock: defer with 0 tokens and no model call.
+    monkeypatch.delenv("TORTOISE_SESSION_LLM_MOCK", raising=False)
+    import tortoise.model_adapters as ma
+    monkeypatch.setattr(ma, "resolve_extractor_provider", lambda: (None, None))
+    no_key = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert no_key["issues_analyzed"] == 0, no_key
+    assert no_key["issues_pending_budget"] == 1, no_key
+    assert no_key["analysis_tokens_used"] == 0, no_key
+    assert no_key["pending_issues"] == [{
+        "repo": "acme/repo1", "number": 1, "url": issue["html_url"]}]
+
+    # Cohort cap exceeded: defer with quota_hit and 0 tokens.
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    model_state = _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    import tortoise.cohort_cost as cc
+    from tortoise.quota import QuotaCheckError, QuotaExceededError
+
+    def _cap_exceeded(org, **kwargs):
+        raise QuotaExceededError("cohort spend cap reached")
+
+    monkeypatch.setattr(cc, "enforce_cohort_cost_cap", _cap_exceeded)
+    capped = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert capped["quota_hit"] is True, capped
+    assert capped["issues_pending_budget"] == 1, capped
+    assert capped["analysis_tokens_used"] == 0, capped
+    assert model_state["calls"] == 0
+
+    # Cohort unreadable (QuotaCheckError): fail closed, defer, spend nothing.
+    def _cap_unreadable(org, **kwargs):
+        raise QuotaCheckError("cohort table unreadable")
+
+    monkeypatch.setattr(cc, "enforce_cohort_cost_cap", _cap_unreadable)
+    unreadable = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert unreadable["issues_analyzed"] == 0, unreadable
+    assert unreadable["issues_pending_budget"] == 1, unreadable
+    assert unreadable["analysis_tokens_used"] == 0, unreadable
+    assert model_state["calls"] == 0
 
 
 # ── 4. Hosted API settings validation + /v1/index/github integration ──────
@@ -604,8 +657,25 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
     assert body2["issues_analyzed"] == 0, body2
     assert body2["issues_pending_budget"] == 1, body2
     assert body2["analysis_tokens_used"] == 0, body2
-    cursor2 = tc.get("/v1/onboarding/state").json()["onboarding"]
-    assert cursor2.get("github_index_cursor", {}).get("acme/repo1"), cursor2
+    state2 = tc.get("/v1/onboarding/state").json()["onboarding"]
+    assert state2.get("github_index_cursor", {}).get("acme/repo1"), state2
+    assert "acme/repo1" in (
+        state2.get("github_issues_analysis_pending_repos") or []), state2
+
+    # 3. Topping up allowance retries the deferred issue even though the sync
+    #    cursor already advanced past it.
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 5_000_000}))
+    post3 = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post3.status_code == 200, post3.text
+    body3 = _poll_job(hosted, post3.json()["job_id"])
+    assert body3["status"] == "completed", body3
+    assert body3["issues_analyzed"] == 1, body3
+    assert body3["issues_pending_budget"] == 0, body3
+    assert body3["analysis_tokens_used"] > 0, body3
+    state3 = tc.get("/v1/onboarding/state").json()["onboarding"]
+    assert state3.get("github_issues_analysis_pending_repos") == [], state3
 
 
 def test_hosted_index_extracts_with_budget_and_skips_unchanged(

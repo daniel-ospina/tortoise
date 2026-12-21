@@ -670,6 +670,8 @@ def extract_issue_batch(
         "analysis_tokens_used": 0,
         "issues_failed": 0,
         "quota_hit": False,
+        "pending_issues": [],
+        "errors": [],
     }
     entries = _prepare_entries(issues, repo)
     if stored_hashes is None:
@@ -677,6 +679,12 @@ def extract_issue_batch(
         stored_hashes = _load_stored_hashes(sdk, None, urls)
 
     eligible: list[tuple[str, dict, str, str, str]] = []
+
+    def _pending_entry(rp: str, iss: dict) -> dict:
+        n = github_map._norm_issue(dict(iss))
+        return {"repo": rp, "number": n.get("number"),
+                "url": _issue_html_url(iss, rp)}
+
     for rp, iss in entries:
         reason, ch = classify_issue(
             iss, repo=rp, window_mode=window_mode,
@@ -697,20 +705,27 @@ def extract_issue_batch(
         overflow = eligible[max_issues:]
         eligible = eligible[:max_issues]
         result["issues_pending_budget"] += len(overflow)
+        result["pending_issues"].extend(
+            _pending_entry(o[0], o[1]) for o in overflow)
+
+    def _defer_all() -> None:
+        result["issues_pending_budget"] += len(eligible)
+        result["pending_issues"].extend(
+            _pending_entry(e[0], e[1]) for e in eligible)
 
     if not enabled:
-        result["issues_pending_budget"] += len(eligible)
+        _defer_all()
         return result
     if sdk is None or not hasattr(sdk, "_extract_session_v2"):
-        result["issues_pending_budget"] += len(eligible)
+        _defer_all()
         return result
     if not _extractor_available(model_override):
-        result["issues_pending_budget"] += len(eligible)
+        _defer_all()
         return result
 
     remaining = _remaining_tokens(resolved_org, limits)
     if remaining is not None and remaining <= 0:
-        result["issues_pending_budget"] += len(eligible)
+        _defer_all()
         return result
 
     if resolved_org:
@@ -720,11 +735,15 @@ def extract_issue_batch(
                 "org_id": resolved_org, **(dict(limits or {}))})
         except QuotaExceededError:
             result["quota_hit"] = True
-            result["issues_pending_budget"] += len(eligible)
+            _defer_all()
             return result
         except Exception:
+            # Cohort resolution/cap faults fail CLOSED: defer rather than
+            # spend past an unverified spend ceiling.
             logger.warning("issue analysis cohort cost cap check failed",
                            exc_info=True)
+            _defer_all()
+            return result
 
     try:
         from tortoise.extractor_v2 import build_master_list
@@ -740,6 +759,8 @@ def extract_issue_batch(
             try:
                 if should_stop():
                     result["issues_pending_budget"] += total - idx
+                    result["pending_issues"].extend(
+                        _pending_entry(e[0], e[1]) for e in eligible[idx:])
                     break
             except Exception:
                 pass
@@ -749,6 +770,8 @@ def extract_issue_batch(
         rem = _remaining_tokens(resolved_org, limits)
         if rem is not None and rem <= 0:
             result["issues_pending_budget"] += total - idx
+            result["pending_issues"].extend(
+                _pending_entry(e[0], e[1]) for e in eligible[idx:])
             break
         n = github_map._norm_issue(dict(iss))
         number = n.get("number")
@@ -797,10 +820,13 @@ def extract_issue_batch(
             from tortoise.document_budget import DocumentBudgetStopped
             if isinstance(exc, DocumentBudgetStopped):
                 result["issues_pending_budget"] += total - idx
+                result["pending_issues"].extend(
+                    _pending_entry(e[0], e[1]) for e in eligible[idx:])
                 break
             logger.warning(
                 "issue analysis failed for %s#%s: %s", rp, number, exc)
             result["issues_failed"] += 1
+            result["errors"].append(f"{rp}#{number}: {exc}")
             continue
 
         meta = meta if isinstance(meta, dict) else {}
@@ -808,12 +834,16 @@ def extract_issue_batch(
             meta.get("budget_exhausted") or meta.get("budget_unmeasured"))
         if budget_stopped:
             result["issues_pending_budget"] += total - idx
+            result["pending_issues"].extend(
+                _pending_entry(e[0], e[1]) for e in eligible[idx:])
             break
         if meta.get("errors"):
             logger.warning(
                 "issue analysis reported errors for %s#%s: %s",
                 rp, number, "; ".join(str(e) for e in meta["errors"][:3]))
             result["issues_failed"] += 1
+            result["errors"].append(
+                f"{rp}#{number}: " + "; ".join(str(e) for e in meta["errors"][:3]))
             continue
         result["issues_analyzed"] += 1
         _record_analysis_hash(sdk, url, ch, issued_at)

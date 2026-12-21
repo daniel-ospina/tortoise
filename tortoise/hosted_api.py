@@ -18125,6 +18125,9 @@ DEFAULT_ONBOARDING_STATE = {
     "github_issues_analysis_enabled": True,
     "github_issues_analysis_window_mode": "days",
     "github_issues_analysis_window_days": 90,
+    # #1843 server-owned retry queue: repos with issues deferred by budget /
+    # disablement that a later run re-fetches for analysis (never raw bodies).
+    "github_issues_analysis_pending_repos": [],
     # #16013 (owner decision 2026-12-12, Option 2): tracks whether the user
     # explicitly continued past Step 4 (Additional data sources) so resumeStep()
     # lands on Step 4 instead of jumping over it to Done until either a data
@@ -52466,6 +52469,9 @@ _ONBOARDING_DEFAULT_STATE = {
     "github_issues_analysis_enabled": True,
     "github_issues_analysis_window_mode": "days",
     "github_issues_analysis_window_days": 90,
+    # #1843 server-owned retry queue: repos with issues deferred by budget /
+    # disablement that a later run re-fetches for analysis (never raw bodies).
+    "github_issues_analysis_pending_repos": [],
     # #16013 (owner decision 2026-12-12, Option 2): dashboard Step 4 Continue
     # PATCHes this so resumeStep() stops landing on Step 4 once reviewed.
     "data_sources_reviewed": False,
@@ -54578,6 +54584,7 @@ class OnboardingStatePatchRequest(BaseModel):
     github_issues_analysis_enabled: bool | None = None
     github_issues_analysis_window_mode: str | None = None
     github_issues_analysis_window_days: int | None = None
+    github_issues_analysis_pending_repos: list[str] | None = None
 
     @field_validator("github_issues_analysis_enabled", mode="before")
     @classmethod
@@ -59928,7 +59935,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     # #1843 (Slice 2a): stamp honest zeroed analysis counters up front.
     _job(issues_analyzed=0, issues_skipped_window=0,
          issues_skipped_filter=0, issues_skipped_unchanged=0,
-         issues_pending_budget=0, analysis_tokens_used=0)
+         issues_pending_budget=0, analysis_tokens_used=0, issues_failed=0)
 
     try:
         encrypted, _gh_org = await _github_credentials_off_loop(org_id)
@@ -59957,7 +59964,13 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
               "backfill_minted": 0, "cleared_truncated": False,
               "issues_analyzed": 0, "issues_skipped_window": 0,
               "issues_skipped_filter": 0, "issues_skipped_unchanged": 0,
-              "issues_pending_budget": 0, "analysis_tokens_used": 0}
+              "issues_pending_budget": 0, "analysis_tokens_used": 0,
+              "issues_failed": 0,
+              "analysis_pending_repos": [
+                  str(_r) for _r in (
+                      state.get("github_issues_analysis_pending_repos") or [])
+                  if isinstance(_r, str)]}
+    analysis_pending_repos = list(totals["analysis_pending_repos"])
     analysis_issues: list[dict] = []
     analysis_enabled, analysis_window_mode, analysis_window_days = (
         _issue_analysis_settings(state))
@@ -60097,7 +60110,37 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         # #1843 (Slice 2a): optional issue impact analysis runs AFTER the
         # deterministic sync (which is never gated by extraction tokens) and
         # never fails the walk or drops its cursor.
+        _fetch_failed_pending: set[str] = set()
+        if analysis_enabled and analysis_pending_repos:
+            # Retry issues deferred on an earlier run (budget/disablement):
+            # re-fetch them read-only from GitHub rather than storing raw
+            # bodies in state (#3998).
+            for _pending_repo in analysis_pending_repos:
+                try:
+                    _pending_items = await indexer.fetch_analysis_items(
+                        _pending_repo, on_progress=_beat)
+                except Exception as _fetch_exc:
+                    _fetch_failed_pending.add(_pending_repo)
+                    _logger.warning(
+                        "pending issue analysis fetch failed for %s (team=%s): %s",
+                        _pending_repo, org_id, _fetch_exc)
+                    continue
+                for _raw_item in _pending_items:
+                    if isinstance(_raw_item, dict):
+                        analysis_issues.append({
+                            "repo": _pending_repo, "issue": _raw_item})
         if analysis_issues:
+            _seen_analysis: set[tuple[str, object]] = set()
+            _deduped_analysis: list[dict] = []
+            for _entry in analysis_issues:
+                _iss = _entry.get("issue") if isinstance(_entry, dict) else None
+                _num = _iss.get("number") if isinstance(_iss, dict) else None
+                _key = (str(_entry.get("repo") or ""), _num)
+                if _num is not None and _key in _seen_analysis:
+                    continue
+                _seen_analysis.add(_key)
+                _deduped_analysis.append(_entry)
+            analysis_issues = _deduped_analysis
             limits: dict = {}
             if analysis_enabled:
                 try:
@@ -60123,7 +60166,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 _logger.warning(
                     "issue impact analysis failed (team=%s): %s",
                     org_id, _analysis_exc)
-                _analysis = {}
+                _analysis = None
             if isinstance(_analysis, dict):
                 totals["issues_analyzed"] = int(
                     _analysis.get("issues_analyzed") or 0)
@@ -60137,12 +60180,31 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     _analysis.get("issues_pending_budget") or 0)
                 totals["analysis_tokens_used"] = int(
                     _analysis.get("analysis_tokens_used") or 0)
+                totals["issues_failed"] = int(
+                    _analysis.get("issues_failed") or 0)
+                if _analysis.get("quota_hit"):
+                    totals["quota_hit"] = True
+                _analysis_errors = _analysis.get("errors") or []
+                if _analysis_errors:
+                    totals["errors"].extend(hosted_index_item_errors(
+                        [str(_e) for _e in _analysis_errors],
+                        org_id=org_id, job_id=job_id))
+                _new_pending = {
+                    str(_p.get("repo"))
+                    for _p in (_analysis.get("pending_issues") or [])
+                    if isinstance(_p, dict) and _p.get("repo")}
+                _new_pending |= _fetch_failed_pending
+                if not analysis_enabled:
+                    _new_pending |= set(analysis_pending_repos)
+                totals["analysis_pending_repos"] = sorted(_new_pending)
             _job(issues_analyzed=totals["issues_analyzed"],
                  issues_skipped_window=totals["issues_skipped_window"],
                  issues_skipped_filter=totals["issues_skipped_filter"],
                  issues_skipped_unchanged=totals["issues_skipped_unchanged"],
                  issues_pending_budget=totals["issues_pending_budget"],
-                 analysis_tokens_used=totals["analysis_tokens_used"])
+                 analysis_tokens_used=totals["analysis_tokens_used"],
+                 issues_failed=totals["issues_failed"],
+                 quota_hit=totals["quota_hit"])
 
         # The terminal status is DECIDED here (a normal return) and written in
         # the `finally` below, AFTER the single state persist — see that
@@ -60269,6 +60331,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                      issues_skipped_unchanged=totals["issues_skipped_unchanged"],
                      issues_pending_budget=totals["issues_pending_budget"],
                      analysis_tokens_used=totals["analysis_tokens_used"],
+                     issues_failed=totals["issues_failed"],
                      errors=totals["errors"],
                      error=None)
                 # #1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking
@@ -60309,7 +60372,9 @@ def _index_state_updates(cursors: dict, totals: dict) -> dict:
     ``github_indexed_at`` is stamped in the SAME branch (#1894 parity:
     "last time indexing ran and made progress").
     """
-    updates: dict = {"github_index_cursor": cursors}
+    updates: dict = {"github_index_cursor": cursors,
+                     "github_issues_analysis_pending_repos": list(
+                         totals.get("analysis_pending_repos") or [])}
     if totals["repos_processed"] > 0:
         updates["github_indexed"] = True
         updates["github_indexed_at"] = datetime.now(UTC).isoformat()
