@@ -630,14 +630,18 @@ def _ensure_issue_source(sdk: Any, url: str) -> None:
         try:
             creator(url, "github_issue")
             return
-        except Exception:
-            logger.debug("issue source create failed for %s", url, exc_info=True)
+        except Exception as exc:
+            # Log only the exception class: message/url may carry redacted
+            # issue text (CodeQL clear-text-logging surface).
+            logger.debug("issue source create failed (%s)",
+                         type(exc).__name__)
     register = getattr(sdk, "register_source", None)
     if callable(register):
         try:
             register(url, "github_issue")
-        except Exception:
-            logger.debug("issue register_source failed for %s", url, exc_info=True)
+        except Exception as exc:
+            logger.debug("issue register_source failed (%s)",
+                         type(exc).__name__)
 
 
 def _record_analysis_hash(sdk: Any, url: str, hash_value: str, at_iso: str) -> bool:
@@ -651,9 +655,9 @@ def _record_analysis_hash(sdk: Any, url: str, hash_value: str, at_iso: str) -> b
             url, issueAnalysisHash=hash_value, issueAnalysisAt=at_iso)
         return (isinstance(result, dict)
                 and result.get("issueAnalysisHash") == hash_value)
-    except Exception:
-        logger.warning(
-            "issue analysis hash record failed for %s", url, exc_info=True)
+    except Exception as exc:
+        logger.warning("issue analysis hash record failed (%s)",
+                       type(exc).__name__)
         return False
 
 
@@ -916,8 +920,9 @@ def extract_issue_batch(
         number = n.get("number")
         try:
             _ensure_issue_source(sdk, url)
-        except Exception:
-            logger.debug("issue source ensure failed for %s", url, exc_info=True)
+        except Exception as exc:
+            logger.debug("issue source ensure failed (%s)",
+                         type(exc).__name__)
 
         issued_at = now_iso_factory()
 
@@ -969,8 +974,8 @@ def extract_issue_batch(
                 result["pending_issues"].extend(
                     _pending_entry(e[0], e[1]) for e in eligible[idx:])
                 break
-            logger.warning(
-                "issue analysis failed for %s#%s: %s", rp, number, exc)
+            logger.warning("issue analysis failed (%s)",
+                           type(exc).__name__)
             result["issues_failed"] += 1
             result["pending_issues"].append(
                 _pending_entry(rp, iss, failed=True))
@@ -985,11 +990,8 @@ def extract_issue_batch(
                 # Tokens were spent but the ledger could not record them:
                 # fail closed (defer, no graph writes) AND surface it — a
                 # silent merge into budget deferral hides a metering fault.
-                _warn = "; ".join(
-                    str(w) for w in (meta.get("warnings") or [])[:3])
                 logger.warning(
-                    "issue analysis usage unmeasured for %s#%s: %s",
-                    rp, number, _warn or "token metering unavailable")
+                    "issue analysis usage unmeasured (metering failed closed)")
                 result["issues_failed"] += 1
                 result["errors"].append(
                     f"{rp}#{number}: token usage unavailable — metering "
@@ -1000,8 +1002,8 @@ def extract_issue_batch(
             break
         if meta.get("errors"):
             logger.warning(
-                "issue analysis reported errors for %s#%s: %s",
-                rp, number, "; ".join(str(e) for e in meta["errors"][:3]))
+                "issue analysis reported %d error(s)",
+                len(meta["errors"][:3]))
             result["issues_failed"] += 1
             result["pending_issues"].append(
                 _pending_entry(rp, iss, failed=True))
