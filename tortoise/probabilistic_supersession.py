@@ -428,11 +428,15 @@ def fetch_node_grounding(
     # ONE shared definition with the Argument Graph's affected goals and the
     # Decisions list/search `linked_goal_count`.
     if "Event" in node_labels:
-        from .sense_making import decision_linked_goal_ids
+        from .sense_making import _safe_registry, decision_linked_goal_ids
 
         seen_goal_ids = set(
             decision_linked_goal_ids(
-                proj.g, [node_id], visibility=visibility, vis_set=vis_set
+                proj.g,
+                [node_id],
+                registry=_safe_registry(),
+                visibility=visibility,
+                vis_set=vis_set,
             ).get(str(node_id), set())
         )
 

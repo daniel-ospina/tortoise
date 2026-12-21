@@ -3284,10 +3284,9 @@ def decision_linked_goal_ids(
         "((goal:Object AND goal.objectKind IN $gkinds) "
         "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
         "AND NOT goal:Concept AND NOT goal:ConceptScheme AND NOT goal:Tag "
-        "AND NOT coalesce(goal.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-        "AND coalesce(goal.outdated, false) = false"
+        f"AND {_terminal_excluded('goal.status')}"
     )
-    retracted_opt = "NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted']"
+    retracted_opt = _terminal_excluded("opt.status")
     op_live = (
         "coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -7384,7 +7383,9 @@ def _batch_compute_spine_grounding(
     # Sources & History grounding (see decision_linked_goal_ids).
     event_ids = [str(c.get("id")) for c in candidates if str(c.get("layer") or "").lower() == "event"]
     if event_ids:
-        linked_goals = decision_linked_goal_ids(g, event_ids, visibility=visibility)
+        linked_goals = decision_linked_goal_ids(
+            g, event_ids, visibility=visibility, registry=_safe_registry()
+        )
         for eid in event_ids:
             goal_ids[eid] |= linked_goals.get(eid, set())
 
