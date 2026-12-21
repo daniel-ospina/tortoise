@@ -387,7 +387,9 @@ def _loaded_altitude_registry() -> Any:
 
     Reads the cache directly: ``_get_registry()`` re-resolves the packs dir and
     reloads synchronously when it moved — the cold-load stall this path exists
-    to avoid (#16061).
+    to avoid (#16061). A moved packs dir therefore leaves this deadline-bounded
+    ranking on the already-loaded registry until any normal ``_get_registry()``
+    caller refreshes the cache; altitude ordering is a soft-order-only input.
     """
     try:
         from . import domain_loader
@@ -411,12 +413,14 @@ def _warm_altitude_registry_async() -> None:
     def _load() -> None:
         global _ALTITUDE_WARMING, _ALTITUDE_WARM_FAILED_AT
         try:
-            loaded = _default_altitude_registry() is not None
-        except Exception:
-            loaded = False
-        _ALTITUDE_WARM_FAILED_AT = None if loaded else time.monotonic()
-        with _ALTITUDE_WARM_LOCK:
-            _ALTITUDE_WARMING = False
+            try:
+                loaded = _default_altitude_registry() is not None
+            except Exception:
+                loaded = False
+            _ALTITUDE_WARM_FAILED_AT = None if loaded else time.monotonic()
+        finally:
+            with _ALTITUDE_WARM_LOCK:
+                _ALTITUDE_WARMING = False
 
     try:
         threading.Thread(
@@ -2144,9 +2148,8 @@ def rank_from_usage_signal(
                 # Advance the persisted cursor only over the rows actually
                 # scored: the scan moved it past the whole fetched page, and
                 # skipping the unscored tail starved it until the label wrapped.
-                label_scored = len(scored) - scored_before
-                if label_scored > 0:
-                    offsets[label] = label_start + label_scored
+                # Unconditional, so zero scored rows restore the page start.
+                offsets[label] = label_start + (len(scored) - scored_before)
                 break
     except Exception:
         # A scan fault must never widen anything: no order, no pass.

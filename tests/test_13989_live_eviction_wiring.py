@@ -2982,6 +2982,22 @@ def test_resident_scoring_respects_rank_deadline_and_still_evicts(
         scan_limit=200, deadline=1.0, scan_deadline=100.0,
         scan_offsets=offsets)
     assert 0 < offsets.get("Point", 0) < 40, offsets
+
+    # A page fetched, then ZERO entries scored (the deadline expired during
+    # the scan): the cursor must stay at the page start, not skip past it.
+    elapsed = 0.0
+
+    def _spend_scan(_limit):
+        nonlocal elapsed
+        elapsed += 1.0
+
+    scanned_graph.scan_hook = _spend_scan
+    offsets = {}
+    pe.rank_from_usage_signal(
+        scanned_graph, _usage(("Point", "cold000")), tenant=ORG,
+        scan_limit=200, deadline=1.0, scan_deadline=100.0,
+        scan_offsets=offsets)
+    assert offsets.get("Point", 0) == 0, offsets
     elapsed = 0.0
 
     moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
