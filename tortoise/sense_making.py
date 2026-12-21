@@ -3339,6 +3339,18 @@ def decision_linked_goal_ids(
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
             "null AS oid, op.id AS op_id"
         ),
+        (
+            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)<-[r]-(op:Point {is_operator:true})"
+            "<-[:INPUT {idx:0}]-(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            f"AND {retracted_opt} "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id"
+        ),
     ]
     rows = g.ro_query(
         " UNION ".join(
@@ -3900,73 +3912,23 @@ def decision_argument_graph(
                 entry["for_entity_ids"].append(fid)
         sources = list(src_by_id.values())
 
-    # Affected goals connected via addresses / hasPart from options
+    # Affected goals use the same shared definition as grounding and search.
     affected_goals: list[dict[str, Any]] = []
     seen_goals: set[str] = set()
-    if visible_opt_ids:
-        affected_map = _entity_scalar_map("g")
-        affected_bodies = [
-            (
-                "MATCH (o)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL]->(g:Object) "
-                "WHERE coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-                "AND coalesce(op.direction, r.direction, '->') <> '-' "
-                "AND r.idx >= 1 AND o <> g AND g.objectKind IN $gkinds "
-                f"RETURN DISTINCT g.id, labels(g), {affected_map} AS gprops, op.id AS op_id"
-            ),
-            (
-                "MATCH (o)-[r:addresses|hasPart]->(g:Object) "
-                "WHERE coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
-                f"RETURN DISTINCT g.id, labels(g), {affected_map} AS gprops, null AS op_id"
-            ),
-            (
-                "MATCH (o)-[r:IMPL]->(g:Object) "
-                "WHERE r.label = 'addresses' "
-                "AND coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
-                f"RETURN DISTINCT g.id, labels(g), {affected_map} AS gprops, null AS op_id"
-            ),
-        ]
-        g_rows = g.ro_query(
-            " UNION ".join(
-                _indexed_unwind_query("o", "ids", [body], loop_var="oid")
-                for body in affected_bodies
-            ),
-            params={"ids": visible_opt_ids, "gkinds": sorted(goal_kinds)},
-        ).result_set
-        for gid, glbls, gprops, op_id in g_rows:
-            if not gid or gid in seen_goals or not _admit_node(visibility, gid):
-                continue
-            if op_id and not _admit_node(visibility, op_id):
-                continue
-            gnode = _project_node(dict(gprops or {}), list(glbls or []), registry=registry)
-            if not gnode["is_terminal"]:
-                seen_goals.add(gid)
-                affected_goals.append(gnode)
-    # A Goal wired directly as a criterion (D4 Option A, #16673) is linked to
-    # the option through the argument graph, so surface it as an affected goal
-    # too — and make sure it appears as a first-class graph node.
-    for nid, anode in arg_nodes_by_id.items():
-        if (not anode.get("is_terminal")
-                and _decision_node_role(anode, goal_kinds) == "goal"
-                and nid not in seen_goals):
-            seen_goals.add(nid)
-            affected_goals.append(anode)
-    # Anything the shared linked-goal definition reaches (2-hop options, operator
-    # carriers) is a Goal pill too, so the pill and the Sources & History
-    # "Linked goals" count read ONE definition.
-    helper_goal_ids = decision_linked_goal_ids(
-        g, [resolved_did], registry=registry, visibility=visibility
-    ).get(str(resolved_did), set())
-    missing_goal_ids = [gid for gid in helper_goal_ids if gid not in seen_goals]
-    if missing_goal_ids:
-        resolved_goals = _ro_resolve_batch(
-            g, missing_goal_ids, registry=registry, visibility=visibility
-        )
-        for gid in missing_goal_ids:
-            gnode = resolved_goals.get(gid)
-            if not gnode or gnode.get("is_terminal"):
-                continue
-            seen_goals.add(gid)
-            affected_goals.append(gnode)
+    linked_goal_ids = sorted(
+        decision_linked_goal_ids(
+            g, [resolved_did], registry=registry, visibility=visibility
+        ).get(str(resolved_did), set())
+    )
+    resolved_goals = _ro_resolve_batch(
+        g, linked_goal_ids, registry=registry, visibility=visibility
+    )
+    for gid in linked_goal_ids:
+        gnode = resolved_goals.get(gid)
+        if not gnode or gnode.get("is_terminal") or gid in seen_goals:
+            continue
+        seen_goals.add(gid)
+        affected_goals.append(gnode)
     for gnode in affected_goals:
         gid = gnode.get("id")
         if gid and gid not in excluded_arg_ids and gid not in arg_nodes_by_id:

@@ -1280,5 +1280,30 @@ def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logg
         assert note_hits[dec_note]["option_count"] == 0
         assert note_hits[dec_note]["structured"] is False
         assert note_hits[dec_note]["decision_class"] == "logged_note"
+
+        # hasPart links count on every surface, matching the Argument Graph.
+        goal_hp = sdk.create_entity("object", "Faster Reports", objectKind="core:goal")["node"]["id"]
+        dec_hp = sdk.create_entity("event", "Choose Report Pipeline", eventKind="decision")["node"]["id"]
+        opt_hp = sdk.create_entity("object", "Batch Report Opt", objectKind="product-strategy:planningCycle", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_hp, dec_hp)
+        sdk.link_entities("hasPart", opt_hp, goal_hp)
+        assert entity_history_and_sources(sdk, dec_hp)["grounding"]["goal_links"] == 1
+        hp_hits = {it["id"]: it for it in search_entities(sdk, "Choose Report Pipeline")["items"]}
+        assert hp_hits[dec_hp]["linked_goal_count"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_hp)["affected_goals"]] == [goal_hp]
+
+        # A Goal reachable only through a Claim attached to an option is not a
+        # linked goal on any surface (the shared definition governs all three).
+        goal_claim = sdk.create_entity("object", "Faster Billing", objectKind="core:goal")["node"]["id"]
+        dec_claim = sdk.create_entity("event", "Choose Billing Path", eventKind="decision")["node"]["id"]
+        opt_claim = sdk.create_entity("object", "Billing Option", objectKind="core:WorkItem", status="draft")["node"]["id"]
+        claim = sdk.create_entity("point", "Billing claim", pointKind="statement", status="live")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_claim, dec_claim)
+        sdk.link_entities("supports", claim, opt_claim, operator=True, direction="->")
+        sdk.link_entities("addresses", claim, goal_claim, direction="->")
+        assert entity_history_and_sources(sdk, dec_claim)["grounding"]["goal_links"] == 0
+        claim_hits = {it["id"]: it for it in search_entities(sdk, "Choose Billing Path")["items"]}
+        assert claim_hits[dec_claim]["linked_goal_count"] == 0
+        assert decision_argument_graph(sdk, dec_claim)["affected_goals"] == []
     finally:
         sdk.close()
