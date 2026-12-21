@@ -723,17 +723,31 @@ def extract_issue_batch(
         _defer_all()
         return result
 
-    if resolved_org and not limits:
+    points_limits: dict | None = None
+    if limits and "max_points" in limits:
+        points_limits = dict(limits)
+    elif resolved_org:
         try:
             from tortoise.quota import resolve_org_limits
-            limits = resolve_org_limits(resolved_org)
-        except Exception:
-            logger.warning(
-                "issue analysis limits resolve failed (org=%s); points quota "
-                "will fail closed", resolved_org, exc_info=True)
-            # Carry the org id with no limit keys so enforce_org_limit
-            # reaches its missing-key fail-closed arm instead of skipping.
-            limits = {"org_id": resolved_org}
+            _resolved_limits = resolve_org_limits(resolved_org)
+            points_limits = _resolved_limits
+            if not limits:
+                limits = _resolved_limits
+        except Exception as _lim_exc:
+            from tortoise.quota import OrgNotFoundError
+            if isinstance(_lim_exc, OrgNotFoundError):
+                # Absent org record = no configured cap to enforce (same
+                # lookup-miss posture as the allowance carry).
+                points_limits = None
+            else:
+                logger.warning(
+                    "issue analysis limits resolve failed (org=%s); points "
+                    "quota will fail closed", resolved_org, exc_info=True)
+                # Carry the org id with no limit keys so enforce_org_limit
+                # reaches its missing-key fail-closed arm instead of skipping.
+                points_limits = {"org_id": resolved_org}
+                if not limits:
+                    limits = {"org_id": resolved_org}
 
     remaining = _remaining_tokens(resolved_org, limits)
     if remaining is not None and remaining <= 0:
@@ -743,9 +757,9 @@ def extract_issue_batch(
     # #1844/#1911: the document-mode extraction mints non-episodic :Point
     # nodes, so re-add the points gate the deterministic sync deliberately
     # does not carry.
-    if resolved_org or limits:
+    if points_limits is not None:
         try:
-            enforce_org_limit(limits, "points", sdk=sdk)
+            enforce_org_limit(points_limits, "points", sdk=sdk)
         except QuotaExceededError:
             result["quota_hit"] = True
             _defer_all()
@@ -802,9 +816,9 @@ def extract_issue_batch(
             result["pending_issues"].extend(
                 _pending_entry(e[0], e[1]) for e in eligible[idx:])
             break
-        if resolved_org or limits:
+        if points_limits is not None:
             try:
-                enforce_org_limit(limits, "points", sdk=sdk)
+                enforce_org_limit(points_limits, "points", sdk=sdk)
             except QuotaExceededError:
                 result["quota_hit"] = True
                 result["issues_pending_budget"] += total - idx

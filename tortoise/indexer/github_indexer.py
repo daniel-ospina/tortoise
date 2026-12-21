@@ -538,24 +538,41 @@ class GitHubIndexer:
             await self._client.aclose()
         self._client = None
 
-    async def fetch_analysis_items(self, repo: str, *,
-                                   cap: int = _MAX_ITEMS_PER_RUN,
-                                   on_progress=None) -> list[dict]:
-        """Fetch raw repo issues for optional impact analysis (#1843).
+    async def fetch_issue(self, repo: str, number: int, *,
+                          on_progress=None) -> dict | None:
+        """Fetch ONE raw issue read-only for deferred impact analysis (#1843).
 
-        Read-only: projects nothing and does not touch the walk cursor. Used to
-        retry issues whose analysis was deferred by budget/disablement on an
-        earlier run, without storing raw bodies in onboarding state (#3998).
+        Returns the issue dict, or ``None`` when GitHub reports it gone
+        (404/410) or the payload does not contain it. Projects nothing and does
+        not touch the walk cursor; no raw body is ever persisted in state
+        (#3998). A 401/403 or retry-exhausted failure raises GitHubFetchError.
         """
         if (not isinstance(repo, str) or repo.count("/") != 1
                 or ".." in repo or any(c in repo for c in "?# ")):
             raise ValueError(f"invalid repo name for analysis fetch: {repo!r}")
+        if type(number) is not int or not (1 <= number <= _SANE_ISSUE_NUMBER_MAX):
+            raise ValueError(f"invalid issue number for analysis fetch: {number!r}")
         client = await self._get_client()
         try:
-            items, _total, _cap_hit, _complete, _boundary = (
-                await self._fetch_items(client, repo, None, cap,
-                                        on_progress=on_progress))
-            return list(items)
+            url = f"{_GITHUB_API}/repos/{repo}/issues/{number}"
+            r = await self._get(client, url, on_progress=on_progress)
+            if r.status_code in (404, 410):
+                return None
+            if r.status_code != 200:
+                raise GitHubFetchError(
+                    f"GitHub issue fetch failed ({r.status_code}) for "
+                    f"{repo}#{number}")
+            data = r.json()
+            if isinstance(data, dict):
+                return data
+            # Some mock/test transports answer the collection endpoint; pick
+            # the matching number when the payload is a list.
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict) and str(item.get("number")) == str(number):
+                        return item
+                return None
+            return None
         finally:
             await self._close()
 

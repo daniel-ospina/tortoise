@@ -631,10 +631,11 @@ def test_hosted_settings_validation_and_persistence(hosted):
 
     # The server-owned pending-analysis retry queue is not client-writable.
     bad_queue = tc.patch("/v1/onboarding/state", json={
-        "github_issues_analysis_pending_repos": ["../victim/x"]})
+        "github_issues_analysis_pending": [
+            {"repo": "../victim/x", "number": 1, "attempts": 0}]})
     assert bad_queue.status_code == 200, bad_queue.text
     assert bad_queue.json()["onboarding"].get(
-        "github_issues_analysis_pending_repos") == []
+        "github_issues_analysis_pending") == []
 
 
 def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
@@ -695,8 +696,9 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
     assert body2["analysis_tokens_used"] == 0, body2
     state2 = tc.get("/v1/onboarding/state").json()["onboarding"]
     assert state2.get("github_index_cursor", {}).get("acme/repo1"), state2
-    assert "acme/repo1" in (
-        state2.get("github_issues_analysis_pending_repos") or []), state2
+    assert any(
+        p.get("repo") == "acme/repo1" and p.get("number") == 2
+        for p in (state2.get("github_issues_analysis_pending") or [])), state2
 
     # 3. Topping up allowance retries the deferred issue even though the sync
     #    cursor already advanced past it.
@@ -711,7 +713,7 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
     assert body3["issues_pending_budget"] == 0, body3
     assert body3["analysis_tokens_used"] > 0, body3
     state3 = tc.get("/v1/onboarding/state").json()["onboarding"]
-    assert state3.get("github_issues_analysis_pending_repos") == [], state3
+    assert state3.get("github_issues_analysis_pending") == [], state3
 
 
 def test_hosted_index_reports_analysis_quota_hit(hosted, monkeypatch):
@@ -738,6 +740,30 @@ def test_hosted_index_reports_analysis_quota_hit(hosted, monkeypatch):
     assert body["quota_hit"] is True, body
     assert body["issues_analyzed"] == 0, body
     assert body["issues_pending_budget"] == 1, body
+
+
+def test_pending_queue_drops_gone_issue_and_retries_by_number(
+        hosted, monkeypatch):
+    tc = hosted.tc
+    _mock_github(monkeypatch, [_issue(1)])
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 5_000_000}))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    from tortoise.hosted_api import _update_onboarding_state
+    _update_onboarding_state(
+        hosted.org_id, _echo=False,
+        github_issues_analysis_pending=[
+            {"repo": "acme/repo1", "number": 999, "attempts": 0}])
+    post = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post.status_code == 200, post.text
+    body = _poll_job(hosted, post.json()["job_id"])
+    assert body["status"] == "completed", body
+    state = tc.get("/v1/onboarding/state").json()["onboarding"]
+    assert state.get("github_issues_analysis_pending") == [], state
 
 
 def test_hosted_index_extracts_with_budget_and_skips_unchanged(
