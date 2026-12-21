@@ -5882,6 +5882,23 @@ def test_the_capstone_evidence_bundle_selects_core_not_tier1():
         assert r["full"] is False, (path, r)
 
 
+def test_13990_storage_capstone_tool_and_evidence_select_core():
+    # #13990: the C1-C12 storage capstone harness and its committed evidence
+    # bundle are `tools/`/`docs/` paths swallowed by NON_PYTHON_PREFIXES, so
+    # before the CORE_ALSO entry a harness-only or artifact-only diff returned
+    # surfaces=[] with test_13990_storage_capstone.py ABSENT (measured in
+    # select()) — the #1349/#3332/#3616 silent-drop class.
+    for path in (
+        "tools/capstone_13990_verify.py",
+        "docs/evidence/13990-storage-capstone/README.md",
+        "docs/evidence/13990-storage-capstone/measurement.json",
+    ):
+        r = _sel([path])
+        assert "core" in r["surfaces"], (path, r)
+        assert "test_13990_storage_capstone.py" in r["test_files"], (path, r)
+        assert r["full"] is False, (path, r)
+
+
 def test_the_8607_evidence_bundle_selects_core_not_tier1():
     # PR #10495 review P2 (#10484): the W1b bundle is
     # `docs/evidence/8607-w1b/{README.md,seed.py,measure.py,verify-revert.py}`,

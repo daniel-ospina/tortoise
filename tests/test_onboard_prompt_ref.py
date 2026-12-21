@@ -77,11 +77,10 @@ def test_init_prints_onboarding_as_instructions_not_a_skill(capsys, isolated_ini
 
     global_store = home / ".tortoise" / "credentials.json"
     global_store.parent.mkdir(parents=True)
-    sentinel_bytes = (
-        b'{"api_key": "tt_existing_global_key", '
-        b'"api_url": "https://global.invalid"}\n'
-    )
-    global_store.write_bytes(sentinel_bytes)
+    global_store.write_text(json.dumps({
+        "api_key": "tt_existing_global_key",
+        "api_url": "https://global.invalid",
+    }))
 
     with mock.patch("urllib.request.urlopen",
                     side_effect=urllib.error.URLError("offline")):
@@ -89,12 +88,10 @@ def test_init_prints_onboarding_as_instructions_not_a_skill(capsys, isolated_ini
 
     out = capsys.readouterr().out
     assert rc == 0, out
-    local_store = project / ".tortoise"
-    assert local_store.is_file()
-    local_config = json.loads(local_store.read_text())
-    assert local_config["api_key"] == "tt_onboarding_test_key"
-    assert local_config["api_url"] == "https://api.premiselabs.co"
-    assert global_store.read_bytes() == sentinel_bytes
+    assert not (project / ".tortoise").exists()
+    global_config = json.loads(global_store.read_text())
+    assert global_config["api_key"] == "tt_onboarding_test_key"
+    assert global_config["api_url"] == "https://api.premiselabs.co"
     assert "── Onboarding instructions ──" in out
     assert "never an installed skill" in out
     assert ("https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md"

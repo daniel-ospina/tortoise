@@ -107,6 +107,9 @@ class _FakeGraph:
         self.meta: dict[str, object] = {}
         self.lose_delete_reply = False
         self.statements: list[str] = []
+        # Optional kind columns per key so a resident scan can carry kind
+        # candidates (and therefore exercise altitude resolution).
+        self.kind_by_key: dict[str, tuple] = {}
         # Optional seam: called with the requested page size before a resident
         # scan is answered, so a test can age the clock per scan round-trip.
         self.scan_hook: object | None = None
@@ -200,7 +203,14 @@ class _FakeGraph:
                 start = params.get("start", 0)
                 if self.scan_hook is not None and callable(self.scan_hook):
                     self.scan_hook(int(params["limit"]))
-                return _reply([[self.nodes[label][start:start + params["limit"]]]])
+                rows = self.nodes[label][start:start + params["limit"]]
+                if self.kind_by_key:
+                    rows = [
+                        ([key, *self.kind_by_key[key]]
+                         if key in self.kind_by_key else key)
+                        for key in rows
+                    ]
+                return _reply([[rows]])
         return _reply([[[]]])
 
 
@@ -2795,6 +2805,108 @@ def test_slow_resident_scan_stops_under_subdeadline_and_still_evicts(
     assert moved is True
     assert scan_limits and max(scan_limits) < len(graph.nodes["Point"])
     assert graph.deleted
+    assert elapsed < 4.0
+
+
+def test_cold_altitude_registry_load_does_not_starve_eviction(wiring, monkeypatch):
+    """#16061: lazy pack-registry load must not spend the eviction reserve.
+
+    Resolving the registry lazily inside `rank_from_usage_signal`'s scoring loop
+    ran AFTER the scan sub-deadline and could consume the entire remaining pass
+    budget (measured ~1.1 s cold, much longer under CPU steal), pushing the pass
+    past its outer deadline so the non-empty ranking was discarded and
+    `make_room` never ran. The bounded ranking path must degrade to altitude
+    `None` (a soft-order-only loss) instead of overrunning the deadline.
+    """
+    from types import SimpleNamespace
+
+    from tortoise import cache_evictor
+    from tortoise import projection_eviction as pe
+
+    graph = wiring["graph"]
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(pe, "time", clock)
+    monkeypatch.setattr(cache_evictor, "time", clock)
+    monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "4.0")
+    monkeypatch.setenv(pe.EVICTION_COOLDOWN_ENV, "0")
+
+    graph.nodes = {
+        "Point": ["cold1", "cold2", "cold3", "cold4", "cold5",
+                  "hot", "pinned", "missing"],
+    }
+    graph.kind_by_key = {key: ("decision",) for key in graph.nodes["Point"]}
+
+    load_calls: list[int] = []
+
+    def _slow_cold_load():
+        nonlocal elapsed
+        load_calls.append(1)
+        elapsed += 4.5  # longer than the whole 4 s pass budget
+        return object()
+
+    monkeypatch.setattr(pe, "_altitude_registry_loaded", lambda: False)
+    monkeypatch.setattr(pe, "_default_altitude_registry", _slow_cold_load)
+    monkeypatch.setattr(pe, "_warm_altitude_registry_async", lambda: None)
+
+    moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
+                           ORG, 70.0, 105.0)
+
+    assert moved is True
+    assert {"cold1", "cold2", "cold3", "cold4", "cold5"} <= set(graph.deleted)
+    assert "hot" not in graph.deleted
+    assert "pinned" not in graph.deleted
+    assert "missing" not in graph.deleted
+    assert elapsed < 4.0
+    assert load_calls == [], (
+        "a deadline-bounded rank synchronously loaded the cold registry")
+
+
+def test_resident_scoring_respects_rank_deadline_and_still_evicts(
+        wiring, monkeypatch):
+    """#16061: scoring a fetched resident page must honor the rank deadline.
+
+    `_scan_label` was bounded, but scoring every fetched key (heat + altitude
+    resolution) had no deadline check. Under host CPU steal one page's scoring
+    could outrun the whole pass deadline, so `rank_from_usage_signal` returned a
+    non-empty ranking AFTER the outer deadline and `_run_production_pass`
+    discarded it (`time budget was spent before the pass`).
+    """
+    from types import SimpleNamespace
+
+    from tortoise import cache_evictor
+    from tortoise import projection_eviction as pe
+
+    graph = wiring["graph"]
+    elapsed = 0.0
+    clock = SimpleNamespace(monotonic=lambda: elapsed)
+    monkeypatch.setattr(pe, "time", clock)
+    monkeypatch.setattr(cache_evictor, "time", clock)
+    monkeypatch.setenv(pe.EVICTION_TIME_BUDGET_ENV, "4.0")
+    monkeypatch.setenv(pe.EVICTION_COOLDOWN_ENV, "0")
+
+    graph.nodes = {
+        "Point": [f"cold{i:03d}" for i in range(100)]
+                 + ["hot", "pinned", "missing"],
+    }
+    graph.kind_by_key = {key: ("decision",) for key in graph.nodes["Point"]}
+    monkeypatch.setattr(pe, "_altitude_registry_loaded", lambda: True)
+    monkeypatch.setattr(pe, "_default_altitude_registry", lambda: object())
+
+    real_altitude = pe._altitude_for_kind
+
+    def _slow_altitude(raw_kind, registry, label=None):
+        nonlocal elapsed
+        elapsed += 0.15
+        return real_altitude(raw_kind, registry, label=label)
+
+    monkeypatch.setattr(pe, "_altitude_for_kind", _slow_altitude)
+
+    moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
+                           ORG, 70.0, 105.0)
+
+    assert moved is True
+    assert graph.deleted, "the bounded ranking never reached make_room"
     assert elapsed < 4.0
 
 
