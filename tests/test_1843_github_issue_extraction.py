@@ -127,11 +127,15 @@ def impact_sdk(tmp_path, monkeypatch):
     monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
     monkeypatch.delenv("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", raising=False)
     monkeypatch.setenv("TORTOISE_DB_PATH", str(tmp_path / "impact.db"))
+    reg = TortoiseSDK(str(tmp_path / "impact.db"), namespace="registry")
+    try:
+        reg._get_registry().query(
+            "CREATE (t:Team {id:$id, name:$id, tier:'free', max_users:1, "
+            "max_graphs:1, max_api_keys:2, max_points:10000})",
+            params={"id": ORG})
+    finally:
+        reg.close()
     sdk = TortoiseSDK(str(tmp_path / "impact.db"))
-    sdk._get_registry().query(
-        "CREATE (t:Team {id:$id, name:$id, tier:'free', max_users:1, "
-        "max_graphs:1, max_api_keys:2, max_points:10000})",
-        params={"id": ORG})
     yield sdk, ORG
     sdk.close()
 
@@ -483,6 +487,31 @@ def test_no_key_and_cohort_cap_fail_closed_without_spending(
     assert unreadable["analysis_tokens_used"] == 0, unreadable
     assert model_state["calls"] == 0
 
+def test_points_quota_gate_halts_analysis_fail_closed(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    # Extraction mints non-episodic :Points, so an org at its points cap
+    # must be refused before any LLM spend or Point write.
+    reg = TortoiseSDK(os.environ["TORTOISE_DB_PATH"], namespace="registry")
+    try:
+        reg._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_points = 0",
+            params={"id": org_id})
+    finally:
+        reg.close()
+    res = gi.extract_issue_batch(
+        sdk, [_issue(1), _issue(2)], repo="acme/repo1", org_id=org_id,
+        limits={})
+    assert res["quota_hit"] is True, res
+    assert res["issues_analyzed"] == 0, res
+    assert res["issues_pending_budget"] == 2, res
+    assert res["analysis_tokens_used"] == 0, res
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
+
 
 # ── 4. Hosted API settings validation + /v1/index/github integration ──────
 
@@ -683,6 +712,32 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
     assert body3["analysis_tokens_used"] > 0, body3
     state3 = tc.get("/v1/onboarding/state").json()["onboarding"]
     assert state3.get("github_issues_analysis_pending_repos") == [], state3
+
+
+def test_hosted_index_reports_analysis_quota_hit(hosted, monkeypatch):
+    tc = hosted.tc
+    _mock_github(monkeypatch, [_issue(1)])
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 5_000_000}))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    reg = TortoiseSDK(db_path=hosted.db_path, namespace="registry")
+    try:
+        reg._get_registry().query(
+            "MATCH (t:Team {id:$id}) SET t.max_points = 0",
+            params={"id": hosted.org_id})
+    finally:
+        reg.close()
+    post = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post.status_code == 200, post.text
+    body = _poll_job(hosted, post.json()["job_id"])
+    assert body["status"] == "completed", body
+    assert body["quota_hit"] is True, body
+    assert body["issues_analyzed"] == 0, body
+    assert body["issues_pending_budget"] == 1, body
 
 
 def test_hosted_index_extracts_with_budget_and_skips_unchanged(

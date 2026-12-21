@@ -60015,20 +60015,20 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         _bind_default_graph_record_tenant(org_sdk, org_id,
                                          default_graph_id=tenant)
 
-        # #1844: the index job writes zero non-episodic :Point nodes, so it never
-        # trips the POINT arm of the "points" resource.
+        # #1844: the deterministic index job writes zero non-episodic :Point
+        # nodes, so it never trips the POINT arm of the "points" resource.
         #
         # #1975: that is no longer the whole count. Since #1911 the points resource
         # ALSO counts Object/Subject nodes unconditionally (quota.py), and this job
         # MINTS objects. So the gate decision below is unchanged but its reason is
-        # NOT "this job mints nothing countable". The job is deliberately left
-        # UNGATED, and the accepted consequence is that an indexing-heavy org CAN be
-        # pushed past max_points by the objects it mints, after which its
-        # points-gated writes 402 until an upgrade. That is a recorded DECISION, not
-        # an oversight: an org at its points cap must still be able to index issues.
-        # Adding a preflight here would gate the index job itself; the #1843
-        # statement-write resurrection (point/statement mints) would re-add the
-        # points gate.
+        # NOT "this job mints nothing countable". The deterministic walk is
+        # deliberately left UNGATED, and the accepted consequence is that an
+        # indexing-heavy org CAN be pushed past max_points by the objects it
+        # mints, after which its points-gated writes 402 until an upgrade. That is
+        # a recorded DECISION, not an oversight: an org at its points cap must
+        # still be able to index issues. The #1843 extraction below mints
+        # non-episodic :Point nodes, so it enforces the points gate per issue in
+        # `github_impact.extract_issue_batch`.
         indexer = GitHubIndexer(token)
 
         # ── One-time legacy `-closed` backfill (T1-P1 + T2-P3). Gated on the
@@ -60196,10 +60196,10 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     _analysis.get("issues_skipped_unchanged") or 0)
                 totals["issues_pending_budget"] = int(
                     _analysis.get("issues_pending_budget") or 0)
-                totals["analysis_tokens_used"] = int(
-                    _analysis.get("analysis_tokens_used") or 0)
                 totals["issues_failed"] = int(
                     _analysis.get("issues_failed") or 0)
+                totals["analysis_tokens_used"] = int(
+                    _analysis.get("analysis_tokens_used") or 0)
                 if _analysis.get("quota_hit"):
                     totals["quota_hit"] = True
                 _analysis_errors = _analysis.get("errors") or []
@@ -60207,6 +60207,10 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     totals["errors"].extend(hosted_index_item_errors(
                         [str(_e) for _e in _analysis_errors],
                         org_id=org_id, job_id=job_id))
+                elif totals["issues_failed"] > 0:
+                    totals["errors"].append(
+                        f"{totals['issues_failed']} GitHub issue(s) could not "
+                        "be analyzed; re-run indexing to retry")
                 _new_pending = {
                     str(_p.get("repo"))
                     for _p in (_analysis.get("pending_issues") or [])
@@ -60223,6 +60227,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                  analysis_tokens_used=totals["analysis_tokens_used"],
                  issues_failed=totals["issues_failed"],
                  quota_hit=totals["quota_hit"])
+
 
         # The terminal status is DECIDED here (a normal return) and written in
         # the `finally` below, AFTER the single state persist — see that
@@ -60348,8 +60353,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                      issues_skipped_filter=totals["issues_skipped_filter"],
                      issues_skipped_unchanged=totals["issues_skipped_unchanged"],
                      issues_pending_budget=totals["issues_pending_budget"],
-                     analysis_tokens_used=totals["analysis_tokens_used"],
                      issues_failed=totals["issues_failed"],
+                     analysis_tokens_used=totals["analysis_tokens_used"],
                      errors=totals["errors"],
                      error=None)
                 # #1727 Slice 2 (Task 12, T1-P15): re-run the entity-linking

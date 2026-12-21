@@ -27,7 +27,7 @@ from typing import Any
 
 from tortoise import github_map
 from tortoise.ids import content_hash as _content_hash
-from tortoise.quota import QuotaExceededError
+from tortoise.quota import QuotaCheckError, QuotaExceededError, enforce_org_limit
 from tortoise.security import redact_secrets
 
 logger = logging.getLogger(__name__)
@@ -723,10 +723,39 @@ def extract_issue_batch(
         _defer_all()
         return result
 
+    if resolved_org and not limits:
+        try:
+            from tortoise.quota import resolve_org_limits
+            limits = resolve_org_limits(resolved_org)
+        except Exception:
+            logger.warning(
+                "issue analysis limits resolve failed (org=%s); points quota "
+                "will fail closed", resolved_org, exc_info=True)
+            # Carry the org id with no limit keys so enforce_org_limit
+            # reaches its missing-key fail-closed arm instead of skipping.
+            limits = {"org_id": resolved_org}
+
     remaining = _remaining_tokens(resolved_org, limits)
     if remaining is not None and remaining <= 0:
         _defer_all()
         return result
+
+    # #1844/#1911: the document-mode extraction mints non-episodic :Point
+    # nodes, so re-add the points gate the deterministic sync deliberately
+    # does not carry.
+    if resolved_org or limits:
+        try:
+            enforce_org_limit(limits, "points", sdk=sdk)
+        except QuotaExceededError:
+            result["quota_hit"] = True
+            _defer_all()
+            return result
+        except QuotaCheckError:
+            logger.warning(
+                "issue analysis points quota check failed (org=%s); failing "
+                "closed", resolved_org)
+            _defer_all()
+            return result
 
     if resolved_org:
         try:
@@ -773,6 +802,23 @@ def extract_issue_batch(
             result["pending_issues"].extend(
                 _pending_entry(e[0], e[1]) for e in eligible[idx:])
             break
+        if resolved_org or limits:
+            try:
+                enforce_org_limit(limits, "points", sdk=sdk)
+            except QuotaExceededError:
+                result["quota_hit"] = True
+                result["issues_pending_budget"] += total - idx
+                result["pending_issues"].extend(
+                    _pending_entry(e[0], e[1]) for e in eligible[idx:])
+                break
+            except QuotaCheckError:
+                logger.warning(
+                    "issue analysis points quota check failed (org=%s); "
+                    "failing closed", resolved_org)
+                result["issues_pending_budget"] += total - idx
+                result["pending_issues"].extend(
+                    _pending_entry(e[0], e[1]) for e in eligible[idx:])
+                break
         n = github_map._norm_issue(dict(iss))
         number = n.get("number")
         try:
