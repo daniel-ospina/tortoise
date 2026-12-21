@@ -2105,6 +2105,7 @@ def _write_global_credentials(
     older than 1 hour and preserves existing ``signup_token`` / ``device_id`` on
     same-org updates when ``preserve_existing=True``.
     """
+    import contextlib
     import json
     import os
     import time
@@ -2155,9 +2156,14 @@ def _write_global_credentials(
             pass
     tmp_path = home_dir / f"credentials.json.tmp-{uuid.uuid4().hex}"
     fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(json.dumps(config, indent=2) + "\n")
-    os.replace(tmp_path, config_path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(config, indent=2) + "\n")
+        os.replace(tmp_path, config_path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+        raise
     return config_path
 
 
@@ -2175,70 +2181,80 @@ def _cmd_init(args):
     mcp_force = getattr(args, "force", False)
 
     if getattr(args, 'api_key', None):
-        write_global = bool(getattr(args, "global_store", False))
-        config_path = (
-            (Path.home() / ".tortoise" / "credentials.json")
-            if write_global
-            else (Path.cwd() / ".tortoise")
-        )
-        if config_path.exists():
-            existing = _json.loads(config_path.read_text())
-            if existing.get("api_key") == args.api_key:
-                # Already connected — but still honor --write-mcp-config /
-                # --harness and --global so a re-run provisions the MCP file
-                # and/or global vault instead of silently returning (#875 P2, #15816).
-                existing_api_url = (existing.get("api_url")
-                                    or os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co")).rstrip("/")
-                if write_global:
-                    config_path = _write_global_credentials(
-                        args.api_key,
-                        existing_api_url,
-                        org_id=existing.get("org_id"),
-                        org_name=existing.get("org_name"),
-                        preserve_existing=True,
-                    )
-                if write_mcp:
-                    if not harness:
-                        print("--harness required with --write-mcp-config (claude|codex|cursor|pi)", file=sys.stderr)
-                        return 1
-                    rc = _write_mcp_config_file(args.api_key, existing_api_url, harness, mcp_force,
-                                                status_to_stderr=json_mode,
-                                                config_path=config_path)
-                    if rc != 0:
-                        if json_mode:
-                            _emit_json({"status": "error", "error": "mcp_config",
-                                        "message": "Failed to write MCP config (see stderr)."})
-                        return rc
-                if json_mode:
-                    # Full shape — same contract as a fresh connect (#875 P2).
-                    _emit_json({
-                        "status": "connected",
-                        "already_connected": True,
-                        "org_id": existing.get("org_id"),
-                        "api_url": existing_api_url,
-                        "mcp": {
-                            "endpoint": f"{existing_api_url}/mcp/",
-                            "auth_header": "Bearer ${TORTOISE_API_KEY}",
-                            "configs": {
-                                "claude": {"file": ".mcp.json", "config": _harness_mcp_config("claude", args.api_key, existing_api_url)},
-                                "codex": _harness_mcp_config("codex", args.api_key, existing_api_url),
-                                "cursor": {"file": ".mcp.json", "config": _harness_mcp_config("cursor", args.api_key, existing_api_url)},
-                                "pi": {"file": ".mcp.json", "config": _harness_mcp_config("pi", args.api_key, existing_api_url)},
-                            },
+        # #10656 (option c): one writer, one store. `--global` stays accepted
+        # as a backwards-compatible no-op; `<cwd>/.tortoise` remains
+        # read-compatible (precedence unchanged) but is never created here.
+        config_path = Path.home() / ".tortoise" / "credentials.json"
+
+        def _warn_legacy_cwd_store() -> None:
+            cwd_cfg = Path.cwd() / ".tortoise"
+            if not cwd_cfg.is_file():
+                return
+            stream = sys.stderr if json_mode else sys.stdout
+            print(
+                f"⚠️  Legacy config at {cwd_cfg} still shadows the global store "
+                f"for this directory — the new key was written to {config_path}. "
+                "Remove it to use the global key here.",
+                file=stream,
+            )
+
+        existing: dict = {}
+        if config_path.is_file():
+            try:
+                loaded = _json.loads(config_path.read_text())
+                if isinstance(loaded, dict):
+                    existing = loaded
+            except (OSError, ValueError, TypeError, RecursionError):
+                existing = {}
+        if existing.get("api_key") == args.api_key:
+            # Already connected — but still honor --write-mcp-config /
+            # --harness so a re-run provisions the MCP file instead of
+            # silently returning (#875 P2, #15816).
+            existing_api_url = (existing.get("api_url")
+                                or os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co")).rstrip("/")
+            if write_mcp:
+                if not harness:
+                    print("--harness required with --write-mcp-config (claude|codex|cursor|pi)", file=sys.stderr)
+                    return 1
+                rc = _write_mcp_config_file(args.api_key, existing_api_url, harness, mcp_force,
+                                            status_to_stderr=json_mode,
+                                            config_path=config_path)
+                if rc != 0:
+                    if json_mode:
+                        _emit_json({"status": "error", "error": "mcp_config",
+                                    "message": "Failed to write MCP config (see stderr)."})
+                    return rc
+            _warn_legacy_cwd_store()
+            if json_mode:
+                # Full shape — same contract as a fresh connect (#875 P2).
+                _emit_json({
+                    "status": "connected",
+                    "already_connected": True,
+                    "org_id": existing.get("org_id"),
+                    "api_url": existing_api_url,
+                    "mcp": {
+                        "endpoint": f"{existing_api_url}/mcp/",
+                        "auth_header": "Bearer ${TORTOISE_API_KEY}",
+                        "configs": {
+                            "claude": {"file": ".mcp.json", "config": _harness_mcp_config("claude", args.api_key, existing_api_url)},
+                            "codex": _harness_mcp_config("codex", args.api_key, existing_api_url),
+                            "cursor": {"file": ".mcp.json", "config": _harness_mcp_config("cursor", args.api_key, existing_api_url)},
+                            "pi": {"file": ".mcp.json", "config": _harness_mcp_config("pi", args.api_key, existing_api_url)},
                         },
-                        "onboarding_prompt_url": ONBOARDING_PROMPT_URL,
-                        "config_path": str(config_path),
-                        "next_steps": [
-                            "tortoise team keys create",
-                            "tortoise team info",
-                            'tortoise create-point "hello"',
-                        ],
-                    })
-                else:
-                    print("Already connected to Tortoise Cloud with this API key.")
-                return 0
-            if not json_mode:
-                print(f"⚠️  Existing .tortoise config found — overwriting.")  # noqa: F541
+                    },
+                    "onboarding_prompt_url": ONBOARDING_PROMPT_URL,
+                    "config_path": str(config_path),
+                    "next_steps": [
+                        "tortoise team keys create",
+                        "tortoise team info",
+                        'tortoise create-point "hello"',
+                    ],
+                })
+            else:
+                print("Already connected to Tortoise Cloud with this API key.")
+            return 0
+        if existing and not json_mode:
+            print(f"⚠️  Existing config at {config_path} found — overwriting.")
         config = {
             "api_key": args.api_key,
             "api_url": os.environ.get("TORTOISE_API_URL", "https://api.premiselabs.co"),
@@ -2344,16 +2360,23 @@ def _cmd_init(args):
                 _emit_json({"status": "error", "error": fail[0], "message": fail[1], "http_code": fail[2]})
             return 1
 
-        if write_global:
+        try:
             config_path = _write_global_credentials(
                 args.api_key,
                 base_url,
                 org_id=org_id,
                 preserve_existing=True,
             )
-        else:
-            config_path.write_text(_json.dumps(config, indent=2) + "\n")
-            os.chmod(config_path, 0o600)
+        except OSError as e:
+            if json_mode:
+                _emit_json({"status": "error", "error": "config_write",
+                            "message": f"Failed to save credentials: {e}"})
+            else:
+                print(f"❌ Failed to save credentials to {config_path}: {e}", file=sys.stderr)
+                print(f"   Config NOT saved; check permissions on {config_path.parent}.",
+                      file=sys.stderr)
+            return 1
+        _warn_legacy_cwd_store()
 
         if json_mode:
             if fail:
@@ -2401,7 +2424,7 @@ def _cmd_init(args):
 
         print("Connected to Tortoise Cloud (team will be resolved from API key)")
         print(f"Config saved to {config_path}")
-        print("⚠️  .tortoise contains a plaintext API key — do NOT commit this file.")
+        print(f"⚠️  {config_path} contains a plaintext API key — keep it private (mode 0600).")
         print()
         _print_mcp_configs(args.api_key, base_url, harness, config_path)
         print()
@@ -4203,9 +4226,9 @@ def _cmd_config(args) -> int:
     """Report the credential + coordinates this shell would actually use.
 
     THE GAP THIS CLOSES. Tortoise resolves a hosted identity from up to four
-    places — `TORTOISE_API_KEY` (env), `<cwd>/.tortoise` (written by
-    `init --api-key`), and `~/.tortoise/credentials.json` (written by `signup`
-    and `recover`) for the CLI, plus `~/.pi/agent/tortoise-config.json` for the
+    places — `TORTOISE_API_KEY` (env), a legacy `<cwd>/.tortoise`, and
+    `~/.tortoise/credentials.json` (written by `init --api-key`, `signup` and
+    `recover`) for the CLI, plus `~/.pi/agent/tortoise-config.json` for the
     Pi harness seam — and until this verb existed NOTHING reported which one
     won, what org/graph the winner claims, or that the harness reads a
     different file entirely. An operator following the record verbs' own
@@ -5867,9 +5890,9 @@ def _suspended_info(body: str) -> tuple[str, str | None] | None:
 # capture of the same bytes is the other.
 #
 # The printed instruction still WORKS — it resolves the value at use time from the
-# very file this CLI wrote, passed in rather than hard-coded: `init --api-key` saves
-# to `<cwd>/.tortoise` while the global store is `~/.tortoise/credentials.json`, so a
-# hard-coded path would silently export nothing. The bytes on stdout carry no secret.
+# very file this CLI wrote, passed in rather than hard-coded: a legacy `<cwd>/.tortoise`
+# may still shadow `~/.tortoise/credentials.json`, so a hard-coded path would silently
+# export the wrong file. The bytes on stdout carry no secret.
 def _key_resolution_expr(config_path=None) -> str:
     """Shell text that resolves the key AT USE TIME from ``config_path``.
 
@@ -21161,7 +21184,8 @@ def main(argv: list[str] | None = None) -> int:
     init.add_argument("--yes", "-y", action="store_true", help="Skip prompts, auto-index repo")
     init.add_argument("--api-key", dest="api_key", default=None, help="Connect to Tortoise Cloud instead of local Docker")
     init.add_argument("--global", dest="global_store", action="store_true",
-                      help="Save API key to ~/.tortoise/credentials.json (0600) instead of ./.tortoise")
+                      help="Accepted for compatibility; init --api-key always writes "
+                           "~/.tortoise/credentials.json (0600)")
     # #304 hosted-path extras
     init.add_argument("--json", action="store_true", help="Machine-readable JSON output (cloud mode)")
     init.add_argument("--harness", choices=["claude", "codex", "cursor", "pi"], default=None,
