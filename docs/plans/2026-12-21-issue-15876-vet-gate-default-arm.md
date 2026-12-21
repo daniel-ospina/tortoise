@@ -26,7 +26,7 @@ at the PR head).
 Of the five main-red rows #15876's body tables, four are **already green** on `origin/main`
 `a77b873598` when measured with the same carve-out flag and venv:
 
-```
+```console
 TORTOISE_TEST_CARVE_OUT=1 .venv/bin/python -m pytest \
   tests/test_capture_install.py tests/test_mcp_surface_eval.py \
   tests/test_ingest_conformance.py tests/test_claude_plugin_bundle.py \
@@ -115,6 +115,7 @@ reviewer is the review at the PR head, class: code)
 
 **Class:** code
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 the pinned session id masks a real difference between the default and `=0` arms → caught by `assert on["embed_list"] == off["embed_list"]` in part (a) plus the `stats.discarded == 0` / `by_outcome` witnesses
 - R2 the `(b)` candidate is grounded but still dropped by admission (so the VET assertion passes over nothing) → caught by `assert "#4118" in off_names` and `mech["fired"] == 1` / `by_rule[RULE_REFERENCE] == 1`
 - R3 no product behaviour is altered by the fixture edit → caught by the diff touching only `tests/test_vet_gate_5005.py` + this doc; full `tests/test_vet_gate_5005.py` (64 passed)
@@ -122,6 +123,7 @@ reviewer is the review at the PR head, class: code)
 **Threat classes** — (not adversarial)
 
 **Out of scope — must NOT be raised** (note, file, do not chase):
+
 - pre-existing defects outside the diff · style/prose preference with no behaviour change
 - architectures the plan did not propose · incidental test/fixture shape
 
