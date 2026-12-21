@@ -1938,4 +1938,51 @@ describe('MapView', () => {
       expect(group.textContent).toContain('Logged note')
     })
   })
+
+  test('stays on Goals empty state when clicking Goals (0) even if structured decisions exist', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' }],
+          structured_count: 1,
+          logged_notes_count: 0,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-1')) {
+        return jsonResponse({
+          decision: { id: 'd-1', decision_id: 'd-1', title: 'Adopt Canary', status: 'live' },
+          options: [{ option_id: 'o-1', id: 'o-1', title: 'Gradual', status: 'live' }],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-goals-zero-with-dec"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'index', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    // Initial load still auto-opens the structured decision.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Canary' })).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Decisions (1)' }).className).toContain('active')
+
+    // Explicitly clicking Goals (0) shows the Goals empty state instead of bouncing back to Decisions.
+    fireEvent.click(screen.getByRole('button', { name: 'Goals (0)' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Goals (0)' }).className).toContain('active')
+  })
 })

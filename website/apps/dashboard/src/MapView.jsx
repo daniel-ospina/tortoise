@@ -236,6 +236,7 @@ export function MapView({
   const loadSeqRef = useRef(0)
   const historySeqRef = useRef(0)
   const autoSelectedTargetRef = useRef(null)
+  const explicitGoalsViewRef = useRef(false)
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
   const prevRefreshNonceRef = useRef(refreshNonce)
@@ -286,6 +287,7 @@ export function MapView({
   useEffect(() => {
     if (resolvedGraphId !== graphId) {
       autoSelectedTargetRef.current = null
+      explicitGoalsViewRef.current = false
       setGraphId(resolvedGraphId)
     }
   }, [resolvedGraphId, graphId])
@@ -856,7 +858,7 @@ export function MapView({
         setEntityNeighborhood(null)
       } else if (gList.length === 1 && gList[0]?.id) {
         await loadGoalDetail(gList[0].id, { autoSelected: true })
-      } else if (!hasFocusFilters && structuredDecisions.length > 0) {
+      } else if (!hasFocusFilters && !explicitGoalsViewRef.current && structuredDecisions.length > 0) {
         const fallbackDid = structuredDecisions[0]?.decision_id || structuredDecisions[0]?.id || null
         if (fallbackDid) {
           await loadDecisionDetail(fallbackDid, { autoSelected: true })
@@ -1027,6 +1029,7 @@ export function MapView({
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     lastRequestedKeyRef.current = null
     // Clear the previous graph's data/errors synchronously so the next paint
     // never shows its empty state/selectors/canvas (or error banner) under the
@@ -1078,6 +1081,7 @@ export function MapView({
 
   function handleShowAllGoals() {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = true
     lastRequestedKeyRef.current = null
     setMode('goal')
     setSelectedSpineId(null)
@@ -1198,6 +1202,7 @@ export function MapView({
 
   const handleOpenSpine = useCallback((spineId = null) => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     lastRequestedKeyRef.current = null
     setMode('spine')
     setSelectedSpineId(spineId || null)
@@ -1211,6 +1216,7 @@ export function MapView({
 
   const handleOpenWork = useCallback((workId = null) => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     lastRequestedKeyRef.current = null
     setMode('work')
     setSelectedWorkId(workId || null)
@@ -1364,6 +1370,7 @@ export function MapView({
 
   const handleOpenBlueprint = useCallback(() => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('model')
     setSelectedModelKind(null)
     setModelViewPref('blueprint')
@@ -1378,6 +1385,7 @@ export function MapView({
 
   const handleOpenKind = useCallback((slug) => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('model')
     setSelectedModelKind(slug || 'all')
     setModelViewPref('instances')
@@ -1390,6 +1398,7 @@ export function MapView({
 
   const handleOpenAllEntities = useCallback(() => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('model')
     setSelectedModelKind('all')
     setModelViewPref('instances')
@@ -1403,6 +1412,7 @@ export function MapView({
   const handleOpenEntity = useCallback((entityId) => {
     if (!entityId) return
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setNeighborhoodFilters({ limit: 36, neighborKinds: null })
     setMode('entity')
     setSelectedEntityId(entityId)
@@ -1416,6 +1426,7 @@ export function MapView({
   const handleOpenGoal = useCallback((goalId) => {
     if (!goalId) return
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('goal')
     setSelectedGoalId(goalId)
     setSelectedWorkId(null)
@@ -1428,6 +1439,7 @@ export function MapView({
   const handleOpenDecision = useCallback((decisionId) => {
     if (!decisionId) return
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('decision')
     setSelectedDecisionId(decisionId)
     setSelectedGoalId(null)

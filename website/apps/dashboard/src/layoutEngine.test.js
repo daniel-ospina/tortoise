@@ -406,7 +406,7 @@ test('layoutModelInstances and layoutEntityNeighborhood orient parents above foc
 test('layoutModelBlueprint packs multiple disconnected components compactly with behind === 0', () => {
   const kinds = []
   const edges = []
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     const a = `p${i}:alpha`
     const b = `p${i}:beta`
     kinds.push(
@@ -425,8 +425,9 @@ test('layoutModelBlueprint packs multiple disconnected components compactly with
     })
   }
   const layout = layoutModelBlueprint({ kinds, edges, showFeedback: true })
-  assert.equal(layout.nodes.length, 12)
-  assert.ok(layout.width < 1800, `expected compact packed width < 1800, got ${layout.width}`)
+  assert.equal(layout.nodes.length, 16)
+  assert.ok(layout.width <= 1500, `expected compact packed width <= 1500, got ${layout.width}`)
+  assert.ok(new Set(layout.nodes.map((n) => n.y)).size >= 4, 'expected multi-row component wrapping')
   assert.equal(computeLayoutMetrics(layout).behind, 0)
 })
 

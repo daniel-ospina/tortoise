@@ -2516,15 +2516,29 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
   test('SpatialEdges omits upward glyph on structural edges while keeping it on epistemic support edges', () => {
     const edges = [
       {
-        id: 'e-struct',
+        id: 'e-flow',
         from_id: 'a',
         to_id: 'b',
-        display_label: 'Includes',
-        visual_role: 'containment',
-        edge_class: 'structural',
+        display_label: 'Implements',
+        visual_role: 'flow',
+        tone: 'ok',
+        edge_kind: 'structural',
         d: 'M 0 0 L 100 100',
         pillX: 50,
         pillY: 50,
+        mitigations: [],
+      },
+      {
+        id: 'e-contain',
+        from_id: 'a',
+        to_id: 'b2',
+        display_label: 'Includes',
+        visual_role: 'containment',
+        tone: 'cyan',
+        edge_kind: 'structural',
+        d: 'M 0 0 L 100 120',
+        pillX: 60,
+        pillY: 60,
         mitigations: [],
       },
       {
@@ -2541,9 +2555,11 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
       },
     ]
     const { container } = render(<SpatialEdges edges={edges} overlay width={400} height={200} />)
-    const structBtn = container.querySelector('button[title="Includes"]')
+    const flowBtn = container.querySelector('button[title="Implements"]')
+    const containBtn = container.querySelector('button[title="Includes"]')
     const epBtn = container.querySelector('button[title="Supports"]')
-    expect(structBtn.querySelector('svg')).toBeNull()
+    expect(flowBtn.querySelector('svg')).toBeNull()
+    expect(containBtn.querySelector('svg')).toBeNull()
     expect(epBtn.querySelector('svg')).not.toBeNull()
   })
 

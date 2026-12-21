@@ -355,16 +355,18 @@ def fetch_node_grounding(
     has_scope = visibility is not None or vis_set is not None
     meta_rows = proj.g.ro_query(
         "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
-        "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false) "
+        "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false), labels(n) "
         "LIMIT 1",
         params={"nid": node_id},
     ).result_set
     last_active: str | None = None
     locked_in = False
+    node_labels: set[str] = set()
     if meta_rows:
-        created, updated, is_locked = meta_rows[0]
+        created, updated, is_locked, raw_lbls = meta_rows[0]
         last_active = str(updated or created) if (updated or created) else None
         locked_in = bool(is_locked)
+        node_labels = set(raw_lbls or ())
 
     sources = fetch_node_sources(
         proj, node_id, visibility=visibility, vis_set=vis_set
@@ -423,58 +425,59 @@ def fetch_node_grounding(
             neighbor_kinds.add(sorted(lbl_set)[0])
 
     # Decision Events often link to Goals through their options (2 hops) rather than directly.
-    dec_goal_rows = proj.g.ro_query(
-        "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[r:addresses|hasPart]->(g:Object) "
-        "WHERE coalesce(d.id, d.eventId) = $nid "
-        "AND coalesce(opt.is_operator, false) = false "
-        "AND coalesce(opt.outdated, false) = false "
-        "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-        "AND coalesce(r.direction, '->') <> '-' "
-        "AND coalesce(g.outdated, false) = false "
-        "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-        "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
-        "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
-        "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, null AS op_id, g.id AS gid "
-        "UNION "
-        "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[r:IMPL]->(g:Object) "
-        "WHERE coalesce(d.id, d.eventId) = $nid "
-        "AND r.label IN ['addresses', 'hasPart'] "
-        "AND coalesce(opt.is_operator, false) = false "
-        "AND coalesce(opt.outdated, false) = false "
-        "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-        "AND coalesce(r.direction, '->') <> '-' "
-        "AND coalesce(g.outdated, false) = false "
-        "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-        "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
-        "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
-        "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, null AS op_id, g.id AS gid "
-        "UNION "
-        "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(g:Object) "
-        "WHERE coalesce(d.id, d.eventId) = $nid "
-        "AND coalesce(opt.is_operator, false) = false "
-        "AND coalesce(opt.outdated, false) = false "
-        "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-        "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-        "AND coalesce(op.direction, r.direction, '->') <> '-' "
-        "AND r.idx >= 1 "
-        "AND coalesce(op.label, r.label, type(r)) IN ['addresses', 'hasPart'] "
-        "AND coalesce(g.outdated, false) = false "
-        "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-        "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
-        "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
-        "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id, g.id AS gid",
-        params={"nid": node_id},
-    ).result_set
-    for oid, op_id, gid in dec_goal_rows:
-        if not gid:
-            continue
-        if has_scope and (
-            not _is_visible_to_caller(str(oid or ""), visibility=visibility, vis_set=vis_set)
-            or (op_id and not _is_visible_to_caller(str(op_id), visibility=visibility, vis_set=vis_set))
-            or not _is_visible_to_caller(str(gid), visibility=visibility, vis_set=vis_set)
-        ):
-            continue
-        seen_goal_ids.add(str(gid))
+    if "Event" in node_labels:
+        dec_goal_rows = proj.g.ro_query(
+            "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[r:addresses|hasPart]->(g:Object) "
+            "WHERE coalesce(d.id, d.eventId) = $nid "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "AND coalesce(g.outdated, false) = false "
+            "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
+            "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
+            "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
+            "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, null AS op_id, g.id AS gid "
+            "UNION "
+            "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[r:IMPL]->(g:Object) "
+            "WHERE coalesce(d.id, d.eventId) = $nid "
+            "AND r.label IN ['addresses', 'hasPart'] "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
+            "AND coalesce(r.direction, '->') <> '-' "
+            "AND coalesce(g.outdated, false) = false "
+            "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
+            "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
+            "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
+            "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, null AS op_id, g.id AS gid "
+            "UNION "
+            "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(g:Object) "
+            "WHERE coalesce(d.id, d.eventId) = $nid "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
+            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+            "AND coalesce(op.direction, r.direction, '->') <> '-' "
+            "AND r.idx >= 1 "
+            "AND coalesce(op.label, r.label, type(r)) IN ['addresses', 'hasPart'] "
+            "AND coalesce(g.outdated, false) = false "
+            "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
+            "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
+            "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
+            "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id, g.id AS gid",
+            params={"nid": node_id},
+        ).result_set
+        for oid, op_id, gid in dec_goal_rows:
+            if not gid:
+                continue
+            if has_scope and (
+                not _is_visible_to_caller(str(oid or ""), visibility=visibility, vis_set=vis_set)
+                or (op_id and not _is_visible_to_caller(str(op_id), visibility=visibility, vis_set=vis_set))
+                or not _is_visible_to_caller(str(gid), visibility=visibility, vis_set=vis_set)
+            ):
+                continue
+            seen_goal_ids.add(str(gid))
 
     grounding = compute_structural_grounding(
         sources=sources,

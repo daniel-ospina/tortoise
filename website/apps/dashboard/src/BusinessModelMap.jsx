@@ -898,28 +898,29 @@ export function BusinessModelMap({
 
         <div className="sm-pill-group">
           {(viewType === 'blueprint' || viewType === 'instances') && availableFamilies.length > 1 && (
-            <div className="sm-pill-group" role="group" aria-label="Filter by family">
-              <button
-                type="button"
-                className={`sm-chip-btn sm-btn-xs ${familyFilter === 'all' ? 'active' : ''}`}
-                onClick={() => setFamilyFilter('all')}
-              >
-                All
-              </button>
-              {availableFamilies.map((fam) => (
+            <>
+              <div className="sm-pill-group" role="group" aria-label="Filter by family">
                 <button
-                  key={fam}
                   type="button"
-                  className={`sm-chip-btn sm-btn-xs ${familyFilter === fam ? 'active' : ''}`}
-                  onClick={() => setFamilyFilter(fam)}
+                  className={`sm-chip-btn sm-btn-xs ${familyFilter === 'all' ? 'active' : ''}`}
+                  onClick={() => setFamilyFilter('all')}
                 >
-                  {familyLabelForKey(fam)}
+                  All
                 </button>
-              ))}
-            </div>
+                {availableFamilies.map((fam) => (
+                  <button
+                    key={fam}
+                    type="button"
+                    className={`sm-chip-btn sm-btn-xs ${familyFilter === fam ? 'active' : ''}`}
+                    onClick={() => setFamilyFilter(fam)}
+                  >
+                    {familyLabelForKey(fam)}
+                  </button>
+                ))}
+              </div>
+              <span className="sm-toolbar-divider" aria-hidden="true" />
+            </>
           )}
-
-          <span className="sm-toolbar-divider" aria-hidden="true" />
 
           <div className="sm-pill-group" role="group" aria-label="Display options">
             <button

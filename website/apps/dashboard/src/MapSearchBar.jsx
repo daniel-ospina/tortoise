@@ -59,6 +59,12 @@ function resolveGroupForSearchItem(item) {
   return 'Notes & Activity'
 }
 
+function hasDecisionClassMetadata(d) {
+  return Boolean(
+    d && (d.decision_class !== undefined || d.structured !== undefined || typeof d.option_count === 'number'),
+  )
+}
+
 function isLoggedNoteDecision(d) {
   if (!d) return false
   if (d.decision_class === 'logged_note') return true
@@ -175,7 +181,10 @@ function buildSearchGroups({ query, serverItems, goals, decisions, blueprintKind
           : 'entity'
     const matchedDecision = actionType === 'decision' ? decisionById.get(String(id)) : null
     const isLoggedNote =
-      actionType === 'decision' && (isLoggedNoteDecision(item) || isLoggedNoteDecision(matchedDecision))
+      actionType === 'decision'
+      && (hasDecisionClassMetadata(item)
+        ? isLoggedNoteDecision(item)
+        : isLoggedNoteDecision(matchedDecision))
     pushUnique(groupName, {
       key: `${actionType}:${id}`,
       fullTitle,
