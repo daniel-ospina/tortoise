@@ -60010,6 +60010,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
             {"repo": _repo, "number": _num, "attempts": total_attempts})
     analysis_pending = list(totals["analysis_pending"])
     analysis_issues: list[dict] = []
+    analysis_completed = False
     analysis_enabled, analysis_window_mode, analysis_window_days = (
         _issue_analysis_settings(state))
 
@@ -60287,6 +60288,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 _logger.warning(
                     "issue impact analysis failed (team=%s): %s",
                     org_id, _analysis_exc)
+                totals["errors"].extend(hosted_index_item_errors(
+                    [f"issue impact analysis: {_analysis_exc}"],
+                    org_id=org_id, job_id=job_id))
                 _analysis = None
             _prev_attempts = {
                 (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
@@ -60389,6 +60393,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         # The terminal status is DECIDED here (a normal return) and written in
         # the `finally` below, AFTER the single state persist — see that
         # block's comment for the ordering and the exit coverage.
+        analysis_completed = True
         terminal_status = "completed"
     except GitHubFetchError as e:
         _retain_walked_analysis_issues()
@@ -60429,6 +60434,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         terminal_error = hosted_job_failure(
             "index_job_unexpected", e, org_id=org_id, job_id=job_id)
     finally:
+        if not analysis_completed:
+            _retain_walked_analysis_issues()
         # ── #4709: THE single state persist, then the terminal status. ──
         #
         # Persisting BEFORE the status write makes `completed` AND `failed`
