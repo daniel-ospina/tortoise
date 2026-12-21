@@ -1230,8 +1230,8 @@ INGEST_PROMOTION_POLICIES = ("gated", "auto")
 # deploy-time decision is which key is present; a key is only ever sent to the
 # provider that issued it, #329). Mirrors ingest._PROVIDERS; venice is LAST (#8133).
 _SESSION_LLM_PROVIDER_PRIORITY = (
-    "fireworks", "together", "openrouter", "deepseek", "openai",
-    "gemini", "venice")
+    "openrouter", "deepseek", "openai", "gemini", "venice",
+    "fireworks", "together")
 
 # Default model per provider when TORTOISE_SESSION_LLM_MODEL is unset — a
 # deploy-time product decision; cheap-tier defaults matching analyze.py

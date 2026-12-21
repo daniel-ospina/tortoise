@@ -1277,18 +1277,32 @@ jobs:
           # exists. Unset on both → the per-provider default (deepseek-flash)
           # applies at runtime.
           #
-          # #4259 review: the versioned default NAMES a provider, so it requires
-          # that provider's key. Removing OPENROUTER_API_KEY while another
-          # provider key is set would leave the override pointing at a provider
-          # the app is no longer configured for (sdk raises on the mismatch), so
-          # warn here rather than let the deploy ship that state silently.
-          if [ -z "$OPENROUTER_API_KEY" ] && [ -n "$TORTOISE_SESSION_LLM_MODEL" ]; then
-            echo "::notice::TORTOISE_SESSION_LLM_MODEL comes from a GitHub secret — the key it names must be configured"
-          elif [ -z "$TORTOISE_SESSION_LLM_MODEL" ] && [ -z "$OPENROUTER_API_KEY" ]; then
-            echo "::warning::TORTOISE_SESSION_LLM_MODEL is the versioned openrouter default but OPENROUTER_API_KEY is not set on GitHub — session-capture extraction will fail until that key is configured or the model override is changed (docs/infra-runbook.md §4.6)"
+          # #4259 review / #16265: the versioned default NAMES a provider, so
+          # it must match the provider sdk will actually select (priority:
+          # openrouter > deepseek > openai > gemini > venice > fireworks >
+          # together). A mismatch makes sdk raise ValueError and every capture
+          # 500/503. Pick the default for the first configured provider; with no
+          # provider key at all keep the historical openrouter constant (the
+          # earlier warn-only gate still reports the missing key).
+          if [ -n "$TORTOISE_SESSION_LLM_MODEL" ] && [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::notice::TORTOISE_SESSION_LLM_MODEL comes from a GitHub secret — the provider it names must have a key configured"
           fi
           if [ -n "$TORTOISE_SESSION_LLM_MODEL" ]; then
             ARGS+=(TORTOISE_SESSION_LLM_MODEL="$TORTOISE_SESSION_LLM_MODEL")
+          elif [ -n "$OPENROUTER_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=openrouter:google/gemini-2.5-flash)
+          elif [ -n "$DEEPSEEK_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=deepseek:deepseek-flash)
+          elif [ -n "$OPENAI_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=openai:gpt-4o-mini)
+          elif [ -n "$GEMINI_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=gemini:gemini-2.0-flash)
+          elif [ -n "$VENICE_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=venice:deepseek-v4-flash)
+          elif [ -n "$FIREWORKS_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=fireworks:accounts/fireworks/models/deepseek-v4p1-flash)
+          elif [ -n "$TOGETHER_API_KEY" ]; then
+            ARGS+=(TORTOISE_SESSION_LLM_MODEL=together:deepseek-ai/DeepSeek-V4.1-Flash)
           else
             ARGS+=(TORTOISE_SESSION_LLM_MODEL=openrouter:google/gemini-2.5-flash)
           fi

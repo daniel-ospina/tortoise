@@ -52,6 +52,8 @@ MANAGED = (
     "VENICE_API_KEY",
     "OPENAI_API_KEY",
     "GEMINI_API_KEY",
+    "FIREWORKS_API_KEY",
+    "TOGETHER_API_KEY",
 )
 
 # Obviously-fake fixture key values (never real material).

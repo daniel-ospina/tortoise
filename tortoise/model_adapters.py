@@ -436,7 +436,26 @@ def _western_flash_wire_id(model_id: str, *, env_var: str, default: str) -> str:
         return override
     if _runs_non_thinking(model_id):
         return default
+    # Never leak an OpenRouter-shaped ``family/model`` id to a Western provider
+    # for a non-flash spec (it 404s and 404 is fatal). Strip only the canonical
+    # ``deepseek/`` family prefix; provider-native slugs pass through unchanged.
+    # The pool builder excludes Western lanes for non-flash specs unless the
+    # provider's env override names a slug it serves (#16265 review).
+    if model_id.startswith("deepseek/"):
+        return model_id.split("/", 1)[1]
     return model_id
+
+
+def _western_override_env(provider: str) -> str:
+    return "TORTOISE_FIREWORKS_MODEL" if provider == "fireworks" else "TORTOISE_TOGETHER_MODEL"
+
+
+def _western_can_serve(provider: str, model_id: str) -> bool:
+    """True when a Western lane can be wired for ``model_id``: the flash family
+    (its documented default slug) or an explicit snapshot override."""
+    if os.environ.get(_western_override_env(provider), "").strip():
+        return True
+    return _runs_non_thinking(model_id)
 
 
 class FireworksModel(OpenRouterModel):
@@ -1272,8 +1291,14 @@ def resolve_reader_provider(model_id: str) -> tuple[str | None, list[str]]:
     # every other family fails LOUD at build time naming the key it needs.
     if "deepseek-direct" in servable and not any(keyed.values()):
         return (None, ["openrouter"])
+    # Only name providers the ASK lane can actually select: _SPEC_FAMILY_PROVIDERS
+    # is the capability map (which now includes the Western extraction lanes),
+    # while _ASK_PROVIDERS is this lane's policy set. Naming a registered but
+    # unroutable provider here would tell an operator to set a key that still
+    # raises the enum refusal (#16265 review).
     missing = sorted({_PROVIDER_KEY_ENV.get(p, f"{p} (no key env var)")
-                      for p in servable if not keyed.get(p, False)})
+                      for p in servable
+                      if p in _ASK_PROVIDERS and not keyed.get(p, False)})
     raise ValueError(
         f"no configured provider can serve {model_id!r}: the "
         f"{', '.join(sorted(servable))} lane(s) need "
@@ -1292,10 +1317,25 @@ def _build_routing_model(model_id: str, pool_names: list[str], *,
     gate (``_runs_non_thinking``) is applied inside ``_build_single`` on top of
     it, so the two are independent and a v4-pro extraction keeps its default.
     """
+    # Western lanes publish provider-specific DeepSeek flash slugs, so a
+    # non-flash canonical spec must not leak to them (it 404s and 404 is fatal,
+    # preventing failover). Keep them in the pool only for the flash family or
+    # when the provider's snapshot env override explicitly tunes its wire id.
+    usable_names = [
+        p for p in pool_names
+        if p not in ("fireworks", "together") or _western_can_serve(p, model_id)
+    ]
+    if not usable_names:
+        openrouter_key = _PROVIDER_KEY_ENV.get("openrouter") or "an OpenRouter key"
+        raise ValueError(
+            f"model spec {model_id!r} is not a Western flash-family model and "
+            "no other configured provider can serve it — set "
+            "TORTOISE_FIREWORKS_MODEL / TORTOISE_TOGETHER_MODEL to a snapshot "
+            f"slug the provider serves, or configure {openrouter_key}")
     providers = [_build_single(p, model_id, max_tokens=max_tokens,
                                temperature=temperature, json_mode=json_mode,
                                suppress_reasoning=suppress_reasoning)
-                 for p in pool_names]
+                 for p in usable_names]
     # Pilot #1549: 3+ configured providers → the rotating pool (spread the
     # sustained load + redundancy); 1-2 → the existing RoutingModel semantics.
     if len(providers) >= 3:

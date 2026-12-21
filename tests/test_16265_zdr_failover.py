@@ -324,6 +324,39 @@ def test_explicit_western_provider_orders_chain_without_legacy_lanes(monkeypatch
         "together", ["together", "fireworks", "openrouter"])
 
 
+def test_non_flash_spec_does_not_leak_openrouter_id_to_western_lanes(monkeypatch):
+    monkeypatch.setenv("FIREWORKS_API_KEY", "fw")
+    monkeypatch.setenv("TOGETHER_API_KEY", "tg")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or")
+    model = build_extractor_model("deepseek/deepseek-v4-pro")
+    assert isinstance(model, RoutingModel)
+    assert model.primary.provider == "openrouter"
+    assert model.primary.id == "deepseek/deepseek-v4-pro"
+    assert model.fallback is None and model.tertiary is None
+
+    # A Western-only deployment cannot serve a non-flash spec unless the
+    # snapshot override names a slug the provider serves — fail loud at build,
+    # never send an OpenRouter id that 404s fatally at call time.
+    monkeypatch.delenv("OPENROUTER_API_KEY")
+    with pytest.raises(ValueError, match="TORTOISE_FIREWORKS_MODEL"):
+        build_extractor_model("deepseek/deepseek-v4-pro")
+    monkeypatch.setenv("TORTOISE_FIREWORKS_MODEL", "accounts/fireworks/models/pro-x")
+    tuned = build_extractor_model("deepseek/deepseek-v4-pro")
+    assert tuned.primary.id == "accounts/fireworks/models/pro-x"
+
+
+def test_ask_lane_error_names_only_ask_routable_providers(monkeypatch):
+    # VENICE is an ask provider, but cannot serve qwen; its key must not be
+    # named as missing and Western keys (not in the ask enum) must not either.
+    monkeypatch.setenv("VENICE_API_KEY", "vz")
+    monkeypatch.setenv("FIREWORKS_API_KEY", "fw")
+    with pytest.raises(ValueError, match="OPENROUTER_API_KEY") as exc:
+        from tortoise.model_adapters import resolve_reader_provider
+        resolve_reader_provider("qwen/qwen3.8-max")
+    assert "FIREWORKS_API_KEY" not in str(exc.value)
+    assert "TOGETHER_API_KEY" not in str(exc.value)
+
+
 def test_legacy_providers_keep_existing_resolution_and_rotation(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "ds")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or")
@@ -355,8 +388,9 @@ def test_registry_and_deploy_provenance_lockstep():
 
     assert ingest._PROVIDERS["fireworks"][1] == "FIREWORKS_API_KEY"
     assert ingest._PROVIDERS["together"][1] == "TOGETHER_API_KEY"
-    assert sdk._SESSION_LLM_PROVIDER_PRIORITY[:3] == (
-        "fireworks", "together", "openrouter")
+    assert sdk._SESSION_LLM_PROVIDER_PRIORITY == (
+        "openrouter", "deepseek", "openai", "gemini", "venice",
+        "fireworks", "together")
     assert sdk._SESSION_LLM_DEFAULT_MODELS["fireworks"] == FW_MODEL
     assert sdk._SESSION_LLM_DEFAULT_MODELS["together"] == TG_MODEL
 
@@ -384,3 +418,8 @@ def test_registry_and_deploy_provenance_lockstep():
     )
     assert 'TORTOISE_OPENROUTER_ZDR = "1"' in fly
     assert 'allow_fallbacks' in fly
+    # The versioned session model default follows the same priority order as
+    # sdk._SESSION_LLM_PROVIDER_PRIORITY, so setting a Western-only key cannot
+    # ship an openrouter-prefixed override that makes sdk raise.
+    assert "TORTOISE_SESSION_LLM_MODEL=fireworks:accounts/fireworks/models/deepseek-v4p1-flash" in workflow
+    assert "TORTOISE_SESSION_LLM_MODEL=together:deepseek-ai/DeepSeek-V4.1-Flash" in workflow
