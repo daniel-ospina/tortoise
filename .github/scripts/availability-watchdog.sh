@@ -1420,10 +1420,12 @@ STATE_FIRST_FAILURE_TS=""
 # SERVER-SIDE `created_at` (the same unforgeable timestamp the restart window is
 # clamped to). It is deliberately SEPARATE from STATE_FIRST_FAILURE_TS: the two
 # legs need different anchors. The RESTART leg must not act before
-# SUSTAINED_DOWN_MINUTES of CONTINUOUS failure, so it uses the resettable
-# first_failure_ts. The ESCALATION leg exists to remove #3887's incident that
-# never reaches a human, so it must NOT be zeroed by the stale-clock reset and
-# must NOT be muted by a forged future first_failure_ts — both of which
+# SUSTAINED_DOWN_MINUTES of CONTINUOUS failure, so it uses first_failure_ts —
+# PRESERVED across a delayed cadence (#10739) and reset only on an explicit
+# recovery transition (state_reason=reopened) or an unknown prior run. The
+# ESCALATION leg exists to remove #3887's incident that never reaches a human,
+# so it must NOT be zeroed by that explicit reset (or by a stale-clock reset)
+# and must NOT be muted by a forged future first_failure_ts — both of which
 # first_failure_ts can be, and created_at cannot. Empty means "main() did not
 # resolve one": decide_escalation then falls back to STATE_FIRST_FAILURE_TS, so
 # the pure unit seam keeps working unchanged.
@@ -2192,19 +2194,29 @@ main() {
           exit 1
         fi
         parse_state "$body_loop"
-        # Explicit recovery transition: clear a consumed reopen marker so a
-        # later human reopen resets the sustained clock again. Merge the body
-        # rewrite into the close PATCH (one write, atomic with the close).
+        # STAMP THE RECOVERY INTO THE BODY BEFORE THE CLOSE (write-then-act):
+        # clear a consumed reopen marker so a later human reopen resets again,
+        # AND reset the sustained window / counter / last failing run so a close
+        # PATCH that fails leaves an OPEN incident that can never authorise an
+        # instant restart on the next delayed DOWN run (the STALE_RESET re-arm
+        # #10739 removed). Without this a failed close after recovery kept the
+        # old first_failure_ts/down_runs and the preserved-clock branch would
+        # restart production on the first failing probe of the next outage.
         local close_body_loop=""
-        if [ "$STATE_REOPEN_TS" != "0" ]; then
-          STATE_REOPEN_TS="0"
-          close_body_loop="$(printf '%s' "$body_loop" | sed -E 's/reopen_ts=[0-9]*/reopen_ts=0/')"
+        close_body_loop="$(printf '%s' "$body_loop" | sed -E \
+          -e 's/(<!-- watchdog-state[^>]*first_failure_ts=)[0-9]+/\1'"$now"'/' \
+          -e 's/(<!-- watchdog-state[^>]*down_runs=)[0-9]+/\1'"0"'/' \
+          -e 's/(<!-- watchdog-state[^>]*last_down_ts=)[0-9]+/\1'"0"'/' \
+          -e 's/(<!-- watchdog-state[^>]*reopen_ts=)[0-9]+/\1'"0"'/')"
+        if ! update_issue_body "$n_loop" "$close_body_loop"; then
+          fail "could not record the recovery of #${n_loop} — failing the run; a stale open incident can authorise a restart later"
+          exit 1
         fi
         # CLOSE FIRST, comment second: a persistently failing close PATCH must
         # not re-post "Recovered" on every run (the UP path has no throttle
         # stamp — the closed incident itself is what ends the repetition).
-        if ! close_issue "$n_loop" "$close_body_loop"; then
-          fail "could not close #${n_loop} — failing the run; a stale open incident can authorise a restart later"
+        if ! close_issue "$n_loop"; then
+          fail "could not close #${n_loop} — failing the run; the recovery is recorded in the body but a stale open incident must still be closed"
           exit 1
         fi
         if ! comment_issue "$n_loop" "✅ **Recovered** — the availability probe at \`$(redact_url "$PROBE_URL")\` answered HTTP ${PROBE_CODE} at $(fmt_iso "$now").

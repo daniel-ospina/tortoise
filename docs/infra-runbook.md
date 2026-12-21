@@ -3859,15 +3859,19 @@ tracked as **#5798**.
     service that was answering UP moments ago is what the restart gate exists to
     bound, so the flap advances nothing. The wall-clock leg is not moved here
     either: it is anchored on the incident's server-side `created_at`.
-  - **Why `last_down_ts` is not advanced either — the same hazard, wall-clock
-    axis.** `last_down_ts` is the staleness input that decides whether
-    `STATE_FIRST_FAILURE_TS` (the restart window's START) is reset to `now`: the
-    reset fires only once the gap since the last recorded failing run exceeds
-    `STALE_RESET_MINUTES`. Stamping `last_down_ts` from a flap would hold the
-    restart window open across a run in which the service answered UP — arming
-    (or keeping armed) a restart in the wall-clock dimension, exactly what the
-    shared-counter argument forbids in the run-count dimension. So a flap
-    advances neither.
+  - **Why `last_down_ts` is not advanced either — the wall-clock twin.** A
+    flap's first probe answered UP, so it did not observe a failing run.
+    `last_down_ts` records the last run that DID observe failure: it is the
+    input the delayed-cadence check compares against `STALE_RESET_MINUTES`
+    (#10739), so stamping it from a flap would record an UP-answering run as a
+    failing one — exactly what the shared-counter argument forbids in the
+    run-count dimension. (Under the old gap-reset rule, stamping it from a flap
+    also held the restart window open; under #10739 a gap larger than
+    `STALE_RESET_MINUTES` on an open, non-reopened incident **preserves** the
+    window instead of resetting it, and a stale or flapping incident is kept
+    from authorising an instant restart by the server-side `created_at` clamp
+    and the `SUSTAINED_MIN_RUNS` observed-run floor.) So a flap advances neither
+    `down_runs` nor `last_down_ts`.
   - **Why a page is not sent — scope, not impossibility.** Because
     `decide_escalation` is a pure function of **persisted** state, a page IS
     reachable from here without moving anything: when an incident has already
