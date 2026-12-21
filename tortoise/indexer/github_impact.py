@@ -922,20 +922,18 @@ def extract_issue_batch(
             tout = int(completion_tokens or 0)
             tokens_used += tin + tout
             if _org:
-                try:
-                    from tortoise.metering import record_capture_usage
-                    record_capture_usage(
-                        _org,
-                        calls=1,
-                        cost_usd=float(
-                            getattr(model, "last_cost_usd", 0.0) or 0.0),
-                        tokens_in=tin,
-                        tokens_out=tout,
-                    )
-                except Exception:
-                    logger.warning(
-                        "issue analysis usage metering failed (org=%s)",
-                        _org, exc_info=True)
+                # Let a metering failure propagate into DocumentBudget: it
+                # marks the spend unmeasured and fails closed before graph
+                # writes (no ledger / write divergence; #3825/#3981).
+                from tortoise.metering import record_capture_usage
+                record_capture_usage(
+                    _org,
+                    calls=1,
+                    cost_usd=float(
+                        getattr(model, "last_cost_usd", 0.0) or 0.0),
+                    tokens_in=tin,
+                    tokens_out=tout,
+                )
 
         kwargs: dict[str, Any] = {
             "master": master,

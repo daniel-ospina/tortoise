@@ -452,6 +452,26 @@ def test_budget_exhaustion_and_metering_fail_soft(impact_sdk, monkeypatch):
     assert zero_allowance["issues_pending_budget"] == 1, zero_allowance
 
 
+def test_metering_failure_fails_closed_before_writes(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    import tortoise.metering as metering
+
+    def _broken(*_a, **_k):
+        raise RuntimeError("metering window unresolvable")
+
+    monkeypatch.setattr(metering, "record_capture_usage", _broken)
+    res = gi.extract_issue_batch(
+        sdk, [_issue(1)], repo="acme/repo1", org_id=org_id, limits={})
+    assert res["issues_analyzed"] == 0, res
+    assert res["issues_pending_budget"] == 1, res
+    assert sdk._get_proj().g.ro_query(
+        "MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
+
+
 def test_no_key_and_cohort_cap_fail_closed_without_spending(
         impact_sdk, monkeypatch):
     sdk, org_id = impact_sdk
