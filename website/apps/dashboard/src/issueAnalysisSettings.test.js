@@ -1,0 +1,316 @@
+// issueAnalysisSettings.test.js — #1843 Slice 2b.
+//
+// Pure unit coverage for the GitHub issue analysis settings helper, plus an
+// executed check of the main.jsx persistence handler (retry-after-failure and
+// no optimistic lock) and source pins for the team-scoped hydration/reset.
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import {
+  ISSUE_ANALYSIS_DEFAULT_SETTINGS,
+  ISSUE_ANALYSIS_WINDOW_CHOICES,
+  applyWindowChoice,
+  clampWindowDays,
+  hydrateIssueAnalysisSettings,
+  jobAnalysisSummary,
+  jobAnalysisSummaryLine,
+  normalizeIssueAnalysisSettings,
+  parseWindowDaysInput,
+  serializeIssueAnalysisSettings,
+  windowChoiceFor,
+} from './issueAnalysisSettings.js'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const mainJsx = readFileSync(join(here, 'main.jsx'), 'utf8')
+
+test('#1843: hydration defaults absence to enabled/days/90 and reads valid wire fields', () => {
+  assert.deepEqual(hydrateIssueAnalysisSettings(undefined), ISSUE_ANALYSIS_DEFAULT_SETTINGS)
+  assert.deepEqual(hydrateIssueAnalysisSettings({}), ISSUE_ANALYSIS_DEFAULT_SETTINGS)
+  assert.deepEqual(hydrateIssueAnalysisSettings({
+    github_issues_analysis_enabled: false,
+    github_issues_analysis_window_mode: 'lifetime',
+    github_issues_analysis_window_days: 30,
+  }), { enabled: false, windowMode: 'lifetime', windowDays: 30 })
+  // internal shape round-trips too
+  assert.deepEqual(normalizeIssueAnalysisSettings({
+    enabled: true, windowMode: 'days', windowDays: 3650,
+  }), { enabled: true, windowMode: 'days', windowDays: 3650 })
+})
+
+test('#1843: normalization is strict (boolean enabled, days/lifetime, integer days clamped 1..3650)', () => {
+  assert.equal(normalizeIssueAnalysisSettings({ enabled: 'yes' }).enabled, true)
+  assert.equal(normalizeIssueAnalysisSettings({ enabled: 1 }).enabled, true)
+  assert.equal(normalizeIssueAnalysisSettings({ enabled: false }).enabled, false)
+  assert.equal(normalizeIssueAnalysisSettings({ windowMode: 'weeks' }).windowMode, 'days')
+  assert.equal(normalizeIssueAnalysisSettings({ windowMode: 7 }).windowMode, 'days')
+  assert.equal(normalizeIssueAnalysisSettings({ windowMode: 'lifetime' }).windowMode, 'lifetime')
+  assert.equal(normalizeIssueAnalysisSettings({ windowDays: 0 }).windowDays, 1)
+  assert.equal(normalizeIssueAnalysisSettings({ windowDays: -5 }).windowDays, 1)
+  assert.equal(normalizeIssueAnalysisSettings({ windowDays: 3651 }).windowDays, 3650)
+  assert.equal(normalizeIssueAnalysisSettings({ windowDays: 30.5 }).windowDays, 90)
+  assert.equal(normalizeIssueAnalysisSettings({ windowDays: '30' }).windowDays, 90)
+  assert.equal(normalizeIssueAnalysisSettings({ windowDays: true }).windowDays, 90)
+  assert.equal(clampWindowDays('30'), null)
+  assert.equal(clampWindowDays(30), 30)
+})
+
+test('#1843: custom-days input parser accepts integer strings/numbers and clamps out-of-range', () => {
+  assert.equal(parseWindowDaysInput('30'), 30)
+  assert.equal(parseWindowDaysInput(30), 30)
+  assert.equal(parseWindowDaysInput(' 30 '), 30)
+  assert.equal(parseWindowDaysInput('0'), 1)
+  assert.equal(parseWindowDaysInput('-5'), 1)
+  assert.equal(parseWindowDaysInput('4000'), 3650)
+  assert.equal(parseWindowDaysInput(''), null)
+  assert.equal(parseWindowDaysInput('30.5'), null)
+  assert.equal(parseWindowDaysInput('abc'), null)
+  assert.equal(parseWindowDaysInput(true), null)
+})
+
+test('#1843: serialization emits exactly the three wire fields with normalized values', () => {
+  const wire = serializeIssueAnalysisSettings({ enabled: false, windowMode: 'days', windowDays: 5000 })
+  assert.deepEqual(wire, {
+    github_issues_analysis_enabled: false,
+    github_issues_analysis_window_mode: 'days',
+    github_issues_analysis_window_days: 3650,
+  })
+  assert.deepEqual(Object.keys(wire).sort(), [
+    'github_issues_analysis_enabled',
+    'github_issues_analysis_window_days',
+    'github_issues_analysis_window_mode',
+  ])
+})
+
+test('#1843: lookback choice derivation and transitions preserve days across lifetime', () => {
+  const base = normalizeIssueAnalysisSettings({ enabled: true, windowMode: 'days', windowDays: 90 })
+  assert.equal(windowChoiceFor(base), ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
+  assert.equal(windowChoiceFor({ ...base, windowDays: 30 }), ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(windowChoiceFor({ ...base, windowMode: 'lifetime' }), ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME)
+
+  const lifetime = applyWindowChoice({ ...base, windowDays: 30 }, ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME)
+  assert.deepEqual(lifetime, { enabled: true, windowMode: 'lifetime', windowDays: 30 })
+  // selecting custom while lifetime keeps the stored days and flips the mode back
+  const back = applyWindowChoice(lifetime, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, lifetime.windowDays)
+  assert.deepEqual(back, { enabled: true, windowMode: 'days', windowDays: 30 })
+  assert.deepEqual(
+    applyWindowChoice(base, ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90),
+    { enabled: true, windowMode: 'days', windowDays: 90 },
+  )
+  assert.equal(applyWindowChoice(base, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, 'nope'), null)
+})
+
+test('#1843: job analysis summary reports only positive honest counters', () => {
+  assert.deepEqual(jobAnalysisSummary(null), [])
+  assert.deepEqual(jobAnalysisSummary({ jobs: 1 }), [])
+  assert.deepEqual(jobAnalysisSummary({
+    issues_analyzed: 0, analysis_tokens_used: 0, issues_pending_budget: 0,
+  }), [])
+  assert.deepEqual(jobAnalysisSummary({
+    issues_analyzed: 3, analysis_tokens_used: 1234, issues_pending_budget: 2,
+  }), [
+    '3 issues analyzed',
+    '1,234 Ingest tokens used',
+    '2 issues pending Ingest token budget',
+  ])
+  assert.deepEqual(jobAnalysisSummary({
+    issues_analyzed: 1, analysis_tokens_used: 1234567, issues_pending_budget: 1,
+  }), [
+    '1 issue analyzed',
+    '1,234,567 Ingest tokens used',
+    '1 issue pending Ingest token budget',
+  ])
+  assert.equal(jobAnalysisSummaryLine({ issues_analyzed: -1, analysis_tokens_used: '5' }), '')
+})
+
+// ── main.jsx wiring: executed handler + source pins for team-scoped hydration ─
+
+function extractFunction(src, name, { async: isAsync = false } = {}) {
+  const marker = `${isAsync ? 'async ' : ''}function ${name}(`
+  const start = src.indexOf(marker)
+  assert.ok(start > -1, `main.jsx must declare function ${name}()`)
+  const parenOpen = src.indexOf('(', start)
+  const parenClose = matchParen(src, parenOpen)
+  assert.ok(parenClose > -1, `${name}: parameter list must close`)
+  const open = src.indexOf('{', parenClose)
+  assert.ok(open > -1 && !/\S/.test(src.slice(parenClose + 1, open)),
+    `${name}: body must open after parameter list`)
+  const end = matchBrace(src, open)
+  assert.ok(end > -1, `${name}: braces must balance`)
+  return src.slice(start, end + 1)
+}
+
+function matchParen(src, open) {
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i); if (i < 0) return -1; continue }
+    if (ch === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2); if (i < 0) return -1; i += 1; continue }
+    if (ch === "'" || ch === '"' || ch === '`') { i = skipString(src, i) - 1; continue }
+    if (ch === '(') depth++
+    else if (ch === ')') { depth--; if (depth === 0) return i }
+  }
+  return -1
+}
+
+function matchBrace(src, open) {
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    const ch = src[i]
+    if (ch === '/' && src[i + 1] === '/') { i = src.indexOf('\n', i); if (i < 0) return -1; continue }
+    if (ch === '/' && src[i + 1] === '*') { i = src.indexOf('*/', i + 2); if (i < 0) return -1; i += 1; continue }
+    if (ch === "'" || ch === '"' || ch === '`') { i = skipString(src, i) - 1; continue }
+    if (ch === '{') depth++
+    else if (ch === '}') { depth--; if (depth === 0) return i }
+  }
+  return -1
+}
+
+function skipString(src, i) {
+  const q = src[i]
+  i += 1
+  while (i < src.length) {
+    const c = src[i]
+    if (c === '\\') { i += 2; continue }
+    if (q === '`' && c === '$' && src[i + 1] === '{') {
+      let depth = 1
+      i += 2
+      while (i < src.length && depth > 0) {
+        const cc = src[i]
+        if (cc === '\\') { i += 2; continue }
+        if (cc === "'" || cc === '"' || cc === '`') { i = skipString(src, i); continue }
+        if (cc === '{') depth++
+        else if (cc === '}') depth--
+        i++
+      }
+      continue
+    }
+    if (c === q) return i + 1
+    i += 1
+  }
+  return i
+}
+
+const HANDLER_TEXT = extractFunction(mainJsx, 'handleIssueAnalysisChange')
+
+function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETTINGS } = {}) {
+  const calls = []
+  const state = {
+    issueAnalysis: initial,
+    choice: windowChoiceFor(initial),
+    persisted: JSON.stringify(serializeIssueAnalysisSettings(initial)),
+    touched: false,
+    busy: '',
+    errors: [],
+    orgId: 'org-A',
+  }
+  let rejectNext = false
+  const persistScope = (payload, onPersisted, onFailed) => {
+    calls.push(payload)
+    if (rejectNext) {
+      rejectNext = false
+      onFailed(new Error('patch failed'))
+    } else {
+      onPersisted({})
+    }
+  }
+  const fn = new Function(
+    'memoryBusy', 'normalizeIssueAnalysisSettings', 'windowChoiceFor',
+    'issueAnalysisRef', 'issueAnalysisChoiceRef', 'issueAnalysisTouchedRef',
+    'setIssueAnalysis', 'setIssueAnalysisChoice', 'serializeIssueAnalysisSettings',
+    'issueAnalysisPersistedJsonRef', 'shouldPersist', 'scopeReadyRef', 'orgIdRef',
+    'setMemoryBusy', 'setRowError', 'persistScope',
+    `${HANDLER_TEXT}\nreturn handleIssueAnalysisChange`,
+  )
+  const handler = fn(
+    state.busy,
+    normalizeIssueAnalysisSettings,
+    windowChoiceFor,
+    { current: initial },
+    { current: windowChoiceFor(initial) },
+    { get current() { return state.touched }, set current(v) { state.touched = v } },
+    (v) => { state.issueAnalysis = v },
+    (v) => { state.choice = v },
+    serializeIssueAnalysisSettings,
+    { get current() { return state.persisted }, set current(v) { state.persisted = v } },
+    () => hydrated,
+    { current: hydrated },
+    { get current() { return state.orgId } },
+    (v) => { state.busy = typeof v === 'function' ? v(state.busy) : v },
+    (row, msg) => { state.errors.push([row, msg]) },
+    persistScope,
+  )
+  return {
+    handler,
+    state,
+    calls,
+    setRejectNext: (v) => { rejectNext = v },
+  }
+}
+
+test('#1843: handleIssueAnalysisChange persists wire payload and only locks the ref after success', () => {
+  const h = handlerHarness()
+  h.handler({ enabled: false, windowMode: 'days', windowDays: 90 }, ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
+  assert.deepEqual(h.calls, [{
+    github_issues_analysis_enabled: false,
+    github_issues_analysis_window_mode: 'days',
+    github_issues_analysis_window_days: 90,
+  }])
+  assert.equal(h.state.touched, true)
+  assert.equal(h.state.persisted, JSON.stringify(serializeIssueAnalysisSettings({
+    enabled: false, windowMode: 'days', windowDays: 90,
+  })))
+})
+
+test('#1843: a failed PATCH leaves the persisted ref unchanged so the same change retries', () => {
+  const h = handlerHarness()
+  h.setRejectNext(true)
+  const next = { enabled: true, windowMode: 'days', windowDays: 30 }
+  h.handler(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(h.calls.length, 1, 'the change is attempted')
+  assert.equal(h.state.persisted, JSON.stringify(serializeIssueAnalysisSettings(ISSUE_ANALYSIS_DEFAULT_SETTINGS)),
+    'a rejected PATCH must not be recorded as persisted')
+  assert.equal(h.state.choice, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, 'local selection stays responsive')
+  h.handler(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(h.calls.length, 2, 'the same selection retries instead of being swallowed')
+})
+
+test('#1843: no analysis PATCH is sent before hydration resolves', () => {
+  const h = handlerHarness({ hydrated: false })
+  h.handler({ enabled: true, windowMode: 'days', windowDays: 30 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(h.calls.length, 0, 'pre-hydration changes stay local until the team state exists')
+})
+
+test('#1843: main.jsx hydrates on the team-scoped guard and resets on logout + team switch', () => {
+  // same hydration effect as issuesScope: guarded by onboardingStaleRef +
+  // shouldHydrate (reposLoaded/onboarding/currentOrgId/hydratedOrgId)
+  const effectStart = mainJsx.indexOf('if (onboardingStaleRef.current) return')
+  assert.notEqual(effectStart, -1, 'the team-scoped hydration guard must exist')
+  const effectWindow = mainJsx.slice(effectStart, effectStart + 4200)
+  assert.match(effectWindow, /seedIssueAnalysisSettings\(onboarding\)/,
+    'the issuesScope hydration effect must seed issue analysis settings')
+  const seedText = extractFunction(mainJsx, 'seedIssueAnalysisSettings')
+  assert.match(seedText, /hydrateIssueAnalysisSettings\(onboardingState\)/,
+    'seeding must hydrate from the onboarding projection')
+  // logout and switchTeam each reset the local state + refs + touched flag
+  for (const [name, isAsync] of [['logout', true], ['switchTeam', true]]) {
+    const body = extractFunction(mainJsx, name, { async: isAsync })
+    assert.match(body, /setIssueAnalysis\(ISSUE_ANALYSIS_DEFAULT_SETTINGS\)/,
+      `${name} must reset the issue-analysis state`)
+    assert.match(body, /setIssueAnalysisChoice\(ISSUE_ANALYSIS_WINDOW_CHOICES\.DAYS_90\)/,
+      `${name} must reset the lookback choice`)
+    assert.match(body, /issueAnalysisPersistedJsonRef\.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON/,
+      `${name} must reset the persisted wire marker`)
+    assert.match(body, /issueAnalysisTouchedRef\.current = false/,
+      `${name} must clear the touched flag`)
+  }
+  const resetHits = mainJsx.match(/setIssueAnalysis\(ISSUE_ANALYSIS_DEFAULT_SETTINGS\)/g) || []
+  assert.equal(resetHits.length, 2, 'only logout and switchTeam reset the issue analysis state')
+  // the handler persists through the serialized onboarding queue, never optimistically
+  assert.match(HANDLER_TEXT, /persistScope\(wire, \(\) => finish\(true\),/,
+    'the handler must persist through persistScope with a success callback')
+  assert.match(HANDLER_TEXT, /if \(!shouldPersist\(scopeReadyRef\.current\)\) return/,
+    'persistence must wait for hydration')
+})

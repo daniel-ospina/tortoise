@@ -341,6 +341,25 @@ button.tier-badge:disabled { opacity: 0.6; cursor: wait; }
 .scope-selector select:focus { border-color: var(--accent); }
 .scope-selector .dim { margin-left: 2px; }
 
+/* #1843 Slice 2b: GitHub issue analysis settings inside the Issues panel. */
+.issue-analysis-settings {
+  display: flex; flex-direction: column; gap: 8px;
+  margin: 10px 0 4px; padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--surface);
+}
+.issue-analysis-toggle { display: flex; align-items: flex-start; gap: 12px; }
+.issue-analysis-toggle .toggle-body { flex: 1; }
+.issue-analysis-toggle h4 { font-size: 13px; margin: 0 0 4px; }
+.issue-analysis-toggle p { font-size: 12px; margin: 0; opacity: 0.9; line-height: 1.5; }
+.issue-analysis-window { gap: 6px; }
+.issue-analysis-days { white-space: normal; }
+.issue-analysis-days input[type="number"] {
+  width: 84px; padding: 4px 6px; font-size: 12px;
+  color: var(--text); background: var(--surface-hover);
+  border: 1px solid var(--border); border-radius: 6px;
+}
+
 /* #1845: multi-repo scope selectors — checkbox list ("All repos" +
    per-repo checkboxes), per-repo branch pickers (docs row). Vertical
    stack inside the surface pill; rows keep the repo + branch inline. */

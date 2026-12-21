@@ -138,7 +138,8 @@ export const INTEGRATION_TILES = Object.freeze([
   {
     key: 'github_issues',
     name: 'GitHub Issues',
-    tooltip: 'Syncs GitHub issues, pull requests, and status history from your repositories.',
+    tooltip: 'Syncs GitHub issues, pull requests, and status history from your repositories, '
+      + 'and can analyze issues into your business map using shared Ingest tokens.',
     state: INTEGRATION_STATE.SHIPPED,
     source: 'issues',
     logo: '/marks/github.svg',
