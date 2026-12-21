@@ -146,6 +146,18 @@ export function windowChoiceFor(settings) {
     : ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM
 }
 
+// Keeps an explicit "Custom days" selection when the settings are a day-mode
+// window (windowChoiceFor alone would snap days == 90 back to the 90-day
+// preset), e.g. after hydration or when a failed PATCH reverts the value.
+export function choicePreservingCustom(settings, currentChoice) {
+  const normalized = normalizeIssueAnalysisSettings(settings)
+  if (normalized.windowMode === 'days'
+      && currentChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM) {
+    return ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM
+  }
+  return windowChoiceFor(normalized)
+}
+
 // Returns the next internal settings for a choice, or null when a custom-days
 // value is invalid (the caller keeps the current value and shows no update).
 export function applyWindowChoice(settings, choice, rawCustomDays) {

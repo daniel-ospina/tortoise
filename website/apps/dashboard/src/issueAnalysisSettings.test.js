@@ -13,6 +13,7 @@ import {
   ISSUE_ANALYSIS_DEFAULT_SETTINGS,
   ISSUE_ANALYSIS_WINDOW_CHOICES,
   applyWindowChoice,
+  choicePreservingCustom,
   clampWindowDays,
   hydrateIssueAnalysisSettings,
   jobAnalysisSummary,
@@ -259,6 +260,7 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
   }
   const fn = new Function(
     'normalizeIssueAnalysisSettings', 'windowChoiceFor', 'ISSUE_ANALYSIS_WINDOW_CHOICES',
+    'choicePreservingCustom',
     'issueAnalysisRef', 'issueAnalysisTouchedRef', 'issueAnalysisDirtyFieldsRef',
     'issueAnalysisRequestedJsonRef', 'issueAnalysisRequestSeqRef', 'issueAnalysisChoiceRef',
     'setIssueAnalysis', 'setIssueAnalysisChoice', 'serializeIssueAnalysisSettings',
@@ -270,6 +272,7 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
     normalizeIssueAnalysisSettings,
     windowChoiceFor,
     ISSUE_ANALYSIS_WINDOW_CHOICES,
+    choicePreservingCustom,
     { get current() { return state.issueAnalysis }, set current(v) { state.issueAnalysis = v } },
     { get current() { return state.touched }, set current(v) { state.touched = v } },
     dirtyRef,
@@ -320,8 +323,8 @@ test('#1843: a failed PATCH reverts local state to the persisted value and the s
     'a rejected PATCH must not be recorded as persisted')
   assert.deepEqual(h.state.issueAnalysis, ISSUE_ANALYSIS_DEFAULT_SETTINGS,
     'a failed PATCH reverts the control to what the server holds')
-  assert.equal(h.state.choice, ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90,
-    'the reverted value derives the default lookback choice')
+  assert.equal(h.state.choice, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM,
+    'the explicit Custom days choice is preserved when the reverted wire value is days/90')
   h.handler(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
   assert.equal(h.calls.length, 2, 'the same selection retries instead of being swallowed')
 })
@@ -358,6 +361,26 @@ test('#1843: repeated identical payloads are distinguished by request generation
     'the final successful payload is what is stored')
   assert.deepEqual(h.state.issueAnalysis, a)
   assert.equal(h.state.errors.filter(([, msg]) => msg).length, 0)
+})
+
+test('#1843: a failed PATCH preserves an explicit Custom days choice at 90', () => {
+  const h = handlerHarness({ deferred: true })
+  const custom90 = { enabled: true, windowMode: 'days', windowDays: 90 }
+  h.handler(custom90, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(h.state.choice, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM,
+    'selecting Custom days at 90 is local UI state')
+  h.handler({ ...custom90, enabled: false }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(h.pending.length, 1, 'the toggle change is persisted')
+  h.pending[0].fail()
+  assert.equal(h.state.issueAnalysis.enabled, true, 'the failed change reverts the persisted value')
+  assert.equal(h.state.choice, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM,
+    'the explicit Custom days choice is not snapped back to the Last 90 days preset')
+  assert.equal(
+    choicePreservingCustom({ enabled: true, windowMode: 'lifetime', windowDays: 90 },
+      ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM),
+    ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME,
+    'a lifetime value still derives Lifetime',
+  )
 })
 
 test('#1843: no analysis PATCH is sent before hydration resolves and dirty fields are precise', () => {

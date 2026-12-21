@@ -112,6 +112,7 @@ import {
   ISSUE_ANALYSIS_MIN_WINDOW_DAYS,
   ISSUE_ANALYSIS_WINDOW_CHOICES,
   applyWindowChoice,
+  choicePreservingCustom,
   hydrateIssueAnalysisSettings,
   jobAnalysisSummary,
   mergeIssueAnalysisWithHydrated,
@@ -2329,7 +2330,8 @@ function claimIntentInFlight() {
         JSON.parse(issueAnalysisPersistedJsonRef.current))
       issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
       issueAnalysisRef.current = persisted
-      issueAnalysisChoiceRef.current = windowChoiceFor(persisted)
+      issueAnalysisChoiceRef.current = choicePreservingCustom(
+        persisted, issueAnalysisChoiceRef.current)
       issueAnalysisTouchedRef.current = true
       setIssueAnalysis(persisted)
       setIssueAnalysisChoice(issueAnalysisChoiceRef.current)
@@ -3321,11 +3323,7 @@ function claimIntentInFlight() {
       issueAnalysisRef.current = merged
       // Keep an explicit pre-hydration "Custom days" choice when the merged
       // wire is days/90 (windowChoiceFor alone would snap it to Last 90 days).
-      let mergedChoice = windowChoiceFor(merged)
-      if (issueAnalysisChoiceRef.current === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM
-          && merged.windowMode === 'days') {
-        mergedChoice = ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM
-      }
+      const mergedChoice = choicePreservingCustom(merged, issueAnalysisChoiceRef.current)
       issueAnalysisChoiceRef.current = mergedChoice
       setIssueAnalysis(merged)
       setIssueAnalysisChoice(mergedChoice)
@@ -3347,7 +3345,8 @@ function claimIntentInFlight() {
           if (issueAnalysisRequestSeqRef.current !== reqSeq) return
           issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
           issueAnalysisRef.current = seeded
-          issueAnalysisChoiceRef.current = windowChoiceFor(seeded)
+          issueAnalysisChoiceRef.current = choicePreservingCustom(
+            seeded, issueAnalysisChoiceRef.current)
           setIssueAnalysis(seeded)
           setIssueAnalysisChoice(issueAnalysisChoiceRef.current)
           setRowError('analysis',
