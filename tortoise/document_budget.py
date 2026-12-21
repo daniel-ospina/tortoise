@@ -75,6 +75,10 @@ def remaining_document_tokens(org_id: str, limits: dict) -> int:
     key = ALLOWANCE_KEYS["capture_extraction"]
     if key in limits:
         cap = limits[key]
+    elif "_extraction_token_allowance" in limits:
+        # #1843: tier's monthly Ingest-token allowance resolved for the
+        # extraction budget without arming the sessions capture gate.
+        cap = limits["_extraction_token_allowance"]
     else:
         raw = os.environ.get("TORTOISE_GITHUB_DOCS_TOKEN_LIMITS", "{")
         try:

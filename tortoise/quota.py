@@ -897,8 +897,9 @@ def resolve_org_limits(org_id: str) -> dict:
             # #8893: the grace degrade must never lift the anon ceiling.
             tier = base_tier
         grace_degraded = tier != base_tier
-        from tortoise.pricing import tier_limits
+        from tortoise.pricing import extraction_limits, tier_limits
         lim = tier_limits(tier)
+        _ext_lim = extraction_limits(tier)
         # #1082 PR2: when the derived tier is anon, the STORED quota columns
         # (minted at free values by agent_signup/register) are overridden
         # read-time with the reduced anon caps — an unclaimed zero-email
@@ -948,8 +949,15 @@ def resolve_org_limits(org_id: str) -> dict:
             "max_sessions": None,
         }
         _arm_graph_storage(out, tier)
-        if "max_extraction_tokens" in lim:
-            out["max_extraction_tokens"] = lim["max_extraction_tokens"]
+        # #1843: the tier's Ingest-token allowance feeds the extraction
+        # budget ONLY (issue analysis / GitHub docs). It is NOT emitted under
+        # the allowance gate's `max_extraction_tokens` key, which would hard-
+        # refuse a paying org's session captures at the allowance — the
+        # recorded position is that a paying customer is not refused on a
+        # consumption meter (docs/architecture/USAGE-AND-OVERAGE.md §4).
+        if "max_extraction_tokens" in _ext_lim:
+            out["_extraction_token_allowance"] = _ext_lim[
+                "max_extraction_tokens"]
         return out
     reg = _make_sdk(namespace="registry")
     rows = reg._get_registry().query(
@@ -967,8 +975,9 @@ def resolve_org_limits(org_id: str) -> dict:
     tier = effective_tier({"tier": base_tier,
                            "subscription_status": sub_status,
                            "grace_until": grace_until})
-    from tortoise.pricing import tier_limits
+    from tortoise.pricing import extraction_limits, tier_limits
     lim = tier_limits(tier)
+    _ext_lim = extraction_limits(tier)
     if tier != base_tier:
         # #8893: lazy grace degrade — replace the paid-tier stored caps with
         # the degraded tier's caps (None here means UNLIMITED in the registry
@@ -1000,8 +1009,9 @@ def resolve_org_limits(org_id: str) -> dict:
         "max_sessions": None,
     }
     _arm_graph_storage(out, tier)
-    if "max_extraction_tokens" in lim:
-        out["max_extraction_tokens"] = lim["max_extraction_tokens"]
+    if "max_extraction_tokens" in _ext_lim:
+        out["_extraction_token_allowance"] = _ext_lim[
+            "max_extraction_tokens"]
     return out
 
 

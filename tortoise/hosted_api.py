@@ -38766,8 +38766,6 @@ def _org_limits_from_node(org_node: dict) -> dict:
         # #4010: sessions are unlimited for every tier — the stored value is
         # deliberately NOT honoured as a cap (see quota.resolve_org_limits).
         "max_sessions": None,
-        **({"max_extraction_tokens": lim["max_extraction_tokens"]}
-           if "max_extraction_tokens" in lim else {}),
     }
 
 

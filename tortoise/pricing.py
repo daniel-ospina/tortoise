@@ -139,7 +139,7 @@ def tier_limits(tier: str) -> dict:
         raise KeyError(
             f"pricing.json tier {tier!r} missing required limit keys: {missing}"
         )
-    out = {
+    return {
         "max_graphs_per_team": t.get("max_graphs_per_team"),  # None = unlimited
         "max_users_per_team": t.get("max_users_per_team"),
         "max_api_keys": t.get("max_api_keys"),
@@ -147,12 +147,6 @@ def tier_limits(tier: str) -> dict:
         "max_graph_nodes": t.get("max_graph_nodes"),
         "overage": bool(t.get("overage", False)),
     }
-    # #1843: paid tiers publish a monthly Ingest-token allowance under
-    # `included_ingest_tokens_per_month`; expose it under the allowance gate's
-    # own key only when the tier declares it (free/anon omit the key rather
-    # than carrying None, which would fail-closed and shadow per-org grants).
-    out.update(extraction_limits(tier))
-    return out
 
 
 def extraction_limits(tier: str) -> dict:

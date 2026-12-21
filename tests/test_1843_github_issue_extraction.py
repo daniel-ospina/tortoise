@@ -363,12 +363,13 @@ def test_settings_window_enabled_and_estimator(impact_sdk, monkeypatch):
 
 def test_pricing_included_ingest_tokens_maps_to_extraction_allowance(tmp_path):
     from tortoise import pricing
+    from tortoise.document_budget import remaining_document_tokens
     from tortoise.quota import resolve_org_limits
 
-    assert pricing.tier_limits("solo")["max_extraction_tokens"] == 2_500_000
-    assert pricing.tier_limits("pro")["max_extraction_tokens"] == 3_500_000
-    assert pricing.tier_limits("team")["max_extraction_tokens"] == 20_000_000
-    assert "max_extraction_tokens" not in pricing.tier_limits("free")
+    assert pricing.extraction_limits("solo") == {"max_extraction_tokens": 2_500_000}
+    assert pricing.extraction_limits("pro") == {"max_extraction_tokens": 3_500_000}
+    assert pricing.extraction_limits("team") == {"max_extraction_tokens": 20_000_000}
+    assert pricing.extraction_limits("free") == {}
     with patched_tortoise_sdk(str(tmp_path / "pricing.db")):
         reg = TortoiseSDK(db_path=str(tmp_path / "pricing.db"),
                           namespace="registry")
@@ -380,8 +381,17 @@ def test_pricing_included_ingest_tokens_maps_to_extraction_allowance(tmp_path):
                     params={"id": tid, "tier": tier})
         finally:
             reg.close()
-        assert resolve_org_limits("org-impact-solo")["max_extraction_tokens"] == 2_500_000
-        assert "max_extraction_tokens" not in resolve_org_limits("org-impact-free")
+        solo_limits = resolve_org_limits("org-impact-solo")
+        free_limits = resolve_org_limits("org-impact-free")
+        # The allowance feeds the extraction budget but does NOT arm the
+        # sessions capture gate (paying customers are never refused on the
+        # consumption meter).
+        assert "max_extraction_tokens" not in solo_limits
+        assert remaining_document_tokens(
+            "org-impact-solo", solo_limits) == 2_500_000
+        assert "max_extraction_tokens" not in free_limits
+        assert remaining_document_tokens(
+            "org-impact-free", free_limits) == 0
 
 
 # ── 3. Shared capture_extraction metering + graceful budget halt ──────────
