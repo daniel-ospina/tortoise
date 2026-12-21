@@ -1133,3 +1133,25 @@ def test_hash_write_silent_noop_is_reported_as_failure(
     assert res["pending_issues"] == [{
         "repo": "acme/repo1", "number": 1, "url": issue["html_url"],
         "failed": True}], res
+
+
+def test_no_org_allowance_is_decremented_across_batch(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    from tortoise.document_budget import DocumentBudgetStopped
+    seen = []
+
+    def _fake_extract(self, conversation, sid, now, **kw):
+        seen.append(kw.get("token_budget"))
+        if kw.get("token_budget") is not None and kw["token_budget"] < 200_000:
+            raise DocumentBudgetStopped("budget")
+        kw["on_usage"](SimpleNamespace(last_cost_usd=0.0), 150_000, 50_000)
+        return {}, {}
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _fake_extract)
+    res = gi.extract_issue_batch(
+        sdk, [_issue(1), _issue(2)], repo="acme/repo1",
+        limits={"max_extraction_tokens": 250_000})
+    assert res["issues_analyzed"] == 1, res
+    assert [p["number"] for p in res["pending_issues"]] == [2], res
+    assert seen == [250_000, 50_000], seen

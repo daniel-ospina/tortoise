@@ -886,6 +886,10 @@ def extract_issue_batch(
             with contextlib.suppress(Exception):
                 on_progress()
         rem = _remaining_tokens(resolved_org, limits)
+        if resolved_org is None and rem is not None:
+            # The no-org configured-allowance path has no ledger meter, so
+            # decrement the batch's remaining allowance locally.
+            rem = max(0, rem - int(tokens_used))
         if rem is not None and rem <= 0:
             result["issues_pending_budget"] += total - idx
             result["pending_issues"].extend(
