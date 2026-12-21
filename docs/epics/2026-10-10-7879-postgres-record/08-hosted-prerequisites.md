@@ -1275,9 +1275,10 @@ it: the `tortoise/record_allocator.py` mention that landed with `#13043`'s work 
 `0a82790893`, PR `#13137`) is in the **`scope_tenant`** docstring — a function that commit
 introduced — not in `seed()`. `git log -L` puts all three delta lines in that one commit:
 `scope_tenant`'s docstring, and `tools/record_allocator_cli.py` twice (a `tools/` site, in scope).
-The number is re-derived on every run by
-`tests/test_deploy_workflow.py::test_the_census_freshness_claim_is_scoped_to_the_lines_it_actually_re_measured`,
-so the next main-side edit reds THAT test rather than silently ageing this sentence.
+The live count is stated WITH ITS TREE and measured there by
+`tests/test_deploy_workflow.py::test_the_census_freshness_claim_is_scoped_to_the_lines_it_actually_re_measured`
+(#15375 — measuring the count against the moving HEAD reddened every PR for a count it did not
+touch), so an unpinned count is refused rather than silently ageing this sentence.
 
 ⚠️ **Re-measured 2026-11-18 (#13331's lane): 20** — `19 → 20` because
 `tortoise/record_projection.py` gained a READER that names the GUC: `journal_coverage`'s docstring
@@ -1305,7 +1306,19 @@ through the tenancy boundary, and its module docstring states that an unset `app
 makes the RLS policy see NULL — so the counter reports zero rows rather than an error, the same
 silent-zero-row shape the paragraphs above trace. The file is new; the GUC name is not, and a
 `tools/` mention is inside this grep's scope, so the tripwire fired exactly as it is meant to. The
-grep returns **21 lines at this head**. Every count in the paragraphs above is that paragraph's own
-*then* count; THIS paragraph is the live one, and
+grep returns **21 lines at `039876f2`**. Every count in the paragraphs above is that paragraph's own
+*then* count; the paragraph at the end of this section is the live one.
+
+⚠️ **Re-measured 2026-12-21 (#15375's lane, at `4c096a5665`): 38** — `21 → 38` across six later
+merges, each a new site in this grep's scope: `tortoise/capture_intake.py` (`#16816`, +1),
+`tortoise/cache_projection.py` (`#16659`, +2), `tortoise/record_lexical.py` (`#16620`, +2),
+`tortoise/record_writer.py` (`#16537`, +1), `tortoise/sdk.py` (`#16510`, +1), and
+`tools/fault_in_13103.py` (`#16613`, +10 — its lexical EXPLAIN runs under `tortoise_record_app`, so
+its four RLS `USING`/`WITH CHECK` policy pairs, its scoped-read `SELECT` and one prose comment each
+name the GUC). The grep returns **38 lines at `4c096a5665`**. ⛔ **The count carries the tree it
+was measured at, never "at this head"** — a live-tense count re-stales on the next main-side edit,
+which is exactly how 21 went stale (a count with no tree pin is the failure this note exists to
+close). THIS paragraph is the live one;
 `tests/test_deploy_workflow.py::test_the_census_freshness_claim_is_scoped_to_the_lines_it_actually_re_measured`
-re-derives it on every run.
+MEASURES the census at the pinned sha (`git grep` at that tree, not at the moving HEAD), so the
+count and its tree are checked against each other instead of the number re-staling on `main`.

@@ -4210,6 +4210,29 @@ def _census_count_at(repo: Path, rev: str, paths: list[str]) -> int:
     return measured
 
 
+def _guc_census_count_at(repo: Path, rev: str) -> int:
+    """`app.current_org_id` occurrences in `tortoise/` + `tools/` *.py at `rev` — FAIL-CLOSED.
+
+    Same contract as `_census_count_at`: `git grep` exits 1 when it selects nothing and
+    128 when the object is missing, so an unchecked sum would read a command that never
+    ran as a census of zero lines.
+    """
+    done = _census_git(
+        repo, "grep", "-c", "-e", "app.current_org_id", rev, "--",
+        "tortoise/*.py", "tools/*.py",
+    )
+    assert done.returncode in (0, 1), (
+        f"`git grep` at {rev} failed (exit {done.returncode}) instead of selecting nothing "
+        f"(exit 1), so its stdout is NOT a census of zero lines:\n{done.stderr.strip()}"
+    )
+    measured = 0
+    for line in done.stdout.splitlines():
+        tail = line.rsplit(":", 1)[-1]
+        if tail.isdigit():
+            measured += int(tail)
+    return measured
+
+
 def _superseded_census_note() -> str:
     """The epic's #9548 supersession note for the first census command, verbatim.
 
@@ -10909,32 +10932,66 @@ def test_the_census_freshness_claim_is_scoped_to_the_lines_it_actually_re_measur
         "the #9555 note blames a narrative migration that is not in the tree — the "
         "count it corrects has no referent"
     )
-    # 5. The `app.current_org_id` count is MEASURED here, not merely read (#9585
-    # review P2, round 9): the note stated "2 lines" that reproduce at `ff6379eb2`
-    # but not at the head it shipped on (a later merge added three
-    # `record_backup.py` mentions and moved the cited offsets), i.e. the exact
-    # stale-count class the note narrates twice. Pinning the tree is half the fix;
-    # re-deriving the live count is the half that cannot re-stale, because main
-    # moving under the number now reddens THIS test instead of the document.
-    live = [
-        f"{path.relative_to(_REPO_ROOT)}:{lineno}"
-        for base in ("tortoise", "tools")
-        for path in sorted((_REPO_ROOT / base).rglob("*.py"))
-        for lineno, text_line in enumerate(
-            path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
-        )
-        if "app.current_org_id" in text_line
-    ]
-    assert f"**{len(live)} lines at this head**" in text, (
-        "the census note's `app.current_org_id` count is not the "
-        f"{len(live)} this tree returns ({', '.join(live)}): a count with no "
-        "tree pin re-stales on the next main-side edit — the failure this note "
-        "exists to close"
+    # 5. The `app.current_org_id` count is stated WITH ITS TREE and MEASURED there
+    # (#9585 review P2 round 9, then #15375): the note stated bare counts that
+    # re-staled on every main-side edit (`ff6379eb2`'s "2 lines" did not reproduce;
+    # the live "at this head" count went 21 -> 38 across six later merges and
+    # reddened every PR for a count it did not touch). Measuring at the MOVING HEAD
+    # is what turned the document's staleness into a false red, so the guard now
+    # refuses an unpinned count and re-measures the census AT the tree the note
+    # names — the tree pin is graded against `git grep` there, not against HEAD.
+    assert not re.search(r"\*\*\d+ lines at this head\*\*", text), (
+        "the census note is back to an UNPINNED `**N lines at this head**` count — "
+        "that sentence re-stales on the next main-side edit (#15375)"
     )
     assert "**2 lines at `ff6379eb2`**" in text, (
         "the note dropped the sha its '2 lines' was measured at — a count with no "
         "tree is the stale-flag class, not a correction of it"
     )
+    # The pin series for THIS census starts at the R6 correction; every count in it
+    # must carry its tree, and each pinned count is re-measured at the tree it names.
+    # Split AFTER the R6 correction's own count so the `**N lines at ff6379eb2**`
+    # series elsewhere in the doc (the TORTOISE_RECORD_DSN census) cannot match.
+    series = text.split("**2 lines at `ff6379eb2`**", 1)[1]
+    series_pins = [
+        ("2", "ff6379eb2"),
+        *re.findall(r"\*\*(\d+) lines at `([0-9a-f]{7,40})`\*\*", series),
+    ]
+    assert len(series_pins) > 1, (
+        "the census note carries no tree-pinned `app.current_org_id` count after "
+        "the R6 correction — the live reading is unpinned again (#15375)"
+    )
+    unpinned = re.findall(r"\*\*\d+ lines(?! at `[0-9a-f]{7,40}`\*\*)", series)
+    assert not unpinned, (
+        f"the census series carries unpinned count(s) {unpinned} — a count with no "
+        "tree re-stales on the next main-side edit (#15375)"
+    )
+    shallow = _census_is_shallow(_REPO_ROOT)
+    unmeasured: list[str] = []
+    for stated, pinned_sha in series_pins:
+        stated = int(stated)
+        if not _census_deepen_to(_REPO_ROOT, pinned_sha):
+            assert shallow, (
+                f"the note pins {stated} line(s) at `{pinned_sha}`, but that object "
+                "does not exist in this full-history checkout — the pin names a tree "
+                "that cannot answer for the count (#15375)"
+            )
+            unmeasured.append(f"{stated}@{pinned_sha}")
+            continue
+        measured = _guc_census_count_at(_REPO_ROOT, pinned_sha)
+        assert measured == stated, (
+            f"the note states {stated} `app.current_org_id` line(s) at `{pinned_sha}`, "
+            f"but running the census at that tree returns {measured} — the number and "
+            "its tree are then two different measurements of the same claim"
+        )
+    if unmeasured:
+        pytest.skip(
+            f"this shallow checkout ({_census_is_shallow(_REPO_ROOT)}) does not "
+            f"carry {', '.join(unmeasured)} even after a bounded fetch to depth "
+            f"{_CENSUS_SHALLOW_DEPTHS[-1]}, so those pinned count(s) cannot be "
+            "MEASURED here. This SKIP is not a pass; every reachable pin and the "
+            "textual pins above were graded"
+        )
 
 
 def test_the_record_arming_append_is_guarded_not_merely_present():
