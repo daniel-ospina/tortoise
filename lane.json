@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p1-impl-16061-eviction-1797811373-p803430-63f650ba",
+  "_sha": "07f7ac5d01d930bccbd7a34d5832e421136a0494",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-16061-eviction.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16061-eviction-deadline-budget"
+    },
+    {
+      "kind": "sha",
+      "value": "69677579614123cbc8c254a787d39b7cf6e15db9"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-16061-eviction"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 397,
+  "ended_at": 1797811770,
+  "exit_code": 0,
+  "heartbeat_at": 1797811770,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p1-impl-16061-eviction-1797811373-p803430-63f650ba",
+  "lease_until": 1797815970,
+  "pid": 803430,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797811373,
+  "state": "DONE",
+  "tag": "p1-impl-16061-eviction",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-16061-eviction"
+}
