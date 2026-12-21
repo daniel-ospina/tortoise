@@ -480,6 +480,8 @@ def test_metering_failure_fails_closed_before_writes(impact_sdk, monkeypatch):
     assert res["issues_pending_budget"] == 1, res
     assert res["issues_failed"] == 1, res
     assert res["errors"], res
+    assert [(p["repo"], p["number"], p.get("failed"))
+            for p in res["pending_issues"]] == [("acme/repo1", 1, True)], res
     assert sdk._get_proj().g.ro_query(
         "MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
 
