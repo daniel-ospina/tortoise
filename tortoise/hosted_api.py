@@ -60154,9 +60154,16 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         _MAX_PENDING_ATTEMPTS = 3
         if analysis_enabled and analysis_pending:
             from tortoise.indexer.github_impact import analysis_preflight
-            _can_spend, _pre_quota_hit, _analysis_limits, _ = (
-                analysis_preflight(
-                    org_sdk, org_id=org_id, limits=_analysis_limits))
+            try:
+                _can_spend, _pre_quota_hit, _analysis_limits, _ = (
+                    await _run_off_loop(
+                        _INDEX_EXECUTOR, analysis_preflight, org_sdk,
+                        org_id=org_id, limits=_analysis_limits))
+            except Exception as _pre_exc:
+                _logger.warning(
+                    "issue analysis preflight failed (team=%s): %s",
+                    org_id, _pre_exc)
+                _can_spend, _pre_quota_hit = False, False
             if _pre_quota_hit:
                 totals["quota_hit"] = True
             if not _can_spend:
