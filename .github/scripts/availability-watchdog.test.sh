@@ -1047,6 +1047,8 @@ export STUB_PROBE_CODES="200"
 run_watchdog
 assert_eq "$RC" "0" "recovery of a reopened incident → exit 0"
 assert_contains "$(patched_body)" "reopen_ts=0" "recovery clears reopen_ts in the body (a later reopen resets again)"
+assert_contains "$(patched_body)" "first_failure_ts=$NOW" "recovery of a reopened incident → resets first_failure_ts so the closed→reopen gap is not published as downtime"
+assert_not_contains "$(patched_body)" "first_failure_ts=$((NOW - 600))" "recovery of a reopened incident → does not keep the original outage start"
 assert_eq "$(closed_count)" "1" "recovery closes the incident exactly once"
 
 # ── 38: garbage state values must not crash the shell (octal trap) ─────────

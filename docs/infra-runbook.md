@@ -3392,9 +3392,11 @@ limits.
    `last_down_ts`, or an unusable server-side `created_at` (fail closed) resets
    it to now. A recovery run clears `down_runs`, `last_down_ts` and `reopen_ts`
    in the body before closing (write-then-act) so a failed close leaves a stale
-   clock disarmed, while `first_failure_ts` is preserved because the
-   availability record derives a closed incident's outage start and day bucket
-   from it; the `down_runs` reset means one failing probe after a recovery
+   clock disarmed, while `first_failure_ts` is preserved for a
+   continuously-open incident because the availability record derives a closed
+   incident's outage start and day bucket from it (it resets to `now` for a
+   human-reopened incident so the healthy closed→reopen gap is not published as
+   downtime); the `down_runs` reset means one failing probe after a recovery
    cannot satisfy the escalation run leg. The
    watchdog only ever adopts/mutates an issue authored by the GitHub Actions
    bot (`author:app/github-actions`) whose title is an **exact** match and whose
@@ -3960,9 +3962,10 @@ tracked as **#5798**.
   `reopen_ts`), an unknown `last_down_ts`, or an unusable server-side
   `created_at` (fail closed). A recovery run clears `down_runs`, `last_down_ts`
   and `reopen_ts` before closing (write-then-act) so a failed close cannot leave
-  a stale clock; `first_failure_ts` is preserved for the availability record
-  and the `down_runs` reset means one failing probe after a recovery cannot
-  page. The
+  a stale clock; `first_failure_ts` is preserved for the availability record on
+  a continuously-open incident and reset to `now` on a human-reopened one (so
+  the closed→reopen gap is not published as downtime); the `down_runs` reset
+  means one failing probe after a recovery cannot page. The
   **escalation** leg does not
   rest on that clock: its wall-clock anchor is the same server-side
   `created_at`, and a **future** `first_failure_ts` is untrustworthy and defers

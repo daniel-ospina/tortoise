@@ -202,7 +202,10 @@
 #   (write-then-act) so a failed close cannot leave a stale clock armed and one
 #   failing probe after a recovery cannot satisfy the escalation run leg;
 #   `first_failure_ts` is PRESERVED because the availability record reads a
-#   closed incident's `first_failure_ts` as the outage start. The restart ledger is FAIL-CLOSED:
+#   closed incident's `first_failure_ts` as the outage start, EXCEPT on a
+#   human-reopened incident (`state_reason=reopened`), where it resets to `now`
+#   so re-closing does not publish the healthy closed->reopen gap as downtime.
+#   The restart ledger is FAIL-CLOSED:
 #   a `restarts=` value that is present but not fully parseable refuses to act
 #   rather than silently dropping an entry (dropping could only WEAKEN the
 #   cooldown/cap).
@@ -1423,7 +1426,8 @@ STATE_FIRST_FAILURE_TS=""
 # legs need different anchors. The RESTART leg must not act before
 # SUSTAINED_DOWN_MINUTES of CONTINUOUS failure, so it uses first_failure_ts —
 # PRESERVED across a delayed cadence (#10739) and reset only on an explicit
-# recovery transition (state_reason=reopened) or an unknown prior run. The
+# recovery transition (state_reason=reopened), an unknown prior run, or an
+# unusable server-side created_at (fail closed). The
 # ESCALATION leg exists to remove #3887's incident that never reaches a human,
 # so it must NOT be zeroed by that explicit reset (or by a stale-clock reset)
 # and must NOT be muted by a forged future first_failure_ts — both of which
@@ -2204,18 +2208,38 @@ main() {
         # run leg closed (one failing probe after a recovery must not page).
         # The `@` placeholder keeps the sed replacement from ending in a
         # backreference followed by a digit (undefined on BSD sed).
-        # first_failure_ts is PRESERVED: availability-record reads a CLOSED
-        # incident's first_failure_ts as the outage start (closed_at -
-        # first_failure_ts) and buckets the incident's day by it, so stamping it
-        # to `now` here would falsify every recovered incident.
+        # first_failure_ts is PRESERVED for a continuously-open incident:
+        # availability-record reads a CLOSED incident's first_failure_ts as the
+        # outage start (closed_at - first_failure_ts) and buckets the incident's
+        # day by it, so stamping it to `now` here would falsify every recovered
+        # incident. A human-REOPENED incident is the exception: its
+        # first_failure_ts is the ORIGINAL outage start, so re-closing it now
+        # would publish the whole closed->reopen gap as downtime; the clock
+        # resets to `now` (no failure was observed after the reopen).
+        local reopened_loop=""
+        if [ -r "$RUN_TMP/issue.state_reason" ]; then
+          if [ "$(cat "$RUN_TMP/issue.state_reason" 2>/dev/null || true)" = "reopened" ]; then
+            reopened_loop=1
+          fi
+        fi
         local close_body_loop=""
-        close_body_loop="$(printf '%s' "$body_loop" | sed -E \
-          -e 's/(<!-- watchdog-state[^>]*down_runs=)[0-9]+/\1@/' \
-          -e 's/(<!-- watchdog-state[^>]*last_down_ts=)[0-9]+/\1@/' \
-          -e 's/(<!-- watchdog-state[^>]*reopen_ts=)[0-9]+/\1@/' \
-          -e 's/down_runs=@/down_runs=0/' \
-          -e 's/last_down_ts=@/last_down_ts=0/' \
-          -e 's/reopen_ts=@/reopen_ts=0/')"
+        local -a close_sed=(
+          -e 's/(<!-- watchdog-state[^>]*down_runs=)[0-9]+/\1@/'
+          -e 's/(<!-- watchdog-state[^>]*last_down_ts=)[0-9]+/\1@/'
+          -e 's/(<!-- watchdog-state[^>]*reopen_ts=)[0-9]+/\1@/'
+        )
+        if [ "$reopened_loop" = "1" ]; then
+          close_sed+=(-e 's/(<!-- watchdog-state[^>]*first_failure_ts=)[0-9]+/\1@/')
+        fi
+        close_sed+=(
+          -e 's/down_runs=@/down_runs=0/'
+          -e 's/last_down_ts=@/last_down_ts=0/'
+          -e 's/reopen_ts=@/reopen_ts=0/'
+        )
+        if [ "$reopened_loop" = "1" ]; then
+          close_sed+=(-e 's/first_failure_ts=@/first_failure_ts='"$now"'/')
+        fi
+        close_body_loop="$(printf '%s' "$body_loop" | sed -E "${close_sed[@]}")"
         if ! update_issue_body "$n_loop" "$close_body_loop"; then
           fail "could not record the recovery of #${n_loop} — failing the run; a stale open incident can authorise a restart later"
           exit 1
