@@ -1336,5 +1336,37 @@ def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logg
         sdk._update_entity(opt_done, isClosed=True)
         assert entity_history_and_sources(sdk, dec_done)["grounding"]["goal_links"] == 1
         assert [g["id"] for g in decision_argument_graph(sdk, dec_done)["affected_goals"]] == [goal_done]
+
+        # A URL-only option is addressable by its url and must still obey caller
+        # visibility (an option with no resolvable identity fails closed).
+        goal_url = sdk.create_entity("object", "URL Option Goal", objectKind="core:goal")["node"]["id"]
+        dec_url = sdk.create_entity("event", "Choose URL Option", eventKind="decision")["node"]["id"]
+        url_opt = "https://example.com/options/url-only"
+        _write_cypher(
+            sdk,
+            "MATCH (e:Event {eventId:$did}) "
+            "CREATE (o:Object {url:$url, name:'URL-only option'})-[:consideredIn]->(e)",
+            {"did": dec_url, "url": url_opt},
+        )
+        _write_cypher(
+            sdk,
+            "MATCH (o:Object {url:$url}), (g {id:$gid}) CREATE (o)-[:addresses]->(g)",
+            {"url": url_opt, "gid": goal_url},
+        )
+        assert entity_history_and_sources(sdk, dec_url)["grounding"]["goal_links"] == 1
+        url_restricted = _DenySetPolicy({url_opt}, allowed_ids=frozenset({dec_url, goal_url}))
+        assert entity_history_and_sources(sdk, dec_url, visibility=url_restricted)["grounding"]["goal_links"] == 0
+
+        # An option with no identity at all is never counted, matching
+        # decision_participation_counts' fail-closed identity rule.
+        goal_anon = sdk.create_entity("object", "Anonymous Option Goal", objectKind="core:goal")["node"]["id"]
+        dec_anon = sdk.create_entity("event", "Choose Anonymous Option", eventKind="decision")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (e:Event {eventId:$did}), (g {id:$gid}) "
+            "CREATE (o:Unaddressable)-[:consideredIn]->(e), (o)-[:addresses]->(g)",
+            {"did": dec_anon, "gid": goal_anon},
+        )
+        assert entity_history_and_sources(sdk, dec_anon)["grounding"]["goal_links"] == 0
     finally:
         sdk.close()

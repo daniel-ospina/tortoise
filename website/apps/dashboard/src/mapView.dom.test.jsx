@@ -2097,7 +2097,7 @@ describe('MapView', () => {
       }
       if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], capabilities: { can_write: true } })
       if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], capabilities: { can_write: true } })
-      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 2, active_kind_count: 1, empty_kind_count: 0, kinds: [{ canonical_kind: 'product-strategy:product', kind_label: 'Product', family: 'offering', count: 2, layer: 'Object', pack: 'product-strategy' }], edges: [], capabilities: { can_write: true } })
       if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
       if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
       if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })

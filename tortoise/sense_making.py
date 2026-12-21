@@ -3301,7 +3301,7 @@ def decision_linked_goal_ids(
             f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
             f"AND {goal_match} "
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            "null AS oid, null AS op_id"
+            "null AS oid, null AS op_id, false AS opt_hop"
         ),
         (
             "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[r]-(goal) "
@@ -3312,7 +3312,7 @@ def decision_linked_goal_ids(
             "AND coalesce(r.direction, '->') <> '-' "
             f"AND {goal_match} "
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            "coalesce(opt.id, opt.eventId) AS oid, null AS op_id"
+            "coalesce(opt.id, opt.eventId, opt.url) AS oid, null AS op_id, true AS opt_hop"
         ),
         (
             "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[:INPUT {idx:0}]->"
@@ -3324,7 +3324,7 @@ def decision_linked_goal_ids(
             f"AND {op_live}"
             f"AND {goal_match} "
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            "coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id"
+            "coalesce(opt.id, opt.eventId, opt.url) AS oid, op.id AS op_id, true AS opt_hop"
         ),
         (
             "MATCH (d)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(goal) "
@@ -3332,7 +3332,7 @@ def decision_linked_goal_ids(
             f"AND {op_live}"
             f"AND {goal_match} "
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            "null AS oid, op.id AS op_id"
+            "null AS oid, op.id AS op_id, false AS opt_hop"
         ),
         (
             "MATCH (d)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(goal) "
@@ -3340,7 +3340,7 @@ def decision_linked_goal_ids(
             f"AND {op_live}"
             f"AND {goal_match} "
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            "null AS oid, op.id AS op_id"
+            "null AS oid, op.id AS op_id, false AS opt_hop"
         ),
         (
             "MATCH (d)<-[:consideredIn|selectedIn]-(opt)<-[r]-(op:Point {is_operator:true})"
@@ -3352,7 +3352,7 @@ def decision_linked_goal_ids(
             f"AND {op_live}"
             f"AND {goal_match} "
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            "coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id"
+            "coalesce(opt.id, opt.eventId, opt.url) AS oid, op.id AS op_id, true AS opt_hop"
         ),
     ]
     rows = g.ro_query(
@@ -3369,10 +3369,12 @@ def decision_linked_goal_ids(
         return vis_set is None or str(eid) in vis_set
 
     linked: dict[str, set[str]] = {}
-    for did, gid, oid, op_id in rows or ():
+    for did, gid, oid, op_id, opt_hop in rows or ():
         if not _visible(did) or not _visible(gid):
             continue
-        if oid is not None and not _visible(oid):
+        # An option-hop row must have an addressable, visible option; an option
+        # with no identity (coalesce(id, eventId, url) is null) fails closed.
+        if (opt_hop or oid is not None) and not _visible(oid):
             continue
         if op_id is not None and not _visible(op_id):
             continue
