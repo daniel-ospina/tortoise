@@ -294,7 +294,7 @@ test('#1843: a typed custom window folds into a subsequent control choice and ne
   })
 })
 
-test('#1843: clicking the already-selected Custom days radio commits a typed draft', async () => {
+test('#1843: clicking the already-selected Custom days radio commits a typed draft and modal close resets it', async () => {
   const writes = []
   const { container } = render(
     <AnalysisHarness initialSettings={ISSUE_ANALYSIS_DEFAULT_SETTINGS} onPersist={(w) => writes.push(w)} />,
@@ -305,17 +305,31 @@ test('#1843: clicking the already-selected Custom days radio commits a typed dra
   fireEvent.click(radio(container, 'Custom days'))
   await settle()
 
-  const input = container.querySelector('input[aria-label="Custom lookback days"]')
+  const input = () => container.querySelector('input[aria-label="Custom lookback days"]')
   const custom = radio(container, 'Custom days')
-  input.focus()
-  fireEvent.change(input, { target: { value: '45' } })
+  input().focus()
+  fireEvent.change(input(), { target: { value: '45' } })
   await settle()
   const before = writes.length
-  fireEvent.blur(input, { relatedTarget: custom })
+  // In a browser, clicking the already-checked Custom radio focuses it and
+  // fires blur (with no change event) — the draft must still commit once.
+  fireEvent.blur(input(), { relatedTarget: custom })
   fireEvent.click(custom)
   await settle()
   assert.equal(writes.length, before + 1, 'the draft is committed once')
   assert.equal(writes.at(-1).github_issues_analysis_window_days, 45)
+
+  // An uncommitted draft must not survive closing the modal with Escape.
+  fireEvent.change(input(), { target: { value: '150' } })
+  await settle()
+  assert.equal(input().value, '150')
+  fireEvent.keyDown(document, { key: 'Escape' })
+  await settle()
+  openIssues(container)
+  await settle()
+  assert.equal(radio(container, 'Custom days').checked, true)
+  assert.equal(input().value, '45',
+    'reopening the modal shows the persisted window, not the abandoned draft')
 })
 
 test('#1843: switching Custom -> Lifetime -> Custom discards a stale draft when days are unchanged', async () => {

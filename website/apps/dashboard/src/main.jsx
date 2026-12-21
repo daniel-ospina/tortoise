@@ -2281,7 +2281,7 @@ function claimIntentInFlight() {
     setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
   }
 
-  function handleIssueAnalysisChange(next, choice) {
+  function handleIssueAnalysisChange(next, choice, explicitDays = false) {
     const normalized = normalizeIssueAnalysisSettings(next)
     const nextChoice = choice || windowChoiceFor(normalized)
     if (!analysisReadyRef.current) {
@@ -2289,7 +2289,7 @@ function claimIntentInFlight() {
       const prev = issueAnalysisRef.current
       if (normalized.enabled !== prev.enabled) dirty.enabled = true
       if (normalized.windowMode !== prev.windowMode) dirty.windowMode = true
-      if (normalized.windowDays !== prev.windowDays) dirty.windowDays = true
+      if (normalized.windowDays !== prev.windowDays || explicitDays) dirty.windowDays = true
       // An explicit lookback CHOICE change marks the mode dirty so a seeded
       // 'lifetime' cannot win; only an explicit 90-day preset also pins days.
       // Picking Custom days without editing the number keeps the stored days.
@@ -15101,7 +15101,7 @@ function MemorySources(props) {
   // survives a switch (including Custom <-> Lifetime remounts with the same days).
   React.useEffect(() => {
     setCustomDaysDraft(String(resolvedIssueAnalysis.windowDays))
-  }, [issueAnalysis, issueAnalysisChoice,
+  }, [sourceModal, issueAnalysis, issueAnalysisChoice,
     resolvedIssueAnalysis.enabled, resolvedIssueAnalysis.windowMode, resolvedIssueAnalysis.windowDays])
 
   // Settings the next control action should start from: a valid pending
@@ -15120,11 +15120,11 @@ function MemorySources(props) {
       return
     }
     setCustomDaysDraft(String(parsed))
-    if (resolvedIssueAnalysis.windowMode === 'days' && resolvedIssueAnalysis.windowDays === parsed
-      && resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM) return
     const next = applyWindowChoice(
       issueAnalysisWithPendingDraft(), ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, parsed)
-    if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+    // explicitDays: committing the number is a user edit even if it equals the
+    // local default, so hydration lets it win over a stored value.
+    if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, true)
   }
 
   if (loading) {
@@ -15521,13 +15521,6 @@ function MemorySources(props) {
                           )
                           if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
                         }}
-                        onClick={() => {
-                          // An already-checked radio fires no onChange: commit a
-                          // pending draft here instead of stranding it on blur.
-                          if (resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM) {
-                            commitCustomDaysDraft(customDaysDraft)
-                          }
-                        }}
                       />
                       Custom days
                     </label>
@@ -15554,14 +15547,7 @@ function MemorySources(props) {
                         aria-label="Custom lookback days"
                         value={customDaysDraft}
                         onChange={(e) => setCustomDaysDraft(e.target.value)}
-                        onBlur={(e) => {
-                          // A click on another analysis control folds the draft
-                          // into its own commit; don't double-PATCH here.
-                          const to = e.relatedTarget
-                          if (to && typeof to.closest === 'function'
-                            && to.closest('.issue-analysis-settings')) return
-                          commitCustomDaysDraft(customDaysDraft)
-                        }}
+                        onBlur={() => commitCustomDaysDraft(customDaysDraft)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
                             e.preventDefault()

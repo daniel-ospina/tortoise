@@ -396,6 +396,21 @@ test('#1843: no analysis PATCH is sent before hydration resolves and dirty field
   const h2 = handlerHarness({ hydrated: false })
   h2.handler({ enabled: true, windowMode: 'days', windowDays: 30 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
   assert.equal(h2.dirtyRef.current.windowDays, true, 'an edited days value is dirty')
+
+  const h3 = handlerHarness({ hydrated: false })
+  h3.handler({ enabled: true, windowMode: 'days', windowDays: 90 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, true)
+  assert.equal(h3.dirtyRef.current.windowDays, true,
+    'explicitly committing the default number is still a user edit')
+})
+
+test('#1843: a settle for a previous team never advances the persisted marker', () => {
+  const h = handlerHarness({ deferred: true })
+  h.handler({ enabled: true, windowMode: 'days', windowDays: 30 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  h.state.orgId = 'org-B'
+  h.pending[0].succeed()
+  assert.equal(h.state.persisted, JSON.stringify(serializeIssueAnalysisSettings(ISSUE_ANALYSIS_DEFAULT_SETTINGS)),
+    'the previous team callback must not advance the persisted marker')
+  assert.equal(h.state.errors.filter(([, msg]) => msg).length, 0)
 })
 
 test('#1843: main.jsx hydrates on its own team-scoped guard and resets on logout + team switch', () => {
