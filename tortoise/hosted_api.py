@@ -59779,7 +59779,7 @@ def _is_safe_full_repo_name(repo: object) -> bool:
     if not isinstance(repo, str):
         return False
     owner, sep, name = repo.partition("/")
-    if not sep or "/" in name:
+    if not sep or "/" in name or ".." in repo:
         return False
     return bool(_SHORT_REPO_NAME_RE.match(owner)
                 and _SHORT_REPO_NAME_RE.match(name))
@@ -60194,6 +60194,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 _analysis_limits = {}
         _retry_pending: dict[tuple[str, int], dict] = {}
         _MAX_PENDING_ATTEMPTS = 3
+        _MAX_FETCH_ATTEMPTS = 30
         if analysis_enabled and analysis_pending:
             from tortoise.indexer.github_impact import analysis_preflight
             try:
@@ -60231,11 +60232,17 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                         _raw_item = await indexer.fetch_issue(
                             _pending_repo, _pending_num, on_progress=_beat)
                     except Exception as _fetch_exc:
-                        # Transient/auth/rate-limit failures keep the entry:
-                        # the walk cursor has moved past it, so dropping it
-                        # loses the analysis forever.
-                        _attempts = min(
-                            int(_p.get("attempts") or 0) + 1, 99)
+                        # Transient/auth/rate-limit failures keep the entry
+                        # (the walk cursor has moved past it), bounded by a
+                        # higher fetch-attempt cap than extraction failures.
+                        _attempts = int(_p.get("attempts") or 0) + 1
+                        if _attempts >= _MAX_FETCH_ATTEMPTS:
+                            _logger.warning(
+                                "dropping pending analysis issue %s#%s after "
+                                "%d fetch attempts (team=%s)",
+                                _pending_repo, _pending_num, _attempts,
+                                org_id)
+                            continue
                         _retry_pending[(_pending_repo, _pending_num)] = {
                             "repo": _pending_repo, "number": _pending_num,
                             "attempts": _attempts}
@@ -60345,7 +60352,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                             "attempts": _attempts}
                     else:
                         _new_pending[_key] = {
-                            "repo": _repo, "number": _num, "attempts": 0}
+                            "repo": _repo, "number": _num,
+                            "attempts": int(_prev_attempts.get(_key, 0))}
                 _new_pending.update(_retry_pending)
                 if not analysis_enabled:
                     for _p in analysis_pending:
