@@ -294,6 +294,30 @@ test('#1843: a typed custom window folds into a subsequent control choice and ne
   })
 })
 
+test('#1843: clicking the already-selected Custom days radio commits a typed draft', async () => {
+  const writes = []
+  const { container } = render(
+    <AnalysisHarness initialSettings={ISSUE_ANALYSIS_DEFAULT_SETTINGS} onPersist={(w) => writes.push(w)} />,
+  )
+  await settle()
+  openIssues(container)
+  await settle()
+  fireEvent.click(radio(container, 'Custom days'))
+  await settle()
+
+  const input = container.querySelector('input[aria-label="Custom lookback days"]')
+  const custom = radio(container, 'Custom days')
+  input.focus()
+  fireEvent.change(input, { target: { value: '45' } })
+  await settle()
+  const before = writes.length
+  fireEvent.blur(input, { relatedTarget: custom })
+  fireEvent.click(custom)
+  await settle()
+  assert.equal(writes.length, before + 1, 'the draft is committed once')
+  assert.equal(writes.at(-1).github_issues_analysis_window_days, 45)
+})
+
 test('#1843: switching Custom -> Lifetime -> Custom discards a stale draft when days are unchanged', async () => {
   const { container } = render(<AnalysisHarness team="A" initialSettings={{ enabled: true, windowMode: 'days', windowDays: 30 }} />)
   await settle()

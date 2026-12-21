@@ -15521,6 +15521,13 @@ function MemorySources(props) {
                           )
                           if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
                         }}
+                        onClick={() => {
+                          // An already-checked radio fires no onChange: commit a
+                          // pending draft here instead of stranding it on blur.
+                          if (resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM) {
+                            commitCustomDaysDraft(customDaysDraft)
+                          }
+                        }}
                       />
                       Custom days
                     </label>
