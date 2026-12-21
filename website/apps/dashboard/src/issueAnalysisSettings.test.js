@@ -309,8 +309,11 @@ test('#1843: main.jsx hydrates on the team-scoped guard and resets on logout + t
   const resetHits = mainJsx.match(/setIssueAnalysis\(ISSUE_ANALYSIS_DEFAULT_SETTINGS\)/g) || []
   assert.equal(resetHits.length, 2, 'only logout and switchTeam reset the issue analysis state')
   // the handler persists through the serialized onboarding queue, never optimistically
-  assert.match(HANDLER_TEXT, /persistScope\(wire, \(\) => finish\(true\),/,
-    'the handler must persist through persistScope with a success callback')
+  assert.match(HANDLER_TEXT,
+    /persistScope\(wire, \(\) => \{[\s\S]*?issueAnalysisPersistedJsonRef\.current = nextJson/,
+    'the handler must persist through persistScope and advance the ref in its success callback')
   assert.match(HANDLER_TEXT, /if \(!shouldPersist\(scopeReadyRef\.current\)\) return/,
     'persistence must wait for hydration')
+  assert.doesNotMatch(HANDLER_TEXT, /memoryBusy/,
+    'typing in the analysis settings must not flip the row busy and disable the input mid-entry')
 })

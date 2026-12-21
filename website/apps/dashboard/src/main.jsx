@@ -2265,7 +2265,6 @@ function claimIntentInFlight() {
   }
 
   function handleIssueAnalysisChange(next, choice) {
-    if (memoryBusy) return
     const normalized = normalizeIssueAnalysisSettings(next)
     const nextChoice = choice || windowChoiceFor(normalized)
     issueAnalysisRef.current = normalized
@@ -2273,21 +2272,17 @@ function claimIntentInFlight() {
     issueAnalysisTouchedRef.current = true
     setIssueAnalysis(normalized)
     setIssueAnalysisChoice(nextChoice)
+    setRowError('analysis', '')
     const wire = serializeIssueAnalysisSettings(normalized)
     const nextJson = JSON.stringify(wire)
     if (nextJson === issueAnalysisPersistedJsonRef.current) return
     if (!shouldPersist(scopeReadyRef.current)) return
     const _teamAtCall = orgIdRef.current
-    setMemoryBusy('analysis')
-    setRowError('analysis', '')
-    const finish = (ok) => {
-      setMemoryBusy((b) => (b === 'analysis' ? '' : b))
-      if (ok && orgIdRef.current === _teamAtCall) {
+    persistScope(wire, () => {
+      if (orgIdRef.current === _teamAtCall) {
         issueAnalysisPersistedJsonRef.current = nextJson
       }
-    }
-    persistScope(wire, () => finish(true), (e) => {
-      finish(false)
+    }, (e) => {
       if (orgIdRef.current !== _teamAtCall) return
       setRowError('analysis', (e && e.message) || 'Could not update GitHub issue analysis — try again.')
     })
@@ -11271,7 +11266,7 @@ function claimIntentInFlight() {
                               autoFocus
                               maxLength={64}
                               style={{ padding: '0.5rem 0.7rem', background: 'var(--surface,#0d1a2d)', border: '1px solid var(--border,#1e293b)', borderRadius: 8, fontSize: 14 }}
-                            />
+                      />
                           </label>
                           {wizardOrgError && (
                             <p className="error" role="alert" style={{ marginBottom: '0.9rem' }}>{wizardOrgError}</p>
@@ -14996,7 +14991,7 @@ function MemorySources(props) {
     () => String(resolvedIssueAnalysis.windowDays))
   React.useEffect(() => {
     setCustomDaysDraft(String(resolvedIssueAnalysis.windowDays))
-  }, [resolvedIssueAnalysis.windowDays])
+  }, [resolvedIssueAnalysis.windowDays, resolvedIssueAnalysisChoice])
 
   if (loading) {
     return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
@@ -15349,7 +15344,6 @@ function MemorySources(props) {
                     { ...resolvedIssueAnalysis, enabled: !resolvedIssueAnalysis.enabled },
                     resolvedIssueAnalysisChoice,
                   )}
-                  disabled={memoryBusy === 'analysis'}
                 />
                 <div className="toggle-body">
                   <h4>
@@ -15376,7 +15370,6 @@ function MemorySources(props) {
                           applyWindowChoice(resolvedIssueAnalysis, ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90),
                           ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90,
                         )}
-                        disabled={memoryBusy === 'analysis'}
                       />
                       Last 90 days (default)
                     </label>
@@ -15393,7 +15386,6 @@ function MemorySources(props) {
                           )
                           if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
                         }}
-                        disabled={memoryBusy === 'analysis'}
                       />
                       Custom days
                     </label>
@@ -15406,7 +15398,6 @@ function MemorySources(props) {
                           applyWindowChoice(resolvedIssueAnalysis, ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME),
                           ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME,
                         )}
-                        disabled={memoryBusy === 'analysis'}
                       />
                       Lifetime
                     </label>
@@ -15444,7 +15435,6 @@ function MemorySources(props) {
                           )
                           if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
                         }}
-                        disabled={memoryBusy === 'analysis'}
                       />
                       <span className="dim small">days (1–3650)</span>
                     </label>

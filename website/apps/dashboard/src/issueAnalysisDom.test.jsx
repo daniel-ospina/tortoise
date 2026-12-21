@@ -188,7 +188,33 @@ test('#1843: lookback 90d default / custom days / lifetime serialize the right w
   assert.equal(input.max, '3650')
   assert.equal(input.value, '90')
 
-  fireEvent.change(input, { target: { value: '30' } })
+  // An uncommitted draft resets when the custom input remounts after a radio
+  // round-trip, even though windowDays stayed 90 the whole time.
+  fireEvent.change(input, { target: { value: '' } })
+  await settle()
+  assert.equal(input.value, '')
+  fireEvent.click(radio(container, 'Last 90 days (default)'))
+  await settle()
+  fireEvent.click(radio(container, 'Custom days'))
+  await settle()
+  assert.equal(
+    container.querySelector('input[aria-label="Custom lookback days"]').value, '90',
+    'reopening Custom days shows the effective window, not a stale empty draft')
+
+  // Multi-digit entry must stay enabled and end on the full typed value.
+  const customInput = container.querySelector('input[aria-label="Custom lookback days"]')
+  fireEvent.change(customInput, { target: { value: '3' } })
+  await settle()
+  assert.equal(container.querySelector('input[aria-label="Custom lookback days"]').disabled, false,
+    'the input stays enabled across keystrokes')
+  fireEvent.change(container.querySelector('input[aria-label="Custom lookback days"]'), { target: { value: '36' } })
+  await settle()
+  fireEvent.change(container.querySelector('input[aria-label="Custom lookback days"]'), { target: { value: '365' } })
+  await settle()
+  assert.equal(container.querySelector('input[aria-label="Custom lookback days"]').value, '365')
+  assert.equal(writes.at(-1).github_issues_analysis_window_days, 365)
+
+  fireEvent.change(container.querySelector('input[aria-label="Custom lookback days"]'), { target: { value: '30' } })
   await settle()
   assert.deepEqual(writes.at(-1), {
     github_issues_analysis_enabled: true,
