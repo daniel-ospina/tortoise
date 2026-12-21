@@ -141,15 +141,15 @@
       <div class="meta">
         <div>
           <span class="label">Last updated</span>
-          <span class="value">2026-10-21</span>
+          <span class="value">2026-12-21</span>
         </div>
         <div>
           <span class="label">Effective date</span>
-          <span class="value">Effective date: 2026-10-21</span>
+          <span class="value">Effective date: 2026-12-21</span>
         </div>
         <div>
           <span class="label">Version</span>
-          <span class="value">1.1</span>
+          <span class="value">1.2</span>
         </div>
       </div>
     </header>
@@ -200,7 +200,7 @@
       </ul>
       <p>These measures are described in more detail in the Privacy Policy, Section 7. No security measures are absolute, and the security of the internet cannot be guaranteed.</p>
 
-      <h2>8. Subprocessors</h2>
+      <h2 id="subprocessors">8. Subprocessors</h2>
       <p>Customer generally authorizes Provider to engage the subprocessors listed below (GDPR Art. 28(2) and Art. 28(4)). Each subprocessor is engaged under a contract that imposes the same data-protection obligations as set out in this DPA, and subprocessors act only on documented instructions. Provider will notify Customer, through the contact channel in Section 15, of any intended changes to the list of subprocessors, so that Customer may object.</p>
       <table>
         <thead>
@@ -212,18 +212,58 @@
         </thead>
         <tbody>
           <tr>
-            <td>Supabase</td>
-            <td>Authentication and account records (email/login); database provider</td>
+            <td>Fly.io</td>
+            <td>Hosting and TLS termination for the hosted API (api.premiselabs.co) and local text-embedding compute (no external embedding provider)</td>
             <td>In use</td>
           </tr>
           <tr>
             <td>Cloudflare</td>
-            <td>Hosting and delivery of the website and API</td>
+            <td>Hosting and delivery of the website and dashboard (premiselabs.co, app.premiselabs.co), bot protection (Turnstile), and encrypted backup storage (R2)</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>Supabase</td>
+            <td>Authentication, account records (email/login), primary relational database, and audit logging</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>FalkorDB Cloud</td>
+            <td>Managed graph database for active memory graphs</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>Fireworks AI</td>
+            <td>Primary AI extraction inference (US; Zero Data Retention, no model training)</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>Together AI</td>
+            <td>Fallback AI extraction inference (US; Zero Data Retention, no model training)</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>OpenRouter</td>
+            <td>Tertiary fallback AI extraction router, restricted to Zero Data Retention Western providers</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>Resend</td>
+            <td>Transactional emails (organization invitations, sign-in verification, billing notices)</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>Sentry</td>
+            <td>Hosted API error tracking and operational fault monitoring</td>
+            <td>In use</td>
+          </tr>
+          <tr>
+            <td>Stripe</td>
+            <td>Payment processing for paid plans</td>
             <td>In use</td>
           </tr>
           <tr>
             <td>GitHub</td>
-            <td>OAuth sign-in; rights-request submissions</td>
+            <td>OAuth sign-in; optional repository and issue indexing when connected; rights-request submissions</td>
             <td>In use</td>
           </tr>
           <tr>
@@ -232,13 +272,18 @@
             <td>In use</td>
           </tr>
           <tr>
-            <td>Google Analytics (GA4)</td>
-            <td>Audience and product analytics, delivered via Google Tag Manager</td>
+            <td>PostHog</td>
+            <td>Product analytics (data stored in the United States)</td>
             <td>In use (loaded only after consent)</td>
           </tr>
           <tr>
             <td>Google Tag Manager</td>
             <td>Consent-gated tag container loading GA4 (and, when activated, the X and LinkedIn tags)</td>
+            <td>In use (loaded only after consent)</td>
+          </tr>
+          <tr>
+            <td>Google Analytics (GA4)</td>
+            <td>Audience and product analytics, delivered via Google Tag Manager</td>
             <td>In use (loaded only after consent)</td>
           </tr>
           <tr>
@@ -255,16 +300,6 @@
             <td>LinkedIn</td>
             <td>Advertising and conversion tracking (Insight Tag)</td>
             <td>When activated with consent</td>
-          </tr>
-          <tr>
-            <td>PostHog</td>
-            <td>Product analytics (data stored in the United States)</td>
-            <td>In use (after consent)</td>
-          </tr>
-          <tr>
-            <td>Stripe</td>
-            <td>Payment processing for paid plans</td>
-            <td>When billing is live</td>
           </tr>
         </tbody>
       </table>
@@ -306,6 +341,11 @@
           </tr>
         </thead>
         <tbody>
+          <tr>
+            <td>1.2</td>
+            <td>2026-12-21</td>
+            <td>Corrective and non-material — the Provider is the same natural person, no right is reduced, and no customer notice email is sent (owner ruling, 2026-12-21). Reconciled the §8 subprocessor table with the deployed processing path so it matches the Privacy Policy (§10) and Security page: corrected Cloudflare's role to website and dashboard hosting, bot protection and R2 backup storage (it read API hosting), added Fly.io for hosted API hosting and TLS termination plus local text-embedding compute (no external embedding provider), added FalkorDB Cloud, Fireworks AI, Together AI, OpenRouter (restricted to Zero Data Retention Western providers), Resend and Sentry, updated Supabase's role to authentication, account records, primary relational database and audit logging, and recorded Stripe as in use for paid plans (it read "When billing is live"). No new purpose is introduced and no AI-training commitment changes.</td>
+          </tr>
           <tr>
             <td>1.1</td>
             <td>2026-10-21</td>
