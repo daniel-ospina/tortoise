@@ -60005,6 +60005,40 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
     analysis_issues: list[dict] = []
     analysis_enabled, analysis_window_mode, analysis_window_days = (
         _issue_analysis_settings(state))
+
+    def _analyzable_issue(repo: str, iss: dict) -> bool:
+        try:
+            from tortoise.indexer.github_impact import classify_issue
+            reason, _ = classify_issue(
+                iss, repo=repo, window_mode=analysis_window_mode,
+                window_days=analysis_window_days)
+            return reason == "eligible"
+        except Exception:
+            return False
+
+    def _retain_walked_analysis_issues() -> None:
+        """Queue already-walked issues when analysis could not run."""
+        if not analysis_issues:
+            return
+        _by_key = {(_p["repo"], _p["number"]): _p
+                   for _p in totals["analysis_pending"]}
+        for _entry in analysis_issues:
+            _iss = _entry.get("issue") if isinstance(_entry, dict) else None
+            if not isinstance(_iss, dict):
+                continue
+            _repo = str(_entry.get("repo") or "")
+            _num = _iss.get("number")
+            if not _is_safe_full_repo_name(_repo):
+                continue
+            if type(_num) is not int or not (1 <= _num <= 10_000_000):
+                continue
+            if not _analyzable_issue(_repo, _iss):
+                continue
+            _by_key.setdefault(
+                (_repo, _num),
+                {"repo": _repo, "number": _num, "attempts": 0})
+        totals["analysis_pending"] = [
+            _by_key[k] for k in sorted(_by_key)]
     # #4709: the terminal status is DECIDED in the walk try/except and WRITTEN
     # in that try's `finally`, AFTER the single state persist — so no terminal
     # status (`completed` or `failed`) is ever observable before the cursor is
@@ -60247,6 +60281,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     "issue impact analysis failed (team=%s): %s",
                     org_id, _analysis_exc)
                 _analysis = None
+            _prev_attempts = {
+                (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
+                for _p in analysis_pending}
             if isinstance(_analysis, dict):
                 totals["issues_analyzed"] = int(
                     _analysis.get("issues_analyzed") or 0)
@@ -60273,9 +60310,6 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     totals["errors"].append(
                         f"{totals['issues_failed']} GitHub issue(s) could not "
                         "be analyzed; re-run indexing to retry")
-                _prev_attempts = {
-                    (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
-                    for _p in analysis_pending}
                 _new_pending: dict[tuple[str, int], dict] = {}
                 for _p in (_analysis.get("pending_issues") or []):
                     if not isinstance(_p, dict):
@@ -60311,11 +60345,10 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 totals["analysis_pending"] = [
                     _new_pending[k] for k in sorted(_new_pending)]
             else:
-                # Wholesale analysis failure: retain previously pending issues
-                # plus every walked item we attempted so nothing is lost.
+                # Wholesale analysis failure: retain pending entries the retry
+                # loop carried (with its computed attempts) plus eligible
+                # walked items so nothing analyzable is lost.
                 _seen_fail: dict[tuple[str, int], dict] = {}
-                for _p in analysis_pending:
-                    _seen_fail[(_p["repo"], _p["number"])] = _p
                 _seen_fail.update(_retry_pending)
                 for _entry in analysis_issues:
                     _iss = _entry.get("issue") if isinstance(_entry, dict) else None
@@ -60327,9 +60360,13 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                         continue
                     if type(_num) is not int or not (1 <= _num <= 10_000_000):
                         continue
+                    if not _analyzable_issue(_repo, _iss):
+                        continue
+                    _key = (_repo, _num)
                     _seen_fail.setdefault(
-                        (_repo, _num),
-                        {"repo": _repo, "number": _num, "attempts": 0})
+                        _key,
+                        {"repo": _repo, "number": _num,
+                         "attempts": int(_prev_attempts.get(_key, 0))})
                 totals["analysis_pending"] = [
                     _seen_fail[k] for k in sorted(_seen_fail)]
             _job(issues_analyzed=totals["issues_analyzed"],
@@ -60347,6 +60384,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         # block's comment for the ordering and the exit coverage.
         terminal_status = "completed"
     except GitHubFetchError as e:
+        _retain_walked_analysis_issues()
         # Mid-walk 401/429 / unresolved org (T1-P13 + P2): honest "failed"
         # status with a readable error; the cursor was NOT advanced past
         # unprocessed items (the indexer only returns it for processed
@@ -60377,6 +60415,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         else:
             terminal_error = str(e)
     except Exception as e:
+        _retain_walked_analysis_issues()
         # #16026: an UNEXPECTED exception is by definition not something we worded
         # for the customer — fail closed with a ref the operator can correlate.
         terminal_status = "failed"

@@ -288,6 +288,10 @@ _GATE_DOORS: frozenset[tuple[str, str, str | None]] = frozenset({
     ("tortoise/quota.py", "enforce_org_limit", None),
     ("tortoise/quota.py", "enforce_capture_limits", "sessions"),
     ("tortoise/quota.py", "org_quota_state", None),
+    # #1843: issue impact analysis is a WRITE door — it mints non-episodic
+    # :Point nodes from document-mode extraction, gated on the points quota.
+    ("tortoise/indexer/github_impact.py", "analysis_preflight", "points"),
+    ("tortoise/indexer/github_impact.py", "extract_issue_batch", "points"),
 })
 
 
