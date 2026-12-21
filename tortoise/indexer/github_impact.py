@@ -270,20 +270,25 @@ def format_issue_document(issue: Mapping, repo: str = "") -> str:
         _rp, issue = _unpack_entry(issue, None)
         repo = _rp
     n = github_map._norm_issue(dict(issue))
+
+    def _scrub(value: object) -> str:
+        text, _ = redact_secrets("" if value is None else str(value))
+        return text
+
     body = str(n.get("body") or "")
     scrubbed_body, _ = redact_secrets(body)
     header = [
-        f"Repository: {repo}",
+        f"Repository: {_scrub(repo)}",
         f"Issue: #{n['number']}",
-        f"Title: {n['title']}",
+        f"Title: {_scrub(n['title'])}",
         f"State: {n['state']}",
     ]
     labels = n.get("labels") or []
     if labels:
-        header.append("Labels: " + ", ".join(str(x) for x in labels))
+        header.append("Labels: " + ", ".join(_scrub(x) for x in labels))
     assignees = n.get("assignees") or []
     if assignees:
-        header.append("Assignees: " + ", ".join(str(x) for x in assignees))
+        header.append("Assignees: " + ", ".join(_scrub(x) for x in assignees))
     return "\n".join(header) + "\n\n" + scrubbed_body.strip() + "\n"
 
 
@@ -471,8 +476,9 @@ def _remaining_tokens(org_id: str | None, limits: Mapping | None) -> int | None:
         except Exception:
             return 0
     raw = (limits or {}).get("max_extraction_tokens")
-    if type(raw) is int and raw > 0:
-        return raw
+    if type(raw) is int:
+        # A configured zero/negative allowance is EXHAUSTED, not unlimited.
+        return max(0, raw)
     return None
 
 
@@ -595,17 +601,19 @@ def _ensure_issue_source(sdk: Any, url: str) -> None:
             logger.debug("issue register_source failed for %s", url, exc_info=True)
 
 
-def _record_analysis_hash(sdk: Any, url: str, hash_value: str, at_iso: str) -> None:
+def _record_analysis_hash(sdk: Any, url: str, hash_value: str, at_iso: str) -> bool:
     if not url or not hash_value:
-        return
+        return False
     updater = getattr(sdk, "update_knowledge", None)
     if not callable(updater):
-        return
+        return False
     try:
         updater(url, issueAnalysisHash=hash_value, issueAnalysisAt=at_iso)
+        return True
     except Exception:
         logger.warning(
             "issue analysis hash record failed for %s", url, exc_info=True)
+        return False
 
 
 def _resolve_points_and_limits(
@@ -813,7 +821,12 @@ def extract_issue_batch(
         from tortoise.extractor_v2 import build_master_list
         master = build_master_list(sdk)
     except Exception:
-        master = None
+        # A graph-read fault must not silently downgrade a tenant-scoped
+        # extraction to the ungated catalog-union master: defer the batch.
+        logger.warning("issue analysis master-list build failed",
+                       exc_info=True)
+        _defer_all()
+        return result
 
     tokens_used = 0
     now_iso_factory = lambda: datetime.now(UTC).isoformat()  # noqa: E731
@@ -887,9 +900,12 @@ def extract_issue_batch(
         }
         if piece_chars is not None:
             kwargs["piece_chars"] = piece_chars
+        # Measure usage even when no token budget is configured (no org id /
+        # no allowance): otherwise analysis_tokens_used stays 0 while tokens
+        # are spent. record_capture_usage still fires only when an org exists.
+        kwargs["on_usage"] = _on_usage
         if rem is not None:
             kwargs["token_budget"] = rem
-            kwargs["on_usage"] = _on_usage
         try:
             _extracted, meta = sdk._extract_session_v2(
                 [{"role": "user", "content": doc_text}],
@@ -930,8 +946,17 @@ def extract_issue_batch(
             result["errors"].append(
                 f"{rp}#{number}: " + "; ".join(str(e) for e in meta["errors"][:3]))
             continue
+        if not _record_analysis_hash(sdk, url, ch, issued_at):
+            # The extraction ran but idempotency was not recorded: count it as
+            # a failure and keep the issue pending rather than silently
+            # re-spending on the next poll.
+            result["issues_failed"] += 1
+            result["pending_issues"].append(
+                _pending_entry(rp, iss, failed=True))
+            result["errors"].append(
+                f"{rp}#{number}: issueAnalysisHash write failed")
+            continue
         result["issues_analyzed"] += 1
-        _record_analysis_hash(sdk, url, ch, issued_at)
 
     result["analysis_tokens_used"] = int(tokens_used)
     return result

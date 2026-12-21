@@ -1620,6 +1620,7 @@ def test_cross_surface_harness_vocab_contract():
 _OPERATIONAL_SERVER_OWNED_KEYS: dict[str, str] = {
     "github_index_cursor": "github_index_cursor",
     "github_legacy_backfill_done": "github_legacy_backfill_done",
+    "github_issues_analysis_pending": "github_issues_analysis_pending",
 }
 
 
@@ -1672,12 +1673,19 @@ def test_operational_keys_not_client_writable(client):
             "one-time backfill) — #3552")
         # A value DISTINCT from the sample the client sends, so "unchanged" is a
         # real comparison rather than two identical writes.
-        sentinel: object = (
-            {"repo-a": {"updated_at": "2020-01-01T00:00:00Z", "number": 1}}
-            if state_key == "github_index_cursor" else True)
-        sample: object = (
-            {"repo-b": {"updated_at": "2026-08-25T00:00:00Z", "number": 9}}
-            if state_key == "github_index_cursor" else False)
+        if state_key == "github_index_cursor":
+            sentinel: object = {
+                "repo-a": {"updated_at": "2020-01-01T00:00:00Z", "number": 1}}
+            sample: object = {
+                "repo-b": {"updated_at": "2026-08-25T00:00:00Z", "number": 9}}
+        elif state_key == "github_issues_analysis_pending":
+            sentinel = [{"repo": "acme/sentinel", "number": 1,
+                         "attempts": 0}]
+            sample = [{"repo": "acme/sample", "number": 2,
+                       "attempts": 0}]
+        else:
+            sentinel = True
+            sample = False
         assert sample != sentinel
         # The TRUSTED path writes it — this is what a client must not reach.
         _update_onboarding_state(

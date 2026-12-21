@@ -437,6 +437,20 @@ def test_budget_exhaustion_and_metering_fail_soft(impact_sdk, monkeypatch):
     assert second["issues_pending_budget"] == 1, second
     assert second["analysis_tokens_used"] == 0, second
 
+    # No org id + no allowance: extraction still reports token usage (the
+    # metering callback must be wired even when token_budget is None).
+    no_org = gi.extract_issue_batch(
+        sdk, [_issue(30)], repo="acme/repo1", limits={})
+    assert no_org["issues_analyzed"] == 1, no_org
+    assert no_org["analysis_tokens_used"] > 0, no_org
+
+    # A configured zero allowance is exhausted, not unlimited.
+    zero_allowance = gi.extract_issue_batch(
+        sdk, [_issue(31)], repo="acme/repo1",
+        limits={"max_extraction_tokens": 0})
+    assert zero_allowance["issues_analyzed"] == 0, zero_allowance
+    assert zero_allowance["issues_pending_budget"] == 1, zero_allowance
+
 
 def test_no_key_and_cohort_cap_fail_closed_without_spending(
         impact_sdk, monkeypatch):
@@ -486,6 +500,24 @@ def test_no_key_and_cohort_cap_fail_closed_without_spending(
     assert unreadable["issues_pending_budget"] == 1, unreadable
     assert unreadable["analysis_tokens_used"] == 0, unreadable
     assert model_state["calls"] == 0
+
+    # Master-list graph-read fault: fail closed (never fall back to the
+    # ungated catalog-union master) — defer the batch, spend no tokens.
+    monkeypatch.setattr(cc, "enforce_cohort_cost_cap",
+                        lambda org, **kwargs: None)
+    import tortoise.extractor_v2 as extractor_v2
+
+    def _master_fail(sdk=None):
+        raise RuntimeError("graph read failed")
+
+    monkeypatch.setattr(extractor_v2, "build_master_list", _master_fail)
+    no_master = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert no_master["issues_analyzed"] == 0, no_master
+    assert no_master["issues_pending_budget"] == 1, no_master
+    assert no_master["analysis_tokens_used"] == 0, no_master
+    assert model_state["calls"] == 0
+
 
 def test_failed_issue_is_queued_for_retry(impact_sdk, monkeypatch):
     sdk, org_id = impact_sdk
@@ -631,6 +663,41 @@ def _poll_job(hosted, job_id, timeout=15.0):
     raise AssertionError(f"index job did not finish: {last}")
 
 
+def test_format_redacts_headers_and_hash_write_failure_is_reported(
+        impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    secret = "tt_" + "ab" * 16
+    issue = _issue(1, title=f"Leak {secret}")
+    issue["labels"] = [{"name": secret}]
+    issue["assignees"] = [{"login": secret}]
+    doc = gi.format_issue_document(issue, "acme/repo1")
+    assert secret not in doc, doc
+    assert doc.count("[REDACTED:tortoise_api_key]") >= 3, doc
+
+    # A failed issueAnalysisHash write must not count as analyzed or silently
+    # drop the issue from the pending retry queue.
+    orig_update = sdk.update_knowledge
+
+    def _flaky(*args, **kwargs):
+        if "issueAnalysisHash" in kwargs:
+            raise RuntimeError("transient write failure")
+        return orig_update(*args, **kwargs)
+
+    monkeypatch.setattr(sdk, "update_knowledge", _flaky)
+    res = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert res["issues_analyzed"] == 0, res
+    assert res["issues_failed"] == 1, res
+    assert any("issueAnalysisHash" in e for e in res["errors"]), res
+    assert res["pending_issues"] == [{
+        "repo": "acme/repo1", "number": 1, "url": issue["html_url"],
+        "failed": True}], res
+
+
 def test_hosted_settings_validation_and_persistence(hosted):
     tc = hosted.tc
     state = tc.get("/v1/onboarding/state").json()["onboarding"]
@@ -677,8 +744,11 @@ def test_hosted_settings_validation_and_persistence(hosted):
     bad_queue = tc.patch("/v1/onboarding/state", json={
         "github_issues_analysis_pending": [
             {"repo": "../victim/x", "number": 1, "attempts": 0}]})
-    assert bad_queue.status_code == 200, bad_queue.text
-    assert bad_queue.json()["onboarding"].get(
+    assert bad_queue.status_code == 403, bad_queue.text
+    assert bad_queue.json()["detail"] == {
+        "message": "server_owned_key",
+        "keys": ["github_issues_analysis_pending"]}, bad_queue.text
+    assert tc.get("/v1/onboarding/state").json()["onboarding"].get(
         "github_issues_analysis_pending") == []
 
 

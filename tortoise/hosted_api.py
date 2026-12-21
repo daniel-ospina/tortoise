@@ -54583,12 +54583,13 @@ class OnboardingStatePatchRequest(BaseModel):
     github_issues_scope: list[str] | None = None
     github_docs_scope: list[dict] | None = None
     # #1843 (Slice 2a): org-level GitHub issue impact-analysis settings.
-    # (The server-owned pending-analysis retry queue is deliberately NOT on
-    # this client PATCH surface — it is written only by the index job and is
-    # validated before any GitHub fetch.)
+    # The pending-analysis retry queue stays on the model so the key is
+    # REGISTERED, but it is server-owned (`_OPERATIONAL_SERVER_OWNED_KEYS`) — a
+    # client PATCH is refused 403 and the index job writes it directly.
     github_issues_analysis_enabled: bool | None = None
     github_issues_analysis_window_mode: str | None = None
     github_issues_analysis_window_days: int | None = None
+    github_issues_analysis_pending: list[dict] | None = None
 
     @field_validator("github_issues_analysis_enabled", mode="before")
     @classmethod
@@ -54734,6 +54735,7 @@ _CAPTURE_SERVER_OWNED_KEYS = _capture_server_owned_keys()
 _OPERATIONAL_SERVER_OWNED_KEYS = {
     "github_index_cursor",
     "github_legacy_backfill_done",
+    "github_issues_analysis_pending",
 }
 _PATCH_SERVER_OWNED_KEYS = {
     "fork", "compact", "status", "version",

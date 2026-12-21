@@ -28512,7 +28512,7 @@ class TortoiseSDK:
                      else _model_adapter("deepseek/deepseek-v4-flash",
                                          max_tokens=None, temperature=0.0))
         budget = None
-        if token_budget is not None:
+        if token_budget is not None or on_usage is not None:
             from tortoise.document_budget import DocumentBudget
             budget = DocumentBudget(model, token_budget, on_usage=on_usage)
             model = budget

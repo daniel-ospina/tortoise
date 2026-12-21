@@ -119,10 +119,12 @@ class DocumentBudget:
     def __init__(
         self,
         model: Any,
-        token_budget: int,
+        token_budget: int | None,
         on_usage: Callable[[Any, int, int], None] | None = None,
     ) -> None:
         self._model = model
+        # ``None`` = metering-only wrapper (no per-call ceiling), used when a
+        # caller supplies ``on_usage`` without a token budget.
         self.remaining = token_budget
         self._on_usage = on_usage
         self._lock = threading.Lock()
@@ -148,18 +150,21 @@ class DocumentBudget:
             if self.unmeasured:
                 raise DocumentBudgetUnmeasured(
                     "Document extraction usage unavailable")
-            output = (
-                self.remaining
-                - len(system.encode("utf-8"))
-                - len(user.encode("utf-8"))
-                - 64
-            )
-            if max_tokens is not None:
-                output = min(output, max_tokens)
-            if self.exhausted or output < 1:
-                self.exhausted = True
-                raise DocumentBudgetExhausted(
-                    "Document extraction token budget exhausted")
+            if self.remaining is None:
+                output = max_tokens
+            else:
+                output = (
+                    self.remaining
+                    - len(system.encode("utf-8"))
+                    - len(user.encode("utf-8"))
+                    - 64
+                )
+                if max_tokens is not None:
+                    output = min(output, max_tokens)
+                if self.exhausted or output < 1:
+                    self.exhausted = True
+                    raise DocumentBudgetExhausted(
+                        "Document extraction token budget exhausted")
 
             try:
                 result = self._model.complete(
@@ -199,14 +204,15 @@ class DocumentBudget:
                 raise DocumentBudgetUnmeasured(
                     "Document extraction usage unavailable")
 
-            self.remaining -= incoming + outgoing
+            if self.remaining is not None:
+                self.remaining -= incoming + outgoing
             if self._on_usage is not None:
                 try:
                     self._on_usage(self._model, incoming, outgoing)
                 except Exception:
                     self.unmeasured = True
                     raise
-            if self.remaining < 0:
+            if self.remaining is not None and self.remaining < 0:
                 self.exhausted = True
             return result
         finally:
