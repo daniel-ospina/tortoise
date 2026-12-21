@@ -374,34 +374,49 @@ def _default_altitude_registry() -> Any:
 
 _ALTITUDE_WARM_LOCK = threading.Lock()
 _ALTITUDE_WARMING = False
+_ALTITUDE_WARM_FAILED_AT: float | None = None
+
+#: Seconds before a failed background pack-registry warm is retried. Without
+#: it a persistent load failure (which leaves the cached registry ``None``)
+#: respawned a load holding the global registry lock on EVERY eviction pass.
+ALTITUDE_WARM_RETRY_S = 300.0
 
 
-def _altitude_registry_loaded() -> bool:
-    """True when the process-cached pack registry is already materialised."""
+def _loaded_altitude_registry() -> Any:
+    """The process-cached pack registry if ALREADY materialised, else ``None``.
+
+    Reads the cache directly: ``_get_registry()`` re-resolves the packs dir and
+    reloads synchronously when it moved — the cold-load stall this path exists
+    to avoid (#16061).
+    """
     try:
         from . import domain_loader
     except Exception:
-        return False
-    return getattr(domain_loader, "_registry", None) is not None
+        return None
+    return getattr(domain_loader, "_registry", None)
 
 
 def _warm_altitude_registry_async() -> None:
     """Materialise the pack registry off the eviction deadline path."""
     global _ALTITUDE_WARMING
+    failed_at = _ALTITUDE_WARM_FAILED_AT
+    if (failed_at is not None
+            and time.monotonic() - failed_at < ALTITUDE_WARM_RETRY_S):
+        return
     with _ALTITUDE_WARM_LOCK:
         if _ALTITUDE_WARMING:
             return
         _ALTITUDE_WARMING = True
 
     def _load() -> None:
-        global _ALTITUDE_WARMING
+        global _ALTITUDE_WARMING, _ALTITUDE_WARM_FAILED_AT
         try:
-            _default_altitude_registry()
+            loaded = _default_altitude_registry() is not None
         except Exception:
-            pass
-        finally:
-            with _ALTITUDE_WARM_LOCK:
-                _ALTITUDE_WARMING = False
+            loaded = False
+        _ALTITUDE_WARM_FAILED_AT = None if loaded else time.monotonic()
+        with _ALTITUDE_WARM_LOCK:
+            _ALTITUDE_WARMING = False
 
     try:
         threading.Thread(
@@ -424,8 +439,9 @@ def _bounded_altitude_registry(deadline: float | None) -> Any:
     """
     if deadline is None:
         return _default_altitude_registry()
-    if _altitude_registry_loaded():
-        return _default_altitude_registry()
+    loaded = _loaded_altitude_registry()
+    if loaded is not None:
+        return loaded
     _warm_altitude_registry_async()
     return None
 
@@ -2077,11 +2093,13 @@ def rank_from_usage_signal(
                 break
             # Reserve a share for every later label. Unused slots flow on.
             share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
+            label_start = offsets.get(label, 0)
             page_entries, count = _scan_label(
                 graph, label, share, offsets, deadline=scan_stop)
             remaining -= count
             family = _family(label)
             boost, classified = booster_for(family)
+            scored_before = len(scored)
             for key, raw_kind in page_entries:
                 # Scoring a fetched page (heat + altitude resolution) is part of
                 # the bounded rank phase too: a slow host must not spend the
@@ -2123,6 +2141,12 @@ def rank_from_usage_signal(
                     read_count=int(getattr(entry, "serve_count", 0) or 0),
                 ))
             if expired:
+                # Advance the persisted cursor only over the rows actually
+                # scored: the scan moved it past the whole fetched page, and
+                # skipping the unscored tail starved it until the label wrapped.
+                label_scored = len(scored) - scored_before
+                if label_scored > 0:
+                    offsets[label] = label_start + label_scored
                 break
     except Exception:
         # A scan fault must never widen anything: no order, no pass.
