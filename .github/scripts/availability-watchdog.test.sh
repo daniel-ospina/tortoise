@@ -761,7 +761,9 @@ assert_eq "$RC" "0" "recovery → exit 0"
 assert_contains "$(comments_all)" "Recovered" "recovery → comments 'Recovered'"
 assert_contains "$(patched_all)" "\"state\":\"closed\"" "recovery → closes the incident"
 assert_eq "$(closed_count)" "1" "recovery → closes THE seeded incident (#42), not a duplicate"
-assert_contains "$(patched_body)" "last_down_ts=0" "recovery → stamps the recovered state into the body before closing"
+assert_contains "$(patched_body)" "last_down_ts=0" "recovery → clears last_down_ts in the body before closing"
+assert_contains "$(patched_body)" "first_failure_ts=$((NOW - 1800))" "recovery → PRESERVES first_failure_ts (the availability record reads it from closed incidents)"
+assert_contains "$(patched_body)" "down_runs=4" "recovery → preserves down_runs so the closed body stays consistent"
 
 reset_case
 export STUB_PROBE_CODES="200"
@@ -1132,9 +1134,10 @@ assert_contains "$OUT" "could not record the recovery" "recovery state write fai
 
 # ── 41b: a FAILED close after recovery cannot leave a stale clock armed ────
 # The close PATCH fails while the recovery body stamp succeeds. The incident
-# stays open with down_runs=0 / last_down_ts=0, so the next DOWN run more than
-# STALE_RESET_MINUTES later resets its window (unknown prior run) instead of
-# restarting off the old incident's ancient clock.
+# stays open with last_down_ts=0 (first_failure_ts/down_runs preserved for the
+# availability record), so the next DOWN run more than STALE_RESET_MINUTES later
+# resets its window (unknown prior run) instead of restarting off the old
+# incident's ancient clock.
 reset_case
 seed_issue down "$((NOW - 7200))" 5 0 "" 42 "$((NOW - 60))"
 export STUB_PROBE_CODES="200"
@@ -1143,7 +1146,8 @@ run_watchdog
 assert_eq "$RC" "1" "recovery close fails → exit 1 (not a green run with a stale open incident)"
 assert_contains "$OUT" "could not close #42" "recovery close fails → says exactly why"
 assert_eq "$(closed_count)" "0" "recovery close fails → incident remains open"
-assert_contains "$(patched_body)" "down_runs=0" "failed close → the recovery body stamp cleared the counter"
+assert_contains "$(patched_body)" "first_failure_ts=$((NOW - 7200))" "failed close → the recovery stamp preserves first_failure_ts (availability record)"
+assert_contains "$(patched_body)" "down_runs=5" "failed close → the recovery stamp preserves the observed failure count"
 assert_contains "$(patched_body)" "last_down_ts=0" "failed close → the recovery body stamp cleared the last failing run"
 # Emulate production's body store: if the run wrote a recovery stamp, the
 # stored body is that stamp; if it wrote nothing (pre-fix), the old body stays.
