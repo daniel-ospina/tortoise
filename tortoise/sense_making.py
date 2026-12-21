@@ -3251,6 +3251,120 @@ def goal_cascade_projection(
     }
 
 
+_DECISION_LINK_PREDICATES: tuple[str, ...] = tuple(
+    sorted(_ARGUMENT_PREDICATES | _STRUCTURAL_BUSINESS_PREDICATES)
+)
+
+
+def decision_linked_goal_ids(
+    g: Any,
+    decision_ids: Sequence[str],
+    *,
+    registry: Any = None,
+    visibility: ReadVisibilityPolicy | None = None,
+    vis_set: frozenset[str] | None = None,
+) -> dict[str, set[str]]:
+    """Distinct Goal ids linked to each Decision Event.
+
+    ONE definition shared by the Argument Graph's affected goals, the Sources &
+    History ``Linked goals`` grounding count, and the Decisions list/search
+    ``linked_goal_count`` — so the three can never disagree. Covers direct links,
+    2-hop links carried by considered/selected options, and operator-carried links
+    on the decision or on an option.
+    """
+    dids = [str(d) for d in dict.fromkeys(decision_ids or ()) if d]
+    if not dids:
+        return {}
+    goal_kinds = (
+        sorted(set(registry.read_filter_kinds("goal")))
+        if registry is not None
+        else ["goal", "core:goal"]
+    )
+    goal_match = (
+        "((goal:Object AND goal.objectKind IN $gkinds) "
+        "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
+        "AND NOT goal:Concept AND NOT goal:ConceptScheme AND NOT goal:Tag "
+        "AND NOT coalesce(goal.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
+        "AND coalesce(goal.outdated, false) = false"
+    )
+    retracted_opt = "NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted']"
+    op_live = (
+        "coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.direction, r.direction, '->') <> '-' "
+    )
+    bodies = [
+        (
+            "MATCH (d)-[r]-(goal) "
+            "WHERE type(r) IN $preds "
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "null AS oid, null AS op_id"
+        ),
+        (
+            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[r]->(goal) "
+            "WHERE type(r) IN $preds "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            f"AND {retracted_opt} "
+            "AND coalesce(r.direction, '->') <> '-' "
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "coalesce(opt.id, opt.eventId) AS oid, null AS op_id"
+        ),
+        (
+            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[:INPUT {idx:0}]->"
+            "(op:Point {is_operator:true})-[r]->(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            f"AND {retracted_opt} "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id"
+        ),
+        (
+            "MATCH (d)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "null AS oid, op.id AS op_id"
+        ),
+        (
+            "MATCH (d)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "null AS oid, op.id AS op_id"
+        ),
+    ]
+    rows = g.ro_query(
+        " UNION ".join(
+            _indexed_unwind_query("d", "dids", [body], labels=("Event",), loop_var="did")
+            for body in bodies
+        ),
+        params={"dids": dids, "gkinds": goal_kinds, "preds": list(_DECISION_LINK_PREDICATES)},
+    ).result_set
+
+    def _visible(eid: object) -> bool:
+        if not _admit_node(visibility, eid):
+            return False
+        return vis_set is None or str(eid) in vis_set
+
+    linked: dict[str, set[str]] = {}
+    for did, gid, oid, op_id in rows or ():
+        if not _visible(did) or not _visible(gid):
+            continue
+        if oid is not None and not _visible(oid):
+            continue
+        if op_id is not None and not _visible(op_id):
+            continue
+        linked.setdefault(str(did), set()).add(str(gid))
+    return linked
+
+
 def _decision_structured_signals(
     g: Any,
     proj: Any,
@@ -3276,70 +3390,9 @@ def _decision_structured_signals(
     except Exception:
         choice_set_dids = set()
 
-    goal_kinds = (
-        sorted(set(registry.read_filter_kinds("goal")))
-        if registry is not None
-        else ["goal", "core:goal"]
+    goal_links = decision_linked_goal_ids(
+        g, list(did_set), registry=registry, visibility=visibility
     )
-    goal_links: dict[str, set[str]] = {}
-    goal_map = _entity_scalar_map("goal")
-    dir_body = (
-        "MATCH (d)-[r]-(goal) "
-        f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
-        "AND ((goal:Object AND goal.objectKind IN $gkinds) "
-        "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
-        "AND NOT goal:Concept AND NOT goal:ConceptScheme AND NOT goal:Tag "
-        "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-        f"{goal_map} AS gprops"
-    )
-    dir_rows = g.ro_query(
-        _indexed_unwind_query(
-            "d", "dids", [dir_body],
-            labels=("Event",), loop_var="did",
-        ),
-        params={"dids": list(did_set), "gkinds": goal_kinds},
-    ).result_set
-    for did, gid, gprops in dir_rows or ():
-        if not did or not gid or not _admit_edge(visibility, did, gid):
-            continue
-        if _is_work_retracted(dict(gprops or {})):
-            continue
-        goal_links.setdefault(str(did), set()).add(str(gid))
-
-    op_bodies = [
-        (
-            "MATCH (d)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(goal) "
-            "WHERE coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-            "AND r.idx >= 1 "
-            "AND ((goal:Object AND goal.objectKind IN $gkinds) "
-            "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
-            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            f"op.id AS op_id, {goal_map} AS gprops"
-        ),
-        (
-            "MATCH (d)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(goal) "
-            "WHERE coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-            "AND r.idx >= 1 "
-            "AND ((goal:Object AND goal.objectKind IN $gkinds) "
-            "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
-            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            f"op.id AS op_id, {goal_map} AS gprops"
-        ),
-    ]
-    op_rows = g.ro_query(
-        _indexed_unwind_query(
-            "d", "dids", op_bodies,
-            labels=("Event",), loop_var="did",
-        ),
-        params={"dids": list(did_set), "gkinds": goal_kinds},
-    ).result_set
-    for did, gid, op_id, gprops in op_rows or ():
-        if not did or not gid or not _admit_edge(visibility, did, gid, operator_id=op_id):
-            continue
-        if _is_work_retracted(dict(gprops or {})):
-            continue
-        goal_links.setdefault(str(did), set()).add(str(gid))
-
     return choice_set_dids, {did: len(gids) for did, gids in goal_links.items()}
 
 

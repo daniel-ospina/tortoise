@@ -424,60 +424,17 @@ def fetch_node_grounding(
         elif lbl_set:
             neighbor_kinds.add(sorted(lbl_set)[0])
 
-    # Decision Events often link to Goals through their options (2 hops) rather than directly.
+    # Decision Events link to Goals through their options and operators too.
+    # ONE shared definition with the Argument Graph's affected goals and the
+    # Decisions list/search `linked_goal_count`.
     if "Event" in node_labels:
-        dec_goal_rows = proj.g.ro_query(
-            "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[r:addresses|hasPart]->(g:Object) "
-            "WHERE coalesce(d.id, d.eventId) = $nid "
-            "AND coalesce(opt.is_operator, false) = false "
-            "AND coalesce(opt.outdated, false) = false "
-            "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-            "AND coalesce(r.direction, '->') <> '-' "
-            "AND coalesce(g.outdated, false) = false "
-            "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-            "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
-            "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
-            "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, null AS op_id, g.id AS gid "
-            "UNION "
-            "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[r:IMPL]->(g:Object) "
-            "WHERE coalesce(d.id, d.eventId) = $nid "
-            "AND r.label IN ['addresses', 'hasPart'] "
-            "AND coalesce(opt.is_operator, false) = false "
-            "AND coalesce(opt.outdated, false) = false "
-            "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-            "AND coalesce(r.direction, '->') <> '-' "
-            "AND coalesce(g.outdated, false) = false "
-            "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-            "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
-            "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
-            "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, null AS op_id, g.id AS gid "
-            "UNION "
-            "MATCH (d:Event)<-[:consideredIn|selectedIn]-(opt)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(g:Object) "
-            "WHERE coalesce(d.id, d.eventId) = $nid "
-            "AND coalesce(opt.is_operator, false) = false "
-            "AND coalesce(opt.outdated, false) = false "
-            "AND NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-            "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-            "AND coalesce(op.direction, r.direction, '->') <> '-' "
-            "AND r.idx >= 1 "
-            "AND coalesce(op.label, r.label, type(r)) IN ['addresses', 'hasPart'] "
-            "AND coalesce(g.outdated, false) = false "
-            "AND NOT coalesce(g.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted'] "
-            "AND (toLower(coalesce(g.objectKind, '')) IN ['goal', 'core:goal'] "
-            "     OR toLower(coalesce(g.objectKind, '')) ENDS WITH ':goal') "
-            "RETURN DISTINCT coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id, g.id AS gid",
-            params={"nid": node_id},
-        ).result_set
-        for oid, op_id, gid in dec_goal_rows:
-            if not gid:
-                continue
-            if has_scope and (
-                not _is_visible_to_caller(str(oid or ""), visibility=visibility, vis_set=vis_set)
-                or (op_id and not _is_visible_to_caller(str(op_id), visibility=visibility, vis_set=vis_set))
-                or not _is_visible_to_caller(str(gid), visibility=visibility, vis_set=vis_set)
-            ):
-                continue
-            seen_goal_ids.add(str(gid))
+        from .sense_making import decision_linked_goal_ids
+
+        seen_goal_ids = set(
+            decision_linked_goal_ids(
+                proj.g, [node_id], visibility=visibility, vis_set=vis_set
+            ).get(str(node_id), set())
+        )
 
     grounding = compute_structural_grounding(
         sources=sources,

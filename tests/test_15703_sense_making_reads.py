@@ -1220,11 +1220,16 @@ def test_investment_holds_subject_surfaces_stewardship_owner_chip(sdk_factory):
 
 
 def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logged_notes(sdk_factory):
-    """Decision grounding counts 2-hop Goals reached via considered/selected options,
-    and search_entities annotates Decision Events with option_count/decision_class."""
+    """Decision grounding counts 2-hop Goals reached via considered/selected options
+    and operator-carried links, and search_entities annotates Decision Events with
+    option_count/decision_class and the same linked-goal count."""
     sdk = sdk_factory()
     try:
-        from tortoise.sense_making import entity_history_and_sources, search_entities
+        from tortoise.sense_making import (
+            decision_argument_graph,
+            entity_history_and_sources,
+            search_entities,
+        )
 
         goal = sdk.create_entity("object", "Faster Onboarding", objectKind="core:goal")["node"]["id"]
         opt_a = sdk.create_entity("object", "Website Seed Opt", objectKind="core:WorkItem", status="draft")["node"]["id"]
@@ -1247,11 +1252,29 @@ def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logg
         hist_dedup = entity_history_and_sources(sdk, dec_struct)
         assert hist_dedup["grounding"]["goal_links"] == 1
 
+        # Operator-carried links count on both the decision and its options, and
+        # the Argument Graph Goal pill and search linked_goal_count agree.
+        goal_op = sdk.create_entity("object", "Faster Checkout", objectKind="core:goal")["node"]["id"]
+        dec_op = sdk.create_entity("event", "Choose Rollout Carrier", eventKind="decision")["node"]["id"]
+        sdk.link_entities("IMPL", dec_op, goal_op, operator=True, label="addresses", direction="->")
+        assert entity_history_and_sources(sdk, dec_op)["grounding"]["goal_links"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_op)["affected_goals"]] == [goal_op]
+
+        goal_opt_op = sdk.create_entity("object", "Cut p95 Latency", objectKind="core:goal")["node"]["id"]
+        dec_opt_op = sdk.create_entity("event", "Choose Edge Cache", eventKind="decision")["node"]["id"]
+        opt_worker = sdk.create_entity("object", "Edge Cache Option", objectKind="core:WorkItem", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_worker, dec_opt_op)
+        sdk.link_entities("supports", opt_worker, goal_opt_op, operator=True, direction="->")
+        assert entity_history_and_sources(sdk, dec_opt_op)["grounding"]["goal_links"] == 1
+        hits_opt_op = {it["id"]: it for it in search_entities(sdk, "Choose Edge Cache")["items"]}
+        assert hits_opt_op[dec_opt_op]["linked_goal_count"] == 1
+
         # search_entities annotates structured decision vs 0-option logged note.
         hits = {it["id"]: it for it in search_entities(sdk, "Onboarding Path")["items"]}
         assert hits[dec_struct]["option_count"] == 1
         assert hits[dec_struct]["structured"] is True
         assert hits[dec_struct]["decision_class"] == "structured"
+        assert hits[dec_struct]["linked_goal_count"] == 1
 
         note_hits = {it["id"]: it for it in search_entities(sdk, "ro_query")["items"]}
         assert note_hits[dec_note]["option_count"] == 0

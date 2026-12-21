@@ -2873,7 +2873,7 @@ export function MapView({
         </div>
       )}
 
-      {mode === 'goal' && goals.length === 0 && !hasActiveFocusFilters && !isLoadingCanvas && !unavailableError && !isEmptyGraph && (
+      {mode === 'goal' && goals.length === 0 && !hasActiveFocusFilters && !isLoadingCanvas && !unavailableError && !actionError && !isEmptyGraph && (
         <div className="sm-card" role="region" aria-label="Goals empty state">
           <h3 className="sm-card-title">No goals yet</h3>
           <p className="sm-dim">

@@ -272,6 +272,7 @@ describe('MapView', () => {
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(screen.queryByText(/\+ Create your first Goal/i)).toBeNull()
+    expect(screen.queryByText(/No goals yet/i)).toBeNull()
   })
 
   test('requests include_drafts so draft children render and can be published', async () => {
