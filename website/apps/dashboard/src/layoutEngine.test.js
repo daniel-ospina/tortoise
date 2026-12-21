@@ -450,9 +450,9 @@ test('layoutGoalCascade reserves height for direct orphan targets with behind ==
   })
   const baseRoot = base.nodes.find((n) => n.id === 'g-1')
   const tgtRoot = withTargets.nodes.find((n) => n.id === 'g-1')
-  // Rendering targets must not shrink the root card or route an edge behind a card.
+  // Rendering targets must grow the root card to hold them and never route an edge behind a card.
   assert.equal(withTargets.nodes.length, base.nodes.length)
-  assert.ok(tgtRoot.h >= baseRoot.h, `root card must not shrink for orphan target rows (${tgtRoot.h} < ${baseRoot.h})`)
+  assert.ok(tgtRoot.h > baseRoot.h, `expected room for orphan target rows on the root card (${tgtRoot.h} <= ${baseRoot.h})`)
   assert.ok(withTargets.height >= base.height, 'canvas height must accommodate the target rows')
   assert.equal(computeLayoutMetrics(withTargets).behind, 0)
 })
