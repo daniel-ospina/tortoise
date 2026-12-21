@@ -60252,6 +60252,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     totals["errors"].append(
                         f"{totals['issues_failed']} GitHub issue(s) could not "
                         "be analyzed; re-run indexing to retry")
+                _prev_attempts = {
+                    (_p["repo"], _p["number"]): int(_p.get("attempts") or 0)
+                    for _p in analysis_pending}
                 _new_pending: dict[tuple[str, int], dict] = {}
                 for _p in (_analysis.get("pending_issues") or []):
                     if not isinstance(_p, dict):
@@ -60262,8 +60265,21 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                         continue
                     if type(_num) is not int or not (1 <= _num <= 10_000_000):
                         continue
-                    _new_pending[(_repo, _num)] = {
-                        "repo": _repo, "number": _num, "attempts": 0}
+                    _key = (_repo, _num)
+                    if _p.get("failed"):
+                        _attempts = _prev_attempts.get(_key, 0) + 1
+                        if _attempts >= _MAX_PENDING_ATTEMPTS:
+                            _logger.warning(
+                                "dropping failed analysis issue %s#%s after %d "
+                                "attempts (team=%s)", _repo, _num,
+                                _attempts, org_id)
+                            continue
+                        _new_pending[_key] = {
+                            "repo": _repo, "number": _num,
+                            "attempts": _attempts}
+                    else:
+                        _new_pending[_key] = {
+                            "repo": _repo, "number": _num, "attempts": 0}
                 _new_pending.update(_retry_pending)
                 if not analysis_enabled:
                     for _p in analysis_pending:

@@ -487,6 +487,29 @@ def test_no_key_and_cohort_cap_fail_closed_without_spending(
     assert unreadable["analysis_tokens_used"] == 0, unreadable
     assert model_state["calls"] == 0
 
+def test_failed_issue_is_queued_for_retry(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    issue = _issue(1)
+
+    def _failing_extract(self, *args, **kwargs):
+        return [], {"errors": ["provider exploded"]}
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2",
+                        _failing_extract)
+    res = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert res["issues_analyzed"] == 0, res
+    assert res["issues_failed"] == 1, res
+    assert res["errors"], res
+    assert res["pending_issues"] == [{
+        "repo": "acme/repo1", "number": 1, "url": issue["html_url"],
+        "failed": True}], res
+
+
 def test_points_quota_gate_halts_analysis_fail_closed(impact_sdk, monkeypatch):
     sdk, org_id = impact_sdk
     monkeypatch.setenv(

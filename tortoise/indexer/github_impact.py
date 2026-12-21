@@ -680,10 +680,13 @@ def extract_issue_batch(
 
     eligible: list[tuple[str, dict, str, str, str]] = []
 
-    def _pending_entry(rp: str, iss: dict) -> dict:
+    def _pending_entry(rp: str, iss: dict, *, failed: bool = False) -> dict:
         n = github_map._norm_issue(dict(iss))
-        return {"repo": rp, "number": n.get("number"),
-                "url": _issue_html_url(iss, rp)}
+        entry = {"repo": rp, "number": n.get("number"),
+                 "url": _issue_html_url(iss, rp)}
+        if failed:
+            entry["failed"] = True
+        return entry
 
     for rp, iss in entries:
         reason, ch = classify_issue(
@@ -886,6 +889,8 @@ def extract_issue_batch(
             logger.warning(
                 "issue analysis failed for %s#%s: %s", rp, number, exc)
             result["issues_failed"] += 1
+            result["pending_issues"].append(
+                _pending_entry(rp, iss, failed=True))
             result["errors"].append(f"{rp}#{number}: {exc}")
             continue
 
@@ -902,6 +907,8 @@ def extract_issue_batch(
                 "issue analysis reported errors for %s#%s: %s",
                 rp, number, "; ".join(str(e) for e in meta["errors"][:3]))
             result["issues_failed"] += 1
+            result["pending_issues"].append(
+                _pending_entry(rp, iss, failed=True))
             result["errors"].append(
                 f"{rp}#{number}: " + "; ".join(str(e) for e in meta["errors"][:3]))
             continue
