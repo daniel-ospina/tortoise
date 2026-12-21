@@ -981,6 +981,19 @@ def extract_issue_batch(
         budget_stopped = bool(
             meta.get("budget_exhausted") or meta.get("budget_unmeasured"))
         if budget_stopped:
+            if meta.get("budget_unmeasured"):
+                # Tokens were spent but the ledger could not record them:
+                # fail closed (defer, no graph writes) AND surface it — a
+                # silent merge into budget deferral hides a metering fault.
+                _warn = "; ".join(
+                    str(w) for w in (meta.get("warnings") or [])[:3])
+                logger.warning(
+                    "issue analysis usage unmeasured for %s#%s: %s",
+                    rp, number, _warn or "token metering unavailable")
+                result["issues_failed"] += 1
+                result["errors"].append(
+                    f"{rp}#{number}: token usage unavailable — metering "
+                    "failed closed")
             result["issues_pending_budget"] += total - idx
             result["pending_issues"].extend(
                 _pending_entry(e[0], e[1]) for e in eligible[idx:])

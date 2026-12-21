@@ -468,6 +468,8 @@ def test_metering_failure_fails_closed_before_writes(impact_sdk, monkeypatch):
         sdk, [_issue(1)], repo="acme/repo1", org_id=org_id, limits={})
     assert res["issues_analyzed"] == 0, res
     assert res["issues_pending_budget"] == 1, res
+    assert res["issues_failed"] == 1, res
+    assert res["errors"], res
     assert sdk._get_proj().g.ro_query(
         "MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
 
@@ -826,7 +828,7 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
     })
     assert r.status_code == 200, r.text
     fetch_calls: list[tuple[str, int]] = []
-    
+
     async def _spy_fetch(self, repo, number, *, on_progress=None):
         fetch_calls.append((repo, number))
         return await orig_fetch(self, repo, number, on_progress=on_progress)
@@ -1136,7 +1138,7 @@ def test_hash_write_silent_noop_is_reported_as_failure(
 
 
 def test_no_org_allowance_is_decremented_across_batch(impact_sdk, monkeypatch):
-    sdk, org_id = impact_sdk
+    sdk, _org_id = impact_sdk
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     from tortoise.document_budget import DocumentBudgetStopped
     seen = []
