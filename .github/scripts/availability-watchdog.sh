@@ -198,10 +198,11 @@
 #   recovered incident, acknowledged once via `reopen_ts`), when the previous
 #   failing run is UNKNOWN (`last_down_ts=0`), or when the server-side
 #   `created_at` is absent/unparseable (fail closed). A recovery run clears
-#   `last_down_ts` and `reopen_ts` BEFORE closing the issue (write-then-act) so
-#   a failed close cannot leave a stale clock armed; `first_failure_ts` and
-#   `down_runs` are PRESERVED because the availability record reads a closed
-#   incident's `first_failure_ts` as the outage start. The restart ledger is FAIL-CLOSED:
+#   `down_runs`, `last_down_ts` and `reopen_ts` BEFORE closing the issue
+#   (write-then-act) so a failed close cannot leave a stale clock armed and one
+#   failing probe after a recovery cannot satisfy the escalation run leg;
+#   `first_failure_ts` is PRESERVED because the availability record reads a
+#   closed incident's `first_failure_ts` as the outage start. The restart ledger is FAIL-CLOSED:
 #   a `restarts=` value that is present but not fully parseable refuses to act
 #   rather than silently dropping an entry (dropping could only WEAKEN the
 #   cooldown/cap).
@@ -2196,19 +2197,23 @@ main() {
         parse_state "$body_loop"
         # STAMP THE RECOVERY CONTINUITY BREAK BEFORE THE CLOSE (write-then-act):
         # clear the consumed reopen marker (so a later human reopen resets
-        # again) and last_down_ts (so a close PATCH that FAILS leaves an OPEN
-        # incident whose prior run is UNKNOWN, and the next delayed DOWN run
-        # resets its clock instead of restarting off the old one). The `@`
-        # placeholder keeps the sed replacement from ending in a backreference
-        # followed by a digit (undefined on BSD sed).
-        # first_failure_ts and down_runs are PRESERVED: availability-record
-        # reads a CLOSED incident's first_failure_ts as the outage start
-        # (closed_at - first_failure_ts) and buckets the incident's day by it,
-        # so stamping it to `now` here would falsify every recovered incident.
+        # again), the observed-run counter, and last_down_ts. With last_down_ts=0
+        # a close PATCH that FAILS leaves an OPEN incident whose prior run is
+        # UNKNOWN, so the next delayed DOWN run resets its clock instead of
+        # restarting off the old one; resetting down_runs=0 keeps the escalation
+        # run leg closed (one failing probe after a recovery must not page).
+        # The `@` placeholder keeps the sed replacement from ending in a
+        # backreference followed by a digit (undefined on BSD sed).
+        # first_failure_ts is PRESERVED: availability-record reads a CLOSED
+        # incident's first_failure_ts as the outage start (closed_at -
+        # first_failure_ts) and buckets the incident's day by it, so stamping it
+        # to `now` here would falsify every recovered incident.
         local close_body_loop=""
         close_body_loop="$(printf '%s' "$body_loop" | sed -E \
+          -e 's/(<!-- watchdog-state[^>]*down_runs=)[0-9]+/\1@/' \
           -e 's/(<!-- watchdog-state[^>]*last_down_ts=)[0-9]+/\1@/' \
           -e 's/(<!-- watchdog-state[^>]*reopen_ts=)[0-9]+/\1@/' \
+          -e 's/down_runs=@/down_runs=0/' \
           -e 's/last_down_ts=@/last_down_ts=0/' \
           -e 's/reopen_ts=@/reopen_ts=0/')"
         if ! update_issue_body "$n_loop" "$close_body_loop"; then

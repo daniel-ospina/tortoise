@@ -3390,11 +3390,12 @@ limits.
    delayed probe cadence and **preserves** the window (#10739); a
    human-reopened issue (`reopen_ts` acks the transition once), an unknown
    `last_down_ts`, or an unusable server-side `created_at` (fail closed) resets
-   it to now. A recovery run clears `last_down_ts` and `reopen_ts` in the body
-   before closing (write-then-act) so a failed close leaves a stale clock
-   disarmed, while `first_failure_ts` and `down_runs` are preserved because the
+   it to now. A recovery run clears `down_runs`, `last_down_ts` and `reopen_ts`
+   in the body before closing (write-then-act) so a failed close leaves a stale
+   clock disarmed, while `first_failure_ts` is preserved because the
    availability record derives a closed incident's outage start and day bucket
-   from `first_failure_ts`. The
+   from it; the `down_runs` reset means one failing probe after a recovery
+   cannot satisfy the escalation run leg. The
    watchdog only ever adopts/mutates an issue authored by the GitHub Actions
    bot (`author:app/github-actions`) whose title is an **exact** match and whose
    body carries the watchdog marker line; a look-alike from any other account —
@@ -3957,10 +3958,12 @@ tracked as **#5798**.
   (#10739) without clearing the restart ledger. The window resets to `now`
   for a human-reopened issue (`state_reason=reopened`, acked once via
   `reopen_ts`), an unknown `last_down_ts`, or an unusable server-side
-  `created_at` (fail closed). A recovery run clears `last_down_ts` and
-  `reopen_ts` before closing (write-then-act) so a failed close cannot leave a
-  stale clock; `first_failure_ts` and `down_runs` are preserved for the
-  availability record. The **escalation** leg does not
+  `created_at` (fail closed). A recovery run clears `down_runs`, `last_down_ts`
+  and `reopen_ts` before closing (write-then-act) so a failed close cannot leave
+  a stale clock; `first_failure_ts` is preserved for the availability record
+  and the `down_runs` reset means one failing probe after a recovery cannot
+  page. The
+  **escalation** leg does not
   rest on that clock: its wall-clock anchor is the same server-side
   `created_at`, and a **future** `first_failure_ts` is untrustworthy and defers
   to the `ESCALATE_MIN_RUNS` run leg — so neither a delayed cadence nor a
