@@ -79,8 +79,34 @@ export function normalizeIssueAnalysisSettings(raw) {
   }
 }
 
+// Mirrors the backend's Slice 2a sanitizer: an out-of-range stored days value
+// falls back to the default 90 (the analyzer's actual value), not a clamped
+// boundary, so the dashboard never displays a value the analyzer is not using.
+function hydrateWindowDays(raw) {
+  if (typeof raw !== 'number' || !Number.isInteger(raw)
+      || raw < ISSUE_ANALYSIS_MIN_WINDOW_DAYS || raw > ISSUE_ANALYSIS_MAX_WINDOW_DAYS) {
+    return ISSUE_ANALYSIS_DEFAULT_WINDOW_DAYS
+  }
+  return raw
+}
+
 export function hydrateIssueAnalysisSettings(onboarding) {
-  return normalizeIssueAnalysisSettings(onboarding)
+  const src = onboarding && typeof onboarding === 'object' ? onboarding : {}
+  const has = (key) => Object.prototype.hasOwnProperty.call(src, key)
+  const enabledRaw = has('github_issues_analysis_enabled')
+    ? src.github_issues_analysis_enabled
+    : src.enabled
+  const modeRaw = has('github_issues_analysis_window_mode')
+    ? src.github_issues_analysis_window_mode
+    : src.windowMode
+  const daysRaw = has('github_issues_analysis_window_days')
+    ? src.github_issues_analysis_window_days
+    : src.windowDays
+  return {
+    enabled: normalizeEnabled(enabledRaw),
+    windowMode: normalizeWindowMode(modeRaw),
+    windowDays: hydrateWindowDays(daysRaw),
+  }
 }
 
 // Applies only the fields the user changed before hydration over the

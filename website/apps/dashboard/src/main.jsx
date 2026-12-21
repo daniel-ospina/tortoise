@@ -2218,6 +2218,10 @@ function claimIntentInFlight() {
   // queued PATCH is still in flight (the persisted marker only advances on
   // success, so it cannot dedupe an in-flight round trip).
   const issueAnalysisRequestedJsonRef = React.useRef(ISSUE_ANALYSIS_DEFAULT_WIRE_JSON)
+  // Monotonic per-request generation token: payload JSON alone cannot tell two
+  // identical queued requests apart when a later one has the same value.
+  const issueAnalysisRequestSeqRef = React.useRef(0)
+  const issueAnalysisChoiceRef = React.useRef(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
   const issueAnalysisTouchedRef = React.useRef(false)
   const issueAnalysisDirtyFieldsRef = React.useRef({})
   // Issue-analysis settings depend only on the team's onboarding projection
@@ -2268,10 +2272,12 @@ function claimIntentInFlight() {
     const choice = windowChoiceFor(seeded)
     const seededJson = JSON.stringify(serializeIssueAnalysisSettings(seeded))
     issueAnalysisRef.current = seeded
+    issueAnalysisChoiceRef.current = choice
     issueAnalysisPersistedJsonRef.current = seededJson
     issueAnalysisRequestedJsonRef.current = seededJson
     setIssueAnalysis(seeded)
     setIssueAnalysisChoice(choice)
+    setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
   }
 
   function handleIssueAnalysisChange(next, choice) {
@@ -2283,14 +2289,16 @@ function claimIntentInFlight() {
       if (normalized.enabled !== prev.enabled) dirty.enabled = true
       if (normalized.windowMode !== prev.windowMode) dirty.windowMode = true
       if (normalized.windowDays !== prev.windowDays) dirty.windowDays = true
-      // An explicit lookback CHOICE change (e.g. picking Custom days while the
-      // local default is days/90) must not let a server 'lifetime' win the merge.
-      if (nextChoice !== windowChoiceFor(prev)) {
+      // An explicit lookback CHOICE change marks the mode dirty so a seeded
+      // 'lifetime' cannot win; only an explicit 90-day preset also pins days.
+      // Picking Custom days without editing the number keeps the stored days.
+      if (nextChoice !== issueAnalysisChoiceRef.current) {
         dirty.windowMode = true
-        dirty.windowDays = true
+        if (nextChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90) dirty.windowDays = true
       }
     }
     issueAnalysisRef.current = normalized
+    issueAnalysisChoiceRef.current = nextChoice
     issueAnalysisTouchedRef.current = true
     setIssueAnalysis(normalized)
     setIssueAnalysisChoice(nextChoice)
@@ -2300,29 +2308,34 @@ function claimIntentInFlight() {
     if (nextJson === issueAnalysisRequestedJsonRef.current) return
     if (!shouldPersist(analysisReadyRef.current)) return
     issueAnalysisRequestedJsonRef.current = nextJson
+    const reqSeq = issueAnalysisRequestSeqRef.current + 1
+    issueAnalysisRequestSeqRef.current = reqSeq
     const _teamAtCall = orgIdRef.current
     const finish = (ok) => {
+      if (orgIdRef.current !== _teamAtCall) return
       if (ok) {
-        if (orgIdRef.current !== _teamAtCall) return
         issueAnalysisPersistedJsonRef.current = nextJson
-        if (issueAnalysisRequestedJsonRef.current === nextJson) setRowError('analysis', '')
+        if (issueAnalysisRequestSeqRef.current === reqSeq) {
+          issueAnalysisRequestedJsonRef.current = nextJson
+          setRowError('analysis', '')
+        }
         return
       }
-      if (orgIdRef.current !== _teamAtCall) return
       // A newer queued change owns the UI now; let its own callback settle it.
-      if (issueAnalysisRequestedJsonRef.current !== nextJson) return
+      if (issueAnalysisRequestSeqRef.current !== reqSeq) return
       // Revert to the last persisted settings so the control shows what the
       // server actually holds and the same change can be retried.
       const persisted = normalizeIssueAnalysisSettings(
         JSON.parse(issueAnalysisPersistedJsonRef.current))
       issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
       issueAnalysisRef.current = persisted
+      issueAnalysisChoiceRef.current = windowChoiceFor(persisted)
       issueAnalysisTouchedRef.current = true
       setIssueAnalysis(persisted)
-      setIssueAnalysisChoice(windowChoiceFor(persisted))
+      setIssueAnalysisChoice(issueAnalysisChoiceRef.current)
     }
     persistScope(wire, () => finish(true), (e) => {
-      const wasLatest = issueAnalysisRequestedJsonRef.current === nextJson
+      const wasLatest = issueAnalysisRequestSeqRef.current === reqSeq
       finish(false)
       if (!wasLatest || orgIdRef.current !== _teamAtCall) return
       setRowError('analysis', (e && e.message) || 'Could not update GitHub issue analysis — try again.')
@@ -3306,24 +3319,37 @@ function claimIntentInFlight() {
       issueAnalysisPersistedJsonRef.current = seededJson
       issueAnalysisRequestedJsonRef.current = seededJson
       issueAnalysisRef.current = merged
+      // Keep an explicit pre-hydration "Custom days" choice when the merged
+      // wire is days/90 (windowChoiceFor alone would snap it to Last 90 days).
+      let mergedChoice = windowChoiceFor(merged)
+      if (issueAnalysisChoiceRef.current === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM
+          && merged.windowMode === 'days') {
+        mergedChoice = ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM
+      }
+      issueAnalysisChoiceRef.current = mergedChoice
       setIssueAnalysis(merged)
-      setIssueAnalysisChoice(windowChoiceFor(merged))
+      setIssueAnalysisChoice(mergedChoice)
       const wire = serializeIssueAnalysisSettings(merged)
       const nextJson = JSON.stringify(wire)
       if (nextJson !== seededJson) {
         issueAnalysisRequestedJsonRef.current = nextJson
+        const reqSeq = issueAnalysisRequestSeqRef.current + 1
+        issueAnalysisRequestSeqRef.current = reqSeq
         const _teamAtCall = orgIdRef.current
         persistScope(wire, () => {
-          if (orgIdRef.current === _teamAtCall) {
-            issueAnalysisPersistedJsonRef.current = nextJson
+          if (orgIdRef.current !== _teamAtCall) return
+          issueAnalysisPersistedJsonRef.current = nextJson
+          if (issueAnalysisRequestSeqRef.current === reqSeq) {
+            issueAnalysisRequestedJsonRef.current = nextJson
           }
         }, (e) => {
           if (orgIdRef.current !== _teamAtCall) return
-          if (issueAnalysisRequestedJsonRef.current !== nextJson) return
+          if (issueAnalysisRequestSeqRef.current !== reqSeq) return
           issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
           issueAnalysisRef.current = seeded
+          issueAnalysisChoiceRef.current = windowChoiceFor(seeded)
           setIssueAnalysis(seeded)
-          setIssueAnalysisChoice(windowChoiceFor(seeded))
+          setIssueAnalysisChoice(issueAnalysisChoiceRef.current)
           setRowError('analysis',
             (e && e.message) || 'Could not update GitHub issue analysis — try again.')
         })
@@ -6664,6 +6690,7 @@ function claimIntentInFlight() {
     issuesPersistedJsonRef.current = '[]'
     docsPersistedJsonRef.current = '[]'
     issueAnalysisRef.current = ISSUE_ANALYSIS_DEFAULT_SETTINGS
+    issueAnalysisChoiceRef.current = ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90
     issueAnalysisPersistedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
     issueAnalysisRequestedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
     issueAnalysisTouchedRef.current = false
@@ -6672,6 +6699,7 @@ function claimIntentInFlight() {
     hydratedAnalysisOrgIdRef.current = null
     setIssueAnalysis(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
     setIssueAnalysisChoice(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
+    setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
     onboardingStaleRef.current = false  // #1893 (review P3): a failed-switch stale flag must not leak across logout
     setReposLoadFailed(false)
     setReposLoaded(false)
@@ -7574,6 +7602,7 @@ function claimIntentInFlight() {
     issuesPersistedJsonRef.current = '[]'
     docsPersistedJsonRef.current = '[]'
     issueAnalysisRef.current = ISSUE_ANALYSIS_DEFAULT_SETTINGS
+    issueAnalysisChoiceRef.current = ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90
     issueAnalysisPersistedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
     issueAnalysisRequestedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
     issueAnalysisTouchedRef.current = false
@@ -7582,6 +7611,7 @@ function claimIntentInFlight() {
     hydratedAnalysisOrgIdRef.current = null
     setIssueAnalysis(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
     setIssueAnalysisChoice(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
+    setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
     setReposLoadFailed(false)
     setReposLoaded(false)
     setReposList([])

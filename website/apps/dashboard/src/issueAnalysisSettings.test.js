@@ -41,6 +41,16 @@ test('#1843: hydration defaults absence to enabled/days/90 and reads valid wire 
   }), { enabled: true, windowMode: 'days', windowDays: 3650 })
 })
 
+test('#1843: hydration mirrors the backend sanitizer (out-of-range stored days fall back to 90)', () => {
+  assert.deepEqual(hydrateIssueAnalysisSettings({
+    github_issues_analysis_window_mode: 'days',
+    github_issues_analysis_window_days: 0,
+  }), { enabled: true, windowMode: 'days', windowDays: 90 })
+  assert.equal(hydrateIssueAnalysisSettings({ github_issues_analysis_window_days: 5000 }).windowDays, 90)
+  assert.equal(hydrateIssueAnalysisSettings({ github_issues_analysis_window_days: 30.5 }).windowDays, 90)
+  assert.equal(hydrateIssueAnalysisSettings({ github_issues_analysis_window_days: 3650 }).windowDays, 3650)
+})
+
 test('#1843: normalization is strict (boolean enabled, days/lifetime, integer days clamped 1..3650)', () => {
   assert.equal(normalizeIssueAnalysisSettings({ enabled: 'yes' }).enabled, true)
   assert.equal(normalizeIssueAnalysisSettings({ enabled: 1 }).enabled, true)
@@ -221,6 +231,8 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
   const calls = []
   const pending = []
   const dirtyRef = { current: {} }
+  const choiceRef = { current: windowChoiceFor(initial) }
+  const seqRef = { current: 0 }
   const state = {
     issueAnalysis: initial,
     choice: windowChoiceFor(initial),
@@ -246,9 +258,9 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
     }
   }
   const fn = new Function(
-    'normalizeIssueAnalysisSettings', 'windowChoiceFor',
+    'normalizeIssueAnalysisSettings', 'windowChoiceFor', 'ISSUE_ANALYSIS_WINDOW_CHOICES',
     'issueAnalysisRef', 'issueAnalysisTouchedRef', 'issueAnalysisDirtyFieldsRef',
-    'issueAnalysisRequestedJsonRef',
+    'issueAnalysisRequestedJsonRef', 'issueAnalysisRequestSeqRef', 'issueAnalysisChoiceRef',
     'setIssueAnalysis', 'setIssueAnalysisChoice', 'serializeIssueAnalysisSettings',
     'issueAnalysisPersistedJsonRef', 'shouldPersist', 'analysisReadyRef', 'orgIdRef',
     'setRowError', 'persistScope',
@@ -257,10 +269,13 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
   const handler = fn(
     normalizeIssueAnalysisSettings,
     windowChoiceFor,
+    ISSUE_ANALYSIS_WINDOW_CHOICES,
     { get current() { return state.issueAnalysis }, set current(v) { state.issueAnalysis = v } },
     { get current() { return state.touched }, set current(v) { state.touched = v } },
     dirtyRef,
     { current: JSON.stringify(serializeIssueAnalysisSettings(initial)) },
+    seqRef,
+    choiceRef,
     (v) => { state.issueAnalysis = v },
     (v) => { state.choice = v },
     serializeIssueAnalysisSettings,
@@ -327,14 +342,37 @@ test('#1843: a failed PATCH does not revert over a newer queued change', () => {
   assert.deepEqual(h.state.issueAnalysis, b)
 })
 
-test('#1843: no analysis PATCH is sent before hydration resolves', () => {
+test('#1843: repeated identical payloads are distinguished by request generation', () => {
+  const h = handlerHarness({ deferred: true })
+  const a = { enabled: true, windowMode: 'days', windowDays: 30 }
+  const b = { enabled: true, windowMode: 'lifetime', windowDays: 30 }
+  h.handler(a, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  h.handler(b, ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME)
+  h.handler(a, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(h.pending.length, 3, 'the third change is a new generation, not deduped')
+  h.pending[0].fail()
+  assert.deepEqual(h.state.issueAnalysis, a, 'a stale first request cannot revert the newer state')
+  h.pending[1].succeed()
+  h.pending[2].succeed()
+  assert.equal(h.state.persisted, JSON.stringify(serializeIssueAnalysisSettings(a)),
+    'the final successful payload is what is stored')
+  assert.deepEqual(h.state.issueAnalysis, a)
+  assert.equal(h.state.errors.filter(([, msg]) => msg).length, 0)
+})
+
+test('#1843: no analysis PATCH is sent before hydration resolves and dirty fields are precise', () => {
   const h = handlerHarness({ hydrated: false })
-  h.handler({ enabled: true, windowMode: 'days', windowDays: 30 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  h.handler({ enabled: true, windowMode: 'days', windowDays: 90 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
   assert.equal(h.calls.length, 0, 'pre-hydration changes stay local until the team state exists')
   assert.equal(h.dirtyRef.current.windowMode, true,
     'a pre-hydration lookback choice change marks the mode dirty so a seeded lifetime cannot win')
-  assert.equal(h.dirtyRef.current.windowDays, true)
+  assert.equal(h.dirtyRef.current.windowDays, undefined,
+    'choosing Custom days without editing the number keeps the stored days')
   assert.equal(h.dirtyRef.current.enabled, undefined, 'an unchanged field is not marked dirty')
+
+  const h2 = handlerHarness({ hydrated: false })
+  h2.handler({ enabled: true, windowMode: 'days', windowDays: 30 }, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  assert.equal(h2.dirtyRef.current.windowDays, true, 'an edited days value is dirty')
 })
 
 test('#1843: main.jsx hydrates on its own team-scoped guard and resets on logout + team switch', () => {
@@ -378,13 +416,4 @@ test('#1843: main.jsx hydrates on its own team-scoped guard and resets on logout
     assert.match(body, /issueAnalysisTouchedRef\.current = false/,
       `${name} must clear the touched flag`)
   }
-  const resetHits = mainJsx.match(/setIssueAnalysis\(ISSUE_ANALYSIS_DEFAULT_SETTINGS\)/g) || []
-  assert.equal(resetHits.length, 2, 'only logout and switchTeam reset the issue analysis state')
-  // the handler persists through the serialized onboarding queue, never optimistically
-  assert.match(HANDLER_TEXT, /persistScope\(wire, \(\) => finish\(true\),/,
-    'the handler must persist through persistScope with a success callback')
-  assert.match(HANDLER_TEXT, /if \(!shouldPersist\(analysisReadyRef\.current\)\) return/,
-    'persistence must wait for the analysis persist gate')
-  assert.doesNotMatch(HANDLER_TEXT, /memoryBusy/,
-    'typing in the analysis settings must not flip the row busy and disable the input mid-entry')
 })

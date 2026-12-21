@@ -352,8 +352,8 @@ button.tier-badge:disabled { opacity: 0.6; cursor: wait; }
 .issue-analysis-toggle .toggle-body { flex: 1; }
 .issue-analysis-toggle h4 { font-size: 13px; margin: 0 0 4px; }
 .issue-analysis-toggle p { font-size: 12px; margin: 0; opacity: 0.9; line-height: 1.5; }
-.issue-analysis-window { gap: 6px; }
-.issue-analysis-days { white-space: normal; }
+.scope-fieldset.issue-analysis-window { gap: 6px; }
+.scope-option.issue-analysis-days { white-space: normal; }
 .issue-analysis-days input[type="number"] {
   width: 84px; padding: 4px 6px; font-size: 12px;
   color: var(--text); background: var(--surface-hover);
