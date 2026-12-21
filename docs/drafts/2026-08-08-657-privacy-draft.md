@@ -243,7 +243,7 @@ Under GDPR Art. 28(3), a DPA is required whenever a processor relationship exist
 
 Personal data is shared only with the processors and providers listed below, and only to the extent necessary to operate the service. Each processor is engaged under a data processing agreement that complies with GDPR Art. 28, and processors act only on documented instructions.
 
-The table in [the Data Processing Agreement, §8](/dpa#subprocessors) is the canonical subprocessor list, with the same providers, processing tasks, and statuses.
+The table in [the Data Processing Agreement, §8](../../website/dpa.html#subprocessors) is the canonical subprocessor list, with the same providers, processing tasks, and statuses.
 
 - **Fly.io** — the hosted API (`api.premiselabs.co`) is hosted and TLS-terminated by Fly.io, and local text-embedding compute runs there (no external embedding provider). In use.
 - **Cloudflare** — the website and dashboard (`premiselabs.co`, `app.premiselabs.co`) are hosted and delivered by Cloudflare, with bot protection (Turnstile) and encrypted backup storage (R2). In use.
