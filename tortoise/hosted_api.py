@@ -59755,6 +59755,11 @@ def _validate_scope_payload(updates: dict) -> dict:
     return updates
 
 
+#: Upper bound on the persisted deferred-analysis retry queue so a free org
+#: with no spendable allowance cannot grow the onboarding jsonb without limit.
+_MAX_ANALYSIS_PENDING = 2000
+
+
 def _issue_analysis_settings(state: dict) -> tuple[bool, str, int]:
     """Resolve the org's GitHub issue analysis settings with safe defaults."""
     enabled = state.get("github_issues_analysis_enabled", True)
@@ -60557,6 +60562,12 @@ def _index_state_updates(cursors: dict, totals: dict) -> dict:
             _pending_out.append({
                 "repo": _p["repo"], "number": _p["number"],
                 "attempts": int(_p.get("attempts") or 0)})
+    if len(_pending_out) > _MAX_ANALYSIS_PENDING:
+        _logger.warning(
+            "dropping %d oldest deferred analysis entries (cap=%d)",
+            len(_pending_out) - _MAX_ANALYSIS_PENDING,
+            _MAX_ANALYSIS_PENDING)
+        _pending_out = _pending_out[:_MAX_ANALYSIS_PENDING]
     updates: dict = {"github_index_cursor": cursors,
                      "github_issues_analysis_pending": _pending_out}
     if totals["repos_processed"] > 0:

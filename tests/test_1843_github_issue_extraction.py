@@ -963,3 +963,16 @@ def test_hosted_index_extracts_with_budget_and_skips_unchanged(
     assert body2["issues_skipped_unchanged"] == 1, body2
     assert body2["analysis_tokens_used"] == 0, body2
     assert model_state["calls"] == calls_before
+
+
+def test_pending_queue_persistence_is_bounded(monkeypatch):
+    from tortoise import hosted_api as ha
+    monkeypatch.setattr(ha, "_MAX_ANALYSIS_PENDING", 2)
+    totals = {
+        "repos_processed": 0,
+        "analysis_pending": [
+            {"repo": "acme/repo1", "number": n, "attempts": 0}
+            for n in (1, 2, 3)],
+    }
+    out = ha._index_state_updates({}, totals)
+    assert len(out["github_issues_analysis_pending"]) == 2
