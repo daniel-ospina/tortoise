@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-10656-cli-creds.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/10656-init-global-credentials"
+    },
+    {
+      "kind": "sha",
+      "value": "f9f7489373ebf7e115d1aa93bda98ce42fe47ecf"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-10656-cli-creds"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 363,
+  "ended_at": 1797811738,
+  "exit_code": 0,
+  "heartbeat_at": 1797811738,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-p1-impl-10656-cli-creds-1797811375-p3147354-08de9939",
+  "lease_until": 1797815938,
+  "pid": 3147354,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797811375,
+  "state": "DONE",
+  "tag": "p1-impl-10656-cli-creds",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-10656-cli-creds"
+}
