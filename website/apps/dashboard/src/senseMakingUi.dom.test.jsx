@@ -2534,12 +2534,26 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
         from_id: 'a',
         to_id: 'b2',
         display_label: 'Includes',
-        visual_role: 'containment',
-        tone: 'cyan',
-        edge_kind: 'structural',
+        predicate: 'hasPart',
+        mechanism: 'IMPL',
+        operator_id: 'op-contain',
+        edge_kind: 'operator',
         d: 'M 0 0 L 100 120',
         pillX: 60,
         pillY: 60,
+        mitigations: [],
+      },
+      {
+        id: 'e-model',
+        from_id: 'a',
+        to_id: 'b3',
+        display_label: 'Implements',
+        visual_role: 'flow',
+        tone: 'ok',
+        edge_kind: 'structural',
+        d: 'M 0 20 L 100 140',
+        pillX: 70,
+        pillY: 80,
         mitigations: [],
       },
       {
@@ -2558,9 +2572,11 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
     const { container } = render(<SpatialEdges edges={edges} overlay width={400} height={200} />)
     const flowBtn = container.querySelector('button[title="Addresses goal"]')
     const containBtn = container.querySelector('button[title="Includes"]')
+    const modelBtn = container.querySelector('button[title="Implements"]')
     const epBtn = container.querySelector('button[title="Supports"]')
     expect(flowBtn.querySelector('svg')).toBeNull()
     expect(containBtn.querySelector('svg')).toBeNull()
+    expect(modelBtn.querySelector('svg')).toBeNull()
     expect(epBtn.querySelector('svg')).not.toBeNull()
   })
 
