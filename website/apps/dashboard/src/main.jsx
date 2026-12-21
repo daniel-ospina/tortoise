@@ -104,6 +104,26 @@ import {
 // #1894: indexed-state + job-progress derivations — pure, node --test
 // unit-tested (memorySourcesStatus.test.js).
 import { docsIndexedLabel, docsSourceOn, formatRelativeTime, issuesSourceOn, jobStatusLine } from './memorySourcesStatus.js'
+// #1843 Slice 2b: org-level GitHub issue impact-analysis settings (pure,
+// node --test unit-tested) — hydration/validation/serialization + job counters.
+import {
+  ISSUE_ANALYSIS_DEFAULT_SETTINGS,
+  ISSUE_ANALYSIS_MAX_WINDOW_DAYS,
+  ISSUE_ANALYSIS_MIN_WINDOW_DAYS,
+  ISSUE_ANALYSIS_WINDOW_CHOICES,
+  applyWindowChoice,
+  choicePreservingCustom,
+  hydrateIssueAnalysisSettings,
+  jobAnalysisSummary,
+  mergeIssueAnalysisWithHydrated,
+  normalizeIssueAnalysisSettings,
+  parseWindowDaysInput,
+  serializeIssueAnalysisSettings,
+  windowChoiceFor,
+} from './issueAnalysisSettings.js'
+
+const ISSUE_ANALYSIS_DEFAULT_WIRE_JSON = JSON.stringify(
+  serializeIssueAnalysisSettings(ISSUE_ANALYSIS_DEFAULT_SETTINGS))
 // #1708 D8: pure session-key predicates extracted to sessionKey.js (node --test
 // unit-tested). #2166 + #2426: isManagedKey selects the durable product keys
 // the API Keys page shows — bootstrap session credentials excluded, expiring
@@ -2101,6 +2121,14 @@ function claimIntentInFlight() {
   const [branchLists, setBranchLists] = React.useState({})
   const [docsScope, setDocsScope] = React.useState({ repos: [], branches: {} })
   const [issuesScope, setIssuesScope] = React.useState({ repos: [] })
+  // #1843 (Slice 2b): org-level GitHub issue analysis settings, hydrated from
+  // onboarding on the same team-scoped one-shot guard as issuesScope. The
+  // three-way lookback choice is local UI state (90-day default / custom days
+  // / lifetime) because Last 90 days and Custom days share the wire mode
+  // "days"; keeping the choice avoids snapping Custom back to the default
+  // when its value is still 90.
+  const [issueAnalysis, setIssueAnalysis] = React.useState(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
+  const [issueAnalysisChoice, setIssueAnalysisChoice] = React.useState(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
   // #1893: persist source-scope selections as allowlisted onboarding_state
   // keys (github_issues_scope / github_docs_scope). scopeReadyRef gates the
   // persist path — nothing persists until the initial GET resolves + the
@@ -2163,7 +2191,7 @@ function claimIntentInFlight() {
     return orgIdRef.current ? `${sep}org_id=${encodeURIComponent(orgIdRef.current)}` : ''
   }
 
-  function persistScope(payload, onPersisted) {
+  function persistScope(payload, onPersisted, onFailed) {
     // fire-and-forget: a failed persist never blocks the UI; the next
     // change re-persists the full list. #16014 review: "persisted" is only
     // advanced once the PATCH RESOLVES (`onPersisted`), so a swallowed
@@ -2177,7 +2205,7 @@ function claimIntentInFlight() {
       .then(() => api(`/v1/onboarding/state${_teamQ}`, { method: 'PATCH', useSession: true,
         body: JSON.stringify(payload) }))
       .then((resp) => { if (onPersisted) onPersisted(resp) })
-      .catch(() => {})
+      .catch((e) => { if (onFailed) onFailed(e) })
   }
 
   // scope-verify P2: mirror the latest selection in refs so the hydration
@@ -2185,6 +2213,23 @@ function claimIntentInFlight() {
   // effect deps deliberately omit issuesScope/docsScope; the refs make the
   // persist ordering-independent of React passive-effect flush timing).
   const issuesScopeRef = React.useRef({ repos: [] })
+  const issueAnalysisRef = React.useRef(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
+  const issueAnalysisPersistedJsonRef = React.useRef(ISSUE_ANALYSIS_DEFAULT_WIRE_JSON)
+  // Latest queued/requested wire JSON: dedupes identical changes while a
+  // queued PATCH is still in flight (the persisted marker only advances on
+  // success, so it cannot dedupe an in-flight round trip).
+  const issueAnalysisRequestedJsonRef = React.useRef(ISSUE_ANALYSIS_DEFAULT_WIRE_JSON)
+  // Monotonic per-request generation token: payload JSON alone cannot tell two
+  // identical queued requests apart when a later one has the same value.
+  const issueAnalysisRequestSeqRef = React.useRef(0)
+  const issueAnalysisChoiceRef = React.useRef(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
+  const issueAnalysisTouchedRef = React.useRef(false)
+  const issueAnalysisDirtyFieldsRef = React.useRef({})
+  // Issue-analysis settings depend only on the team's onboarding projection
+  // (not the repo list), so they hydrate on their own team-scoped guard and
+  // have their own persist gate.
+  const analysisReadyRef = React.useRef(false)
+  const hydratedAnalysisOrgIdRef = React.useRef(null)
   const docsScopeRef = React.useRef({ repos: [], branches: {} })
   // #16014: track the last hydrated/persisted wire JSON separately from UI
   // state so Selected-mode-with-0-repos stays purely local (never overwriting
@@ -2219,6 +2264,84 @@ function claimIntentInFlight() {
       persistScope({ github_docs_scope: wire },
         () => { docsPersistedJsonRef.current = JSON.stringify(wire) })
     }
+  }
+
+  // #1843 (Slice 2b): seed the issue-analysis settings from the team's
+  // onboarding projection (absence = server defaults).
+  function seedIssueAnalysisSettings(onboardingState) {
+    const seeded = hydrateIssueAnalysisSettings(onboardingState)
+    const choice = windowChoiceFor(seeded)
+    const seededJson = JSON.stringify(serializeIssueAnalysisSettings(seeded))
+    issueAnalysisRef.current = seeded
+    issueAnalysisChoiceRef.current = choice
+    issueAnalysisPersistedJsonRef.current = seededJson
+    issueAnalysisRequestedJsonRef.current = seededJson
+    setIssueAnalysis(seeded)
+    setIssueAnalysisChoice(choice)
+    setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
+  }
+
+  function handleIssueAnalysisChange(next, choice, explicitDays = false) {
+    const normalized = normalizeIssueAnalysisSettings(next)
+    const nextChoice = choice || windowChoiceFor(normalized)
+    if (!analysisReadyRef.current) {
+      const dirty = issueAnalysisDirtyFieldsRef.current
+      const prev = issueAnalysisRef.current
+      if (normalized.enabled !== prev.enabled) dirty.enabled = true
+      if (normalized.windowMode !== prev.windowMode) dirty.windowMode = true
+      if (normalized.windowDays !== prev.windowDays || explicitDays) dirty.windowDays = true
+      // An explicit lookback CHOICE change marks the mode dirty so a seeded
+      // 'lifetime' cannot win; only an explicit 90-day preset also pins days.
+      // Picking Custom days without editing the number keeps the stored days.
+      if (nextChoice !== issueAnalysisChoiceRef.current) {
+        dirty.windowMode = true
+        if (nextChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90) dirty.windowDays = true
+      }
+    }
+    issueAnalysisRef.current = normalized
+    issueAnalysisChoiceRef.current = nextChoice
+    issueAnalysisTouchedRef.current = true
+    setIssueAnalysis(normalized)
+    setIssueAnalysisChoice(nextChoice)
+    setRowError('analysis', '')
+    const wire = serializeIssueAnalysisSettings(normalized)
+    const nextJson = JSON.stringify(wire)
+    if (nextJson === issueAnalysisRequestedJsonRef.current) return
+    if (!shouldPersist(analysisReadyRef.current)) return
+    issueAnalysisRequestedJsonRef.current = nextJson
+    const reqSeq = issueAnalysisRequestSeqRef.current + 1
+    issueAnalysisRequestSeqRef.current = reqSeq
+    const _teamAtCall = orgIdRef.current
+    const finish = (ok) => {
+      if (orgIdRef.current !== _teamAtCall) return
+      if (ok) {
+        issueAnalysisPersistedJsonRef.current = nextJson
+        if (issueAnalysisRequestSeqRef.current === reqSeq) {
+          issueAnalysisRequestedJsonRef.current = nextJson
+          setRowError('analysis', '')
+        }
+        return
+      }
+      // A newer queued change owns the UI now; let its own callback settle it.
+      if (issueAnalysisRequestSeqRef.current !== reqSeq) return
+      // Revert to the last persisted settings so the control shows what the
+      // server actually holds and the same change can be retried.
+      const persisted = normalizeIssueAnalysisSettings(
+        JSON.parse(issueAnalysisPersistedJsonRef.current))
+      issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
+      issueAnalysisRef.current = persisted
+      issueAnalysisChoiceRef.current = choicePreservingCustom(
+        persisted, issueAnalysisChoiceRef.current)
+      issueAnalysisTouchedRef.current = true
+      setIssueAnalysis(persisted)
+      setIssueAnalysisChoice(issueAnalysisChoiceRef.current)
+    }
+    persistScope(wire, () => finish(true), (e) => {
+      const wasLatest = issueAnalysisRequestSeqRef.current === reqSeq
+      finish(false)
+      if (!wasLatest || orgIdRef.current !== _teamAtCall) return
+      setRowError('analysis', (e && e.message) || 'Could not update GitHub issue analysis — try again.')
+    })
   }
   const [wizardSeedDone, setWizardSeedDone] = React.useState(false)
   const [wizardSeeding, setWizardSeeding] = React.useState(false)
@@ -3176,6 +3299,66 @@ function claimIntentInFlight() {
     scopeReadyRef.current = true
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reposLoaded, onboarding, reposList, currentOrgId, reposLoadFailed])
+
+  // #1843 (Slice 2b): issue-analysis settings depend only on the team's
+  // onboarding projection, not the repo list — a separate team-scoped guard
+  // hydrates them even while repos are unloaded (or GitHub is disconnected),
+  // so controls never render defaults over stored values.
+  React.useEffect(() => {
+    if (onboardingStaleRef.current) return
+    if (!onboarding || !currentOrgId) return
+    if (hydratedAnalysisOrgIdRef.current === currentOrgId) return
+    hydratedAnalysisOrgIdRef.current = currentOrgId
+    if (!issueAnalysisTouchedRef.current) {
+      seedIssueAnalysisSettings(onboarding)
+    } else {
+      // A pre-hydration edit wins only for the field(s) it changed; untouched
+      // fields keep the server-seeded values.
+      const seeded = hydrateIssueAnalysisSettings(onboarding)
+      const merged = mergeIssueAnalysisWithHydrated(
+        issueAnalysisRef.current, seeded, issueAnalysisDirtyFieldsRef.current)
+      const seededJson = JSON.stringify(serializeIssueAnalysisSettings(seeded))
+      issueAnalysisPersistedJsonRef.current = seededJson
+      issueAnalysisRequestedJsonRef.current = seededJson
+      issueAnalysisRef.current = merged
+      // Keep an explicit pre-hydration "Custom days" choice when the merged
+      // wire is days/90 (windowChoiceFor alone would snap it to Last 90 days).
+      const mergedChoice = choicePreservingCustom(merged, issueAnalysisChoiceRef.current)
+      issueAnalysisChoiceRef.current = mergedChoice
+      setIssueAnalysis(merged)
+      setIssueAnalysisChoice(mergedChoice)
+      const wire = serializeIssueAnalysisSettings(merged)
+      const nextJson = JSON.stringify(wire)
+      if (nextJson !== seededJson) {
+        issueAnalysisRequestedJsonRef.current = nextJson
+        const reqSeq = issueAnalysisRequestSeqRef.current + 1
+        issueAnalysisRequestSeqRef.current = reqSeq
+        const _teamAtCall = orgIdRef.current
+        persistScope(wire, () => {
+          if (orgIdRef.current !== _teamAtCall) return
+          issueAnalysisPersistedJsonRef.current = nextJson
+          if (issueAnalysisRequestSeqRef.current === reqSeq) {
+            issueAnalysisRequestedJsonRef.current = nextJson
+          }
+        }, (e) => {
+          if (orgIdRef.current !== _teamAtCall) return
+          if (issueAnalysisRequestSeqRef.current !== reqSeq) return
+          issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
+          issueAnalysisRef.current = seeded
+          issueAnalysisChoiceRef.current = choicePreservingCustom(
+            seeded, issueAnalysisChoiceRef.current)
+          setIssueAnalysis(seeded)
+          setIssueAnalysisChoice(issueAnalysisChoiceRef.current)
+          setRowError('analysis',
+            (e && e.message) || 'Could not update GitHub issue analysis — try again.')
+        })
+      }
+    }
+    issueAnalysisTouchedRef.current = false
+    issueAnalysisDirtyFieldsRef.current = {}
+    analysisReadyRef.current = true
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onboarding, currentOrgId])
 
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false) // #1148-ux: account blob dropdown
   // #1877: create-team dialog state (gated-on-click upgrade UX)
@@ -6505,6 +6688,17 @@ function claimIntentInFlight() {
     docsScopeRef.current = { repos: [], branches: {} }
     issuesPersistedJsonRef.current = '[]'
     docsPersistedJsonRef.current = '[]'
+    issueAnalysisRef.current = ISSUE_ANALYSIS_DEFAULT_SETTINGS
+    issueAnalysisChoiceRef.current = ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90
+    issueAnalysisPersistedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
+    issueAnalysisRequestedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
+    issueAnalysisTouchedRef.current = false
+    issueAnalysisDirtyFieldsRef.current = {}
+    analysisReadyRef.current = false
+    hydratedAnalysisOrgIdRef.current = null
+    setIssueAnalysis(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
+    setIssueAnalysisChoice(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
+    setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
     onboardingStaleRef.current = false  // #1893 (review P3): a failed-switch stale flag must not leak across logout
     setReposLoadFailed(false)
     setReposLoaded(false)
@@ -7406,6 +7600,17 @@ function claimIntentInFlight() {
     docsScopeRef.current = { repos: [], branches: {} }
     issuesPersistedJsonRef.current = '[]'
     docsPersistedJsonRef.current = '[]'
+    issueAnalysisRef.current = ISSUE_ANALYSIS_DEFAULT_SETTINGS
+    issueAnalysisChoiceRef.current = ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90
+    issueAnalysisPersistedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
+    issueAnalysisRequestedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
+    issueAnalysisTouchedRef.current = false
+    issueAnalysisDirtyFieldsRef.current = {}
+    analysisReadyRef.current = false
+    hydratedAnalysisOrgIdRef.current = null
+    setIssueAnalysis(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
+    setIssueAnalysisChoice(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
+    setMemoryErrors((e) => (e.analysis ? { ...e, analysis: '' } : e))
     setReposLoadFailed(false)
     setReposLoaded(false)
     setReposList([])
@@ -10892,6 +11097,9 @@ function claimIntentInFlight() {
     branchLists,
     docsScope,
     issuesScope,
+    issueAnalysis,
+    issueAnalysisChoice,
+    onIssueAnalysisChange: handleIssueAnalysisChange,
     onDocsScopeChange: handleDocsScopeChange,
     onIssuesScopeChange: handleIssuesScopeChange,
     onLoadBranches: loadBranches,
@@ -14606,6 +14814,9 @@ function MemorySources(props) {
     // that silently does nothing is worse than an absent one.
     onToggleCaptureExtract = null,
     onToggleAutoInject = null,
+    issueAnalysis = null,
+    issueAnalysisChoice = null,
+    onIssueAnalysisChange = null,
     isOwnerAdmin = false,
     onConnectGithub, onIndexDocs, onReindexGithub,
     onDocsScopeChange, onIssuesScopeChange, onLoadBranches,
@@ -14876,6 +15087,45 @@ function MemorySources(props) {
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [dialogArmed])
+
+  // #1843 Slice 2b: derive the issue-analysis settings before the early returns
+  // (rules of hooks) and keep a local draft string for the custom-days input so
+  // typing does not persist per keystroke; the draft commits on blur/Enter.
+  const resolvedIssueAnalysis = issueAnalysis
+    ? normalizeIssueAnalysisSettings(issueAnalysis)
+    : hydrateIssueAnalysisSettings(state)
+  const resolvedIssueAnalysisChoice = issueAnalysisChoice || windowChoiceFor(resolvedIssueAnalysis)
+  const [customDaysDraft, setCustomDaysDraft] = React.useState(
+    () => String(resolvedIssueAnalysis.windowDays))
+  // Reset the draft on any settings/team change so an uncommitted draft never
+  // survives a switch (including Custom <-> Lifetime remounts with the same days).
+  React.useEffect(() => {
+    setCustomDaysDraft(String(resolvedIssueAnalysis.windowDays))
+  }, [sourceModal, issueAnalysis, issueAnalysisChoice,
+    resolvedIssueAnalysis.enabled, resolvedIssueAnalysis.windowMode, resolvedIssueAnalysis.windowDays])
+
+  // Settings the next control action should start from: a valid pending
+  // custom-days draft is folded in so clicking another control right after
+  // typing never drops the typed value.
+  const issueAnalysisWithPendingDraft = () => {
+    if (resolvedIssueAnalysisChoice !== ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM) return resolvedIssueAnalysis
+    const parsed = parseWindowDaysInput(customDaysDraft)
+    if (parsed == null) return resolvedIssueAnalysis
+    return { ...resolvedIssueAnalysis, windowMode: 'days', windowDays: parsed }
+  }
+  const commitCustomDaysDraft = (raw) => {
+    const parsed = parseWindowDaysInput(raw)
+    if (parsed == null) {
+      setCustomDaysDraft(String(resolvedIssueAnalysis.windowDays))
+      return
+    }
+    setCustomDaysDraft(String(parsed))
+    const next = applyWindowChoice(
+      issueAnalysisWithPendingDraft(), ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, parsed)
+    // explicitDays: committing the number is a user edit even if it equals the
+    // local default, so hydration lets it win over a stored value.
+    if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, true)
+  }
 
   if (loading) {
     return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
@@ -15213,7 +15463,110 @@ function MemorySources(props) {
         />
         <div className="toggle-body">
           <h4>GitHub Issues</h4>
-          <p>Syncs issues, pull requests, and status history from your repositories.</p>
+          <p>Syncs issues, pull requests, and status history from your repositories as work-item Objects and lifecycle Events. Optionally analyzes issue content into your business map using shared Ingest tokens.</p>
+          {onIssueAnalysisChange && (
+            <div className="issue-analysis-settings">
+              <div className="issue-analysis-toggle">
+                <button
+                  type="button"
+                  className="switch"
+                  role="switch"
+                  aria-checked={resolvedIssueAnalysis.enabled}
+                  data-on={resolvedIssueAnalysis.enabled ? 'true' : 'false'}
+                  aria-label="Analyze issues into business map"
+                  onClick={() => onIssueAnalysisChange(
+                    { ...issueAnalysisWithPendingDraft(), enabled: !resolvedIssueAnalysis.enabled },
+                    resolvedIssueAnalysisChoice,
+                  )}
+                />
+                <div className="toggle-body">
+                  <h4>
+                    Analyze issues into business map{' '}
+                    <span className="dim small">{resolvedIssueAnalysis.enabled ? 'On' : 'Off'}</span>
+                  </h4>
+                  <p>
+                    Extracts entities, decisions, outcomes, and relationships from issue content
+                    using your organization&rsquo;s shared Ingest tokens. When off, GitHub sync still
+                    records work-item Objects and lifecycle Events at zero token cost.
+                  </p>
+                </div>
+              </div>
+              {resolvedIssueAnalysis.enabled && (
+                <fieldset className="scope-fieldset issue-analysis-window">
+                  <legend className="dim small">Lookback window</legend>
+                  <div className="scope-mode-row" role="radiogroup" aria-label="Issue analysis lookback window">
+                    <label className="scope-option">
+                      <input
+                        type="radio"
+                        name="issues-analysis-window"
+                        checked={resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90}
+                        onChange={() => onIssueAnalysisChange(
+                          applyWindowChoice(issueAnalysisWithPendingDraft(), ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90),
+                          ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90,
+                        )}
+                      />
+                      Last 90 days (default)
+                    </label>
+                    <label className="scope-option">
+                      <input
+                        type="radio"
+                        name="issues-analysis-window"
+                        checked={resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM}
+                        onChange={() => {
+                          const pending = issueAnalysisWithPendingDraft()
+                          const next = applyWindowChoice(
+                            pending,
+                            ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM,
+                            pending.windowDays,
+                          )
+                          if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+                        }}
+                      />
+                      Custom days
+                    </label>
+                    <label className="scope-option">
+                      <input
+                        type="radio"
+                        name="issues-analysis-window"
+                        checked={resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME}
+                        onChange={() => onIssueAnalysisChange(
+                          applyWindowChoice(issueAnalysisWithPendingDraft(), ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME),
+                          ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME,
+                        )}
+                      />
+                      Lifetime
+                    </label>
+                  </div>
+                  {resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM && (
+                    <label className="scope-option issue-analysis-days">
+                      <input
+                        type="number"
+                        min={ISSUE_ANALYSIS_MIN_WINDOW_DAYS}
+                        max={ISSUE_ANALYSIS_MAX_WINDOW_DAYS}
+                        step={1}
+                        aria-label="Custom lookback days"
+                        value={customDaysDraft}
+                        onChange={(e) => setCustomDaysDraft(e.target.value)}
+                        onBlur={() => commitCustomDaysDraft(customDaysDraft)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            e.currentTarget.blur()
+                          }
+                        }}
+                      />
+                      <span className="dim small">days (1–3650)</span>
+                    </label>
+                  )}
+                  <p className="dim small">
+                    Bots, chores, and unchanged issues are skipped automatically. Lifetime backfills
+                    consume more shared Ingest tokens.
+                  </p>
+                </fieldset>
+              )}
+              {memoryErrors.analysis && <p className="error" role="alert">{memoryErrors.analysis}</p>}
+            </div>
+          )}
           {issuesOn && githubConnected ? (
             <>
               <p className="dim small" aria-live="polite">
@@ -15664,13 +16017,17 @@ function GithubIndexStatus({ job, now }) {
     // #1894: live progress line (elapsed + repos + ETA from REAL signal —
     // ETA suppressed until progress > 0, never fabricated).
     const line = jobStatusLine(job, now)
-    return <p className="dim small" aria-live="polite">{line ? `Syncing… · ${line}` : 'Syncing in progress…'}</p>
+    const analysis = jobAnalysisSummary(job)
+    const base = line ? `Syncing… · ${line}` : 'Syncing in progress…'
+    return <p className="dim small" aria-live="polite">{analysis.length ? `${base} · ${analysis.join(' · ')}` : base}</p>
   }
   if (job.status === 'completed') {
     const repos = job.repos_processed != null ? ` across ${job.repos_processed} repos` : ''
     const beyond = job.issues_beyond_window ? `; ${job.issues_beyond_window} issues beyond window` : ''
     const quota = job.quota_hit ? ' (plan quota reached — sync more later)' : ''
-    return <p className="dim small" aria-live="polite">Sync complete{repos}{beyond}{quota}.</p>
+    const analysis = jobAnalysisSummary(job)
+    const analysisLine = analysis.length ? ` ${analysis.join(' · ')}.` : ''
+    return <p className="dim small" aria-live="polite">Sync complete{repos}{beyond}{quota}.{analysisLine}</p>
   }
   if (job.status === 'failed') {
     return <p className="error small" role="alert">Sync failed — {job.error || 'retry'}</p>
