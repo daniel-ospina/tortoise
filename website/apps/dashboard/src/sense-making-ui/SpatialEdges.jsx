@@ -1,7 +1,20 @@
 import { displayPredicateLabel } from './vocabulary.js'
 
+// Structural/business relations never assert support/refute evidence.
+// Mirrors the backend's structural-vs-argument split; Goal CASCADE edges carry
+// only `predicate`/`mechanism`, never `edge_class`/`visual_role`.
+const STRUCTURAL_PREDICATES = new Set([
+  'measuredBy', 'hasTarget', 'hasPart', 'contains', 'decomposesInto', 'partOf',
+  'partOfSprint', 'addresses', 'dependsOn', 'gatedBy', 'consideredIn',
+  'selectedIn', 'ownedBy', 'managedBy', 'assignedTo', 'holds', 'serves',
+  'realises', 'implements', 'access', 'produces', 'producedBy', 'causes',
+  'transacts', 'funds', 'fixes', 'manifests', 'blocks', 'protects',
+  'belongsTo', 'related',
+])
+
 export function isEpistemicEdge(edge) {
   if (edge?.edge_class === 'structural') return false
+  if (edge?.predicate && STRUCTURAL_PREDICATES.has(edge.predicate)) return false
   return Boolean(
     edge?.epistemic
     || edge?.operator_id

@@ -3252,7 +3252,7 @@ def goal_cascade_projection(
 
 
 _DECISION_LINK_PREDICATES: tuple[str, ...] = tuple(
-    sorted(_ARGUMENT_PREDICATES | _STRUCTURAL_BUSINESS_PREDICATES)
+    sorted(_ARGUMENT_PREDICATES | _STRUCTURAL_BUSINESS_PREDICATES | {"hasPart"})
 )
 
 
@@ -3295,7 +3295,7 @@ def decision_linked_goal_ids(
     bodies = [
         (
             "MATCH (d)-[r]-(goal) "
-            "WHERE type(r) IN $preds "
+            f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
             f"AND {goal_match} "
             "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
             "null AS oid, null AS op_id"
@@ -3950,6 +3950,23 @@ def decision_argument_graph(
                 and nid not in seen_goals):
             seen_goals.add(nid)
             affected_goals.append(anode)
+    # Anything the shared linked-goal definition reaches (2-hop options, operator
+    # carriers) is a Goal pill too, so the pill and the Sources & History
+    # "Linked goals" count read ONE definition.
+    helper_goal_ids = decision_linked_goal_ids(
+        g, [resolved_did], registry=registry, visibility=visibility
+    ).get(str(resolved_did), set())
+    missing_goal_ids = [gid for gid in helper_goal_ids if gid not in seen_goals]
+    if missing_goal_ids:
+        resolved_goals = _ro_resolve_batch(
+            g, missing_goal_ids, registry=registry, visibility=visibility
+        )
+        for gid in missing_goal_ids:
+            gnode = resolved_goals.get(gid)
+            if not gnode or gnode.get("is_terminal"):
+                continue
+            seen_goals.add(gid)
+            affected_goals.append(gnode)
     for gnode in affected_goals:
         gid = gnode.get("id")
         if gid and gid not in excluded_arg_ids and gid not in arg_nodes_by_id:
@@ -7371,7 +7388,7 @@ def _batch_compute_spine_grounding(
 
     # 3. Cross-spine neighbor diversity (decisions, goals, distinct neighbor kinds)
     decision_links: dict[str, int] = {cid: 0 for cid in cand_ids}
-    goal_links: dict[str, int] = {cid: 0 for cid in cand_ids}
+    goal_ids: dict[str, set[str]] = {cid: set() for cid in cand_ids}
     neighbor_kinds: dict[str, set[str]] = {cid: set() for cid in cand_ids}
     seen_nbrs: dict[str, set[str]] = {cid: set() for cid in cand_ids}
 
@@ -7395,11 +7412,19 @@ def _batch_compute_spine_grounding(
         ):
             decision_links[snid] += 1
         if kind_raw in ("goal", "core:goal") or kind_raw.endswith(":goal"):
-            goal_links[snid] += 1
+            goal_ids[snid].add(smid)
         if kind_raw:
             neighbor_kinds[snid].add(kind_raw)
         elif lbl_set:
             neighbor_kinds[snid].add(sorted(lbl_set)[0])
+
+    # Decision/Event candidates use the same linked-goal definition as the
+    # Sources & History grounding (see decision_linked_goal_ids).
+    event_ids = [str(c.get("id")) for c in candidates if str(c.get("layer") or "").lower() == "event"]
+    if event_ids:
+        linked_goals = decision_linked_goal_ids(g, event_ids, visibility=visibility)
+        for eid in event_ids:
+            goal_ids[eid] |= linked_goals.get(eid, set())
 
     out: dict[str, tuple[dict[str, Any], bool]] = {}
     for cand in candidates:
@@ -7412,7 +7437,7 @@ def _batch_compute_spine_grounding(
         raw_grounding = compute_structural_grounding(
             sources=sources_by_id[cid],
             decision_links=decision_links[cid],
-            goal_links=goal_links[cid],
+            goal_links=len(goal_ids[cid]),
             distinct_neighbor_kinds=len(neighbor_kinds[cid]),
             last_active_at=last_active,
         )

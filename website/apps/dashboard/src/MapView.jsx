@@ -369,6 +369,7 @@ export function MapView({
       setSelectedEntityId(null)
       setSelectedModelKind(null)
     } else if (initialKind === 'goals') {
+      explicitGoalsViewRef.current = true
       setMode('goal')
       setSelectedGoalId(initialId || null)
       setSelectedSpineId(null)
@@ -2873,7 +2874,7 @@ export function MapView({
         </div>
       )}
 
-      {mode === 'goal' && goals.length === 0 && !hasActiveFocusFilters && !isLoadingCanvas && !unavailableError && !actionError && !isEmptyGraph && (
+      {mode === 'goal' && loadedOnce && goals.length === 0 && !hasActiveFocusFilters && !isLoadingCanvas && !unavailableError && !actionError && !isEmptyGraph && (
         <div className="sm-card" role="region" aria-label="Goals empty state">
           <h3 className="sm-card-title">No goals yet</h3>
           <p className="sm-dim">

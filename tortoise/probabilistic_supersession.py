@@ -430,11 +430,9 @@ def fetch_node_grounding(
     if "Event" in node_labels:
         from .sense_making import decision_linked_goal_ids
 
-        seen_goal_ids = set(
-            decision_linked_goal_ids(
-                proj.g, [node_id], visibility=visibility, vis_set=vis_set
-            ).get(str(node_id), set())
-        )
+        seen_goal_ids |= decision_linked_goal_ids(
+            proj.g, [node_id], visibility=visibility, vis_set=vis_set
+        ).get(str(node_id), set())
 
     grounding = compute_structural_grounding(
         sources=sources,

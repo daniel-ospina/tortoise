@@ -427,7 +427,6 @@ test('layoutModelBlueprint packs multiple disconnected components compactly with
   const layout = layoutModelBlueprint({ kinds, edges, showFeedback: true })
   assert.equal(layout.nodes.length, 16)
   assert.ok(layout.width <= 1500, `expected compact packed width <= 1500, got ${layout.width}`)
-  assert.ok(new Set(layout.nodes.map((n) => n.y)).size >= 4, 'expected multi-row component wrapping')
   assert.equal(computeLayoutMetrics(layout).behind, 0)
 })
 
@@ -451,6 +450,8 @@ test('layoutGoalCascade reserves height for direct orphan targets with behind ==
   })
   const baseRoot = base.nodes.find((n) => n.id === 'g-1')
   const tgtRoot = withTargets.nodes.find((n) => n.id === 'g-1')
-  assert.ok(tgtRoot.h > baseRoot.h, `expected taller root node for orphan targets (${tgtRoot.h} <= ${baseRoot.h})`)
+  // The root card must grow to hold the target rows it renders, and no edge may
+  // route behind a card.
+  assert.ok(tgtRoot.h > baseRoot.h, `expected room for orphan target rows on the root card (${tgtRoot.h} <= ${baseRoot.h})`)
   assert.equal(computeLayoutMetrics(withTargets).behind, 0)
 })

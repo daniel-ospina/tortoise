@@ -2519,10 +2519,11 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
         id: 'e-flow',
         from_id: 'a',
         to_id: 'b',
-        display_label: 'Implements',
-        visual_role: 'flow',
-        tone: 'ok',
-        edge_kind: 'structural',
+        display_label: 'Addresses goal',
+        predicate: 'addresses',
+        mechanism: 'IMPL',
+        operator_id: 'op-flow',
+        edge_kind: 'operator',
         d: 'M 0 0 L 100 100',
         pillX: 50,
         pillY: 50,
@@ -2555,7 +2556,7 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
       },
     ]
     const { container } = render(<SpatialEdges edges={edges} overlay width={400} height={200} />)
-    const flowBtn = container.querySelector('button[title="Implements"]')
+    const flowBtn = container.querySelector('button[title="Addresses goal"]')
     const containBtn = container.querySelector('button[title="Includes"]')
     const epBtn = container.querySelector('button[title="Supports"]')
     expect(flowBtn.querySelector('svg')).toBeNull()

@@ -1986,4 +1986,36 @@ describe('MapView', () => {
     expect(screen.getByText('No goals yet')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Goals (0)' }).className).toContain('active')
   })
+
+  test('a direct #/map/goals deep link stays on the Goals empty state when structured decisions exist', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' }],
+          structured_count: 1,
+          logged_notes_count: 0,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-goals-deeplink"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Adopt Canary' })).toBeNull()
+  })
 })
