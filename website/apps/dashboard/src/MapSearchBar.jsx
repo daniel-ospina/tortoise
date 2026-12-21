@@ -59,6 +59,26 @@ function resolveGroupForSearchItem(item) {
   return 'Notes & Activity'
 }
 
+function hasDecisionClassMetadata(d) {
+  return Boolean(
+    d && (d.decision_class !== undefined || d.structured !== undefined || typeof d.option_count === 'number'),
+  )
+}
+
+function isLoggedNoteDecision(d) {
+  if (!d) return false
+  if (d.decision_class === 'logged_note') return true
+  if (d.decision_class === 'structured') return false
+  if (d.structured === false) return true
+  if (d.structured === true) return false
+  return typeof d.option_count === 'number' && d.option_count === 0
+}
+
+function decisionBadgeLabel(d, fallback = 'Decision') {
+  if (isLoggedNoteDecision(d)) return 'Logged note'
+  return d?.belief_label || d?.status || fallback
+}
+
 function buildBrowseGroups({ goals, decisions, blueprintKinds, blueprintTotal }) {
   const groups = []
 
@@ -119,7 +139,7 @@ function buildBrowseGroups({ goals, decisions, blueprintKinds, blueprintTotal })
         return {
           key: `decision:${id}`,
           fullTitle,
-          badge: d.belief_label || d.status || 'Decision',
+          badge: decisionBadgeLabel(d),
           action: { type: 'decision', id },
         }
       }),
@@ -133,6 +153,11 @@ function buildSearchGroups({ query, serverItems, goals, decisions, blueprintKind
   const qLower = query.trim().toLowerCase()
   const byGroup = new Map(SERVER_GROUP_ORDER.map((g) => [g, []]))
   const seenKeys = new Set()
+  const decisionById = new Map()
+  for (const d of Array.isArray(decisions) ? decisions : []) {
+    const did = d?.decision_id || d?.id
+    if (did) decisionById.set(String(did), d)
+  }
 
   const pushUnique = (groupName, opt) => {
     if (seenKeys.has(opt.key)) return
@@ -154,10 +179,18 @@ function buildSearchGroups({ query, serverItems, goals, decisions, blueprintKind
         : groupName === 'Decisions' || kind === 'decision'
           ? 'decision'
           : 'entity'
+    const matchedDecision = actionType === 'decision' ? decisionById.get(String(id)) : null
+    const isLoggedNote =
+      actionType === 'decision'
+      && (hasDecisionClassMetadata(item)
+        ? isLoggedNoteDecision(item)
+        : isLoggedNoteDecision(matchedDecision))
     pushUnique(groupName, {
       key: `${actionType}:${id}`,
       fullTitle,
-      badge: item.kind_label || item.canonical_kind || GROUP_SINGULAR_FALLBACK[groupName] || 'Item',
+      badge: isLoggedNote
+        ? 'Logged note'
+        : item.kind_label || item.canonical_kind || GROUP_SINGULAR_FALLBACK[groupName] || 'Item',
       subLabel: item.belief_label || (item.family ? familyLabelForKey(item.family) : null),
       action: {
         type: actionType,
@@ -188,7 +221,7 @@ function buildSearchGroups({ query, serverItems, goals, decisions, blueprintKind
       pushUnique('Decisions', {
         key: `decision:${id}`,
         fullTitle,
-        badge: d.belief_label || d.status || 'Decision',
+        badge: decisionBadgeLabel(d),
         action: { type: 'decision', id },
       })
     }
@@ -383,7 +416,7 @@ export function MapSearchBar({
   }
 
   const placeholderText = currentFocusLabel
-    ? `${truncateLabel(currentFocusLabel, 34)} · Search map`
+    ? 'Search map…'
     : 'Search goals, work, people, decisions…'
 
   let flatCursor = -1

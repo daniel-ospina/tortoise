@@ -16,6 +16,7 @@ import {
   confidenceBadgeForNode,
   driftHeadlineForSystem,
   formatLastSyncedAgo,
+  sanitizeDisplayText,
   statusBadgeForNode,
 } from './sense-making-ui/index.js'
 import { createWorkspaceApi } from './workspaceApi.js'
@@ -235,6 +236,7 @@ export function MapView({
   const loadSeqRef = useRef(0)
   const historySeqRef = useRef(0)
   const autoSelectedTargetRef = useRef(null)
+  const explicitGoalsViewRef = useRef(initialNormKind === 'goals')
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
   const prevRefreshNonceRef = useRef(refreshNonce)
@@ -341,6 +343,7 @@ export function MapView({
       setReloadNonce((n) => n + 1)
     }
     setGraphId(nextGraphId)
+    explicitGoalsViewRef.current = initialKind === 'goals'
     if (initialKind === 'spine') {
       setMode('spine')
       setSelectedSpineId(initialId || null)
@@ -855,7 +858,7 @@ export function MapView({
         setEntityNeighborhood(null)
       } else if (gList.length === 1 && gList[0]?.id) {
         await loadGoalDetail(gList[0].id, { autoSelected: true })
-      } else if (!hasFocusFilters && structuredDecisions.length > 0) {
+      } else if (!hasFocusFilters && !explicitGoalsViewRef.current && structuredDecisions.length > 0) {
         const fallbackDid = structuredDecisions[0]?.decision_id || structuredDecisions[0]?.id || null
         if (fallbackDid) {
           await loadDecisionDetail(fallbackDid, { autoSelected: true })
@@ -863,8 +866,6 @@ export function MapView({
           setCascade(null)
           setDecisionGraph(null)
         }
-      } else if (!hasFocusFilters && Number(bpRes?.total_entities || 0) > 0) {
-        await loadModelDetail(bpRes, { autoSelected: true })
       } else {
         setCascade(null)
         setDecisionGraph(null)
@@ -1028,6 +1029,7 @@ export function MapView({
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     lastRequestedKeyRef.current = null
     // Clear the previous graph's data/errors synchronously so the next paint
     // never shows its empty state/selectors/canvas (or error banner) under the
@@ -1079,6 +1081,7 @@ export function MapView({
 
   function handleShowAllGoals() {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = true
     lastRequestedKeyRef.current = null
     setMode('goal')
     setSelectedSpineId(null)
@@ -1199,6 +1202,7 @@ export function MapView({
 
   const handleOpenSpine = useCallback((spineId = null) => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     lastRequestedKeyRef.current = null
     setMode('spine')
     setSelectedSpineId(spineId || null)
@@ -1212,6 +1216,7 @@ export function MapView({
 
   const handleOpenWork = useCallback((workId = null) => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     lastRequestedKeyRef.current = null
     setMode('work')
     setSelectedWorkId(workId || null)
@@ -1365,6 +1370,7 @@ export function MapView({
 
   const handleOpenBlueprint = useCallback(() => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('model')
     setSelectedModelKind(null)
     setModelViewPref('blueprint')
@@ -1379,6 +1385,7 @@ export function MapView({
 
   const handleOpenKind = useCallback((slug) => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('model')
     setSelectedModelKind(slug || 'all')
     setModelViewPref('instances')
@@ -1391,6 +1398,7 @@ export function MapView({
 
   const handleOpenAllEntities = useCallback(() => {
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('model')
     setSelectedModelKind('all')
     setModelViewPref('instances')
@@ -1404,6 +1412,7 @@ export function MapView({
   const handleOpenEntity = useCallback((entityId) => {
     if (!entityId) return
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setNeighborhoodFilters({ limit: 36, neighborKinds: null })
     setMode('entity')
     setSelectedEntityId(entityId)
@@ -1417,6 +1426,7 @@ export function MapView({
   const handleOpenGoal = useCallback((goalId) => {
     if (!goalId) return
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('goal')
     setSelectedGoalId(goalId)
     setSelectedWorkId(null)
@@ -1429,6 +1439,7 @@ export function MapView({
   const handleOpenDecision = useCallback((decisionId) => {
     if (!decisionId) return
     autoSelectedTargetRef.current = null
+    explicitGoalsViewRef.current = false
     setMode('decision')
     setSelectedDecisionId(decisionId)
     setSelectedGoalId(null)
@@ -2435,7 +2446,6 @@ export function MapView({
                 <button
                   type="button"
                   className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
-                  disabled={goals.length === 0 && !hasActiveFocusFilters}
                   onClick={() => {
                     if (goals.length === 1 && goals[0]?.id) {
                       handleOpenGoal(goals[0].id)
@@ -2863,6 +2873,42 @@ export function MapView({
         </div>
       )}
 
+      {mode === 'goal' && loadedOnce && goals.length === 0 && !cascade && !selectedGoalId && !hasActiveFocusFilters && !isLoadingCanvas && !unavailableError && !actionError && !isEmptyGraph && (
+        <div className="sm-card" role="region" aria-label="Goals empty state">
+          <h3 className="sm-card-title">No goals yet</h3>
+          <p className="sm-dim">
+            Create your first goal to track targets, indicators, linked work, and decisions here.
+          </p>
+          <div className="sm-pill-group">
+            {canWrite && (
+              <button type="button" className="sm-btn primary" onClick={() => setCreateGoalOpen((v) => !v)}>
+                + Create your first Goal
+              </button>
+            )}
+            {typeof onOpenDataSources === 'function' && (
+              <button type="button" className="sm-btn" onClick={onOpenDataSources}>
+                Connect Data sources →
+              </button>
+            )}
+          </div>
+          {createGoalOpen && canWrite && (
+            <form className="sm-form-panel" onSubmit={handleCreateFirstGoal}>
+              <label className="sm-field">
+                <span>Goal title</span>
+                <input
+                  className="sm-input"
+                  value={firstGoalTitle}
+                  onChange={(e) => setFirstGoalTitle(e.target.value)}
+                  placeholder="e.g. Achieve 99.9% checkout reliability"
+                  required
+                />
+              </label>
+              <button type="submit" className="sm-btn primary">Create Goal</button>
+            </form>
+          )}
+        </div>
+      )}
+
       {mode === 'goal' && (cascade || isAllGoalsOverview) && (
         <GoalCascadeMap
           cascade={cascade}
@@ -2939,6 +2985,32 @@ export function MapView({
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {mode === 'decision' && decisions.length > 1 && decisionGraph && (
+        <div className="sm-decision-switcher" role="navigation" aria-label="Switch decision">
+          {decisions.map((d) => {
+            const did = d.decision_id || d.id
+            const activeDid = decisionGraph?.decision?.decision_id || decisionGraph?.decision?.id || selectedDecisionId
+            const isActive = Boolean(did && did === activeDid)
+            const fullTitle = sanitizeDisplayText(d.title || did, 'Decision')
+            const shortTitle = fullTitle.length > 42 ? `${fullTitle.slice(0, 41).trimEnd()}…` : fullTitle
+            const isNote = !isStructuredDecision(d)
+            return (
+              <button
+                key={did}
+                type="button"
+                className={`sm-chip-btn sm-btn-xs ${isActive ? 'active' : ''}`}
+                aria-pressed={isActive}
+                title={fullTitle}
+                onClick={() => handleOpenDecision(did)}
+              >
+                <span>{shortTitle}</span>
+                {isNote && <span className="sm-pill dim">Logged note</span>}
+              </button>
+            )
+          })}
         </div>
       )}
 

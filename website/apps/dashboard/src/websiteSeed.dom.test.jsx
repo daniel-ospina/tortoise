@@ -185,7 +185,7 @@ describe('WebsiteSeedStep', () => {
     fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
 
     await waitFor(() => expect(
-      screen.getByText('We mapped 1 product, 1 customer segment, 0 pain points, and 0 features from your site. Looks right?'),
+      screen.getByText('We mapped 1 product, 1 customer segment, 0 pain points, 0 features, and 1 other item from your site. Looks right?'),
     ).toBeTruthy())
     const list = screen.getByRole('list', { name: 'Mapped items preview' })
     const journeyChip = list.querySelectorAll('li')[2]

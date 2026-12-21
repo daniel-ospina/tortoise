@@ -402,3 +402,57 @@ test('layoutModelInstances and layoutEntityNeighborhood orient parents above foc
   assert.ok(inv && prog && inv.y < prog.y, 'many_to_one partOf places parent investment above program')
   assert.equal(computeLayoutMetrics(inst).behind, 0)
 })
+
+test('layoutModelBlueprint packs multiple disconnected components compactly with behind === 0', () => {
+  const kinds = []
+  const edges = []
+  for (let i = 0; i < 8; i++) {
+    const a = `p${i}:alpha`
+    const b = `p${i}:beta`
+    kinds.push(
+      { canonical_kind: a, kind_label: `Alpha ${i}`, family: 'offering', count: 1 },
+      { canonical_kind: b, kind_label: `Beta ${i}`, family: 'execution', count: 1 },
+    )
+    edges.push({
+      from_kind: a,
+      to_kind: b,
+      predicate: 'hasPart',
+      semantics: 'hasPart',
+      visual_role: 'containment',
+      containment_dir: 'parent_to_child',
+      display_label: 'Includes',
+      edge_count: 1,
+    })
+  }
+  const layout = layoutModelBlueprint({ kinds, edges, showFeedback: true })
+  assert.equal(layout.nodes.length, 16)
+  assert.ok(layout.width <= 1500, `expected compact packed width <= 1500, got ${layout.width}`)
+  assert.equal(computeLayoutMetrics(layout).behind, 0)
+})
+
+test('layoutGoalCascade reserves height for direct orphan targets with behind === 0', () => {
+  const base = layoutGoalCascade({
+    root: { id: 'g-1', title: 'Fast Checkout', ep_state: 'measured', belief: 0.8 },
+    indicators: [],
+    targets: [],
+    nodes: [{ id: 'w-1', title: 'Edge Cache', tier: 1, ep_state: 'absent' }],
+    edges: [{ id: 'e-1', from_id: 'g-1', to_id: 'w-1', predicate: 'hasPart', display_label: 'Includes' }],
+  })
+  const withTargets = layoutGoalCascade({
+    root: { id: 'g-1', title: 'Fast Checkout', ep_state: 'measured', belief: 0.8 },
+    indicators: [],
+    targets: [
+      { id: 't-1', display_text: 'Under 1.5s p95' },
+      { id: 't-2', display_text: '99.95% uptime' },
+    ],
+    nodes: [{ id: 'w-1', title: 'Edge Cache', tier: 1, ep_state: 'absent' }],
+    edges: [{ id: 'e-1', from_id: 'g-1', to_id: 'w-1', predicate: 'hasPart', display_label: 'Includes' }],
+  })
+  const baseRoot = base.nodes.find((n) => n.id === 'g-1')
+  const tgtRoot = withTargets.nodes.find((n) => n.id === 'g-1')
+  // Rendering targets must grow the root card to hold them and never route an edge behind a card.
+  assert.equal(withTargets.nodes.length, base.nodes.length)
+  assert.ok(tgtRoot.h > baseRoot.h, `expected room for orphan target rows on the root card (${tgtRoot.h} <= ${baseRoot.h})`)
+  assert.ok(withTargets.height >= base.height, 'canvas height must accommodate the target rows')
+  assert.equal(computeLayoutMetrics(withTargets).behind, 0)
+})

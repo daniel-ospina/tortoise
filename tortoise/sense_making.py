@@ -1480,6 +1480,29 @@ def search_entities(
 
     collected.sort(key=_sort_key)
     items = collected[:cap]
+    dec_ids = [
+        str(it["id"])
+        for it in items
+        if it.get("search_group") == "decision" and it.get("id")
+    ]
+    if dec_ids:
+        counts = decision_participation_counts(
+            g, dec_ids, admit=lambda eid: _admit_node(visibility, eid)
+        )
+        choice_set_dids, linked_goal_counts = _decision_structured_signals(
+            g, proj, dec_ids, registry=registry, visibility=visibility
+        )
+        for it in items:
+            if it.get("search_group") != "decision":
+                continue
+            did = str(it.get("id") or "")
+            opt_cnt = counts.get(did, {}).get("option_count", 0)
+            goal_cnt = linked_goal_counts.get(did, 0)
+            is_structured = bool(opt_cnt > 0 or did in choice_set_dids or goal_cnt > 0)
+            it["option_count"] = opt_cnt
+            it["linked_goal_count"] = goal_cnt
+            it["structured"] = is_structured
+            it["decision_class"] = "structured" if is_structured else "logged_note"
     return {"items": items, "query": needle, "count": len(items)}
 
 
@@ -3228,6 +3251,135 @@ def goal_cascade_projection(
     }
 
 
+_DECISION_LINK_PREDICATES: tuple[str, ...] = tuple(
+    sorted(_ARGUMENT_PREDICATES | _STRUCTURAL_BUSINESS_PREDICATES | {"hasPart"})
+)
+
+
+def decision_linked_goal_ids(
+    g: Any,
+    decision_ids: Sequence[str],
+    *,
+    registry: Any = None,
+    visibility: ReadVisibilityPolicy | None = None,
+    vis_set: frozenset[str] | None = None,
+) -> dict[str, set[str]]:
+    """Distinct Goal ids linked to each Decision Event.
+
+    ONE definition shared by the Argument Graph's affected goals, the Sources &
+    History ``Linked goals`` grounding count, and the Decisions list/search
+    ``linked_goal_count`` — so the three can never disagree. Covers direct links,
+    2-hop links carried by considered/selected options, and operator-carried links
+    on the decision or on an option.
+    """
+    dids = [str(d) for d in dict.fromkeys(decision_ids or ()) if d]
+    if not dids:
+        return {}
+    goal_kinds = (
+        sorted(set(registry.read_filter_kinds("goal")))
+        if registry is not None
+        else ["goal", "core:goal"]
+    )
+    goal_match = (
+        "((goal:Object AND goal.objectKind IN $gkinds) "
+        "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
+        "AND NOT goal:Concept AND NOT goal:ConceptScheme AND NOT goal:Tag "
+        f"AND {_terminal_excluded('goal.status')}"
+    )
+    # Options keep their goal links when completed/closed: `_rank_options` reports
+    # ended options, so only a retracted/outdated option drops its links.
+    retracted_opt = (
+        "NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted']"
+    )
+    op_live = (
+        "coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
+        "AND coalesce(op.direction, r.direction, '->') <> '-' "
+    )
+    bodies = [
+        (
+            "MATCH (d)-[r]-(goal) "
+            f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "null AS oid, null AS op_id"
+        ),
+        (
+            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[r]-(goal) "
+            "WHERE type(r) IN $preds "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            f"AND {retracted_opt} "
+            "AND coalesce(r.direction, '->') <> '-' "
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "coalesce(opt.id, opt.eventId) AS oid, null AS op_id"
+        ),
+        (
+            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[:INPUT {idx:0}]->"
+            "(op:Point {is_operator:true})-[r]->(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            f"AND {retracted_opt} "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id"
+        ),
+        (
+            "MATCH (d)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "null AS oid, op.id AS op_id"
+        ),
+        (
+            "MATCH (d)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "null AS oid, op.id AS op_id"
+        ),
+        (
+            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)<-[r]-(op:Point {is_operator:true})"
+            "<-[:INPUT {idx:0}]-(goal) "
+            "WHERE type(r) IN $preds AND r.idx >= 1 "
+            "AND coalesce(opt.is_operator, false) = false "
+            "AND coalesce(opt.outdated, false) = false "
+            f"AND {retracted_opt} "
+            f"AND {op_live}"
+            f"AND {goal_match} "
+            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
+            "coalesce(opt.id, opt.eventId) AS oid, op.id AS op_id"
+        ),
+    ]
+    rows = g.ro_query(
+        " UNION ".join(
+            _indexed_unwind_query("d", "dids", [body], labels=("Event",), loop_var="did")
+            for body in bodies
+        ),
+        params={"dids": dids, "gkinds": goal_kinds, "preds": list(_DECISION_LINK_PREDICATES)},
+    ).result_set
+
+    def _visible(eid: object) -> bool:
+        if not _admit_node(visibility, eid):
+            return False
+        return vis_set is None or str(eid) in vis_set
+
+    linked: dict[str, set[str]] = {}
+    for did, gid, oid, op_id in rows or ():
+        if not _visible(did) or not _visible(gid):
+            continue
+        if oid is not None and not _visible(oid):
+            continue
+        if op_id is not None and not _visible(op_id):
+            continue
+        linked.setdefault(str(did), set()).add(str(gid))
+    return linked
+
+
 def _decision_structured_signals(
     g: Any,
     proj: Any,
@@ -3253,70 +3405,9 @@ def _decision_structured_signals(
     except Exception:
         choice_set_dids = set()
 
-    goal_kinds = (
-        sorted(set(registry.read_filter_kinds("goal")))
-        if registry is not None
-        else ["goal", "core:goal"]
+    goal_links = decision_linked_goal_ids(
+        g, list(did_set), registry=registry, visibility=visibility
     )
-    goal_links: dict[str, set[str]] = {}
-    goal_map = _entity_scalar_map("goal")
-    dir_body = (
-        "MATCH (d)-[r]-(goal) "
-        f"WHERE type(r) <> 'INPUT' AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
-        "AND ((goal:Object AND goal.objectKind IN $gkinds) "
-        "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
-        "AND NOT goal:Concept AND NOT goal:ConceptScheme AND NOT goal:Tag "
-        "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-        f"{goal_map} AS gprops"
-    )
-    dir_rows = g.ro_query(
-        _indexed_unwind_query(
-            "d", "dids", [dir_body],
-            labels=("Event",), loop_var="did",
-        ),
-        params={"dids": list(did_set), "gkinds": goal_kinds},
-    ).result_set
-    for did, gid, gprops in dir_rows or ():
-        if not did or not gid or not _admit_edge(visibility, did, gid):
-            continue
-        if _is_work_retracted(dict(gprops or {})):
-            continue
-        goal_links.setdefault(str(did), set()).add(str(gid))
-
-    op_bodies = [
-        (
-            "MATCH (d)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(goal) "
-            "WHERE coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-            "AND r.idx >= 1 "
-            "AND ((goal:Object AND goal.objectKind IN $gkinds) "
-            "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
-            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            f"op.id AS op_id, {goal_map} AS gprops"
-        ),
-        (
-            "MATCH (d)<-[r]-(op:Point {is_operator:true})<-[:INPUT {idx:0}]-(goal) "
-            "WHERE coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-            "AND r.idx >= 1 "
-            "AND ((goal:Object AND goal.objectKind IN $gkinds) "
-            "     OR (goal:Point AND goal.pointKind IN $gkinds AND coalesce(goal.is_operator, false) = false)) "
-            "RETURN DISTINCT coalesce(d.id, d.eventId) AS did, goal.id AS gid, "
-            f"op.id AS op_id, {goal_map} AS gprops"
-        ),
-    ]
-    op_rows = g.ro_query(
-        _indexed_unwind_query(
-            "d", "dids", op_bodies,
-            labels=("Event",), loop_var="did",
-        ),
-        params={"dids": list(did_set), "gkinds": goal_kinds},
-    ).result_set
-    for did, gid, op_id, gprops in op_rows or ():
-        if not did or not gid or not _admit_edge(visibility, did, gid, operator_id=op_id):
-            continue
-        if _is_work_retracted(dict(gprops or {})):
-            continue
-        goal_links.setdefault(str(did), set()).add(str(gid))
-
     return choice_set_dids, {did: len(gids) for did, gids in goal_links.items()}
 
 
@@ -3824,56 +3915,23 @@ def decision_argument_graph(
                 entry["for_entity_ids"].append(fid)
         sources = list(src_by_id.values())
 
-    # Affected goals connected via addresses / hasPart from options
+    # Affected goals use the same shared definition as grounding and search.
     affected_goals: list[dict[str, Any]] = []
     seen_goals: set[str] = set()
-    if visible_opt_ids:
-        affected_map = _entity_scalar_map("g")
-        affected_bodies = [
-            (
-                "MATCH (o)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r:IMPL]->(g:Object) "
-                "WHERE coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
-                "AND coalesce(op.direction, r.direction, '->') <> '-' "
-                "AND r.idx >= 1 AND o <> g AND g.objectKind IN $gkinds "
-                f"RETURN DISTINCT g.id, labels(g), {affected_map} AS gprops, op.id AS op_id"
-            ),
-            (
-                "MATCH (o)-[r:addresses|hasPart]->(g:Object) "
-                "WHERE coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
-                f"RETURN DISTINCT g.id, labels(g), {affected_map} AS gprops, null AS op_id"
-            ),
-            (
-                "MATCH (o)-[r:IMPL]->(g:Object) "
-                "WHERE r.label = 'addresses' "
-                "AND coalesce(r.direction, '->') <> '-' AND g.objectKind IN $gkinds "
-                f"RETURN DISTINCT g.id, labels(g), {affected_map} AS gprops, null AS op_id"
-            ),
-        ]
-        g_rows = g.ro_query(
-            " UNION ".join(
-                _indexed_unwind_query("o", "ids", [body], loop_var="oid")
-                for body in affected_bodies
-            ),
-            params={"ids": visible_opt_ids, "gkinds": sorted(goal_kinds)},
-        ).result_set
-        for gid, glbls, gprops, op_id in g_rows:
-            if not gid or gid in seen_goals or not _admit_node(visibility, gid):
-                continue
-            if op_id and not _admit_node(visibility, op_id):
-                continue
-            gnode = _project_node(dict(gprops or {}), list(glbls or []), registry=registry)
-            if not gnode["is_terminal"]:
-                seen_goals.add(gid)
-                affected_goals.append(gnode)
-    # A Goal wired directly as a criterion (D4 Option A, #16673) is linked to
-    # the option through the argument graph, so surface it as an affected goal
-    # too — and make sure it appears as a first-class graph node.
-    for nid, anode in arg_nodes_by_id.items():
-        if (not anode.get("is_terminal")
-                and _decision_node_role(anode, goal_kinds) == "goal"
-                and nid not in seen_goals):
-            seen_goals.add(nid)
-            affected_goals.append(anode)
+    linked_goal_ids = sorted(
+        decision_linked_goal_ids(
+            g, [resolved_did], registry=registry, visibility=visibility
+        ).get(str(resolved_did), set())
+    )
+    resolved_goals = _ro_resolve_batch(
+        g, linked_goal_ids, registry=registry, visibility=visibility
+    )
+    for gid in linked_goal_ids:
+        gnode = resolved_goals.get(gid)
+        if not gnode or gnode.get("is_terminal") or gid in seen_goals:
+            continue
+        seen_goals.add(gid)
+        affected_goals.append(gnode)
     for gnode in affected_goals:
         gid = gnode.get("id")
         if gid and gid not in excluded_arg_ids and gid not in arg_nodes_by_id:
@@ -7295,7 +7353,7 @@ def _batch_compute_spine_grounding(
 
     # 3. Cross-spine neighbor diversity (decisions, goals, distinct neighbor kinds)
     decision_links: dict[str, int] = {cid: 0 for cid in cand_ids}
-    goal_links: dict[str, int] = {cid: 0 for cid in cand_ids}
+    goal_ids: dict[str, set[str]] = {cid: set() for cid in cand_ids}
     neighbor_kinds: dict[str, set[str]] = {cid: set() for cid in cand_ids}
     seen_nbrs: dict[str, set[str]] = {cid: set() for cid in cand_ids}
 
@@ -7319,11 +7377,21 @@ def _batch_compute_spine_grounding(
         ):
             decision_links[snid] += 1
         if kind_raw in ("goal", "core:goal") or kind_raw.endswith(":goal"):
-            goal_links[snid] += 1
+            goal_ids[snid].add(smid)
         if kind_raw:
             neighbor_kinds[snid].add(kind_raw)
         elif lbl_set:
             neighbor_kinds[snid].add(sorted(lbl_set)[0])
+
+    # Decision/Event candidates use the same linked-goal definition as the
+    # Sources & History grounding (see decision_linked_goal_ids).
+    event_ids = [str(c.get("id")) for c in candidates if str(c.get("layer") or "").lower() == "event"]
+    if event_ids:
+        linked_goals = decision_linked_goal_ids(
+            g, event_ids, visibility=visibility, registry=_safe_registry()
+        )
+        for eid in event_ids:
+            goal_ids[eid] = set(linked_goals.get(eid, set()))
 
     out: dict[str, tuple[dict[str, Any], bool]] = {}
     for cand in candidates:
@@ -7336,7 +7404,7 @@ def _batch_compute_spine_grounding(
         raw_grounding = compute_structural_grounding(
             sources=sources_by_id[cid],
             decision_links=decision_links[cid],
-            goal_links=goal_links[cid],
+            goal_links=len(goal_ids[cid]),
             distinct_neighbor_kinds=len(neighbor_kinds[cid]),
             last_active_at=last_active,
         )

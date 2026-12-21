@@ -116,6 +116,9 @@ export function formatSeedSummary(counts = {}) {
     }
     return 'We read your site but could not map products, customer segments, pain points, or features yet. You can continue and add them by hand.'
   }
+  if (other > 0) {
+    return `We mapped ${pluralize(products, 'product')}, ${pluralize(segments, 'customer segment')}, ${pluralize(painPoints, 'pain point')}, ${pluralize(features, 'feature')}, and ${pluralize(other, 'other item')} from your site. Looks right?`
+  }
   return `We mapped ${pluralize(products, 'product')}, ${pluralize(segments, 'customer segment')}, ${pluralize(painPoints, 'pain point')}, and ${pluralize(features, 'feature')} from your site. Looks right?`
 }
 

@@ -50,6 +50,14 @@ test('preview summary uses calm singular/plural copy', () => {
     formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0, other: 1 }),
     'We mapped 1 item from your site. Looks right?',
   )
+  assert.equal(
+    formatSeedSummary({ products: 1, segments: 1, pain_points: 1, features: 1, other: 1 }),
+    'We mapped 1 product, 1 customer segment, 1 pain point, 1 feature, and 1 other item from your site. Looks right?',
+  )
+  assert.equal(
+    formatSeedSummary({ products: 1, segments: 0, pain_points: 2, features: 1, other: 3 }),
+    'We mapped 1 product, 0 customer segments, 2 pain points, 1 feature, and 3 other items from your site. Looks right?',
+  )
   assert.equal(formatEntityBucketLabel('products'), 'Product')
   assert.equal(formatEntityBucketLabel('segments', 'product-strategy:customerSegment'), 'Customer segment')
   assert.equal(formatEntityBucketLabel('pain_points'), 'Pain point')

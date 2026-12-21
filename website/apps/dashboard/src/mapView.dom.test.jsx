@@ -272,6 +272,7 @@ describe('MapView', () => {
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
     expect(screen.queryByText(/\+ Create your first Goal/i)).toBeNull()
+    expect(screen.queryByText(/No goals yet/i)).toBeNull()
   })
 
   test('requests include_drafts so draft children render and can be published', async () => {
@@ -1778,5 +1779,340 @@ describe('MapView', () => {
       'Showing active working memory — older archived items remain safely saved and will load on demand.',
     )
     expect(banner.getAttribute('data-projection-status')).toBe('partial_cache')
+  })
+
+  test('renders unfiltered Goals empty state when Spine items exist with zero goals', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/spine?')) {
+        return jsonResponse({ total_count: 2, columns: [], strips: [], items: [] })
+      }
+      if (s.includes('/sense-making/model/blueprint')) {
+        return jsonResponse({ total_entities: 2, active_kind_count: 1, empty_kind_count: 0, kinds: [{ canonical_kind: 'product-strategy:product', kind_label: 'Product', family: 'offering', count: 2, layer: 'Object', pack: 'product-strategy' }], edges: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-empty-goals"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Goals (0)' }).disabled).toBe(false)
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /\+ Create your first Goal/i })).toBeTruthy()
+  })
+
+  test('renders pack badges on Data Model blueprint cards to disambiguate duplicate kind labels and separates Display options toolbar group', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      if (s.includes('/sense-making/model/blueprint')) {
+        return jsonResponse({
+          total_entities: 6,
+          active_kind_count: 2,
+          empty_kind_count: 1,
+          kinds: [
+            { canonical_kind: 'dev:issue', kind_label: 'Issue', family: 'execution', count: 3, layer: 'Object', pack: 'dev' },
+            { canonical_kind: 'pm:issue', kind_label: 'Issue', family: 'execution', count: 2, layer: 'Object', pack: 'project-management' },
+            { canonical_kind: 'core:goal', kind_label: 'Goal', family: 'governance', count: 1, layer: 'Object', pack: 'core' },
+          ],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-pack-badges"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'data-model', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Data Model conceptual schema')).toBeTruthy())
+    expect(screen.getByRole('group', { name: 'Display options' })).toBeTruthy()
+    const issueCards = screen.getAllByRole('article', { name: 'Issue' })
+    expect(issueCards.length).toBe(2)
+    expect(issueCards.some((el) => el.textContent.includes('Dev'))).toBe(true)
+    expect(issueCards.some((el) => el.textContent.includes('Project Management'))).toBe(true)
+    const goalCard = screen.getByRole('article', { name: 'Goal' })
+    expect(goalCard.textContent).toContain('Core')
+    expect(goalCard.textContent).not.toContain('Business Model')
+  })
+
+  test('renders decision switcher when logged notes are included alongside structured decisions and labels logged notes in search', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) {
+        const includeNotes = s.includes('include_logged_notes=true')
+        return jsonResponse({
+          decisions: [
+            { decision_id: 'd-struct', id: 'd-struct', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' },
+            ...(includeNotes
+              ? [{ decision_id: 'd-note', id: 'd-note', title: 'Fix ro_query timeout', option_count: 0, structured: false, decision_class: 'logged_note' }]
+              : []),
+          ],
+          structured_count: 1,
+          logged_notes_count: 1,
+          include_logged_notes: includeNotes,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-struct')) {
+        return jsonResponse({
+          decision: { id: 'd-struct', decision_id: 'd-struct', title: 'Adopt Canary', status: 'live' },
+          options: [{ option_id: 'o-1', id: 'o-1', title: 'Gradual', status: 'live' }],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-note')) {
+        return jsonResponse({
+          decision: { id: 'd-note', decision_id: 'd-note', title: 'Fix ro_query timeout', status: 'live' },
+          options: [],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/search?')) {
+        return jsonResponse({
+          items: [
+            { id: 'd-note', title: 'Fix ro_query timeout', layer: 'Event', kind: 'decision', search_group: 'decision', option_count: 0, structured: false, decision_class: 'logged_note' },
+          ],
+          query: 'ro_query',
+          count: 1,
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-dec-switcher"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'decisions', id: 'd-struct', graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Adopt Canary')).toBeTruthy())
+    expect(screen.queryByRole('navigation', { name: 'Switch decision' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Include logged notes (1)' }))
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Switch decision' })).toBeTruthy())
+    const switcher = screen.getByRole('navigation', { name: 'Switch decision' })
+    expect(switcher.textContent).toContain('Logged note')
+
+    fireEvent.click(screen.getByRole('button', { name: /Fix ro_query timeout/i }))
+    await waitFor(() => expect(screen.getByText('Recorded decision · no options linked')).toBeTruthy())
+
+    const searchInput = screen.getByLabelText('Search map')
+    fireEvent.change(searchInput, { target: { value: 'ro_query' } })
+    await waitFor(() => {
+      const group = screen.getByRole('group', { name: 'Decisions' })
+      expect(group.textContent).toContain('Logged note')
+    })
+  })
+
+  test('stays on Goals empty state when clicking Goals (0) even if structured decisions exist', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' }],
+          structured_count: 1,
+          logged_notes_count: 0,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions/d-1')) {
+        return jsonResponse({
+          decision: { id: 'd-1', decision_id: 'd-1', title: 'Adopt Canary', status: 'live' },
+          options: [{ option_id: 'o-1', id: 'o-1', title: 'Gradual', status: 'live' }],
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-goals-zero-with-dec"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'index', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    // Initial load still auto-opens the structured decision.
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Canary' })).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Decisions (1)' }).className).toContain('active')
+
+    // Explicitly clicking Goals (0) shows the Goals empty state instead of bouncing back to Decisions.
+    fireEvent.click(screen.getByRole('button', { name: 'Goals (0)' }))
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Goals (0)' }).className).toContain('active')
+  })
+
+  test('a direct #/map/goals deep link stays on the Goals empty state when structured decisions exist', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' }],
+          structured_count: 1,
+          logged_notes_count: 0,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-goals-deeplink"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Adopt Canary' })).toBeNull()
+  })
+
+  test('a direct #/map/goals deep link stays on the Goals empty state after async registry graph resolution', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions/d-1')) {
+        return jsonResponse({
+          decision: { id: 'd-1', title: 'Adopt Canary', display_text: 'Adopt Canary', role: 'decision' },
+          options: [{ id: 'o-1', title: 'Option A', role: 'considered', node_role: 'option' }],
+          nodes: [],
+          edges: [],
+          affected_goals: [],
+          sources: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' }],
+          structured_count: 1,
+          logged_notes_count: 0,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    const { rerender } = render(
+      <MapView
+        orgId="org-goals-async-registry"
+        graphs={[]}
+        graphsStatus="loading"
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    rerender(
+      <MapView
+        orgId="org-goals-async-registry"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Primary', is_default: true }]}
+        graphsStatus="ok"
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Adopt Canary' })).toBeNull()
+
+    rerender(
+      <MapView
+        orgId="org-goals-async-registry"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Primary', is_default: true }]}
+        graphsStatus="ok"
+        initialRoute={{ kind: 'index', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Canary' })).toBeTruthy())
+  })
+
+  test('a selected goal cascade does not render beside the Goals empty state', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals/g-closed')) {
+        return jsonResponse({
+          root: { id: 'g-closed', title: 'Closed Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent', belief_label: 'Unmeasured' },
+          measurement_status: 'unmeasured',
+          indicators: [], targets: [], nodes: [], edges: [],
+          related_neighbors: [], parent_contexts: [], related_decisions: [], topics: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-goal-cascade-empty"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'goals', id: 'g-closed', graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByText('Closed Goal')).toBeTruthy())
+    expect(screen.queryByText('No goals yet')).toBeNull()
   })
 })

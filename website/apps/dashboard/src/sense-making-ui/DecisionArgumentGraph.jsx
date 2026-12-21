@@ -5,7 +5,12 @@ import {
   computeLineage,
   layoutDecisionGraph,
 } from './layoutEngine.js'
-import { confidenceBadgeForNode, displayPredicateLabel, safeExternalUrl } from './vocabulary.js'
+import {
+  confidenceBadgeForNode,
+  displayPredicateLabel,
+  safeExternalUrl,
+  sanitizeDisplayText,
+} from './vocabulary.js'
 
 function claimToneClass(mechanism) {
   if (mechanism === 'NAND') return 'sm-tone-bad'
@@ -33,6 +38,10 @@ function nodeKickerText(node) {
   if (role === 'option') return 'Option'
   if (role === 'goal') return 'Goal criterion'
   if (role === 'criterion') return kindKickerText(node?.kind_label)
+  const layer = String(node?.layer || '').trim().toLowerCase()
+  if (layer === 'object' || layer === 'subject') {
+    return sanitizeDisplayText(node?.kind_label, 'Linked item')
+  }
   if (node?.mechanism === 'NAND') return 'Counter-claim'
   if (node?.mechanism === 'coherence') return 'Necessary condition'
   return 'Supporting claim'
@@ -297,7 +306,12 @@ export function DecisionArgumentGraph({
               Decision · {decision.is_concluded ? 'Chosen' : 'Open'}
             </span>
             {affectedGoals[0] && (
-              <span className="sm-pill accent">{affectedGoals[0].title}</span>
+              <span
+                className="sm-pill accent sm-pill-truncate"
+                title={affectedGoals[0].title}
+              >
+                {affectedGoals[0].title}
+              </span>
             )}
           </div>
           <h3 className="sm-node-title">{node.title}</h3>

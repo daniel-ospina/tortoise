@@ -1217,3 +1217,124 @@ def test_investment_holds_subject_surfaces_stewardship_owner_chip(sdk_factory):
         assert [o["id"] for o in nh["entity"]["owners"]] == [holder]
     finally:
         sdk.close()
+
+
+def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logged_notes(sdk_factory):
+    """Decision grounding counts 2-hop Goals reached via considered/selected options
+    and operator-carried links, and search_entities annotates Decision Events with
+    option_count/decision_class and the same linked-goal count."""
+    sdk = sdk_factory()
+    try:
+        from tortoise.sense_making import (
+            decision_argument_graph,
+            entity_history_and_sources,
+            search_entities,
+        )
+
+        goal = sdk.create_entity("object", "Faster Onboarding", objectKind="core:goal")["node"]["id"]
+        opt_a = sdk.create_entity("object", "Website Seed Opt", objectKind="core:WorkItem", status="draft")["node"]["id"]
+        dec_struct = sdk.create_entity("event", "Choose Onboarding Path", eventKind="decision")["node"]["id"]
+        dec_note = sdk.create_entity("event", "Fix ro_query timeout", eventKind="decision")["node"]["id"]
+
+        sdk.link_entities("consideredIn", opt_a, dec_struct)
+        sdk.link_entities("addresses", opt_a, goal)
+
+        hist = entity_history_and_sources(sdk, dec_struct)
+        assert hist["grounding"]["goal_links"] == 1
+
+        # Also verify visibility filtering hides the 2-hop goal link when the option is invisible.
+        restricted = _DenySetPolicy({opt_a}, allowed_ids=frozenset({dec_struct, goal}))
+        hist_restricted = entity_history_and_sources(sdk, dec_struct, visibility=restricted)
+        assert hist_restricted["grounding"]["goal_links"] == 0
+
+        # Direct + 2-hop link to the same Goal must deduplicate to 1.
+        sdk.link_entities("addresses", dec_struct, goal)
+        hist_dedup = entity_history_and_sources(sdk, dec_struct)
+        assert hist_dedup["grounding"]["goal_links"] == 1
+
+        # Operator-carried links count on both the decision and its options, and
+        # the Argument Graph Goal pill and search linked_goal_count agree.
+        goal_op = sdk.create_entity("object", "Faster Checkout", objectKind="core:goal")["node"]["id"]
+        dec_op = sdk.create_entity("event", "Choose Rollout Carrier", eventKind="decision")["node"]["id"]
+        sdk.link_entities("IMPL", dec_op, goal_op, operator=True, label="addresses", direction="->")
+        assert entity_history_and_sources(sdk, dec_op)["grounding"]["goal_links"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_op)["affected_goals"]] == [goal_op]
+
+        goal_opt_op = sdk.create_entity("object", "Cut p95 Latency", objectKind="core:goal")["node"]["id"]
+        dec_opt_op = sdk.create_entity("event", "Choose Edge Cache", eventKind="decision")["node"]["id"]
+        opt_worker = sdk.create_entity("object", "Edge Cache Option", objectKind="core:WorkItem", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_worker, dec_opt_op)
+        sdk.link_entities("supports", opt_worker, goal_opt_op, operator=True, direction="->")
+        assert entity_history_and_sources(sdk, dec_opt_op)["grounding"]["goal_links"] == 1
+        hits_opt_op = {it["id"]: it for it in search_entities(sdk, "Choose Edge Cache")["items"]}
+        assert hits_opt_op[dec_opt_op]["linked_goal_count"] == 1
+
+        # search_entities annotates structured decision vs 0-option logged note.
+        hits = {it["id"]: it for it in search_entities(sdk, "Onboarding Path")["items"]}
+        assert hits[dec_struct]["option_count"] == 1
+        assert hits[dec_struct]["structured"] is True
+        assert hits[dec_struct]["decision_class"] == "structured"
+        assert hits[dec_struct]["linked_goal_count"] == 1
+
+        note_hits = {it["id"]: it for it in search_entities(sdk, "ro_query")["items"]}
+        assert note_hits[dec_note]["option_count"] == 0
+        assert note_hits[dec_note]["structured"] is False
+        assert note_hits[dec_note]["decision_class"] == "logged_note"
+
+        # hasPart links count on every surface, matching the Argument Graph.
+        goal_hp = sdk.create_entity("object", "Faster Reports", objectKind="core:goal")["node"]["id"]
+        dec_hp = sdk.create_entity("event", "Choose Report Pipeline", eventKind="decision")["node"]["id"]
+        opt_hp = sdk.create_entity("object", "Batch Report Opt", objectKind="product-strategy:planningCycle", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_hp, dec_hp)
+        sdk.link_entities("hasPart", opt_hp, goal_hp)
+        assert entity_history_and_sources(sdk, dec_hp)["grounding"]["goal_links"] == 1
+        hp_hits = {it["id"]: it for it in search_entities(sdk, "Choose Report Pipeline")["items"]}
+        assert hp_hits[dec_hp]["linked_goal_count"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_hp)["affected_goals"]] == [goal_hp]
+
+        # A Goal reachable only through a Claim attached to an option is not a
+        # linked goal on any surface (the shared definition governs all three).
+        goal_claim = sdk.create_entity("object", "Faster Billing", objectKind="core:goal")["node"]["id"]
+        dec_claim = sdk.create_entity("event", "Choose Billing Path", eventKind="decision")["node"]["id"]
+        opt_claim = sdk.create_entity("object", "Billing Option", objectKind="core:WorkItem", status="draft")["node"]["id"]
+        claim = sdk.create_entity("point", "Billing claim", pointKind="statement", status="live")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_claim, dec_claim)
+        sdk.link_entities("supports", claim, opt_claim, operator=True, direction="->")
+        sdk.link_entities("addresses", claim, goal_claim, direction="->")
+        assert entity_history_and_sources(sdk, dec_claim)["grounding"]["goal_links"] == 0
+        claim_hits = {it["id"]: it for it in search_entities(sdk, "Choose Billing Path")["items"]}
+        assert claim_hits[dec_claim]["linked_goal_count"] == 0
+        assert decision_argument_graph(sdk, dec_claim)["affected_goals"] == []
+
+        # A retracted direct Goal link is excluded on every surface too.
+        goal_ret = sdk.create_entity("object", "Retired Goal", objectKind="core:goal")["node"]["id"]
+        dec_ret = sdk.create_entity("event", "Choose Retired Path", eventKind="decision")["node"]["id"]
+        sdk.link_entities("addresses", dec_ret, goal_ret, direction="->")
+        sdk._update_entity(goal_ret, status="retracted")
+        assert entity_history_and_sources(sdk, dec_ret)["grounding"]["goal_links"] == 0
+        ret_hits = {it["id"]: it for it in search_entities(sdk, "Choose Retired Path")["items"]}
+        assert ret_hits[dec_ret]["linked_goal_count"] == 0
+        assert decision_argument_graph(sdk, dec_ret)["affected_goals"] == []
+
+        # Reverse direct Goal -> Option link counts on every surface too.
+        goal_rev = sdk.create_entity("object", "Improve Reliability", objectKind="core:goal")["node"]["id"]
+        dec_rev = sdk.create_entity("event", "Choose Reliability Option", eventKind="decision")["node"]["id"]
+        opt_rev = sdk.create_entity("object", "Circuit Breaker Option", objectKind="core:Project", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_rev, dec_rev)
+        sdk.link_entities("IMPL", goal_rev, opt_rev, direction="->")
+        assert entity_history_and_sources(sdk, dec_rev)["grounding"]["goal_links"] == 1
+        rev_hits = {it["id"]: it for it in search_entities(sdk, "Choose Reliability Option")["items"]}
+        assert rev_hits[dec_rev]["linked_goal_count"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_rev)["affected_goals"]] == [goal_rev]
+
+        # A completed/closed option keeps its goal link (ended options are still options).
+        goal_done = sdk.create_entity("object", "Stable Releases", objectKind="core:goal")["node"]["id"]
+        dec_done = sdk.create_entity("event", "Choose Done Option", eventKind="decision")["node"]["id"]
+        opt_done = sdk.create_entity("object", "Shipped Option", objectKind="core:Project", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_done, dec_done)
+        sdk.link_entities("addresses", opt_done, goal_done, direction="->")
+        sdk._update_entity(opt_done, isClosed=True)
+        assert entity_history_and_sources(sdk, dec_done)["grounding"]["goal_links"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_done)["affected_goals"]] == [goal_done]
+    finally:
+        sdk.close()

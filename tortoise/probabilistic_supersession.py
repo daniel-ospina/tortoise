@@ -355,16 +355,18 @@ def fetch_node_grounding(
     has_scope = visibility is not None or vis_set is not None
     meta_rows = proj.g.ro_query(
         "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
-        "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false) "
+        "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false), labels(n) "
         "LIMIT 1",
         params={"nid": node_id},
     ).result_set
     last_active: str | None = None
     locked_in = False
+    node_labels: set[str] = set()
     if meta_rows:
-        created, updated, is_locked = meta_rows[0]
+        created, updated, is_locked, raw_lbls = meta_rows[0]
         last_active = str(updated or created) if (updated or created) else None
         locked_in = bool(is_locked)
+        node_labels = set(raw_lbls or ())
 
     sources = fetch_node_sources(
         proj, node_id, visibility=visibility, vis_set=vis_set
@@ -401,7 +403,7 @@ def fetch_node_grounding(
         params={"nid": node_id},
     ).result_set
     decision_links = 0
-    goal_links = 0
+    seen_goal_ids: set[str] = set()
     neighbor_kinds: set[str] = set()
     for mid, lbls, okind, skind, pkind, ekind in nbr_rows:
         if has_scope and not _is_visible_to_caller(
@@ -415,17 +417,33 @@ def fetch_node_grounding(
             or "decision" in kind_raw
         ):
             decision_links += 1
-        if kind_raw in ("goal", "core:goal") or kind_raw.endswith(":goal"):
-            goal_links += 1
+        if mid and (kind_raw in ("goal", "core:goal") or kind_raw.endswith(":goal")):
+            seen_goal_ids.add(str(mid))
         if kind_raw:
             neighbor_kinds.add(kind_raw)
         elif lbl_set:
             neighbor_kinds.add(sorted(lbl_set)[0])
 
+    # Decision Events link to Goals through their options and operators too.
+    # ONE shared definition with the Argument Graph's affected goals and the
+    # Decisions list/search `linked_goal_count`.
+    if "Event" in node_labels:
+        from .sense_making import _safe_registry, decision_linked_goal_ids
+
+        seen_goal_ids = set(
+            decision_linked_goal_ids(
+                proj.g,
+                [node_id],
+                registry=_safe_registry(),
+                visibility=visibility,
+                vis_set=vis_set,
+            ).get(str(node_id), set())
+        )
+
     grounding = compute_structural_grounding(
         sources=sources,
         decision_links=decision_links,
-        goal_links=goal_links,
+        goal_links=len(seen_goal_ids),
         distinct_neighbor_kinds=len(neighbor_kinds),
         last_active_at=last_active,
     )

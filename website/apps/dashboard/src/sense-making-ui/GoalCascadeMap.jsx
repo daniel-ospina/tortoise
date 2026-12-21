@@ -10,6 +10,7 @@ import {
   confidenceBadgeForNode,
   displayPredicateLabel,
   measurementBadgeForNode,
+  sanitizeDisplayText,
   statusBadgeForNode,
 } from './vocabulary.js'
 
@@ -228,9 +229,10 @@ export function GoalCascadeMap({
             keepId: keepNodeId,
             zoomMode,
             indicators,
+            targets: orphanTargets,
           })
     ),
-    [isOverview, connectedOverviewGoals, overviewEdges, root, visibleRawNodes, rawEdges, relatedNeighbors, showRelated, collapsedIds, expandedFoldGroups, keepNodeId, zoomMode, indicators],
+    [isOverview, connectedOverviewGoals, overviewEdges, root, visibleRawNodes, rawEdges, relatedNeighbors, showRelated, collapsedIds, expandedFoldGroups, keepNodeId, zoomMode, indicators, orphanTargets],
   )
 
   const focusLineage = useMemo(() => {
@@ -558,6 +560,20 @@ export function GoalCascadeMap({
             </div>
           )
         })}
+
+        {isRoot && zoomMode !== 'Overview' && orphanTargets.slice(0, 2).map((tgt) => (
+          <div key={tgt.id || tgt.display_text || tgt.title} className="sm-metric-line">
+            <div style={{ minWidth: 0 }}>
+              <div className="sm-dim" style={{ fontSize: 10.5 }}>Target</div>
+              <div className="sm-metric-val">
+                {sanitizeDisplayText(
+                  tgt.display_text || tgt.title || (tgt.comparator && tgt.threshold != null ? `${tgt.comparator} ${tgt.threshold}` : ''),
+                  'Target',
+                )}
+              </div>
+            </div>
+          </div>
+        ))}
 
         <div className="sm-node-foot">
           <div className="sm-pill-group">

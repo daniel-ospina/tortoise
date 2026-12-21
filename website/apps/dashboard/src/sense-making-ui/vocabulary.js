@@ -58,6 +58,29 @@ const LAYER_DISPLAY_LABELS = {
   goal: 'Goals',
 }
 
+const PACK_DISPLAY_LABELS = {
+  core: 'Core',
+  dev: 'Dev',
+  'project-management': 'Project Management',
+  pm: 'Project Management',
+  'product-strategy': 'Product Strategy',
+  ps: 'Product Strategy',
+  gtm: 'GTM',
+  finance: 'Finance',
+  fin: 'Finance',
+  marketing: 'Marketing',
+  mkt: 'Marketing',
+  venture: 'Venture',
+  'agent-ops': 'Agent Ops',
+  compliance: 'Compliance',
+  legal: 'Legal',
+  design: 'Design',
+  sales: 'Sales',
+  support: 'Support',
+  hr: 'HR',
+  ops: 'Operations',
+}
+
 const BANNED_UI_LABEL_TOKENS = new Set([
   'measuredby',
   'hastarget',
@@ -139,6 +162,24 @@ export function layerLabelForKey(layer) {
   return LAYER_DISPLAY_LABELS[key] || 'Business Model'
 }
 
+export function packLabelForKey(pack, canonicalKind = '') {
+  const rawPack = String(pack || '').trim().toLowerCase()
+  const rawKind = String(canonicalKind || '').trim()
+  const kindPrefix = rawKind.includes(':') ? rawKind.split(':', 1)[0].trim().toLowerCase() : ''
+  const slug = rawPack || kindPrefix
+  if (!slug) return null
+  if (PACK_DISPLAY_LABELS[slug]) return PACK_DISPLAY_LABELS[slug]
+  const humanized = slug
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ')
+  return humanized ? sanitizeDisplayText(humanized, 'Core') : null
+}
+
 export function displayPredicateLabel(candidateOrEdge) {
   if (!candidateOrEdge) return 'Related link'
   const rawPred = candidateOrEdge.predicate || candidateOrEdge.semantics || ''
@@ -184,11 +225,24 @@ export function confidenceBadgeForNode(node) {
   if (epState === 'baseline') {
     return { label: 'Starting estimate', tone: 'warn' }
   }
-  if (typeof node?.belief_label === 'string' && node.belief_label.trim()) {
-    return { label: sanitizeDisplayText(node.belief_label, 'Measured confidence'), tone: 'good' }
+  const rawScore = node?.confidence ?? node?.belief
+  const score = typeof rawScore === 'number' && Number.isFinite(rawScore) ? rawScore : null
+  const label = typeof node?.belief_label === 'string' && node.belief_label.trim()
+    ? sanitizeDisplayText(node.belief_label, 'Measured confidence')
+    : null
+  let tone = 'good'
+  if (score !== null) {
+    tone = score >= 0.68 ? 'good' : score >= 0.45 ? 'warn' : 'bad'
+  } else if (label) {
+    const lower = label.toLowerCase()
+    if (/refuted|low|unlikely|contradict/.test(lower)) tone = 'bad'
+    else if (/moderate|mixed|uncertain|contested/.test(lower)) tone = 'warn'
   }
-  if (typeof node?.belief === 'number') {
-    return { label: `${Math.round(node.belief * 100)}% confidence`, tone: 'good' }
+  if (label) {
+    return { label, tone }
+  }
+  if (score !== null) {
+    return { label: `${Math.round(score * 100)}% confidence`, tone }
   }
   return { label: 'Unmeasured', tone: 'dim' }
 }
