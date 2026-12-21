@@ -83,6 +83,23 @@ export function hydrateIssueAnalysisSettings(onboarding) {
   return normalizeIssueAnalysisSettings(onboarding)
 }
 
+// Applies only the fields the user changed before hydration over the
+// server-seeded values, so a pre-hydration touch never overwrites untouched
+// stored fields with local defaults.
+export function mergeIssueAnalysisWithHydrated(local, hydrated, dirtyFields) {
+  const base = normalizeIssueAnalysisSettings(hydrated)
+  const localNormalized = normalizeIssueAnalysisSettings(local)
+  const dirty = dirtyFields || {}
+  const isDirty = (key) => (typeof dirty.has === 'function'
+    ? dirty.has(key)
+    : (Array.isArray(dirty) ? dirty.includes(key) : !!dirty[key]))
+  return {
+    enabled: isDirty('enabled') ? localNormalized.enabled : base.enabled,
+    windowMode: isDirty('windowMode') ? localNormalized.windowMode : base.windowMode,
+    windowDays: isDirty('windowDays') ? localNormalized.windowDays : base.windowDays,
+  }
+}
+
 export function serializeIssueAnalysisSettings(settings) {
   const normalized = normalizeIssueAnalysisSettings(settings)
   return {

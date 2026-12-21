@@ -17,6 +17,7 @@ import {
   hydrateIssueAnalysisSettings,
   jobAnalysisSummary,
   jobAnalysisSummaryLine,
+  mergeIssueAnalysisWithHydrated,
   normalizeIssueAnalysisSettings,
   parseWindowDaysInput,
   serializeIssueAnalysisSettings,
@@ -68,6 +69,24 @@ test('#1843: custom-days input parser accepts integer strings/numbers and clamps
   assert.equal(parseWindowDaysInput('30.5'), null)
   assert.equal(parseWindowDaysInput('abc'), null)
   assert.equal(parseWindowDaysInput(true), null)
+})
+
+test('#1843: pre-hydration edits merge over server-seeded values without clobbering untouched fields', () => {
+  const seeded = { enabled: true, windowMode: 'lifetime', windowDays: 30 }
+  assert.deepEqual(
+    mergeIssueAnalysisWithHydrated({ enabled: false, windowMode: 'days', windowDays: 90 }, seeded, { enabled: true }),
+    { enabled: false, windowMode: 'lifetime', windowDays: 30 },
+    'only the edited field overrides the server value',
+  )
+  assert.deepEqual(
+    mergeIssueAnalysisWithHydrated({ enabled: true, windowMode: 'days', windowDays: 30 }, seeded, { windowDays: true }),
+    { enabled: true, windowMode: 'lifetime', windowDays: 30 },
+  )
+  assert.deepEqual(
+    mergeIssueAnalysisWithHydrated({ enabled: false, windowMode: 'days', windowDays: 90 }, seeded, {}),
+    seeded,
+    'no edits means the server values are kept',
+  )
 })
 
 test('#1843: serialization emits exactly the three wire fields with normalized values', () => {
@@ -217,20 +236,21 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
     }
   }
   const fn = new Function(
-    'memoryBusy', 'normalizeIssueAnalysisSettings', 'windowChoiceFor',
-    'issueAnalysisRef', 'issueAnalysisChoiceRef', 'issueAnalysisTouchedRef',
+    'normalizeIssueAnalysisSettings', 'windowChoiceFor',
+    'issueAnalysisRef', 'issueAnalysisTouchedRef', 'issueAnalysisDirtyFieldsRef',
+    'issueAnalysisRequestedJsonRef',
     'setIssueAnalysis', 'setIssueAnalysisChoice', 'serializeIssueAnalysisSettings',
-    'issueAnalysisPersistedJsonRef', 'shouldPersist', 'scopeReadyRef', 'orgIdRef',
-    'setMemoryBusy', 'setRowError', 'persistScope',
+    'issueAnalysisPersistedJsonRef', 'shouldPersist', 'analysisReadyRef', 'orgIdRef',
+    'setRowError', 'persistScope',
     `${HANDLER_TEXT}\nreturn handleIssueAnalysisChange`,
   )
   const handler = fn(
-    state.busy,
     normalizeIssueAnalysisSettings,
     windowChoiceFor,
-    { current: initial },
-    { current: windowChoiceFor(initial) },
+    { get current() { return state.issueAnalysis }, set current(v) { state.issueAnalysis = v } },
     { get current() { return state.touched }, set current(v) { state.touched = v } },
+    { current: {} },
+    { current: JSON.stringify(serializeIssueAnalysisSettings(initial)) },
     (v) => { state.issueAnalysis = v },
     (v) => { state.choice = v },
     serializeIssueAnalysisSettings,
@@ -238,7 +258,6 @@ function handlerHarness({ hydrated = true, initial = ISSUE_ANALYSIS_DEFAULT_SETT
     () => hydrated,
     { current: hydrated },
     { get current() { return state.orgId } },
-    (v) => { state.busy = typeof v === 'function' ? v(state.busy) : v },
     (row, msg) => { state.errors.push([row, msg]) },
     persistScope,
   )
@@ -264,7 +283,7 @@ test('#1843: handleIssueAnalysisChange persists wire payload and only locks the 
   })))
 })
 
-test('#1843: a failed PATCH leaves the persisted ref unchanged so the same change retries', () => {
+test('#1843: a failed PATCH reverts local state to the persisted value and the same change retries', () => {
   const h = handlerHarness()
   h.setRejectNext(true)
   const next = { enabled: true, windowMode: 'days', windowDays: 30 }
@@ -272,7 +291,10 @@ test('#1843: a failed PATCH leaves the persisted ref unchanged so the same chang
   assert.equal(h.calls.length, 1, 'the change is attempted')
   assert.equal(h.state.persisted, JSON.stringify(serializeIssueAnalysisSettings(ISSUE_ANALYSIS_DEFAULT_SETTINGS)),
     'a rejected PATCH must not be recorded as persisted')
-  assert.equal(h.state.choice, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, 'local selection stays responsive')
+  assert.deepEqual(h.state.issueAnalysis, ISSUE_ANALYSIS_DEFAULT_SETTINGS,
+    'a failed PATCH reverts the control to what the server holds')
+  assert.equal(h.state.choice, ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90,
+    'the reverted value derives the default lookback choice')
   h.handler(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
   assert.equal(h.calls.length, 2, 'the same selection retries instead of being swallowed')
 })
@@ -283,14 +305,22 @@ test('#1843: no analysis PATCH is sent before hydration resolves', () => {
   assert.equal(h.calls.length, 0, 'pre-hydration changes stay local until the team state exists')
 })
 
-test('#1843: main.jsx hydrates on the team-scoped guard and resets on logout + team switch', () => {
-  // same hydration effect as issuesScope: guarded by onboardingStaleRef +
-  // shouldHydrate (reposLoaded/onboarding/currentOrgId/hydratedOrgId)
-  const effectStart = mainJsx.indexOf('if (onboardingStaleRef.current) return')
-  assert.notEqual(effectStart, -1, 'the team-scoped hydration guard must exist')
-  const effectWindow = mainJsx.slice(effectStart, effectStart + 4200)
-  assert.match(effectWindow, /seedIssueAnalysisSettings\(onboarding\)/,
-    'the issuesScope hydration effect must seed issue analysis settings')
+test('#1843: main.jsx hydrates on its own team-scoped guard and resets on logout + team switch', () => {
+  // issue analysis has its OWN team-scoped hydration guard — it must not
+  // require the repo list (reposLoaded) or GitHub connected state.
+  const effectStart = mainJsx.indexOf('hydratedAnalysisOrgIdRef.current === currentOrgId')
+  assert.notEqual(effectStart, -1, 'issue analysis must hydrate on its own team-scoped guard')
+  const effectEnd = mainJsx.indexOf('}, [onboarding, currentOrgId])', effectStart)
+  assert.ok(effectEnd > effectStart, 'the analysis hydration effect must declare its deps')
+  const effectBody = mainJsx.slice(effectStart, effectEnd)
+  assert.match(effectBody, /seedIssueAnalysisSettings\(onboarding\)/,
+    'the analysis hydration effect must seed issue analysis settings')
+  assert.doesNotMatch(effectBody, /reposLoaded|shouldHydrate/,
+    'analysis hydration must not depend on reposLoaded')
+  assert.match(effectBody, /analysisReadyRef\.current = true/,
+    'hydration opens the analysis persist gate')
+  assert.match(effectBody, /mergeIssueAnalysisWithHydrated\(/,
+    'pre-hydration edits merge over the server-seeded values')
   const seedText = extractFunction(mainJsx, 'seedIssueAnalysisSettings')
   assert.match(seedText, /hydrateIssueAnalysisSettings\(onboardingState\)/,
     'seeding must hydrate from the onboarding projection')
@@ -303,17 +333,22 @@ test('#1843: main.jsx hydrates on the team-scoped guard and resets on logout + t
       `${name} must reset the lookback choice`)
     assert.match(body, /issueAnalysisPersistedJsonRef\.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON/,
       `${name} must reset the persisted wire marker`)
+    assert.match(body, /issueAnalysisRequestedJsonRef\.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON/,
+      `${name} must reset the requested wire marker`)
+    assert.match(body, /analysisReadyRef\.current = false/,
+      `${name} must close the analysis persist gate`)
+    assert.match(body, /hydratedAnalysisOrgIdRef\.current = null/,
+      `${name} must re-arm analysis hydration`)
     assert.match(body, /issueAnalysisTouchedRef\.current = false/,
       `${name} must clear the touched flag`)
   }
   const resetHits = mainJsx.match(/setIssueAnalysis\(ISSUE_ANALYSIS_DEFAULT_SETTINGS\)/g) || []
   assert.equal(resetHits.length, 2, 'only logout and switchTeam reset the issue analysis state')
   // the handler persists through the serialized onboarding queue, never optimistically
-  assert.match(HANDLER_TEXT,
-    /persistScope\(wire, \(\) => \{[\s\S]*?issueAnalysisPersistedJsonRef\.current = nextJson/,
-    'the handler must persist through persistScope and advance the ref in its success callback')
-  assert.match(HANDLER_TEXT, /if \(!shouldPersist\(scopeReadyRef\.current\)\) return/,
-    'persistence must wait for hydration')
+  assert.match(HANDLER_TEXT, /persistScope\(wire, \(\) => finish\(true\),/,
+    'the handler must persist through persistScope with a success callback')
+  assert.match(HANDLER_TEXT, /if \(!shouldPersist\(analysisReadyRef\.current\)\) return/,
+    'persistence must wait for the analysis persist gate')
   assert.doesNotMatch(HANDLER_TEXT, /memoryBusy/,
     'typing in the analysis settings must not flip the row busy and disable the input mid-entry')
 })

@@ -188,33 +188,11 @@ test('#1843: lookback 90d default / custom days / lifetime serialize the right w
   assert.equal(input.max, '3650')
   assert.equal(input.value, '90')
 
-  // An uncommitted draft resets when the custom input remounts after a radio
-  // round-trip, even though windowDays stayed 90 the whole time.
-  fireEvent.change(input, { target: { value: '' } })
+  const writesBefore = writes.length
+  fireEvent.change(input, { target: { value: '30' } })
   await settle()
-  assert.equal(input.value, '')
-  fireEvent.click(radio(container, 'Last 90 days (default)'))
-  await settle()
-  fireEvent.click(radio(container, 'Custom days'))
-  await settle()
-  assert.equal(
-    container.querySelector('input[aria-label="Custom lookback days"]').value, '90',
-    'reopening Custom days shows the effective window, not a stale empty draft')
-
-  // Multi-digit entry must stay enabled and end on the full typed value.
-  const customInput = container.querySelector('input[aria-label="Custom lookback days"]')
-  fireEvent.change(customInput, { target: { value: '3' } })
-  await settle()
-  assert.equal(container.querySelector('input[aria-label="Custom lookback days"]').disabled, false,
-    'the input stays enabled across keystrokes')
-  fireEvent.change(container.querySelector('input[aria-label="Custom lookback days"]'), { target: { value: '36' } })
-  await settle()
-  fireEvent.change(container.querySelector('input[aria-label="Custom lookback days"]'), { target: { value: '365' } })
-  await settle()
-  assert.equal(container.querySelector('input[aria-label="Custom lookback days"]').value, '365')
-  assert.equal(writes.at(-1).github_issues_analysis_window_days, 365)
-
-  fireEvent.change(container.querySelector('input[aria-label="Custom lookback days"]'), { target: { value: '30' } })
+  assert.equal(writes.length, writesBefore, 'typing a window does not persist per keystroke')
+  fireEvent.blur(input)
   await settle()
   assert.deepEqual(writes.at(-1), {
     github_issues_analysis_enabled: true,
@@ -256,11 +234,13 @@ test('#1843: custom-days validation clamps integers to 1..3650 and ignores malfo
 
   const input = () => container.querySelector('input[aria-label="Custom lookback days"]')
   fireEvent.change(input(), { target: { value: '0' } })
+  fireEvent.blur(input())
   await settle()
   assert.equal(writes.at(-1).github_issues_analysis_window_days, 1, 'below-range clamps to 1')
   assert.equal(input().value, '1')
 
   fireEvent.change(input(), { target: { value: '4000' } })
+  fireEvent.blur(input())
   await settle()
   assert.equal(writes.at(-1).github_issues_analysis_window_days, 3650, 'above-range clamps to 3650')
   assert.equal(input().value, '3650')
@@ -271,6 +251,7 @@ test('#1843: custom-days validation clamps integers to 1..3650 and ignores malfo
   assert.equal(writes.length, countBefore, 'non-integer draft is not persisted')
   fireEvent.blur(input())
   await settle()
+  assert.equal(writes.length, countBefore, 'non-integer draft is never persisted')
   assert.equal(input().value, '3650', 'blur reverts an invalid draft to the last valid value')
 
   fireEvent.change(input(), { target: { value: '' } })
@@ -279,6 +260,58 @@ test('#1843: custom-days validation clamps integers to 1..3650 and ignores malfo
   fireEvent.blur(input())
   await settle()
   assert.equal(input().value, '3650')
+  assert.equal(writes.length, countBefore)
+})
+
+test('#1843: a typed custom window folds into a subsequent control choice and never drops digits', async () => {
+  const writes = []
+  const { container } = render(
+    <AnalysisHarness initialSettings={ISSUE_ANALYSIS_DEFAULT_SETTINGS} onPersist={(w) => writes.push(w)} />,
+  )
+  await settle()
+  openIssues(container)
+  await settle()
+  fireEvent.click(radio(container, 'Custom days'))
+  await settle()
+
+  const input = () => container.querySelector('input[aria-label="Custom lookback days"]')
+  fireEvent.change(input(), { target: { value: '3' } })
+  await settle()
+  assert.equal(input().disabled, false, 'the input stays enabled across keystrokes')
+  assert.equal(input().value, '3', 'input stays editable between keystrokes')
+  fireEvent.change(input(), { target: { value: '30' } })
+  await settle()
+  assert.equal(input().value, '30')
+
+  // Choosing Lifetime folds the pending 30-day draft into the commit.
+  fireEvent.click(radio(container, 'Lifetime'))
+  await settle()
+  assert.equal(radio(container, 'Lifetime').checked, true)
+  assert.deepEqual(writes.at(-1), {
+    github_issues_analysis_enabled: true,
+    github_issues_analysis_window_mode: 'lifetime',
+    github_issues_analysis_window_days: 30,
+  })
+})
+
+test('#1843: switching Custom -> Lifetime -> Custom discards a stale draft when days are unchanged', async () => {
+  const { container } = render(<AnalysisHarness team="A" initialSettings={{ enabled: true, windowMode: 'days', windowDays: 30 }} />)
+  await settle()
+  openIssues(container)
+  await settle()
+
+  const input = () => container.querySelector('input[aria-label="Custom lookback days"]')
+  assert.equal(input().value, '30')
+  fireEvent.change(input(), { target: { value: '' } })
+  await settle()
+  assert.equal(input().value, '')
+
+  fireEvent.click(radio(container, 'Lifetime'))
+  await settle()
+  assert.equal(container.querySelector('input[aria-label="Custom lookback days"]'), null)
+  fireEvent.click(radio(container, 'Custom days'))
+  await settle()
+  assert.equal(input().value, '30', 'the stale invalid draft is gone after the remount')
 })
 
 test('#1843: a team switch resets the controls to the new team and discards stale drafts', async () => {

@@ -114,6 +114,7 @@ import {
   applyWindowChoice,
   hydrateIssueAnalysisSettings,
   jobAnalysisSummary,
+  mergeIssueAnalysisWithHydrated,
   normalizeIssueAnalysisSettings,
   parseWindowDaysInput,
   serializeIssueAnalysisSettings,
@@ -2212,10 +2213,18 @@ function claimIntentInFlight() {
   // persist ordering-independent of React passive-effect flush timing).
   const issuesScopeRef = React.useRef({ repos: [] })
   const issueAnalysisRef = React.useRef(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
-  const issueAnalysisChoiceRef = React.useRef(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
-  const issueAnalysisPersistedJsonRef = React.useRef(
-    JSON.stringify(serializeIssueAnalysisSettings(ISSUE_ANALYSIS_DEFAULT_SETTINGS)))
+  const issueAnalysisPersistedJsonRef = React.useRef(ISSUE_ANALYSIS_DEFAULT_WIRE_JSON)
+  // Latest queued/requested wire JSON: dedupes identical changes while a
+  // queued PATCH is still in flight (the persisted marker only advances on
+  // success, so it cannot dedupe an in-flight round trip).
+  const issueAnalysisRequestedJsonRef = React.useRef(ISSUE_ANALYSIS_DEFAULT_WIRE_JSON)
   const issueAnalysisTouchedRef = React.useRef(false)
+  const issueAnalysisDirtyFieldsRef = React.useRef({})
+  // Issue-analysis settings depend only on the team's onboarding projection
+  // (not the repo list), so they hydrate on their own team-scoped guard and
+  // have their own persist gate.
+  const analysisReadyRef = React.useRef(false)
+  const hydratedAnalysisOrgIdRef = React.useRef(null)
   const docsScopeRef = React.useRef({ repos: [], branches: {} })
   // #16014: track the last hydrated/persisted wire JSON separately from UI
   // state so Selected-mode-with-0-repos stays purely local (never overwriting
@@ -2257,9 +2266,10 @@ function claimIntentInFlight() {
   function seedIssueAnalysisSettings(onboardingState) {
     const seeded = hydrateIssueAnalysisSettings(onboardingState)
     const choice = windowChoiceFor(seeded)
+    const seededJson = JSON.stringify(serializeIssueAnalysisSettings(seeded))
     issueAnalysisRef.current = seeded
-    issueAnalysisChoiceRef.current = choice
-    issueAnalysisPersistedJsonRef.current = JSON.stringify(serializeIssueAnalysisSettings(seeded))
+    issueAnalysisPersistedJsonRef.current = seededJson
+    issueAnalysisRequestedJsonRef.current = seededJson
     setIssueAnalysis(seeded)
     setIssueAnalysisChoice(choice)
   }
@@ -2267,22 +2277,44 @@ function claimIntentInFlight() {
   function handleIssueAnalysisChange(next, choice) {
     const normalized = normalizeIssueAnalysisSettings(next)
     const nextChoice = choice || windowChoiceFor(normalized)
+    if (!analysisReadyRef.current) {
+      const dirty = issueAnalysisDirtyFieldsRef.current
+      const prev = issueAnalysisRef.current
+      if (normalized.enabled !== prev.enabled) dirty.enabled = true
+      if (normalized.windowMode !== prev.windowMode) dirty.windowMode = true
+      if (normalized.windowDays !== prev.windowDays) dirty.windowDays = true
+    }
     issueAnalysisRef.current = normalized
-    issueAnalysisChoiceRef.current = nextChoice
     issueAnalysisTouchedRef.current = true
     setIssueAnalysis(normalized)
     setIssueAnalysisChoice(nextChoice)
     setRowError('analysis', '')
     const wire = serializeIssueAnalysisSettings(normalized)
     const nextJson = JSON.stringify(wire)
-    if (nextJson === issueAnalysisPersistedJsonRef.current) return
-    if (!shouldPersist(scopeReadyRef.current)) return
+    if (nextJson === issueAnalysisRequestedJsonRef.current) return
+    if (!shouldPersist(analysisReadyRef.current)) return
+    issueAnalysisRequestedJsonRef.current = nextJson
     const _teamAtCall = orgIdRef.current
-    persistScope(wire, () => {
-      if (orgIdRef.current === _teamAtCall) {
-        issueAnalysisPersistedJsonRef.current = nextJson
+    const finish = (ok) => {
+      if (ok) {
+        if (orgIdRef.current === _teamAtCall) {
+          issueAnalysisPersistedJsonRef.current = nextJson
+        }
+        return
       }
-    }, (e) => {
+      if (orgIdRef.current !== _teamAtCall) return
+      // Revert to the last persisted settings so the control shows what the
+      // server actually holds and the same change can be retried.
+      const persisted = normalizeIssueAnalysisSettings(
+        JSON.parse(issueAnalysisPersistedJsonRef.current))
+      issueAnalysisRequestedJsonRef.current = issueAnalysisPersistedJsonRef.current
+      issueAnalysisRef.current = persisted
+      issueAnalysisTouchedRef.current = true
+      setIssueAnalysis(persisted)
+      setIssueAnalysisChoice(windowChoiceFor(persisted))
+    }
+    persistScope(wire, () => finish(true), (e) => {
+      finish(false)
       if (orgIdRef.current !== _teamAtCall) return
       setRowError('analysis', (e && e.message) || 'Could not update GitHub issue analysis — try again.')
     })
@@ -3239,19 +3271,46 @@ function claimIntentInFlight() {
       persistScope({ github_docs_scope: wire },
         () => { docsPersistedJsonRef.current = JSON.stringify(wire) })
     }
-    if (!issueAnalysisTouchedRef.current) {
-      seedIssueAnalysisSettings(onboarding)
-    } else {
-      const wire = serializeIssueAnalysisSettings(issueAnalysisRef.current)
-      const nextJson = JSON.stringify(wire)
-      if (nextJson !== issueAnalysisPersistedJsonRef.current) {
-        persistScope(wire, () => { issueAnalysisPersistedJsonRef.current = nextJson })
-      }
-    }
     scopeTouchedRef.current = { issues: false, docs: false }
     scopeReadyRef.current = true
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reposLoaded, onboarding, reposList, currentOrgId, reposLoadFailed])
+
+  // #1843 (Slice 2b): issue-analysis settings depend only on the team's
+  // onboarding projection, not the repo list — a separate team-scoped guard
+  // hydrates them even while repos are unloaded (or GitHub is disconnected),
+  // so controls never render defaults over stored values.
+  React.useEffect(() => {
+    if (onboardingStaleRef.current) return
+    if (!onboarding || !currentOrgId) return
+    if (hydratedAnalysisOrgIdRef.current === currentOrgId) return
+    hydratedAnalysisOrgIdRef.current = currentOrgId
+    if (!issueAnalysisTouchedRef.current) {
+      seedIssueAnalysisSettings(onboarding)
+    } else {
+      // A pre-hydration edit wins only for the field(s) it changed; untouched
+      // fields keep the server-seeded values.
+      const seeded = hydrateIssueAnalysisSettings(onboarding)
+      const merged = mergeIssueAnalysisWithHydrated(
+        issueAnalysisRef.current, seeded, issueAnalysisDirtyFieldsRef.current)
+      const seededJson = JSON.stringify(serializeIssueAnalysisSettings(seeded))
+      issueAnalysisPersistedJsonRef.current = seededJson
+      issueAnalysisRequestedJsonRef.current = seededJson
+      issueAnalysisRef.current = merged
+      setIssueAnalysis(merged)
+      setIssueAnalysisChoice(windowChoiceFor(merged))
+      const wire = serializeIssueAnalysisSettings(merged)
+      const nextJson = JSON.stringify(wire)
+      if (nextJson !== seededJson) {
+        issueAnalysisRequestedJsonRef.current = nextJson
+        persistScope(wire, () => { issueAnalysisPersistedJsonRef.current = nextJson })
+      }
+    }
+    issueAnalysisTouchedRef.current = false
+    issueAnalysisDirtyFieldsRef.current = {}
+    analysisReadyRef.current = true
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [onboarding, currentOrgId])
 
   const [accountMenuOpen, setAccountMenuOpen] = React.useState(false) // #1148-ux: account blob dropdown
   // #1877: create-team dialog state (gated-on-click upgrade UX)
@@ -5037,15 +5096,6 @@ function claimIntentInFlight() {
     // opening the persist gate would persist a selection built against the
     // un-seeded default under the NEW team's id.
     if (onboarding && currentOrgId && reposLoadFailed && !scopeReadyRef.current && !onboardingStaleRef.current) {
-      if (!issueAnalysisTouchedRef.current) {
-        seedIssueAnalysisSettings(onboarding)
-      } else {
-        const wire = serializeIssueAnalysisSettings(issueAnalysisRef.current)
-        const nextJson = JSON.stringify(wire)
-        if (nextJson !== issueAnalysisPersistedJsonRef.current) {
-          persistScope(wire, () => { issueAnalysisPersistedJsonRef.current = nextJson })
-        }
-      }
       scopeReadyRef.current = true
     }
   }, [onboarding, currentOrgId, reposLoadFailed]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -6591,9 +6641,12 @@ function claimIntentInFlight() {
     issuesPersistedJsonRef.current = '[]'
     docsPersistedJsonRef.current = '[]'
     issueAnalysisRef.current = ISSUE_ANALYSIS_DEFAULT_SETTINGS
-    issueAnalysisChoiceRef.current = ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90
     issueAnalysisPersistedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
+    issueAnalysisRequestedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
     issueAnalysisTouchedRef.current = false
+    issueAnalysisDirtyFieldsRef.current = {}
+    analysisReadyRef.current = false
+    hydratedAnalysisOrgIdRef.current = null
     setIssueAnalysis(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
     setIssueAnalysisChoice(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
     onboardingStaleRef.current = false  // #1893 (review P3): a failed-switch stale flag must not leak across logout
@@ -7498,9 +7551,12 @@ function claimIntentInFlight() {
     issuesPersistedJsonRef.current = '[]'
     docsPersistedJsonRef.current = '[]'
     issueAnalysisRef.current = ISSUE_ANALYSIS_DEFAULT_SETTINGS
-    issueAnalysisChoiceRef.current = ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90
     issueAnalysisPersistedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
+    issueAnalysisRequestedJsonRef.current = ISSUE_ANALYSIS_DEFAULT_WIRE_JSON
     issueAnalysisTouchedRef.current = false
+    issueAnalysisDirtyFieldsRef.current = {}
+    analysisReadyRef.current = false
+    hydratedAnalysisOrgIdRef.current = null
     setIssueAnalysis(ISSUE_ANALYSIS_DEFAULT_SETTINGS)
     setIssueAnalysisChoice(ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90)
     setReposLoadFailed(false)
@@ -11266,7 +11322,7 @@ function claimIntentInFlight() {
                               autoFocus
                               maxLength={64}
                               style={{ padding: '0.5rem 0.7rem', background: 'var(--surface,#0d1a2d)', border: '1px solid var(--border,#1e293b)', borderRadius: 8, fontSize: 14 }}
-                      />
+                            />
                           </label>
                           {wizardOrgError && (
                             <p className="error" role="alert" style={{ marginBottom: '0.9rem' }}>{wizardOrgError}</p>
@@ -14982,16 +15038,42 @@ function MemorySources(props) {
 
   // #1843 Slice 2b: derive the issue-analysis settings before the early returns
   // (rules of hooks) and keep a local draft string for the custom-days input so
-  // clearing the field does not immediately snap back while the user types.
+  // typing does not persist per keystroke; the draft commits on blur/Enter.
   const resolvedIssueAnalysis = issueAnalysis
     ? normalizeIssueAnalysisSettings(issueAnalysis)
     : hydrateIssueAnalysisSettings(state)
   const resolvedIssueAnalysisChoice = issueAnalysisChoice || windowChoiceFor(resolvedIssueAnalysis)
   const [customDaysDraft, setCustomDaysDraft] = React.useState(
     () => String(resolvedIssueAnalysis.windowDays))
+  // Reset the draft on any settings/team change so an uncommitted draft never
+  // survives a switch (including Custom <-> Lifetime remounts with the same days).
   React.useEffect(() => {
     setCustomDaysDraft(String(resolvedIssueAnalysis.windowDays))
-  }, [resolvedIssueAnalysis.windowDays, resolvedIssueAnalysisChoice])
+  }, [issueAnalysis, issueAnalysisChoice,
+    resolvedIssueAnalysis.enabled, resolvedIssueAnalysis.windowMode, resolvedIssueAnalysis.windowDays])
+
+  // Settings the next control action should start from: a valid pending
+  // custom-days draft is folded in so clicking another control right after
+  // typing never drops the typed value.
+  const issueAnalysisWithPendingDraft = () => {
+    if (resolvedIssueAnalysisChoice !== ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM) return resolvedIssueAnalysis
+    const parsed = parseWindowDaysInput(customDaysDraft)
+    if (parsed == null) return resolvedIssueAnalysis
+    return { ...resolvedIssueAnalysis, windowMode: 'days', windowDays: parsed }
+  }
+  const commitCustomDaysDraft = (raw) => {
+    const parsed = parseWindowDaysInput(raw)
+    if (parsed == null) {
+      setCustomDaysDraft(String(resolvedIssueAnalysis.windowDays))
+      return
+    }
+    setCustomDaysDraft(String(parsed))
+    if (resolvedIssueAnalysis.windowMode === 'days' && resolvedIssueAnalysis.windowDays === parsed
+      && resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM) return
+    const next = applyWindowChoice(
+      issueAnalysisWithPendingDraft(), ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM, parsed)
+    if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+  }
 
   if (loading) {
     return <div className="memory-sources"><p className="dim">Loading data sources…</p></div>
@@ -15341,7 +15423,7 @@ function MemorySources(props) {
                   data-on={resolvedIssueAnalysis.enabled ? 'true' : 'false'}
                   aria-label="Analyze issues into business map"
                   onClick={() => onIssueAnalysisChange(
-                    { ...resolvedIssueAnalysis, enabled: !resolvedIssueAnalysis.enabled },
+                    { ...issueAnalysisWithPendingDraft(), enabled: !resolvedIssueAnalysis.enabled },
                     resolvedIssueAnalysisChoice,
                   )}
                 />
@@ -15367,7 +15449,7 @@ function MemorySources(props) {
                         name="issues-analysis-window"
                         checked={resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90}
                         onChange={() => onIssueAnalysisChange(
-                          applyWindowChoice(resolvedIssueAnalysis, ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90),
+                          applyWindowChoice(issueAnalysisWithPendingDraft(), ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90),
                           ISSUE_ANALYSIS_WINDOW_CHOICES.DAYS_90,
                         )}
                       />
@@ -15379,10 +15461,11 @@ function MemorySources(props) {
                         name="issues-analysis-window"
                         checked={resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM}
                         onChange={() => {
+                          const pending = issueAnalysisWithPendingDraft()
                           const next = applyWindowChoice(
-                            resolvedIssueAnalysis,
+                            pending,
                             ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM,
-                            resolvedIssueAnalysis.windowDays,
+                            pending.windowDays,
                           )
                           if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
                         }}
@@ -15395,7 +15478,7 @@ function MemorySources(props) {
                         name="issues-analysis-window"
                         checked={resolvedIssueAnalysisChoice === ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME}
                         onChange={() => onIssueAnalysisChange(
-                          applyWindowChoice(resolvedIssueAnalysis, ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME),
+                          applyWindowChoice(issueAnalysisWithPendingDraft(), ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME),
                           ISSUE_ANALYSIS_WINDOW_CHOICES.LIFETIME,
                         )}
                       />
@@ -15411,29 +15494,20 @@ function MemorySources(props) {
                         step={1}
                         aria-label="Custom lookback days"
                         value={customDaysDraft}
-                        onChange={(e) => {
-                          const raw = e.target.value
-                          setCustomDaysDraft(raw)
-                          const next = applyWindowChoice(
-                            resolvedIssueAnalysis,
-                            ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM,
-                            raw,
-                          )
-                          if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
+                        onChange={(e) => setCustomDaysDraft(e.target.value)}
+                        onBlur={(e) => {
+                          // A click on another analysis control folds the draft
+                          // into its own commit; don't double-PATCH here.
+                          const to = e.relatedTarget
+                          if (to && typeof to.closest === 'function'
+                            && to.closest('.issue-analysis-settings')) return
+                          commitCustomDaysDraft(customDaysDraft)
                         }}
-                        onBlur={() => {
-                          const parsed = parseWindowDaysInput(customDaysDraft)
-                          if (parsed == null) {
-                            setCustomDaysDraft(String(resolvedIssueAnalysis.windowDays))
-                            return
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault()
+                            e.currentTarget.blur()
                           }
-                          setCustomDaysDraft(String(parsed))
-                          const next = applyWindowChoice(
-                            resolvedIssueAnalysis,
-                            ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM,
-                            parsed,
-                          )
-                          if (next) onIssueAnalysisChange(next, ISSUE_ANALYSIS_WINDOW_CHOICES.CUSTOM)
                         }}
                       />
                       <span className="dim small">days (1–3650)</span>
