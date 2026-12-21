@@ -400,7 +400,12 @@ case "$path" in
       else printf '{"body":""}'; fi
     else
       [ "${STUB_PATCH_FAIL:-0}" = "1" ] && { echo "gh: patch failed" >&2; exit 1; }
-      # Every state write is appended (compact) — a recovery run PATCHes the
+      # Close-only failure: the body/state PATCH succeeds but closing the
+      # incident fails, leaving it OPEN in the recovered state.
+      if [ "${STUB_CLOSE_FAIL:-0}" = "1" ] && printf '%s' "$payload" | jq -e '.state == "closed"' >/dev/null 2>&1; then
+        echo "gh: close failed" >&2; exit 1
+      fi
+      # Every state write is appended (compact) — a recovery run stamps the
       # body AND then closes, and both matter to the assertions.
       printf '%s' "$payload" | jq -c . >> "$STUB_TMP/patched.log"
       printf '{}'
@@ -484,7 +489,7 @@ reset_case() {
         PROBE_URL FLY_API_TOKEN TELEGRAM_BOT_TOKEN \
         TELEGRAM_CHAT_ID ESCALATION_CHAT_ID ESCALATE_ENABLED \
         ESCALATE_SUSTAINED_MINUTES ESCALATE_MIN_RUNS \
-        PROBE_HOST_LABEL STUB_PATCH_FAIL \
+        PROBE_HOST_LABEL STUB_PATCH_FAIL STUB_CLOSE_FAIL \
         PROBE_EXPECT_STATUS PROBE_REQUIRE_HEADER PROD_PROBE_URLS RESTARTABLE_PROBE_URLS \
         FLY_MACHINE_PROBE_URLS \
         RECOVERY_CONFIRM_PROBES SUSTAINED_MIN_RUNS PROBE_ATTEMPTS \
@@ -626,14 +631,15 @@ count_calls() { # <pattern>
   grep -c -- "$1" "$STUB_TMP/calls.log" 2>/dev/null || true
 }
 created_json()  { [ -f "$STUB_TMP/created.json" ] && cat "$STUB_TMP/created.json" || echo '{}'; }
-# The body PATCHes only (a close PATCH carries no body). The body is
-# multi-line, so slurp the whole log and take the LAST object that has one.
+# The body-bearing PATCHes only (a close-only PATCH carries no body). The body
+# is multi-line, so slurp the whole log and take the LAST object that has one.
 patched_body()  { if [ -f "$STUB_TMP/patched.log" ]; then jq -r -s '[.[] | select(.body != null and .body != "")] | last | .body // ""' "$STUB_TMP/patched.log"; else echo ''; fi; }
 # The FIRST body PATCH. The escalation leg is WRITE-THEN-ACT: the attempt marker
 # rides the FIRST write and the confirmed outcome the LAST, so only a first-PATCH
 # read can see that the marker was durable BEFORE the send (F1).
 patched_body_first() { if [ -f "$STUB_TMP/patched.log" ]; then jq -r -s '[.[] | select(.body != null and .body != "")] | first | .body // ""' "$STUB_TMP/patched.log"; else echo ''; fi; }
 patched_all()   { [ -f "$STUB_TMP/patched.log" ] && cat "$STUB_TMP/patched.log" || echo ''; }
+closed_count()  { if [ -f "$STUB_TMP/patched.log" ]; then jq -s '[.[] | select(.state == "closed")] | length' "$STUB_TMP/patched.log"; else echo 0; fi; }
 comments_all()  { [ -f "$STUB_TMP/comments.log" ] && cat "$STUB_TMP/comments.log" || echo ''; }
 
 echo "availability-watchdog.test.sh — #2850 taxonomy"
@@ -754,7 +760,8 @@ run_watchdog
 assert_eq "$RC" "0" "recovery → exit 0"
 assert_contains "$(comments_all)" "Recovered" "recovery → comments 'Recovered'"
 assert_contains "$(patched_all)" "\"state\":\"closed\"" "recovery → closes the incident"
-assert_eq "$(count_calls 'GH PATCH repos/.*/issues/42$')" "1" "recovery → closes THE seeded incident (#42), not a duplicate"
+assert_eq "$(closed_count)" "1" "recovery → closes THE seeded incident (#42), not a duplicate"
+assert_contains "$(patched_body)" "last_down_ts=0" "recovery → stamps the recovered state into the body before closing"
 
 reset_case
 export STUB_PROBE_CODES="200"
@@ -949,18 +956,96 @@ assert_eq "$(count_calls 'FLYCTL')" "0" "state write fails → NO restart (the c
 assert_contains "$OUT" "could not record the restart attempt" "state write fails → says exactly why"
 
 # ── 37: a stale/reopened incident cannot authorise an instant restart ──────
+# A human reopening a recovered incident leaves state_reason=reopened on the
+# server-side issue. That explicit recovery transition resets the sustained
+# window once (reopen_ts acks it), so the first failing run cannot restart off
+# the old incident's ancient clock.
 reset_case
 seed_issue down "$((NOW - 2592000))" 99 "$((NOW - 5184000))" ""   # 30 days ago
-printf '%s' "{\"body\":\"<!-- watchdog-state kind=down first_failure_ts=$((NOW - 2592000)) down_runs=99 last_down_ts=$((NOW - 2592000)) last_comment_ts=0 cap_notified_ts=0 restarts= -->\"}" > "$STUB_TMP/issue.json"
+printf '%s' "{\"body\":\"<!-- watchdog-state kind=down first_failure_ts=$((NOW - 2592000)) down_runs=99 last_down_ts=$((NOW - 2592000)) last_comment_ts=0 cap_notified_ts=0 reopen_ts=0 restarts= -->\",\"state_reason\":\"reopened\"}" > "$STUB_TMP/issue.json"
 export STUB_SEARCH_MARKER='PROD%20DOWN'
 export STUB_SEARCH_JSON="$(search_json 42)"
 export STUB_PROBE_CODES="000"
 export FLY_API_TOKEN="fly-token"
 run_watchdog
-assert_eq "$(count_calls 'FLYCTL')" "0" "30-day-old incident → NO restart on the first failing run"
-assert_contains "$OUT" "stale incident" "stale clock → logged"
-assert_contains "$(patched_body)" "down_runs=100" "stale clock → the sustained window restarts but observed runs keep counting (99 → 100)"
-assert_contains "$(patched_body)" "waits 10 min" "stale clock → the body explains the fresh sustained window"
+assert_eq "$(count_calls 'FLYCTL')" "0" "30-day-old reopened incident → NO restart on the first failing run"
+assert_contains "$OUT" "reopened incident" "reopened transition → logged as a reset"
+assert_contains "$(patched_body)" "down_runs=100" "reopened transition → observed runs keep counting (99 → 100)"
+assert_contains "$(patched_body)" "reopen_ts=$NOW" "reopened transition → acknowledged once in state"
+assert_contains "$(patched_body)" "waits 10 min" "reopened transition → the body explains the fresh sustained window"
+
+# ── 37b (#10739): delayed probe cadence must NOT disable the restart leg ────
+# The 2026-11-03 outage: consecutive DOWN runs 60 min apart (>45m
+# STALE_RESET_MINUTES). The stale branch used to set first_failure_ts=now on
+# every delayed run, so decide_restart always returned wait_sustained forever.
+# An open, non-reopened incident must preserve its clock and restart (cap and
+# cooldown still permitting).
+reset_case
+export STUB_PROBE_CODES="000"
+export FLY_API_TOKEN="fly-token"
+run_watchdog
+assert_eq "$(count_calls 'FLYCTL machine restart')" "0" "delayed cadence: run 1 is a fresh incident (wait_runs, no restart)"
+jq -n --arg b "$(patched_body)" '{body:$b}' > "$STUB_TMP/issue.json"
+STUB_SEARCH_JSON="$(search_json 42)"
+export STUB_SEARCH_JSON STUB_SEARCH_MARKER='PROD%20DOWN'
+: > "$STUB_TMP/calls.log"
+export WATCHDOG_NOW_EPOCH="$((NOW + 3600))"
+run_watchdog
+assert_eq "$(count_calls 'FLYCTL machine restart')" "1" "delayed cadence (60-min gap): the second DOWN run still restarts (#10739)"
+assert_contains "$OUT" "sustained clock PRESERVED" "delayed cadence → logged that the sustained clock was preserved"
+assert_contains "$(patched_body)" "down_runs=2" "delayed cadence → observed runs keep counting through the gap"
+assert_contains "$(comments_all)" "Down for ~60 min" "delayed cadence → restart reports the preserved sustained window"
+export WATCHDOG_NOW_EPOCH="$NOW"
+
+# ── 37c (#10739): the created_at clamp still bounds the preserved clock ───
+# A forged ancient first_failure_ts is clamped to the server-side created_at,
+# and the delayed cadence PRESERVES that clamped clock — so a restart reports
+# the incident's real age (~60 min), never the forged 24 h. Fails on pre-fix
+# main (stale reset drops to ~0 min / no restart) and if the clamp is removed
+# (comment says ~1440 min).
+reset_case
+printf '%s' "{\"body\":\"<!-- watchdog-state kind=down first_failure_ts=$((NOW - 86400)) down_runs=99 last_down_ts=$((NOW - 3600)) last_comment_ts=0 cap_notified_ts=0 restarts= -->\"}" > "$STUB_TMP/issue.json"
+export STUB_ISSUE_CREATED_AT="epoch:$((NOW - 3600))"
+export STUB_SEARCH_MARKER='PROD%20DOWN'
+export STUB_SEARCH_JSON="$(search_json 42)"
+export STUB_PROBE_CODES="000"
+export FLY_API_TOKEN="fly-token"
+run_watchdog
+assert_eq "$(count_calls 'FLYCTL machine restart')" "1" "delayed cadence + forged clock → clamped to created_at and preserved → restarts on the real window"
+assert_contains "$OUT" "clamping the sustained clock" "delayed cadence + forged clock → clamp is logged"
+assert_contains "$(comments_all)" "Down for ~60 min" "delayed cadence → restart reports the created_at-bounded age (~60 min)"
+assert_not_contains "$(comments_all)" "Down for ~1440 min" "delayed cadence → the forged 24 h clock is NOT what authorises the restart"
+
+# ── 37d (#10739): a reopened incident's ack does not repeat on later runs ──
+# state_reason=reopened persists while the issue stays open; after the first
+# run acknowledges it (reopen_ts set), a LATER DELAYED run must preserve the
+# fresh clock rather than resetting it again forever. The +60 min gap makes it
+# fail on pre-fix main too (stale reset) and if the ack guard is dropped.
+reset_case
+printf '%s' "{\"body\":\"<!-- watchdog-state kind=down first_failure_ts=$((NOW - 2592000)) down_runs=99 last_down_ts=$((NOW - 2592000)) last_comment_ts=0 cap_notified_ts=0 reopen_ts=0 restarts= -->\",\"state_reason\":\"reopened\"}" > "$STUB_TMP/issue.json"
+export STUB_SEARCH_MARKER='PROD%20DOWN'
+export STUB_SEARCH_JSON="$(search_json 42)"
+export STUB_PROBE_CODES="000"
+export FLY_API_TOKEN="fly-token"
+run_watchdog
+assert_eq "$(count_calls 'FLYCTL')" "0" "reopened run 1 → waits (fresh sustained window)"
+jq -n --arg b "$(patched_body)" '{body:$b,state_reason:"reopened"}' > "$STUB_TMP/issue.json"
+: > "$STUB_TMP/calls.log"
+export WATCHDOG_NOW_EPOCH="$((NOW + 3600))"
+run_watchdog
+assert_eq "$(count_calls 'FLYCTL machine restart')" "1" "reopened run 2 (+60 min delayed) → the fresh window is satisfied and restarts"
+export WATCHDOG_NOW_EPOCH="$NOW"
+
+# ── 37e (#10739): recovery clears the reopen ack so a later reopen resets ──
+reset_case
+printf '%s' "{\"body\":\"<!-- watchdog-state kind=down first_failure_ts=$((NOW - 600)) down_runs=2 last_down_ts=$((NOW - 60)) last_comment_ts=0 cap_notified_ts=0 reopen_ts=$((NOW - 300)) restarts= -->\",\"state_reason\":\"reopened\"}" > "$STUB_TMP/issue.json"
+export STUB_SEARCH_MARKER='PROD%20DOWN'
+export STUB_SEARCH_JSON="$(search_json 42)"
+export STUB_PROBE_CODES="200"
+run_watchdog
+assert_eq "$RC" "0" "recovery of a reopened incident → exit 0"
+assert_contains "$(patched_body)" "reopen_ts=0" "recovery clears reopen_ts in the body (a later reopen resets again)"
+assert_eq "$(closed_count)" "1" "recovery closes the incident exactly once"
 
 # ── 38: garbage state values must not crash the shell (octal trap) ─────────
 reset_case
@@ -1040,10 +1125,39 @@ assert_eq "$(count_calls 'GH PATCH repos/.*/issues/42$')" "0" "#5021: an UNEXPEC
 reset_case
 seed_issue down "$((NOW - 600))" 2 0 ""
 export STUB_PROBE_CODES="200"
-export STUB_PATCH_FAIL=1                  # the recovery close (PATCH) fails
+export STUB_PATCH_FAIL=1                  # the recovery state write fails
+run_watchdog
+assert_eq "$RC" "1" "recovery state write fails → exit 1 (not a green run with a stale open incident)"
+assert_contains "$OUT" "could not record the recovery" "recovery state write fails → says exactly why"
+
+# ── 41b: a FAILED close after recovery cannot leave a stale clock armed ────
+# The close PATCH fails while the recovery body stamp succeeds. The incident
+# stays open with down_runs=0 / last_down_ts=0, so the next DOWN run more than
+# STALE_RESET_MINUTES later resets its window (unknown prior run) instead of
+# restarting off the old incident's ancient clock.
+reset_case
+seed_issue down "$((NOW - 7200))" 5 0 "" 42 "$((NOW - 60))"
+export STUB_PROBE_CODES="200"
+export STUB_CLOSE_FAIL=1
 run_watchdog
 assert_eq "$RC" "1" "recovery close fails → exit 1 (not a green run with a stale open incident)"
-assert_contains "$OUT" "could not close" "recovery close fails → says exactly why"
+assert_contains "$OUT" "could not close #42" "recovery close fails → says exactly why"
+assert_eq "$(closed_count)" "0" "recovery close fails → incident remains open"
+assert_contains "$(patched_body)" "down_runs=0" "failed close → the recovery body stamp cleared the counter"
+assert_contains "$(patched_body)" "last_down_ts=0" "failed close → the recovery body stamp cleared the last failing run"
+# Emulate production's body store: if the run wrote a recovery stamp, the
+# stored body is that stamp; if it wrote nothing (pre-fix), the old body stays.
+stamped_body="$(patched_body)"
+if [ -n "$stamped_body" ]; then jq -n --arg b "$stamped_body" '{body:$b}' > "$STUB_TMP/issue.json"; fi
+: > "$STUB_TMP/calls.log"
+export STUB_ISSUE_CREATED_AT="epoch:$((NOW - 7200))"
+export STUB_PROBE_CODES="000"
+export FLY_API_TOKEN="fly-token"
+export WATCHDOG_NOW_EPOCH="$((NOW + 3600))"
+run_watchdog
+assert_eq "$(count_calls 'FLYCTL machine restart')" "0" "after a failed recovery close, the next delayed DOWN run does NOT restart off the old clock"
+assert_contains "$OUT" "previous failing run UNKNOWN" "recovery stamp makes the next delayed run reset the clock (unknown prior run)"
+export WATCHDOG_NOW_EPOCH="$NOW"
 
 # ── 42: a future state clock is clamped (no negative durations, no inert heal) ─
 reset_case
@@ -1097,9 +1211,9 @@ run_watchdog
 assert_not_contains "$(patched_body)" "qs3cr3t" "query-string credentials are redacted from the public body"
 assert_contains "$(patched_body)" "?<redacted>" "the query string is redacted"
 
-# ── 43: a stale-clock reset must PRESERVE the restart ledger ────────────────
-# The ledger is the only cooldown/cap memory. Clearing it on a stale reset
-# disarms the velocity cap (a restart storm), and pinning down_runs at 0
+# ── 43: a delayed cadence must PRESERVE the restart ledger ──────────────────
+# The ledger is the only cooldown/cap memory. Clearing it on a delayed-cadence
+# run disarms the velocity cap (a restart storm), and pinning down_runs at 0
 # starves the SUSTAINED_MIN_RUNS gate forever (no self-heal at all).
 reset_case
 printf '%s' "{\"body\":\"<!-- watchdog-state kind=down first_failure_ts=$((NOW - 3000)) down_runs=5 last_down_ts=$((NOW - 3000)) last_comment_ts=0 cap_notified_ts=0 restarts=$((NOW - 2400)),$((NOW - 2100)) -->\"}" > "$STUB_TMP/issue.json"
@@ -1108,8 +1222,9 @@ export STUB_SEARCH_JSON="$(search_json 42)"
 export STUB_PROBE_CODES="000"
 export FLY_API_TOKEN="fly-token"
 run_watchdog
-assert_eq "$(count_calls 'FLYCTL')" "0" "stale reset → no restart this run (the sustained window restarts)"
-assert_contains "$(patched_body)" "restarts=$((NOW - 2400)),$((NOW - 2100))" "stale reset → the restart ledger is PRESERVED"
+assert_eq "$(count_calls 'FLYCTL')" "0" "delayed cadence + preserved ledger → the cap still blocks (no restart)"
+assert_contains "$OUT" "sustained clock PRESERVED" "delayed cadence → clock preserved, not reset"
+assert_contains "$(patched_body)" "restarts=$((NOW - 2400)),$((NOW - 2100))" "delayed cadence → the restart ledger is PRESERVED"
 # 10 min later the fresh window has elapsed — the PRESERVED ledger must still cap.
 jq -n --arg b "$(patched_body)" '{body:$b}' > "$STUB_TMP/issue.json"
 : > "$STUB_TMP/calls.log"
@@ -1119,7 +1234,10 @@ assert_eq "$(count_calls 'FLYCTL machine restart')" "0" "preserved ledger → th
 assert_contains "$(patched_body)" "velocity cap" "preserved ledger → the body reports the cap"
 export WATCHDOG_NOW_EPOCH="$NOW"
 
-# ── 43b: a stale reset must not starve self-heal forever ──────────────────
+# ── 43b: a delayed cadence must not starve self-heal forever ──────────────
+# A 50-min gap (>45m STALE_RESET_MINUTES) on a still-open incident is a
+# scheduler delay, not a fresh incident: the preserved sustained clock is
+# already past SUSTAINED_DOWN_MINUTES, so this delayed run self-heals (#10739).
 reset_case
 printf '%s' "{\"body\":\"<!-- watchdog-state kind=down first_failure_ts=$((NOW - 3000)) down_runs=5 last_down_ts=$((NOW - 3000)) last_comment_ts=0 cap_notified_ts=0 restarts= -->\"}" > "$STUB_TMP/issue.json"
 export STUB_SEARCH_MARKER='PROD%20DOWN'
@@ -1127,13 +1245,8 @@ export STUB_SEARCH_JSON="$(search_json 42)"
 export STUB_PROBE_CODES="000"
 export FLY_API_TOKEN="fly-token"
 run_watchdog
-assert_eq "$(count_calls 'FLYCTL')" "0" "stale reset → run A waits"
-jq -n --arg b "$(patched_body)" '{body:$b}' > "$STUB_TMP/issue.json"
-: > "$STUB_TMP/calls.log"
-export WATCHDOG_NOW_EPOCH="$((NOW + 600))"
-run_watchdog
-assert_eq "$(count_calls 'FLYCTL machine restart')" "1" "stale reset → the NEXT sustained run still self-heals (the observed-run counter kept counting)"
-export WATCHDOG_NOW_EPOCH="$NOW"
+assert_eq "$(count_calls 'FLYCTL machine restart')" "1" "delayed cadence (50-min gap) → still self-heals on the delayed run (#10739)"
+assert_contains "$OUT" "sustained clock PRESERVED" "delayed cadence → preserved clock is logged"
 
 # ── 44: a malformed restart ledger must not crash or bypass the arithmetic ──
 # `0008` is NOT corruption — to_int normalises it to the (ancient) stamp 8, so
@@ -1269,7 +1382,7 @@ export STUB_PROBE_CODES="200"
 export STUB_COMMENT_FAIL=1
 run_watchdog
 assert_eq "$RC" "1" "UP + comment failure → exit 1"
-assert_eq "$(count_calls 'GH PATCH repos/.*/issues/42$')" "1" "UP + comment failure → the incident WAS closed first (close-then-comment, no half-close)"
+assert_eq "$(closed_count)" "1" "UP + comment failure → the incident WAS closed first (close-then-comment, no half-close)"
 assert_contains "$OUT" "was CLOSED but the 'Recovered' comment failed" "UP + comment failure → says exactly why (closed, record missing)"
 
 # ── 47: an unconfirmed recovery with NO incident must not report green ─────
@@ -1367,7 +1480,7 @@ export STUB_PROBE_CODES="200"
 export PROBE_URL="https://staging.example.test/v1/organizations"
 run_watchdog
 assert_eq "$RC" "0" "drill UP → exit 0"
-assert_eq "$(count_calls 'GH PATCH repos/.*/issues/777$')" "1" "drill UP → closes its OWN drill incident (drills cannot accumulate)"
+assert_eq "$(closed_count)" "1" "drill UP → closes its OWN drill incident (drills cannot accumulate)"
 assert_eq "$(count_calls 'GH PATCH repos/.*/issues/42$')" "0" "drill UP → still never touches a production incident"
 
 # ── 55: the page BOUNDARY redacts (a page carries flyctl's echoed output) ──
@@ -1441,7 +1554,7 @@ assert_contains "$OUT" "NOT publishing a comment" "routine comment with a failed
 reset_case
 seed_issue down "$((NOW - 600))" 2 0 ""
 export STUB_PROBE_CODES="200"
-export STUB_PATCH_FAIL=1
+export STUB_CLOSE_FAIL=1
 run_watchdog
 assert_eq "$RC" "1" "a failed close → exit 1"
 assert_eq "$(num_lines "$STUB_TMP/comments.log")" "0" "a failed close → NO 'Recovered' comment (no unbounded repeat)"
@@ -2853,13 +2966,13 @@ assert_contains "$(patched_body)" "page_ok_ts=$NOW" "e2e(b): the confirmed-page 
 assert_contains "$(patched_body)" "### Escalation" "e2e(b): the body carries an Escalation section for the operator"
 assert_contains "$(patched_body)" "A human was paged" "e2e(b): the section reports that a human WAS reached"
 
-# ── e2e(b2): a stale-clock reset must not zero the ESCALATION window (G2) ───
+# ── e2e(b2): a delayed cadence must not zero the ESCALATION window (G2) ────
 # The failing runs here are >STALE_RESET_MINUTES (45) apart and the incident is
 # 3 h old. Before the created_at anchor the stale guard set
 # first_failure_ts=now and decide_escalation returned wait_sustained — so a
 # sustained incident observed on a >45-min cadence NEVER reached a human, the
-# exact #3887 failure. The restart clock still resets (that behaviour is
-# unchanged); the pager does not.
+# exact #3887 failure. The delayed cadence now also preserves the restart
+# clock (#10739); the escalation leg still anchors on created_at and pages.
 reset_case
 seed_issue down "$((NOW - 10800))" 20 0 "" 42 "$((NOW - 5400))"
 export STUB_PROBE_CODES="000"
@@ -2867,7 +2980,8 @@ export TELEGRAM_BOT_TOKEN="tg-token"
 export TELEGRAM_CHAT_ID="12345"
 run_watchdog
 assert_eq "$RC" "1" "e2e(b2): the sustained incident still fails the run"
-assert_contains "$OUT" "stale incident" "e2e(b2): …the restart clock DID stale-reset (the reset still happens)"
+assert_contains "$OUT" "stale incident" "e2e(b2): …the delayed cadence was detected"
+assert_contains "$OUT" "sustained clock PRESERVED" "e2e(b2): …and the restart clock was PRESERVED, not reset (#10739)"
 assert_contains "$OUT" "escalation outcome: page" "e2e(b2): …but the escalation leg still decides to PAGE (the window is not zeroed)"
 assert_eq "$(count_calls 'CURL telegram')" "1" "e2e(b2): EXACTLY ONE page for the >45-min-cadence incident"
 assert_contains "$(grep 'CURL telegram' "$STUB_TMP/calls.log")" "HUMAN NEEDED" "e2e(b2): a human is paged"

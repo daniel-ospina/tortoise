@@ -3380,12 +3380,16 @@ limits.
    observation time, the failing-run count, the raw probe evidence, and the
    self-healing state. Read it first; add human notes as **comments**.
 4. The **first** line of the body is a state block:
-   `<!-- watchdog-state kind=down first_failure_ts=… down_runs=… last_down_ts=… last_comment_ts=… cap_notified_ts=… ledger_state=… ledger_src=… escalate_state=… escalate_ts=… page_ok_ts=… restarts=… -->`.
+   `<!-- watchdog-state kind=down first_failure_ts=… down_runs=… last_down_ts=… last_comment_ts=… cap_notified_ts=… ledger_state=… ledger_src=… escalate_state=… escalate_ts=… page_ok_ts=… reopen_ts=… restarts=… -->`.
    It drives the cooldown/velocity limits — do not hand-edit it. `restarts=`
    records restart **attempts** (a failed attempt still counts). The sustained
    window is additionally clamped to the issue's GitHub-assigned `created_at`,
    so editing `first_failure_ts` can delay a restart but never make one happen
-   earlier than `SUSTAINED_DOWN_MINUTES` after the issue was created. The
+   earlier than `SUSTAINED_DOWN_MINUTES` after the issue was created. A gap
+   longer than `STALE_RESET_MINUTES` on an open, non-reopened incident is a
+   delayed probe cadence and **preserves** the window (#10739); only a
+   human-reopened issue (`reopen_ts` acks the transition once) or an unknown
+   `last_down_ts` resets it to now. The
    watchdog only ever adopts/mutates an issue authored by the GitHub Actions
    bot (`author:app/github-actions`) whose title is an **exact** match and whose
    body carries the watchdog marker line; a look-alike from any other account —
@@ -3426,7 +3430,7 @@ velocity and involve a human when the cap is hit).
 | `RESTART_COOLDOWN_MINUTES` | 20 | Minimum gap between automated restarts |
 | `MAX_RESTARTS_PER_HOUR` | 2 | Rolling-hour cap. On the next failure the watchdog **stops restarting** and comments/pages asking for a human (paged at most every `CAP_RENOTIFY_MINUTES`, default 60 — the same text can still reappear in routine comments every `COMMENT_THROTTLE_MINUTES`). Set it to **`0` to disable automated restarts entirely** (an operator kill switch: alerting continues, nothing restarts) |
 | `COMMENT_THROTTLE_MINUTES` | 15 | Routine “still down” comments are throttled; the body count still increments every run |
-| `STALE_RESET_MINUTES` | 45 | If no failing run has been seen for this long, the incident is not continuous: the sustained WINDOW restarts (the restart ledger is **preserved**) |
+| `STALE_RESET_MINUTES` | 45 | If no failing run has been seen for this long, an open **non-reopened** incident is treated as a delayed probe cadence: the sustained WINDOW is **preserved** so scheduler delays cannot disable self-heal (#10739). The window restarts only for a human-reopened issue (`reopen_ts` acks it once) or an unknown `last_down_ts`; the restart ledger is always **preserved** |
 | `CONTROL_URL` | `https://www.google.com/generate_204` | Runner-side egress control (see below) |
 
 Override them in the `env:` block of `availability-watchdog.yml`. The watchdog
@@ -3544,12 +3548,11 @@ start is the incident's **server-side `created_at`**, *not* the body's
 `first_failure_ts` — those two differ exactly when it matters. `first_failure_ts`
 is resettable and forgeable in ways `created_at` is not:
 
-- the **stale-clock reset** (no failing run within `STALE_RESET_MINUTES`,
-default 45) sets it to *now*, which would make a sustained incident observed on
-a **>45-minute cadence** unreachable by the wall-clock leg **forever** — the
-exact silent-forever incident #3887 exists to remove; and
-- a hand-edited body can set it in the **future**, which would mute the leg for
-as long as the clock is believed.
+- an **explicit recovery transition** (a human reopening a recovered issue,
+signalled by GitHub's server-side `state_reason=reopened`) resets the restart
+clock to *now*; and
+- a hand-edited body can set `first_failure_ts` in the **future**, which would
+mute the leg for as long as the clock is believed.
 
 Both are therefore ignored by the escalation leg: `created_at` is authoritative,
 and a **future** anchor (of either kind) is treated as untrustworthy and
@@ -3557,11 +3560,13 @@ and a **future** anchor (of either kind) is treated as untrustworthy and
 The same holds when `created_at` itself is **unusable** (no unforgeable start):
 the wall-clock leg is likewise deferred to the run leg, and the page carries
 **no age** rather than a 1970-derived one.
-This changes the escalation leg only — the restart leg still uses the
-resettable `first_failure_ts` and still stale-resets it, so an old or reopened
-incident cannot authorise a restart before `SUSTAINED_DOWN_MINUTES` of observed
-failure. The **run leg** is what stops the new anchor from paging a long-lived
-incident on its *first* observed failing tick: both legs stay required.
+The restart leg now also preserves its sustained clock across a
+**delayed cadence** (#10739) — a gap >`STALE_RESET_MINUTES` on an open,
+non-reopened incident no longer resets it — while still resetting on an
+explicit reopen or an unknown `last_down_ts` so a stale or reopened incident
+cannot authorise a restart before `SUSTAINED_DOWN_MINUTES` of observed failure.
+The **run leg** is what stops the anchor from paging a long-lived incident on
+its *first* observed failing tick: both legs stay required.
 
 **One deliberate non-adoption**, stated so a later reader does not tidy it away:
 
@@ -3854,15 +3859,19 @@ tracked as **#5798**.
     service that was answering UP moments ago is what the restart gate exists to
     bound, so the flap advances nothing. The wall-clock leg is not moved here
     either: it is anchored on the incident's server-side `created_at`.
-  - **Why `last_down_ts` is not advanced either — the same hazard, wall-clock
-    axis.** `last_down_ts` is the staleness input that decides whether
-    `STATE_FIRST_FAILURE_TS` (the restart window's START) is reset to `now`: the
-    reset fires only once the gap since the last recorded failing run exceeds
-    `STALE_RESET_MINUTES`. Stamping `last_down_ts` from a flap would hold the
-    restart window open across a run in which the service answered UP — arming
-    (or keeping armed) a restart in the wall-clock dimension, exactly what the
-    shared-counter argument forbids in the run-count dimension. So a flap
-    advances neither.
+  - **Why `last_down_ts` is not advanced either — the wall-clock twin.** A
+    flap's first probe answered UP, so it did not observe a failing run.
+    `last_down_ts` records the last run that DID observe failure: it is the
+    input the delayed-cadence check compares against `STALE_RESET_MINUTES`
+    (#10739), so stamping it from a flap would record an UP-answering run as a
+    failing one — exactly what the shared-counter argument forbids in the
+    run-count dimension. (Under the old gap-reset rule, stamping it from a flap
+    also held the restart window open; under #10739 a gap larger than
+    `STALE_RESET_MINUTES` on an open, non-reopened incident **preserves** the
+    window instead of resetting it, and a stale or flapping incident is kept
+    from authorising an instant restart by the server-side `created_at` clamp
+    and the `SUSTAINED_MIN_RUNS` observed-run floor.) So a flap advances neither
+    `down_runs` nor `last_down_ts`.
   - **Why a page is not sent — scope, not impossibility.** Because
     `decide_escalation` is a pure function of **persisted** state, a page IS
     reachable from here without moving anything: when an incident has already
@@ -3933,17 +3942,19 @@ tracked as **#5798**.
 - **Truth is derived from the incident body**, which is human-editable, **plus
   a server-side anchor the body cannot forge.** The sustained window is clamped
   to the incident issue's GitHub-assigned `created_at`, so a hand-edited
-  `first_failure_ts` (or a missing/`0` `last_down_ts`, which now trips the
-  stale-clock reset instead of being read as "just now") can **delay** a
+  `first_failure_ts` (or a missing/`0` `last_down_ts`, which resets the
+  sustained window instead of being read as "just now") can **delay** a
   restart, but cannot authorise one before the issue has actually existed for
-  `SUSTAINED_DOWN_MINUTES`. Scalars and the restart ledger are sanitised, and a
-  stale clock (no failing run within `STALE_RESET_MINUTES`, default 45)
-  restarts the sustained window **without** clearing the restart ledger. The
-  **escalation** leg does not rest on that resettable clock: its wall-clock
-  anchor is the same server-side `created_at`, and a **future** `first_failure_ts`
-  is untrustworthy and defers to the `ESCALATE_MIN_RUNS` run leg — so neither a
-  stale reset (a >45-min-cadence incident) nor a forged future stamp can zero or
-  mute the pager (§7.5a).
+  `SUSTAINED_DOWN_MINUTES`. Scalars and the restart ledger are sanitised. A gap
+  larger than `STALE_RESET_MINUTES` (default 45) on an open, non-reopened
+  incident is a **delayed cadence**: the sustained window is **preserved**
+  (#10739) without clearing the restart ledger. The window resets to `now`
+  only for a human-reopened issue (`state_reason=reopened`, acked once via
+  `reopen_ts`) or an unknown `last_down_ts`. The **escalation** leg does not
+  rest on that clock: its wall-clock anchor is the same server-side
+  `created_at`, and a **future** `first_failure_ts` is untrustworthy and defers
+  to the `ESCALATE_MIN_RUNS` run leg — so neither a delayed cadence nor a
+  forged future stamp can zero or mute the pager (§7.5a).
 - **The cooldown and the hourly cap are still read from the body's
   `restarts=` ledger**, so their integrity rests on the bot-only write access
   to the incident issue — a human edit to `restarts=` can weaken them. That is
@@ -3968,15 +3979,15 @@ tracked as **#5798**.
   entry in §7.8 for why that refusal is deliberate (it is the restart gate).
   A flap advances **no** failing-run state, so it moves neither clock. The
   restart window itself runs from `STATE_FIRST_FAILURE_TS`; `last_down_ts` is
-  only the staleness input that decides when that start is reset to `now`. Because
-  a flap does not stamp `last_down_ts`, the gap since the last recorded failing
-  run keeps growing through a flap, so once it exceeds `STALE_RESET_MINUTES` the
-  stale-clock reset fires and restarts the window (fail closed, toward *not*
-  restarting) rather than being held open. A flap that recovers long enough to close the
-  incident starts a fresh sustained clock, but the restart budget is **shared
-  across incidents** and does not reset (next bullet). If a flap is seen with
-  NO incident open, the watchdog files one for the observed failure rather than
-  reporting a green run.
+  only the staleness input. Because a flap does not stamp `last_down_ts`, the
+  gap since the last recorded failing run keeps growing through a flap; once it
+  exceeds `STALE_RESET_MINUTES` on the still-open, non-reopened incident the
+  delayed-cadence branch **preserves** the window (#10739) rather than resetting
+  it. An explicit reopen (`reopen_ts`) or an unknown `last_down_ts` still resets
+  the window. A flap that recovers long enough to close the incident starts a
+  fresh sustained clock, but the restart budget is **shared across incidents**
+  and does not reset (next bullet). If a flap is seen with NO incident open, the
+  watchdog files one for the observed failure rather than reporting a green run.
 - **The restart ledger is cross-incident.** Recovery closes the incident, so a
   naive per-incident budget would let a flapping service (recovers ≥1 probe,
   then fails ≥10 min again) draw a fresh `MAX_RESTARTS_PER_HOUR` allowance every
