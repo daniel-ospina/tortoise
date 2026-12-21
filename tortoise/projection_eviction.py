@@ -372,6 +372,64 @@ def _default_altitude_registry() -> Any:
         return None
 
 
+_ALTITUDE_WARM_LOCK = threading.Lock()
+_ALTITUDE_WARMING = False
+
+
+def _altitude_registry_loaded() -> bool:
+    """True when the process-cached pack registry is already materialised."""
+    try:
+        from . import domain_loader
+    except Exception:
+        return False
+    return getattr(domain_loader, "_registry", None) is not None
+
+
+def _warm_altitude_registry_async() -> None:
+    """Materialise the pack registry off the eviction deadline path."""
+    global _ALTITUDE_WARMING
+    with _ALTITUDE_WARM_LOCK:
+        if _ALTITUDE_WARMING:
+            return
+        _ALTITUDE_WARMING = True
+
+    def _load() -> None:
+        global _ALTITUDE_WARMING
+        try:
+            _default_altitude_registry()
+        except Exception:
+            pass
+        finally:
+            with _ALTITUDE_WARM_LOCK:
+                _ALTITUDE_WARMING = False
+
+    try:
+        threading.Thread(
+            target=_load, name="altitude-registry-warm", daemon=True).start()
+    except Exception:
+        with _ALTITUDE_WARM_LOCK:
+            _ALTITUDE_WARMING = False
+
+
+def _bounded_altitude_registry(deadline: float | None) -> Any:
+    """The altitude registry, never blocking a deadline-bounded rank on a cold load.
+
+    Loading the pack registry reads and parses every pack (measured ~1.1 s cold).
+    Resolving it lazily inside the scoring loop spent that after the scan
+    sub-deadline had expired, pushing the pass past its outer deadline and
+    discarding the ranking it had already paid for (#16061). Unbounded callers
+    still get the registry synchronously; under a deadline an unloaded registry
+    is warmed in the background and this ranking proceeds with ``None``
+    (altitude booster 1.0), a soft-order-only loss.
+    """
+    if deadline is None:
+        return _default_altitude_registry()
+    if _altitude_registry_loaded():
+        return _default_altitude_registry()
+    _warm_altitude_registry_async()
+    return None
+
+
 def _parse_stamp(value: Any) -> datetime | None:
     """An ISO-8601 instant, or ``None``. Never raises — a bad stamp is cold."""
     if not isinstance(value, str) or not value:
@@ -748,6 +806,14 @@ DEFAULT_TIME_BUDGET_S = 4.0
 #: `measure_org`, and `make_room` prevents a slow multi-label scan from
 #: spending the entire pass deadline before a single node can be evicted.
 SCAN_BUDGET_FRACTION = 0.4
+
+#: Maximum fraction of the remaining pass budget handed to the WHOLE ranking
+#: phase (resident scan + scoring/altitude resolution) inside
+#: `_run_production_pass` (#16061). Scoring a page already fetched can itself
+#: outrun a slow host, so the rank phase gets more than the scan sub-deadline
+#: (allowing already-paid-for rows to be scored) while still reserving the rest
+#: of the pass for pins, the record probe, re-measurement, and `make_room`.
+RANK_BUDGET_FRACTION = 0.55
 
 #: Maximum rows requested per Cypher query in `_scan_label` when a `deadline`
 #: is active (#16061). Matches `DEFAULT_BATCH` so one dense or slow label
@@ -1785,6 +1851,7 @@ def _scan_label(
             break
         step = min(step_cap, target - scanned)
         cursor = start + scanned
+        page_started = time.monotonic()
         # ⛔ ONE projection (`collect([key, kind])`), never two parallel `collect()`s:
         # Cypher `collect()` DROPS nulls, so a single node with no kind property would
         # shorten the kind list and shift every later node's altitude onto the wrong
@@ -1846,6 +1913,13 @@ def _scan_label(
             # its rows are real, so advancing by len(page) skips nothing.
             exhausted = True
             break
+        if deadline is not None:
+            page_elapsed = time.monotonic() - page_started
+            if time.monotonic() + page_elapsed >= deadline:
+                # Starting another page that costs as much as the last one
+                # would spend the rest of the scan sub-deadline on a single
+                # chunk; keep the entries already read and let scoring run.
+                break
     if exhausted:
         offsets[label] = 0
     elif scanned > 0:
@@ -1862,6 +1936,7 @@ def rank_from_usage_signal(
     half_life_days: float = HALF_LIFE_DAYS,
     scan_limit: int = 5000,
     deadline: float | None = None,
+    scan_deadline: float | None = None,
     scan_offsets: dict[str, int] | None = None,
     registry: Any = None,
 ) -> list[ScoredKey]:
@@ -1871,6 +1946,11 @@ def rank_from_usage_signal(
     bounded resident scan (:data:`EVICTABLE_LABELS`, at most *scan_limit* keys in
     total), and each key's heat is its **last SERVE** from the window-local
     counter — never its creation time, never the read ledger.
+
+    ``deadline`` bounds the WHOLE ranking (scan + scoring). ``scan_deadline``
+    (defaulting to ``deadline``) bounds starting new resident-scan pages, so a
+    page fetched just before that sub-deadline can still be scored while the
+    ranking phase honours ``deadline``.
 
     ⛔ FAIL-CLOSED (``[]``), because an ordering built on a counter that cannot
     speak is the deletion of the hottest nodes:
@@ -1966,20 +2046,29 @@ def rank_from_usage_signal(
     remaining = int(scan_limit)
     offsets = {} if scan_offsets is None else scan_offsets.copy()
     altitude_registry = registry
-    altitude_registry_loaded = registry is not None
+    altitude_registry_resolved = registry is not None
+    scan_stop = scan_deadline if scan_deadline is not None else deadline
 
     def resolve_altitude(raw_kinds: tuple[Any, ...], label: str) -> str | None:
-        nonlocal altitude_registry, altitude_registry_loaded
+        nonlocal altitude_registry, altitude_registry_resolved
         if not raw_kinds:
             return None
-        if not altitude_registry_loaded:
-            altitude_registry = _default_altitude_registry()
-            altitude_registry_loaded = True
+        if not altitude_registry_resolved:
+            altitude_registry = _bounded_altitude_registry(deadline)
+            altitude_registry_resolved = True
+        if altitude_registry is None:
+            return None
         return _altitude_for_kind(raw_kinds, altitude_registry, label=label)
 
     try:
+        expired = False
         for i, label in enumerate(EVICTABLE_LABELS):
             if remaining <= 0:
+                break
+            if scan_stop is not None and time.monotonic() >= scan_stop:
+                _logger.info(
+                    "projection eviction: the wall-time budget expired while "
+                    "scanning resident keys — ranking what was read so far")
                 break
             if deadline is not None and time.monotonic() >= deadline:
                 _logger.info(
@@ -1989,11 +2078,20 @@ def rank_from_usage_signal(
             # Reserve a share for every later label. Unused slots flow on.
             share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
             page_entries, count = _scan_label(
-                graph, label, share, offsets, deadline=deadline)
+                graph, label, share, offsets, deadline=scan_stop)
             remaining -= count
             family = _family(label)
             boost, classified = booster_for(family)
             for key, raw_kind in page_entries:
+                # Scoring a fetched page (heat + altitude resolution) is part of
+                # the bounded rank phase too: a slow host must not spend the
+                # eviction reserve here after the scan sub-deadline passed.
+                if deadline is not None and time.monotonic() >= deadline:
+                    _logger.info(
+                        "projection eviction: the wall-time budget expired while "
+                        "ranking resident keys — ranking what was read so far")
+                    expired = True
+                    break
                 entry = index.get((family, key))
                 last = getattr(entry, "last_served_at", None) if entry is not None else None
                 if entry is None:
@@ -2024,6 +2122,8 @@ def rank_from_usage_signal(
                     last_read_at=last,
                     read_count=int(getattr(entry, "serve_count", 0) or 0),
                 ))
+            if expired:
+                break
     except Exception:
         # A scan fault must never widen anything: no order, no pass.
         _logger.warning(
@@ -3040,12 +3140,17 @@ def _run_production_pass(
         if scan_now >= deadline:
             break
         # Reserve at most SCAN_BUDGET_FRACTION of the remaining pass budget for
-        # resident-key scanning (#16061) so pins, the record probe, and make_room
-        # still have time to run instead of aborting at the pre-pass deadline check.
-        scan_deadline = scan_now + (deadline - scan_now) * SCAN_BUDGET_FRACTION
+        # starting resident-scan pages and RANK_BUDGET_FRACTION for the whole
+        # ranking phase (#16061) so a fetched page can still be scored while
+        # pins, the record probe, re-measurement, and make_room retain the rest
+        # of the pass instead of aborting at the pre-pass deadline check.
+        remaining_budget = deadline - scan_now
+        scan_deadline = scan_now + remaining_budget * SCAN_BUDGET_FRACTION
+        rank_deadline = scan_now + remaining_budget * RANK_BUDGET_FRACTION
         ranked = rank_from_usage_signal(
             handle, usage, tenant=org_id, scan_limit=5000 // len(names),
-            deadline=scan_deadline, scan_offsets=next_pages)
+            deadline=rank_deadline, scan_deadline=scan_deadline,
+            scan_offsets=next_pages)
         if not ranked:
             # A successful page may contain only malformed keys. A refused
             # ranking or a failed scan publishes no new offsets.
@@ -3058,7 +3163,7 @@ def _run_production_pass(
         if time.monotonic() >= deadline:
             _logger.warning("projection eviction: time budget was spent before the pass")
             break
-        pins = _read_pins(handle, org_id)
+        pins = _read_pins(handle, org_id, deadline=deadline)
         if pins is None or time.monotonic() >= deadline:
             continue
         probe, close_probe = _open_record_probe(org_id, bindings[name], deadline)
@@ -3124,8 +3229,12 @@ def _run_production_pass(
             close_probe()
 
 
-def _read_pins(raw_graph: Any, org_id: str) -> Any:
+def _read_pins(raw_graph: Any, org_id: str,
+               deadline: float | None = None) -> Any:
     from . import resident_pin
+
+    if deadline is not None and time.monotonic() >= deadline:
+        return None
 
     # ⛔ THE BUDGET ARM MUST BE ARMED, OR `gate_reason` CANNOT SEE IT (review P2).
     # `PinReading.over_budget()` returns ``None`` when no budget was supplied, so
@@ -3209,6 +3318,8 @@ def _read_pins(raw_graph: Any, org_id: str) -> Any:
                 "bound to check — the declaration is honoured as read",
                 org_id, "TORTOISE_CACHE_MAX_NODES")
         if window is not None:
+            if deadline is not None and time.monotonic() >= deadline:
+                return None
             try:
                 pins = resident_pin.read(
                     raw_graph,
