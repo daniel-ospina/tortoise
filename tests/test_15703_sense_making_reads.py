@@ -1326,5 +1326,15 @@ def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logg
         rev_hits = {it["id"]: it for it in search_entities(sdk, "Choose Reliability Option")["items"]}
         assert rev_hits[dec_rev]["linked_goal_count"] == 1
         assert [g["id"] for g in decision_argument_graph(sdk, dec_rev)["affected_goals"]] == [goal_rev]
+
+        # A completed/closed option keeps its goal link (ended options are still options).
+        goal_done = sdk.create_entity("object", "Stable Releases", objectKind="core:goal")["node"]["id"]
+        dec_done = sdk.create_entity("event", "Choose Done Option", eventKind="decision")["node"]["id"]
+        opt_done = sdk.create_entity("object", "Shipped Option", objectKind="core:Project", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_done, dec_done)
+        sdk.link_entities("addresses", opt_done, goal_done, direction="->")
+        sdk._update_entity(opt_done, isClosed=True)
+        assert entity_history_and_sources(sdk, dec_done)["grounding"]["goal_links"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_done)["affected_goals"]] == [goal_done]
     finally:
         sdk.close()

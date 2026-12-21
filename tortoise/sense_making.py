@@ -3286,7 +3286,11 @@ def decision_linked_goal_ids(
         "AND NOT goal:Concept AND NOT goal:ConceptScheme AND NOT goal:Tag "
         f"AND {_terminal_excluded('goal.status')}"
     )
-    retracted_opt = _terminal_excluded("opt.status")
+    # Options keep their goal links when completed/closed: `_rank_options` reports
+    # ended options, so only a retracted/outdated option drops its links.
+    retracted_opt = (
+        "NOT coalesce(opt.status, 'live') IN ['retracted', 'superseded', 'deprecated', 'deleted']"
+    )
     op_live = (
         "coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
         "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -7387,7 +7391,7 @@ def _batch_compute_spine_grounding(
             g, event_ids, visibility=visibility, registry=_safe_registry()
         )
         for eid in event_ids:
-            goal_ids[eid] |= linked_goals.get(eid, set())
+            goal_ids[eid] = set(linked_goals.get(eid, set()))
 
     out: dict[str, tuple[dict[str, Any], bool]] = {}
     for cand in candidates:
