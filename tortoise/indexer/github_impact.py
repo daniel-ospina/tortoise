@@ -456,6 +456,42 @@ def is_issue_eligible(
     return reason == "eligible"
 
 
+def classify_issue_entries(
+    sdk: Any,
+    issues: Iterable | None,
+    *,
+    repo: str | None = None,
+    window_mode: str = DEFAULT_WINDOW_MODE,
+    window_days: int = DEFAULT_WINDOW_DAYS,
+    now: Any = None,
+    stored_hashes: Mapping[str, str] | None = None,
+) -> list[dict]:
+    """Return eligible entries from ``issues`` without spending tokens.
+
+    Includes the stored-hash check so unchanged issues never enter the
+    server-owned pending retry queue after an analysis failure.
+    """
+    window_mode, window_days = validate_window_settings(window_mode, window_days)
+    entries = _prepare_entries(issues, repo)
+    if stored_hashes is None:
+        urls = [_issue_html_url(iss, rp) for rp, iss in entries]
+        stored_hashes = _load_stored_hashes(sdk, None, urls)
+    out: list[dict] = []
+    for rp, iss in entries:
+        reason, _ = classify_issue(
+            iss, repo=rp, window_mode=window_mode, window_days=window_days,
+            now=now, stored_hashes=stored_hashes, sdk=sdk)
+        if reason != "eligible":
+            continue
+        n = github_map._norm_issue(dict(iss))
+        num = n.get("number")
+        if type(num) is not int or not (1 <= num <= 10_000_000):
+            continue
+        out.append({"repo": rp, "number": num,
+                    "url": _issue_html_url(iss, rp)})
+    return out
+
+
 def estimate_document_ingest_tokens(text: str) -> int:
     """Estimated Ingest tokens for one document-mode extraction (#14277)."""
     doc_tokens = max(1, math.ceil(len(text or "") / 4))
@@ -475,10 +511,13 @@ def _remaining_tokens(org_id: str | None, limits: Mapping | None) -> int | None:
                                                  dict(limits or {})))
         except Exception:
             return 0
-    raw = (limits or {}).get("max_extraction_tokens")
-    if type(raw) is int:
-        # A configured zero/negative allowance is EXHAUSTED, not unlimited.
-        return max(0, raw)
+    if limits and "max_extraction_tokens" in limits:
+        raw = limits.get("max_extraction_tokens")
+        if type(raw) is int:
+            # A configured zero/negative allowance is EXHAUSTED, not unlimited.
+            return max(0, raw)
+        # Explicit null / unreadable cap is fail-closed (0).
+        return 0
     return None
 
 

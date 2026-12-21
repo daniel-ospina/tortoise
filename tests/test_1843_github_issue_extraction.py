@@ -979,3 +979,110 @@ def test_pending_queue_persistence_is_bounded(monkeypatch):
     kept = out["github_issues_analysis_pending"]
     assert len(kept) == 2
     assert [p["number"] for p in kept] == [2, 3]
+
+
+def test_midwalk_failure_queues_processed_repo_issues(hosted, monkeypatch):
+    tc = hosted.tc
+    transport = MockGitHubTransport(
+        issues_by_repo={
+            "acme/repo1": [_issue(1, repo="acme/repo1")],
+            "acme/repo2": [_issue(2, repo="acme/repo2")],
+        },
+        repos=["acme/repo1", "acme/repo2"])
+
+    async def _fake_get_client(self):
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(transport=transport)
+        return self._client
+
+    monkeypatch.setattr(GitHubIndexer, "_get_client", _fake_get_client)
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 5_000_000}))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    from tortoise.hosted_api import _update_onboarding_state
+    _update_onboarding_state(hosted.org_id, _echo=False, github_indexed=True)
+    from tortoise.indexer.github_indexer import GitHubFetchError
+    orig_index = GitHubIndexer.index_repo
+
+    async def _fail_second(self, sdk, repo, *, cursor=None, on_progress=None):
+        if repo == "acme/repo2":
+            raise GitHubFetchError("auth failed at second repo")
+        return await orig_index(self, sdk, repo, cursor=cursor,
+                                on_progress=on_progress)
+
+    monkeypatch.setattr(GitHubIndexer, "index_repo", _fail_second)
+    post = tc.post("/v1/index/github", json={"org": "acme"})
+    assert post.status_code == 200, post.text
+    body = _poll_job(hosted, post.json()["job_id"])
+    assert body["status"] == "failed", body
+    state = tc.get("/v1/onboarding/state").json()["onboarding"]
+    pending = state.get("github_issues_analysis_pending") or []
+    assert [(p["repo"], p["number"], p["attempts"]) for p in pending] == [
+        ("acme/repo1", 1, 0)], state
+    assert state.get("github_index_cursor", {}).get("acme/repo1"), state
+
+
+def test_wholesale_analysis_failure_filters_pending_queue(
+        hosted, monkeypatch):
+    tc = hosted.tc
+    now = datetime.now(UTC)
+    issues = [
+        _issue(1),
+        _issue(2),  # PR
+        _issue(3, author="dependabot[bot]"),
+        _issue(4, body="   "),
+        _issue(5, state="closed",
+               updated_at=(now - timedelta(days=400)).isoformat(),
+               closed_at=(now - timedelta(days=400)).isoformat()),
+        _issue(6),  # unchanged (stored hash below)
+    ]
+    issues[1]["pull_request"] = {"url": "https://api.github.com/x"}
+    _mock_github(monkeypatch, issues)
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 5_000_000}))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+
+    sdk = TortoiseSDK(db_path=hosted.db_path, namespace=hosted.org_id)
+    try:
+        proj = sdk._get_proj()
+        proj.g.query(
+            "CREATE (s:Source {url:$u, issueAnalysisHash:$h})",
+            params={"u": issues[5]["html_url"],
+                    "h": gi.issue_content_hash(issues[5], "acme/repo1")})
+    finally:
+        sdk.close()
+
+    from tortoise.hosted_api import _update_onboarding_state
+    _update_onboarding_state(
+        hosted.org_id, _echo=False,
+        github_issues_analysis_pending=[
+            {"repo": "acme/repo1", "number": 999, "attempts": 0}])
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("wholesale analysis outage")
+
+    monkeypatch.setattr(gi, "extract_issue_batch", _boom)
+    post = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post.status_code == 200, post.text
+    body = _poll_job(hosted, post.json()["job_id"])
+    assert body["status"] == "completed", body
+    state = tc.get("/v1/onboarding/state").json()["onboarding"]
+    pending = state.get("github_issues_analysis_pending") or []
+    assert [(p["repo"], p["number"], p["attempts"]) for p in pending] == [
+        ("acme/repo1", 1, 0)], state
+
+
+def test_format_redacts_header_fields_and_zero_cap_is_fail_closed():
+    secret = "ghp_" + "a" * 36
+    issue = _issue(1, title=f"leaked {secret}")
+    doc = gi.format_issue_document(issue, "acme/repo1")
+    assert secret not in doc
+    assert gi._remaining_tokens(None, {"max_extraction_tokens": 0}) == 0
+    assert gi._remaining_tokens(None, {"max_extraction_tokens": None}) == 0
