@@ -12,9 +12,14 @@ ever import this module.
 from __future__ import annotations
 
 import asyncio
+import atexit
+import contextlib
+import contextvars
 import logging
 import os
+import queue
 import threading
+import time
 from typing import Any
 
 _log = logging.getLogger("tortoise.sentry")
@@ -483,3 +488,103 @@ def capture_message(msg: str, level: str = "warning", tags: dict[str, Any] | Non
             sentry_sdk.capture_message(msg, level=level)
     except Exception as e:  # noqa: BLE001, RUF100 — a capture failure must never reach the API
         _log.debug("sentry capture_message failed: %s", e)
+
+
+# ── off-loop message capture (#16154) ───────────────────────────────────────
+#
+# Sentry's first capture builds the installed-distribution index
+# (`sentry_sdk.utils._get_installed_modules`), blocking the calling thread for
+# seconds. The hosted API calls `record_hosted_fault` from async request
+# handlers, so sync `capture_message` on the event loop stalls every request.
+# A single daemon worker with a bounded queue keeps emission off the loop
+# without unbounded threads or memory if the SDK stalls.
+
+#: Queue depth; overflow drops the event with a debug log.
+_CAPTURE_QUEUE_MAX = 64
+_CaptureItem = tuple[contextvars.Context, str, str, dict[str, Any] | None]
+_capture_queue: queue.Queue[_CaptureItem] | None = None
+_capture_queue_lock = threading.Lock()
+
+
+def _capture_worker(q: queue.Queue[_CaptureItem]) -> None:
+    while True:
+        ctx, msg, level, tags = q.get()
+        try:
+            ctx.run(capture_message, msg, level=level, tags=tags)
+        except Exception as e:  # noqa: BLE001, RUF100 — a worker failure must never kill the thread
+            _log.debug("sentry capture_message failed: %s", e)
+        finally:
+            q.task_done()
+
+
+def _flush_on_exit() -> None:
+    with contextlib.suppress(Exception):
+        flush_capture_messages(timeout=2.0)
+
+
+def _get_capture_queue() -> queue.Queue[_CaptureItem]:
+    global _capture_queue
+    with _capture_queue_lock:
+        if _capture_queue is None:
+            q: queue.Queue[_CaptureItem] = queue.Queue(maxsize=_CAPTURE_QUEUE_MAX)
+            threading.Thread(
+                target=_capture_worker,
+                args=(q,),
+                name="tortoise-sentry-capture",
+                daemon=True,
+            ).start()
+            _capture_queue = q
+            atexit.register(_flush_on_exit)
+        return _capture_queue
+
+
+def _enqueue_capture_message(
+    msg: str, level: str, tags: dict[str, Any] | None
+) -> None:
+    q = _get_capture_queue()
+    item = (contextvars.copy_context(), msg, level, dict(tags) if tags else None)
+    try:
+        q.put_nowait(item)
+    except queue.Full:
+        _log.debug(
+            "sentry capture queue full — dropping message capture: %s", msg[:120]
+        )
+
+
+def capture_message_off_loop(
+    msg: str, level: str = "warning", tags: dict[str, Any] | None = None
+) -> None:
+    """`capture_message`, but never blocking a running asyncio event loop.
+
+    Inside a running loop, hand emission to the bounded daemon worker; outside
+    one (sync callers and tests), call `capture_message` inline so immediate
+    delivery is preserved. The worker resolves the module global, so a test
+    monkeypatch of `capture_message` is what runs.
+    """
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        capture_message(msg, level=level, tags=tags)
+        return
+    if not _enabled:
+        return
+    try:
+        _enqueue_capture_message(msg, level, tags)
+    except Exception as e:  # noqa: BLE001, RUF100 — queue/thread failure must never reach the API
+        _log.debug("sentry off-loop capture enqueue failed: %s", e)
+
+
+def flush_capture_messages(timeout: float = 5.0) -> bool:
+    """Wait up to `timeout` seconds for queued off-loop captures to drain."""
+    with _capture_queue_lock:
+        q = _capture_queue
+    if q is None:
+        return True
+    deadline = time.monotonic() + timeout
+    with q.all_tasks_done:
+        while q.unfinished_tasks:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            q.all_tasks_done.wait(remaining)
+    return True

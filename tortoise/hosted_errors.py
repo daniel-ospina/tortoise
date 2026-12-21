@@ -111,7 +111,7 @@ def record_hosted_fault(
             exc_info=exc_info,
         )
     with contextlib.suppress(Exception):
-        from tortoise.sentry import capture_message as _sentry_msg
+        from tortoise.sentry import capture_message_off_loop as _sentry_msg
 
         tags: dict[str, Any] = {
             "error_ref": ref,
