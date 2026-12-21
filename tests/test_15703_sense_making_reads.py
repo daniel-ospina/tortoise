@@ -1315,5 +1315,16 @@ def test_decision_grounding_counts_option_linked_goals_and_search_annotates_logg
         ret_hits = {it["id"]: it for it in search_entities(sdk, "Choose Retired Path")["items"]}
         assert ret_hits[dec_ret]["linked_goal_count"] == 0
         assert decision_argument_graph(sdk, dec_ret)["affected_goals"] == []
+
+        # Reverse direct Goal -> Option link counts on every surface too.
+        goal_rev = sdk.create_entity("object", "Improve Reliability", objectKind="core:goal")["node"]["id"]
+        dec_rev = sdk.create_entity("event", "Choose Reliability Option", eventKind="decision")["node"]["id"]
+        opt_rev = sdk.create_entity("object", "Circuit Breaker Option", objectKind="core:Project", status="draft")["node"]["id"]
+        sdk.link_entities("consideredIn", opt_rev, dec_rev)
+        sdk.link_entities("IMPL", goal_rev, opt_rev, direction="->")
+        assert entity_history_and_sources(sdk, dec_rev)["grounding"]["goal_links"] == 1
+        rev_hits = {it["id"]: it for it in search_entities(sdk, "Choose Reliability Option")["items"]}
+        assert rev_hits[dec_rev]["linked_goal_count"] == 1
+        assert [g["id"] for g in decision_argument_graph(sdk, dec_rev)["affected_goals"]] == [goal_rev]
     finally:
         sdk.close()

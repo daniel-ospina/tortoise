@@ -2018,4 +2018,68 @@ describe('MapView', () => {
     expect(screen.getByText('No goals yet')).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'Adopt Canary' })).toBeNull()
   })
+
+  test('a direct #/map/goals deep link stays on the Goals empty state after async registry graph resolution', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions/d-1')) {
+        return jsonResponse({
+          decision: { id: 'd-1', title: 'Adopt Canary', display_text: 'Adopt Canary', role: 'decision' },
+          options: [{ id: 'o-1', title: 'Option A', role: 'considered', node_role: 'option' }],
+          nodes: [],
+          edges: [],
+          affected_goals: [],
+          sources: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({
+          decisions: [{ decision_id: 'd-1', id: 'd-1', title: 'Adopt Canary', option_count: 2, structured: true, decision_class: 'structured' }],
+          structured_count: 1,
+          logged_notes_count: 0,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/model/blueprint')) return jsonResponse({ total_entities: 0, kinds: [], edges: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      if (s.includes('/sense-making/drift')) return jsonResponse({ items: [], total: 0 })
+      if (s.includes('/sense-making/clarify')) return jsonResponse({ items: [], count: 0, total_open: 0 })
+      return jsonResponse({}, 404)
+    })
+
+    const { rerender } = render(
+      <MapView
+        orgId="org-goals-async-registry"
+        graphs={[]}
+        graphsStatus="loading"
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    rerender(
+      <MapView
+        orgId="org-goals-async-registry"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Primary', is_default: true }]}
+        graphsStatus="ok"
+        initialRoute={{ kind: 'goals', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
+    expect(screen.getByText('No goals yet')).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Adopt Canary' })).toBeNull()
+
+    rerender(
+      <MapView
+        orgId="org-goals-async-registry"
+        graphs={[{ graph_id: 'g_reg_default', name: 'Primary', is_default: true }]}
+        graphsStatus="ok"
+        initialRoute={{ kind: 'index', id: null, graphId: null }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Canary' })).toBeTruthy())
+  })
 })

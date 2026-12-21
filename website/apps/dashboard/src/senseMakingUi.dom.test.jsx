@@ -2557,6 +2557,19 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
         mitigations: [],
       },
       {
+        id: 'e-compare',
+        from_id: 'a',
+        to_id: 'b4',
+        display_label: 'Rank #1',
+        predicate: 'consideredIn',
+        tone: 'ok',
+        epistemic: false,
+        d: 'M 0 30 L 100 150',
+        pillX: 80,
+        pillY: 90,
+        mitigations: [],
+      },
+      {
         id: 'e-ep',
         from_id: 'c',
         to_id: 'd',
@@ -2573,10 +2586,12 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
     const flowBtn = container.querySelector('button[title="Addresses goal"]')
     const containBtn = container.querySelector('button[title="Includes"]')
     const modelBtn = container.querySelector('button[title="Implements"]')
+    const compareBtn = container.querySelector('button[title="Rank #1"]')
     const epBtn = container.querySelector('button[title="Supports"]')
     expect(flowBtn.querySelector('svg')).toBeNull()
     expect(containBtn.querySelector('svg')).toBeNull()
     expect(modelBtn.querySelector('svg')).toBeNull()
+    expect(compareBtn.querySelector('svg')).toBeNull()
     expect(epBtn.querySelector('svg')).not.toBeNull()
   })
 

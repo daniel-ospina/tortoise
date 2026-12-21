@@ -3300,7 +3300,7 @@ def decision_linked_goal_ids(
             "null AS oid, null AS op_id"
         ),
         (
-            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[r]->(goal) "
+            "MATCH (d)<-[:consideredIn|selectedIn]-(opt)-[r]-(goal) "
             "WHERE type(r) IN $preds "
             "AND coalesce(opt.is_operator, false) = false "
             "AND coalesce(opt.outdated, false) = false "

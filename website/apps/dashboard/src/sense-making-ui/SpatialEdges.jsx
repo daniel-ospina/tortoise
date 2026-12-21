@@ -86,6 +86,8 @@ function EdgeGlyph({ kind, mitigations, mechanism, edge }) {
   if (kind === 'ok' || kind === 'cyan') {
     if (
       edge?.edge_class === 'structural'
+      || edge?.epistemic === false
+      || (edge?.predicate && STRUCTURAL_PREDICATES.has(edge.predicate))
       || (edge?.visual_role && edge.visual_role !== 'epistemic')
     ) {
       return null

@@ -236,7 +236,7 @@ export function MapView({
   const loadSeqRef = useRef(0)
   const historySeqRef = useRef(0)
   const autoSelectedTargetRef = useRef(null)
-  const explicitGoalsViewRef = useRef(false)
+  const explicitGoalsViewRef = useRef(initialNormKind === 'goals')
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
   const prevRefreshNonceRef = useRef(refreshNonce)
@@ -287,7 +287,6 @@ export function MapView({
   useEffect(() => {
     if (resolvedGraphId !== graphId) {
       autoSelectedTargetRef.current = null
-      explicitGoalsViewRef.current = false
       setGraphId(resolvedGraphId)
     }
   }, [resolvedGraphId, graphId])
@@ -344,6 +343,7 @@ export function MapView({
       setReloadNonce((n) => n + 1)
     }
     setGraphId(nextGraphId)
+    explicitGoalsViewRef.current = initialKind === 'goals'
     if (initialKind === 'spine') {
       setMode('spine')
       setSelectedSpineId(initialId || null)
@@ -369,7 +369,6 @@ export function MapView({
       setSelectedEntityId(null)
       setSelectedModelKind(null)
     } else if (initialKind === 'goals') {
-      explicitGoalsViewRef.current = true
       setMode('goal')
       setSelectedGoalId(initialId || null)
       setSelectedSpineId(null)
