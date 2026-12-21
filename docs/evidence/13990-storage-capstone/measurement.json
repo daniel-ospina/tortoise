@@ -1,0 +1,1698 @@
+{
+  "all_passed": true,
+  "criteria": {
+    "C1": {
+      "solo": {
+        "configured_allowance_mb": 4.0,
+        "corpus_nodes_written": 401,
+        "corpus_text_bytes_measured": 40000038,
+        "corpus_text_bytes_target": 40000000,
+        "corpus_x_configured_allowance": 10.0,
+        "pass": true,
+        "record_row_count": 401,
+        "refusal_count": 0,
+        "refusal_errors": [],
+        "status": "PASS",
+        "tier_allowance_mb": 75.0,
+        "tier_scale_executed": false
+      },
+      "team": {
+        "configured_allowance_mb": 8.0,
+        "corpus_nodes_written": 801,
+        "corpus_text_bytes_measured": 80000038,
+        "corpus_text_bytes_target": 80000000,
+        "corpus_x_configured_allowance": 10.0,
+        "pass": true,
+        "record_row_count": 801,
+        "refusal_count": 0,
+        "refusal_errors": [],
+        "status": "PASS",
+        "tier_allowance_mb": 600.0,
+        "tier_scale_executed": false
+      }
+    },
+    "C10": {
+      "solo": {
+        "gap_declaration": {
+          "alpha": 1.0,
+          "beta": 1.0,
+          "degraded": "truncated_boundary",
+          "effective_n": 2.0,
+          "mean": 0.5,
+          "variance": 0.08333333333333333
+        },
+        "hub_resolved_from_record": true,
+        "hub_seed_answer": {
+          "edges": [],
+          "nodes": [
+            {
+              "content": "Capstone Hub solo",
+              "fallbackReason": "record-not-resident",
+              "id": "o_cap_solo_hub",
+              "kind": "tool",
+              "residency": "faulted-in",
+              "servedFrom": "record",
+              "status": "live",
+              "type": "object"
+            }
+          ],
+          "stats": {
+            "depth": 0,
+            "edge_count": 0,
+            "node_count": 1,
+            "residency": "faulted-in",
+            "seed_count": 1,
+            "truncated": false
+          }
+        },
+        "pass": true,
+        "seed_walk_without_hydration": {
+          "edges": [],
+          "nodes": [
+            {
+              "confidence": null,
+              "content": "capstone seed claim about the hub solo",
+              "ep_state": "absent",
+              "id": "p_cap_solo_seed",
+              "kind": "statement",
+              "status": "live",
+              "type": "point"
+            }
+          ],
+          "stats": {
+            "depth": 1,
+            "edge_count": 0,
+            "node_count": 1,
+            "seed_count": 1,
+            "truncated": false
+          }
+        },
+        "short_chain_declares_gap": true,
+        "status": "PASS"
+      },
+      "team": {
+        "gap_declaration": {
+          "alpha": 1.0,
+          "beta": 1.0,
+          "degraded": "truncated_boundary",
+          "effective_n": 2.0,
+          "mean": 0.5,
+          "variance": 0.08333333333333333
+        },
+        "hub_resolved_from_record": true,
+        "hub_seed_answer": {
+          "edges": [],
+          "nodes": [
+            {
+              "content": "Capstone Hub team",
+              "fallbackReason": "record-not-resident",
+              "id": "o_cap_team_hub",
+              "kind": "tool",
+              "residency": "faulted-in",
+              "servedFrom": "record",
+              "status": "live",
+              "type": "object"
+            }
+          ],
+          "stats": {
+            "depth": 0,
+            "edge_count": 0,
+            "node_count": 1,
+            "residency": "faulted-in",
+            "seed_count": 1,
+            "truncated": false
+          }
+        },
+        "pass": true,
+        "seed_walk_without_hydration": {
+          "edges": [],
+          "nodes": [
+            {
+              "confidence": null,
+              "content": "capstone seed claim about the hub team",
+              "ep_state": "absent",
+              "id": "p_cap_team_seed",
+              "kind": "statement",
+              "status": "live",
+              "type": "point"
+            }
+          ],
+          "stats": {
+            "depth": 1,
+            "edge_count": 0,
+            "node_count": 1,
+            "seed_count": 1,
+            "truncated": false
+          }
+        },
+        "short_chain_declares_gap": true,
+        "status": "PASS"
+      }
+    },
+    "C11": {
+      "solo": {
+        "counter_test_hydration_disabled": {
+          "declared_gap": true,
+          "gap_declaration": {
+            "alpha": null,
+            "beta": null,
+            "confidence": null,
+            "degraded": "insufficient_graph",
+            "effective_n": 0,
+            "error": "insufficient_graph: claim 'p_cap_solo_seed' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+            "mean": null,
+            "reason": "insufficient_graph: claim 'p_cap_solo_seed' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+            "residency": "not-hot",
+            "variance": null
+          },
+          "nodes": [
+            "p_cap_solo_seed"
+          ],
+          "short_chain": true,
+          "stats": {
+            "depth": 0,
+            "edge_count": 0,
+            "node_count": 1,
+            "residency": "faulted-in",
+            "seed_count": 1,
+            "truncated": false
+          },
+          "traversal_response": {
+            "edges": [],
+            "nodes": [
+              {
+                "content": "capstone seed claim about the hub solo",
+                "fallbackReason": "record-not-resident",
+                "id": "p_cap_solo_seed",
+                "kind": "statement",
+                "residency": "faulted-in",
+                "servedFrom": "record",
+                "status": "live",
+                "type": "point"
+              }
+            ],
+            "stats": {
+              "depth": 0,
+              "edge_count": 0,
+              "node_count": 1,
+              "residency": "faulted-in",
+              "seed_count": 1,
+              "truncated": false
+            }
+          }
+        },
+        "first_traversal": {
+          "complete_closure": true,
+          "edges": 3,
+          "hydrated_declared": true,
+          "nodes": 3,
+          "seconds": 0.267178
+        },
+        "no_write_back_to_record": true,
+        "pass": true,
+        "pathological_fanout": {
+          "max_neighbors_bound": 2,
+          "nodes_returned": 3,
+          "truncated_declared": true
+        },
+        "record_state_after": {
+          "journal_lines": 26,
+          "point_rows": 12,
+          "relation_rows": 179
+        },
+        "record_state_before": {
+          "journal_lines": 26,
+          "point_rows": 12,
+          "relation_rows": 179
+        },
+        "second_traversal": {
+          "is_hit_no_hydrate": true,
+          "materially_faster": true,
+          "seconds": 0.040961,
+          "speedup_ratio": 6.52
+        },
+        "status": "PASS"
+      },
+      "team": {
+        "counter_test_hydration_disabled": {
+          "declared_gap": true,
+          "gap_declaration": {
+            "alpha": null,
+            "beta": null,
+            "confidence": null,
+            "degraded": "insufficient_graph",
+            "effective_n": 0,
+            "error": "insufficient_graph: claim 'p_cap_team_seed' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+            "mean": null,
+            "reason": "insufficient_graph: claim 'p_cap_team_seed' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+            "residency": "not-hot",
+            "variance": null
+          },
+          "nodes": [
+            "p_cap_team_seed"
+          ],
+          "short_chain": true,
+          "stats": {
+            "depth": 0,
+            "edge_count": 0,
+            "node_count": 1,
+            "residency": "faulted-in",
+            "seed_count": 1,
+            "truncated": false
+          },
+          "traversal_response": {
+            "edges": [],
+            "nodes": [
+              {
+                "content": "capstone seed claim about the hub team",
+                "fallbackReason": "record-not-resident",
+                "id": "p_cap_team_seed",
+                "kind": "statement",
+                "residency": "faulted-in",
+                "servedFrom": "record",
+                "status": "live",
+                "type": "point"
+              }
+            ],
+            "stats": {
+              "depth": 0,
+              "edge_count": 0,
+              "node_count": 1,
+              "residency": "faulted-in",
+              "seed_count": 1,
+              "truncated": false
+            }
+          }
+        },
+        "first_traversal": {
+          "complete_closure": true,
+          "edges": 3,
+          "hydrated_declared": true,
+          "nodes": 3,
+          "seconds": 0.258383
+        },
+        "no_write_back_to_record": true,
+        "pass": true,
+        "pathological_fanout": {
+          "max_neighbors_bound": 2,
+          "nodes_returned": 3,
+          "truncated_declared": true
+        },
+        "record_state_after": {
+          "journal_lines": 26,
+          "point_rows": 12,
+          "relation_rows": 179
+        },
+        "record_state_before": {
+          "journal_lines": 26,
+          "point_rows": 12,
+          "relation_rows": 179
+        },
+        "second_traversal": {
+          "is_hit_no_hydrate": true,
+          "materially_faster": true,
+          "seconds": 0.038744,
+          "speedup_ratio": 6.67
+        },
+        "status": "PASS"
+      }
+    },
+    "C12": {
+      "solo": {
+        "after_14000_usd_month": 0.080004,
+        "before_14000_usd_month": 4.000004,
+        "corpus_text_bytes": 40000038,
+        "cost_model": "before #14000: searchable text corpus resident in graph only; after #14000: record holds 100% of corpus + graph holds the resident working set",
+        "cost_per_gb_searchable_text_usd_month": {
+          "after_14000_record": 0.5,
+          "after_14000_working_set_graph": 100.0,
+          "graph_complete": 100.0,
+          "postgres_complete": 0.5
+        },
+        "graph_rate_usd_per_gb_month": 100.0,
+        "pass": true,
+        "postgres_rate_usd_per_gb_month": 0.5,
+        "rates": {
+          "bytes_per_gb": 1000000000,
+          "graph_storage_usd_per_gb_month": 100.0,
+          "issue_quoted_rates": {
+            "graph_storage_usd_per_gb_month": 85.0,
+            "matches_artifact": false,
+            "postgres_storage_usd_per_gb_month": 0.3,
+            "ratio": 283.33
+          },
+          "owner_confirmed": "2026-12-18",
+          "postgres_storage_usd_per_gb_month": 0.5,
+          "ratio": 200.0,
+          "source": "product/pricing.json",
+          "tier_graph_allowance_mb": {
+            "pro": 100.0,
+            "solo": 75.0,
+            "team": 600.0
+          }
+        },
+        "ratio_graph_to_postgres": 200.0,
+        "record_holds_100pct": true,
+        "resident_share_pct": 1.5,
+        "resident_text_bytes": 600038,
+        "saved_pct": 98.0,
+        "saved_usd_month": 3.92,
+        "status": "PASS"
+      },
+      "team": {
+        "after_14000_usd_month": 0.940004,
+        "before_14000_usd_month": 8.000004,
+        "corpus_text_bytes": 80000038,
+        "cost_model": "before #14000: searchable text corpus resident in graph only; after #14000: record holds 100% of corpus + graph holds the resident working set",
+        "cost_per_gb_searchable_text_usd_month": {
+          "after_14000_record": 0.5,
+          "after_14000_working_set_graph": 100.0,
+          "graph_complete": 100.0,
+          "postgres_complete": 0.5
+        },
+        "graph_rate_usd_per_gb_month": 100.0,
+        "pass": true,
+        "postgres_rate_usd_per_gb_month": 0.5,
+        "rates": {
+          "bytes_per_gb": 1000000000,
+          "graph_storage_usd_per_gb_month": 100.0,
+          "issue_quoted_rates": {
+            "graph_storage_usd_per_gb_month": 85.0,
+            "matches_artifact": false,
+            "postgres_storage_usd_per_gb_month": 0.3,
+            "ratio": 283.33
+          },
+          "owner_confirmed": "2026-12-18",
+          "postgres_storage_usd_per_gb_month": 0.5,
+          "ratio": 200.0,
+          "source": "product/pricing.json",
+          "tier_graph_allowance_mb": {
+            "pro": 100.0,
+            "solo": 75.0,
+            "team": 600.0
+          }
+        },
+        "ratio_graph_to_postgres": 200.0,
+        "record_holds_100pct": true,
+        "resident_share_pct": 11.25,
+        "resident_text_bytes": 9000038,
+        "saved_pct": 88.25,
+        "saved_usd_month": 7.06,
+        "status": "PASS"
+      }
+    },
+    "C2": {
+      "solo": {
+        "allowance_mb_configured": 4.0,
+        "corpus_nodes": 401,
+        "corpus_text_bytes": 40000038,
+        "evicted_count": 394,
+        "fault_in_path": {
+          "dense": "not exercised (embedder off / keyword_only) \u2014 record pgvector leg is unaffected by eviction by design",
+          "hydrate": "hydrate-on-miss also armed (TORTOISE_CACHE_REHYDRATE=1) for traversal/seed misses",
+          "keyword": "Postgres record lexical leg (#14000/#15597) \u2014 appears first; graph fallback only when empty"
+        },
+        "final_resident_graph_mb": 1.0,
+        "max_resident_graph_mb": 5.0,
+        "pass": true,
+        "recall_floor": {
+          "counter_test_reproduces_degradation": true,
+          "delta_vs_complete_pp": 0.0,
+          "evicted_count": 58,
+          "fault_in_path": {
+            "dense": "not exercised (embedder off / keyword_only) \u2014 record pgvector leg is unaffected by eviction by design",
+            "hydrate": "hydrate-on-miss also armed (TORTOISE_CACHE_REHYDRATE=1) for traversal/seed misses",
+            "keyword": "Postgres record lexical leg (#14000/#15597) \u2014 appears first; graph fallback only when empty"
+          },
+          "found_deep_of_demoted_when_disabled": 0,
+          "pass": true,
+          "population": 100,
+          "preregistered_margin_pp": 5.0,
+          "query_set": 100,
+          "recall_at_3_complete_pct": 100.0,
+          "recall_at_3_windowed_fault_in_disabled_pct": 42.0,
+          "recall_at_3_windowed_fault_in_pct": 100.0,
+          "recall_does_not_hydrate_graph": true,
+          "resident_count": 42,
+          "resident_count_after_fault_in": 42,
+          "resident_share_pct": 42.0,
+          "within_preregistered_margin": true
+        },
+        "record_holds_100pct": true,
+        "record_restore": {
+          "error": null,
+          "nodes_requested": 5,
+          "nodes_written": 5,
+          "restored_ids": [
+            "p_cap13990_solo_00001",
+            "p_cap13990_solo_00002",
+            "p_cap13990_solo_00003",
+            "p_cap13990_solo_00004",
+            "p_cap13990_solo_00005"
+          ],
+          "returns_evicted_ids": true
+        },
+        "record_rows": 401,
+        "resident_text_bytes": 600038,
+        "sampled_evicted_ids": [
+          "p_cap13990_solo_00001",
+          "p_cap13990_solo_00002",
+          "p_cap13990_solo_00003",
+          "p_cap13990_solo_00004",
+          "p_cap13990_solo_00005"
+        ],
+        "status": "PASS",
+        "within_153mb_band": true,
+        "within_tier_allowance": true,
+        "working_set_band_mb": 153.0
+      },
+      "team": {
+        "allowance_mb_configured": 8.0,
+        "corpus_nodes": 801,
+        "corpus_text_bytes": 80000038,
+        "evicted_count": 710,
+        "fault_in_path": {
+          "dense": "not exercised (embedder off / keyword_only) \u2014 record pgvector leg is unaffected by eviction by design",
+          "hydrate": "hydrate-on-miss also armed (TORTOISE_CACHE_REHYDRATE=1) for traversal/seed misses",
+          "keyword": "Postgres record lexical leg (#14000/#15597) \u2014 appears first; graph fallback only when empty"
+        },
+        "final_resident_graph_mb": 10.0,
+        "max_resident_graph_mb": 12.0,
+        "pass": true,
+        "recall_floor": {
+          "counter_test_reproduces_degradation": true,
+          "delta_vs_complete_pp": 0.0,
+          "evicted_count": 122,
+          "fault_in_path": {
+            "dense": "not exercised (embedder off / keyword_only) \u2014 record pgvector leg is unaffected by eviction by design",
+            "hydrate": "hydrate-on-miss also armed (TORTOISE_CACHE_REHYDRATE=1) for traversal/seed misses",
+            "keyword": "Postgres record lexical leg (#14000/#15597) \u2014 appears first; graph fallback only when empty"
+          },
+          "found_deep_of_demoted_when_disabled": 0,
+          "pass": true,
+          "population": 200,
+          "preregistered_margin_pp": 5.0,
+          "query_set": 200,
+          "recall_at_3_complete_pct": 100.0,
+          "recall_at_3_windowed_fault_in_disabled_pct": 39.0,
+          "recall_at_3_windowed_fault_in_pct": 100.0,
+          "recall_does_not_hydrate_graph": true,
+          "resident_count": 78,
+          "resident_count_after_fault_in": 78,
+          "resident_share_pct": 39.0,
+          "within_preregistered_margin": true
+        },
+        "record_holds_100pct": true,
+        "record_restore": {
+          "error": null,
+          "nodes_requested": 5,
+          "nodes_written": 5,
+          "restored_ids": [
+            "p_cap13990_team_00001",
+            "p_cap13990_team_00002",
+            "p_cap13990_team_00003",
+            "p_cap13990_team_00004",
+            "p_cap13990_team_00005"
+          ],
+          "returns_evicted_ids": true
+        },
+        "record_rows": 801,
+        "resident_text_bytes": 9000038,
+        "sampled_evicted_ids": [
+          "p_cap13990_team_00001",
+          "p_cap13990_team_00002",
+          "p_cap13990_team_00003",
+          "p_cap13990_team_00004",
+          "p_cap13990_team_00005"
+        ],
+        "status": "PASS",
+        "within_153mb_band": true,
+        "within_tier_allowance": true,
+        "working_set_band_mb": 153.0
+      }
+    },
+    "C3": {
+      "solo": {
+        "counter_test": {
+          "A_left": true,
+          "B_survived": true,
+          "pass": true,
+          "removed": 1
+        },
+        "main": {
+          "A_survived": true,
+          "newer_unsearched_left": [
+            "p_c3new_solo_00"
+          ],
+          "pass": true,
+          "ranked": [
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_00",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_01",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_02",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_03",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_04",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_05",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_06",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_07",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_08",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_solo_09",
+              "label": "point",
+              "score": 0.01
+            }
+          ],
+          "removed": 1,
+          "report": {
+            "after_mb": 1.0,
+            "before_mb": 2.0,
+            "compacted_fulltext_labels": [],
+            "considered": 13,
+            "errors": [
+              "pass 1 [id]: EVICTED \u2014 1 node(s) removed"
+            ],
+            "freed_mb": 1.0,
+            "ok": true,
+            "passes": 1,
+            "reason": null,
+            "removed": 1,
+            "skipped_unclassified": 0,
+            "target_mb": 1.0
+          }
+        },
+        "pass": true,
+        "status": "PASS"
+      },
+      "team": {
+        "counter_test": {
+          "A_left": true,
+          "B_survived": true,
+          "pass": true,
+          "removed": 1
+        },
+        "main": {
+          "A_survived": true,
+          "newer_unsearched_left": [
+            "p_c3new_team_00"
+          ],
+          "pass": true,
+          "ranked": [
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_00",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_01",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_02",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_03",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_04",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_05",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_06",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_07",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_08",
+              "label": "point",
+              "score": 0.01
+            },
+            {
+              "booster": 1.0,
+              "heat": 0.0,
+              "node_id": "p_c3new_team_09",
+              "label": "point",
+              "score": 0.01
+            }
+          ],
+          "removed": 1,
+          "report": {
+            "after_mb": 1.0,
+            "before_mb": 2.0,
+            "compacted_fulltext_labels": [],
+            "considered": 13,
+            "errors": [
+              "pass 1 [id]: EVICTED \u2014 1 node(s) removed"
+            ],
+            "freed_mb": 1.0,
+            "ok": true,
+            "passes": 1,
+            "reason": null,
+            "removed": 1,
+            "skipped_unclassified": 0,
+            "target_mb": 1.0
+          }
+        },
+        "pass": true,
+        "status": "PASS"
+      }
+    },
+    "C4": {
+      "solo": {
+        "counter_test": {
+          "more_recent_point_beats_cold_object": true,
+          "object_evicted": true,
+          "pass": true,
+          "point_survived": true,
+          "removed": 1
+        },
+        "equal_recency": {
+          "object_survived": true,
+          "pass": true,
+          "point_evicted": true,
+          "point_lower_score_than_hubs": true,
+          "removed": 1,
+          "scores": [
+            {
+              "booster": 1.0,
+              "heat": 0.00263,
+              "node_id": "p_c4same_solo",
+              "label": "point",
+              "score": 0.01263
+            },
+            {
+              "booster": 3.0,
+              "heat": 0.00263,
+              "node_id": "src_1a295b43e6a-3d758aa89f1c",
+              "label": "source",
+              "score": 0.03789
+            },
+            {
+              "booster": 3.0,
+              "heat": 0.00263,
+              "node_id": "s_c4same_solo",
+              "label": "subject",
+              "score": 0.07577
+            },
+            {
+              "booster": 3.0,
+              "heat": 0.00263,
+              "node_id": "o_c4same_solo",
+              "label": "object",
+              "score": 0.07577
+            }
+          ],
+          "source_survived": true,
+          "subject_survived": true
+        },
+        "pass": true,
+        "status": "PASS"
+      },
+      "team": {
+        "counter_test": {
+          "more_recent_point_beats_cold_object": true,
+          "object_evicted": true,
+          "pass": true,
+          "point_survived": true,
+          "removed": 1
+        },
+        "equal_recency": {
+          "object_survived": true,
+          "pass": true,
+          "point_evicted": true,
+          "point_lower_score_than_hubs": true,
+          "removed": 1,
+          "scores": [
+            {
+              "booster": 1.0,
+              "heat": 0.00263,
+              "node_id": "p_c4same_team",
+              "label": "point",
+              "score": 0.01263
+            },
+            {
+              "booster": 3.0,
+              "heat": 0.00263,
+              "node_id": "src_1a295b64b52-0bfbe4f99afd",
+              "label": "source",
+              "score": 0.03789
+            },
+            {
+              "booster": 3.0,
+              "heat": 0.00263,
+              "node_id": "s_c4same_team",
+              "label": "subject",
+              "score": 0.07577
+            },
+            {
+              "booster": 3.0,
+              "heat": 0.00263,
+              "node_id": "o_c4same_team",
+              "label": "object",
+              "score": 0.07577
+            }
+          ],
+          "source_survived": true,
+          "subject_survived": true
+        },
+        "pass": true,
+        "status": "PASS"
+      }
+    },
+    "C5": {
+      "solo": {
+        "connectivity_partial_declared": true,
+        "keyword_partial_declared": true,
+        "pass": true,
+        "record_leg_finds_evicted_term": true,
+        "residency_declaration": "partial",
+        "response": {
+          "declared_partial": true,
+          "partiality": {
+            "connectivity": {
+              "leg": "ep-confidence",
+              "partial": true,
+              "response": {
+                "alpha": null,
+                "beta": null,
+                "confidence": null,
+                "degraded": "insufficient_graph",
+                "effective_n": 0,
+                "error": "insufficient_graph: claim 'p_cap_solo_kw' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+                "mean": null,
+                "reason": "insufficient_graph: claim 'p_cap_solo_kw' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+                "residency": "not-hot",
+                "variance": null
+              }
+            },
+            "keyword": {
+              "leg": "keyword/fts",
+              "leg_trace": [
+                {
+                  "count": 0,
+                  "degraded": true,
+                  "leg": "vector",
+                  "ran": false,
+                  "reason": "no_embedder"
+                },
+                {
+                  "count": 0,
+                  "degraded": false,
+                  "leg": "fts",
+                  "ran": true,
+                  "reason": "empty_results"
+                },
+                {
+                  "count": 0,
+                  "degraded": false,
+                  "leg": "structural",
+                  "ran": true,
+                  "reason": "empty_results"
+                },
+                {
+                  "count": 0,
+                  "degraded": true,
+                  "leg": "fallback",
+                  "ran": true,
+                  "reason": "tfidf_snapshot"
+                }
+              ],
+              "partial": true,
+              "response": {
+                "residency": "not-hot",
+                "retrieval": "keyword_only",
+                "status": "degraded"
+              }
+            }
+          },
+          "query": "capstonekeywordsolo",
+          "results": {
+            "ids": []
+          }
+        },
+        "same_query_one_response": true,
+        "status": "PASS"
+      },
+      "team": {
+        "connectivity_partial_declared": true,
+        "keyword_partial_declared": true,
+        "pass": true,
+        "record_leg_finds_evicted_term": true,
+        "residency_declaration": "partial",
+        "response": {
+          "declared_partial": true,
+          "partiality": {
+            "connectivity": {
+              "leg": "ep-confidence",
+              "partial": true,
+              "response": {
+                "alpha": null,
+                "beta": null,
+                "confidence": null,
+                "degraded": "insufficient_graph",
+                "effective_n": 0,
+                "error": "insufficient_graph: claim 'p_cap_team_kw' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+                "mean": null,
+                "reason": "insufficient_graph: claim 'p_cap_team_kw' is within 2 hop(s) of a truncated EP boundary (min_truncation_hop=0); the resident graph cannot support this claim under a partial residency declaration",
+                "residency": "not-hot",
+                "variance": null
+              }
+            },
+            "keyword": {
+              "leg": "keyword/fts",
+              "leg_trace": [
+                {
+                  "count": 0,
+                  "degraded": true,
+                  "leg": "vector",
+                  "ran": false,
+                  "reason": "no_embedder"
+                },
+                {
+                  "count": 0,
+                  "degraded": false,
+                  "leg": "fts",
+                  "ran": true,
+                  "reason": "empty_results"
+                },
+                {
+                  "count": 0,
+                  "degraded": false,
+                  "leg": "structural",
+                  "ran": true,
+                  "reason": "empty_results"
+                },
+                {
+                  "count": 0,
+                  "degraded": true,
+                  "leg": "fallback",
+                  "ran": true,
+                  "reason": "tfidf_snapshot"
+                }
+              ],
+              "partial": true,
+              "response": {
+                "residency": "not-hot",
+                "retrieval": "keyword_only",
+                "status": "degraded"
+              }
+            }
+          },
+          "query": "capstonekeywordteam",
+          "results": {
+            "ids": []
+          }
+        },
+        "same_query_one_response": true,
+        "status": "PASS"
+      }
+    },
+    "C6": {
+      "solo": {
+        "fail_closed_when_gauge_unreadable": true,
+        "gauge_unreadable_sends": 0,
+        "golden": {
+          "100": {
+            "docs_link_present": true,
+            "forbidden_absent": true,
+            "html_matches": true,
+            "subject_matches": true,
+            "text_matches": true
+          },
+          "80": {
+            "docs_link_present": true,
+            "forbidden_absent": true,
+            "html_matches": true,
+            "subject_matches": true,
+            "text_matches": true
+          }
+        },
+        "pass": true,
+        "public_docs_page": {
+          "file": "website/docs.html",
+          "storage_anchor_present": true,
+          "url": "https://premiselabs.co/tortoise/docs#storage",
+          "url_is_zero_hop_canonical": true
+        },
+        "scripted_two_week": {
+          "passes": 14,
+          "sends_100": 1,
+          "sends_80": 1,
+          "simulated_days": 14
+        },
+        "source_of_gauge": "quota.resolve_org_limits + allowance_gate.read_dimension",
+        "status": "PASS",
+        "vocabulary_guard_passed": true
+      },
+      "team": {
+        "fail_closed_when_gauge_unreadable": true,
+        "gauge_unreadable_sends": 0,
+        "golden": {
+          "100": {
+            "docs_link_present": true,
+            "forbidden_absent": true,
+            "html_matches": true,
+            "subject_matches": true,
+            "text_matches": true
+          },
+          "80": {
+            "docs_link_present": true,
+            "forbidden_absent": true,
+            "html_matches": true,
+            "subject_matches": true,
+            "text_matches": true
+          }
+        },
+        "pass": true,
+        "public_docs_page": {
+          "file": "website/docs.html",
+          "storage_anchor_present": true,
+          "url": "https://premiselabs.co/tortoise/docs#storage",
+          "url_is_zero_hop_canonical": true
+        },
+        "scripted_two_week": {
+          "passes": 14,
+          "sends_100": 1,
+          "sends_80": 1,
+          "simulated_days": 14
+        },
+        "source_of_gauge": "quota.resolve_org_limits + allowance_gate.read_dimension",
+        "status": "PASS",
+        "vocabulary_guard_passed": true
+      }
+    },
+    "C7": {
+      "solo": {
+        "arming_fixture": {
+          "cap_mb": 20.0,
+          "freed_mb": 6.0,
+          "org_sum_mb": 68.0,
+          "shrunk_from_mb": 29.0,
+          "shrunk_to_mb": 23.0
+        },
+        "drift_note": "M5's artifact was generated 2026-12-18 22:34 UTC before Option B pricing landed at 22:35 UTC, so it records 77/102/615 while product/pricing.json now publishes owner-confirmed 75/100/600. The allowance was derived from measured working sets (M5) and not tightened for margin; the <=3% Option B move is an owner decision.",
+        "m2_solo_target_recall3": {
+          "complete": 0.8833333333333333,
+          "population": "object",
+          "windowed_0.50": 0.46
+        },
+        "m5_artifact_generated_at": "2026-12-18T22:34:55Z",
+        "m5_largest_tenant_at_10pct_miss_bar_mb": {
+          "object": {
+            "per_window": {
+              "0.01": {
+                "pro": 110.1,
+                "solo": 83.1,
+                "team": 663.9
+              },
+              "0.02": {
+                "pro": 118.6,
+                "solo": 89.5,
+                "team": 714.8
+              },
+              "0.05": {
+                "pro": 148.1,
+                "solo": 111.8,
+                "team": 892.9
+              },
+              "0.10": {
+                "pro": 211.4,
+                "solo": 159.6,
+                "team": 1274.8
+              },
+              "0.20": {
+                "pro": 421.2,
+                "solo": 318.0,
+                "team": 2539.6
+              }
+            },
+            "why": "inverts mb_for_miss: the LARGEST tenant graph a tier's window still keeps at or below a miss bar. This is the '#13989 not nudged in week two' number \u2014 a tenant SIZE, not a rate. None = the bar is unreachable at any window."
+          },
+          "point": {
+            "per_window": {
+              "0.01": {
+                "pro": 145.2,
+                "solo": 109.6,
+                "team": 875.6
+              },
+              "0.02": {
+                "pro": 159.1,
+                "solo": 120.1,
+                "team": 959.5
+              },
+              "0.05": {
+                "pro": 193.9,
+                "solo": 146.4,
+                "team": 1169.4
+              },
+              "0.10": {
+                "pro": 243.5,
+                "solo": 183.8,
+                "team": 1468.2
+              },
+              "0.20": {
+                "pro": 331.7,
+                "solo": 250.4,
+                "team": 1999.9
+              }
+            },
+            "why": "inverts mb_for_miss: the LARGEST tenant graph a tier's window still keeps at or below a miss bar. This is the '#13989 not nudged in week two' number \u2014 a tenant SIZE, not a rate. None = the bar is unreachable at any window."
+          }
+        },
+        "m5_measured_windows_mb": {
+          "pro": 102,
+          "solo": 77,
+          "team": 615
+        },
+        "m5_miss_at_150mb": {
+          "object": {
+            "pro": {
+              "coverage": 0.68,
+              "fault_in_rate": 0.051817,
+              "window_mb": 102
+            },
+            "solo": {
+              "coverage": 0.513333,
+              "fault_in_rate": 0.091009,
+              "window_mb": 77
+            },
+            "team": {
+              "coverage": 1.0,
+              "fault_in_rate": 0.0,
+              "window_mb": 615
+            }
+          },
+          "point": {
+            "pro": {
+              "coverage": 0.68,
+              "fault_in_rate": 0.01349,
+              "window_mb": 102
+            },
+            "solo": {
+              "coverage": 0.513333,
+              "fault_in_rate": 0.053941,
+              "window_mb": 77
+            },
+            "team": {
+              "coverage": 1.0,
+              "fault_in_rate": 0.0,
+              "window_mb": 615
+            }
+          }
+        },
+        "pass": true,
+        "pricing_allowance_mb": {
+          "pro": 100.0,
+          "solo": 75.0,
+          "team": 600.0
+        },
+        "sources": [
+          "docs/evidence/14015-m5-miss-rate/measurement.json",
+          "docs/evidence/13989-eviction-arming/measurement.json",
+          "docs/evidence/12186-m2-windowed-quality/measurement.json"
+        ],
+        "status": "PASS"
+      },
+      "team": {
+        "arming_fixture": {
+          "cap_mb": 20.0,
+          "freed_mb": 6.0,
+          "org_sum_mb": 68.0,
+          "shrunk_from_mb": 29.0,
+          "shrunk_to_mb": 23.0
+        },
+        "drift_note": "M5's artifact was generated 2026-12-18 22:34 UTC before Option B pricing landed at 22:35 UTC, so it records 77/102/615 while product/pricing.json now publishes owner-confirmed 75/100/600. The allowance was derived from measured working sets (M5) and not tightened for margin; the <=3% Option B move is an owner decision.",
+        "m2_solo_target_recall3": {
+          "complete": 0.8833333333333333,
+          "population": "object",
+          "windowed_0.50": 0.46
+        },
+        "m5_artifact_generated_at": "2026-12-18T22:34:55Z",
+        "m5_largest_tenant_at_10pct_miss_bar_mb": {
+          "object": {
+            "per_window": {
+              "0.01": {
+                "pro": 110.1,
+                "solo": 83.1,
+                "team": 663.9
+              },
+              "0.02": {
+                "pro": 118.6,
+                "solo": 89.5,
+                "team": 714.8
+              },
+              "0.05": {
+                "pro": 148.1,
+                "solo": 111.8,
+                "team": 892.9
+              },
+              "0.10": {
+                "pro": 211.4,
+                "solo": 159.6,
+                "team": 1274.8
+              },
+              "0.20": {
+                "pro": 421.2,
+                "solo": 318.0,
+                "team": 2539.6
+              }
+            },
+            "why": "inverts mb_for_miss: the LARGEST tenant graph a tier's window still keeps at or below a miss bar. This is the '#13989 not nudged in week two' number \u2014 a tenant SIZE, not a rate. None = the bar is unreachable at any window."
+          },
+          "point": {
+            "per_window": {
+              "0.01": {
+                "pro": 145.2,
+                "solo": 109.6,
+                "team": 875.6
+              },
+              "0.02": {
+                "pro": 159.1,
+                "solo": 120.1,
+                "team": 959.5
+              },
+              "0.05": {
+                "pro": 193.9,
+                "solo": 146.4,
+                "team": 1169.4
+              },
+              "0.10": {
+                "pro": 243.5,
+                "solo": 183.8,
+                "team": 1468.2
+              },
+              "0.20": {
+                "pro": 331.7,
+                "solo": 250.4,
+                "team": 1999.9
+              }
+            },
+            "why": "inverts mb_for_miss: the LARGEST tenant graph a tier's window still keeps at or below a miss bar. This is the '#13989 not nudged in week two' number \u2014 a tenant SIZE, not a rate. None = the bar is unreachable at any window."
+          }
+        },
+        "m5_measured_windows_mb": {
+          "pro": 102,
+          "solo": 77,
+          "team": 615
+        },
+        "m5_miss_at_150mb": {
+          "object": {
+            "pro": {
+              "coverage": 0.68,
+              "fault_in_rate": 0.051817,
+              "window_mb": 102
+            },
+            "solo": {
+              "coverage": 0.513333,
+              "fault_in_rate": 0.091009,
+              "window_mb": 77
+            },
+            "team": {
+              "coverage": 1.0,
+              "fault_in_rate": 0.0,
+              "window_mb": 615
+            }
+          },
+          "point": {
+            "pro": {
+              "coverage": 0.68,
+              "fault_in_rate": 0.01349,
+              "window_mb": 102
+            },
+            "solo": {
+              "coverage": 0.513333,
+              "fault_in_rate": 0.053941,
+              "window_mb": 77
+            },
+            "team": {
+              "coverage": 1.0,
+              "fault_in_rate": 0.0,
+              "window_mb": 615
+            }
+          }
+        },
+        "pass": true,
+        "pricing_allowance_mb": {
+          "pro": 100.0,
+          "solo": 75.0,
+          "team": 600.0
+        },
+        "sources": [
+          "docs/evidence/14015-m5-miss-rate/measurement.json",
+          "docs/evidence/13989-eviction-arming/measurement.json",
+          "docs/evidence/12186-m2-windowed-quality/measurement.json"
+        ],
+        "status": "PASS"
+      }
+    },
+    "C8": {
+      "solo": {
+        "admitted_under_each": {
+          "graph-a": true,
+          "graph-b": true
+        },
+        "graph_allowances_mb": {
+          "graph-a": 2,
+          "graph-b": 5
+        },
+        "graph_b_not_refused_by_graph_a_allowance": true,
+        "org_id": "org_cap13990_c8",
+        "pass": true,
+        "pricing_scope_remains": "account (#11758); per-graph config is a builder seam, not a price unit",
+        "refused_over_graph_a_allowance": true,
+        "resolved_differ": true,
+        "status": "PASS"
+      },
+      "team": {
+        "admitted_under_each": {
+          "graph-a": true,
+          "graph-b": true
+        },
+        "graph_allowances_mb": {
+          "graph-a": 2,
+          "graph-b": 5
+        },
+        "graph_b_not_refused_by_graph_a_allowance": true,
+        "org_id": "org_cap13990_c8",
+        "pass": true,
+        "pricing_scope_remains": "account (#11758); per-graph config is a builder seam, not a price unit",
+        "refused_over_graph_a_allowance": true,
+        "resolved_differ": true,
+        "status": "PASS"
+      }
+    },
+    "C9": {
+      "solo": {
+        "live": {
+          "bm25_leg_posture": "pg_search opted in; extension absent in throwaway Postgres -> declared tsvector fallback (never silent)",
+          "bm25_measurement_source": "docs/research/2026-11-13-12298-m3-fts-leg/artifact.json (pg_search extension not installed in this throwaway Postgres; static artifact check carries the measured delta)",
+          "identifier_fixture_5_of_5": true,
+          "identifier_fixture_hits": 5,
+          "identifier_fixture_total": 5,
+          "outcomes": [
+            {
+              "hit": true,
+              "node": "p_err_4032",
+              "query": "ERR-4032"
+            },
+            {
+              "hit": true,
+              "node": "p_inv",
+              "query": "INV-2024-0091"
+            },
+            {
+              "hit": true,
+              "node": "p_abc_def",
+              "query": "abc_def"
+            },
+            {
+              "hit": true,
+              "node": "p_capstone",
+              "query": "test_7949_capstone_verdict_check"
+            },
+            {
+              "hit": true,
+              "node": "p_err_retry",
+              "query": "ERR-4032"
+            }
+          ],
+          "pg_search_fallback_declared": true,
+          "pg_search_installed_in_throwaway": false
+        },
+        "pass": true,
+        "record_leg_finds_evicted_term": true,
+        "static": {
+          "bm25_artifact": "docs/research/2026-11-13-12298-m3-fts-leg/artifact.json",
+          "bm25_bound_pt": 1.33,
+          "bm25_constant_terms_delta_pt": 1.33,
+          "bm25_mcnemar_p_two_sided": 0.34375,
+          "bm25_postgres_recall_at_3": 0.7267,
+          "bm25_shipped_recall_at_3": 0.7133,
+          "bm25_within_bound_from_artifact": true,
+          "identifier_fixture": [
+            {
+              "query": "ERR-4032",
+              "statement_bound": true,
+              "stored": "ERR-4032",
+              "underscore_preserved": null
+            },
+            {
+              "query": "INV-2024-0091",
+              "statement_bound": true,
+              "stored": "INV-2024-0091",
+              "underscore_preserved": null
+            },
+            {
+              "query": "abc_def",
+              "statement_bound": true,
+              "stored": "abc_def",
+              "underscore_preserved": true
+            },
+            {
+              "query": "test_7949_capstone_verdict_check",
+              "statement_bound": true,
+              "stored": "test_7949_capstone_verdict_check",
+              "underscore_preserved": true
+            },
+            {
+              "query": "ERR-4032",
+              "statement_bound": true,
+              "stored": "ERR-4032 retry",
+              "underscore_preserved": null
+            }
+          ],
+          "pass": true,
+          "tokenisation_win_pt": 25.0
+        },
+        "status": "PASS"
+      },
+      "team": {
+        "live": {
+          "bm25_leg_posture": "pg_search opted in; extension absent in throwaway Postgres -> declared tsvector fallback (never silent)",
+          "bm25_measurement_source": "docs/research/2026-11-13-12298-m3-fts-leg/artifact.json (pg_search extension not installed in this throwaway Postgres; static artifact check carries the measured delta)",
+          "identifier_fixture_5_of_5": true,
+          "identifier_fixture_hits": 5,
+          "identifier_fixture_total": 5,
+          "outcomes": [
+            {
+              "hit": true,
+              "node": "p_err_4032",
+              "query": "ERR-4032"
+            },
+            {
+              "hit": true,
+              "node": "p_inv",
+              "query": "INV-2024-0091"
+            },
+            {
+              "hit": true,
+              "node": "p_abc_def",
+              "query": "abc_def"
+            },
+            {
+              "hit": true,
+              "node": "p_capstone",
+              "query": "test_7949_capstone_verdict_check"
+            },
+            {
+              "hit": true,
+              "node": "p_err_retry",
+              "query": "ERR-4032"
+            }
+          ],
+          "pg_search_fallback_declared": true,
+          "pg_search_installed_in_throwaway": false
+        },
+        "pass": true,
+        "record_leg_finds_evicted_term": true,
+        "static": {
+          "bm25_artifact": "docs/research/2026-11-13-12298-m3-fts-leg/artifact.json",
+          "bm25_bound_pt": 1.33,
+          "bm25_constant_terms_delta_pt": 1.33,
+          "bm25_mcnemar_p_two_sided": 0.34375,
+          "bm25_postgres_recall_at_3": 0.7267,
+          "bm25_shipped_recall_at_3": 0.7133,
+          "bm25_within_bound_from_artifact": true,
+          "identifier_fixture": [
+            {
+              "query": "ERR-4032",
+              "statement_bound": true,
+              "stored": "ERR-4032",
+              "underscore_preserved": null
+            },
+            {
+              "query": "INV-2024-0091",
+              "statement_bound": true,
+              "stored": "INV-2024-0091",
+              "underscore_preserved": null
+            },
+            {
+              "query": "abc_def",
+              "statement_bound": true,
+              "stored": "abc_def",
+              "underscore_preserved": true
+            },
+            {
+              "query": "test_7949_capstone_verdict_check",
+              "statement_bound": true,
+              "stored": "test_7949_capstone_verdict_check",
+              "underscore_preserved": true
+            },
+            {
+              "query": "ERR-4032",
+              "statement_bound": true,
+              "stored": "ERR-4032 retry",
+              "underscore_preserved": null
+            }
+          ],
+          "pass": true,
+          "tokenisation_win_pt": 25.0
+        },
+        "status": "PASS"
+      }
+    }
+  },
+  "environment": {
+    "falkordb": "throwaway container",
+    "postgres": "throwaway container",
+    "production_touched": false
+  },
+  "generated_at": "2026-12-20T23:04:20.686974+00:00",
+  "git_head": "e7a1f5272c500c10c125dd9b153fcbca8c451481",
+  "issue": 13990,
+  "preregistration": {
+    "basis": "M2 reproducibility: recall@k moved at most 1.0 pp across three runs (docs/evidence/12186-m2-windowed-quality/measurement.json); M3 scorer error \u00b11.33 pp (#12298/#14000). 5.0 pp leaves fixture noise room and still rejects the no-fault-in degradation (88.3% -> 46.0%, -42.3 pp).",
+    "criterion": "C2",
+    "owner_ruling": "2026-12-18 comment on #13990: C2 grades against the 2026-12-17 working-set band (<= 153 MB with active eviction/replacing keeping headroom toward ~102 MB, aligned with working-set cache practice and non-ontology).",
+    "recall_at_3_margin_pp": 5.0,
+    "registered_before_measurement": true,
+    "working_set_band_mb": 153.0,
+    "working_set_headroom_target_mb": 102.0
+  },
+  "pricing": {
+    "bytes_per_gb": 1000000000,
+    "graph_storage_usd_per_gb_month": 100.0,
+    "issue_quoted_rates": {
+      "graph_storage_usd_per_gb_month": 85.0,
+      "matches_artifact": false,
+      "postgres_storage_usd_per_gb_month": 0.3,
+      "ratio": 283.33
+    },
+    "owner_confirmed": "2026-12-18",
+    "postgres_storage_usd_per_gb_month": 0.5,
+    "ratio": 200.0,
+    "source": "product/pricing.json",
+    "tier_graph_allowance_mb": {
+      "pro": 100.0,
+      "solo": 75.0,
+      "team": 600.0
+    }
+  },
+  "profile": "lane",
+  "research_mandate": {
+    "contradictions": [
+      {
+        "artifact_actual": "$100.00/GB-mo graph vs $0.50/GB-mo postgres (200.0x)",
+        "issue_text": "$85.00/GB-mo graph vs $0.30/GB-mo postgres (283x)",
+        "resolution": "quote the live artifact (owner-confirmed 2026-12-18, #16828/#16838); issue text is stale, not a reason to change the artfact",
+        "where": "C12 rate quote in issue #13990 vs product/pricing.json"
+      },
+      {
+        "detail": "153 MB was the pre-Option-B pro hard stop (102x1.5); Option B sets solo 75 / pro 100 / team 600 (stops 112.5/150/900). The lane run measures both legs under 153 MB; the tier-allowance assertion uses pricing.json.",
+        "where": "C2 literal <=153 MB band vs tier allowances"
+      },
+      {
+        "detail": "proven as a configuration seam at the gate (two limits for one account); the pricing artifact stays account-scoped and no per-graph price/unit is introduced.",
+        "where": "C8 per-graph config vs #11758 per-account scope"
+      }
+    ],
+    "external_rung": "RUNG 3 web_fetch (no rung-1/2 MCP search configured in this shell): PostgreSQL 16 \u00a712.9 Preferred Index Types for Text Search (GIN inverted index over tsvector is the preferred full-text index) and ParadeDB README (BM25 + pgvector compatibility inside Postgres); pgvector README fetched for the record dense leg. ParadeDB docs URLs /index/advanced/bm25, /index/overview and /index/advanced returned HTTP 404; the GitHub README is the primary source used instead.",
+    "read": [
+      "docs/ONTOLOGY.md (core + state-centric \u00a72; Source \u00a74.6; \u00a78)",
+      "docs/architecture/STORAGE-ARCHITECTURE.md \u00a72.0/\u00a78/\u00a715",
+      "docs/architecture/SEARCH-ARCHITECTURE.md \u00a77/\u00a79/\u00a79.1/\u00a79.2",
+      "product/pricing.json",
+      "docs/evidence/12186-m2-windowed-quality/",
+      "docs/research/2026-11-13-12298-m3-fts-leg/",
+      "docs/evidence/13989-eviction-arming/",
+      "docs/evidence/14000-postgres-keyword-cost/",
+      "docs/evidence/14015-m5-miss-rate/"
+    ]
+  },
+  "scale": {
+    "configured_allowance_mb": {
+      "solo": 4.0,
+      "team": 8.0
+    },
+    "reason": "lane profile uses C8 per-graph configured allowances so the 10x corpus is practical; writing at ~1.5 MB/s through the guarded Cypher door makes a literal 6 GB team corpus ~1 hour.",
+    "tier_allowance_mb": {
+      "pro": 100.0,
+      "solo": 75.0,
+      "team": 600.0
+    },
+    "tier_scale_executed": false
+  },
+  "title": "Storage capstone C1-C12 scripted E2E acceptance",
+  "verdicts": [
+    {
+      "criterion": "C1",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C2",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C3",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C4",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C5",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C6",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C7",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C8",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C9",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C10",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C11",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    },
+    {
+      "criterion": "C12",
+      "note": "",
+      "solo": "PASS",
+      "team": "PASS"
+    }
+  ]
+}
