@@ -60019,6 +60019,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         ts = (prev.get("queued_at")
               if isinstance(prev, dict)
               and isinstance(prev.get("queued_at"), str) else None)
+        if not ts and isinstance(rec.get("queued_at"), str):
+            ts = rec["queued_at"]
         rec["queued_at"] = ts or datetime.now(UTC).isoformat()
         return rec
     analysis_issues: list[dict] = []
@@ -60284,9 +60286,10 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 # cohort cap): keep the queue untouched and skip the per-issue
                 # GitHub fetches that would only be deferred again.
                 for _p in analysis_pending:
-                    _retry_pending[(_p["repo"], _p["number"])] = {
-                        "repo": _p["repo"], "number": _p["number"],
-                        "attempts": int(_p.get("attempts") or 0)}
+                    _retry_pending[(_p["repo"], _p["number"])] = (
+                        _with_queued_at({
+                            "repo": _p["repo"], "number": _p["number"],
+                            "attempts": int(_p.get("attempts") or 0)}, _p))
             else:
                 # Retry deferred issues individually by number (no 500-item
                 # cap loss and no raw bodies in state, #3998).
@@ -60337,7 +60340,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 # Only deferred entries were attempted: keep/advance their
                 # retry state even when nothing needs extraction this run.
                 totals["analysis_pending"] = [
-                    _retry_pending[k] for k in sorted(_retry_pending)]
+                    _with_queued_at(_retry_pending[k], _prev_pending.get(k))
+                    for k in sorted(_retry_pending)]
         if analysis_issues:
             _seen_analysis: set[tuple[str, object]] = set()
             _deduped_analysis: list[dict] = []
@@ -60436,6 +60440,9 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                                 {"repo": _p["repo"], "number": _p["number"],
                                  "attempts": int(_p.get("attempts") or 0)},
                                 _p))
+                for _key, _rec in list(_new_pending.items()):
+                    _new_pending[_key] = _with_queued_at(
+                        _rec, _prev_pending.get(_key))
                 totals["analysis_pending"] = [
                     _new_pending[k] for k in sorted(_new_pending)]
             else:

@@ -808,6 +808,10 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
         sdk.close()
     cursor = tc.get("/v1/onboarding/state").json()["onboarding"]
     assert cursor.get("github_index_cursor", {}).get("acme/repo1"), cursor
+    queued_before = {
+        p["number"]: p["queued_at"]
+        for p in (cursor.get("github_issues_analysis_pending") or [])}
+    assert 1 in queued_before, cursor
 
     # 2. Enabled but exhausted budget: same cursor/sync guarantee, 0 LLM calls.
     transport.issues_by_repo["acme/repo1"] = [
@@ -839,6 +843,10 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
     assert fetch_calls == [], "a budget-0 run must not fetch pending issues"
     state2 = tc.get("/v1/onboarding/state").json()["onboarding"]
     assert state2.get("github_index_cursor", {}).get("acme/repo1"), state2
+    pending2 = {
+        p["number"]: p
+        for p in (state2.get("github_issues_analysis_pending") or [])}
+    assert pending2[1]["queued_at"] == queued_before[1], state2
     assert any(
         p.get("repo") == "acme/repo1" and p.get("number") == 2
         for p in (state2.get("github_issues_analysis_pending") or [])), state2
@@ -1106,3 +1114,22 @@ def test_format_redacts_header_fields_and_zero_cap_is_fail_closed():
     assert secret not in doc
     assert gi._remaining_tokens(None, {"max_extraction_tokens": 0}) == 0
     assert gi._remaining_tokens(None, {"max_extraction_tokens": None}) == 0
+
+
+def test_hash_write_silent_noop_is_reported_as_failure(
+        impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    issue = _issue(1)
+    monkeypatch.setattr(sdk, "update_knowledge", lambda *a, **k: {})
+    res = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert res["issues_analyzed"] == 0, res
+    assert res["issues_failed"] == 1, res
+    assert any("issueAnalysisHash" in e for e in res["errors"]), res
+    assert res["pending_issues"] == [{
+        "repo": "acme/repo1", "number": 1, "url": issue["html_url"],
+        "failed": True}], res

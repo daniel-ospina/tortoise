@@ -647,8 +647,10 @@ def _record_analysis_hash(sdk: Any, url: str, hash_value: str, at_iso: str) -> b
     if not callable(updater):
         return False
     try:
-        updater(url, issueAnalysisHash=hash_value, issueAnalysisAt=at_iso)
-        return True
+        result = updater(
+            url, issueAnalysisHash=hash_value, issueAnalysisAt=at_iso)
+        return (isinstance(result, dict)
+                and result.get("issueAnalysisHash") == hash_value)
     except Exception:
         logger.warning(
             "issue analysis hash record failed for %s", url, exc_info=True)
