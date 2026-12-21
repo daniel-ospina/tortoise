@@ -4218,7 +4218,20 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # silent-drop class, same PREFIX-not-a-file list reasoning as the entry above.
              # Pinned by
              # tests/test_14691_noise_evidence.py::test_a_bundle_only_diff_selects_this_suite.
-             "docs/evidence/14691-noise-validation/")
+             "docs/evidence/14691-noise-validation/",
+             # #13990: `tools/capstone_13990_verify.py` is the C1-C12 storage capstone
+             # harness and `docs/evidence/13990-storage-capstone/` is the artifact it
+             # grades; both are `tools/`/`docs/` paths swallowed by
+             # `NON_PYTHON_PREFIXES`. MEASURED before this entry (select() in-process):
+             # `select(["tools/capstone_13990_verify.py"])` and
+             # `select(["docs/evidence/13990-storage-capstone/measurement.json"])` both
+             # returned `surfaces=[]` with `test_13990_storage_capstone.py` ABSENT, so a
+             # follow-up that weakened the throwaway-store guard or re-cut a measured
+             # number in the artifact merged with its pins unrun (the
+             # #1349/#3332/#3616 silent-drop class). Pinned by
+             # tests/test_ci_selection.py::test_13990_storage_capstone_tool_and_evidence_select_core.
+             "tools/capstone_13990_verify.py",
+             "docs/evidence/13990-storage-capstone/")
 NON_PYTHON_PREFIXES = (
     "docs/", "website/", "product/", "legal/", "growth/", "engineering/",
     "finance-accounting/", "menu-bar/", "ux/", "data/", "operations/",
