@@ -3387,9 +3387,15 @@ limits.
    so editing `first_failure_ts` can delay a restart but never make one happen
    earlier than `SUSTAINED_DOWN_MINUTES` after the issue was created. A gap
    longer than `STALE_RESET_MINUTES` on an open, non-reopened incident is a
-   delayed probe cadence and **preserves** the window (#10739); only a
-   human-reopened issue (`reopen_ts` acks the transition once) or an unknown
-   `last_down_ts` resets it to now. The
+   delayed probe cadence and **preserves** the window (#10739); a
+   human-reopened issue (`reopen_ts` acks the transition once), an unknown
+   `last_down_ts`, or an unusable server-side `created_at` (fail closed) resets
+   it to now. A recovery run clears `down_runs`, `last_down_ts` and `reopen_ts`
+   in the body before closing (write-then-act) so a failed close leaves a stale
+   clock disarmed, while `first_failure_ts` is preserved because the
+   availability record derives a closed incident's outage start and day bucket
+   from it; the `down_runs` reset means one failing probe after a recovery
+   cannot satisfy the escalation run leg. The
    watchdog only ever adopts/mutates an issue authored by the GitHub Actions
    bot (`author:app/github-actions`) whose title is an **exact** match and whose
    body carries the watchdog marker line; a look-alike from any other account —
@@ -3430,7 +3436,7 @@ velocity and involve a human when the cap is hit).
 | `RESTART_COOLDOWN_MINUTES` | 20 | Minimum gap between automated restarts |
 | `MAX_RESTARTS_PER_HOUR` | 2 | Rolling-hour cap. On the next failure the watchdog **stops restarting** and comments/pages asking for a human (paged at most every `CAP_RENOTIFY_MINUTES`, default 60 — the same text can still reappear in routine comments every `COMMENT_THROTTLE_MINUTES`). Set it to **`0` to disable automated restarts entirely** (an operator kill switch: alerting continues, nothing restarts) |
 | `COMMENT_THROTTLE_MINUTES` | 15 | Routine “still down” comments are throttled; the body count still increments every run |
-| `STALE_RESET_MINUTES` | 45 | If no failing run has been seen for this long, an open **non-reopened** incident is treated as a delayed probe cadence: the sustained WINDOW is **preserved** so scheduler delays cannot disable self-heal (#10739). The window restarts only for a human-reopened issue (`reopen_ts` acks it once) or an unknown `last_down_ts`; the restart ledger is always **preserved** |
+| `STALE_RESET_MINUTES` | 45 | If no failing run has been seen for this long, an open **non-reopened** incident is treated as a delayed probe cadence: the sustained WINDOW is **preserved** so scheduler delays cannot disable self-heal (#10739). The window restarts for a human-reopened issue (`reopen_ts` acks it once), an unknown `last_down_ts`, or an unusable `created_at` (fail closed); the restart ledger is always **preserved** |
 | `CONTROL_URL` | `https://www.google.com/generate_204` | Runner-side egress control (see below) |
 
 Override them in the `env:` block of `availability-watchdog.yml`. The watchdog
@@ -3563,8 +3569,9 @@ the wall-clock leg is likewise deferred to the run leg, and the page carries
 The restart leg now also preserves its sustained clock across a
 **delayed cadence** (#10739) — a gap >`STALE_RESET_MINUTES` on an open,
 non-reopened incident no longer resets it — while still resetting on an
-explicit reopen or an unknown `last_down_ts` so a stale or reopened incident
-cannot authorise a restart before `SUSTAINED_DOWN_MINUTES` of observed failure.
+explicit reopen, an unknown `last_down_ts`, or an unusable `created_at` (fail
+closed) so a stale or reopened incident cannot authorise a restart before
+`SUSTAINED_DOWN_MINUTES` of observed failure.
 The **run leg** is what stops the anchor from paging a long-lived incident on
 its *first* observed failing tick: both legs stay required.
 
@@ -3949,8 +3956,14 @@ tracked as **#5798**.
   larger than `STALE_RESET_MINUTES` (default 45) on an open, non-reopened
   incident is a **delayed cadence**: the sustained window is **preserved**
   (#10739) without clearing the restart ledger. The window resets to `now`
-  only for a human-reopened issue (`state_reason=reopened`, acked once via
-  `reopen_ts`) or an unknown `last_down_ts`. The **escalation** leg does not
+  for a human-reopened issue (`state_reason=reopened`, acked once via
+  `reopen_ts`), an unknown `last_down_ts`, or an unusable server-side
+  `created_at` (fail closed). A recovery run clears `down_runs`, `last_down_ts`
+  and `reopen_ts` before closing (write-then-act) so a failed close cannot leave
+  a stale clock; `first_failure_ts` is preserved for the availability record
+  and the `down_runs` reset means one failing probe after a recovery cannot
+  page. The
+  **escalation** leg does not
   rest on that clock: its wall-clock anchor is the same server-side
   `created_at`, and a **future** `first_failure_ts` is untrustworthy and defers
   to the `ESCALATE_MIN_RUNS` run leg — so neither a delayed cadence nor a

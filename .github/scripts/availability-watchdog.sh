@@ -194,9 +194,15 @@
 #   than STALE_RESET_MINUTES is a delayed probe cadence when the incident stayed
 #   open and was not reopened: the sustained clock is PRESERVED so scheduler
 #   delays cannot make the restart window unsatisfiable (#10739). The clock is
-#   reset to `now` only on an explicit recovery transition (a human reopened a
-#   recovered incident, acknowledged once via `reopen_ts`) or when the previous
-#   failing run is UNKNOWN (`last_down_ts=0`). The restart ledger is FAIL-CLOSED:
+#   reset to `now` on an explicit recovery transition (a human reopened a
+#   recovered incident, acknowledged once via `reopen_ts`), when the previous
+#   failing run is UNKNOWN (`last_down_ts=0`), or when the server-side
+#   `created_at` is absent/unparseable (fail closed). A recovery run clears
+#   `down_runs`, `last_down_ts` and `reopen_ts` BEFORE closing the issue
+#   (write-then-act) so a failed close cannot leave a stale clock armed and one
+#   failing probe after a recovery cannot satisfy the escalation run leg;
+#   `first_failure_ts` is PRESERVED because the availability record reads a
+#   closed incident's `first_failure_ts` as the outage start. The restart ledger is FAIL-CLOSED:
 #   a `restarts=` value that is present but not fully parseable refuses to act
 #   rather than silently dropping an entry (dropping could only WEAKEN the
 #   cooldown/cap).
@@ -407,8 +413,9 @@ CAP_RENOTIFY_MINUTES="${CAP_RENOTIFY_MINUTES:-60}"
 # A gap larger than this between failing runs means the probe cadence slipped.
 # On an OPEN, non-reopened incident that is a delayed scheduler cadence, NOT a
 # fresh incident: the sustained clock is PRESERVED so GitHub-run delays cannot
-# disable the restart leg forever (#10739). The clock resets only on an explicit
-# recovery transition (a reopened issue) or an UNKNOWN prior run.
+# disable the restart leg forever (#10739). The clock resets on an explicit
+# recovery transition (a reopened issue), an UNKNOWN prior run, or an unusable
+# server-side created_at (fail closed).
 STALE_RESET_MINUTES="${STALE_RESET_MINUTES:-45}"
 EVIDENCE_MAX_CHARS="${EVIDENCE_MAX_CHARS:-4000}"
 FLY_APP="${FLY_APP:-tortoise-y4mjjq}"
@@ -1223,14 +1230,8 @@ comment_issue() { # <n> <body> -> 0 ok / 1 failed
   return 0
 }
 
-close_issue() { # <n> [body] -> 0 ok / 1 failed
-  local payload
-  if [ -n "${2:-}" ]; then
-    payload="$(jq -n --arg b "$(redact_text "$2")" '{state:"closed", body:$b}')"
-  else
-    payload='{"state":"closed"}'
-  fi
-  if ! printf '%s' "$payload" | gh api "repos/${REPO}/issues/$1" --method PATCH --input - >/dev/null 2>&1; then
+close_issue() { # <n> -> 0 ok / 1 failed
+  if ! printf '%s' '{"state":"closed"}' | gh api "repos/${REPO}/issues/$1" --method PATCH --input - >/dev/null 2>&1; then
     warn "close failed on #$1"
     return 1
   fi
@@ -2194,20 +2195,27 @@ main() {
           exit 1
         fi
         parse_state "$body_loop"
-        # STAMP THE RECOVERY INTO THE BODY BEFORE THE CLOSE (write-then-act):
-        # clear a consumed reopen marker so a later human reopen resets again,
-        # AND reset the sustained window / counter / last failing run so a close
-        # PATCH that fails leaves an OPEN incident that can never authorise an
-        # instant restart on the next delayed DOWN run (the STALE_RESET re-arm
-        # #10739 removed). Without this a failed close after recovery kept the
-        # old first_failure_ts/down_runs and the preserved-clock branch would
-        # restart production on the first failing probe of the next outage.
+        # STAMP THE RECOVERY CONTINUITY BREAK BEFORE THE CLOSE (write-then-act):
+        # clear the consumed reopen marker (so a later human reopen resets
+        # again), the observed-run counter, and last_down_ts. With last_down_ts=0
+        # a close PATCH that FAILS leaves an OPEN incident whose prior run is
+        # UNKNOWN, so the next delayed DOWN run resets its clock instead of
+        # restarting off the old one; resetting down_runs=0 keeps the escalation
+        # run leg closed (one failing probe after a recovery must not page).
+        # The `@` placeholder keeps the sed replacement from ending in a
+        # backreference followed by a digit (undefined on BSD sed).
+        # first_failure_ts is PRESERVED: availability-record reads a CLOSED
+        # incident's first_failure_ts as the outage start (closed_at -
+        # first_failure_ts) and buckets the incident's day by it, so stamping it
+        # to `now` here would falsify every recovered incident.
         local close_body_loop=""
         close_body_loop="$(printf '%s' "$body_loop" | sed -E \
-          -e 's/(<!-- watchdog-state[^>]*first_failure_ts=)[0-9]+/\1'"$now"'/' \
-          -e 's/(<!-- watchdog-state[^>]*down_runs=)[0-9]+/\1'"0"'/' \
-          -e 's/(<!-- watchdog-state[^>]*last_down_ts=)[0-9]+/\1'"0"'/' \
-          -e 's/(<!-- watchdog-state[^>]*reopen_ts=)[0-9]+/\1'"0"'/')"
+          -e 's/(<!-- watchdog-state[^>]*down_runs=)[0-9]+/\1@/' \
+          -e 's/(<!-- watchdog-state[^>]*last_down_ts=)[0-9]+/\1@/' \
+          -e 's/(<!-- watchdog-state[^>]*reopen_ts=)[0-9]+/\1@/' \
+          -e 's/down_runs=@/down_runs=0/' \
+          -e 's/last_down_ts=@/last_down_ts=0/' \
+          -e 's/reopen_ts=@/reopen_ts=0/')"
         if ! update_issue_body "$n_loop" "$close_body_loop"; then
           fail "could not record the recovery of #${n_loop} — failing the run; a stale open incident can authorise a restart later"
           exit 1
