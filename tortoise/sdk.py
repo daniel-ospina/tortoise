@@ -1229,7 +1229,9 @@ INGEST_PROMOTION_POLICIES = ("gated", "auto")
 # Provider priority when MULTIPLE keys are set (first configured wins — the
 # deploy-time decision is which key is present; a key is only ever sent to the
 # provider that issued it, #329). Mirrors ingest._PROVIDERS; venice is LAST (#8133).
-_SESSION_LLM_PROVIDER_PRIORITY = ("openrouter", "deepseek", "openai", "gemini", "venice")
+_SESSION_LLM_PROVIDER_PRIORITY = (
+    "fireworks", "together", "openrouter", "deepseek", "openai",
+    "gemini", "venice")
 
 # Default model per provider when TORTOISE_SESSION_LLM_MODEL is unset — a
 # deploy-time product decision; cheap-tier defaults matching analyze.py
@@ -1244,6 +1246,10 @@ _SESSION_LLM_PROVIDER_PRIORITY = ("openrouter", "deepseek", "openai", "gemini", 
 # "deepseek-v4-pro"]. Re-check there before changing an id; OpenAICompatModel
 # also warns at call time when the served id diverges from the one requested.
 _SESSION_LLM_DEFAULT_MODELS = {
+    # Western zero-retention lanes (#16265); verify the live slugs against each
+    # provider's GET /models before cutover (mirrors the v2 adapter defaults).
+    "fireworks": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "together": "deepseek-ai/DeepSeek-V4.1-Flash",
     "openrouter": "deepseek/deepseek-chat",
     "deepseek": "deepseek-flash",
     "openai": "gpt-4o-mini",

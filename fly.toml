@@ -419,6 +419,15 @@ kill_timeout = 30
   # reported as `denied` instead of `absent_by_design` — wasted round trips and a
   # report that misnames the reason — with no gate turning red.
   TORTOISE_ACL_LAYER = "off"
+  # ── #16265 Western zero-retention failover — strict ZDR on OpenRouter ─────
+  # Non-secret, versioned config declared `fly-toml-env` in
+  # .github/scripts/fly-managed-secrets.txt. `TORTOISE_OPENROUTER_ZDR` forces
+  # provider.zdr + data_collection=deny; the routing JSON restricts the
+  # OpenRouter tertiary lane to Western zero-retention providers with no
+  # fallbacks. Fireworks and Together are primary/secondary and never receive
+  # the OpenRouter `provider` block.
+  TORTOISE_OPENROUTER_ZDR = "1"
+  TORTOISE_OPENROUTER_PROVIDER_ROUTING = '{"only":["Fireworks","Together","Baseten","DeepInfra"],"allow_fallbacks":false}'
   FASTAPI_INTERNAL_KEY = ""  # Set via fly secrets
   # #1081/#985: only the Fly-proxied hosted deployment may trust forwarded
   # headers — Fly-Client-IP for per-IP limiters (#1081) and

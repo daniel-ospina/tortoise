@@ -174,14 +174,17 @@ services:
       # daemon's REAL provider registries (the same key set as
       # `tortoise.ingest._PROVIDERS` / `model_adapters._PROVIDER_KEY_ENV`):
       # OPENROUTER_API_KEY → DEEPSEEK_API_KEY → OPENAI_API_KEY → GEMINI_API_KEY
-      # → VENICE_API_KEY, then local Ollama (`OLLAMA_HOST`, e.g.
-      # http://ollama:11434 for the optional `--profile ollama` sidecar).
+      # → VENICE_API_KEY → FIREWORKS_API_KEY → TOGETHER_API_KEY, then local
+      # Ollama (`OLLAMA_HOST`, e.g. http://ollama:11434 for the optional
+      # `--profile ollama` sidecar).
       # See docs/quickstart-selfhosted.md (A3).
       OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
       DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
       OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
       GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
       VENICE_API_KEY: "${VENICE_API_KEY:-}"
+      FIREWORKS_API_KEY: "${FIREWORKS_API_KEY:-}"
+      TOGETHER_API_KEY: "${TOGETHER_API_KEY:-}"
       OLLAMA_HOST: "${OLLAMA_HOST:-}"
       # ── #16913: the decision seam (all empty/off by default) — forwarded so
       # `.env` reaches the container; the hosted default stays jev-latest. For

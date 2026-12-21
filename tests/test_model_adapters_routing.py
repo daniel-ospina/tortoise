@@ -34,6 +34,8 @@ def _clean_env(monkeypatch):
     _reset_failover_cooldown()
     for k in ("TORTOISE_EXTRACTOR_PROVIDER", "DEEPSEEK_API_KEY",
               "OPENROUTER_API_KEY", "VENICE_API_KEY",
+              "FIREWORKS_API_KEY", "TOGETHER_API_KEY",
+              "TORTOISE_FIREWORKS_MODEL", "TORTOISE_TOGETHER_MODEL",
               "TORTOISE_EXTRACT_MODEL",
               "TORTOISE_EXTRACTOR_FAILOVER_COOLDOWN",
               "TORTOISE_ASK_MODEL", "TORTOISE_ASK_PROVIDER"):
