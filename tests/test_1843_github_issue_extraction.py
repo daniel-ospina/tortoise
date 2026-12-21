@@ -536,6 +536,27 @@ def test_points_quota_gate_halts_analysis_fail_closed(impact_sdk, monkeypatch):
         "MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
 
 
+def test_failed_analysis_is_requeued_not_dropped(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 5_000_000}))
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+
+    def _boom(self, *, system, user, max_tokens=None):
+        raise RuntimeError("provider outage")
+
+    monkeypatch.setattr(sdk_mod._V2SessionMock, "complete", _boom)
+    issue = _issue(1)
+    res = gi.extract_issue_batch(
+        sdk, [issue], repo="acme/repo1", org_id=org_id, limits={})
+    assert res["issues_analyzed"] == 0, res
+    assert res["issues_failed"] == 1, res
+    assert res["pending_issues"] == [{
+        "repo": "acme/repo1", "number": 1, "url": issue["html_url"],
+        "failed": True}], res
+
+
 # ── 4. Hosted API settings validation + /v1/index/github integration ──────
 
 def _provision_hosted(db_path: str, org_id: str) -> None:
@@ -710,6 +731,14 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
         "github_issues_analysis_window_days": 90,
     })
     assert r.status_code == 200, r.text
+    fetch_calls: list[tuple[str, int]] = []
+    
+    async def _spy_fetch(self, repo, number, *, on_progress=None):
+        fetch_calls.append((repo, number))
+        return await orig_fetch(self, repo, number, on_progress=on_progress)
+
+    orig_fetch = GitHubIndexer.fetch_issue
+    monkeypatch.setattr(GitHubIndexer, "fetch_issue", _spy_fetch)
     post2 = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
     assert post2.status_code == 200, post2.text
     body2 = _poll_job(hosted, post2.json()["job_id"])
@@ -717,6 +746,7 @@ def test_hosted_index_disabled_and_budget_halt_keep_sync_and_cursor(
     assert body2["issues_analyzed"] == 0, body2
     assert body2["issues_pending_budget"] == 1, body2
     assert body2["analysis_tokens_used"] == 0, body2
+    assert fetch_calls == [], "a budget-0 run must not fetch pending issues"
     state2 = tc.get("/v1/onboarding/state").json()["onboarding"]
     assert state2.get("github_index_cursor", {}).get("acme/repo1"), state2
     assert any(
@@ -787,6 +817,36 @@ def test_pending_queue_drops_gone_issue_and_retries_by_number(
     assert body["status"] == "completed", body
     state = tc.get("/v1/onboarding/state").json()["onboarding"]
     assert state.get("github_issues_analysis_pending") == [], state
+
+
+def test_pending_fetch_failure_is_retained(hosted, monkeypatch):
+    tc = hosted.tc
+    _mock_github(monkeypatch, [])
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({hosted.org_id: 5_000_000}))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setenv("TORTOISE_VET", "0")
+    monkeypatch.setenv("TORTOISE_VALUE_GATE", "0")
+    _install_doc_model(monkeypatch, DOC_PAYLOAD)
+    from tortoise.hosted_api import _update_onboarding_state
+    _update_onboarding_state(
+        hosted.org_id, _echo=False,
+        github_issues_analysis_pending=[
+            {"repo": "acme/repo1", "number": 7, "attempts": 0}])
+
+    async def _fail_fetch(self, repo, number, *, on_progress=None):
+        raise RuntimeError("rate limited")
+
+    monkeypatch.setattr(GitHubIndexer, "fetch_issue", _fail_fetch)
+    post = tc.post("/v1/index/github", json={"org": "acme", "repo": "repo1"})
+    assert post.status_code == 200, post.text
+    body = _poll_job(hosted, post.json()["job_id"])
+    assert body["status"] == "completed", body
+    state = tc.get("/v1/onboarding/state").json()["onboarding"]
+    pending = state.get("github_issues_analysis_pending") or []
+    assert pending == [{
+        "repo": "acme/repo1", "number": 7, "attempts": 1}], state
 
 
 def test_hosted_index_extracts_with_budget_and_skips_unchanged(

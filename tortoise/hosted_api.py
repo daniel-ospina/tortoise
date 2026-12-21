@@ -60141,48 +60141,70 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         # #1843 (Slice 2a): optional issue impact analysis runs AFTER the
         # deterministic sync (which is never gated by extraction tokens) and
         # never fails the walk or drops its cursor.
+        _analysis_limits: dict = {}
+        if analysis_enabled:
+            try:
+                _analysis_limits = await _resolve_org_limits_off_loop(org_id)
+            except Exception as _lim_exc:
+                _logger.warning(
+                    "issue analysis limits resolve failed (team=%s): %s",
+                    org_id, _lim_exc)
+                _analysis_limits = {}
         _retry_pending: dict[tuple[str, int], dict] = {}
         _MAX_PENDING_ATTEMPTS = 3
         if analysis_enabled and analysis_pending:
-            # Retry deferred issues individually by number (no 500-item cap
-            # loss and no raw bodies in state, #3998).
-            for _p in analysis_pending:
-                _pending_repo = _p["repo"]
-                _pending_num = _p["number"]
-                if not _is_safe_full_repo_name(_pending_repo):
-                    _logger.warning(
-                        "dropping invalid pending analysis repo %r (team=%s)",
-                        _pending_repo, org_id)
-                    continue
-                try:
-                    _raw_item = await indexer.fetch_issue(
-                        _pending_repo, _pending_num, on_progress=_beat)
-                except Exception as _fetch_exc:
-                    _attempts = int(_p.get("attempts") or 0) + 1
-                    if _attempts >= _MAX_PENDING_ATTEMPTS:
+            from tortoise.indexer.github_impact import analysis_preflight
+            _can_spend, _pre_quota_hit, _analysis_limits, _ = (
+                analysis_preflight(
+                    org_sdk, org_id=org_id, limits=_analysis_limits))
+            if _pre_quota_hit:
+                totals["quota_hit"] = True
+            if not _can_spend:
+                # Nothing can be spent this run (budget 0 / no key / points or
+                # cohort cap): keep the queue untouched and skip the per-issue
+                # GitHub fetches that would only be deferred again.
+                for _p in analysis_pending:
+                    _retry_pending[(_p["repo"], _p["number"])] = {
+                        "repo": _p["repo"], "number": _p["number"],
+                        "attempts": int(_p.get("attempts") or 0)}
+            else:
+                # Retry deferred issues individually by number (no 500-item
+                # cap loss and no raw bodies in state, #3998).
+                for _p in analysis_pending:
+                    _pending_repo = _p["repo"]
+                    _pending_num = _p["number"]
+                    if not _is_safe_full_repo_name(_pending_repo):
                         _logger.warning(
-                            "dropping pending analysis issue %s#%s after %d "
-                            "fetch failures (team=%s): %s",
+                            "dropping invalid pending analysis repo %r "
+                            "(team=%s)", _pending_repo, org_id)
+                        continue
+                    try:
+                        _raw_item = await indexer.fetch_issue(
+                            _pending_repo, _pending_num, on_progress=_beat)
+                    except Exception as _fetch_exc:
+                        # Transient/auth/rate-limit failures keep the entry:
+                        # the walk cursor has moved past it, so dropping it
+                        # loses the analysis forever.
+                        _attempts = min(
+                            int(_p.get("attempts") or 0) + 1, 99)
+                        _retry_pending[(_pending_repo, _pending_num)] = {
+                            "repo": _pending_repo, "number": _pending_num,
+                            "attempts": _attempts}
+                        _logger.warning(
+                            "pending analysis issue fetch failed for %s#%s "
+                            "(attempt %d, team=%s): %s",
                             _pending_repo, _pending_num, _attempts, org_id,
                             _fetch_exc)
                         continue
-                    _retry_pending[(_pending_repo, _pending_num)] = {
-                        "repo": _pending_repo, "number": _pending_num,
-                        "attempts": _attempts}
-                    _logger.warning(
-                        "pending analysis issue fetch failed for %s#%s "
-                        "(attempt %d, team=%s): %s",
-                        _pending_repo, _pending_num, _attempts, org_id,
-                        _fetch_exc)
-                    continue
-                if _raw_item is None:
-                    _logger.warning(
-                        "dropping pending analysis issue %s#%s (gone on GitHub, "
-                        "team=%s)", _pending_repo, _pending_num, org_id)
-                    continue
-                if isinstance(_raw_item, dict):
-                    analysis_issues.append({
-                        "repo": _pending_repo, "issue": _raw_item})
+                    if _raw_item is None:
+                        _logger.warning(
+                            "dropping pending analysis issue %s#%s (gone on "
+                            "GitHub, team=%s)", _pending_repo, _pending_num,
+                            org_id)
+                        continue
+                    if isinstance(_raw_item, dict):
+                        analysis_issues.append({
+                            "repo": _pending_repo, "issue": _raw_item})
             if not analysis_issues:
                 # Only deferred entries were attempted: keep/advance their
                 # retry state even when nothing needs extraction this run.
@@ -60200,15 +60222,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 _seen_analysis.add(_key)
                 _deduped_analysis.append(_entry)
             analysis_issues = _deduped_analysis
-            limits: dict = {}
-            if analysis_enabled:
-                try:
-                    limits = await _resolve_org_limits_off_loop(org_id)
-                except Exception as _lim_exc:
-                    _logger.warning(
-                        "issue analysis limits resolve failed (team=%s): %s",
-                        org_id, _lim_exc)
-                    limits = {}
+            limits = _analysis_limits
             try:
                 from tortoise.indexer.github_impact import extract_issue_batch
                 _analysis = await _run_off_loop(
@@ -60295,6 +60309,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 _seen_fail: dict[tuple[str, int], dict] = {}
                 for _p in analysis_pending:
                     _seen_fail[(_p["repo"], _p["number"])] = _p
+                _seen_fail.update(_retry_pending)
                 for _entry in analysis_issues:
                     _iss = _entry.get("issue") if isinstance(_entry, dict) else None
                     if not isinstance(_iss, dict):

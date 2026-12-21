@@ -608,6 +608,87 @@ def _record_analysis_hash(sdk: Any, url: str, hash_value: str, at_iso: str) -> N
             "issue analysis hash record failed for %s", url, exc_info=True)
 
 
+def _resolve_points_and_limits(
+        resolved_org: str | None,
+        limits: Mapping | None) -> tuple[dict | None, dict]:
+    """Return ``(points_limits, limits)`` for the quota gates.
+
+    Fail-closed on a resolver fault for a configured org (carry ``org_id``
+    with no limit keys so ``enforce_org_limit`` refuses); an absent org record
+    is a lookup miss with no configured cap to enforce.
+    """
+    points_limits: dict | None = None
+    out_limits: dict = dict(limits or {})
+    if limits and "max_points" in limits:
+        points_limits = dict(limits)
+    elif resolved_org:
+        try:
+            from tortoise.quota import resolve_org_limits
+            resolved = resolve_org_limits(resolved_org)
+            points_limits = resolved
+            if not out_limits:
+                out_limits = resolved
+        except Exception as _lim_exc:
+            from tortoise.quota import OrgNotFoundError
+            if not isinstance(_lim_exc, OrgNotFoundError):
+                logger.warning(
+                    "issue analysis limits resolve failed (org=%s); points "
+                    "quota will fail closed", resolved_org, exc_info=True)
+                points_limits = {"org_id": resolved_org}
+                if not out_limits:
+                    out_limits = {"org_id": resolved_org}
+    return points_limits, out_limits
+
+
+def analysis_preflight(
+    sdk: Any, *, org_id: str | None = None, limits: Mapping | None = None,
+    model_override: Any = None,
+) -> tuple[bool, bool, dict, dict | None]:
+    """Cheap pre-flight mirroring the gates extract_issue_batch enforces.
+
+    Returns ``(can_run, quota_hit, limits, points_limits)``. The hosted
+    pending-retry path uses it so a run that cannot spend anything (budget 0,
+    no extractor key, points cap, cohort cap) skips the per-issue GitHub
+    fetches that would only be deferred again.
+    """
+    resolved_org = org_id or (limits or {}).get("org_id")
+    if isinstance(resolved_org, str):
+        resolved_org = resolved_org.strip() or None
+    points_limits, out_limits = _resolve_points_and_limits(
+        resolved_org, limits)
+    if sdk is None or not hasattr(sdk, "_extract_session_v2"):
+        return False, False, out_limits, points_limits
+    if not _extractor_available(model_override):
+        return False, False, out_limits, points_limits
+    remaining = _remaining_tokens(resolved_org, out_limits)
+    if remaining is not None and remaining <= 0:
+        return False, False, out_limits, points_limits
+    if points_limits is not None:
+        try:
+            enforce_org_limit(points_limits, "points", sdk=sdk)
+        except QuotaExceededError:
+            return False, True, out_limits, points_limits
+        except QuotaCheckError:
+            logger.warning(
+                "issue analysis points quota check failed (org=%s); failing "
+                "closed", resolved_org)
+            return False, False, out_limits, points_limits
+    if resolved_org:
+        try:
+            from tortoise.cohort_cost import enforce_cohort_cost_cap
+            enforce_cohort_cost_cap({
+                "org_id": resolved_org, **dict(out_limits or {})})
+        except QuotaExceededError:
+            return False, True, out_limits, points_limits
+        except Exception:
+            # Cohort resolution/cap faults fail CLOSED: defer rather than
+            # spend past an unverified spend ceiling.
+            logger.warning("issue analysis cohort cost cap check failed",
+                           exc_info=True)
+            return False, False, out_limits, points_limits
+    return True, False, out_limits, points_limits
+
+
 def extract_issue_batch(
     *args: Any,
     sdk: Any = None,
@@ -719,77 +800,14 @@ def extract_issue_batch(
     if not enabled:
         _defer_all()
         return result
-    if sdk is None or not hasattr(sdk, "_extract_session_v2"):
+    can_run, quota_hit, limits, points_limits = analysis_preflight(
+        sdk, org_id=resolved_org, limits=limits,
+        model_override=model_override)
+    if quota_hit:
+        result["quota_hit"] = True
+    if not can_run:
         _defer_all()
         return result
-    if not _extractor_available(model_override):
-        _defer_all()
-        return result
-
-    points_limits: dict | None = None
-    if limits and "max_points" in limits:
-        points_limits = dict(limits)
-    elif resolved_org:
-        try:
-            from tortoise.quota import resolve_org_limits
-            _resolved_limits = resolve_org_limits(resolved_org)
-            points_limits = _resolved_limits
-            if not limits:
-                limits = _resolved_limits
-        except Exception as _lim_exc:
-            from tortoise.quota import OrgNotFoundError
-            if isinstance(_lim_exc, OrgNotFoundError):
-                # Absent org record = no configured cap to enforce (same
-                # lookup-miss posture as the allowance carry).
-                points_limits = None
-            else:
-                logger.warning(
-                    "issue analysis limits resolve failed (org=%s); points "
-                    "quota will fail closed", resolved_org, exc_info=True)
-                # Carry the org id with no limit keys so enforce_org_limit
-                # reaches its missing-key fail-closed arm instead of skipping.
-                points_limits = {"org_id": resolved_org}
-                if not limits:
-                    limits = {"org_id": resolved_org}
-
-    remaining = _remaining_tokens(resolved_org, limits)
-    if remaining is not None and remaining <= 0:
-        _defer_all()
-        return result
-
-    # #1844/#1911: the document-mode extraction mints non-episodic :Point
-    # nodes, so re-add the points gate the deterministic sync deliberately
-    # does not carry.
-    if points_limits is not None:
-        try:
-            enforce_org_limit(points_limits, "points", sdk=sdk)
-        except QuotaExceededError:
-            result["quota_hit"] = True
-            _defer_all()
-            return result
-        except QuotaCheckError:
-            logger.warning(
-                "issue analysis points quota check failed (org=%s); failing "
-                "closed", resolved_org)
-            _defer_all()
-            return result
-
-    if resolved_org:
-        try:
-            from tortoise.cohort_cost import enforce_cohort_cost_cap
-            enforce_cohort_cost_cap({
-                "org_id": resolved_org, **(dict(limits or {}))})
-        except QuotaExceededError:
-            result["quota_hit"] = True
-            _defer_all()
-            return result
-        except Exception:
-            # Cohort resolution/cap faults fail CLOSED: defer rather than
-            # spend past an unverified spend ceiling.
-            logger.warning("issue analysis cohort cost cap check failed",
-                           exc_info=True)
-            _defer_all()
-            return result
 
     try:
         from tortoise.extractor_v2 import build_master_list
