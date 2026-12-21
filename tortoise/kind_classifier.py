@@ -225,9 +225,9 @@ class KindClassifier:
 
         spec = compile_kind_index_spec(installed_namespaces=installed_namespaces)
         if encoder is None:
-            in_process = (
-                embed_seam.resolve_backing() == embed_seam.BACKING_INPROCESS)
-            if in_process:
+            is_external = (
+                embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL)
+            if not is_external:
                 from tortoise.embeddings import EmbeddingModel
                 if EmbeddingModel.get() is None:
                     # Embedder down NOW: the persisted npz (real-embedder dims)
@@ -246,9 +246,9 @@ class KindClassifier:
             idx = ki.KindIndex.load(spec)
             if idx is not None:
                 return idx
-            if in_process:
+            if not is_external:
                 return ki.KindIndex.build(spec, persist=True)
-            # External/worker backing: build without persisting so a degraded
+            # External backing: build without persisting so a degraded
             # build (remote encoder unavailable) never overwrites a good npz.
             idx = ki.KindIndex.build(spec, persist=False)
             if idx.degraded:

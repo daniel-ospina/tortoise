@@ -2856,7 +2856,7 @@ def _encode(texts: list[str]) -> tuple[np.ndarray, bool]:
     """
     if not texts:
         return np.zeros((0, 0)), False
-    if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+    if embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL:
         try:
             vecs = embed_seam.encode_read_texts(
                 texts, timeout_s=embed_seam.resolve_timeout_s())
@@ -2999,7 +2999,7 @@ def search_points(
     # TORTOISE_EMBEDDING_MODEL_REQUIRED=1 it would raise the #5275 refusal for a
     # caller that never wanted the dense leg.
     dense_vecs = None
-    if not force_sparse and embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+    if not force_sparse and embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL:
         try:
             vecs = embed_seam.encode_read_texts([query, *texts])
             if (vecs is not None and len(vecs) == len(texts) + 1

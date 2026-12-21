@@ -872,7 +872,7 @@ def build_snapshot(proj) -> dict | None:
     if len(points) <= MAX_NEURAL_SNAPSHOT_POINTS and not _SKIP_NEURAL_SNAPSHOT.get():
         try:
             from tortoise import embed_seam
-            if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+            if embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL:
                 import numpy as np
                 vecs = embed_seam.encode_read_texts(
                     texts, timeout_s=embed_seam.resolve_timeout_s())
@@ -938,7 +938,7 @@ def _encode_query(query: str, snap: dict):
     """
     if snap.get("model_id") and not _SKIP_NEURAL_SNAPSHOT.get():
         from tortoise import embed_seam
-        if embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+        if embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL:
             try:
                 import numpy as np
                 budget = embed_seam.resolve_query_embed_budget_s()

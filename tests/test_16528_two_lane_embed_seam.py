@@ -2294,3 +2294,70 @@ def test_fallback_snapshot_encode_query_respects_tighter_query_budget(
     assert np.allclose(qv, [1.0, 0.0])
     assert seen["max_wait_s"] is not None
     assert seen["max_wait_s"] <= 0.01
+
+
+def test_worker_backing_keeps_local_fallback_while_external_forbids_it(
+        monkeypatch):
+    """#17024: only BACKING_EXTERNAL bypasses local EmbeddingModel.get();
+    BACKING_WORKER keeps the #16154 R4 local fallback path."""
+    from tortoise import fallback_snapshot as fs
+    from tortoise.projection.entities import PUBLISHABLE_PAYLOAD_LABELS
+
+    label = sorted(PUBLISHABLE_PAYLOAD_LABELS)[0]
+
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    class _Graph:
+        def query(self, cypher, **kwargs):
+            if "count(n)" in cypher:
+                return _Result([[1]])
+            return _Result([[
+                "p1", "alpha", "Point", "active", False,
+                "", False, "", "", [label],
+            ]])
+
+    class _Proj:
+        g = _Graph()
+
+    local_calls: list[list[str]] = []
+
+    class _FakeLocalModel:
+        model_id = "local-test-model"
+
+        def encode(self, texts, show_progress_bar=False):
+            local_calls.append(list(texts))
+            return np.array([[1.0, 2.0] for _ in texts], dtype=np.float32)
+
+    monkeypatch.setattr("tortoise.embeddings.ensure_embed_threads", lambda: None)
+    monkeypatch.setattr(embed_seam, "encode_read_texts", lambda texts, **kw: None)
+
+    # Under BACKING_WORKER, both build_snapshot and _encode fall back to local.
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_WORKER)
+    monkeypatch.setattr(
+        embeddings.EmbeddingModel, "get",
+        classmethod(lambda cls, load_timeout=None: _FakeLocalModel()))
+
+    snap = fs.build_snapshot(_Proj())
+    assert snap is not None
+    assert snap["model_id"] == "local-test-model"
+    assert np.allclose(snap["doc_vecs"], [[1.0, 2.0]])
+    assert len(local_calls) == 1
+
+    vecs, degraded = embeddings._encode(["beta"])
+    assert degraded is False
+    assert np.allclose(vecs, [[1.0, 2.0]])
+    assert len(local_calls) == 2
+
+    # Under BACKING_EXTERNAL, neither site may call EmbeddingModel.get().
+    monkeypatch.setenv(embed_seam.ENV_BACKING, embed_seam.BACKING_EXTERNAL)
+    _forbid_local_model(monkeypatch)
+
+    ext_snap = fs.build_snapshot(_Proj())
+    assert ext_snap is not None
+    assert ext_snap["model_id"] is None
+
+    ext_vecs, ext_degraded = embeddings._encode(["beta"])
+    assert ext_degraded is True
+    assert ext_vecs.shape[0] == 1

@@ -233,7 +233,7 @@ class _DefaultEncoder:
         self._last_vectorizer = None
         if self._force_degraded:
             pass
-        elif embed_seam.resolve_backing() != embed_seam.BACKING_INPROCESS:
+        elif embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL:
             try:
                 timeout_s = (
                     embed_seam.resolve_timeout_s()
