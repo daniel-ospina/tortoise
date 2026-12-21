@@ -60006,9 +60006,21 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         _attempts = _p.get("attempts")
         total_attempts = (_attempts if type(_attempts) is int and _attempts >= 0
                           else 0)
-        totals["analysis_pending"].append(
-            {"repo": _repo, "number": _num, "attempts": total_attempts})
+        _queued_at = _p.get("queued_at")
+        totals["analysis_pending"].append({
+            "repo": _repo, "number": _num, "attempts": total_attempts,
+            "queued_at": (_queued_at if isinstance(_queued_at, str)
+                          and _queued_at else datetime.now(UTC).isoformat())})
     analysis_pending = list(totals["analysis_pending"])
+    _prev_pending = {
+        (_p["repo"], _p["number"]): _p for _p in analysis_pending}
+
+    def _with_queued_at(rec: dict, prev: dict | None = None) -> dict:
+        ts = (prev.get("queued_at")
+              if isinstance(prev, dict)
+              and isinstance(prev.get("queued_at"), str) else None)
+        rec["queued_at"] = ts or datetime.now(UTC).isoformat()
+        return rec
     analysis_issues: list[dict] = []
     analysis_completed = False
     analysis_enabled, analysis_window_mode, analysis_window_days = (
@@ -60044,7 +60056,8 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                 continue
             _by_key.setdefault(
                 (_repo, _num),
-                {"repo": _repo, "number": _num, "attempts": 0})
+                _with_queued_at({"repo": _repo, "number": _num,
+                                 "attempts": 0}))
         totals["analysis_pending"] = [
             _by_key[k] for k in sorted(_by_key)]
     # #4709: the terminal status is DECIDED in the walk try/except and WRITTEN
@@ -60243,9 +60256,11 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                                 _pending_repo, _pending_num, _attempts,
                                 org_id)
                             continue
-                        _retry_pending[(_pending_repo, _pending_num)] = {
-                            "repo": _pending_repo, "number": _pending_num,
-                            "attempts": _attempts}
+                        _retry_pending[(_pending_repo, _pending_num)] = (
+                            _with_queued_at({
+                                "repo": _pending_repo,
+                                "number": _pending_num,
+                                "attempts": _attempts}, _p))
                         _logger.warning(
                             "pending analysis issue fetch failed for %s#%s "
                             "(attempt %d, team=%s): %s",
@@ -60347,20 +60362,23 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                                 "attempts (team=%s)", _repo, _num,
                                 _attempts, org_id)
                             continue
-                        _new_pending[_key] = {
+                        _new_pending[_key] = _with_queued_at({
                             "repo": _repo, "number": _num,
-                            "attempts": _attempts}
+                            "attempts": _attempts}, _prev_pending.get(_key))
                     else:
-                        _new_pending[_key] = {
+                        _new_pending[_key] = _with_queued_at({
                             "repo": _repo, "number": _num,
-                            "attempts": int(_prev_attempts.get(_key, 0))}
+                            "attempts": int(_prev_attempts.get(_key, 0))},
+                            _prev_pending.get(_key))
                 _new_pending.update(_retry_pending)
                 if not analysis_enabled:
                     for _p in analysis_pending:
                         _new_pending.setdefault(
                             (_p["repo"], _p["number"]),
-                            {"repo": _p["repo"], "number": _p["number"],
-                             "attempts": int(_p.get("attempts") or 0)})
+                            _with_queued_at(
+                                {"repo": _p["repo"], "number": _p["number"],
+                                 "attempts": int(_p.get("attempts") or 0)},
+                                _p))
                 totals["analysis_pending"] = [
                     _new_pending[k] for k in sorted(_new_pending)]
             else:
@@ -60384,8 +60402,10 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
                     _key = (_repo, _num)
                     _seen_fail.setdefault(
                         _key,
-                        {"repo": _repo, "number": _num,
-                         "attempts": int(_prev_attempts.get(_key, 0))})
+                        _with_queued_at(
+                            {"repo": _repo, "number": _num,
+                             "attempts": int(_prev_attempts.get(_key, 0))},
+                            _prev_pending.get(_key)))
                 totals["analysis_pending"] = [
                     _seen_fail[k] for k in sorted(_seen_fail)]
             _job(issues_analyzed=totals["issues_analyzed"],
@@ -60569,20 +60589,24 @@ def _index_state_updates(cursors: dict, totals: dict) -> dict:
     ``github_indexed_at`` is stamped in the SAME branch (#1894 parity:
     "last time indexing ran and made progress").
     """
+    _now_iso = datetime.now(UTC).isoformat()
     _pending_out = []
     for _p in (totals.get("analysis_pending") or []):
         if (isinstance(_p, dict) and _is_safe_full_repo_name(_p.get("repo"))
                 and type(_p.get("number")) is int
                 and 1 <= _p["number"] <= 10_000_000):
+            _qa = _p.get("queued_at")
             _pending_out.append({
                 "repo": _p["repo"], "number": _p["number"],
-                "attempts": int(_p.get("attempts") or 0)})
+                "attempts": int(_p.get("attempts") or 0),
+                "queued_at": _qa if isinstance(_qa, str) and _qa else _now_iso})
+    _pending_out.sort(key=lambda p: (p["queued_at"], p["repo"], p["number"]))
     if len(_pending_out) > _MAX_ANALYSIS_PENDING:
+        _drop = len(_pending_out) - _MAX_ANALYSIS_PENDING
         _logger.warning(
             "dropping %d oldest deferred analysis entries (cap=%d)",
-            len(_pending_out) - _MAX_ANALYSIS_PENDING,
-            _MAX_ANALYSIS_PENDING)
-        _pending_out = _pending_out[:_MAX_ANALYSIS_PENDING]
+            _drop, _MAX_ANALYSIS_PENDING)
+        _pending_out = _pending_out[_drop:]
     updates: dict = {"github_index_cursor": cursors,
                      "github_issues_analysis_pending": _pending_out}
     if totals["repos_processed"] > 0:

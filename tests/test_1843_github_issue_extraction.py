@@ -915,8 +915,8 @@ def test_pending_fetch_failure_is_retained(hosted, monkeypatch):
     assert body["status"] == "completed", body
     state = tc.get("/v1/onboarding/state").json()["onboarding"]
     pending = state.get("github_issues_analysis_pending") or []
-    assert pending == [{
-        "repo": "acme/repo1", "number": 7, "attempts": 1}], state
+    assert [(p["repo"], p["number"], p["attempts"]) for p in pending] == [
+        ("acme/repo1", 7, 1)], state
 
 
 def test_hosted_index_extracts_with_budget_and_skips_unchanged(
@@ -971,8 +971,11 @@ def test_pending_queue_persistence_is_bounded(monkeypatch):
     totals = {
         "repos_processed": 0,
         "analysis_pending": [
-            {"repo": "acme/repo1", "number": n, "attempts": 0}
+            {"repo": "acme/repo1", "number": n, "attempts": 0,
+             "queued_at": f"2026-01-0{n}T00:00:00+00:00"}
             for n in (1, 2, 3)],
     }
     out = ha._index_state_updates({}, totals)
-    assert len(out["github_issues_analysis_pending"]) == 2
+    kept = out["github_issues_analysis_pending"]
+    assert len(kept) == 2
+    assert [p["number"] for p in kept] == [2, 3]
