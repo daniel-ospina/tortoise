@@ -164,7 +164,7 @@
 #     <!-- watchdog-state kind=… first_failure_ts=… down_runs=… \
 #          last_down_ts=… last_comment_ts=… cap_notified_ts=… \
 #          ledger_state=… ledger_src=… escalate_state=… escalate_ts=… \
-#          page_ok_ts=… restarts=ts,ts -->
+#          page_ok_ts=… reopen_ts=… restarts=ts,ts -->
 #   The field list is declared ONCE, in STATE_FIELDS, and a harness test asserts
 #   it both ways plus the ORDER rule (`restarts` last: its parser captures the
 #   remaining `[^>]*` tail). The two prose declarations here and in the runbook
@@ -188,21 +188,23 @@
 #   adopted, patched or closed — it is treated as "no incident" and a fresh
 #   machine issue is filed.
 #   The body is HUMAN-EDITABLE, so every parsed value is bounded/validated
-#   (to_int), a stale clock (no failing run within STALE_RESET_MINUTES)
-#   restarts the sustained window instead of trusting it, and the sustained
-#   window is additionally CLAMPED to the issue's server-side `created_at`
-#   (immutable, not body-editable) so no body edit can authorise a restart
-#   before the incident has actually existed that long. The restart ledger is
-#   FAIL-CLOSED: a `restarts=` value that is present but not fully parseable
-#   refuses to act rather than silently dropping an entry (dropping could only
-#   WEAKEN the cooldown/cap).
+#   (to_int), and the sustained window is CLAMPED to the issue's server-side
+#   `created_at` (immutable, not body-editable) so no body edit can authorise a
+#   restart before the incident has actually existed that long. A gap larger
+#   than STALE_RESET_MINUTES is a delayed probe cadence when the incident stayed
+#   open and was not reopened: the sustained clock is PRESERVED so scheduler
+#   delays cannot make the restart window unsatisfiable (#10739). The clock is
+#   reset to `now` only on an explicit recovery transition (a human reopened a
+#   recovered incident, acknowledged once via `reopen_ts`) or when the previous
+#   failing run is UNKNOWN (`last_down_ts=0`). The restart ledger is FAIL-CLOSED:
+#   a `restarts=` value that is present but not fully parseable refuses to act
+#   rather than silently dropping an entry (dropping could only WEAKEN the
+#   cooldown/cap).
 #   The ESCALATION leg's own wall-clock gate anchors on that same server-side
-#   `created_at` (STATE_ESCALATE_ANCHOR_TS), NOT on the resettable
-#   first_failure_ts: the stale-clock reset sets first_failure_ts to `now`,
-#   which would make a >STALE_RESET_MINUTES-cadence incident's window
-#   unsatisfiable forever (the exact #3887 failure), and a body-forged future
-#   first_failure_ts would mute the pager. A future anchor is untrustworthy and
-#   defers to the run leg. The restart leg's anchor is unchanged.
+#   `created_at` (STATE_ESCALATE_ANCHOR_TS), NOT on first_failure_ts: a
+#   body-forged future first_failure_ts would mute the pager. A future anchor is
+#   untrustworthy and defers to the run leg. The restart leg keeps the
+#   created_at clamp and preserves its clock across delayed cadences (#10739).
 #
 # SAFETY PROPERTIES
 #   * No token is ever hard-coded; the Fly token comes from a repository
@@ -402,12 +404,11 @@ RESTART_COOLDOWN_MINUTES="${RESTART_COOLDOWN_MINUTES:-20}"
 MAX_RESTARTS_PER_HOUR="${MAX_RESTARTS_PER_HOUR:-2}"
 COMMENT_THROTTLE_MINUTES="${COMMENT_THROTTLE_MINUTES:-15}"
 CAP_RENOTIFY_MINUTES="${CAP_RENOTIFY_MINUTES:-60}"
-# A failing run must have been seen within this window for the sustained clock
-# to be trusted; otherwise the clock is reset to now (a stale incident — e.g.
-# one a human reopened after recovery — must not restart production instantly).
-# It must be well ABOVE the 5-min cadence: GitHub delays/drops scheduled runs
-# under load, and a reset also re-arms the sustained window, so a value near the
-# cadence would re-arm the window on every run (see the stale branch in main).
+# A gap larger than this between failing runs means the probe cadence slipped.
+# On an OPEN, non-reopened incident that is a delayed scheduler cadence, NOT a
+# fresh incident: the sustained clock is PRESERVED so GitHub-run delays cannot
+# disable the restart leg forever (#10739). The clock resets only on an explicit
+# recovery transition (a reopened issue) or an UNKNOWN prior run.
 STALE_RESET_MINUTES="${STALE_RESET_MINUTES:-45}"
 EVIDENCE_MAX_CHARS="${EVIDENCE_MAX_CHARS:-4000}"
 FLY_APP="${FLY_APP:-tortoise-y4mjjq}"
@@ -492,7 +493,7 @@ WATCHDOG_NOW_EPOCH="${WATCHDOG_NOW_EPOCH:-}"
 # NO parity assertion, and it had already drifted: both prose declarations
 # omitted `ledger_state=`/`ledger_src=` — so a parity test is the fix, not a
 # fifth copy.
-STATE_FIELDS="kind first_failure_ts down_runs last_down_ts last_comment_ts cap_notified_ts ledger_state ledger_src escalate_state escalate_ts page_ok_ts restarts"
+STATE_FIELDS="kind first_failure_ts down_runs last_down_ts last_comment_ts cap_notified_ts ledger_state ledger_src escalate_state escalate_ts page_ok_ts reopen_ts restarts"
 
 # A body-only marker for machine incidents. `in:title "…"` is an
 # order-insensitive AND of loose terms (NOT an exact phrase), and this PUBLIC
@@ -1159,6 +1160,7 @@ get_issue_body() { # <n> -> the body, or __ERR__ when the read failed
   # survive anyway. The file is truncated FIRST so a failed re-read can never
   # leave a stale anchor behind.
   : > "$RUN_TMP/issue.created_at"
+  : > "$RUN_TMP/issue.state_reason"
   if ! out="$(gh api "repos/${REPO}/issues/$1" 2>"$RUN_TMP/body.err")"; then
     warn "could not read the body of #$1: $(scrub_output "$(cat "$RUN_TMP/body.err" 2>/dev/null || true)" 200)"
     printf '__ERR__'
@@ -1170,6 +1172,7 @@ get_issue_body() { # <n> -> the body, or __ERR__ when the read failed
     return 0
   fi
   printf '%s' "$out" | jq -r '.created_at // ""' > "$RUN_TMP/issue.created_at" 2>/dev/null || : > "$RUN_TMP/issue.created_at"
+  printf '%s' "$out" | jq -r '.state_reason // ""' > "$RUN_TMP/issue.state_reason" 2>/dev/null || : > "$RUN_TMP/issue.state_reason"
   printf '%s' "$body"
 }
 
@@ -1220,8 +1223,14 @@ comment_issue() { # <n> <body> -> 0 ok / 1 failed
   return 0
 }
 
-close_issue() { # <n> -> 0 ok / 1 failed
-  if ! printf '%s' '{"state":"closed"}' | gh api "repos/${REPO}/issues/$1" --method PATCH --input - >/dev/null 2>&1; then
+close_issue() { # <n> [body] -> 0 ok / 1 failed
+  local payload
+  if [ -n "${2:-}" ]; then
+    payload="$(jq -n --arg b "$(redact_text "$2")" '{state:"closed", body:$b}')"
+  else
+    payload='{"state":"closed"}'
+  fi
+  if ! printf '%s' "$payload" | gh api "repos/${REPO}/issues/$1" --method PATCH --input - >/dev/null 2>&1; then
     warn "close failed on #$1"
     return 1
   fi
@@ -1433,6 +1442,11 @@ STATE_CAP_NOTIFIED_TS="0"
 STATE_ESCALATE_TS="0"
 STATE_ESCALATE_STATE=""
 STATE_PAGE_OK_TS="0"
+# Epoch when the current reopened transition was acknowledged and the sustained
+# clock reset. 0 means no reopen transition has been consumed (or an explicit
+# recovery close cleared it). Keeps the persistent `state_reason=reopened` from
+# resetting the clock on every subsequent run of the same incident (#10739).
+STATE_REOPEN_TS="0"
 # Set at the human-page sites when the send was CONFIRMED delivered. Drives
 # both the same-run double-page guard and the persisted `page_ok_ts`.
 HUMAN_PAGED_THIS_RUN="0"
@@ -1486,6 +1500,8 @@ parse_state() { # <body>
   case "$STATE_ESCALATE_STATE" in pending|sent|failed) : ;; *) STATE_ESCALATE_STATE="" ;; esac
   STATE_PAGE_OK_TS="$(to_int "$(printf '%s' "$body" \
     | sed -n 's/.*watchdog-state[^>]*page_ok_ts=\([0-9][0-9]*\).*/\1/p' | head -1 || true)" "0")"
+  STATE_REOPEN_TS="$(to_int "$(printf '%s' "$body" \
+    | sed -n 's/.*watchdog-state[^>]*reopen_ts=\([0-9][0-9]*\).*/\1/p' | head -1 || true)" "0")"
   STATE_RESTARTS=""
   STATE_RESTARTS_INVALID="0"
   STATE_RESTARTS_RAW=""
@@ -1584,6 +1600,9 @@ parse_state() { # <body>
   if [ "$STATE_LAST_COMMENT_TS" -gt "$cnow" ]; then STATE_LAST_COMMENT_TS="0"; fi
   if [ "$STATE_CAP_NOTIFIED_TS" -gt "$cnow" ]; then STATE_CAP_NOTIFIED_TS="0"; fi
   if [ "$STATE_PAGE_OK_TS" -gt "$cnow" ]; then STATE_PAGE_OK_TS="0"; fi
+  # A future reopen marker is untrusted and must not suppress the reset for a
+  # real reopened transition: treat it as never acknowledged.
+  if [ "$STATE_REOPEN_TS" -gt "$cnow" ]; then STATE_REOPEN_TS="0"; fi
   # The escalation stamp is gated on its OUTCOME, which closes the window where
   # a run dies between writing the attempt marker and recording what happened.
   # `pending`/`failed` (or an absent state) means "we do not know whether a
@@ -1650,10 +1669,10 @@ recent_restart_ledger() { # <marker> <now> <exact-title> [exclude-issue]
   # the parse and restore it (round 4, P2-7): the round-4 retry runs while the
   # CURRENT incident's state is live, so clobbering it here would fabricate a
   # sustained window (and a sentinel) from the previous incident's body.
-  local sff sdr sld slc scn sls slsrc ses sest spok
+  local sff sdr sld slc scn sls slsrc ses sest spok srts
   sff="$STATE_FIRST_FAILURE_TS"; sdr="$STATE_DOWN_RUNS"; sld="$STATE_LAST_DOWN_TS"
   slc="$STATE_LAST_COMMENT_TS"; scn="$STATE_CAP_NOTIFIED_TS"
-  sls="$STATE_LEDGER_STATE"; slsrc="$STATE_LEDGER_SRC"
+  sls="$STATE_LEDGER_STATE"; slsrc="$STATE_LEDGER_SRC"; srts="$STATE_REOPEN_TS"
   # #3887: the escalation triple is CURRENT-incident state too, and omitting it
   # here let a SOURCE incident's confirmed-page stamps bleed into the caller —
   # `decide_escalation` then returned `remind`/`wait_page_quiet` off the PREVIOUS
@@ -1664,7 +1683,7 @@ recent_restart_ledger() { # <marker> <now> <exact-title> [exclude-issue]
   parse_state "$body"
   STATE_FIRST_FAILURE_TS="$sff"; STATE_DOWN_RUNS="$sdr"; STATE_LAST_DOWN_TS="$sld"
   STATE_LAST_COMMENT_TS="$slc"; STATE_CAP_NOTIFIED_TS="$scn"
-  STATE_LEDGER_STATE="$sls"; STATE_LEDGER_SRC="$slsrc"
+  STATE_LEDGER_STATE="$sls"; STATE_LEDGER_SRC="$slsrc"; STATE_REOPEN_TS="$srts"
   STATE_ESCALATE_STATE="$ses"; STATE_ESCALATE_TS="$sest"; STATE_PAGE_OK_TS="$spok"
   # Keep only the stamps still inside the rolling hour. decide_restart re-checks
   # the window; this just keeps the carried body small and the semantics plain.
@@ -1683,12 +1702,12 @@ recent_restart_ledger() { # <marker> <now> <exact-title> [exclude-issue]
 # 1 = still corrupt / unreadable (the caller must keep failing closed).
 reseed_ledger_from_source() { # <source-issue>
   local src="$1" body now kept ts
-  local sff sdr sld slc scn sls slsrc ses sest spok
+  local sff sdr sld slc scn sls slsrc ses sest spok srts
   body="$(get_issue_body "$src")"
   if [ "$body" = "__ERR__" ]; then return 1; fi
   sff="$STATE_FIRST_FAILURE_TS"; sdr="$STATE_DOWN_RUNS"; sld="$STATE_LAST_DOWN_TS"
   slc="$STATE_LAST_COMMENT_TS"; scn="$STATE_CAP_NOTIFIED_TS"
-  sls="$STATE_LEDGER_STATE"; slsrc="$STATE_LEDGER_SRC"
+  sls="$STATE_LEDGER_STATE"; slsrc="$STATE_LEDGER_SRC"; srts="$STATE_REOPEN_TS"
   # #3887: same snapshot rule as recent_restart_ledger — this runs mid-run on a
   # repeat DOWN run, so a bleed here would overwrite the CURRENT incident's
   # escalation state immediately before the final body write.
@@ -1696,7 +1715,7 @@ reseed_ledger_from_source() { # <source-issue>
   parse_state "$body"
   STATE_FIRST_FAILURE_TS="$sff"; STATE_DOWN_RUNS="$sdr"; STATE_LAST_DOWN_TS="$sld"
   STATE_LAST_COMMENT_TS="$slc"; STATE_CAP_NOTIFIED_TS="$scn"
-  STATE_LEDGER_STATE="$sls"; STATE_LEDGER_SRC="$slsrc"
+  STATE_LEDGER_STATE="$sls"; STATE_LEDGER_SRC="$slsrc"; STATE_REOPEN_TS="$srts"
   STATE_ESCALATE_STATE="$ses"; STATE_ESCALATE_TS="$sest"; STATE_PAGE_OK_TS="$spok"
   if [ "$STATE_RESTARTS_INVALID" = "1" ]; then
     # Never adopt HALF of a corrupt ledger.
@@ -1724,12 +1743,12 @@ state_block() { # <kind>
   # list itself is declared once in STATE_FIELDS (and parity-tested); see it for
   # the escalation fields (#3887): `escalate_state` precedes `escalate_ts` for
   # the same whitespace-terminated reason.
-  printf '<!-- watchdog-state kind=%s first_failure_ts=%s down_runs=%s last_down_ts=%s last_comment_ts=%s cap_notified_ts=%s ledger_state=%s ledger_src=%s escalate_state=%s escalate_ts=%s page_ok_ts=%s restarts=%s -->' \
+  printf '<!-- watchdog-state kind=%s first_failure_ts=%s down_runs=%s last_down_ts=%s last_comment_ts=%s cap_notified_ts=%s ledger_state=%s ledger_src=%s escalate_state=%s escalate_ts=%s page_ok_ts=%s reopen_ts=%s restarts=%s -->' \
     "$(printf '%s' "$1" | tr 'A-Z' 'a-z')" "$STATE_FIRST_FAILURE_TS" "$STATE_DOWN_RUNS" \
     "$STATE_LAST_DOWN_TS" "$STATE_LAST_COMMENT_TS" "$STATE_CAP_NOTIFIED_TS" \
     "${STATE_LEDGER_STATE}" "${STATE_LEDGER_SRC}" \
     "${STATE_ESCALATE_STATE}" "${STATE_ESCALATE_TS}" "${STATE_PAGE_OK_TS}" \
-    "$(restart_history)"
+    "${STATE_REOPEN_TS}" "$(restart_history)"
 }
 
 # What this target's UP contract IS, in words, for the incident body. Prose
@@ -2173,10 +2192,18 @@ main() {
           exit 1
         fi
         parse_state "$body_loop"
+        # Explicit recovery transition: clear a consumed reopen marker so a
+        # later human reopen resets the sustained clock again. Merge the body
+        # rewrite into the close PATCH (one write, atomic with the close).
+        local close_body_loop=""
+        if [ "$STATE_REOPEN_TS" != "0" ]; then
+          STATE_REOPEN_TS="0"
+          close_body_loop="$(printf '%s' "$body_loop" | sed -E 's/reopen_ts=[0-9]*/reopen_ts=0/')"
+        fi
         # CLOSE FIRST, comment second: a persistently failing close PATCH must
         # not re-post "Recovered" on every run (the UP path has no throttle
         # stamp — the closed incident itself is what ends the repetition).
-        if ! close_issue "$n_loop"; then
+        if ! close_issue "$n_loop" "$close_body_loop"; then
           fail "could not close #${n_loop} — failing the run; a stale open incident can authorise a restart later"
           exit 1
         fi
@@ -2345,6 +2372,7 @@ The service failed ${STATE_DOWN_RUNS} probe run(s), starting $(fmt_iso "$STATE_F
     STATE_ESCALATE_STATE=""
     STATE_ESCALATE_TS="0"
     STATE_PAGE_OK_TS="0"
+    STATE_REOPEN_TS="0"
     # A new incident's escalation anchor is its creation — which is this run.
     STATE_ESCALATE_ANCHOR_TS="$now"
     HUMAN_PAGED_THIS_RUN="0"
@@ -2403,29 +2431,58 @@ The service failed ${STATE_DOWN_RUNS} probe run(s), starting $(fmt_iso "$STATE_F
     # direction for a PAGER is TOWARD paging: the wall-clock leg is deferred to
     # the run leg (`ESCALATE_MIN_RUNS`), which still requires that many OBSERVED
     # failing runs. `0` is the "already elapsed" sentinel — it can never mute.
-    # This is SEPARATE from STATE_FIRST_FAILURE_TS so the restart leg keeps its
-    # resettable continuous-failure clock, byte-identical.
+    # This is SEPARATE from STATE_FIRST_FAILURE_TS so the escalation leg keeps
+    # its server-side anchor even when the restart clock is reset.
     if [ -n "$created_ts" ]; then
       STATE_ESCALATE_ANCHOR_TS="$created_ts"
     else
       STATE_ESCALATE_ANCHOR_TS="0"
     fi
-    # Stale-clock guard: if no failing run has been recorded recently, this
-    # incident is NOT continuous (a human reopened it, a close failed after
-    # recovery, or the issue sat open) — restart the sustained window instead
-    # of trusting an ancient first_failure_ts.
+    # Sustained-clock staleness (#10739). A gap larger than STALE_RESET_MINUTES
+    # means the probe cadence slipped. That is NOT evidence the incident is new:
+    # an OPEN incident whose issue was never reopened stayed failing, and GitHub
+    # Actions delays its own scheduled runs under load. Resetting the clock on
+    # every delayed run made SUSTAINED_DOWN_MINUTES unsatisfiable forever — the
+    # restart leg went inert exactly during long outages (4h16m, 2026-11-03).
     #
-    # It resets ONLY the sustained clock. It must NOT touch the restart ledger
-    # (restarts / cap_notified_ts): those are the rate-limit memory, and
-    # clearing them here would disarm the cooldown and the hourly cap on any
-    # run gap — the very moment (an incident) when GitHub delays runs. It must
-    # not reset down_runs either: each run OBSERVES a failure, and pinning the
-    # count at 0 would starve the SUSTAINED_MIN_RUNS gate forever (no restart,
-    # ever) whenever the schedule slips.
-    if [ $((now - STATE_LAST_DOWN_TS)) -gt $((STALE_RESET_MINUTES * 60)) ]; then
-      stale_note="ℹ️ Stale incident clock reset: the previous failing run was $(fmt_iso "$STATE_LAST_DOWN_TS") (more than ${STALE_RESET_MINUTES} min ago), so the ${SUSTAINED_DOWN_MINUTES} min sustained window restarts now. Failing runs are counted continuously since $(fmt_iso "$now")."
-      log "stale incident (last failing run $(fmt_iso "$STATE_LAST_DOWN_TS")) — sustained clock reset (the restart ledger is preserved)"
+    # Reset the clock ONLY when continuity is explicitly broken:
+    #   * the issue was human-reopened after recovery (`state_reason=reopened`),
+    #     acknowledged once via reopen_ts so the persistent state_reason cannot
+    #     keep resetting the window on every later run;
+    #   * the previous failing run is UNKNOWN (`last_down_ts=0`), so the body
+    #     cannot prove continuity (fail closed).
+    # On a delayed cadence the clock is PRESERVED. Neither path ever touches the
+    # restart ledger (restarts / cap_notified_ts) or down_runs: the ledger is
+    # the rate-limit memory, and down_runs is the observed-failure guard that
+    # must keep counting through a schedule slip.
+    local reopened_state=""
+    if [ -r "$RUN_TMP/issue.state_reason" ]; then
+      reopened_state="$(cat "$RUN_TMP/issue.state_reason" 2>/dev/null || true)"
+    fi
+    local clock_action="" clock_reset_reason=""
+    if [ "$reopened_state" = "reopened" ] && [ "$STATE_REOPEN_TS" = "0" ]; then
+      clock_action="reset"; clock_reset_reason="reopened"
+      STATE_REOPEN_TS="$now"
+    elif [ "$reopened_state" != "reopened" ]; then
+      # An open incident that is not a reopened issue must not carry a consumed
+      # reopen marker into a later close/reopen cycle.
+      STATE_REOPEN_TS="0"
+    fi
+    if [ "$STATE_LAST_DOWN_TS" -le 0 ] && [ -z "$clock_action" ]; then
+      clock_action="reset"; clock_reset_reason="unknown-prior-run"
+    fi
+    if [ "$clock_action" = "reset" ]; then
+      if [ "$clock_reset_reason" = "reopened" ]; then
+        stale_note="ℹ️ Reopened incident clock reset: this incident was closed and reopened, so the ${SUSTAINED_DOWN_MINUTES} min sustained window restarts now. Failing runs are counted continuously since $(fmt_iso "$now")."
+        log "reopened incident (state_reason=reopened) — sustained clock reset (the restart ledger is preserved)"
+      else
+        stale_note="ℹ️ Stale incident clock reset: the previous failing run is unknown, so the ${SUSTAINED_DOWN_MINUTES} min sustained window restarts now. Failing runs are counted continuously since $(fmt_iso "$now")."
+        log "stale incident (previous failing run UNKNOWN) — sustained clock reset (the restart ledger is preserved)"
+      fi
       STATE_FIRST_FAILURE_TS="$now"
+    elif [ $((now - STATE_LAST_DOWN_TS)) -gt $((STALE_RESET_MINUTES * 60)) ]; then
+      stale_note="ℹ️ Delayed probe cadence: the previous failing run was $(fmt_iso "$STATE_LAST_DOWN_TS") (more than ${STALE_RESET_MINUTES} min ago), but the incident stayed open and was not reopened — the ${SUSTAINED_DOWN_MINUTES} min sustained window is preserved from $(fmt_iso "$STATE_FIRST_FAILURE_TS") so a scheduler delay cannot disable self-heal (#10739). Failing runs keep counting."
+      log "stale incident (last failing run $(fmt_iso "$STATE_LAST_DOWN_TS"), gap exceeds ${STALE_RESET_MINUTES} min) — delayed probe cadence on an open incident; sustained clock PRESERVED (the restart ledger is preserved)"
     fi
   fi
   STATE_DOWN_RUNS=$((STATE_DOWN_RUNS + 1))
