@@ -808,14 +808,25 @@ class _CapstoneEnv:
         }
         self._saved_env: dict[str, str | None] = {}
         self._saved_patches: list[tuple[object, str, object]] = []
+        self._embed_patch = None
 
     def __enter__(self):
         for key in self.ENV_KEYS:
             self._saved_env[key] = os.environ.get(key)
         os.environ.update(self.values)
-        # Control-plane enumeration is the ONLY thing stubbed: the graph, the
-        # record, the meter, the gate and the evictor are the real ones.
+        # Control-plane enumeration is stubbed, and the embedder is pinned off
+        # (mirroring `force_sparse_tfidf`) so hosts with cached weights stay on
+        # the harness's declared keyword-only contract instead of invoking the
+        # record pgvector dense leg during C2/C5 counter-tests.
         from tortoise import backup_sweep, graph_storage
+        from tortoise.embeddings import EmbeddingModel
+
+        self._embed_patch = patch.object(
+            EmbeddingModel,
+            "get",
+            classmethod(lambda cls, load_timeout=None: None),
+        )
+        self._embed_patch.start()
 
         tenant = self.tenant
         row = [{"graph_id": tenant["graph_id"], "kind": "default",
@@ -836,6 +847,9 @@ class _CapstoneEnv:
         for obj, attr, old in reversed(self._saved_patches):
             setattr(obj, attr, old)
         self._saved_patches.clear()
+        if self._embed_patch is not None:
+            self._embed_patch.stop()
+            self._embed_patch = None
         for key, old in self._saved_env.items():
             if old is None:
                 os.environ.pop(key, None)

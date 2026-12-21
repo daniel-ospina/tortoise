@@ -340,6 +340,31 @@ def test_has_throwaway_stores_ignores_ambient_env_and_requires_pinned_images(mon
     assert ["docker", "image", "inspect"] in calls
 
 
+def test_capstone_env_pins_embedder_off_and_restores(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from tortoise.embeddings import EmbeddingModel
+
+    monkeypatch.setattr(
+        EmbeddingModel,
+        "get",
+        classmethod(lambda cls, load_timeout=None: "SENTINEL"),
+    )
+    stores = SimpleNamespace(
+        db_uri="docker://:@127.0.0.1:54321/g",
+        app_dsn="postgresql://u:p@127.0.0.1:54322/db",
+    )
+    tenant = {
+        "org_id": "o1",
+        "graph_id": "g1",
+        "graph_name": "org_o1",
+        "label": "solo",
+    }
+    with CAP._CapstoneEnv(stores, tenant, tmp_path):
+        assert EmbeddingModel.get() is None
+    assert EmbeddingModel.get() == "SENTINEL"
+
+
 def test_live_capstone_c1_to_c12_throwaway_scripted_run(tmp_path):
     """One scripted throwaway-store run exercises C1–C12 on solo and team.
 
