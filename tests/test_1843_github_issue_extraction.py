@@ -1167,3 +1167,29 @@ def test_no_org_allowance_is_decremented_across_batch(impact_sdk, monkeypatch):
     assert res["issues_analyzed"] == 1, res
     assert [p["number"] for p in res["pending_issues"]] == [2], res
     assert seen == [250_000, 50_000], seen
+
+
+def test_dropped_metering_write_still_bounds_batch(impact_sdk, monkeypatch):
+    sdk, org_id = impact_sdk
+    monkeypatch.setenv(
+        "TORTOISE_GITHUB_DOCS_TOKEN_LIMITS",
+        json.dumps({org_id: 250_000}))
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    import tortoise.metering as metering
+    # record_capture_usage returns None on a dropped increment write.
+    monkeypatch.setattr(metering, "record_capture_usage",
+                        lambda *a, **k: None)
+
+    def _fake_extract(self, conversation, sid, now, **kw):
+        if kw.get("token_budget") is not None and kw["token_budget"] < 200_000:
+            from tortoise.document_budget import DocumentBudgetStopped
+            raise DocumentBudgetStopped("budget")
+        kw["on_usage"](SimpleNamespace(last_cost_usd=0.0), 150_000, 50_000)
+        return {}, {}
+
+    monkeypatch.setattr(TortoiseSDK, "_extract_session_v2", _fake_extract)
+    res = gi.extract_issue_batch(
+        sdk, [_issue(1), _issue(2)], repo="acme/repo1", org_id=org_id,
+        limits={})
+    assert res["issues_analyzed"] == 1, res
+    assert [p["number"] for p in res["pending_issues"]] == [2], res

@@ -812,7 +812,7 @@ def extract_issue_batch(
         urls = [_issue_html_url(iss, rp) for rp, iss in entries]
         stored_hashes = _load_stored_hashes(sdk, None, urls)
 
-    eligible: list[tuple[str, dict, str, str, str]] = []
+    eligible: list[tuple[str, dict, str, str]] = []
 
     def _pending_entry(rp: str, iss: dict, *, failed: bool = False) -> dict:
         n = github_map._norm_issue(dict(iss))
@@ -829,8 +829,7 @@ def extract_issue_batch(
             stored_hashes=stored_hashes, sdk=sdk)
         if reason == "eligible":
             url = _issue_html_url(iss, rp)
-            doc_text = format_issue_document(iss, rp)
-            eligible.append((rp, iss, url, doc_text, ch))
+            eligible.append((rp, iss, url, ch))
         elif reason == "skipped_window":
             result["issues_skipped_window"] += 1
         elif reason == "skipped_unchanged":
@@ -874,9 +873,10 @@ def extract_issue_batch(
         return result
 
     tokens_used = 0
+    _batch_rem0 = _remaining_tokens(resolved_org, limits)
     now_iso_factory = lambda: datetime.now(UTC).isoformat()  # noqa: E731
     total = len(eligible)
-    for idx, (rp, iss, url, doc_text, ch) in enumerate(eligible):
+    for idx, (rp, iss, url, ch) in enumerate(eligible):
         if should_stop is not None:
             try:
                 if should_stop():
@@ -890,10 +890,12 @@ def extract_issue_batch(
             with contextlib.suppress(Exception):
                 on_progress()
         rem = _remaining_tokens(resolved_org, limits)
-        if resolved_org is None and rem is not None:
-            # The no-org configured-allowance path has no ledger meter, so
-            # decrement the batch's remaining allowance locally.
-            rem = max(0, rem - int(tokens_used))
+        if _batch_rem0 is not None:
+            # Bound this batch by its own starting allowance even when the
+            # ledger increment is dropped/not yet visible (a metering write
+            # failure must not hand every issue the same full allowance).
+            _local_rem = max(0, _batch_rem0 - int(tokens_used))
+            rem = _local_rem if rem is None else min(rem, _local_rem)
         if rem is not None and rem <= 0:
             result["issues_pending_budget"] += total - idx
             result["pending_issues"].extend(
@@ -918,6 +920,7 @@ def extract_issue_batch(
                 break
         n = github_map._norm_issue(dict(iss))
         number = n.get("number")
+        doc_text = format_issue_document(iss, rp)
         try:
             _ensure_issue_source(sdk, url)
         except Exception as exc:
@@ -988,14 +991,21 @@ def extract_issue_batch(
         if budget_stopped:
             if meta.get("budget_unmeasured"):
                 # Tokens were spent but the ledger could not record them:
-                # fail closed (defer, no graph writes) AND surface it — a
-                # silent merge into budget deferral hides a metering fault.
+                # fail closed (defer, no graph writes), surface it, and mark
+                # THIS issue failed so it consumes a bounded retry attempt
+                # instead of retrying forever.
                 logger.warning(
                     "issue analysis usage unmeasured (metering failed closed)")
                 result["issues_failed"] += 1
                 result["errors"].append(
                     f"{rp}#{number}: token usage unavailable — metering "
                     "failed closed")
+                result["pending_issues"].append(
+                    _pending_entry(rp, iss, failed=True))
+                result["issues_pending_budget"] += total - idx
+                result["pending_issues"].extend(
+                    _pending_entry(e[0], e[1]) for e in eligible[idx + 1:])
+                break
             result["issues_pending_budget"] += total - idx
             result["pending_issues"].extend(
                 _pending_entry(e[0], e[1]) for e in eligible[idx:])
