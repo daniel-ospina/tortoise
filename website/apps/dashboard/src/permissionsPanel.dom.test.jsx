@@ -589,6 +589,8 @@ test('deleting an endpoint’s only published space clears its revoked one-time 
   fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
   click('Create public endpoint')
   await screen.findByRole('button', { name: 'Copy key' })
+  await screen.findByText('Only')
+  await settle()
 
   click('Delete Public docs')
   click('Confirm delete')
