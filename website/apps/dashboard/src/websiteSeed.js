@@ -176,14 +176,9 @@ const WRITE_ERROR_COPY = Object.freeze({
 function writeErrorMessage(data, status) {
   const code = data && typeof data === 'object' ? data.code || data.detail?.code : null
   if (code && WRITE_ERROR_COPY[code]) return WRITE_ERROR_COPY[code]
-  const detail = data && typeof data === 'object' ? data.detail : null
-  if (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) {
-    return detail.message.trim()
-  }
-  if (typeof detail === 'string' && detail.trim() && !detail.includes('upstream_unavailable')) {
-    return detail.trim()
-  }
   if (status === 401 || status === 403) return WRITE_ERROR_COPY.forbidden
+  if (status === 409) return 'That item is already on your map.'
+  if (status === 422) return 'Check that text and try again.'
   if (status === 429) return WRITE_ERROR_COPY.busy
   if (status === 404) return 'We could not find that item anymore.'
   if (status >= 500) return 'Something went wrong while saving. Try again.'

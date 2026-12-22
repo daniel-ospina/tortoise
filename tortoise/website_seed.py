@@ -917,23 +917,7 @@ def _all_entity_ids(sdk: Any) -> set[str] | None:
     return found
 
 
-def _prune_new_excluded_entities(
-    sdk: Any, preexisting: set[str] | None
-) -> None:
-    if preexisting is None:
-        return
-    rows = _read_rows(
-        sdk,
-        "MATCH (n) WHERE (n:Object OR n:Subject) "
-        "RETURN coalesce(n.id, n.eventId), properties(n)",
-    )
-    for eid, props in rows:
-        if not eid or str(eid) in preexisting:
-            continue
-        props = dict(props or {})
-        kind = str(props.get("objectKind") or props.get("subjectKind") or "")
-        if _normalize_kind_token(kind) in _AUTO_EXCLUDED_ENTITY_TOKENS:
-            _delete_entity_quietly(sdk, str(eid))
+
 
 
 def _ensure_canonical_product(
@@ -1357,8 +1341,6 @@ def ingest_crawled_pages(
         message = warnings[0] if warnings else "Nothing could be read from that website."
         raise OnboardingSeedError(message, code=ERR_FETCH_FAILED, status_code=502)
 
-    _prune_new_excluded_entities(sdk, preexisting_entity_ids)
-
     primary_entry = next(
         (
             entry
@@ -1408,6 +1390,11 @@ def ingest_crawled_pages(
             )
             token = _normalize_kind_token(kind)
             if token in _AUTO_EXCLUDED_ENTITY_TOKENS:
+                if (
+                    preexisting_entity_ids is not None
+                    and str(eid) not in preexisting_entity_ids
+                ):
+                    _delete_entity_quietly(sdk, str(eid))
                 continue
             if token == "valueproposition":
                 is_new = preexisting_entity_ids is not None and str(eid) not in preexisting_entity_ids
@@ -1497,6 +1484,21 @@ def ingest_crawled_pages(
         stats_out["entities_reported"] = len(entities_by_id)
     preview_entities = list(entities_by_id.values())[:MAX_PREVIEW_ENTITIES]
     counts_with_total = {**counts, "total_entities": sum(counts.values())}
+    proposals = {
+        "product": {
+            "id": canonical_product_id,
+            "name": product_name,
+            "kind": PRODUCT_KIND,
+            "source_url": primary_url,
+        },
+        "value_proposition": value_proposition,
+    }
+    if admit is not None:
+        filtered = _filter_preview_extras(
+            {"anchors": anchors, "proposals": proposals}, admit
+        )
+        anchors = filtered.get("anchors", anchors)
+        proposals = filtered.get("proposals", proposals)
     return {
         "seeded_pages": seeded_pages,
         "counts": counts_with_total,
@@ -1504,15 +1506,7 @@ def ingest_crawled_pages(
         "warnings": warnings,
         "spine_path": SPINE_PATH,
         "anchors": anchors,
-        "proposals": {
-            "product": {
-                "id": canonical_product_id,
-                "name": product_name,
-                "kind": PRODUCT_KIND,
-                "source_url": primary_url,
-            },
-            "value_proposition": value_proposition,
-        },
+        "proposals": proposals,
         # Internal full id→bucket map consumed by `merge_page_results` so an
         # entity past the preview cap is still counted/matched exactly. Popped
         # at every public boundary (`seed_website_spine`, `merge_page_results`).

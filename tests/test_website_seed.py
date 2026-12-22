@@ -84,7 +84,10 @@ class _WebsiteMockModel:
             "points": [{
                 "content": "Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.",
                 "pointKind": "statement",
-                "about_entities": ["Acme Tools", "Slow handoffs", "Shared workspace"],
+                "about_entities": [
+                    "Acme Tools", "Operations teams", "Globex",
+                    "Slow handoffs", "Shared workspace",
+                ],
                 "quote": "Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.",
             }],
             "operators": [],
@@ -396,5 +399,86 @@ def test_snapshot_read_failure_skips_pruning(monkeypatch, tmp_path):
         assert int(g.ro_query(
             "MATCH (n {id: $id}) RETURN count(n)", params={"id": existing["id"]}
         ).result_set[0][0]) == 1
+    finally:
+        sdk.close()
+
+
+def test_route_per_page_call_shape_reuses_org_and_only_homepage_proposes(
+    monkeypatch, tmp_path
+):
+    from tortoise.sdk import _current_actor_user_id
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "route.db"),
+        event_log_path=str(tmp_path / "route.jsonl"),
+        namespace="org-route",
+    )
+    token = _current_actor_user_id.set("user-route")
+    try:
+        org = sdk.create_entity(
+            "subject", "Acme Org", subjectKind="organization", org_id="org-route"
+        )["node"]
+        person = sdk.create_entity(
+            "subject", "Route User", subjectKind="naturalPerson", user_id="user-route"
+        )["node"]
+        home = _transport({
+            ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+        })
+        pages, warnings = seed.crawl_website_pages(
+            url="https://example.com/", max_pages=1, resolver=_resolver_for(), transport=home
+        )
+        first = seed.ingest_crawled_pages(sdk, pages, initial_warnings=warnings)
+        assert first["anchors"]["organization"]["id"] == org["id"]
+        assert first["anchors"]["person"]["id"] == person["id"]
+        assert first["proposals"]["value_proposition"] is not None
+
+        secondary = [(
+            seed.CrawledPageRef(url="https://example.com/product"),
+            seed.ParsedPage("Acme Product", "A secondary page with no value proposition here at all.", ()),
+        )]
+        second = seed.ingest_crawled_pages(sdk, secondary)
+        assert second["anchors"]["website"]["id"] == first["anchors"]["website"]["id"]
+        assert second["proposals"]["value_proposition"]["id"] == first["proposals"]["value_proposition"]["id"]
+        g = sdk._get_proj().g
+        assert int(g.ro_query(
+            "MATCH (s:Source)-[:references]->(o:Object {objectKind: 'marketing:channel'}) "
+            "RETURN count(DISTINCT o)"
+        ).result_set[0][0]) == 1
+    finally:
+        _current_actor_user_id.reset(token)
+        sdk.close()
+
+
+def test_direct_ingest_visibility_filters_anchors_and_proposals(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "vis2.db"),
+        event_log_path=str(tmp_path / "vis2.jsonl"),
+    )
+    try:
+        pages, warnings = seed.crawl_website_pages(
+            url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes),
+        )
+
+        class _Policy:
+            allowed_ids = frozenset({"nothing-allowed"})
+
+            def allows_node(self, entity_id):
+                return entity_id in self.allowed_ids
+
+        result = seed.ingest_crawled_pages(
+            sdk, pages, initial_warnings=warnings, visibility=_Policy()
+        )
+        assert result["entities"] == []
+        assert result["anchors"]["website"] is None
+        assert result["proposals"]["product"] is None
+        assert result["proposals"]["value_proposition"] is None
     finally:
         sdk.close()

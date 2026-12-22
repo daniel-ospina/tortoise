@@ -47,6 +47,7 @@ export function WebsiteSeedStep({
   const [firstGoal, setFirstGoal] = useState('')
   const [detailsState, setDetailsState] = useState('idle')
   const [detailsError, setDetailsError] = useState('')
+  const [savedDetails, setSavedDetails] = useState({ segment: false, goal: false })
   const abortRef = useRef(null)
 
   useEffect(() => () => {
@@ -89,6 +90,7 @@ export function WebsiteSeedStep({
       setFirstGoal('')
       setDetailsState('idle')
       setDetailsError('')
+      setSavedDetails({ segment: false, goal: false })
       if (typeof onSeeded === 'function') onSeeded(result)
     } catch (err) {
       if (controller.signal.aborted) return
@@ -150,21 +152,35 @@ export function WebsiteSeedStep({
   async function saveCustomerDetails() {
     const segment = customerSegment.trim()
     const goal = firstGoal.trim()
-    if (!segment && !goal) return
+    const pending = []
+    if (segment && !savedDetails.segment) {
+      pending.push([
+        'segment',
+        () =>
+          addCustomerSegment({
+            name: segment,
+            productId: productProposal?.id || '',
+            orgId,
+            graphId,
+            fetchImpl,
+          }),
+      ])
+    }
+    if (goal && !savedDetails.goal) {
+      pending.push([
+        'goal',
+        () => addFirstGoal({ title: goal, orgId, graphId, fetchImpl }),
+      ])
+    }
+    if (!pending.length) return
     setDetailsState('saving')
     setDetailsError('')
+    const nextSaved = { ...savedDetails }
     try {
-      if (segment) {
-        await addCustomerSegment({
-          name: segment,
-          productId: productProposal?.id || '',
-          orgId,
-          graphId,
-          fetchImpl,
-        })
-      }
-      if (goal) {
-        await addFirstGoal({ title: goal, orgId, graphId, fetchImpl })
+      for (const [key, run] of pending) {
+        await run()
+        nextSaved[key] = true
+        setSavedDetails({ ...nextSaved })
       }
       setDetailsState('saved')
     } catch (err) {
@@ -172,6 +188,10 @@ export function WebsiteSeedStep({
       setDetailsState('error')
     }
   }
+
+  const segmentDirty = Boolean(customerSegment.trim()) && !savedDetails.segment
+  const goalDirty = Boolean(firstGoal.trim()) && !savedDetails.goal
+  const detailsPending = segmentDirty || goalDirty
 
   return (
     <section
@@ -280,6 +300,7 @@ export function WebsiteSeedStep({
                 value={customerSegment}
                 onChange={(event) => {
                   setCustomerSegment(event.target.value)
+                  setSavedDetails((prev) => ({ ...prev, segment: false }))
                   setDetailsState('idle')
                 }}
                 disabled={detailsState === 'saving'}
@@ -293,6 +314,7 @@ export function WebsiteSeedStep({
                 value={firstGoal}
                 onChange={(event) => {
                   setFirstGoal(event.target.value)
+                  setSavedDetails((prev) => ({ ...prev, goal: false }))
                   setDetailsState('idle')
                 }}
                 disabled={detailsState === 'saving'}
@@ -303,17 +325,15 @@ export function WebsiteSeedStep({
                 type="button"
                 className="ghost"
                 onClick={saveCustomerDetails}
-                disabled={
-                  detailsState === 'saving' ||
-                  detailsState === 'saved' ||
-                  (!customerSegment.trim() && !firstGoal.trim())
-                }
+                disabled={detailsState === 'saving' || !detailsPending}
               >
                 Add to my map
               </button>
             </div>
             {detailsState === 'saved' && <p role="status">Saved to your map.</p>}
-            {detailsError && <p className="error" role="alert">{detailsError}</p>}
+            {detailsState === 'error' && detailsError && (
+              <p className="error" role="alert">{detailsError}</p>
+            )}
           </section>
           <div className="wizard-nav-actions website-seed-actions">
             <a
