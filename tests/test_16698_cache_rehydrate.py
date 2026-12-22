@@ -25,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 from tortoise import cache_projection as cp
-from tortoise import cache_rehydrate, record_serve, record_writer
+from tortoise import cache_rehydrate, record_serve, record_vector, record_writer
 from tortoise.residency import (
     COVERAGE_PARTIAL,
     ResidencyDeclaration,
@@ -157,6 +157,9 @@ def _use_shared_embedded_db(shared_embedded_db):
 def _reset_cache_rehydrate_state(monkeypatch):
     cache_rehydrate.reset_rehydrate_counts()
     cache_rehydrate.reset_admission_state()
+    record_vector.reset_coverage_cache()
+    monkeypatch.delenv("TORTOISE_RECORD_DSN", raising=False)
+    monkeypatch.delenv(record_vector.ARMING_ENV, raising=False)
     for name in (cache_rehydrate.REHYDRATE_ENV, "TORTOISE_RESIDENCY",
                  "TORTOISE_PROJECTION_EVICTION_ARMED",
                  cache_rehydrate.REHYDRATE_MIN_TOUCHES_ENV,
@@ -170,6 +173,7 @@ def _reset_cache_rehydrate_state(monkeypatch):
     yield
     cache_rehydrate.reset_rehydrate_counts()
     cache_rehydrate.reset_admission_state()
+    record_vector.reset_coverage_cache()
 
 
 def _fresh_sdk(event_log_path: str | None = None):
@@ -1235,20 +1239,23 @@ def test_tier_filter_python_defense_in_depth_refuses_record_only_rows():
         sdk.close()
 
 
-def test_hydrate_omits_embedding_and_verbatim_when_mirror_not_required(monkeypatch):
-    from tortoise import record_vector
+def _verify_coverage(monkeypatch, *labels, scope=("org1", "g1")):
+    """Cache a VERIFIED coverage verdict for each label through the real gate."""
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://localhost/record")
+    monkeypatch.setattr(record_vector, "_record_vector_count",
+                        lambda *a, **k: 5, raising=True)
+    for label in labels:
+        verdict = record_vector.coverage(
+            label, record_vector._Scope(*scope), graph_vectors=5)
+        assert verdict.verified is True
 
-    seen_calls: list[tuple[str, tuple[str, str] | None]] = []
 
-    def _fake_mirror(entity_type, *, scope=None, **_kwargs):
-        seen_calls.append((entity_type, scope))
-        return False
-
-    monkeypatch.setattr(record_vector, "mirror_required", _fake_mirror)
+def test_hydrate_omits_embedding_when_record_coverage_is_verified(monkeypatch):
+    _verify_coverage(monkeypatch, "subject", "object")
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384
-        subj_key, pt_key = "s-vec-13629", "p-vec-13629"
+        subj_key, obj_key = "s-vec-13629", "o-vec-13629"
         record = _FakeRecord(
             rows={
                 ("Subject", subj_key): {
@@ -1257,37 +1264,33 @@ def test_hydrate_omits_embedding_and_verbatim_when_mirror_not_required(monkeypat
                     "embedding": vec,
                     "props": {},
                 },
-                ("Point", pt_key): _point_row(
-                    pt_key, "verbatim point",
-                    embedding=vec,
-                    embedding_verbatim=True,
-                ),
+                ("Object", obj_key): {
+                    "id": obj_key,
+                    "name": "Tortoise",
+                    "embedding": vec,
+                    "props": {},
+                },
             },
-            relations=[_relation("Subject", subj_key, "Point", pt_key, "related")],
+            relations=[_relation("Subject", subj_key, "Object", obj_key, "related")],
         )
         _install_record(monkeypatch, record)
         res = cache_rehydrate.hydrate_node_closure(
             sdk._get_proj(), org_id="org1", graph_id="g1",
             label="Subject", key=subj_key)
         assert res.hydrated is True
-        assert ("subject", ("org1", "g1")) in seen_calls
-        assert ("point", ("org1", "g1")) in seen_calls
         rows = sdk._get_proj().g._query(
-            "MATCH (n) WHERE n.id IN ['s-vec-13629', 'p-vec-13629'] "
-            "RETURN n.id, n.embedding, n.embedding_verbatim"
+            "MATCH (n) WHERE n.id IN ['s-vec-13629', 'o-vec-13629'] "
+            "RETURN n.id, n.embedding"
         ).result_set
-        by_id = {row[0]: (row[1], row[2]) for row in rows}
-        assert set(by_id) == {subj_key, pt_key}
-        assert by_id[subj_key] == (None, None)
-        assert by_id[pt_key] == (None, None)
+        by_id = {row[0]: row[1] for row in rows}
+        assert set(by_id) == {subj_key, obj_key}
+        assert by_id[subj_key] is None
+        assert by_id[obj_key] is None
     finally:
         sdk.close()
 
 
-def test_hydrate_preserves_embedding_when_mirror_required_or_unmeasured(monkeypatch):
-    from tortoise import record_vector
-
-    monkeypatch.setattr(record_vector, "mirror_required", lambda *_a, **_kw: True)
+def test_hydrate_preserves_embedding_when_coverage_is_unproven(monkeypatch):
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384
@@ -1314,5 +1317,35 @@ def test_hydrate_preserves_embedding_when_mirror_required_or_unmeasured(monkeypa
         assert len(rows) == 1
         assert rows[0][0] is not None
         assert len(rows[0][0]) == 384
+    finally:
+        sdk.close()
+
+
+def test_hydrate_omitting_point_embedding_does_not_write_verbatim_marker(monkeypatch):
+    _verify_coverage(monkeypatch, "point", "operator")
+    sdk = _fresh_sdk()
+    try:
+        vec = [0.25] * 384
+        point_key = "p-verbatim-13629"
+        record = _FakeRecord(
+            rows={
+                ("Point", point_key): _point_row(
+                    point_key, "a claim",
+                    embedding=vec, embedding_verbatim=True),
+            },
+            relations=[],
+        )
+        _install_record(monkeypatch, record)
+        res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Point", key=point_key)
+        assert res.hydrated is True
+        rows = sdk._get_proj().g._query(
+            "MATCH (n:Point {id: 'p-verbatim-13629'}) "
+            "RETURN n.embedding, n.embedding_verbatim"
+        ).result_set
+        assert len(rows) == 1
+        assert rows[0][0] is None
+        assert rows[0][1] is None
     finally:
         sdk.close()
