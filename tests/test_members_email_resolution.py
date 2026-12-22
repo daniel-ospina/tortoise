@@ -35,7 +35,7 @@ def test_active_owner_without_invited_email_resolves_email(monkeypatch):
         id="mem-owner", user_id=_OWNER, role="owner", status="active")])
     calls = []
 
-    def _lookup(uid):
+    def _lookup(uid, **_kwargs):
         calls.append(uid)
         return "owner@example.com"
 
@@ -56,7 +56,7 @@ def test_invited_row_keeps_invited_email(monkeypatch):
         id="mem-invited", user_id=_MEMBER, role="member", status="invited",
         invited_email="invitee@example.com")])
     monkeypatch.setattr(
-        sc, "user_email", lambda uid: pytest.fail("invited_email must win"))
+        sc, "user_email", lambda uid, **_k: pytest.fail("invited_email must win"))
     rows = org_members(fake, ORG_ID)
     assert rows[0]["email"] == "invitee@example.com"
 
@@ -73,7 +73,7 @@ def test_lookup_failure_self_fallback_no_500(monkeypatch):
     monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
     monkeypatch.setattr(sc, "get_control_plane", lambda: fake)
 
-    def _fail(uid):
+    def _fail(uid, **_kwargs):
         raise RuntimeError("auth lookup down")
 
     monkeypatch.setattr(sc, "user_email", _fail)
@@ -104,7 +104,7 @@ def test_anon_identity_row_preserves_identity_without_lookup(monkeypatch):
         id="mem-anon", user_id=None, identity="anon-agent-123",
         role="member", status="active")])
     monkeypatch.setattr(
-        sc, "user_email", lambda uid: pytest.fail("anon rows must not lookup"))
+        sc, "user_email", lambda uid, **_k: pytest.fail("anon rows must not lookup"))
     rows = org_members(fake, ORG_ID)
     assert rows == [{
         "user_id": "anon-agent-123",
@@ -112,3 +112,35 @@ def test_anon_identity_row_preserves_identity_without_lookup(monkeypatch):
         "status": "active",
         "email": "",
     }]
+
+
+def test_resolve_emails_false_skips_lookup(monkeypatch):
+    fake = FakeControlPlane()
+    fake.seed("org_memberships", [_row(
+        id="mem-owner", user_id=_OWNER, role="owner", status="active")])
+    monkeypatch.setattr(
+        sc, "user_email", lambda uid, **_k: pytest.fail("must not lookup"))
+    rows = org_members(fake, ORG_ID, resolve_emails=False)
+    assert rows[0]["email"] == ""
+
+
+def test_user_email_failure_is_cached(monkeypatch):
+    uid = "9f2c1a40-0000-4a00-8000-000000000099"
+    calls = []
+
+    def _get(url, **_kwargs):
+        calls.append(url)
+        raise RuntimeError("auth down")
+
+    monkeypatch.setattr(sc, "user_email", sc.user_email)
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_SERVICE_ROLE_KEY", "key")
+    monkeypatch.setattr(sc.httpx, "get", _get)
+    _user_email_cache = sc._user_email_cache
+    _user_email_cache.pop(uid, None)
+    try:
+        assert sc.user_email(uid) is None
+        assert sc.user_email(uid) is None
+        assert len(calls) == 1
+    finally:
+        _user_email_cache.pop(uid, None)

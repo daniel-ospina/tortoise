@@ -36533,7 +36533,8 @@ def _actor_display_map(actor_ids: list[str], org_id: str) -> dict:
         )
         if not is_supabase_enabled():
             return {}  # registry: no email seam for members
-        members = org_members(get_control_plane(), org_id)
+        members = org_members(get_control_plane(), org_id,
+                              resolve_emails=False)
     except Exception:
         return {}  # never a doomed call, never a 500 — raw-id fallback
     email_of = {
@@ -43814,7 +43815,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                 if tier == "pro":
                     from datetime import datetime as _dt
                     _org_member_rows = await _cp_offload(
-                        lambda: org_members(get_control_plane(), org_id),
+                        lambda: org_members(get_control_plane(), org_id,
+                                            resolve_emails=False),
                         op="org_members")
                     active = [m for m in _org_member_rows
                               if m.get("status") == "active"]
