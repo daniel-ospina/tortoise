@@ -196,3 +196,17 @@ export function capRevokeFirstClause(team, rows, now = Date.now()) {
   return ' ' + withLimitContact(
     "You are at your plan's key limit, so creating a new key needs a free slot — revoke a key in the API Keys tab first, or rotate an existing one instead, which replaces it without needing one.")
 }
+
+// Keys-table STATUS derivation: revoked wins, then a past expires_at renders
+// expired (a row can stay enabled=true in the payload after its clock ran
+// out — the status column and the toggle must agree with the usage count).
+export function apiKeyStatus(row, now = Date.now()) {
+  if (!row) return 'active'
+  if (row.revoked_at) return 'revoked'
+  if (row.expires_at) {
+    const t = Date.parse(row.expires_at)
+    if (!Number.isNaN(t) && t <= now) return 'expired'
+  }
+  if (row.enabled === false) return 'disabled'
+  return 'active'
+}

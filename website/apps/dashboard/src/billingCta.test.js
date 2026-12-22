@@ -218,7 +218,7 @@ test('#4386: no purchasable tier at all → the DISABLED control with the outage
 
 test('#4386 (wiring backstop): the lock line renders the honest control, and the choke point fails loud', () => {
   const code = stripComments(readFileSync(join(here, 'main.jsx'), 'utf8'))
-  const start = code.indexOf('🔒 Your plan includes')
+  const start = code.indexOf('Your plan includes')
   assert.notEqual(start, -1, 'the Graphs lock line must exist')
   const end = code.indexOf('{LIMIT_CONTACT}', start)
   assert.notEqual(end, -1, 'the lock line must keep its contact route')

@@ -202,7 +202,7 @@ test('#2784 tripwire: the built dist bundle ships the CURRENT column copy (build
     // interpolated values that never appear in a bundle).
     'Loading backup status…',
     'Backup list unavailable — retry in a moment.',
-    "Backups aren't enabled for this team.",
+    "Backups aren't enabled for this Organization.",
     'Last backup: ',
     'No readable backup timestamp for this graph',
   ]

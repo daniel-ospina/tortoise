@@ -30,6 +30,65 @@ const ROLE_LABELS = {
   related: 'Related',
 }
 
+// Concept labels come from pack manifests; normalize the acronyms the packs
+// spell in sentence case and keep everything else intact.
+function displayConceptLabel(label) {
+  const raw = String(label || '').trim()
+  if (!raw) return raw
+  return raw
+    .replace(/\bdora metric\b/gi, 'DORA Metric')
+    .replace(/\bapi\b/gi, 'API')
+}
+
+const GRID_CARD_W = 160
+const GRID_CARD_H = 74
+const GRID_GAP = 14
+const GRID_PAD = 24
+
+// The unpopulated reference map has no edges, so the generic blueprint layout
+// packs its cards into a tall 4-column tower and the canvas clamps to 35% zoom
+// (clipped). Pick the column count that best fits the 1280×800 canvas room
+// instead, keeping every card legible in a horizontal grid.
+function layoutCompactBlueprintGrid(kinds) {
+  const n = kinds.length
+  let bestCols = Math.min(4, n)
+  let bestScore = Infinity
+  for (let cols = 4; cols <= Math.min(12, n); cols += 1) {
+    const rows = Math.ceil(n / cols)
+    const width = cols * GRID_CARD_W + (cols - 1) * GRID_GAP + GRID_PAD * 2
+    const height = rows * GRID_CARD_H + (rows - 1) * GRID_GAP + GRID_PAD * 2
+    const score = Math.max(width / 1180, height / 456)
+    if (score < bestScore) {
+      bestScore = score
+      bestCols = cols
+    }
+  }
+  const rows = Math.ceil(n / bestCols)
+  const width = bestCols * GRID_CARD_W + (bestCols - 1) * GRID_GAP + GRID_PAD * 2
+  const height = rows * GRID_CARD_H + (rows - 1) * GRID_GAP + GRID_PAD * 2
+  const nodes = kinds.map((k, i) => {
+    const col = i % bestCols
+    const row = Math.floor(i / bestCols)
+    const x = GRID_PAD + col * (GRID_CARD_W + GRID_GAP)
+    const y = GRID_PAD + row * (GRID_CARD_H + GRID_GAP)
+    return {
+      ...k,
+      id: k.canonical_kind,
+      title: k.kind_label || k.canonical_kind,
+      isModelKind: true,
+      compact: true,
+      w: GRID_CARD_W,
+      h: GRID_CARD_H,
+      x,
+      y,
+      cx: x + GRID_CARD_W / 2,
+      bottom: y + GRID_CARD_H,
+      tier: row,
+    }
+  })
+  return { nodes, stubs: [], mitigations: [], edges: [], width, height, focalIds: nodes.map((n) => n.id) }
+}
+
 function formatStructuredEntries(values) {
   if (!values || typeof values !== 'object' || Array.isArray(values)) return []
   return Object.entries(values)
@@ -135,6 +194,21 @@ export function BusinessModelMap({
     return rawInstances.filter((item) => item?.family === familyFilter)
   }, [rawInstances, familyFilter])
 
+  const conceptTitleById = useMemo(() => {
+    const baseLabels = rawBlueprintKinds.map((k) => displayConceptLabel(k?.kind_label || k?.canonical_kind))
+    const counts = new Map()
+    for (const label of baseLabels) counts.set(label, (counts.get(label) || 0) + 1)
+    const out = new Map()
+    rawBlueprintKinds.forEach((k, idx) => {
+      const base = baseLabels[idx]
+      const packLabel = packLabelForKey(k?.pack, k?.canonical_kind)
+      // Duplicate kind labels across packs (e.g. dev:issue and pm:issue) get
+      // their pack in the card title so the two cards are distinguishable.
+      out.set(k.canonical_kind, counts.get(base) > 1 && packLabel ? `${base} · ${packLabel}` : base)
+    })
+    return out
+  }, [rawBlueprintKinds])
+
   const layout = useMemo(() => {
     if (viewType === 'instances') {
       return layoutModelInstances({
@@ -151,9 +225,17 @@ export function BusinessModelMap({
         showFeedback,
       })
     }
+    const blueprintEdges = blueprint?.edges || []
+    const isUnpopulatedReference =
+      (Number(blueprint?.total_entities || 0) === 0 ||
+        visibleKinds.every((k) => k?.is_empty || Number(k?.count || 0) === 0))
+      && blueprintEdges.length === 0
+    if (isUnpopulatedReference && visibleKinds.length > 8 && visibleKinds.every((k) => k?.canonical_kind)) {
+      return layoutCompactBlueprintGrid(visibleKinds)
+    }
     return layoutModelBlueprint({
       kinds: visibleKinds,
-      edges: blueprint?.edges || [],
+      edges: blueprintEdges,
       showFeedback,
     })
   }, [
@@ -165,6 +247,7 @@ export function BusinessModelMap({
     neighborhood?.edges,
     visibleKinds,
     blueprint?.edges,
+    blueprint?.total_entities,
     showFeedback,
   ])
 
@@ -258,14 +341,16 @@ export function BusinessModelMap({
     const fam = node.family || 'offering'
     const famLabel = familyLabelForKey(fam)
     const sourceBadge = packLabelForKey(node.pack, node.canonical_kind) || (node.layer ? layerLabelForKey(node.layer) : null)
+    const displayTitle = conceptTitleById.get(node.canonical_kind) || displayConceptLabel(node.title)
 
     return (
       <article
         key={node.id}
-        aria-label={node.title}
+        aria-label={displayTitle}
         className={[
           'sm-node',
           `sm-family-${fam}`,
+          node.compact ? 'sm-node-compact' : '',
           isSelected ? 'sm-selected' : '',
           isDimmed ? 'sm-dimmed' : '',
         ].filter(Boolean).join(' ')}
@@ -284,16 +369,20 @@ export function BusinessModelMap({
       >
         <div className="sm-node-top">
           <span className="sm-kicker">{famLabel}</span>
-          <span className="sm-pill dim">Schema</span>
+          {node.compact && sourceBadge
+            ? <span className="sm-pill">{sourceBadge}</span>
+            : <span className="sm-pill dim">Schema</span>}
         </div>
 
-        <h3 className="sm-node-title">{node.title}</h3>
+        <h3 className="sm-node-title">{displayTitle}</h3>
 
-        <div className="sm-node-foot">
-          <div className="sm-pill-group">
-            {sourceBadge && <span className="sm-pill">{sourceBadge}</span>}
+        {!node.compact && (
+          <div className="sm-node-foot">
+            <div className="sm-pill-group">
+              {sourceBadge && <span className="sm-pill">{sourceBadge}</span>}
+            </div>
           </div>
-        </div>
+        )}
       </article>
     )
   }
@@ -435,7 +524,7 @@ export function BusinessModelMap({
         <div className="sm-card-header">
           <div style={{ flex: 1, minWidth: 0 }}>
             <span className="sm-kicker">{familyLabelForKey(node.family)}</span>
-            <h3 className="sm-card-title">{node.title}</h3>
+            <h3 className="sm-card-title">{conceptTitleById.get(node.canonical_kind) || displayConceptLabel(node.title)}</h3>
           </div>
           <button
             type="button"

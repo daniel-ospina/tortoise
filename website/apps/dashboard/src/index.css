@@ -38,28 +38,31 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 .auth-card button { width: 100%; }
 
 /* Layout */
-.app { max-width: 960px; margin: 0 auto; padding: 0 20px 60px; }
-.app:has(.sm-root), .app:has(.sm-workspace) { max-width: 1440px; }
+.app { max-width: 1440px; margin: 0 auto; padding: 0 20px 60px; }
 header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; padding: 16px 0; border-bottom: 1px solid rgba(255,255,255,0.06); margin-bottom: 24px; }
 header.dash-header { gap: 12px 16px; }
 header .logo { font-weight: 700; font-size: 18px; }
-header nav { flex: 1; min-width: 200px; display: flex; flex-wrap: wrap; gap: 8px; }
-header nav button { background: none; border: none; color: var(--text-dim); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+header nav { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+header nav::-webkit-scrollbar { display: none; }
+header nav button { background: none; border: none; color: var(--text-dim); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 14px; white-space: nowrap; flex: 0 0 auto; }
+/* Inactive nav hover stays a quiet surface lift — the global button:hover cyan
+   is reserved for primary actions and must never out-shout the active tab. */
+header nav button:not(.active):hover { background: rgba(255,255,255,0.06); color: var(--text); }
 header nav button.active { color: var(--accent); background: rgba(6,182,212,0.1); }
 /* #2332: the right-side controls (Setup + account blob) are ONE atomic
    cluster — wrapped in .header-cluster so they never scatter onto separate
    rows when the header wraps. Wide (default): the cluster sits on the nav
-   line, pushed right (margin-left:auto); ≤920px the header becomes two
-   explicit rows (logo + cluster / nav full-width) so nothing wraps
-   mid-sequence (the old single flex-wrap line broke the nav, then the
-   Setup pill + account blob cascaded onto separate rows). */
+   line, pushed right (margin-left:auto); ≤1180px the header becomes two
+   explicit rows (logo + cluster / nav full-width horizontally scrollable) so
+   nothing wraps mid-sequence and narrow viewports stay compact. */
 .header-cluster { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
 .header-cluster .setup-header { white-space: nowrap; }
-@media (max-width: 920px) {
-  header.dash-header { display: grid; grid-template-areas: "logo cluster" "nav nav"; align-items: center; row-gap: 10px; }
+@media (max-width: 1180px) {
+  header.dash-header { display: grid; grid-template-areas: "logo cluster" "nav nav"; align-items: center; row-gap: 8px; padding: 10px 0; margin-bottom: 18px; }
   header.dash-header .logo { grid-area: logo; }
-  header.dash-header .header-cluster { grid-area: cluster; justify-self: end; margin-left: 0; max-width: 62vw; }
+  header.dash-header .header-cluster { grid-area: cluster; justify-self: end; margin-left: 0; max-width: 70vw; }
   header.dash-header nav { grid-area: nav; flex: none; min-width: 0; width: 100%; }
+  header.dash-header nav button { padding: 5px 9px; font-size: 13px; }
   /* #2332 (review P1): the tier-badge pills (Upgrade / Manage subscription /
      flagged / Team tier) are direct header children after the cluster —
      without an area they would auto-place into an implicit narrow track and
@@ -453,6 +456,14 @@ html { scroll-padding-top: 24px; }
 
 /* #1148-ux review: per-key on/off toggle + trash */
 .key-actions { display: inline-flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
+.ui-icon { width: 14px; height: 14px; display: inline-block; vertical-align: -2px; flex: none; }
+.key-rename, .key-trash, .graph-rename, .graph-trash { display: inline-flex; align-items: center; justify-content: center; }
+.keys-revoked-toggle { display: flex; justify-content: flex-end; margin: 0 0 0.65rem; }
+.backups-card { margin-top: 20px; padding: 14px 16px; display: flex; align-items: center; gap: 12px; }
+.backups-card .card-val { font-size: 18px; }
+.backups-card .card-label { margin-top: 0; }
+.trash-section summary { display: flex; align-items: center; gap: 6px; }
+.trash-section summary .ui-icon { vertical-align: 0; }
 /* #2246 (ADR-010): uniform 4-action rows (rename/toggle/trash/Rotate) overflow
    320-375px viewports — wrap the keys table in a horizontal scroller with a
    sane minimum so rows never crush. The section's table also gets scope="col"
@@ -1703,15 +1714,18 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   gap: 8px;
   flex-wrap: nowrap;
   min-width: 0;
+  max-width: 100%;
   flex: 1 1 760px;
 }
 
 .sm-toolbar-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   flex-shrink: 0;
   margin-left: auto;
+  max-width: 100%;
 }
 
 .sm-toolbar-field {
@@ -1896,12 +1910,21 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   .sm-toolbar-controls {
     flex-wrap: wrap;
     flex: 1 1 100%;
+    max-width: 100%;
+  }
+  .sm-toolbar-field {
+    max-width: 100%;
   }
   .sm-select-graph,
   .sm-search-wrap {
     flex: 1 1 auto;
     width: auto;
+    min-width: 0;
     max-width: 100%;
+  }
+  .sm-toolbar-actions {
+    margin-left: 0;
+    width: 100%;
   }
   .sm-search-popover {
     min-width: 0;

@@ -53,7 +53,10 @@
 .sm-seg {
   display: inline-flex;
   align-items: center;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 100%;
   background: var(--sm-bg);
   border: 1px solid var(--sm-border);
   border-radius: 8px;
@@ -74,7 +77,15 @@
   cursor: pointer;
 }
 
-.sm-seg-btn:hover {
+@media (max-width: 600px) {
+  .sm-seg-btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+}
+
+.sm-seg-btn:hover:not(.active) {
+  background: rgba(255, 255, 255, 0.06);
   color: var(--sm-text);
 }
 
@@ -307,6 +318,43 @@
 
 .sm-node.sm-node-draft {
   border-style: dashed;
+}
+
+/* Compact blueprint grid cards: 51 unpopulated concepts fit the 1280×800
+   viewport at a readable initial zoom instead of a tall clipped tower. */
+.sm-node.sm-node-compact {
+  padding: 7px 9px;
+  gap: 4px;
+  border-radius: 8px;
+  min-height: 0;
+  overflow: hidden;
+}
+.sm-node.sm-node-compact .sm-node-title {
+  font-size: 12px;
+  line-height: 1.2;
+  -webkit-line-clamp: 2;
+  word-break: break-word;
+}
+.sm-node.sm-node-compact .sm-node-top {
+  gap: 4px;
+  min-width: 0;
+}
+.sm-node.sm-node-compact .sm-node-top .sm-kicker {
+  font-size: 9px;
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sm-node.sm-node-compact .sm-pill {
+  display: block;
+  font-size: 9px;
+  line-height: 1.4;
+  padding: 1px 5px;
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 .sm-node.sm-node-related {

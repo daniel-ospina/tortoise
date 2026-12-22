@@ -184,10 +184,6 @@ const renderOwner = (variant,
     { variant, buildFork, connectGateMode, keyLive })).replace(/&#x27;/g, "'")
 const GATE_MODES = ['mint', 'existing', 'embed', 'loading', 'error']
 const OWNER_CREATE_CLAUSE = 'one is created on the connect step when you get there, or in the API Keys tab'
-// The two clauses the note derives from the GATE MODE alone (never from the
-// card's `snippetKey` branch), per fork on the live arms.
-const OWNER_LIVE_EMBED = 'the setup step shows your new key'
-const OWNER_LIVE_EXISTING = 'the setup step can use a key your Organization already has, or create a new one if your plan has room'
 const OWNER_UNKNOWN_STEP = 'the connect step works it out from the keys your Organization holds'
 
 // The gate's own vocabulary, DERIVED from the gate rather than re-typed: drive
@@ -266,10 +262,15 @@ test('#4637: NO owner arm tells a build-fork organization to "connect your agent
         }
       }
     }
-    // …and the self/undecided arm still names the route it DOES have, so the
-    // two forks cannot collapse into one (a universal claim either way)
+    // …and the self/undecided no-key arm still names the route it DOES have,
+    // while the live-key arm is the concise owner-approved sentence.
     assert.match(renderOwner(variant, { connectGateMode: 'mint' }), /connect your agent/)
-    assert.match(renderOwner(variant, { connectGateMode: 'existing', keyLive: true }), /connect your agent/)
+    assert.equal(
+      renderOwner(variant, { connectGateMode: 'existing', keyLive: true }),
+      variant === 'graph-missing'
+        ? "Your Organization's API keys are live."
+        : "Your Organization's API key is live.",
+    )
   }
 })
 
@@ -289,38 +290,19 @@ test('#4637: the owner BUILD arm states the SDK key as required, never condition
   assert.ok(!/set up the Tortoise SDK below/.test(renderOwner('graph-missing', { buildFork: true })))
 })
 
-test('#4637: the key-LIVE owner arms derive their sentence from the gate mode, per fork', () => {
-  // 'existing': the step routes to the row the organization already has — on
-  // BOTH forks (the build fork's SDK step uses that key too)
-  assert.equal(renderOwner('reentry', { connectGateMode: 'existing', keyLive: true }),
-    "Your Organization's API key is live — finish the setup below to connect your agent "
-    + `(if your setup needs an API key, ${OWNER_LIVE_EXISTING}).`)
-  assert.equal(renderOwner('reentry', { buildFork: true, connectGateMode: 'existing', keyLive: true }),
-    "Your Organization's API key is live — finish the setup below "
-    + `(${OWNER_LIVE_EXISTING}).`)
-  assert.equal(renderOwner('graph-missing', { connectGateMode: 'existing', keyLive: true }),
-    "Your Organization's API keys are live — connect your agent below "
-    + `(if your setup needs an API key, ${OWNER_LIVE_EXISTING}).`)
-  assert.equal(renderOwner('graph-missing', { buildFork: true, connectGateMode: 'existing', keyLive: true }),
-    `Your Organization's API keys are live (${OWNER_LIVE_EXISTING}).`)
-  // 'embed': the step shows the new key. The self/undecided fork holds it
-  // CONDITIONALLY — that fork may pick a key-less leaf whose step shows no key —
-  // while the build fork sets up the SDK, which needs one by construction.
-  assert.equal(renderOwner('reentry', { connectGateMode: 'embed', keyLive: true }),
-    "Your Organization's API key is live — finish the setup below to connect your agent "
-    + `(if your setup needs an API key, ${OWNER_LIVE_EMBED}).`)
-  assert.equal(renderOwner('reentry', { buildFork: true, connectGateMode: 'embed', keyLive: true }),
-    `Your Organization's API key is live — finish the setup below (${OWNER_LIVE_EMBED}).`)
-  // the two clauses the note derives from the GATE MODE alone state the same
-  // KEY FACT on both cards (their lead-ins differ by design — each card names
-  // its own action), so the clause cannot be re-worded per card.
-  for (const buildFork of [false, true]) {
-    for (const connectGateMode of ['embed', 'existing']) {
-      const reentry = renderOwner('reentry', { buildFork, connectGateMode, keyLive: true })
-      const graphMissing = renderOwner('graph-missing', { buildFork, connectGateMode, keyLive: true })
-      const clause = connectGateMode === 'embed' ? OWNER_LIVE_EMBED : OWNER_LIVE_EXISTING
-      assert.ok(reentry.includes(clause) && graphMissing.includes(clause),
-        `${connectGateMode}/buildFork=${buildFork}: both cards state the same key fact`)
+test('#4637: the key-LIVE owner arms render the concise one-line live copy on both forks and both checks', () => {
+  for (const variant of VARIANTS) {
+    const expected = variant === 'graph-missing'
+      ? "Your Organization's API keys are live."
+      : "Your Organization's API key is live."
+    for (const buildFork of [false, true]) {
+      for (const connectGateMode of ['embed', 'existing']) {
+        const html = renderOwner(variant, { buildFork, connectGateMode, keyLive: true })
+        assert.equal(html, expected,
+          `${variant}/buildFork=${buildFork}/${connectGateMode}: live-key copy is the concise owner-approved sentence`)
+        assert.ok(!/finish the setup below|connect your agent|\(if your setup needs an API key/i.test(html),
+          `${variant}/${buildFork}/${connectGateMode}: no route clause or parenthetical on the live card — got ${html}`)
+      }
     }
   }
   // An UNRESOLVED read (or a mode the maps do not admit) must not assert a key
@@ -689,13 +671,18 @@ test('#4637 wiring: each owner arm’s EFFECTIVE props and rendered copy come fr
         if (!expectedLive) {
           assert.ok(!/API key(s)? (is|are) live/.test(arm.html),
             `${mode}: no live-key claim over a gate that holds no usable key — got ${arm.html}`)
+        } else {
+          assert.match(arm.html, /API key(s)? (is|are) live/,
+            `${mode}: a resolved key renders the live-key sentence — got ${arm.html}`)
+          assert.ok(!/finish the setup below|\bconnect your agent\b/.test(arm.html),
+            `${mode}: the live-key card stays concise (no route clause) — got ${arm.html}`)
         }
         if (buildFork === 'true') {
           assert.ok(!/connect your agent/.test(arm.html),
             `build fork: no route clause may render (its step 2 is the SDK block) — got ${arm.html}`)
-        } else {
+        } else if (!expectedLive) {
           assert.ok(/connect your agent/.test(arm.html),
-            `self fork: the card must name the connect route — got ${arm.html}`)
+            `self fork: the no-key card must name the connect route — got ${arm.html}`)
         }
       }
     }

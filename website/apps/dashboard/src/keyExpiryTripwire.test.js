@@ -271,3 +271,20 @@ test('#2426/#2827: the connect wizard never embeds an expiring key', () => {
   assert.match(mainJsx, /check\.source === 'expiring'/, 'paste validation rejects expiring rows')
   assert.match(mainJsx, /It expires, and a key embedded in an agent must never expire/, 'truthful expiring reason')
 })
+
+// #17080: STATUS must render expired (not green active) and the toggle must be
+// disabled for an expired key; revoked rows collapse behind a toggle.
+test('#17080: expired keys render expired status with a disabled toggle; revoked rows collapse behind Show revoked (N)', () => {
+  assert.match(mainJsx, /import \{[^}]*\bapiKeyStatus\b[^}]*\} from '\.\/keyAllowance\.js'/,
+    'main.jsx consumes the pure apiKeyStatus derivation')
+  assert.match(mainJsx, /keyStatus === 'expired' \? <span className="expired">expired<\/span>/,
+    'an expired row renders the expired status text')
+  assert.match(mainJsx, /disabled=\{keyStatus === 'expired'\}/,
+    'the active toggle is disabled when the key is expired')
+  assert.match(mainJsx, /aria-expanded=\{showRevokedKeys\}/,
+    'the Show revoked toggle exposes expanded state')
+  assert.match(mainJsx, /Show revoked \(\$\{revokedManagedKeys\.length\}\)/,
+    'revoked keys are collapsed behind a Show revoked (N) toggle')
+  assert.match(mainJsx, /visibleManagedKeys = showRevokedKeys/,
+    'the table renders active keys by default and revoked keys only when expanded')
+})

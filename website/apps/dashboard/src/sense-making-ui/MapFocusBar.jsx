@@ -33,6 +33,8 @@ export function MapFocusBar({
   loading = false,
 }) {
   const product = filters?.product || ''
+  // Legacy shared links may still carry a segment; the dropdown is gone but
+  // the filter stays visible to Clear filters so it cannot become a hidden trap.
   const segment = filters?.segment || ''
   const owner = filters?.owner || ''
   const lifecycle = filters?.lifecycle || 'active'
@@ -40,10 +42,6 @@ export function MapFocusBar({
   const products = useMemo(
     () => ensureSelectedPresent(normalizeOptions(options?.products), product),
     [options?.products, product],
-  )
-  const segments = useMemo(
-    () => ensureSelectedPresent(normalizeOptions(options?.segments), segment),
-    [options?.segments, segment],
   )
   const owners = useMemo(
     () => ensureSelectedPresent(normalizeOptions(options?.owners), owner),
@@ -90,24 +88,6 @@ export function MapFocusBar({
             {products.map((item) => (
               <option key={item.value} value={item.value}>
                 {item.source === 'topic' ? `${item.label} (Topic)` : item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="sm-focus-field">
-          <span>Customer Segment</span>
-          <select
-            className="sm-select"
-            aria-label="Filter by customer segment"
-            value={segment}
-            disabled={loading && segments.length === 0}
-            onChange={(e) => handleField('segment', e.target.value)}
-          >
-            <option value="">All segments</option>
-            {segments.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
               </option>
             ))}
           </select>

@@ -266,7 +266,7 @@ export function graphBackupCellState(g, summary, backupsStatus, nowMs, backupsEn
     if (backupsEnabled === false) {
       return {
         kind: 'disabled', label: 'Not enabled',
-        title: "Backups aren't enabled for this team.", at: null, count: 0,
+        title: "Backups aren't enabled for this Organization.", at: null, count: 0,
       }
     }
     return {

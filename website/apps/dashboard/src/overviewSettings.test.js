@@ -143,7 +143,7 @@ test('DE2E-2: Settings nav tab exists (data-tab settings, tab-switch handler)', 
   // green with the live nav button (main.jsx:11539) commented out — the tab was
   // gone from the UI and the pin said it existed. Measured pre-fix: 8/8 green.
   assert.ok(/data-tab="settings"/.test(mountCode), 'Settings nav button with data-tab')
-  assert.ok(/onClick=\{\(\) => setTab\('settings'\)\}/.test(mountCode), 'settings tab handler')
+  assert.ok(/onClick=\{\(\) => goTab\('settings'\)\}/.test(mountCode), 'settings tab handler')
 })
 
 test('DE2E-2: populated Overview renders EXACTLY the 3 elements (zero toggles)', () => {

@@ -230,7 +230,7 @@ test('#3376 cell: an ineligible team states that backups are off, not "None reco
   const st = graphBackupCellState({ graph_id: 'g_prod', kind: 'custom' }, {}, 'ok', NOW, false)
   assert.equal(st.kind, 'disabled')
   assert.equal(st.label, 'Not enabled')
-  assert.match(st.title, /aren't enabled for this team/i)
+  assert.match(st.title, /aren't enabled for this organization/i)
   assert.notEqual(st.label, graphBackupCellState({ graph_id: 'g_prod', kind: 'custom' }, {}, 'ok', NOW, true).label)
 })
 
