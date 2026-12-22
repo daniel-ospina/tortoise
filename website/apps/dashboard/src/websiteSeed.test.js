@@ -325,3 +325,36 @@ test('graph-scoped writes without an anchor refuse instead of using the default 
   )
   assert.equal(calls.length, 0)
 })
+
+
+test('default-map writes still link a prompted segment or value proposition to the product', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return { ok: true, status: 200, json: async () => ({ to_id: 'new-obj-9' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-9' }) }
+  }
+  await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  const segmentBody = JSON.parse(calls[0].init.body)
+  assert.equal(segmentBody.predicate, 'targets')
+  assert.equal(segmentBody.from_id, 'prod-1')
+  assert.equal(segmentBody.draft_target.kind, 'product-strategy:customerSegment')
+
+  await confirmValueProposition({
+    proposal: { id: '', text: 'A calmer way to start.' },
+    text: 'A calmer way to start.',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  const links = calls.filter((call) => call.url.includes('/relations/link'))
+  assert.equal(links.length, 2)
+  assert.equal(JSON.parse(links[1].init.body).predicate, 'realises')
+})

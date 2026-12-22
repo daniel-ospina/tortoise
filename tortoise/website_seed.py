@@ -645,9 +645,9 @@ def _role_and_affiliation(
     before = line[:pos].rstrip()
     after = line[pos + len(person_name):].strip(" \t,|:;\u2013\u2014-")
     customer = bool(_CUSTOMER_CONTEXT_RE.search(line))
-    # A byline dash before the name (optionally after a closing quote) is a
-    # testimonial attribution.
-    if before and not before.strip("\u2014\u2013- \t"):
+    # An em/en-dash byline before the name (optionally after a closing quote)
+    # is a testimonial attribution; an ASCII bullet is not.
+    if before and not before.strip("\u2014\u2013 \t"):
         customer = True
     if re.search(r'["\u201d\u2019\']\s*[\u2014\u2013-]\s*$', before):
         customer = True
@@ -659,8 +659,8 @@ def _role_and_affiliation(
         candidate = candidate.strip(" \t,\u2013\u2014-")
         candidate_words = set(re.findall(r"[a-z]+", candidate.lower()))
         if candidate_words and candidate_words <= _CUSTOMER_ROLE_WORDS:
-            # A customer title alone does not make someone host team.
-            customer = True
+            # A customer title is not a host-team role.
+            role = ""
         elif candidate:
             found_role = _ROLE_TITLE_RE.search(candidate)
             if found_role:
@@ -687,6 +687,7 @@ def _host_team_evidence(
     if not name:
         return False, "", ""
     pattern = re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
+    best = (False, "", "")
     for entry in page_entries:
         text = str(entry.get("text") or "")
         if not pattern.search(text):
@@ -702,14 +703,19 @@ def _host_team_evidence(
                 continue
             role, customer = _role_and_affiliation(line, name, host_tokens)
             quoted_attribution = bool(
-                role and previous and re.search(r'["\u201d]', previous)
+                not team_page
+                and role
+                and previous
+                and re.search(r'["\u201d]', previous)
             )
             previous = stripped
             if customer or quoted_attribution:
                 continue
-            if team_page or role or _TEAM_CUE_RE.search(line):
+            if role:
                 return True, role, page_url
-    return False, "", ""
+            if (team_page or _TEAM_CUE_RE.search(line)) and not best[0]:
+                best = (True, "", page_url)
+    return best
 
 def classify_entity_bucket(kind: str | None) -> str:
     """Map an entity kind to a calm Spine preview bucket using exact tokens."""

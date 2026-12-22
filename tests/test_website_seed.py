@@ -1084,7 +1084,8 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
             if not state["done"]:
                 state["done"] = True
                 sdk_arg.create_entity(
-                    "object", "Teams Segment", objectKind="product-strategy:customerSegment"
+                    "object", "Operations teams",
+                    objectKind="product-strategy:customerSegment",
                 )
                 # Name appears in the ingested page text, so a whole-graph delta
                 # would mis-claim this concurrent write as ours and prune it.
@@ -1117,7 +1118,7 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
             "MATCH (p:Subject {name: 'Hugo Lima'})-[:memberOf]->(:Subject) RETURN count(*)"
         ).result_set
         assert int(hugo_member[0][0]) == 1
-        for concurrent_name in ("Teams Segment", "Slow handoffs"):
+        for concurrent_name in ("Operations teams", "Slow handoffs"):
             concurrent = g.ro_query(
                 "MATCH (n:Object {name: $name}) RETURN count(n)",
                 params={"name": concurrent_name},
@@ -1161,5 +1162,76 @@ def test_org_anchor_keeps_clean_name_when_extraction_returns_same_org(
             ).result_set
         ]
         assert names == ["Acme Tools"]
+    finally:
+        sdk.close()
+
+
+def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Founder"},
+        {"name": "Sam Lee", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Engineer"},
+        {"name": "Ana Ruiz", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Listed on team page"},
+        {"name": "Ben Ito", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Role stated later"},
+    ]))
+    homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <nav><a href="/team">Team</a></nav>
+    <p>Acme Tools helps operations teams fix Slow handoffs.</p>
+    <p>Ben Ito founded Acme Tools in 2019.</p>
+    <p>Ben Ito, Head of Design</p>
+    </body></html>"""
+    team = b"""<!doctype html><html><head><title>Team - Acme Tools</title></head><body>
+    <p>"We are hiring!"</p>
+    <ul>
+      <li>Jane Doe, Founder</li>
+      <li>Sam Lee, Software Engineer</li>
+      <li>Ana Ruiz, Customer</li>
+    </ul>
+    </body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
+        ("example.com", "/team"): (200, {"content-type": "text/html"}, team),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "teamlist.db"),
+        event_log_path=str(tmp_path / "teamlist.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=2,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert {"Jane Doe", "Sam Lee", "Ana Ruiz", "Ben Ito"} <= people
+        sam_roles = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (p:Subject {name: 'Sam Lee'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+                "RETURN r.name"
+            ).result_set
+        }
+        assert "Software Engineer" in sam_roles
+        ben_roles = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (p:Subject {name: 'Ben Ito'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+                "RETURN r.name"
+            ).result_set
+        }
+        assert "Head of Design" in ben_roles
     finally:
         sdk.close()
