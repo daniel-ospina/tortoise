@@ -52396,7 +52396,18 @@ async def volunteer_context(
     # Metering: the per-key read rate limit is enforced by the shared
     # RateLimitMiddleware (429 + Retry-After) — reads are not charged.
     t0 = _time.monotonic()
-    sdk = await _data_sdk_offloaded(org)
+    try:
+        sdk = await _data_sdk_offloaded(org)
+    except HTTPException as exc:
+        # Read path contract: fail-open content, NEVER a 503
+        # (tests/test_hosted_volunteer_context.py). A graph-lane refusal on the
+        # offloaded SDK open degrades like any other timeout; domain errors
+        # (403 GRAPH_NOT_FOUND, etc.) still propagate.
+        if exc.status_code == 503:
+            logging.getLogger("tortoise.api").warning(
+                "volunteer_context SDK open unavailable → degraded timeout")
+            return degraded_response(DEGRADED_TIMEOUT)
+        raise
     # SLO breach semantics (contract §3.2.3 / epic E2E-9 latency spec): the
     # HARD wall-clock p95 SLO lives in the dedicated perf lane; the blocking
     # CI assertions are the mechanism ones. The completion-breach degrade
