@@ -247,7 +247,9 @@
   border-radius: var(--sm-radius);
   overflow: hidden;
   cursor: grab;
+  touch-action: none;
   user-select: none;
+  -webkit-user-select: none;
 }
 
 .sm-canvas.is-dragging {
@@ -765,6 +767,34 @@
 
 .sm-zoom-fit {
   color: var(--sm-accent);
+}
+
+.sm-zoombar {
+  touch-action: manipulation;
+}
+
+.sm-zoom-btn,
+.sm-zoom-pct {
+  touch-action: manipulation;
+}
+
+@media (max-width: 720px) {
+  .sm-canvas {
+    height: clamp(380px, calc(100dvh - 220px), 740px);
+    min-height: 380px;
+  }
+
+  .sm-zoombar {
+    right: 8px;
+    bottom: 8px;
+  }
+
+  .sm-zoom-btn,
+  .sm-zoom-pct {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px 10px;
+  }
 }
 
 /* Pinned Right-Side Inspector */

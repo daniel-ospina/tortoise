@@ -10,6 +10,28 @@ import {
 
 const DEFAULT_ROOM = { width: 900, height: 520 }
 
+// Controls that must keep their native tap/type behaviour; a drag starting on
+// any of these never becomes a canvas pan.
+const CONTROL_SELECTOR = '.sm-zoombar, .sm-pick-bar, input, select, textarea, a, button'
+// Surfaces where a press can start a pan but a short tap still activates the
+// card/edge (drag-vs-tap is decided by the movement threshold).
+const CARD_SELECTOR = '.sm-node, .sm-edge-pill, .sm-stub'
+
+const TOUCH_THRESHOLD_PX = 6
+const MOUSE_THRESHOLD_PX = 4
+
+function dragThreshold(pointerType) {
+  return pointerType === 'touch' ? TOUCH_THRESHOLD_PX : MOUSE_THRESHOLD_PX
+}
+
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined'
+    && typeof window.matchMedia === 'function'
+    && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
 export function SpatialCanvas({
   layout,
   focalKey = '',
@@ -26,7 +48,15 @@ export function SpatialCanvas({
   children = null,
 }) {
   const vpRef = useRef(null)
-  const dragRef = useRef(null)
+  // pointerId -> { x, y, pointerType } for every active pointer on the canvas
+  const pointersRef = useRef(new Map())
+  // Single-pointer pan gesture state
+  const panRef = useRef(null)
+  // Two-pointer pinch gesture state
+  const pinchRef = useRef(null)
+  const momentumRef = useRef(null)
+  const suppressClickRef = useRef(false)
+  const suppressTimerRef = useRef(null)
   const roomRef = useRef(DEFAULT_ROOM)
   const lastFocalKeyRef = useRef(focalKey)
   const userAdjustedRef = useRef(false)
@@ -41,11 +71,48 @@ export function SpatialCanvas({
       readableZoom: minInitialZoom,
     }),
   )
+  // viewRef is the synchronous source of truth for pointer handlers, which can
+  // fire faster than React commits state.
+  const viewRef = useRef(view)
+
+  useEffect(() => {
+    viewRef.current = view
+  }, [view])
+
+  const commitView = useCallback((next) => {
+    viewRef.current = next
+    setView(next)
+  }, [])
+
+  const cancelMomentum = useCallback(() => {
+    if (momentumRef.current?.raf != null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(momentumRef.current.raf)
+    }
+    momentumRef.current = null
+  }, [])
+
+  const clearSuppressClick = useCallback(() => {
+    if (suppressTimerRef.current != null) {
+      clearTimeout(suppressTimerRef.current)
+      suppressTimerRef.current = null
+    }
+    suppressClickRef.current = false
+  }, [])
+
+  const armSuppressClick = useCallback(() => {
+    suppressClickRef.current = true
+    if (suppressTimerRef.current != null) clearTimeout(suppressTimerRef.current)
+    suppressTimerRef.current = setTimeout(() => {
+      suppressClickRef.current = false
+      suppressTimerRef.current = null
+    }, 600)
+  }, [])
 
   const fitToView = useCallback(() => {
+    cancelMomentum()
     const r = roomRef.current
     userAdjustedRef.current = false
-    setView(
+    commitView(
       computeInitialViewport({
         layout,
         roomWidth: r.width,
@@ -53,7 +120,7 @@ export function SpatialCanvas({
         readableZoom: minInitialZoom,
       }),
     )
-  }, [layout, minInitialZoom])
+  }, [layout, minInitialZoom, cancelMomentum, commitView])
 
   // Track viewport size cleanly without breaking jsdom where ResizeObserver may be absent
   useEffect(() => {
@@ -81,7 +148,7 @@ export function SpatialCanvas({
       userAdjustedRef.current = false
     }
     if (!userAdjustedRef.current) {
-      setView(
+      commitView(
         computeInitialViewport({
           layout,
           roomWidth: room.width,
@@ -90,7 +157,7 @@ export function SpatialCanvas({
         }),
       )
     }
-  }, [focalKey, room.width, room.height, layout, minInitialZoom])
+  }, [focalKey, room.width, room.height, layout, minInitialZoom, commitView])
 
   useEffect(() => {
     if (!pickMode?.active) return undefined
@@ -103,80 +170,282 @@ export function SpatialCanvas({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [pickMode])
 
+  // Full gesture cleanup on unmount
+  useEffect(
+    () => () => {
+      cancelMomentum()
+      if (suppressTimerRef.current != null) clearTimeout(suppressTimerRef.current)
+      pointersRef.current.clear()
+      panRef.current = null
+      pinchRef.current = null
+    },
+    [cancelMomentum],
+  )
+
   function adjustZoom(factor) {
+    cancelMomentum()
     userAdjustedRef.current = true
-    setView((prev) => {
-      const nextK = clamp(Math.round(prev.k * factor * 100) / 100, MIN_ZOOM, MAX_ZOOM)
-      const ratio = nextK / prev.k
-      const cx = roomRef.current.width / 2
-      const cy = roomRef.current.height / 2
-      return {
-        k: nextK,
-        x: Math.round(cx - (cx - prev.x) * ratio),
-        y: Math.round(cy - (cy - prev.y) * ratio),
-      }
+    const prev = viewRef.current
+    const nextK = clamp(Math.round(prev.k * factor * 100) / 100, MIN_ZOOM, MAX_ZOOM)
+    const ratio = nextK / prev.k
+    const cx = roomRef.current.width / 2
+    const cy = roomRef.current.height / 2
+    commitView({
+      k: nextK,
+      x: Math.round(cx - (cx - prev.x) * ratio),
+      y: Math.round(cy - (cy - prev.y) * ratio),
     })
   }
 
-  function handlePointerDown(ev) {
-    if (ev.button !== 0) return
-    if (ev.target.closest('.sm-node, .sm-edge-pill, .sm-stub, .sm-zoombar, .sm-pick-bar, button, input, select')) {
-      return
-    }
-    dragRef.current = {
-      id: ev.pointerId,
-      sx: ev.clientX,
-      sy: ev.clientY,
-      vx: view.x,
-      vy: view.y,
-      moved: false,
-    }
-    setDragging(true)
+  function capturePointer(el, pointerId) {
     try {
-      ev.currentTarget.setPointerCapture?.(ev.pointerId)
+      el.setPointerCapture?.(pointerId)
     } catch {
-      // Ignore synthetic events in tests
+      // Ignore synthetic events / jsdom where capture is unavailable
     }
   }
 
-  function handlePointerMove(ev) {
-    const d = dragRef.current
-    if (!d) return
-    const dx = ev.clientX - d.sx
-    const dy = ev.clientY - d.sy
-    if (Math.hypot(dx, dy) > 3) d.moved = true
-    if (d.moved) {
+  function beginPinch(ids) {
+    const a = pointersRef.current.get(ids[0])
+    const b = pointersRef.current.get(ids[1])
+    if (!a || !b) return
+    const cur = viewRef.current
+    pinchRef.current = {
+      ids: [ids[0], ids[1]],
+      m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      dist0: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
+      k0: cur.k,
+      x0: cur.x,
+      y0: cur.y,
+      moved: false,
+    }
+    panRef.current = null
+  }
+
+  // Anchor a fresh single-pointer pan at the pointer's current location and the
+  // live viewport — used for the 2->1 finger handoff so the map never jumps.
+  function makePanFromPointer(id, pt, { moved, startedOnNode }) {
+    const cur = viewRef.current
+    return {
+      id,
+      sx: pt.x,
+      sy: pt.y,
+      vx: cur.x,
+      vy: cur.y,
+      pointerType: pt.pointerType,
+      startedOnNode,
+      moved,
+      lastX: pt.x,
+      lastY: pt.y,
+      lastT: Date.now(),
+      velX: 0,
+      velY: 0,
+    }
+  }
+
+  function startMomentum(velX, velY) {
+    cancelMomentum()
+    if (prefersReducedMotion()) return
+    if (Math.hypot(velX, velY) < 0.05) return
+    if (typeof requestAnimationFrame !== 'function') return
+    let vx = velX
+    let vy = velY
+    let last = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const token = { raf: null }
+    momentumRef.current = token
+    const step = (now) => {
+      if (momentumRef.current !== token) return
+      const dt = Math.min(32, Math.max(1, now - last))
+      last = now
+      const decay = Math.pow(0.92, dt / 16)
+      vx *= decay
+      vy *= decay
+      if (Math.hypot(vx, vy) < 0.02) {
+        momentumRef.current = null
+        return
+      }
+      const cur = viewRef.current
       userAdjustedRef.current = true
-      setView((prev) => ({ ...prev, x: Math.round(d.vx + dx), y: Math.round(d.vy + dy) }))
+      commitView({
+        ...cur,
+        x: Math.round(cur.x + vx * dt),
+        y: Math.round(cur.y + vy * dt),
+      })
+      token.raf = requestAnimationFrame(step)
+    }
+    token.raf = requestAnimationFrame(step)
+  }
+
+  function resetGesture({ keepDragState = false } = {}) {
+    panRef.current = null
+    pinchRef.current = null
+    if (!keepDragState) {
+      setDragging(false)
+    }
+  }
+
+  function handlePointerDown(ev) {
+    // `button` is only meaningful for mouse; touch/pen report -1 or 0.
+    if ((ev.pointerType || 'mouse') === 'mouse' && ev.button !== 0) return
+    if (ev.target?.closest?.(CONTROL_SELECTOR)) return
+
+    cancelMomentum()
+    clearSuppressClick()
+
+    const pointerType = ev.pointerType || 'mouse'
+    const point = { x: ev.clientX, y: ev.clientY, pointerType }
+    pointersRef.current.set(ev.pointerId, point)
+
+    const activeIds = [...pointersRef.current.keys()]
+    if (activeIds.length >= 2) {
+      beginPinch(activeIds.slice(0, 2))
+      for (const id of activeIds) capturePointer(ev.currentTarget, id)
+      setDragging(true)
+      return
+    }
+
+    const startedOnNode = Boolean(ev.target?.closest?.(CARD_SELECTOR))
+    panRef.current = makePanFromPointer(ev.pointerId, point, {
+      moved: false,
+      startedOnNode,
+    })
+    setDragging(true)
+  }
+
+  function handlePointerMove(ev) {
+    const point = pointersRef.current.get(ev.pointerId)
+    if (!point) return
+    point.x = ev.clientX
+    point.y = ev.clientY
+
+    const pinch = pinchRef.current
+    if (pinch) {
+      const a = pointersRef.current.get(pinch.ids[0])
+      const b = pointersRef.current.get(pinch.ids[1])
+      if (!a || !b) {
+        resetGesture()
+        return
+      }
+      const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y))
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      if (
+        !pinch.moved
+        && (Math.hypot(mid.x - pinch.m0.x, mid.y - pinch.m0.y) > 3
+          || Math.abs(dist - pinch.dist0) > TOUCH_THRESHOLD_PX)
+      ) {
+        pinch.moved = true
+        armSuppressClick()
+      }
+      const nextK = clamp(pinch.k0 * (dist / pinch.dist0), MIN_ZOOM, MAX_ZOOM)
+      const ratio = nextK / pinch.k0
+      userAdjustedRef.current = true
+      commitView({
+        k: nextK,
+        x: Math.round(mid.x - (pinch.m0.x - pinch.x0) * ratio),
+        y: Math.round(mid.y - (pinch.m0.y - pinch.y0) * ratio),
+      })
+      return
+    }
+
+    const pan = panRef.current
+    if (!pan || pan.id !== ev.pointerId) return
+    const dx = ev.clientX - pan.sx
+    const dy = ev.clientY - pan.sy
+    if (!pan.moved && Math.hypot(dx, dy) > dragThreshold(pan.pointerType)) {
+      pan.moved = true
+      armSuppressClick()
+      capturePointer(ev.currentTarget, pan.id)
+    }
+    if (!pan.moved) return
+
+    userAdjustedRef.current = true
+    commitView({
+      ...viewRef.current,
+      x: Math.round(pan.vx + dx),
+      y: Math.round(pan.vy + dy),
+    })
+
+    if (pan.pointerType === 'touch') {
+      const now = ev.timeStamp || Date.now()
+      const dt = now - pan.lastT
+      if (dt > 0) {
+        pan.velX = pan.velX * 0.7 + ((ev.clientX - pan.lastX) / dt) * 0.3
+        pan.velY = pan.velY * 0.7 + ((ev.clientY - pan.lastY) / dt) * 0.3
+        pan.lastX = ev.clientX
+        pan.lastY = ev.clientY
+        pan.lastT = now
+      }
     }
   }
 
   function handlePointerUp(ev) {
-    const d = dragRef.current
-    if (!d) return
-    dragRef.current = null
-    setDragging(false)
-    if (!d.moved) {
-      onBackgroundClick?.(ev)
+    if (!pointersRef.current.has(ev.pointerId)) return
+    pointersRef.current.delete(ev.pointerId)
+
+    const pinch = pinchRef.current
+    if (pinch) {
+      const remaining = [...pointersRef.current.entries()]
+      if (remaining.length >= 2) {
+        beginPinch(remaining.slice(0, 2).map(([id]) => id))
+        return
+      }
+      if (remaining.length === 1) {
+        // 2->1 handoff: keep the live viewport and re-anchor on the surviving finger.
+        const [id, pt] = remaining[0]
+        pinchRef.current = null
+        panRef.current = makePanFromPointer(id, pt, { moved: true, startedOnNode: true })
+        return
+      }
+      pinchRef.current = null
+      resetGesture()
+      return
     }
+
+    const pan = panRef.current
+    if (pan && pan.id === ev.pointerId) {
+      panRef.current = null
+      setDragging(false)
+      if (!pan.moved) {
+        if (!pan.startedOnNode) onBackgroundClick?.(ev)
+      } else if (pan.pointerType === 'touch') {
+        const now = ev.timeStamp || Date.now()
+        if (now - pan.lastT < 120) startMomentum(pan.velX, pan.velY)
+      }
+    }
+  }
+
+  // pointercancel and lostpointercapture both mean the active pointer is no
+  // longer ours to track; drop it and any gesture relying on it.
+  function handlePointerAbort(ev) {
+    if (!pointersRef.current.has(ev.pointerId)) return
+    pointersRef.current.clear()
+    cancelMomentum()
+    resetGesture()
+  }
+
+  function handleClickCapture(ev) {
+    if (!suppressClickRef.current) return
+    clearSuppressClick()
+    ev.stopPropagation()
+    ev.preventDefault()
   }
 
   function handleWheel(ev) {
     if (!ev.ctrlKey && !ev.metaKey) return
     ev.preventDefault()
+    cancelMomentum()
     const rect = vpRef.current?.getBoundingClientRect()
     const ox = rect ? ev.clientX - rect.left : roomRef.current.width / 2
     const oy = rect ? ev.clientY - rect.top : roomRef.current.height / 2
     const factor = Math.exp(-ev.deltaY * 0.0025)
     userAdjustedRef.current = true
-    setView((prev) => {
-      const nextK = clamp(prev.k * factor, MIN_ZOOM, MAX_ZOOM)
-      const ratio = nextK / prev.k
-      return {
-        k: nextK,
-        x: Math.round(ox - (ox - prev.x) * ratio),
-        y: Math.round(oy - (oy - prev.y) * ratio),
-      }
+    const prev = viewRef.current
+    const nextK = clamp(prev.k * factor, MIN_ZOOM, MAX_ZOOM)
+    const ratio = nextK / prev.k
+    commitView({
+      k: nextK,
+      x: Math.round(ox - (ox - prev.x) * ratio),
+      y: Math.round(oy - (oy - prev.y) * ratio),
     })
   }
 
@@ -192,7 +461,9 @@ export function SpatialCanvas({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={() => { dragRef.current = null; setDragging(false) }}
+      onPointerCancel={handlePointerAbort}
+      onLostPointerCapture={handlePointerAbort}
+      onClickCapture={handleClickCapture}
       onWheel={handleWheel}
     >
       {pickMode?.active && (
@@ -258,8 +529,9 @@ export function SpatialCanvas({
           title="Reset to 100%"
           onClick={(ev) => {
             ev.stopPropagation()
+            cancelMomentum()
             userAdjustedRef.current = true
-            setView((prev) => ({ ...prev, k: 1 }))
+            commitView({ ...viewRef.current, k: 1 })
           }}
         >
           {Math.round(view.k * 100)}%
