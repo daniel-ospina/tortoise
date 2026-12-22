@@ -170,6 +170,50 @@ describe('SpatialCanvas mobile touch gestures', () => {
     up(canvas, { id: 1, x: 60, y: 110, type: 'touch' })
   })
 
+  test('a bubbled lostpointercapture from a card (implicit capture transfer) does not cancel the drag', () => {
+    const { canvas, world, node } = renderCanvas()
+    const before = parseTransform(world)
+
+    down(node, { id: 1, x: 200, y: 150, type: 'touch' })
+    move(canvas, { id: 1, x: 230, y: 150, type: 'touch' })
+    // The canvas takes capture at the threshold, so the card loses its implicit capture.
+    fireEvent.lostPointerCapture(node, { pointerId: 1, pointerType: 'touch' })
+    move(canvas, { id: 1, x: 260, y: 150, type: 'touch' })
+    up(canvas, { id: 1, x: 260, y: 150, type: 'touch' })
+
+    expect(parseTransform(world).x).toBe(before.x + 60)
+  })
+
+  test('a pointer released off-canvas before moving clears the gesture state', () => {
+    const { canvas, world } = renderCanvas()
+    const before = parseTransform(world)
+
+    down(canvas, { id: 1, x: 100, y: 100, type: 'mouse' })
+    fireEvent.pointerUp(document.body, { pointerId: 1, clientX: 100, clientY: 100, pointerType: 'mouse' })
+    expect(canvas.className).not.toContain('is-dragging')
+
+    move(canvas, { id: 1, x: 140, y: 140, type: 'mouse' })
+    expect(parseTransform(world)).toEqual(before)
+  })
+
+  test('a control tap immediately after a pinch is not swallowed by click suppression', () => {
+    const { canvas, world } = renderCanvas()
+
+    down(canvas, { id: 1, x: 100, y: 100, type: 'touch' })
+    down(canvas, { id: 2, x: 200, y: 100, type: 'touch' })
+    move(canvas, { id: 1, x: 50, y: 100, type: 'touch' })
+    move(canvas, { id: 2, x: 250, y: 100, type: 'touch' })
+    up(canvas, { id: 1, x: 50, y: 100, type: 'touch' })
+    up(canvas, { id: 2, x: 250, y: 100, type: 'touch' })
+    expect(parseTransform(world).k).toBeCloseTo(1.4, 5)
+
+    const zoomOut = canvas.querySelector('.sm-zoom-btn')
+    down(zoomOut, { id: 3, x: 10, y: 10, type: 'touch', button: 0 })
+    up(zoomOut, { id: 3, x: 10, y: 10, type: 'touch' })
+    fireEvent.click(zoomOut)
+    expect(parseTransform(world).k).toBeLessThan(1.4)
+  })
+
   test('pointercancel and lostpointercapture clean up gesture state', () => {
     const { canvas, world } = renderCanvas()
 

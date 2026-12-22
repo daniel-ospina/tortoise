@@ -797,6 +797,15 @@
   }
 }
 
+@media (pointer: coarse) {
+  .sm-zoom-btn,
+  .sm-zoom-pct {
+    min-width: 40px;
+    min-height: 40px;
+    padding: 8px 10px;
+  }
+}
+
 /* Pinned Right-Side Inspector */
 .sm-inspector {
   background: var(--sm-surface);

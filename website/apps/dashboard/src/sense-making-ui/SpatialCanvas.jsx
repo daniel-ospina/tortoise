@@ -32,6 +32,12 @@ function prefersReducedMotion() {
   )
 }
 
+function nowMs() {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now()
+}
+
 export function SpatialCanvas({
   layout,
   focalKey = '',
@@ -182,6 +188,26 @@ export function SpatialCanvas({
     [cancelMomentum],
   )
 
+  // A mouse pressed near the canvas edge can be released off-canvas before the
+  // drag threshold is crossed (capture is only taken once the drag starts), so
+  // listen at the window to clear any pointer that never reached our pointerup.
+  useEffect(() => {
+    const onWindowPointerEnd = (ev) => {
+      if (!pointersRef.current.has(ev.pointerId)) return
+      pointersRef.current.delete(ev.pointerId)
+      cancelMomentum()
+      panRef.current = null
+      pinchRef.current = null
+      setDragging(false)
+    }
+    window.addEventListener('pointerup', onWindowPointerEnd)
+    window.addEventListener('pointercancel', onWindowPointerEnd)
+    return () => {
+      window.removeEventListener('pointerup', onWindowPointerEnd)
+      window.removeEventListener('pointercancel', onWindowPointerEnd)
+    }
+  }, [cancelMomentum])
+
   function adjustZoom(factor) {
     cancelMomentum()
     userAdjustedRef.current = true
@@ -237,7 +263,7 @@ export function SpatialCanvas({
       moved,
       lastX: pt.x,
       lastY: pt.y,
-      lastT: Date.now(),
+      lastT: nowMs(),
       velX: 0,
       velY: 0,
     }
@@ -248,16 +274,18 @@ export function SpatialCanvas({
     if (prefersReducedMotion()) return
     if (Math.hypot(velX, velY) < 0.05) return
     if (typeof requestAnimationFrame !== 'function') return
-    let vx = velX
-    let vy = velY
-    let last = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    const speed = Math.hypot(velX, velY)
+    const capped = speed > 1.2 ? 1.2 / speed : 1
+    let vx = velX * capped
+    let vy = velY * capped
+    let last = nowMs()
     const token = { raf: null }
     momentumRef.current = token
     const step = (now) => {
       if (momentumRef.current !== token) return
       const dt = Math.min(32, Math.max(1, now - last))
       last = now
-      const decay = Math.pow(0.92, dt / 16)
+      const decay = Math.pow(0.9, dt / 16)
       vx *= decay
       vy *= decay
       if (Math.hypot(vx, vy) < 0.02) {
@@ -287,10 +315,11 @@ export function SpatialCanvas({
   function handlePointerDown(ev) {
     // `button` is only meaningful for mouse; touch/pen report -1 or 0.
     if ((ev.pointerType || 'mouse') === 'mouse' && ev.button !== 0) return
-    if (ev.target?.closest?.(CONTROL_SELECTOR)) return
-
+    // Interaction with a control still ends any coasting/suppression so a tap on
+    // the zoombar right after a pinch is never swallowed.
     cancelMomentum()
     clearSuppressClick()
+    if (ev.target?.closest?.(CONTROL_SELECTOR)) return
 
     const pointerType = ev.pointerType || 'mouse'
     const point = { x: ev.clientX, y: ev.clientY, pointerType }
@@ -366,7 +395,7 @@ export function SpatialCanvas({
     })
 
     if (pan.pointerType === 'touch') {
-      const now = ev.timeStamp || Date.now()
+      const now = nowMs()
       const dt = now - pan.lastT
       if (dt > 0) {
         pan.velX = pan.velX * 0.7 + ((ev.clientX - pan.lastX) / dt) * 0.3
@@ -383,7 +412,7 @@ export function SpatialCanvas({
     pointersRef.current.delete(ev.pointerId)
 
     const pinch = pinchRef.current
-    if (pinch) {
+    if (pinch && pinch.ids.includes(ev.pointerId)) {
       const remaining = [...pointersRef.current.entries()]
       if (remaining.length >= 2) {
         beginPinch(remaining.slice(0, 2).map(([id]) => id))
@@ -408,19 +437,29 @@ export function SpatialCanvas({
       if (!pan.moved) {
         if (!pan.startedOnNode) onBackgroundClick?.(ev)
       } else if (pan.pointerType === 'touch') {
-        const now = ev.timeStamp || Date.now()
-        if (now - pan.lastT < 120) startMomentum(pan.velX, pan.velY)
+        if (nowMs() - pan.lastT < 120) startMomentum(pan.velX, pan.velY)
       }
     }
   }
 
-  // pointercancel and lostpointercapture both mean the active pointer is no
-  // longer ours to track; drop it and any gesture relying on it.
-  function handlePointerAbort(ev) {
+  function abortPointer(ev) {
     if (!pointersRef.current.has(ev.pointerId)) return
     pointersRef.current.clear()
     cancelMomentum()
     resetGesture()
+  }
+
+  // pointercancel means the browser took the gesture away; drop everything.
+  function handlePointerCancel(ev) {
+    abortPointer(ev)
+  }
+
+  // `lostpointercapture` bubbles. When a touch that started on a card loses its
+  // implicit capture as the canvas takes capture at the drag threshold, the
+  // event targets the card — that transfer must not cancel our own drag.
+  function handleLostPointerCapture(ev) {
+    if (ev.target !== ev.currentTarget) return
+    abortPointer(ev)
   }
 
   function handleClickCapture(ev) {
@@ -461,8 +500,8 @@ export function SpatialCanvas({
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerAbort}
-      onLostPointerCapture={handlePointerAbort}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handleLostPointerCapture}
       onClickCapture={handleClickCapture}
       onWheel={handleWheel}
     >
