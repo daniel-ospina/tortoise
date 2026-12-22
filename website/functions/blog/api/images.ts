@@ -236,7 +236,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return err(auth.code, auth.code === 404 ? "inactive_agent" : "unauthorized", "invalid or missing X-Agent-Key");
   }
   const agent = auth.identity;
-  if (rateLimited(agent.agentName, IMAGE_RATE)) {
+  // Namespaced per surface: the counter map is shared across endpoints, and
+  // the images budget (30/min, 200/day) is stricter than the posts budget.
+  if (rateLimited(`images:${agent.agentName}`, IMAGE_RATE)) {
     return err(429, "rate_limited", "rate limit exceeded");
   }
 

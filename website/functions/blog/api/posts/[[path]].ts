@@ -451,7 +451,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
   const auth = await authenticate(env, request);
   if (!auth.ok) return err(auth.code, auth.code === 404 ? "inactive_agent" : "unauthorized", "invalid or missing X-Agent-Key");
   const agent = auth.identity;
-  if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
+  if (rateLimited(`posts:${agent.agentName}`, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
 
   const slug = extractSingleSlug(params as Record<string, unknown>);
   if (!slug) return err(400, "validation", "invalid slug");
@@ -490,7 +490,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, params, 
   const auth = await authenticate(env, request);
   if (!auth.ok) return err(auth.code, auth.code === 404 ? "inactive_agent" : "unauthorized", "invalid or missing X-Agent-Key");
   const agent = auth.identity;
-  if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
+  if (rateLimited(`posts:${agent.agentName}`, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
 
   const parsedBody = await readJsonObjectBounded(request, MAX_POST_BODY_BYTES);
   if (!parsedBody.ok) return parsedBody.response;
@@ -600,7 +600,7 @@ export const onRequestPatch: PagesFunction<Env> = async ({ request, env, params,
   const auth = await authenticate(env, request);
   if (!auth.ok) return err(auth.code, auth.code === 404 ? "inactive_agent" : "unauthorized", "invalid or missing X-Agent-Key");
   const agent = auth.identity;
-  if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
+  if (rateLimited(`posts:${agent.agentName}`, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
 
   // [[path]] catch-all: params.path = [] for /blog/api/posts (create),
   // [slug] for /blog/api/posts/{slug} (PATCH). Only single-segment slugs are valid.
@@ -802,7 +802,7 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env, params
   const auth = await authenticate(env, request);
   if (!auth.ok) return err(auth.code, auth.code === 404 ? "inactive_agent" : "unauthorized", "invalid or missing X-Agent-Key");
   const agent = auth.identity;
-  if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
+  if (rateLimited(`posts:${agent.agentName}`, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
 
   const slug = extractSingleSlug(params as Record<string, unknown>);
   if (!slug) return err(400, "validation", "invalid slug");
