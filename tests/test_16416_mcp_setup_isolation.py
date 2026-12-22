@@ -210,9 +210,14 @@ def test_volunteer_backlog_refusal_degrades_and_closes_sdk(monkeypatch):
                 monitoring._WorkerBacklogFull("tortoise-volunteer backlog full"))
             return fut
 
-    monkeypatch.setattr(
-        monitoring, "daemon_worker",
-        lambda *a, **k: _SaturatedWorker())
+    real_daemon_worker = monitoring.daemon_worker
+
+    def _saturate_volunteer(name, *a, **k):
+        if name == "tortoise-volunteer":
+            return _SaturatedWorker()
+        return real_daemon_worker(name, *a, **k)
+
+    monkeypatch.setattr(monitoring, "daemon_worker", _saturate_volunteer)
     body = ha_mod.VolunteerContextRequest(
         window=[ha_mod.VolunteerTurnRequest(role="user", content="hello")],
         intent="manual",

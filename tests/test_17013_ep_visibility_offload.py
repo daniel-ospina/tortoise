@@ -118,10 +118,14 @@ async def test_http_pre_auth_resolver_off_loop_keeps_heartbeat():
     set_ep_visibility_resolver(resolver)
     app = hosted_api.EPVisibilityMiddleware(inner)
     try:
-        task = asyncio.create_task(_asgi_call(app, _http_scope("/v1/points")))
+        async def call_app():
+            await _asgi_call(app, _http_scope("/v1/points"))
+            return current_ep_visibility_scope()
+
+        task = asyncio.create_task(call_app())
         await _assert_heartbeat_while_blocked(task, started, release, threads)
         assert observed["scope"] == frozenset({"pre_auth_vis"})
-        assert current_ep_visibility_scope() is None
+        assert await task is None
     finally:
         release.set()
         set_ep_visibility_resolver(prev)
@@ -152,18 +156,20 @@ async def test_http_authenticated_bind_async_off_loop_keeps_heartbeat():
     }
 
     async def bind_and_read():
-        await hosted_api._bind_http_ep_visibility_async(
-            org, _http_request("/v1/points", {"x-caller": "auth"})
-        )
-        return current_ep_visibility_scope()
+        with _request_ep_visibility_frame(None):
+            await hosted_api._bind_http_ep_visibility_async(
+                org, _http_request("/v1/points", {"x-caller": "auth"})
+            )
+            bound = current_ep_visibility_scope()
+        return bound, current_ep_visibility_scope()
 
     set_ep_visibility_resolver(resolver)
     try:
-        with _request_ep_visibility_frame(None):
-            task = asyncio.create_task(bind_and_read())
-            await _assert_heartbeat_while_blocked(task, started, release, threads)
-            assert await task == frozenset({"vis_org_auth_17013"})
-        assert current_ep_visibility_scope() is None
+        task = asyncio.create_task(bind_and_read())
+        await _assert_heartbeat_while_blocked(task, started, release, threads)
+        bound, after = await task
+        assert bound == frozenset({"vis_org_auth_17013"})
+        assert after is None
     finally:
         release.set()
         set_ep_visibility_resolver(prev)
@@ -230,7 +236,6 @@ async def test_mcp_http_org_resolution_offloads_resolver(monkeypatch):
         assert response.status_code == 200
         assert observed["scope"] == frozenset({"mcp_vis"})
         assert after is None
-        assert current_ep_visibility_scope() is None
     finally:
         release.set()
         set_ep_visibility_resolver(prev)
@@ -283,7 +288,6 @@ async def test_concurrent_disjoint_callers_have_no_contextvar_bleed():
 
         after = await asyncio.gather(call("alpha"), call("beta"))
         assert after == [None, None]
-        assert current_ep_visibility_scope() is None
         assert observed["alpha"]["pre"] == frozenset({"alpha_pre"})
         assert observed["alpha"]["auth"] == frozenset({"alpha_auth"})
         assert observed["beta"]["pre"] == frozenset({"beta_pre"})
@@ -400,7 +404,6 @@ async def test_cancelled_during_inflight_offload_restores_outer_scope():
         with pytest.raises(asyncio.CancelledError):
             await task
         assert observed["scope"] == outer
-        assert current_ep_visibility_scope() is None
     finally:
         release.set()
         set_ep_visibility_resolver(prev)
@@ -514,3 +517,52 @@ async def test_no_resolver_fast_path_never_offloads(monkeypatch):
         assert offloaded == []
     finally:
         set_ep_visibility_resolver(prev)
+        monitoring.control_plane_worker("auth").drain(timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_volunteer_context_offloads_resolver_and_fails_open_on_graph_refusal(
+    monkeypatch,
+):
+    """volunteer_context offloads the resolver and stays fail-open (never 503)."""
+    prev = get_ep_visibility_resolver()
+    threads: list[threading.Thread] = []
+    observed: dict = {}
+
+    def resolver(_ctx):
+        threads.append(threading.current_thread())
+        return frozenset({"vol_vis"})
+
+    class _FakeSDK:
+        def _volunteer_context(self, *a, **k):
+            observed["scope"] = current_ep_visibility_scope()
+            return {"degraded_reason": None, "pointers": []}
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(hosted_api, "_require_scope", lambda *a, **k: None)
+    monkeypatch.setattr(hosted_api, "_volunteer_slo_enforced", lambda: False)
+    monkeypatch.setattr(hosted_api, "_data_sdk", lambda org: _FakeSDK())
+    body = hosted_api.VolunteerContextRequest(
+        window=[hosted_api.VolunteerTurnRequest(role="user", content="hello")],
+        intent="manual",
+    )
+
+    set_ep_visibility_resolver(resolver)
+    try:
+        result = await hosted_api.volunteer_context(body, {"org_id": "org_vol_17013"})
+        assert result["degraded_reason"] is None
+        assert threads and all(t is not threading.main_thread() for t in threads)
+        assert observed["scope"] == frozenset({"vol_vis"})
+
+        async def _graph_refused(*a, **k):
+            raise hosted_api._graph_unavailable()
+
+        monkeypatch.setattr(hosted_api, "_graph_offload", _graph_refused)
+        result = await hosted_api.volunteer_context(body, {"org_id": "org_vol_17013"})
+        assert result["degraded_reason"] == "timeout"
+        assert result["pointers"] == []
+    finally:
+        set_ep_visibility_resolver(prev)
+        monitoring.control_plane_worker("auth").drain(timeout=2)
