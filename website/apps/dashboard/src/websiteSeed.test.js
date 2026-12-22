@@ -271,3 +271,21 @@ test('graph-scoped segment and value-proposition writes carry graph_id to the se
   assert.equal(calls[2].url, '/api/v1/sense-making/relations/link?org_id=org_1&graph_id=graph-2')
   assert.equal(JSON.parse(calls[2].init.body).draft_target.kind, 'product-strategy:valueProposition')
 })
+
+
+test('graph-scoped writes without an anchor refuse instead of using the default map', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, status: 200, json: async () => ({}) }
+  }
+  await assert.rejects(
+    () => addCustomerSegment({ name: 'Operations teams', orgId: 'org_1', graphId: 'graph-2', fetchImpl }),
+    /Refresh the map/,
+  )
+  await assert.rejects(
+    () => confirmValueProposition({ proposal: { id: '', text: 'A calmer way.' }, text: 'A calmer way.', orgId: 'org_1', graphId: 'graph-2', fetchImpl }),
+    /Refresh the map/,
+  )
+  assert.equal(calls.length, 0)
+})

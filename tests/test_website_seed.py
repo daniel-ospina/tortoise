@@ -288,7 +288,8 @@ def test_identity_mismatch_does_not_adopt_another_org_or_person(monkeypatch, tmp
             "subject", "Other Org", subjectKind="organization", org_id="org-other"
         )["node"]
         other_person = sdk.create_entity(
-            "subject", "Other Person", subjectKind="naturalPerson", user_id="user-other"
+            "subject", "Other Person", subjectKind="naturalPerson",
+            user_id="user-other", email="shared@example.com",
         )["node"]
         result = seed.seed_website_spine(
             sdk=sdk,
@@ -297,6 +298,7 @@ def test_identity_mismatch_does_not_adopt_another_org_or_person(monkeypatch, tmp
             resolver=_resolver_for(),
             transport=_transport(routes),
             user_id="user-target",
+            person_email="shared@example.com",
         )
         org_id = result["anchors"]["organization"]["id"]
         assert org_id != other_org["id"]

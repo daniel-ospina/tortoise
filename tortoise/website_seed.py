@@ -747,9 +747,12 @@ def _ensure_identity_anchors(
             if pair[1].get("user_id") == ref_user:
                 person_match = pair
                 break
-    if person_match is None and person_email:
+    if person_match is None and not ref_user and person_email:
         for pair in persons:
-            if pair[1].get("email") == person_email:
+            if (
+                pair[1].get("email") == person_email
+                and pair[1].get("user_id") is None
+            ):
                 person_match = pair
                 break
     identifying = bool(ref_user or person_email or (user_name or "").strip())
