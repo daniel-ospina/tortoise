@@ -29,10 +29,10 @@ New reference specifications should be added to `docs/reference/`.
 
 | Surface Artifact | Path | Summary |
 |---|---|---|
-| **Curated MCP + SDK Surface** | [`docs/product/mcp-sdk-surface.md`](../product/mcp-sdk-surface.md) | Rendered from `config/surface-manifest.yml`: all 29 active MCP tools, 39 public SDK methods, and recorded `response_fields` entries. |
+| **Curated MCP + SDK Surface** | [`docs/product/mcp-sdk-surface.md`](../product/mcp-sdk-surface.md) | Rendered from `config/surface-manifest.yml`: all 29 active MCP tools, 41 public SDK methods (including SDK-only bulk delete/retract), and recorded `response_fields` entries. |
 | **Canonical MCP Tool List** | [`docs/product/canonical-mcp-tools.md`](../product/canonical-mcp-tools.md) | Approved target MCP surface, read/write separation, and approval metadata. |
 | **Beta SDK Surface** | [`docs/product/beta-sdk-surface.md`](../product/beta-sdk-surface.md) | Target SDK memory and multi-tenant graph management surface. |
-| **Canonical SDK Method Inventory** | [`docs/product/canonical-sdk-methods.md`](../product/canonical-sdk-methods.md) | Full inventory of the 39 public `TortoiseSDK` methods. |
+| **Canonical SDK Method Inventory** | [`docs/product/canonical-sdk-methods.md`](../product/canonical-sdk-methods.md) | Full inventory of the 41 public `TortoiseSDK` methods (bulk delete/retract are SDK-only, not MCP). |
 | **Declared SDK Public Surface** | [`docs/product/sdk-surface-declaration.md`](../product/sdk-surface-declaration.md) | AST-derived public method set reconciled against runtime reflection (`tools/sdk_surface.py`). |
 | **Bridge Table** | [`docs/product/bridge-table.md`](../product/bridge-table.md) | Generated mapping of tools to target destinations (`tools/bridge_table.py`). |
 | **MCP Rename Table** | [`docs/product/mcp-rename-table.md`](../product/mcp-rename-table.md) | Caller mapping table for consolidated MCP tools (`tools/mcp_rename_table.py`). |

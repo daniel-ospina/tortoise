@@ -797,7 +797,7 @@ done by `register_source`; the confidence tools are split across `recall_beliefs
 2. **Publish the bridge table** (MCP `type=`/`mode=` → SDK method).
 3. Implement the MCP list with the **SDK frozen** (method names + capabilities unchanged)
    so the handlers are written once.
-4. Then the **SDK canonical list** (`config/surface-manifest.yml` declares **39** public
+4. Then the **SDK canonical list** (`config/surface-manifest.yml` declares **41** public
    methods — a number DERIVED from the class, never typed; it moved 147 → 150 at #4282
    phase 2.2 because `link_entities`, `update_knowledge` and `delete_knowledge` were
    approved rows with no `def` yet, 150 → 124 on 2026-10-27 when the surplus methods
@@ -822,8 +822,10 @@ done by `register_source`; the confidence tools are split across `recall_beliefs
    class as `_name`, every departure recorded in `tortoise/sdk_retired.py` and frozen under
    `archive/sdk-methods/12901-sdk-final/`), which leaves the class holding exactly the approved
    method rows;
-   in none of the other moves did the DECLARED surface change, so
-   the declaration stays at 40 — and
+   and then 39 → 41 on 2026-12-22 when the owner approved adding
+   `bulk_delete_knowledge` and `bulk_retract_knowledge` to the public SDK only
+   (not MCP; #16915), moving the declared SDK surface 40 → 42 while MCP stays
+   at 29; in none of the other moves did the DECLARED surface change — and
    `docs/product/canonical-sdk-methods.md` agrees; reconcile the per-name mapping when
    that pass starts). Renames there are mechanical for the
    MCP handlers; only a *capability* removal can force an MCP change — which the bridge

@@ -23,14 +23,14 @@ related:
 **Read this for coverage, not for names.** This document is two things: an **inventory of the
 method surface as it was partitioned**, placed in exactly one group, duplicates collapsed and gaps
 named; and, alongside that, an **earlier target sketch** (32 groups over the 124 members live when
-it was written; the live surface is **39 today** — see *The count*, and the `#12901` FINAL batch
+it was written; the live surface is **41 today** — see *The count*, and the `#12901` FINAL batch
 section below). ⛔ **The groups answer a HISTORICAL question — they partition the surface as it
 stood before the retirement waves** — and every name that has left is accounted for in a
 *Removed from the surface* section below rather than in a group: the 26 names that left on
 2026-10-27, the sixteen control-plane members `#12901` wave 2 closed, and the 66 the FINAL batch
 privatised on 2026-11-18.
 
-> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (40 methods), not this document.**
+> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (42 methods), not this document.**
 > Where the two disagree, that doc governs. They really do disagree: this sketch says
 > `write_knowledge` and `stabilize_beliefs` where the current target says
 > `write_knowledge_batch` and `refresh_confidence`. Note also that this file's second table
@@ -48,8 +48,12 @@ owner-approved `docs/product/canonical-mcp-tools.md`.
 
 | | |
 |---|---|
-| Public methods on `TortoiseSDK` (parsed by `ast`, no leading underscore) | **39** |
-| Rows in `config/surface-manifest.yml` (`counts.sdk_public_methods`) | **39** |
+| Public methods on `TortoiseSDK` (parsed by `ast`, no leading underscore) | **41** |
+| Rows in `config/surface-manifest.yml` (`counts.sdk_public_methods`) | **41** |
+
+*2026-12-22 amendment (#16915):* owner approved adding `bulk_delete_knowledge` and
+`bulk_retract_knowledge` to the **public SDK only** (not MCP), moving live public
+methods `39 → 41` and the approved target `40 → 42` (`Tortoise(...)` + 41 methods).
 
 The two agree exactly. The count moved 150 → 149 in #4282 phase 2.3, then 149 → 147 on
 2026-10-25 (the plan-quota counter `graph_count` went internal as `_graph_count`; the

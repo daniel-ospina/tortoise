@@ -117,6 +117,9 @@ person managing their own account).
 | 39 | `remove_member` | Revoke a person's access | — | admin |
 | | **PLATFORM** | | | |
 | 40 | `check_connection` | **What does this credential reach?** Omit `key_id` to check your own connection; pass one to inspect a specific credential. Makes the isolation promise verifiable. **Programmatic, returns a result — not a wizard** | `check_connection` | builder |
+| | **MEMORY — BULK (SDK-ONLY)** | | | |
+| 41 | `bulk_delete_knowledge` | Delete many nodes selected by `ids`, `source_url`, `url_prefix`, `batch_id`, or `tag` (AND semantics) in 100-item chunks with one trailing confidence refresh. **Requires explicit `dry_run=` (`True` for exact preview, `False` to write)** | — | builder |
+| 42 | `bulk_retract_knowledge` | Retract (tombstone) or invalidate (`corrected_by=`) up to 1,000 claims (`Point`s) in one call with per-ID status and one trailing confidence refresh; supports `dry_run=True` preview | — | builder |
 
 > **Row 28's delivery approval (#10015).** `get_organisation_account` — *read the account and
 > the plan it is on* — is approved to be **implemented**, with the plan's used count and limit
@@ -128,7 +131,13 @@ person managing their own account).
 > logic survives as the internal `_graph_count`). `config/surface-manifest.yml`'s
 > `high_water_counts` pin does **not** move, and the approved 40 does not grow.
 
-**40 methods** against **112** served MCP tools today. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
+**42 methods** against **112** served MCP tools today.
+
+**Rows 41–42 amendment (2026-12-22, #16915).** `bulk_delete_knowledge` and
+`bulk_retract_knowledge` are approved by **daniel-ospina** for the **public SDK only** —
+deliberately **not** added to the MCP tool surface (agents needing bulk delete/retract
+consult the SDK docs). The approved SDK target grows **40 → 42** (**41** public methods
+on `TortoiseSDK` plus row 1 `Tortoise(...)`); the MCP target stays unchanged at **29** tools. **MCP: 29 tools** (26 at the 2026-09-21 ruling; 27 since #3540; 28 since #15195, 2026-12-07; 29 since #15147 S9's `tortoise_rank_options` merged on top of it) — every row except the tenancy block (28–39), `write_knowledge_batch`
 (builder-only, 13) and the constructor/`close` (1–2) — **plus row 30**, `update_memory_graph`,
 which is inside the tenancy block but is the one tenancy method with an MCP twin, because the
 owner's 2026-09-21 ruling kept the `graph_set_recording` tool. 40 − 12 − 1 − 2 + 1 = 26. That

@@ -1,10 +1,10 @@
-# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
+# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 42 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.
 #
 # ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface
 # as it exists today (`counts.sdk_public_methods`, derived — never typed into a comment)
 # because the required `surface-guard` job compares the live class against them and is run
 # from the BASE REF's copy — the set shrinks only when #4282 Phase 2 removes a method. The
-# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (40 names): a row
+# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (42 names): a row
 # with `approved: false` is migration backlog, not consent. `approved` is a DERIVED row
 # key, so a re-cut over a grown surface writes `approved: false` for the new method and
 # property 12 compares two identical derived values — green by construction. What reds an
@@ -34,6 +34,14 @@
 # the owner approved ONE new door, `tortoise_choices` (target 27 -> 28), which #15540
 # landed. The SDK count is unchanged (39): the door is served by the private
 # `_choice_set_write` seam, so no 40th public method was minted.
+#
+# RAISED 39 → 41 (sdk_public_methods) on 2026-12-22 by #16915 (owner ruling):
+# daniel-ospina approved exposing `bulk_delete_knowledge` and
+# `bulk_retract_knowledge` on the public Python SDK ONLY (deliberately NOT on
+# MCP; agents needing bulk delete/retract check the SDK docs). Declared SDK
+# surface grew 40 → 42 (41 methods + row 1 `Tortoise(...)`), while MCP
+# tools stayed unchanged at 29. Recorded in `docs/product/beta-sdk-surface.md`
+# rows 41-42.
 #
 # RAISED 28 → 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED
 # `tortoise_rank_options` — the read-only, decision-scoped ranking. This is the SECOND
@@ -301,7 +309,7 @@
 # it down here, not "fix" a row by cutting.
 manifest_version: 1
 issue: 3863
-cut_at_commit: bf82edd4b752620a43aaf31951adf53880ca40af
+cut_at_commit: 47214449dd213bfc8a7c1225be720a0dabc5b909
 allowed_transforms:
 - _HTTPToolFilter
 - _RetiredToolTransform
@@ -526,21 +534,21 @@ response_fields:
     `limit+1` probe row, so `exact` is false and only `truncated` is published. On /v1/search it is the #8447 truncation
     marker: true when the delivered set is NOT the whole set this read matched (the `limit` cap cut rows, a downstream
     stage dropped them — a `min_confidence` floor, a hit whose entity read came back empty — or a retrieval leg
-    that was ASKED and never answered: it raised, missed the collective deadline (including the dense leg''s bounded query-encode wait expiring), or its circuit breaker refused);
-    false only when nothing was dropped. It answers "did I get everything this read matched?", NOT "did the cap
-    fire?" — a row lost downstream is as unreachable as one lost at the cap, so a cap-only reading would report
-    a filtered-empty read COMPLETE. A leg that was NEVER ASKED (no embedder installed, say) is not a drop: that
-    is `status: degraded`, the recorded vocabulary, and marking it here would make the field meaningless. Not flag-gated
-    (unlike status / residency): its own decision is two len() calls over lists the read already holds, and it additionally
-    asks the retrieval path for a per-leg trace when the caller supplied none — an append-only audit record, one
-    entry per asked leg, that never changes which rows are returned (a leg that was ASKED and never answered drops
-    rows exactly as a cap does, so the proof is not optional). Bounded, not free; and a default-off marker would
-    still preserve the defect it fixes. Its ONE home is tortoise/truncation.py; it is its OWN field and never a
-    fifth read-status term (#7952 §17.2 forbids one). OVERRIDES: the #1745 fail-safe default-OFF convention — there
-    is no retrieval delta to measure on a response marker, and a default-off marker is the silent-subset bug itself
-    (precedent: #8487). The MCP tool `tortoise_search` returns a bare list, so it does not carry the field; wrapping
-    a list in an object is a declared return-type change and therefore an MCP Surface Approval decision, not a consequence
-    of this row'
+    that was ASKED and never answered: it raised, missed the collective deadline (including the dense leg''s bounded
+    query-encode wait expiring), or its circuit breaker refused); false only when nothing was dropped. It answers
+    "did I get everything this read matched?", NOT "did the cap fire?" — a row lost downstream is as unreachable
+    as one lost at the cap, so a cap-only reading would report a filtered-empty read COMPLETE. A leg that was NEVER
+    ASKED (no embedder installed, say) is not a drop: that is `status: degraded`, the recorded vocabulary, and marking
+    it here would make the field meaningless. Not flag-gated (unlike status / residency): its own decision is two
+    len() calls over lists the read already holds, and it additionally asks the retrieval path for a per-leg trace
+    when the caller supplied none — an append-only audit record, one entry per asked leg, that never changes which
+    rows are returned (a leg that was ASKED and never answered drops rows exactly as a cap does, so the proof is
+    not optional). Bounded, not free; and a default-off marker would still preserve the defect it fixes. Its ONE
+    home is tortoise/truncation.py; it is its OWN field and never a fifth read-status term (#7952 §17.2 forbids
+    one). OVERRIDES: the #1745 fail-safe default-OFF convention — there is no retrieval delta to measure on a response
+    marker, and a default-off marker is the silent-subset bug itself (precedent: #8487). The MCP tool `tortoise_search`
+    returns a bare list, so it does not carry the field; wrapping a list in an object is a declared return-type
+    change and therefore an MCP Surface Approval decision, not a consequence of this row'
   unchanged_when_off: n/a — always emitted; the flag is never consulted, so it cannot be off. `results` and `count`
     keep their exact prior values and the parameter set is unchanged
 - response: tortoise_search
@@ -1355,7 +1363,7 @@ approval_pr: '4120'
 approval_date: '2026-09-18'
 counts:
   tools: 29
-  sdk_public_methods: 39
+  sdk_public_methods: 41
   retired: 83
   keyword_distribution:
     fetch: 6
@@ -1370,7 +1378,7 @@ counts:
     operate: 1
 high_water_counts:
   tools: 29
-  sdk_public_methods: 39
+  sdk_public_methods: 41
 retired:
 - name: tortoise_annotate_operator
   use_instead: tortoise_adjust_relationship(id, bias=..., precision=..., consistency=..., directness=...)
@@ -2731,6 +2739,52 @@ rows:
   exemption: false
   approval: null
   class: agent-reachable
+- name: sdk:bulk_delete_knowledge
+  method: bulk_delete_knowledge
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.bulk_delete_knowledge.
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
+  lifecycle: active
+  used_by: tooling, docs
+  recommendation: review
+  reason: no MCP tool binds it, and no caller outside tests was found
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: no-caller-found
+- name: sdk:bulk_retract_knowledge
+  method: bulk_retract_knowledge
+  approved: true
+  family: null
+  family_rank: null
+  served: sdk
+  sdk_method: null
+  group_source: null
+  keyword: null
+  keyword_rank: null
+  cluster: null
+  canonical: null
+  job: Public SDK method TortoiseSDK.bulk_retract_knowledge.
+  dependency: 'reached by no registered MCP tool; caller categories: none outside tests'
+  lifecycle: active
+  used_by: tooling, docs
+  recommendation: review
+  reason: no MCP tool binds it, and no caller outside tests was found
+  recommended_family: null
+  proposed: false
+  exemption: false
+  approval: null
+  class: no-caller-found
 - name: sdk:check_confidence
   method: check_confidence
   approved: true

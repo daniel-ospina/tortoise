@@ -58,7 +58,8 @@ BASELINE_DOC = ROOT / "docs" / "product" / "sdk-surface-baseline.md"
 #: A LITERAL on purpose: `len(declaration["__all__"]) == len(doc_names)` would be satisfied
 #: by any two lists of the same length, and the whole point is that this number is the
 #: owner's ruling and not a coincidence of the file.
-APPROVED_COUNT = 40
+# 40 -> 42 on 2026-12-22: owner ruling (#16915) added SDK-only rows 41-42.
+APPROVED_COUNT = 42
 
 
 def _declaration() -> dict:
@@ -250,7 +251,8 @@ def test_the_gate_is_GREEN_on_todays_surface_and_still_names_a_synthesized_gap()
     # 105 -> 39 by #12901's FINAL batch (this PR): the last 66 off-surface methods were
     # privatised in one pass, so the surplus set empties rather than moving. `absent` stays 0
     # (a surplus departure is not an approved name), and the approved 40 does not move.
-    assert len(live) == 39, "the live surface moved — update this premise (it pins today's state)"
+    # 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
+    assert len(live) == 41, "the live surface moved — update this premise (it pins today's state)"
 
     # ⛔ 0 is the DELIVERABLE of this epic, not an accident: the live class is now exactly the
     # declaration. These two literals going UP again means surplus came back (or an approved

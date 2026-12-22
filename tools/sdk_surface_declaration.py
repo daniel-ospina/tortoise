@@ -88,6 +88,9 @@ BASELINE_DOC = ROOT / "docs" / "product" / "sdk-surface-baseline.md"
 #: from a declared name to the attribute that must exist.
 CONSTRUCTOR = "Tortoise"
 
+#: Exact row count in `docs/product/beta-sdk-surface.md` (40 from 2026-09-21 + rows 41-42 SDK-only bulk ops, 2026-12-22).
+APPROVED_ROW_COUNT = 42
+
 #: Rows 1-40 of the approved table: `| 3 | \`search_knowledge\` | ... |`. Scoped to the
 #: recommended-surface section ON PURPOSE — the document carries other tables, and a
 #: whole-document scan would pick up sizes and dates in prose.
@@ -127,10 +130,11 @@ def approved_from_doc(path: Path | None = None) -> list[str]:
         ) from exc
     rows = [(int(n), name) for n, name in _SURFACE_ROW.findall(text[start:end])]
     numbers = [n for n, _ in rows]
-    if numbers != list(range(1, 41)):
+    if numbers != list(range(1, APPROVED_ROW_COUNT + 1)):
         raise DeclarationUnreadable(
-            f"{path} yields row numbers {numbers[:5]}… ({len(rows)} rows) where 1..40 were "
-            "expected — the approved table cannot be read unambiguously."
+            f"{path} yields row numbers {numbers[:5]}… ({len(rows)} rows) where "
+            f"1..{APPROVED_ROW_COUNT} were expected — the approved table cannot be read "
+            "unambiguously."
         )
     names = [name for _, name in rows]
     if len(set(names)) != len(names):
@@ -306,7 +310,7 @@ def rendered_baseline(
         "> ⚠️ **This is a baseline, not an approval, and not a second declaration.** It records",
         "> the public SDK surface as it exists today so the gap to the owner's target can be",
         "> tracked while #4282 Phase 2 removes it. The **approved target is",
-        "> `tortoise/__all__.py`** — 40 methods, owner ruling 2026-09-21",
+        f"> `tortoise/__all__.py`** — {len(declared)} methods, owner ruling 2026-09-21, amended 2026-12-22",
         "> (`docs/product/beta-sdk-surface.md`, approval record in",
         "> `docs/product/canonical-mcp-tools.md`). Nothing is approved by being listed here.",
         "> **This list may only SHRINK.**",
@@ -350,7 +354,7 @@ def rendered_baseline(
         "",
         "## Live and NOT approved — the migration backlog",
         "",
-        "Public on `TortoiseSDK` today, absent from the approved 40. Phase 2 removes them;",
+        f"Public on `TortoiseSDK` today, absent from the approved {len(declared)}. Phase 2 removes them;",
         "the count above is the honest measure of the gap.",
         "",
     ]

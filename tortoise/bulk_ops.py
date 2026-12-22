@@ -1,10 +1,10 @@
-"""Internal bulk delete and bulk retract/invalidate (#16915).
+"""Bulk delete and bulk retract/invalidate engine (#16915).
 
-⛔ **Not a public MCP/SDK surface.** Per ``AGENTS.md`` → *MCP/SDK Surface
-Approval*, no new public tool or ``TortoiseSDK`` method is added here; the
-proposed public names are in the Draft PR body for owner sign-off. Until that
-sign-off this module is imported directly as an internal adapter over the
-existing single-item write doors.
+**Public SDK only — not on the MCP surface.** Per owner ruling (2026-12-22,
+#16915), ``TortoiseSDK.bulk_delete_knowledge`` and
+``TortoiseSDK.bulk_retract_knowledge`` expose these operations on the public
+Python SDK only; the MCP tool surface remains unchanged at 29 tools. Agents
+that need bulk deletion or retraction should consult the SDK docs.
 
 One write path, no drift
 ------------------------

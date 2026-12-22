@@ -47,7 +47,7 @@ WHAT `check` DOES NOT PROVE — APPROVAL IS NOT MACHINE-CARRIED
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
     docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
-    surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
+    surface in tortoise/__all__.py (owner, 42 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
 THE BASELINE IS VERIFIED AGAINST THE CODE, NOT AGAINST ITSELF
@@ -326,12 +326,12 @@ _PROVENANCE_RECORD = """\
 
 
 MANIFEST_HEADER = (
-    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 40 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
+    "# OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the implementation cannot be the approved target; the target is read from docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK surface in tortoise/__all__.py (owner, 42 methods; cross-checked against docs/product/beta-sdk-surface.md) — never from a count beside them.\n"
     "#\n"
     "# ROW SET vs APPROVAL. The `sdk:` rows are the frozen baseline of the public SDK surface\n"
     "# as it exists today (`counts.sdk_public_methods`, derived \u2014 never typed into a comment)\n"    "# because the required `surface-guard` job compares the live class against them and is run\n"
     "# from the BASE REF's copy \u2014 the set shrinks only when #4282 Phase 2 removes a method. The\n"
-    "# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (40 names): a row\n"
+    "# APPROVAL is the per-row `approved` flag, cut from tortoise/__all__.py (42 names): a row\n"
     "# with `approved: false` is migration backlog, not consent. `approved` is a DERIVED row\n"
     "# key, so a re-cut over a grown surface writes `approved: false` for the new method and\n"
     "# property 12 compares two identical derived values — green by construction. What reds an\n"
@@ -361,6 +361,14 @@ MANIFEST_HEADER = (
     "# the owner approved ONE new door, `tortoise_choices` (target 27 -> 28), which #15540\n"
     "# landed. The SDK count is unchanged (39): the door is served by the private\n"
     "# `_choice_set_write` seam, so no 40th public method was minted.\n"
+    "#\n"
+    "# RAISED 39 \u2192 41 (sdk_public_methods) on 2026-12-22 by #16915 (owner ruling):\n"
+    "# daniel-ospina approved exposing `bulk_delete_knowledge` and\n"
+    "# `bulk_retract_knowledge` on the public Python SDK ONLY (deliberately NOT on\n"
+    "# MCP; agents needing bulk delete/retract check the SDK docs). Declared SDK\n"
+    "# surface grew 40 \u2192 42 (41 methods + row 1 `Tortoise(...)`), while MCP\n"
+    "# tools stayed unchanged at 29. Recorded in `docs/product/beta-sdk-surface.md`\n"
+    "# rows 41-42.\n"
     "#\n"
     "# RAISED 28 \u2192 29 (tools) on 2026-12-08 by #15147 S9, the batch that ADDED\n"
     "# `tortoise_rank_options` \u2014 the read-only, decision-scoped ranking. This is the SECOND\n"
@@ -1154,7 +1162,7 @@ def read_approval(path: Path | None = None) -> dict:
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
     docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
-    surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
+    surface in tortoise/__all__.py (owner, 42 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them.
 
     The manifest used to carry `approval_status: pending-owner-approval` while the

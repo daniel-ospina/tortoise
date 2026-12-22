@@ -92,6 +92,7 @@ Once connected, your agent has **29 MCP tools** covering knowledge creation, hyb
 
 - **Expansion packs:** Customize your graph's domain kinds and topic hierarchies via the Dashboard (**Settings → Configured packs**), `POST /v1/packs/manifests`, or local YAML manifests. See [docs/EXPANSION_PACKS.md](docs/EXPANSION_PACKS.md).
 - **Portable SKOS export:** Export graphs as JSON-LD 1.1 or RDF Turtle carrying W3C SKOS hierarchies with `tortoise export --no-encrypt --format jsonld|turtle` or `GET /v1/graphs/{graph_id}/export?org_id={org_id}&format=jsonld|turtle` (owner session).
+- **SDK-only bulk operations:** The Python SDK (**41** public methods) includes `bulk_delete_knowledge` (mandatory `dry_run=`, 100-item chunks, one trailing confidence refresh) and `bulk_retract_knowledge` (retract or invalidate up to 1,000 claims with per-ID status). Both are intentionally omitted from the 29 MCP tools; see [Beta SDK Surface](docs/product/beta-sdk-surface.md) and [MCP & SDK Surface](docs/product/mcp-sdk-surface.md).
 
 ## Client & server packages
 
