@@ -1,0 +1,150 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+
+import {
+  WorkspaceApiError,
+  clearWorkspaceApiCache,
+  createWorkspaceApi,
+} from './workspaceApi.js'
+
+function jsonResponse(body, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    async json() {
+      return body
+    },
+  }
+}
+
+function makeFetch(handler) {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return handler(url, init, calls.length)
+  }
+  return { fetchImpl, calls }
+}
+
+test('concurrent identical GETs share one fetch and short TTL reuses the response', async () => {
+  const orgId = `org-dedupe-${Date.now()}-${Math.random()}`
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  const { fetchImpl, calls } = makeFetch(async () => {
+    await gate
+    return jsonResponse({ goals: [], count: 0 })
+  })
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 1000 })
+
+  const p1 = api.listGoals({})
+  const p2 = api.listGoals({})
+  release()
+  const [r1, r2] = await Promise.all([p1, p2])
+  assert.deepEqual(r1, { goals: [], count: 0 })
+  assert.deepEqual(r2, { goals: [], count: 0 })
+  assert.equal(calls.length, 1, 'concurrent identical GETs must coalesce')
+
+  const r3 = await api.listGoals({})
+  assert.deepEqual(r3, { goals: [], count: 0 })
+  assert.equal(calls.length, 1, 'repeat GET inside TTL must reuse cache')
+})
+
+test('cache expires after TTL and distinct org/graph scopes do not share entries', async () => {
+  const orgId = `org-scope-${Date.now()}-${Math.random()}`
+  const { fetchImpl, calls } = makeFetch(async () => jsonResponse({ ok: true }))
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 25 })
+  await api.getFocusOptions({})
+  await api.getFocusOptions({})
+  assert.equal(calls.length, 1)
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  await api.getFocusOptions({})
+  assert.equal(calls.length, 2, 'expired cache entry must refetch')
+
+  const orgB = createWorkspaceApi({ orgId: `${orgId}-b`, fetchImpl, cacheTtlMs: 1000 })
+  const graphA = createWorkspaceApi({ orgId, graphId: 'graph-a', fetchImpl, cacheTtlMs: 1000 })
+  const graphB = createWorkspaceApi({ orgId, graphId: 'graph-b', fetchImpl, cacheTtlMs: 1000 })
+  await orgB.getFocusOptions({})
+  await graphA.getFocusOptions({})
+  await graphB.getFocusOptions({})
+  assert.equal(calls.length, 5, 'org and graph scopes must be cached separately')
+})
+
+test('mutations invalidate cached and in-flight GETs and stale reads cannot evict fresh data', async () => {
+  const orgId = `org-mut-${Date.now()}-${Math.random()}`
+  let goalsVersion = 1
+  let holdRead = true
+  let releaseRead
+  const { fetchImpl, calls } = makeFetch(async (url, init) => {
+    if ((init.method || 'GET') === 'POST') {
+      goalsVersion += 1
+      return jsonResponse({ created: true })
+    }
+    const versionAtStart = goalsVersion
+    if (holdRead) {
+      await new Promise((resolve) => { releaseRead = resolve })
+    }
+    return jsonResponse({ goals: [versionAtStart], count: 1 })
+  })
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 1000 })
+
+  const staleInflight = api.listGoals({})
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.ok(releaseRead, 'pre-mutation GET should be in flight')
+  await api.createGoal({ title: 'Ship it' })
+
+  holdRead = false
+  const fresh = await api.listGoals({})
+  assert.deepEqual(fresh.goals, [2], 'mutation must invalidate cached/in-flight GET')
+
+  releaseRead()
+  const stale = await staleInflight
+  assert.deepEqual(stale.goals, [1], 'the in-flight read resolves its caller')
+
+  const again = await api.listGoals({})
+  assert.deepEqual(again.goals, [2], 'stale read must not evict post-mutation cache entry')
+  assert.equal(
+    calls.filter((c) => (c.init.method || 'GET') === 'GET').length,
+    2,
+    'fresh entry should still be cached after stale read settled',
+  )
+})
+
+test('a rejecting GET clears cache/in-flight state so the next call retries', async () => {
+  const orgId = `org-reject-${Date.now()}-${Math.random()}`
+  let fail = true
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    if (fail) return jsonResponse({ detail: 'boom' }, 503)
+    return jsonResponse({ goals: [], count: 0 })
+  }
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 1000 })
+  await assert.rejects(() => api.listGoals({}), (err) => err instanceof WorkspaceApiError && err.status === 503)
+  fail = false
+  const data = await api.listGoals({})
+  assert.deepEqual(data, { goals: [], count: 0 })
+  assert.equal(calls, 2, 'rejected GET must not stay cached/in-flight')
+})
+
+test('explicit clear helper drops the cached entry and non-GET errors still propagate', async () => {
+  const orgId = `org-clear-${Date.now()}-${Math.random()}`
+  const { fetchImpl, calls } = makeFetch(async (url, init) => {
+    if ((init.method || 'GET') === 'DELETE') {
+      return jsonResponse({ detail: { message: 'nope' } }, 409)
+    }
+    return jsonResponse({ goals: [], count: 0 })
+  })
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 1000 })
+  await api.listGoals({})
+  await api.listGoals({})
+  assert.equal(calls.length, 1)
+  api.clearCache()
+  await api.listGoals({})
+  assert.equal(calls.length, 2)
+
+  await assert.rejects(
+    () => api.deleteOperator('op-1'),
+    (err) => err instanceof WorkspaceApiError && err.status === 409 && /nope/.test(err.message),
+  )
+  clearWorkspaceApiCache({ orgId })
+})
