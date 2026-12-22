@@ -4070,6 +4070,8 @@ surfaces:
   # above — it also guards `tortoise/embed_seam.py`, `fallback_snapshot.py`,
   # `record_writer.py` and `skos_type_seeder.py`, which map to `core` only.
   - test_16154_16890_mcp_p0_reliability.py
+  # #16700 covers metering.py (api) and the record writer (core).
+  - test_16700_mcp_write_latency.py
   # #15853 (#15761 Slice 3): DUAL-REGISTERED with `core` because it exercises
   # `tortoise/mcp_auth.py::RequestBodySizeMiddleware.MAX_BODY`, which maps to
   # `api` (not `core`).

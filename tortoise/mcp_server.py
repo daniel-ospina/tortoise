@@ -16112,12 +16112,14 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 # `_INTERACTIVE_WRITE_EXECUTOR`.
                 tok = _INTERACTIVE_WRITE_LANE.set(True)
                 try:
-                    if _mcp_post_write_offload_active(_current_org_id.get()):
-                        from tortoise.metering import batch_postgres_bytes
+                    # A hosted org can have the raw id "selfhost" (#16700).
+                    from tortoise.metering import batch_postgres_bytes
+                    from tortoise.transport import _selfhost_transport
 
-                        with batch_postgres_bytes():
-                            return _validate_input(type_adapter, arguments, strict=strict)
-                    return _validate_input(type_adapter, arguments, strict=strict)
+                    hosted = (_transport_mode.get() == "http" and _current_org_id.get()
+                              and not _selfhost_transport.get())
+                    with batch_postgres_bytes() if hosted else contextlib.nullcontext():
+                        return _validate_input(type_adapter, arguments, strict=strict)
                 finally:
                     _INTERACTIVE_WRITE_LANE.reset(tok)
 

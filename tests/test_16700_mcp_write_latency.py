@@ -539,3 +539,36 @@ def test_byte_batches_overlap_without_crossing_workers_or_leaking(monkeypatch):
     for flush in jobs:
         flush()
     assert sorted(calls[2:]) == [(ORG, 6, 2), (ORG, 10, 2)]
+
+
+def test_byte_batch_distinguishes_hosted_selfhost_id_from_selfhost_transport(monkeypatch):
+    from unittest.mock import Mock
+
+    from tortoise.transport import _selfhost_transport
+
+    _fake_plane(monkeypatch)
+    rpc = Mock()
+    submit = Mock(return_value=True)
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", rpc)
+    monkeypatch.setattr(monitoring, "submit_control_plane_best_effort", submit)
+
+    def choices():
+        for size in (11, 23):
+            metering.record_postgres_bytes_written("selfhost", n_bytes=size, n_records=1)
+        return {"ok": True}
+
+    token = _selfhost_transport.set(True)
+    try:
+        assert _run_choices(monkeypatch, choices, org="selfhost") == {"ok": True}
+    finally:
+        _selfhost_transport.reset(token)
+    submit.assert_not_called()
+    rpc.assert_not_called()
+
+    assert _run_choices(monkeypatch, choices, org="selfhost") == {"ok": True}
+    rpc.assert_not_called()
+    submit.assert_called_once()
+    submit.call_args.args[0]()
+    rpc.assert_called_once()
+    assert rpc.call_args.args[1] == "selfhost"
+    assert rpc.call_args.args[-2:] == (34, 2)
