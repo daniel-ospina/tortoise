@@ -15602,6 +15602,11 @@ ROWED_BY_THIS_FOLD = (
     # fold that kept only its own side would silently ungrade `main`'s entry, and nothing
     # but this tuple names it.
     "test_13722_stamp_chain_off_loop.py",
+    # #14528 — the runtime half of the stamp-chain off-loop invariant, registered
+    # on `api` + `core` with its flat-default `durations:` row in the same
+    # commit. Listed here because the ENTRY-RULE pin iterates this EXPLICIT
+    # tuple, so a file nobody lists has a row nothing defends.
+    "test_14528_stamp_offloop_runtime_guard.py",
     # #13450 (PR #14600) — the file this fold ADDED, carrying the issue's entire
     # behavioural proof, and the one the PR's review found UNROWED (P1 blocking):
     # `--integrity` reported `manifest drift: ['test_13450_…']` and the required
