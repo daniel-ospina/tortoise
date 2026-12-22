@@ -180,6 +180,12 @@ supersession time if the earlier decision had not yet ended.
 payload or its `startedAt`, and a decision is revised by writing a **new** decision event — never by editing what
 the old one recorded.
 
+⚠️ **Superseded on the editing rule (#15688, 2026-12-09).** The paragraph above is the record of what #15147
+decided then; `docs/ONTOLOGY.md` §4.5 now states the opposite for editing: a correction to what happened **does**
+edit the event's content and times, while `status` stays a lifecycle write (a replacement still writes
+`superseded` plus `endedAt` if unset). The `OVERRIDES` line above survives for the status flip, not for content or
+`startedAt` immutability.
+
 ⚠️ **Be plain about the shape of this:** the sentence just quoted names the status flip itself as the thing that
 must not happen, so this note overrides its **letter**, not merely a corollary of it. Lifecycle model §8 calls an
 event *"a record you never edit"*, and supersession is that one edit. It is declared here, and in the OVERRIDES

@@ -358,10 +358,14 @@ class TestTheDecideWriterUsesTheMenu:
                 (point["id"], _decision_id(client)),
                 (subj["id"], _decision_id(client))} <= menu, (
             f"the menu is not label-agnostic: {menu}")
-        about = _edge_pairs(client, "aboutObject")
-        assert about == set(), (
+        # A close reading legitimately links `aboutObject` to the chosen Object
+        # option (#15671); the menu must still never use the label-typed rel.
+        decision = _decision_id(client)
+        menu_about = {(src, tgt) for src, tgt in _edge_pairs(client, "aboutObject")
+                      if tgt == decision}
+        assert menu_about == set(), (
             "the decision writer still writes `aboutObject` menu edges — that "
-            f"rel is label-typed and mis-types any non-Object option: {about}")
+            f"rel is label-typed and mis-types any non-Object option: {menu_about}")
 
 
 def _decision_id(sdk, context="s4-menu"):

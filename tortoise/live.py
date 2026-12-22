@@ -928,14 +928,12 @@ _EVENT_LIFECYCLE_STATE_REFUSAL = (
     "`selectedIn` edges, zero or more, not a field: a decision that concluded "
     "without choosing is zero edges, and several chosen options is several "
     "edges. Every other combination is REFUSED, not classified. "
-    "WHAT SURVIVES FROM #13100, and it is a rule rather than a refusal: a "
-    "lifecycle word is never changed by editing an earlier event — write a new "
-    "event to revise the record, or write the word through its own door, "
-    "because the payload and `startedAt` of a past event are never edited and a "
-    "revised decision is a NEW decision event. The ONE carve-out is "
-    "supersession, which writes the word (and `endedAt`, if it had not ended) on "
-    "the earlier event so a replaced decision is findable AS replaced — the "
-    "second OVERRIDES line on #15147. "
+    "WHAT SURVIVES FROM #13100, and it is a rule rather than a refusal: editing "
+    "an event's content or times is ordinary knowledge correction (#15688), and "
+    "it never changes the `status` word — the word is written through its own "
+    "lifecycle door. A replacement writes `superseded` (and `endedAt`, if it had "
+    "not ended) on the earlier event so a replaced decision is findable AS "
+    "replaced — the second OVERRIDES line on #15147. "
     "`outdated` is still REFUSED: it names an ending without saying whether "
     "anything replaced it, so the write door cannot know which word was meant. "
     "WHAT TO DO: pass one of the four words with the `endedAt` its row "
@@ -1396,13 +1394,13 @@ def refuse_event_lifecycle_state(props, *, door: str, event_kind=None,
     (#15147 §1.1) because a deliberation is ONE record whose pre-open, open,
     concluded and called-off states must read through the same id — the shipped
     plan+event pair split it at exactly the state that matters. What #13100 got
-    RIGHT survives as a RULE rather than as a refusal: **a lifecycle word is
-    never changed by editing an earlier event.** The payload and ``startedAt``
-    of a past event are never edited, and a revised
-    decision is a NEW decision event. The one carve-out is **supersession**,
-    which writes the word (and ``endedAt`` if it had not ended) on the earlier
-    event so a replaced decision is findable AS replaced — the second OVERRIDES
-    line, on #15147 and #13100.
+    RIGHT survives as a RULE rather than as a refusal: **editing an event's
+    content or times is ordinary knowledge correction and never changes its
+    ``status``** — the word is owned by a lifecycle write (#15688 reversed the
+    earlier "payload and ``startedAt`` are never edited" wording). A
+    **replacement** writes ``superseded`` (and ``endedAt`` if it had not ended)
+    on the earlier event so a replaced decision is findable AS replaced — the
+    second OVERRIDES line, on #15147 and #13100.
 
     ## Not a vocabulary re-statement, and not an allowlist of values
 

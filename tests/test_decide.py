@@ -1791,71 +1791,161 @@ class TestDecisionNodesAreNotRoleKinds:
 
 
 class TestADecisionRecordIsNeverRewrittenByARerun:
-    """#15147 post-merge review P2-1 — the re-run printed an outcome the graph did not hold.
+    """#15147 post-merge review P2-1 + #15195 — the re-run reports the stored selection.
 
     `_decision_event` reuses the event for a context (correct: a decision is
-    revised by writing a NEW event, never by editing the old one), but the
-    caller then printed the run's REQUESTED `outcome` unconditionally. Measured
-    before this test: run 1 with `opt:a` stored `opt:a`; run 2 with `opt:b`
-    printed `(outcome … [opt:b])` while the record still held `[opt:a]`. On the
-    script's most-invested idempotence path (#6671), that is a false report
-    about the record — the same class as reporting the REQUESTED lifecycle word
-    for an option, which this PR already fixed.
-
-    The assertion reds under the old unconditional print: the marker `[opt:b]`
-    would appear in the second run's output.
+    revised by writing a NEW event, never by editing the old one), and a
+    decision's selection is its `selectedIn` edges (#15195 retired the
+    `outcome` field). A re-run with a different requested option must keep the
+    stored edge, must NOT write the new one onto the reused record, and must
+    report the stored selection rather than the requested one.
     """
 
-    def _decision(self, outcome):
+    def _decision(self, selected, *, context="issue-15147-rerun-outcome"):
         return {
-            "context": "issue-15147-rerun-outcome",
+            "context": context,
             "options": {"opt:a": _live("Option A"), "opt:b": _live("Option B")},
             "criteria": {"crit:1": "Criterion 1"}, "findings": {},
             "edges": [["crit:1", "IMPL", "opt:a"]],
             "truth_edges": [], "relevance_edges": [],
-            # ⛔ the lifecycle word is REQUIRED since this PR’s S3 write door: a record declaring
-            # `endedAt`+`outcome` and no word is REFUSED (#15147). A concluded decision is
-            # `status=`live`` — row (3) of the five the door documents.
-            "decision": {"outcome": outcome, "endedAt": "2026-12-03T17:00:00Z", "status": "live"},
+            # `status` is REQUIRED once `endedAt` is set (#15147 S3 door).
+            "decision": {"selected": selected,
+                         "endedAt": "2026-12-03T17:00:00Z", "status": "live"},
         }
 
-    def test_a_rerun_reports_the_stored_outcome_not_the_requested_one(self, sdk, capsys):
+    def test_a_rerun_keeps_the_stored_selection_edge(self, sdk, capsys):
+        from tortoise.decide_wiring import participation_roles
+        from tortoise.decision_lifecycle import concluded_decisions
+
         decide = _load_decide_script()
 
-        decide.file_decision(sdk, self._decision("opt:a"))
+        decide.file_decision(sdk, self._decision(["opt:a"]))
         capsys.readouterr()  # discard run 1's output
 
-        decide.file_decision(sdk, self._decision("opt:b"))
+        decide.file_decision(sdk, self._decision(["opt:b"]))
         out = capsys.readouterr().out
 
         events = [e for e in (sdk._get_events(eventKind="decision", limit=10) or [])
                   if e.get("name") == "issue-15147-rerun-outcome"]
         assert len(events) == 1, (
             f"the re-run minted a second decision record: {events}")
-        # The stored outcome is the SELECTED OPTION'S NODE ID (measured — the
-        # record holds the id, not the caller's key).
+        decision_id = events[0]["id"]
+        assert events[0].get("outcome") is None, (
+            "the retired `outcome` property was written on the decision Event: "
+            f"{events[0]}")
         ids = dict(sdk._get_proj().g.query(
             "MATCH (o:Object) WHERE o.name IN ['Option A', 'Option B'] "
             "RETURN o.name, o.id").result_set)
         a_id, b_id = ids["Option A"], ids["Option B"]
-        stored = str(events[0].get("outcome") or "")
-        assert stored == a_id, (
-            f"the record's outcome is {stored!r}, expected the opt:a node {a_id!r}")
 
-        # Scoped to the DECISION-EVENT lines: the option ids legitimately appear
-        # elsewhere in the run's output (each option's own creation line), so a
-        # whole-output search would be satisfied by the wrong line.
+        g = sdk._get_proj().g
+        selected = participation_roles(sdk, decision_id)["selected"]
+        assert selected == [a_id], (
+            f"expected the stored selection to be opt:a {a_id!r}, got {selected!r}")
+        assert g.ro_query(
+            "MATCH (s)-[:selectedIn]->(d:Event) "
+            "WHERE s.id = $b AND (d.id = $d OR d.eventId = $d) RETURN 1",
+            params={"b": b_id, "d": decision_id},
+        ).result_set == [], (
+            "the re-run wrote the requested `opt:b` selection edge onto the "
+            "already-decided record")
+
+        # Visibility in the readers #15147 built.
+        assert decision_id in {
+            row.get("eventId") or row.get("id")
+            for row in concluded_decisions(g)
+        }, f"concluded_decisions does not serve {decision_id}"
+        ranked = sdk._rank_options(decision_id)
+        assert ranked["selected"] == [a_id], ranked
+        roles = {row["option_id"]: row["role"] for row in ranked["options"]}
+        assert roles.get(a_id) == "selected" and roles.get(b_id) == "rejected", (
+            f"rank_options derived the wrong roles: {roles}")
+
         decision_lines = [ln for ln in out.splitlines() if "decision event" in ln]
         assert decision_lines, out
         said = "\n".join(decision_lines)
-        # The old bug was the SHAPE `(outcome <requested>)` — the requested id
-        # rendered as though it were the record's: that exact form must be gone.
-        # The new message may (and should) still NAME the requested id, in the
-        # clause that says it was NOT applied.
-        assert f"(outcome {b_id})" not in said, (
-            "the re-run printed `(outcome <requested>)`, i.e. reported the outcome "
-            f"it ASKED for while the record still holds opt:a:\n{said}")
         assert a_id in said, (
-            f"the re-run did not say which outcome the record holds:\n{said}")
+            f"the re-run did not say which option the record holds:\n{said}")
         assert "NOT applied" in said, (
             f"the re-run did not disclose that its request was declined:\n{said}")
+
+    def test_a_legacy_outcome_writes_selectedin_and_none_writes_zero_edges(self, sdk):
+        from tortoise.decide_wiring import participation_roles
+
+        decide = _load_decide_script()
+        data_choice = self._decision("opt:a", context="issue-15147-legacy-outcome")
+        data_choice["decision"] = {
+            "outcome": "opt:a",
+            "endedAt": "2026-12-03T17:00:00Z",
+            "status": "live",
+        }
+        decide.file_decision(sdk, data_choice)
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") == "issue-15147-legacy-outcome"]
+        assert len(events) == 1, events
+        assert events[0].get("outcome") is None, events[0]
+        selected = participation_roles(sdk, events[0]["id"])["selected"]
+        a_id = next(v for k, v in dict(sdk._get_proj().g.query(
+            "MATCH (o:Object) WHERE o.name = 'Option A' RETURN o.name, o.id"
+        ).result_set).items() if k == "Option A")
+        assert selected == [a_id], selected
+
+        data_none = self._decision("none", context="issue-15147-no-selection")
+        data_none["decision"] = {
+            "selected": "none",
+            "endedAt": "2026-12-03T17:00:00Z",
+            "status": "live",
+        }
+        decide.file_decision(sdk, data_none)
+        events_none = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                       if e.get("name") == "issue-15147-no-selection"]
+        assert len(events_none) == 1, events_none
+        assert participation_roles(sdk, events_none[0]["id"])["selected"] == [], (
+            "`selected: none` must write zero selectedIn edges")
+
+
+class TestARefusedDecisionIsNeverASilentNoOp:
+    """A write the door REFUSES must fail the run, not quietly file nothing.
+
+    MEASURED (#15147 review cycles 5-7): `file_decision` wraps its decision write
+    in `except Exception`, so every refusal the write door raises was printed as
+    a `⚠`, followed by `decision_id = None` and a SUCCESSFUL run — a false PASS
+    on the one record the script exists to file. Two refusal families reach this
+    writer: the state model's (`decision state refused at …`: absent word,
+    `deprecated` with a selection, finished with no outcome) and the
+    vocabulary's (`status '…' was refused: …`: a bogus, retired or non-string
+    word). The assertion names NO message text — it asserts the raise, so a
+    future recut of either family's wording cannot make it pass vacuously.
+    """
+
+    def _data(self, status, *, context="issue-15147-refusal-is-fatal",
+              include_status=True):
+        decision = {"selected": "opt:a",
+                    "endedAt": "2026-12-03T17:00:00Z"}
+        if include_status:
+            decision["status"] = status
+        return {
+            "context": context,
+            "options": {"opt:a": _live("Option A")},
+            "criteria": {}, "findings": {},
+            "decision": decision,
+        }
+
+    def test_a_refused_decision_raises_instead_of_filing_nothing(self, sdk):
+        decide = _load_decide_script()
+        for status in ("bogus", "outdated", ["live"]):
+            with pytest.raises(ValueError):
+                decide.file_decision(sdk, self._data(status))
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, self._data(None, include_status=False))
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=10) or [])
+                  if e.get("name") == "issue-15147-refusal-is-fatal"]
+        assert events == [], (
+            f"a refused decision left {len(events)} record(s) behind: {events}")
+
+    def test_a_selection_on_a_called_off_or_replaced_decision_is_refused(self, sdk):
+        decide = _load_decide_script()
+        for status in ("deprecated", "superseded"):
+            with pytest.raises(ValueError):
+                decide.file_decision(sdk, self._data(
+                    status, context=f"issue-15147-selection-on-{status}"))

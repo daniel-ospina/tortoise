@@ -20,10 +20,11 @@ reversal deliberately keeps:
    returns an ended decision unconditionally** (hiding is a caller's option,
    never a field on the record — note §8.8).
 
-Plus the read rule that SURVIVES #13100 as a rule rather than a refusal: a dated
-fact's payload and ``startedAt`` are never edited; a revised decision is a NEW
-decision event, and the only write that touches an earlier event's word is
-supersession (the second OVERRIDES line).
+Plus the rule that SURVIVES #13100 as a rule rather than a refusal: editing an
+event's content or times is ordinary knowledge correction and never changes its
+``status``; the word is owned by lifecycle writes, and a replacement writes
+``superseded`` (plus ``endedAt`` when unset) on the earlier event (the second
+OVERRIDES line; #15688).
 
   uv run python tools/test_lane.py run -- tests/test_15147_event_lifecycle.py -v
 """
