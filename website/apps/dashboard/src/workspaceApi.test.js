@@ -148,3 +148,24 @@ test('explicit clear helper drops the cached entry and non-GET errors still prop
   )
   clearWorkspaceApiCache({ orgId })
 })
+
+test('switching org/graph scope invalidates cached entries so switching back refetches', async () => {
+  const orgId = `org-switch-${Date.now()}-${Math.random()}`
+  const { fetchImpl, calls } = makeFetch(async () => jsonResponse({ ok: true }))
+  const apiA = createWorkspaceApi({ orgId, graphId: 'graph-a', fetchImpl, cacheTtlMs: 5000 })
+  await apiA.getFocusOptions({})
+  assert.equal(calls.length, 1)
+
+  const apiB = createWorkspaceApi({ orgId, graphId: 'graph-b', fetchImpl, cacheTtlMs: 5000 })
+  await apiB.getFocusOptions({})
+  assert.equal(calls.length, 2)
+
+  const apiA2 = createWorkspaceApi({ orgId, graphId: 'graph-a', fetchImpl, cacheTtlMs: 5000 })
+  await apiA2.getFocusOptions({})
+  assert.equal(calls.length, 3, 'switch back to graph-a must not serve pre-switch cache')
+
+  // Re-creating the SAME scope keeps sharing the live cache.
+  const apiA3 = createWorkspaceApi({ orgId, graphId: 'graph-a', fetchImpl, cacheTtlMs: 5000 })
+  await apiA3.getFocusOptions({})
+  assert.equal(calls.length, 3)
+})

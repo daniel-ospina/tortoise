@@ -702,8 +702,6 @@ def _safe_registry():
         return None
 
 
-_GRAPH_CONCEPT_SNAPSHOT_CACHE: dict[tuple[Any, ...], tuple[Any, ConceptCache]] = {}
-_GRAPH_CONCEPT_SNAPSHOT_LOCK = threading.Lock()
 _SKOS_VALUE_FIELDS_CACHE: dict[tuple[Any, ...], tuple[tuple[str, ...], tuple[Any, ...], Any]] = {}
 _SKOS_VALUE_FIELDS_LOCK = threading.Lock()
 _RELATION_CATALOG_CACHE: dict[tuple[Any, ...], tuple[dict[str, Any], Any, tuple[Any, ...]]] = {}
@@ -715,59 +713,15 @@ _SPINE_RAW_KINDS_LOCK = threading.Lock()
 _CACHE_MAX = 128
 
 
-def _graph_snapshot_key(proj: Any, g: Any) -> tuple[Any, ...]:
-    return (
-        getattr(proj, "_path", None),
-        getattr(proj, "_host", None),
-        getattr(proj, "graph_name", None) or getattr(g, "name", None),
-    )
-
-
 def _graph_is_empty(g: Any) -> bool:
-    """True when the graph holds no data entity (metadata/SKOS scaffolding ignored)."""
+    """True when the graph holds no data entity (metadata/journal scaffolding ignored)."""
     try:
         return not bool(g.ro_query(
-            "MATCH (n) WHERE NOT n:Meta AND NOT n:Concept AND NOT n:ConceptScheme "
-            "AND NOT n:Tag AND NOT n:GraphEvent AND NOT n:PackInstall "
-            "AND NOT n:PackSelection RETURN 1 LIMIT 1"
+            "MATCH (n) WHERE NOT n:Meta AND NOT n:Tag AND NOT n:GraphEvent "
+            "AND NOT n:PackInstall AND NOT n:PackSelection RETURN 1 LIMIT 1"
         ).result_set)
     except Exception:
         return False
-
-
-def _cached_graph_concept_snapshot(proj: Any, g: Any) -> ConceptCache | None:
-    """Taxonomy snapshot reused across per-request projections by graph revision.
-
-    The hosted lane builds a fresh projection per request, so the old
-    ``ConceptCache.snapshot_for_projection`` paid 5 round trips on every read
-    (and 5 more on an empty graph with no taxonomy at all). The revision token
-    is still read from the graph each time; a None token additionally probes
-    for any Concept node before deciding the graph has no taxonomy.
-    """
-    key = _graph_snapshot_key(proj, g)
-    token = ConceptCache.graph_revision(g)
-    if token is not None:
-        with _GRAPH_CONCEPT_SNAPSHOT_LOCK:
-            hit = _GRAPH_CONCEPT_SNAPSHOT_CACHE.get(key)
-        if hit is not None and hit[0] == token:
-            return hit[1]
-    else:
-        rows = g.ro_query("MATCH (c:Concept) RETURN 1 LIMIT 1").result_set
-        if not rows:
-            return None
-    current = token
-    for _ in range(3):
-        cache = ConceptCache.load_from_graph(g)
-        after = ConceptCache.graph_revision(g)
-        if current == after:
-            if current is not None:
-                with _GRAPH_CONCEPT_SNAPSHOT_LOCK:
-                    if len(_GRAPH_CONCEPT_SNAPSHOT_CACHE) >= _CACHE_MAX:
-                        _GRAPH_CONCEPT_SNAPSHOT_CACHE.clear()
-                    _GRAPH_CONCEPT_SNAPSHOT_CACHE[key] = (current, cache)
-            return cache
-        current = after
-    raise RuntimeError("taxonomy changed repeatedly during load; retry the operation")
 
 
 def _entity_id_of(props: Mapping[str, Any]) -> str | None:
@@ -4513,8 +4467,7 @@ def _concept_caches_for_proj(proj: Any, registry: Any = None) -> tuple[Any, ...]
     found: list[Any] = []
     if proj is not None:
         try:
-            g = proj.g
-            snap = _cached_graph_concept_snapshot(proj, g)
+            snap = ConceptCache.snapshot_for_projection(proj)
             if snap is not None and getattr(snap, "_concepts", None):
                 found.append(snap)
         except Exception:
@@ -7726,17 +7679,9 @@ def _spine_raw_kinds(caches: Sequence[Any], registry: Any) -> set[str]:
                 if isinstance(alt_label, str) and alt_label.strip():
                     seeds.add(alt_label.strip())
     with contextlib.suppress(Exception):
-        from .skos_kind_resolver import (
-            OBJECT_KIND_TO_CONCEPT_ID,
-            SOURCE_KIND_TO_CONCEPT_ID,
-            SUBJECT_KIND_TO_CONCEPT_ID,
-        )
+        from .skos_kind_resolver import TABLE_KIND_MAPS
 
-        for mapping in (
-            OBJECT_KIND_TO_CONCEPT_ID,
-            SUBJECT_KIND_TO_CONCEPT_ID,
-            SOURCE_KIND_TO_CONCEPT_ID,
-        ):
+        for mapping in TABLE_KIND_MAPS.values():
             for spelling in mapping:
                 if isinstance(spelling, str) and spelling.strip():
                     seeds.add(spelling.strip())

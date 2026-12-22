@@ -6,6 +6,7 @@ import time
 import pytest
 
 from tortoise import embed_seam, read_stages
+from tortoise.search_engine import VECTOR_LEG_BUDGET_MS
 
 
 class _SlowBacking:
@@ -44,18 +45,20 @@ def test_budget_subtracts_elapsed_and_supports_tail_reserve():
         tail = embed_seam.resolve_query_embed_budget_s(
             reserve_s=embed_seam.QUERY_EMBED_TAIL_RESERVE_S
         )
-        assert tail == pytest.approx(1.75, abs=1e-3)
+        assert tail == pytest.approx(1.25, abs=1e-3)
         assert tail > 0.25, "tail reserve must leave realistic external encode headroom"
 
     # Even later, the default cap floors at 0.05s while the tail reserve still
-    # fits a healthy external encode inside the transport bound.
+    # fits a healthy external encode plus the post-encode vector leg inside 10s.
     with read_stages.request_stages(_timeline_at_age(9.0)):
         assert embed_seam.resolve_query_embed_budget_s() == pytest.approx(
             embed_seam.QUERY_EMBED_BUDGET_FLOOR_S
         )
-        assert embed_seam.resolve_query_embed_budget_s(
+        tail = embed_seam.resolve_query_embed_budget_s(
             reserve_s=embed_seam.QUERY_EMBED_TAIL_RESERVE_S
-        ) == pytest.approx(0.75, abs=1e-3)
+        )
+        assert tail == pytest.approx(0.25, abs=1e-3)
+        assert 9.0 + tail + VECTOR_LEG_BUDGET_MS / 1000.0 <= 10.0
 
     # Even a late call stays inside the 10s transport bound and floors at 0.05.
     with read_stages.request_stages(_timeline_at_age(20.0)):
@@ -65,18 +68,18 @@ def test_budget_subtracts_elapsed_and_supports_tail_reserve():
 
 
 def test_late_expansion_tail_reserve_allows_healthy_external_encode_where_default_declines():
-    embed_seam.install_backing(_SlowBacking(0.2))
+    embed_seam.install_backing(_SlowBacking(0.5))
     try:
-        timeline = _timeline_at_age(9.0)
-        with read_stages.request_stages(timeline):
-            with (
-                embed_seam.query_encode_budget(
-                    embed_seam.resolve_query_embed_budget_s()
-                ),
-                pytest.raises(embed_seam.QueryEmbedBudgetExceeded),
-            ):
-                embed_seam.encode_query("late query")
+        with (
+            read_stages.request_stages(_timeline_at_age(8.6)),
+            embed_seam.query_encode_budget(
+                embed_seam.resolve_query_embed_budget_s()
+            ),
+            pytest.raises(embed_seam.QueryEmbedBudgetExceeded),
+        ):
+            embed_seam.encode_query("late query")
 
+        with read_stages.request_stages(_timeline_at_age(8.6)):
             budget = embed_seam.resolve_query_embed_budget_s(
                 reserve_s=embed_seam.QUERY_EMBED_TAIL_RESERVE_S
             )

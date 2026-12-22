@@ -25,6 +25,7 @@ const DEFAULT_CACHE_TTL_MS = 20_000
 const _getCache = new Map()
 const _getInflight = new Map()
 const _scopeGenerations = new Map()
+const _activeScopeByFetch = new Map()
 const _fetchIds = new WeakMap()
 let _nextFetchId = 1
 
@@ -76,6 +77,15 @@ export function createWorkspaceApi({
   const orgKey = String(orgId ?? '')
   const fetchKey = fetchIdFor(doFetch)
   const ttlMs = Number.isFinite(cacheTtlMs) ? Math.max(0, cacheTtlMs) : DEFAULT_CACHE_TTL_MS
+  const scopeKey = `${orgKey}\u0000${scopedGraph || ''}`
+  const previousScope = _activeScopeByFetch.get(fetchKey)
+  if (previousScope && previousScope.scopeKey !== scopeKey) {
+    // Scope switch: drop both the scope we left and any old entries for the
+    // scope we are entering, so switching back inside the TTL refetches.
+    invalidateScope(previousScope.orgKey)
+    invalidateScope(orgKey)
+  }
+  _activeScopeByFetch.set(fetchKey, { scopeKey, orgKey })
 
   function buildUrl(path, extraParams = {}) {
     const params = new URLSearchParams()

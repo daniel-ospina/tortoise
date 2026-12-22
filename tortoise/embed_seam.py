@@ -252,8 +252,10 @@ QUERY_EMBED_BUDGET_S = 2.5
 #: already late; the 2.0 s value clamped healthy ~8.5 s reads to the 0.05 s floor.
 QUERY_EMBED_READ_RESERVE_S = 1.0
 #: Time reserved for the LATE dense entity-key expansion pass, which runs after
-#: the primary legs have already answered: only response assembly remains.
-QUERY_EMBED_TAIL_RESERVE_S = 0.25
+#: the primary legs have already answered: the composed-query vector leg still
+#: runs (VECTOR_LEG_BUDGET_MS = 500 ms) plus response assembly, so the tail
+#: reserve keeps elapsed + budget + post-encode work inside the transport bound.
+QUERY_EMBED_TAIL_RESERVE_S = 0.75
 #: Floor for the remaining-read-budget cap (never zero: a zero wait would turn
 #: a bound into an immediate decline with no attempt at the fast path).
 QUERY_EMBED_BUDGET_FLOOR_S = 0.05
@@ -780,10 +782,11 @@ def resolve_query_embed_budget_s(*, reserve_s: float | None = None) -> float:
     :data:`QUERY_EMBED_READ_RESERVE_S`) from the transport wait bound (10 s), so a
     search that already spent most of its budget does not spend 2.5 s more on a
     saturated embed seam. The late dense entity-key expansion passes
-    :data:`QUERY_EMBED_TAIL_RESERVE_S` because only response assembly remains;
-    reserving the full read-stage reserve there clamped healthy external encodes
-    to the 0.05 s floor. Unbound callers (CLI/tests/direct SDK) receive the
-    plain :data:`QUERY_EMBED_BUDGET_S`.
+    :data:`QUERY_EMBED_TAIL_RESERVE_S` (post-encode vector leg + response
+    assembly), so healthy external encodes are not clamped to the 0.05 s floor
+    after ~8 s while still leaving time for the remaining leg inside the bound.
+    Unbound callers (CLI/tests/direct SDK) receive the plain
+    :data:`QUERY_EMBED_BUDGET_S`.
     """
     budget = float(QUERY_EMBED_BUDGET_S)
     reserve = (QUERY_EMBED_READ_RESERVE_S if reserve_s is None

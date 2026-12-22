@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from tortoise.sense_making import (
+    _concept_caches_for_proj,
     business_model_blueprint,
     business_spine_projection,
     focus_bar_options,
@@ -196,5 +197,27 @@ def test_spine_kind_prefilter_includes_legacy_aliases_and_superseded_kinds(
         assert by_id["legacy_wf"]["column"] == "journeys_workflows"
         assert by_id["superseded_wf"]["column"] == "journeys_workflows"
         assert any("$spine_kinds" in q for q in rec.queries)
+    finally:
+        sdk.close()
+
+
+def test_taxonomy_invalidation_honors_projection_cache_after_concept_write(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        proj = sdk._get_proj()
+        first = _concept_caches_for_proj(proj)
+        assert not any(c.get_concept("cpt_new_topic") for c in first)
+        proj.g.query(
+            "MERGE (s:ConceptScheme {id:'cs_object_types', "
+            "slug:'core:objectTypes', role:'kind'}) "
+            "CREATE (c:Concept {id:'cpt_new_topic', schemeId:'cs_object_types', "
+            "schemeRole:'kind', slug:'custom:newtopic', prefLabel:'New Topic', "
+            "status:'live', origin:'runtime'})"
+        )
+        # Writers that materialize taxonomy nodes without bumping skos_revision
+        # rely on this projection-local invalidation hook.
+        proj._invalidate_graph_concept_cache()
+        after = _concept_caches_for_proj(proj)
+        assert any(c.get_concept("cpt_new_topic") is not None for c in after)
     finally:
         sdk.close()
