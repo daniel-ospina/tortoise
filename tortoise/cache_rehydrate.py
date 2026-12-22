@@ -562,6 +562,66 @@ def _tighten_statement_timeout(cur: Any, deadline: float,
     return True
 
 
+def _omit_graph_embedding(node: Any) -> Any:
+    """Drop the graph copies of stored vectors from a rehydrated node view.
+
+    The verbatim marker describes a value, so it is removed with the vector and
+    the drop is recorded on the view (`#11747`), otherwise `node_statement`
+    would re-assert a storage form for a withheld value.
+    """
+    from dataclasses import replace
+
+    from .stored_form import STORED_VECTOR_PROPS, VERBATIM_MARKER
+
+    removed = sorted(p for p in STORED_VECTOR_PROPS if p in node.props)
+    if not removed:
+        return node
+    props = {k: v for k, v in node.props.items() if k not in STORED_VECTOR_PROPS}
+    props.pop(VERBATIM_MARKER, None)
+    dropped = dict(node.dropped_vectors)
+    for prop in removed:
+        dropped[prop] = (
+            "record coverage verified for this label — the graph copy is "
+            "retired (#13629/#13971)")
+    return replace(node, props=props, dropped_vectors=dropped)
+
+
+def _retired_graph_vector_labels(nodes: list[Any], *, org_id: str,
+                                 graph_id: str) -> set[str]:
+    """Labels whose graph copy the MEASURED write gate says is redundant.
+
+    One ask per label over every entity_type that addresses it (`:Source` is
+    both `document` and `source`, `:Point` is `point` and `operator`), using
+    this door's own tenant scope. Fail-closed: an unreadable gate keeps the
+    vector (`#13629`/`#13971`).
+    """
+    try:
+        from .record_vector import mirror_required
+        from .security import ENTITY_TYPE_LABELS
+        from .stored_form import STORED_VECTOR_PROPS
+    except Exception:  # noqa: BLE001, RUF100 — unknown keeps the graph copy
+        return set()
+
+    types_by_label: dict[str, list[str]] = {}
+    for entity_type, entity_label in ENTITY_TYPE_LABELS.items():
+        types_by_label.setdefault(entity_label, []).append(entity_type)
+    retired: set[str] = set()
+    for node_label in {
+        n.label for n in nodes
+        if any(p in n.props for p in STORED_VECTOR_PROPS)
+    }:
+        types = types_by_label.get(node_label)
+        if not types:
+            continue
+        try:
+            if all(not mirror_required(t, scope=(org_id, graph_id))
+                   for t in types):
+                retired.add(node_label)
+        except Exception:  # noqa: BLE001, RUF100 — unknown keeps the graph copy
+            continue
+    return retired
+
+
 def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
                          key: str, max_neighbors: int | None = None,
                          timeout_s: float | None = None, conn: Any = None,
@@ -725,6 +785,13 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         return RehydrateResult(False, reason="timeout")
 
     try:
+        retired_labels = _retired_graph_vector_labels(
+            written_nodes, org_id=org_id, graph_id=graph_id)
+        if retired_labels:
+            written_nodes = [
+                _omit_graph_embedding(n) if n.label in retired_labels else n
+                for n in written_nodes
+            ]
         plan = record_plan(written_nodes, filtered_relations)
         graph = getattr(proj, "g", None)
         if graph is None:
