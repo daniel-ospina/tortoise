@@ -191,6 +191,49 @@ console.log(JSON.stringify(out));
 """
 
 
+_RATE_ISOLATION_DRIVER = """
+const posts = await import(process.argv[2]);
+const images = await import(process.argv[3]);
+
+// Virtual clock: let each 60 s burst window expire so a day's post quota fills.
+const realNow = Date.now;
+let offset = 0;
+Date.now = () => realNow() + offset;
+
+globalThis.fetch = async (url, init) => {
+  const u = String(url);
+  const method = String((init && init.method) || 'GET').toUpperCase();
+  if (u.includes('/rest/v1/blog_agent_keys')) return Response.json([{ agent_name: 'quota-agent', active: true }]);
+  if (u.includes('/storage/v1/object/blog-images/')) return Response.json({ Key: 'ok' });
+  if (u.includes('/rest/v1/blog_posts') && method === 'GET') return Response.json([]);
+  return Response.json({ success: true });
+};
+
+const env = { SUPABASE_URL: 'https://db.test', SUPABASE_SERVICE_ROLE_KEY: 'svc' };
+let posts429 = 0;
+for (let batch = 0; batch < 2; batch++) {
+  offset += 61_000;
+  for (let i = 0; i < 100; i++) {
+    const req = new Request('https://tortoise.premiselabs.co/blog/api/posts/any-slug', {
+      method: 'GET', headers: { 'X-Agent-Key': 'test-key' },
+    });
+    const res = await posts.onRequestGet({ request: req, env, params: { path: ['any-slug'] }, waitUntil: () => {} });
+    if (res.status === 429) posts429++;
+  }
+}
+
+const imageReq = new Request('https://tortoise.premiselabs.co/blog/api/images', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Agent-Key': 'test-key' },
+  body: JSON.stringify({ data_base64: process.argv[4], slug: 'my-post' }),
+});
+const imageRes = await images.onRequestPost({
+  request: imageReq, env, params: {}, waitUntil: () => {},
+});
+console.log(JSON.stringify({ posts429, imageStatus: imageRes.status }));
+"""
+
+
 def _post_row(
     created_by: str = AGENT,
     status: str = "draft",
@@ -481,6 +524,32 @@ def test_images_multipart_sanitizes_and_bounds_streams(images_results) -> None:
     assert images_results["multipart_empty_file"]["status"] == 400
     assert images_results["multipart_oversized"]["status"] == 413
     assert images_results["multipart_oversized"]["uploads"] == []
+
+
+def test_rate_limits_are_isolated_between_posts_and_images() -> None:
+    """A full day of post-API calls must not lock an agent out of image uploads."""
+    require_node_floor(NODE_FLOOR_STRIP_TYPES, what="blog agent API tests", absent="fail")
+    node = shutil.which("node")
+    with tempfile.TemporaryDirectory() as td:
+        driver = Path(td) / "driver.mjs"
+        driver.write_text(_RATE_ISOLATION_DRIVER, encoding="utf-8")
+        proc = subprocess.run(
+            [
+                node,
+                "--experimental-strip-types",
+                str(driver),
+                str(POSTS_FUNCTION),
+                str(IMAGES_FUNCTION),
+                PNG_B64,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    assert proc.returncode == 0, f"node failed:\n{proc.stderr}"
+    res = json.loads(proc.stdout)
+    assert res["posts429"] == 0, res
+    assert res["imageStatus"] == 201, res
 
 
 def test_images_rejects_invalid_inputs_and_propagates_upstream_errors(images_results) -> None:
