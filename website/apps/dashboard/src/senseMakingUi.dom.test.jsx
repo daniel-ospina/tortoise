@@ -1182,14 +1182,15 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(col.querySelectorAll('.sm-spine-card')).toHaveLength(9)
   })
 
-  test('empty Business Map shows honest agent-first copy and inline CTA when unfiltered', () => {
+  test('empty Business Map shows honest agent-first copy and inline CTA when unfiltered', async () => {
     const empty = { columns: [], strips: [], items: [], total_count: 0, contested_count: 0, established_count: 0, emerging_count: 0 }
+    const onCreateGoal = vi.fn(async () => ({ id: 'goal-1' }))
     const { rerender } = render(
       <BusinessSpineView
         spineData={empty}
         hasActiveFilters={false}
         onOpenDataSources={() => {}}
-        onCreateGoal={async () => ({ id: 'goal-1' })}
+        onCreateGoal={onCreateGoal}
         emptyStateCta={<div data-testid="inline-seed-cta">Seed CTA</div>}
       />,
     )
@@ -1197,8 +1198,27 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(screen.getByText('Your map is empty')).toBeTruthy()
     expect(screen.getByText('Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Connect an agent →' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: '+ Add a goal here' })).toBeTruthy()
     expect(screen.getByTestId('inline-seed-cta')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add a goal here' }))
+    fireEvent.change(screen.getByLabelText('Goal title'), { target: { value: '  Trimmed goal  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Goal' }))
+    await waitFor(() => expect(onCreateGoal).toHaveBeenCalledWith('Trimmed goal'))
+    await waitFor(() => expect(screen.queryByLabelText('Goal title')).toBeNull())
+
+    const rejectedGoal = vi.fn(async () => { throw new Error('nope') })
+    rerender(
+      <BusinessSpineView
+        spineData={empty}
+        hasActiveFilters={false}
+        onCreateGoal={rejectedGoal}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '+ Add a goal here' }))
+    fireEvent.change(screen.getByLabelText('Goal title'), { target: { value: 'Keep me' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Create Goal' }))
+    await waitFor(() => expect(rejectedGoal).toHaveBeenCalledWith('Keep me'))
+    expect(screen.getByLabelText('Goal title').value).toBe('Keep me')
 
     rerender(
       <BusinessSpineView

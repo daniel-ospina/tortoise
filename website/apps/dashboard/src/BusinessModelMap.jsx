@@ -537,7 +537,7 @@ export function BusinessModelMap({
         </div>
 
         <div className="sm-pill-group">
-          <span className="sm-pill dim">Reference type</span>
+          <span className="sm-pill dim">Reference map</span>
           {sourceBadge && <span className="sm-pill">{sourceBadge}</span>}
         </div>
 
@@ -914,13 +914,13 @@ export function BusinessModelMap({
   const activeBlueprintConceptCount = rawBlueprintKinds.filter(
     (k) => !k?.is_empty && Number(k?.count ?? 0) > 0,
   ).length
-  const entityWord = totalBlueprintEntities === 1 ? 'entity' : 'entities'
-  const activeConceptWord = activeBlueprintConceptCount === 1 ? 'concept' : 'concepts'
+  const itemWord = totalBlueprintEntities === 1 ? 'item' : 'items'
+  const activeTypeWord = activeBlueprintConceptCount === 1 ? 'type' : 'types'
   const blueprintSubtitle =
     totalBlueprintEntities > 0
       ? !includeEmpty && familyFilter === 'all' && activeBlueprintConceptCount === visibleKinds.length
-        ? `${totalBlueprintEntities.toLocaleString()} ${entityWord} across ${activeBlueprintConceptCount} active ${activeConceptWord}`
-        : `${totalBlueprintEntities.toLocaleString()} ${entityWord} across ${activeBlueprintConceptCount} active ${activeConceptWord} (showing ${visibleKinds.length})`
+        ? `${totalBlueprintEntities.toLocaleString()} ${itemWord} across ${activeBlueprintConceptCount} active ${activeTypeWord}`
+        : `${totalBlueprintEntities.toLocaleString()} ${itemWord} across ${activeBlueprintConceptCount} active ${activeTypeWord} (showing ${visibleKinds.length})`
       : 'Reference map of installed packs'
 
   return (

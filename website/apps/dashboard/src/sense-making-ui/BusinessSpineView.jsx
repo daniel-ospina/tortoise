@@ -243,6 +243,10 @@ export function BusinessSpineView({
   }
   const selectedDrift = selectedCard ? lookupDrift(selectedCard.id) : null
   const selectedDriftLastSynced = selectedDrift ? formatLastSyncedAgo(selectedDrift.last_synced_at) : null
+  const hasEmptyMapActions =
+    typeof onOpenDataSources === 'function' ||
+    typeof onCreateGoal === 'function' ||
+    Boolean(emptyStateCta)
 
   const selectedGrounding = selectedCard?.grounding || null
   const selectedGroundingBadge = selectedGrounding ? groundingBadgeForNode(selectedGrounding) : null
@@ -353,7 +357,9 @@ export function BusinessSpineView({
               <>
                 <h3 className="sm-card-title">Your map is empty</h3>
                 <p className="sm-dim">
-                  Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.
+                  {hasEmptyMapActions
+                    ? 'Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.'
+                    : 'Tortoise builds this map automatically as your connected AI agents work.'}
                 </p>
                 {(typeof onOpenDataSources === 'function' || typeof onCreateGoal === 'function') && (
                   <div className="sm-pill-group">

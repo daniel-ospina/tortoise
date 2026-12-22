@@ -100,6 +100,8 @@ describe('MapView', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Business Map' }).className).toContain('active'),
     )
+    expect(screen.getByRole('heading', { name: 'Business Map' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Start from your website' })).toBeTruthy()
   })
 
   test('guards org switches against late stale responses, enforces read-only capabilities, and handles shared 403/404 cleanly', async () => {
@@ -1660,7 +1662,7 @@ describe('MapView', () => {
     }
     const { rerender } = render(<BusinessModelMap viewType="blueprint" blueprint={populated} />)
     expect(
-      screen.getByText(`${Number(11437).toLocaleString()} entities across 2 active concepts`),
+      screen.getByText(`${Number(11437).toLocaleString()} items across 2 active types`),
     ).toBeTruthy()
     expect(screen.queryByText('Reference map of installed packs')).toBeNull()
     expect(screen.getByText('Data Model · Types your map tracks (2 types)')).toBeTruthy()
@@ -1686,7 +1688,7 @@ describe('MapView', () => {
       edges: [],
     }
     rerender(<BusinessModelMap viewType="blueprint" blueprint={mixed} includeEmpty />)
-    expect(screen.getByText('45 entities across 2 active concepts (showing 3)')).toBeTruthy()
+    expect(screen.getByText('45 items across 2 active types (showing 3)')).toBeTruthy()
 
     const singular = {
       total_entities: 1,
@@ -1696,12 +1698,12 @@ describe('MapView', () => {
       edges: [],
     }
     rerender(<BusinessModelMap viewType="blueprint" blueprint={singular} />)
-    expect(screen.getByText('1 entity across 1 active concept')).toBeTruthy()
+    expect(screen.getByText('1 item across 1 active type')).toBeTruthy()
 
     // Family filter narrows visible concepts without falsely claiming all active concepts are shown
     rerender(<BusinessModelMap viewType="blueprint" blueprint={mixed} />)
     fireEvent.click(screen.getByRole('button', { name: 'People & teams' }))
-    expect(screen.getByText('45 entities across 2 active concepts (showing 1)')).toBeTruthy()
+    expect(screen.getByText('45 items across 2 active types (showing 1)')).toBeTruthy()
   })
 
   test('MapSearchBar omits redundant (⌘K) suffix from placeholder text', () => {
