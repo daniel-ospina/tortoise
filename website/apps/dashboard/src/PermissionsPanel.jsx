@@ -57,14 +57,14 @@ function SpacePicker({ spaces, label, empty = 'Choose a space', ...props }) {
   </label>
 }
 
-function Rollout({ config, mutate }) {
+function Rollout({ config, graphId, mutate }) {
   const [mode, setMode] = useState(config.enabled ? config.mode : 'off')
   const [space, setSpace] = useState(config.default_space_id || '')
   const enabled = mode !== 'off'
   const count = config.unscoped_item_count
   return <form className="card" onSubmit={e => {
     e.preventDefault()
-    mutate('config', { enabled, mode, default_space_id: space || null }, 'Settings saved.', 'PUT')
+    mutate('config', { enabled, mode, default_space_id: space || null, graph_id: graphId }, 'Settings saved.', 'PUT')
   }}>
     <div className="perm-line">
       <h4>Access rules</h4>
@@ -108,12 +108,21 @@ function Remove({ path, name, mutate, action = 'Revoke', onRemoved }) {
 
 function Spaces({ spaces, mutate }) {
   const [preset, setPreset] = useState('team_scoped')
+  const [duplicateError, setDuplicateError] = useState('')
+  const existingIds = new Set(spaces.map(s => String(s.scope_id || '').trim().toLowerCase()))
   async function create(e) {
     e.preventDefault()
     const form = e.currentTarget
     const data = new FormData(form)
+    const rawId = data.get('id').trim()
+    const normalizedId = rawId.toLowerCase()
+    if (existingIds.has(normalizedId)) {
+      setDuplicateError(`Space ID "${normalizedId}" already exists. Choose a different ID to avoid overwriting its rules.`)
+      return
+    }
+    setDuplicateError('')
     if (await mutate('spaces', {
-      scope_id: data.get('id').trim(), name: data.get('name').trim(), preset,
+      scope_id: normalizedId, name: data.get('name').trim(), preset,
       description: data.get('description').trim(),
       is_public_queryable: preset !== RESTRICTED && data.has('public'),
     }, 'Space created.')) {
@@ -135,9 +144,10 @@ function Spaces({ spaces, mutate }) {
       <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'}</span>
       <Remove action="Delete" path={`spaces/${encodeURIComponent(s.scope_id)}`} name={s.name} mutate={mutate} />
     </div>)}
+    {duplicateError && <p role="alert" className="error">{duplicateError}</p>}
     <form className="perm-line" onSubmit={create}>
       <label>Space name<input required name="name" /></label>
-      <label>Space ID<input required name="id" placeholder="product_docs" pattern="[a-zA-Z0-9_\-]+" /></label>
+      <label>Space ID<input required name="id" placeholder="product_docs" pattern="[a-zA-Z0-9_\-]+" onChange={() => setDuplicateError('')} /></label>
       <label>Preset<select value={preset} onChange={e => setPreset(e.target.value)}>
         {Object.entries(presets).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
       </select></label>
@@ -149,9 +159,9 @@ function Spaces({ spaces, mutate }) {
   </div>
 }
 
-function ItemList({ api, spaces, graphId, version }) {
+function ItemList({ api, orgId, spaces, graphId, version }) {
   const [filter, setFilter] = useState('')
-  const request = useRead(api, 'items/scopes' + params({ graph_id: graphId, scope_id: filter, limit: 100 }), version)
+  const request = useRead(api, 'items/scopes' + params({ org_id: orgId, graph_id: graphId, scope_id: filter, limit: 100 }), version)
   const items = request.data?.items ?? request.data
   return <>
     <SpacePicker label="Filter items" spaces={spaces} empty="All spaces" value={filter}
@@ -163,7 +173,7 @@ function ItemList({ api, spaces, graphId, version }) {
   </>
 }
 
-function Assignment({ api, spaces, graphId, version, mutate, graphName }) {
+function Assignment({ api, orgId, spaces, graphId, version, mutate, graphName }) {
   const [space, setSpace] = useState('')
   const [open, setOpen] = useState(false)
   const target = spaces.find(s => s.scope_id === space)
@@ -191,7 +201,7 @@ function Assignment({ api, spaces, graphId, version, mutate, graphName }) {
           <label>Item IDs, separated by commas<input name="ids" required /></label>
           <button disabled={!target}>Assign to destination</button>
         </form>
-        <ItemList api={api} spaces={spaces} graphId={graphId} version={version} />
+        <ItemList api={api} orgId={orgId} spaces={spaces} graphId={graphId} version={version} />
       </>}
     </details>
   </div>
@@ -255,20 +265,25 @@ function Copy({ label, text }) {
 }
 
 function KeyReveal({ issued, dismiss }) {
+  const [revealed, setRevealed] = useState(false)
   // Keep credentials out of command history and only use the documented
   // public host in a command a user may paste into their shell.
   const url = `https://api.premiselabs.co/v1/public/${encodeURIComponent(issued.slug)}/query`
   const curl = [
     `curl -X POST '${url}'`,
-    '  -H "Authorization: Bearer $PUBLIC_API_KEY"',
     "  -H 'Content-Type: application/json'",
     `  -d '{"query":"What is new?","limit":5}'`,
   ].join(' \\' + '\n')
   return <div className="perm-key">
-    <strong>Save your read-only key now. It’s shown only once.</strong>
-    <pre>{issued.api_key}</pre>
-    <Copy text={issued.api_key} label="Copy key" />
-    <p>Set PUBLIC_API_KEY to this key in your shell, then run this example.</p>
+    <strong>Save your optional read-only API key now. It’s shown only once.</strong>
+    <div className="perm-line">
+      <code>{revealed ? issued.api_key : '••••••••••••••••••••••••'}</code>
+      <button type="button" className="ghost small" onClick={() => setRevealed(r => !r)}>
+        {revealed ? 'Hide key' : 'Reveal key'}
+      </button>
+      <Copy text={issued.api_key} label="Copy key" />
+    </div>
+    <p>Anyone with this public URL can run read-only queries while Enforce mode is active. Use the optional key above with standard <code>/v1/search</code> or MCP clients.</p>
     <pre>{curl}</pre>
     <div className="perm-line">
       <Copy text={curl} label="Copy curl" />
@@ -277,7 +292,7 @@ function KeyReveal({ issued, dismiss }) {
   </div>
 }
 
-function TestQuery({ api, slug }) {
+function TestQuery({ api, orgId, slug }) {
   const [query, setQuery] = useState('')
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState(null)
@@ -290,7 +305,7 @@ function TestQuery({ api, slug }) {
     setError('')
     try {
       const data = await api(`${ROOT}public-endpoints/${encodeURIComponent(slug)}/test`, {
-        method: 'POST', body: JSON.stringify({ query: query.trim(), limit: 5 }),
+        method: 'POST', body: JSON.stringify({ ...(orgId ? { org_id: orgId } : {}), query: query.trim(), limit: 5 }),
       })
       setResult(data)
     } catch (err) {
@@ -320,7 +335,7 @@ function TestQuery({ api, slug }) {
   </>
 }
 
-function PublicApi({ api, endpoints, spaces, graphId, graphName, mutate, issued, setIssued }) {
+function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued }) {
   const safe = spaces.filter(s => s.is_public_queryable === true && s.preset !== RESTRICTED)
   const active = endpoints.filter(ep => !ep.revoked_at)
   const [selected, setSelected] = useState([])
@@ -329,14 +344,14 @@ function PublicApi({ api, endpoints, spaces, graphId, graphName, mutate, issued,
     e.preventDefault()
     const form = e.currentTarget
     const data = new FormData(form)
-    const slug = data.get('slug').trim()
+    const slug = data.get('slug').trim().toLowerCase()
     if (!allowed.length || issued) return
     if (await mutate('public-endpoints', {
       public_slug: slug, label: data.get('label').trim(), graph_id: graphId, allowed_scope_ids: allowed,
     }, result => {
       const key = revealablePlaintext(result?.api_key)
       if (!key) return 'No key was returned. Check the endpoint list before trying again.'
-      setIssued({ api_key: key, slug })
+      setIssued({ api_key: key, slug: result?.public_slug || slug, key_id: result?.key_id || null })
       return 'Endpoint created. Save the key below.'
     })) {
       form.reset()
@@ -346,7 +361,7 @@ function PublicApi({ api, endpoints, spaces, graphId, graphName, mutate, issued,
 
   return <div className="card">
     <h4>Public product API</h4>
-    <p className="dim">Anyone with a key can search the selected spaces. Share only non-sensitive product information.</p>
+    <p className="dim">Anyone who knows the public URL can query published content without an API key while Enforce mode is active. Publish only non-sensitive product information.</p>
     {!active.length && <p>No active endpoints.</p>}
     {active.map(ep => <div key={ep.key_id} className="perm-endpoint" role="group" aria-label={ep.public_slug}>
       <div className="perm-row">
@@ -356,9 +371,13 @@ function PublicApi({ api, endpoints, spaces, graphId, graphName, mutate, issued,
           <code>{ep.query_url}</code>
         </div>
         <Remove name={ep.public_slug} path={`public-endpoints/${encodeURIComponent(ep.key_id)}`} mutate={mutate}
-          onRemoved={() => { if (issued?.slug === ep.public_slug) setIssued(null) }} />
+          onRemoved={() => {
+            if (issued && ((issued.key_id && issued.key_id === ep.key_id) || issued.slug === ep.public_slug)) {
+              setIssued(null)
+            }
+          }} />
       </div>
-      <TestQuery api={api} slug={ep.public_slug} />
+      <TestQuery api={api} orgId={orgId} slug={ep.public_slug} />
     </div>)}
     {!safe.length ? <p className="dim">Create a Public API Safe space to publish an endpoint.</p> :
       <form onSubmit={create}>
@@ -386,11 +405,11 @@ const auditTypes = {
   policy_denied: 'Blocked by policy',
 }
 
-function Activity({ api, version, mutate, audit }) {
+function Activity({ api, orgId, version, mutate, audit }) {
   const [filter, setFilter] = useState('')
   const request = useRead(api, audit
-    ? 'audit' + params({ limit: 50, event_type: filter })
-    : 'quarantine?status=pending', version)
+    ? 'audit' + params({ org_id: orgId, limit: 50, event_type: filter })
+    : 'quarantine' + params({ org_id: orgId, status: 'pending' }), version)
   const rows = audit ? request.data?.events : request.data?.items
   return <>
     {audit && <label>Audit events<select value={filter} onChange={e => setFilter(e.target.value)}>
@@ -435,7 +454,7 @@ function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const [issued, setIssued] = useState(null)
-  const request = useRead(api, 'config' + params({ graph_id: graphId }), version)
+  const request = useRead(api, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
   const { data: config, error: failure, loading } = request
   // The proxy reports upstream 501 as a retryable 503 with upstreamStatus.
   if (!config && loading) return null
@@ -446,12 +465,22 @@ function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members
   const busy = loading || pending
 
   async function mutate(path, body, success, method = 'POST') {
-    if (busy || failure || wrongOrg || !config?.entitled) return false
+    if (busy || failure || wrongOrg || !config?.entitled || config?.schema_pending) return false
     setPending(true)
     setError('')
     setMessage('')
     try {
-      const result = await api(ROOT + path, { method, body: JSON.stringify(body) })
+      const targetPath = method === 'DELETE'
+        ? path + (path.includes('?') ? '&' : '?') + (orgId ? new URLSearchParams({ org_id: orgId }).toString() : '')
+        : path
+      const cleanPath = targetPath.endsWith('?') || targetPath.endsWith('&') ? targetPath.slice(0, -1) : targetPath
+      const payload = body === undefined
+        ? undefined
+        : (orgId ? { org_id: orgId, ...body } : body)
+      const result = await api(ROOT + cleanPath, {
+        method,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+      })
       setMessage(typeof success === 'function' ? success(result) : success)
       setVersion(n => n + 1)
       return true
@@ -474,6 +503,9 @@ function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members
         <a href="#/billing" onClick={e => {
           if (onBilling && !e.metaKey && !e.ctrlKey) { e.preventDefault(); onBilling() }
         }}>View plans in Billing →</a>
+      </div> : config?.entitled === true && config?.schema_pending ? <div className="card">
+        <h4>Permissions storage is provisioning</h4>
+        <p className="dim">Database tables for permissions are not provisioned yet. Controls will unlock automatically once the migration completes.</p>
       </div> : config?.entitled === true ? <>
         <div className="perm-line">
           {graphPicker(busy || !!issued)}
@@ -484,19 +516,19 @@ function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members
           <p role="status">{pending ? 'Saving…' : message}</p>
         </div>
         <fieldset disabled={busy || !!failure} className="perm-controls">
-          <Rollout config={config} key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} mutate={mutate} />
+          <Rollout config={config} graphId={graphId} key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} mutate={mutate} />
           <Spaces spaces={spaces} mutate={mutate} />
-          <Assignment {...{ api, spaces, graphId, graphName, version, mutate }} />
+          <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
           <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
-          <PublicApi {...{ api, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
+          <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
         </fieldset>
         {issued && <KeyReveal issued={issued} dismiss={() => { setIssued(null); setMessage('') }} />}
         <fieldset disabled={busy || !!failure} className="perm-controls">
           <Disclosure title={`Quarantine · ${config.pending_quarantine_count} pending writes`}>
-            <Activity {...{ api, version, mutate }} />
+            <Activity {...{ api, orgId, version, mutate }} />
           </Disclosure>
           <Disclosure title="Audit log and shadow checks">
-            <Activity api={api} version={version} audit />
+            <Activity api={api} orgId={orgId} version={version} audit />
           </Disclosure>
         </fieldset>
       </> : !loading && !failure && <p role="alert" className="error">Couldn’t read permissions.</p>}

@@ -13376,11 +13376,11 @@ function claimIntentInFlight() {
             // #2728: the Configured-packs home (home 5). `graphs` is the prop
             // this tab never carried — the graph selector needs it.
             graphs={graphs}
-            permissions={{
+            permissions={isOwnerAdmin ? {
               api, orgId: currentOrgId || team.org_id || team.id,
               members: membersStatus === 'ok' ? members : [],
               onBilling: () => goTab('billing'),
-            }}
+            } : null}
             packs={{
               graphId: packsHomeGraphId,
               // 'idle' has not started yet; render it as loading so the home
