@@ -614,10 +614,17 @@ def test_sdk_bulk_wrappers_delegate_and_stay_off_mcp(sdk):
     """Public SDK doors expose bulk delete/retract; MCP stays untouched (#16915)."""
     from tortoise.tool_registry import TOOL_REGISTRY
 
-    assert "tortoise_bulk_delete" not in TOOL_REGISTRY
-    assert "tortoise_bulk_retract" not in TOOL_REGISTRY
-    assert "bulk_delete_knowledge" not in TOOL_REGISTRY
-    assert "bulk_retract_knowledge" not in TOOL_REGISTRY
+    tool_names = {t.name for t in TOOL_REGISTRY}
+    assert "tortoise_delete_knowledge" in tool_names
+    for forbidden in (
+        "tortoise_bulk_delete",
+        "tortoise_bulk_retract",
+        "tortoise_bulk_delete_knowledge",
+        "tortoise_bulk_retract_knowledge",
+        "bulk_delete_knowledge",
+        "bulk_retract_knowledge",
+    ):
+        assert forbidden not in tool_names
 
     p1 = sdk._create_point(content="bulk sdk wrapper claim 1", kind="statement")["id"]
     p2 = sdk._create_point(content="bulk sdk wrapper claim 2", kind="statement")["id"]
