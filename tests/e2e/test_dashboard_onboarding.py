@@ -830,7 +830,7 @@ def test_new_organization_website_and_first_action(page: Page, website: str) -> 
     try:
         expect(business_map.locator(".sm-spine-layout")).to_be_visible(timeout=15_000)
         expect(page.get_by_role("button", name="Make a decision")).to_be_visible()
-        expect(business_map.get_by_text("Your map grows", exact=False)).to_be_visible()
+        expect(business_map.get_by_text("Your map is empty", exact=False)).to_be_visible()
         if website:
             expect(business_map.get_by_text("Reading your website", exact=False)).to_be_visible()
             expect(business_map.get_by_label("Website URL")).to_have_count(0)
