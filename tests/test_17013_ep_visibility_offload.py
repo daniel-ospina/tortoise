@@ -563,6 +563,16 @@ async def test_volunteer_context_offloads_resolver_and_fails_open_on_graph_refus
         result = await hosted_api.volunteer_context(body, {"org_id": "org_vol_17013"})
         assert result["degraded_reason"] == "timeout"
         assert result["pointers"] == []
+
+        async def _graph_forbidden(*a, **k):
+            raise hosted_api.HTTPException(
+                status_code=403, detail={"error_code": "GRAPH_NOT_FOUND"}
+            )
+
+        monkeypatch.setattr(hosted_api, "_graph_offload", _graph_forbidden)
+        with pytest.raises(hosted_api.HTTPException) as excinfo:
+            await hosted_api.volunteer_context(body, {"org_id": "org_vol_17013"})
+        assert excinfo.value.status_code == 403
     finally:
         set_ep_visibility_resolver(prev)
         monitoring.control_plane_worker("auth").drain(timeout=2)
