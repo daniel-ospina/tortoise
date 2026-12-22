@@ -170,7 +170,7 @@ function Remove({ path, name, mutate, action = 'Revoke', onRemoved }) {
     onClick={() => setConfirm(true)}>{action}</button>
 }
 
-function Spaces({ spaces, mutate, issued, setIssued }) {
+function Spaces({ spaces, mutate, setIssued }) {
   const [preset, setPreset] = useState('team_scoped')
   const [duplicateError, setDuplicateError] = useState('')
   const existingIds = new Set(spaces.map(s => String(s.scope_id || '').trim().toLowerCase()))
@@ -208,9 +208,11 @@ function Spaces({ spaces, mutate, issued, setIssued }) {
       <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'}</span>
       <Remove action="Delete" path={`spaces/${encodeURIComponent(s.scope_id)}`} name={s.name} mutate={mutate}
         onRemoved={() => {
-          if (!issued || !Array.isArray(issued.allowed_scope_ids) || !issued.allowed_scope_ids.includes(s.scope_id)) return
-          const remaining = issued.allowed_scope_ids.filter(id => id !== s.scope_id)
-          setIssued(remaining.length ? { ...issued, allowed_scope_ids: remaining } : null)
+          setIssued(existing => {
+            if (!existing || !Array.isArray(existing.allowed_scope_ids) || !existing.allowed_scope_ids.includes(s.scope_id)) return existing
+            const remaining = existing.allowed_scope_ids.filter(id => id !== s.scope_id)
+            return remaining.length ? { ...existing, allowed_scope_ids: remaining } : null
+          })
         }} />
     </div>)}
     {duplicateError && <p role="alert" className="error">{duplicateError}</p>}
@@ -536,7 +538,7 @@ function GraphPermissions({
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
   const clearIssued = useEffectEvent(() => setIssued(null))
   const markIssuedSeenActive = useEffectEvent(() => {
-    if (issued && !issued.seen_active) setIssued({ ...issued, seen_active: true })
+    setIssued(existing => (existing && !existing.seen_active ? { ...existing, seen_active: true } : existing))
   })
   const count = config?.unscoped_item_count
   const hasCurrentCount = !loading && !failure && !wrongOrg && config?.entitled && !config?.schema_pending
@@ -634,7 +636,7 @@ function GraphPermissions({
           <fieldset disabled={busy || !!failure} className="perm-controls">
             <Rollout {...{ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
               key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
-            <Spaces spaces={spaces} mutate={mutate} issued={issued} setIssued={setIssued} />
+            <Spaces spaces={spaces} mutate={mutate} setIssued={setIssued} />
             <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
             <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
             <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
@@ -661,9 +663,10 @@ export function PermissionsPanel(props) {
 // (#4429).
 export function withIssuedKey(keysByOrg, orgId, next) {
   const existing = keysByOrg[orgId]
-  if (next && existing && existing.key_id !== next.key_id) return keysByOrg
+  const resolved = typeof next === 'function' ? next(existing ?? null) : next
+  if (resolved && existing && existing.key_id !== resolved.key_id) return keysByOrg
   const keys = { ...keysByOrg }
-  if (next) keys[orgId] = next
+  if (resolved) keys[orgId] = resolved
   else delete keys[orgId]
   return keys
 }
@@ -682,6 +685,14 @@ function OrganizationPermissions({ graphs, members, orgId, issued, setIssued, ..
     setUntaggedByGraph(previous => previous.get(id) === count ? previous : new Map(previous).set(id, count))
   }
   function saveIssued(next) {
+    if (typeof next === 'function') {
+      setIssued(existing => {
+        const current = existing && existing.orgId === orgId ? existing : null
+        const updated = next(current)
+        return updated ? { ...updated, orgId } : null
+      })
+      return
+    }
     setIssued(next ? { ...next, orgId } : null)
   }
   const graphPicker = disabled => rows.length ? <label>Graph

@@ -542,7 +542,7 @@ test('leaving and returning to Settings keeps an in-flight create locked and pre
     const el = <PermissionsPanel
       api={api} graphs={graphs} graphsStatus="ok" orgId="org-inflight"
       issued={issuedByOrg['org-inflight'] ?? null}
-      setIssued={next => { issuedByOrg = { ...issuedByOrg, 'org-inflight': next } }}
+      setIssued={next => { issuedByOrg = withIssuedKey(issuedByOrg, 'org-inflight', next) }}
     />
     return rerenderFn ? rerenderFn(el) : render(el)
   }
@@ -655,4 +655,46 @@ test('deleting an endpoint’s only space clears its key even when refresh fails
   await screen.findByText('Omit')
   await act(async () => { click('Save settings') })
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull())
+})
+
+test('dismissing a two-space key while deleting one of its spaces never restores the key', async () => {
+  let finishDelete
+  const pendingDelete = new Promise(resolve => { finishDelete = resolve })
+  const twoPublic = [
+    ...config.spaces,
+    { scope_id: 'changelog', name: 'Changelog', preset: 'org_open', is_public_queryable: true, item_count: 5 },
+  ]
+  let spaces = [...twoPublic]
+  let endpoints = [...config.public_endpoints]
+  await mount((route, body, method) => {
+    if (method === 'POST' && route === 'public-endpoints') {
+      const created = { key_id: 'k_two', public_slug: 'two', label: 'Two', api_key: 'tk_two', graph_id: 'g_docs', allowed_scope_ids: ['docs', 'changelog'], query_url: 'https://api.premiselabs.co/v1/public/two/query' }
+      endpoints = [...endpoints, created]
+      return created
+    }
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      return pendingDelete.then(() => {
+        spaces = spaces.filter(s => s.scope_id !== 'docs')
+        return null
+      })
+    }
+    return undefined
+  }, {}, () => ({ ...config, spaces, public_endpoints: endpoints }))
+
+  change('Public slug', 'two')
+  change('Endpoint label', 'Two')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Changelog' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+
+  click('Delete Public docs')
+  click('Confirm delete')
+  click('I’ve saved the key')
+  expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
+
+  await act(async () => { finishDelete() })
+  await screen.findByText('Public docs removed.')
+  expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Reveal key' })).toBeNull()
 })
