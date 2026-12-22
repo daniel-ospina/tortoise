@@ -43,6 +43,8 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 > 2. **`realises` (`concrete -> capability/requirement`) stays purely structural (`—`, `->`)** — a standing capability outlives and permits multiple swappable implementations without false per-edge AND-drag (aligned with ArchiMate 3.2 `Serving` vs. `Realization` separation).
 > 3. **Follow-up code alignment (PR 2):** teaching the pack/relation write path to mint mitigable `coherence` operators for `serves`, `dependsOn`, and `hasPart`, allowing epistemically neutral pack rows (`realises`, `ownedBy`, `related`, etc.) to omit a fake `mechanism: IMPL`, and fixing `#16833` (`link_entities` upper-casing `'coherence'`).
 
+---
+
 > **Changelog v3.49 (2026-12-19 — Track C ontology spec: governance `enforcement` + feasibility gate, planning horizons, lean Core + composable Domain Packs, and `core:user` deprecation with 3-level external System-of-Record abstraction boundary — #16869, #16870, #16871, #16895):**
 >
 > **Owner approval of the exact changes:** Approved by Daniel Ospina on **2026-12-19** (delegated final `core:user` deprecation & sales/marketing ops System-of-Record abstraction ruling to `tortoise decide` on `live-v4` — concluded decision `1a28e893245-9f5786e1b52e`, Option B at 82.4% — and authorized advancing all Track C ontology updates).
