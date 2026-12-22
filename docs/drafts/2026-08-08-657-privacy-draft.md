@@ -99,7 +99,7 @@ recorded decision whose reopen is tracked on #9486.
 # Privacy Policy
 
 **Effective date:** [effective date to be set to the actual deploy date at T8]
-**Version:** 1.3
+**Version:** 1.4
 
 ## Scope of this policy
 
@@ -243,17 +243,26 @@ Under GDPR Art. 28(3), a DPA is required whenever a processor relationship exist
 
 Personal data is shared only with the processors and providers listed below, and only to the extent necessary to operate the service. Each processor is engaged under a data processing agreement that complies with GDPR Art. 28, and processors act only on documented instructions.
 
-- **Supabase** — authentication and account records are processed by Supabase (the processor that holds account personal data: email/login). Used today.
-- **Cloudflare** — the website and API are hosted and delivered via Cloudflare. Used today.
-- **GitHub** — sign-in may be completed through the GitHub OAuth identity provider; when you choose that option, identity data is processed by GitHub. Used today.
-- **Google** — sign-in may be completed through the Google OAuth identity provider; when you choose that option, identity data is processed by Google. Used today.
-- **PostHog** — analytics data is processed by PostHog when you give consent via the consent banner (§3). Used today.
-- **Google Tag Manager** — the consent-gated tag container that delivers GA4 and, when activated, the X and LinkedIn tags; it is loaded only after consent via the consent banner (§3). Used today.
-- **Google Analytics (GA4)** — analytics data is processed by Google when you give consent via the consent banner (§3). Used today, delivered via Google Tag Manager.
-- **X (Twitter)** — if the X advertising tag is activated with consent, data is processed by X Corp. (§3). Not deployed today.
-- **LinkedIn** — if the LinkedIn Insight Tag is activated with consent, data is processed by LinkedIn Corporation (§3). Not deployed today.
-- **Meta** — if the Meta Pixel is activated with consent, data is processed by Meta Platforms, Inc. (§3). Not deployed today.
-- **Stripe** — when paid plans become available, payment data is processed by Stripe for billing. Not deployed today.
+The table in [the Data Processing Agreement, §8](../../website/dpa.html#subprocessors) is the canonical subprocessor list, with the same providers, processing tasks, and statuses.
+
+- **Fly.io** — the hosted API (`api.premiselabs.co`) is hosted and TLS-terminated by Fly.io. In use.
+- **Cloudflare** — the website and dashboard (`premiselabs.co`, `app.premiselabs.co`) are hosted and delivered by Cloudflare, with bot protection (Turnstile), encrypted backup storage (R2), and text-embedding compute via Workers AI (no retention after request processing, no model training). In use.
+- **Supabase** — authentication, account records (email/login), the primary relational database, and audit logging are processed by Supabase. In use.
+- **FalkorDB Cloud** — active memory graphs are stored in the managed graph database operated by FalkorDB Cloud. In use.
+- **Fireworks AI** — primary AI extraction inference is processed by Fireworks AI (US provider; Zero Data Retention, no model training). In use.
+- **Together AI** — fallback AI extraction inference is processed by Together AI (US provider; Zero Data Retention, no model training). In use.
+- **OpenRouter** — tertiary fallback AI extraction routing is processed by OpenRouter, restricted to Zero Data Retention Western providers. In use.
+- **Resend** — transactional emails (organization invitations, sign-in verification, billing notices) are processed by Resend. In use.
+- **Sentry** — hosted API error tracking and operational fault monitoring are processed by Sentry. In use.
+- **Stripe** — payment processing for paid plans is processed by Stripe. In use.
+- **GitHub** — sign-in may be completed through the GitHub OAuth identity provider; when you choose that option, identity data is processed by GitHub. Optional repository and issue indexing is processed by GitHub when connected, and rights-request submissions are processed there. In use.
+- **Google** — sign-in may be completed through the Google OAuth identity provider; when you choose that option, identity data is processed by Google. In use.
+- **PostHog** — analytics data is processed by PostHog when you give consent via the consent banner (§3). In use (loaded only after consent).
+- **Google Tag Manager** — the consent-gated tag container that delivers GA4 and, when activated, the X and LinkedIn tags; it is loaded only after consent via the consent banner (§3). In use (loaded only after consent).
+- **Google Analytics (GA4)** — analytics data is processed by Google when you give consent via the consent banner (§3). In use (loaded only after consent). Delivered via Google Tag Manager.
+- **Meta (Meta Pixel)** — if the Meta Pixel is activated with consent, data is processed by Meta Platforms, Inc. (§3). When activated with consent.
+- **X (Twitter)** — if the X advertising tag is activated with consent, data is processed by X Corp. (§3). When activated with consent.
+- **LinkedIn** — if the LinkedIn Insight Tag is activated with consent, data is processed by LinkedIn Corporation (§3). When activated with consent.
 
 No other sharing of personal data occurs, except as required by law or with your consent.
 

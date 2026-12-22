@@ -143,15 +143,15 @@
       <div class="meta">
         <div>
           <span class="label">Last updated</span>
-          <span class="value">2026-08-13</span>
+          <span class="value">2026-12-21</span>
         </div>
         <div>
           <span class="label">Effective date:</span>
-          <span class="value">2026-08-13</span>
+          <span class="value">2026-12-21</span>
         </div>
         <div>
           <span class="label">Version</span>
-          <span class="value">1.0</span>
+          <span class="value">1.1</span>
         </div>
       </div>
     </header>
@@ -211,6 +211,11 @@
       <h2>6. Credentials</h2>
       <p><strong>Tortoise runtime (hosted API):</strong> the runtime stores API keys and OAuth tokens — it has no password system.</p>
       <p><strong>Dashboard (app.premiselabs.co):</strong> account passwords for the dashboard are stored using salted hashing by Supabase Auth.</p>
+
+      <h2>7. Service providers and subprocessors</h2>
+      <p>The hosted API is hosted on Fly.io, including TLS termination at the Fly.io edge (§1). Text embeddings are computed via Cloudflare Workers AI (no retention after request processing, no model training).</p>
+      <p>AI extraction inference is routed only to Western providers under Zero Data Retention terms with no model training — Fireworks AI (primary), Together AI (fallback), and OpenRouter (tertiary router, restricted to Zero Data Retention Western providers).</p>
+      <p>The canonical list of service providers and subprocessors, with each processing task and status, is the table in <a href="/dpa#subprocessors">the Data Processing Agreement, §8</a>. The corresponding processor disclosures are in <a href="/privacy">the Privacy Policy, §10</a>.</p>
     </main>
 
     <footer>
@@ -224,6 +229,11 @@
           </tr>
         </thead>
         <tbody>
+          <tr>
+            <td>1.1</td>
+            <td>2026-12-21</td>
+            <td>Corrective and non-material — no right is reduced, and no customer notice email is sent (owner ruling, 2026-12-21). Added §7 cross-referencing the canonical subprocessor table in the Data Processing Agreement (§8) and the Privacy Policy (§10), recording Fly.io API hosting, Cloudflare Workers AI text-embedding compute, and zero-retention AI extraction routing. TLS termination at the Fly.io edge (§1) is unchanged.</td>
+          </tr>
           <tr>
             <td>1.0</td>
             <td>2026-08-13</td>

@@ -141,15 +141,15 @@
       <div class="meta">
         <div>
           <span class="label">Last updated</span>
-          <span class="value">2026-10-21</span>
+          <span class="value">2026-12-21</span>
         </div>
         <div>
           <span class="label">Effective date</span>
-          <span class="value">Effective date: 2026-10-21</span>
+          <span class="value">Effective date: 2026-12-21</span>
         </div>
         <div>
           <span class="label">Version</span>
-          <span class="value">1.3</span>
+          <span class="value">1.4</span>
         </div>
       </div>
     </header>
@@ -266,18 +266,26 @@
 
       <h2>10. Processors and third-party sharing</h2>
       <p>Personal data is shared only with the processors and providers listed below, and only to the extent necessary to operate the service. Each processor is engaged under a data processing agreement that complies with GDPR Art. 28, and processors act only on documented instructions.</p>
+      <p>The table in <a href="/dpa#subprocessors">the Data Processing Agreement, §8</a> is the canonical subprocessor list, with the same providers, processing tasks, and statuses.</p>
       <ul>
-        <li><strong>Supabase</strong> — authentication and account records are processed by Supabase (the processor that holds account personal data: email/login). Used today.</li>
-        <li><strong>Cloudflare</strong> — the website and API are hosted and delivered via Cloudflare. Used today.</li>
-        <li><strong>GitHub</strong> — sign-in may be completed through the GitHub OAuth identity provider; when you choose that option, identity data is processed by GitHub. Used today.</li>
-        <li><strong>Google</strong> — sign-in may be completed through the Google OAuth identity provider; when you choose that option, identity data is processed by Google. Used today.</li>
-        <li><strong>PostHog</strong> — analytics data is processed by PostHog when you give consent via the consent banner (§3). Used today.</li>
-        <li><strong>Google Tag Manager</strong> — the consent-gated tag container that delivers GA4 and, when activated, the X and LinkedIn tags; it is loaded only after consent via the consent banner (§3). Used today.</li>
-        <li><strong>Google Analytics (GA4)</strong> — analytics data is processed by Google when you give consent via the consent banner (§3). Used today, delivered via Google Tag Manager.</li>
-        <li><strong>X (Twitter)</strong> — if the X advertising tag is activated with consent, data is processed by X Corp. (§3). Not deployed today.</li>
-        <li><strong>LinkedIn</strong> — if the LinkedIn Insight Tag is activated with consent, data is processed by LinkedIn Corporation (§3). Not deployed today.</li>
-        <li><strong>Meta</strong> — if the Meta Pixel is activated with consent, data is processed by Meta Platforms, Inc. (§3). Not deployed today.</li>
-        <li><strong>Stripe</strong> — when paid plans become available, payment data is processed by Stripe for billing. Not deployed today.</li>
+        <li><strong>Fly.io</strong> — the hosted API (api.premiselabs.co) is hosted and TLS-terminated by Fly.io. In use.</li>
+        <li><strong>Cloudflare</strong> — the website and dashboard (premiselabs.co, app.premiselabs.co) are hosted and delivered by Cloudflare, with bot protection (Turnstile), encrypted backup storage (R2), and text-embedding compute via Workers AI (no retention after request processing, no model training). In use.</li>
+        <li><strong>Supabase</strong> — authentication, account records (email/login), the primary relational database, and audit logging are processed by Supabase. In use.</li>
+        <li><strong>FalkorDB Cloud</strong> — active memory graphs are stored in the managed graph database operated by FalkorDB Cloud. In use.</li>
+        <li><strong>Fireworks AI</strong> — primary AI extraction inference is processed by Fireworks AI (US provider; Zero Data Retention, no model training). In use.</li>
+        <li><strong>Together AI</strong> — fallback AI extraction inference is processed by Together AI (US provider; Zero Data Retention, no model training). In use.</li>
+        <li><strong>OpenRouter</strong> — tertiary fallback AI extraction routing is processed by OpenRouter, restricted to Zero Data Retention Western providers. In use.</li>
+        <li><strong>Resend</strong> — transactional emails (organization invitations, sign-in verification, billing notices) are processed by Resend. In use.</li>
+        <li><strong>Sentry</strong> — hosted API error tracking and operational fault monitoring are processed by Sentry. In use.</li>
+        <li><strong>Stripe</strong> — payment processing for paid plans is processed by Stripe. In use.</li>
+        <li><strong>GitHub</strong> — sign-in may be completed through the GitHub OAuth identity provider; when you choose that option, identity data is processed by GitHub. Optional repository and issue indexing is processed by GitHub when connected, and rights-request submissions are processed there. In use.</li>
+        <li><strong>Google</strong> — sign-in may be completed through the Google OAuth identity provider; when you choose that option, identity data is processed by Google. In use.</li>
+        <li><strong>PostHog</strong> — analytics data is processed by PostHog when you give consent via the consent banner (§3). In use (loaded only after consent).</li>
+        <li><strong>Google Tag Manager</strong> — the consent-gated tag container that delivers GA4 and, when activated, the X and LinkedIn tags; it is loaded only after consent via the consent banner (§3). In use (loaded only after consent).</li>
+        <li><strong>Google Analytics (GA4)</strong> — analytics data is processed by Google when you give consent via the consent banner (§3). In use (loaded only after consent). Delivered via Google Tag Manager.</li>
+        <li><strong>Meta (Meta Pixel)</strong> — if the Meta Pixel is activated with consent, data is processed by Meta Platforms, Inc. (§3). When activated with consent.</li>
+        <li><strong>X (Twitter)</strong> — if the X advertising tag is activated with consent, data is processed by X Corp. (§3). When activated with consent.</li>
+        <li><strong>LinkedIn</strong> — if the LinkedIn Insight Tag is activated with consent, data is processed by LinkedIn Corporation (§3). When activated with consent.</li>
       </ul>
       <p>No other sharing of personal data occurs, except as required by law or with your consent.</p>
 
@@ -301,7 +309,7 @@
       <p>Reserved — see §12.</p>
 
       <h2>15. Version, effective date, and document history</h2>
-      <p><strong>Current version:</strong> 1.3</p>
+      <p><strong>Current version:</strong> 1.4</p>
       <p>This policy is versioned. When this policy changes, the version number and effective date are updated, and a new entry is added to the document history below. Material changes are posted before they take effect.</p>
 
       <h2>16. Exercising your rights — deletion and other requests</h2>
@@ -324,6 +332,11 @@
           </tr>
         </thead>
         <tbody>
+          <tr>
+            <td>1.4</td>
+            <td>2026-12-21</td>
+            <td>Corrective disclosure — no right is reduced, and no customer notice email is sent (owner ruling, 2026-12-21). Reconciled §10 with the canonical subprocessor table in the Data Processing Agreement (§8), covering the same providers and statuses: corrected Cloudflare's role to website and dashboard hosting, bot protection, R2 backup storage, and Workers AI text-embedding compute (it read API hosting); added Fly.io for hosted API hosting and TLS termination, FalkorDB Cloud, Fireworks AI, Together AI, OpenRouter (restricted to Zero Data Retention Western providers), Resend and Sentry; updated Supabase's role to authentication, account records, primary relational database and audit logging; and recorded Stripe as in use for paid plans (it read "Not deployed today"). The AI-training commitment in §11 is unchanged.</td>
+          </tr>
           <tr>
             <td>1.3</td>
             <td>2026-10-21</td>
