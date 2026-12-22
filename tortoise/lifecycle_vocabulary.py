@@ -504,11 +504,15 @@ def is_decision_finished(ended_at: object) -> bool:
 
 
 def is_decision_concluded(ended_at: object, selected_count: int = 0) -> bool:
-    """Concluded = finished AND it SELECTED something. "We decided something".
+    """Narrow selection-carrying query: ended (``endedAt`` set) AND selected at
+    least one option (``selected_count > 0``).
 
     ``selected_count`` is the number of ``selectedIn`` edges the decision
-    carries (#15195). Zero is a real state — *concluded without choosing* —
-    which is why it is a count here and no longer a stored sentinel.
+    carries (#15195). Narrower than a standing ended decision that chose none
+    (0 ``selectedIn`` edges, which returns ``False`` here): the 3-axis model in
+    ``docs/ONTOLOGY.md`` §4.5 keeps extent, record status, and selection
+    independent, so a zero-selection ended decision is a valid standing record,
+    not a concluded one by this predicate.
     """
     return is_decision_finished(ended_at) and bool(selected_count)
 

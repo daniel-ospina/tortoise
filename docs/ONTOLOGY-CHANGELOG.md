@@ -33,6 +33,14 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.51 (2026-12-22 — canonical 3-axis decision constraints in §4.5, resolving the `concluded`/`superseded` contradiction — #17093):**
+>
+> **Owner approval of the exact changes:** Approved by Daniel Ospina on **2026-12-22** (relayed on `#17093`).
+>
+> **What the model now says:** §4.5 states the decision lifecycle through its three independent axes (**extent** `startedAt`/`endedAt`, **record status** `status`, and **selection** `selectedIn`) and three invariants instead of a five-row state table whose prose contradicted its own `concluded` row and `tortoise/live.py`. Drops the ambiguous "finished" vs "concluded" prose labels, drops the legacy all-absent parenthetical from §4.5, updates the §5 pointer, and leaves operator-promotion endpoint gating in `docs/architecture/STORAGE-ARCHITECTURE.md` where it is already recorded.
+
+---
+
 > **Changelog v3.50 (2026-12-22 — `serves` one-way `coherence` (`->`) while preserving `realises` as purely structural (`—`) — #16956, decision D3.3b-A):**
 >
 > **Owner approval of the exact changes:** Approved by Daniel Ospina on **2026-12-22** (concluded `live-v4` decision `1a29619aac7-5bc996aeac19`, selected option `D3.3b-A` `1a2961a8b12-c4f982dc0bed`, 96.3% scenario confidence; relayed on `#16956#issuecomment-7960799336`; exact `v3.50` diff approved 2026-12-22).

@@ -1,5 +1,5 @@
 ---
-title: "Tortoise — Canonical Ontology v3.50"
+title: "Tortoise — Canonical Ontology v3.51"
 type: data
 domain: data
 status: live
@@ -11,7 +11,7 @@ aboutObjects: tortoise
 doc_status: live
 ---
 
-# Tortoise — Canonical Ontology v3.50
+# Tortoise — Canonical Ontology v3.51
 
 > **Status:** LIVE — canonical. Co-located with the code it governs (tortoise repo).
 > **Supersedes:** ONTOLOGY_v2.5.md (eldato repo, deprecated).
@@ -355,28 +355,22 @@ A document is a **`:Source`** (§4.6). Its bytes live **outside the graph**, rea
 | `eventKind` | string | ✅ | — | The §5 event-kind vocabulary + pack eventKinds. |
 | `format` | string | — | `dc:format` | Storage format (jsonl default, markdown). |
 | `startedAt` / `endedAt` | ISO8601 | — | `prov:startedAtTime` / `schema:startDate` | Valid-time extent — Event's **named alias** of `validFrom`/`validTo` (§4.7), not a distinct axis. |
-| `status` | `draft` \| `live` \| `deprecated` \| `superseded` | — | — | **The lifecycle word — a projection-owned state field.** The same closed four-word vocabulary every knowledge kind carries (§4.0); absent READS `live`. It says whether the RECORD is current — never that the occurrence did not happen — and it is **never the whole state**: `endedAt` decides whether the record finished, and its `selectedIn` edges decide what it chose. |
+| `status` | `draft` \| `live` \| `deprecated` \| `superseded` | — | — | **The lifecycle word — a projection-owned state field.** The same closed four-word vocabulary every knowledge kind carries (§4.0); absent READS `live`. It says whether the RECORD is current — never that the occurrence did not happen — and it is **never the whole state**: `endedAt` decides whether the occurrence ended, and its `selectedIn` edges decide what it chose. |
 | `capturedAt` | ISO8601 | — | — | Event's **transaction-time start** (§4.7) — when our record of the occurrence was captured, the bi-temporal complement to `startedAt`/`endedAt`. |
 | `started_at` | ISO date ≤40 | — | `prov:startedAtTime` | **Payload-level** valid time on extracted-occurrence events: the extractor emits it from the session-date anchor; the graph property stays `startedAt` (coalesce `started_at → captured_at → now` server-side). |
 | `subject` | SubjectID | — | `prov:wasAssociatedWith` (inverse) | Who performed the event (mirrors the `performs` edge). |
 | `object_name` / `object_type` | string | — | `prov:used` | What was acted on / produced. |
 | `file_hash` | string | — | — | SHA-256 of the file's UTF-8 text content (text-mode, universal newlines — CRLF-immune). |
 
-**An `:Event` carries the lifecycle word like every knowledge kind.** What is specific to an event is its **extent**: `startedAt` and `endedAt` bound when it began and ended. A `decision` additionally carries `selectedIn` edges — one per option it chose, zero or more — and its legal states are the table below (plus the all-absent record a legacy write may still carry).
+**An `:Event` carries the lifecycle word like every knowledge kind.** What is specific to an event is its **extent**: `startedAt` and `endedAt` bound when it began and ended. A `decision` additionally carries `selectedIn` edges — one per option it chose, zero or more — governed by the constraints below.
 
 **Editing an event never changes its `status`.** A correction to what happened edits the event's content and times; whether the record still stands is its `status`, written by a lifecycle write. A replacement writes `superseded` on the earlier decision plus `endedAt` if it had not ended, so a replaced decision is findable as replaced. Correcting content that changes what the record supports marks the belief network for recalculation.
 
-**The decision state table (`eventKind: decision`).** `status` and `endedAt` decide the state, and any combination outside this table is **refused at the write door** rather than classified:
+**Decision constraints (`eventKind: decision`).** A decision combines three independent axes: **extent** (`startedAt`/`endedAt` — whether the deliberation is open or ended), **record status** (`status` — planned, standing, called off, or replaced), and **selection** (`selectedIn` edges — zero or more chosen options, where zero on a standing ended decision means *decided not to choose*). Valid combinations obey three invariants (violations are refused at the write door):
 
-| name | `endedAt` | `selectedIn` edges | `status` |
-|------|-----------|--------------------|----------|
-| planned, not opened | absent | — | `draft` |
-| open | absent | — | `live` |
-| concluded | set | zero or more | `live`, or `superseded` if later replaced |
-| called off | set | — | `deprecated` |
-| replaced before concluding | set | — | `superseded` |
-
-A decision is **finished** when `endedAt` is set and **concluded** when it is finished and `live`. Its selection is the `selectedIn` edges it carries — possibly none, which is *concluded without choosing*. `deprecated` and `superseded` records never carry a selection edge; the reads key on those facts, never on the word alone. An Event endpoint's `status` is also read as a live/draft gate by the operator-promotion path, so an ended Event endpoint suppresses operator promotion as a dead Point does, and a `draft` Event endpoint suppresses it as a draft Point does.
+- `draft` (planned, not opened) has no `endedAt` and no `selectedIn` edges.
+- `deprecated` (called off) and `superseded` (replaced) require `endedAt`.
+- `deprecated` never carries `selectedIn` edges; `superseded` preserves any `selectedIn` edges recorded before replacement.
 
 **`eventStatus` and pack folds.** `eventStatus` (`scheduled` → `completed`) is an ingest marker written by session/meeting indexers — distinct from Event lifecycle `status` and deliberately outside the consistency gate. Pack-declared status folds (`kindDefs[].statuses`/`folds`) are **Object-scoped** and do not extend to Events.
 
@@ -670,7 +664,7 @@ occurrence, turn    # occurrence = generic extracted occurrence;
                     # turn = capture turn records (legacy pointKind 'event' is retired)
 ```
 
-> **`decision` is a LIFECYCLE-BEARING event — the process, not the instant of choosing.** A deliberation opens, is worked, and closes; the record exists before the work does. It carries `startedAt`/`endedAt`, its **menu** as `consideredIn` edges and its **selection** as `selectedIn` edges, and its `status` is one of the four lifecycle words (§4.0). The legal `(endedAt, status)` combinations are the table in §4.5, and any other combination is refused at the write door rather than classified.
+> **`decision` is a LIFECYCLE-BEARING event — the process, not the instant of choosing.** A deliberation opens, is worked, and closes; the record exists before the work does. It carries `startedAt`/`endedAt`, its **menu** as `consideredIn` edges and its **selection** as `selectedIn` edges, and its `status` is one of the four lifecycle words (§4.0). Valid combinations of `endedAt`, `status`, and `selectedIn` obey the constraints in §4.5; any violation is refused at the write door.
 >
 > **A decision's options are ordinary entities, never a kind:** an option is whatever entity plays that role, and a candidate that does not exist yet is a `draft` entity. The role the entity played **in this decision** — weighed, selected, passed over — is per-decision and never a global flag; `live` never implies "selected here".
 >
