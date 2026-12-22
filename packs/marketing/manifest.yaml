@@ -112,7 +112,7 @@ ontology:
     - core:Point
   relations:
   - predicate: contains
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: marketing:campaign
     toKind: marketing:content
@@ -169,17 +169,16 @@ ontology:
     fromKind: marketing:content
     toKind: product-strategy:feature
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: marketing:channel
     toKind: marketing:audience
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: marketing:channel
     toKind: product-strategy:customerSegment
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: marketing:audience
     toKind: product-strategy:customerSegment
@@ -199,7 +198,6 @@ ontology:
     fromKind: marketing:keyword
     toKind: product-strategy:product
   - predicate: authoredBy
-    mechanism: IMPL
     semantics: authoredBy
     fromKind: marketing:competitorContent
     toKind: product-strategy:competitor

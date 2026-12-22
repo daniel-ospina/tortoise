@@ -52,7 +52,11 @@ from tortoise.pack_registry import (
     SEMANTICS_VALUES,
     validate_relation_qualifier,
 )
-from tortoise.relation_write import apply_relation_edges, plan_relation_edges
+from tortoise.relation_write import (
+    RELATION_OPERATOR,
+    apply_relation_edges,
+    plan_relation_edges,
+)
 from tortoise.sdk import TortoiseSDK
 
 #: The three relations #15642 adds. Every case asserts what the RULING says each
@@ -79,10 +83,10 @@ def test_the_closed_vocabulary_carries_the_three_and_nothing_was_reshaped():
     # without saying what it MEANS — the two maps are pinned equal to the set.
     assert set(SEMANTICS_DIRECTIONS) == set(SEMANTICS_VALUES)
     assert set(SEMANTICS_DESCRIPTIONS) == set(SEMANTICS_VALUES)
-    # The three are STRUCTURAL, so none declares a mechanism (`—` in §8). That is
-    # the same reason `related`/`transacts`/`ownedBy`/`managedBy` are absent, and
-    # it is what makes them plain edges rather than belief carriers.
-    assert not set(NEW_RELATIONS) & set(SEMANTICS_MECHANISMS)
+    # Canonical Ontology v3.50 §8 (`D3.3b-A`, #16956): `realises` and `access`
+    # remain structural (mechanism-free); `serves` carries one-way `coherence`.
+    assert not {"realises", "access"} & set(SEMANTICS_MECHANISMS)
+    assert SEMANTICS_MECHANISMS["serves"] == "coherence"
 
 
 # ── 1. each new relation round-trips write → read ──────────────────────────
@@ -154,6 +158,19 @@ def test_each_new_relation_round_trips_into_the_graph(sdk, relation):
     the bare edge LANDED — the exact write its own module docstring says must
     not happen.
     """
+    if relation == "serves":
+        src = sdk._create_object(f"provider {relation}", "product-strategy:component")
+        dst = sdk._create_object(f"consumer {relation}", "product-strategy:component")
+        result = sdk.link_entities(relation, src["id"], dst["id"])
+        assert isinstance(result, dict) and result.get("id"), result
+        rows = sdk._get_proj().g.query(
+            "MATCH (a)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[:IMPL {idx: 1}]->(b) "
+            "WHERE a.id = $s AND b.id = $d "
+            "RETURN op.op_type, op.label, op.direction, op.direction_basis",
+            params={"s": src["id"], "d": dst["id"]},
+        ).result_set
+        assert rows == [["coherence", "serves", "->", "semantics"]], rows
+        return
     src, dst = _pair(sdk, relation)
     result = sdk.link_entities(relation, src["id"], dst["id"])
     assert not (isinstance(result, dict) and result.get("created") is False), result
@@ -271,8 +288,12 @@ def test_each_new_relation_round_trips_through_the_relation_record(relation):
     index = {a: [("id-a", "workflow")], b: [("id-b", "workflow")]}
     edges, plan_drops = plan_relation_edges(kept, index)
     assert not plan_drops, [d.reason for d in plan_drops]
-    assert [(e.predicate, e.src_id, e.dst_id) for e in edges] == \
-        [(relation, "id-a", "id-b")]
+    if relation == "serves":
+        assert [(e.predicate, e.label, e.write_path, e.src_id, e.dst_id) for e in edges] == \
+            [("coherence", "serves", RELATION_OPERATOR, "id-a", "id-b")]
+    else:
+        assert [(e.predicate, e.src_id, e.dst_id) for e in edges] == \
+            [(relation, "id-a", "id-b")]
 
 
 def test_the_record_channel_asks_the_MEANING_for_the_qualifier():
@@ -543,12 +564,13 @@ def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
     edges, qual_drops = plan_relation_edges(
         [dict(stated, qualifier="read")], index)
     assert not qual_drops, [d.reason for d in qual_drops]
-    assert [(e.predicate, e.qualifier) for e in edges] == [("hasPart", "read")], (
-        edges)
+    assert [(e.predicate, e.label, e.write_path, e.qualifier) for e in edges] == [
+        ("coherence", "hasPart", RELATION_OPERATOR, "read")
+    ], edges
 
     # The write half: PLANNED does not mean WRITTEN. The re-predicated verb takes
-    # no qualifier, so the writer refuses rather than mint `hasPart` while the
-    # qualifier silently falls off the edge.
+    # no qualifier, so the writer refuses rather than mint `coherence` / `hasPart`
+    # while the qualifier silently falls off the edge.
     calls: list[str] = []
 
     class _Sdk:
@@ -559,6 +581,10 @@ def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
         def _create_edge(self, *args, **kwargs):
             calls.append("mint")
             return {"created": True}
+
+        def _create_operator(self, *args, **kwargs):
+            calls.append("op")
+            return {"id": "op-1"}
 
     receipt = apply_relation_edges(
         _Sdk(), [dict(stated, qualifier="read")], index)
@@ -657,26 +683,35 @@ def test_serves_is_recorded_from_provider_to_consumer(sdk):
     it would read as well-formed. `#14304` measured exactly that shape on
     `ownedBy` (8 rows written the wrong way round).
     """
-    provider, consumer = _pair(sdk, "serves")
+    provider = sdk._create_object("provider serves-dir", "product-strategy:component")
+    consumer = sdk._create_object("consumer serves-dir", "product-strategy:component")
     assert SEMANTICS_DIRECTIONS["serves"] == "->"
     assert "PROVIDER -> CONSUMER" in RELATION_DIRECTION_RULES["serves"]
 
     # The plan: src is the provider, dst is the consumer.
-    idx = {provider["name"]: [(provider["id"], "workflow")],
-           consumer["name"]: [(consumer["id"], "workflow")]}
+    idx = {provider["name"]: [(provider["id"], "product-strategy:component")],
+           consumer["name"]: [(consumer["id"], "product-strategy:component")]}
     edges, drops = plan_relation_edges(
         [{"src": provider["name"], "dst": consumer["name"],
           "predicate": "serves"}], idx)
     assert not drops, [d.reason for d in drops]
-    assert [(e.src_id, e.dst_id) for e in edges] == \
-        [(provider["id"], consumer["id"])]
+    assert [(e.predicate, e.label, e.write_path, e.src_id, e.dst_id, e.direction) for e in edges] == \
+        [("coherence", "serves", RELATION_OPERATOR, provider["id"], consumer["id"], "->")]
 
-    # The graph: `(provider)-[:serves]->(consumer)` and NOT the reverse.
+    # The graph: `(provider)-[:INPUT {idx:0}]->(op:Point {op_type:'coherence',
+    # label:'serves', direction:'->'})-[:IMPL {idx:1}]->(consumer)` and NOT reversed.
     sdk.link_entities("serves", provider["id"], consumer["id"])
-    assert _edges_of(sdk, "serves", "serves") == [
-        (provider["name"], consumer["name"], "serves")]
+    rows = sdk._get_proj().g.query(
+        "MATCH (a)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[:IMPL {idx: 1}]->(b) "
+        "WHERE a.id = $p AND b.id = $c "
+        "RETURN op.op_type, op.label, op.direction, op.direction_basis",
+        params={"p": provider["id"], "c": consumer["id"]},
+    ).result_set
+    assert rows == [["coherence", "serves", "->", "semantics"]], rows
     reverse = sdk._get_proj().g.query(
-        "MATCH (a)-[:serves]->(b) WHERE a.id = $c AND b.id = $p RETURN b.id",
+        "MATCH (a)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[:IMPL {idx: 1}]->(b) "
+        "WHERE a.id = $c AND b.id = $p AND (op.label = 'serves' OR op.semantics = 'serves') "
+        "RETURN op.id",
         params={"c": consumer["id"], "p": provider["id"]},
     ).result_set
     assert reverse == [], reverse
@@ -693,14 +728,18 @@ def test_dependson_is_refused_as_the_inverse_spelling_of_serves():
     edges, drops = plan_relation_edges(
         [{"src": "billing", "dst": "ops", "predicate": "dependsOn"},
          {"src": "ops", "dst": "billing", "predicate": "serves"}], idx)
-    assert [e.predicate for e in edges] == ["serves"], [e.predicate for e in edges]
+    assert [(e.predicate, e.label, e.write_path) for e in edges] == [
+        ("coherence", "serves", RELATION_OPERATOR)
+    ], edges
     assert len(drops) == 1
     assert "INVERSE SPELLING" in drops[0].reason, drops[0].reason
     # Order-independent: the same pair stated the other way round answers the same.
     edges2, drops2 = plan_relation_edges(
         [{"src": "ops", "dst": "billing", "predicate": "serves"},
          {"src": "billing", "dst": "ops", "predicate": "dependsOn"}], idx)
-    assert [e.predicate for e in edges2] == ["serves"]
+    assert [(e.predicate, e.label, e.write_path) for e in edges2] == [
+        ("coherence", "serves", RELATION_OPERATOR)
+    ], edges2
     assert len(drops2) == 1
 
 
@@ -718,9 +757,10 @@ def test_the_inverse_suppression_states_ONLY_what_the_PLAN_knows(sdk):
     The write leg is exercised here on purpose — the plan-level cases above stop
     at the plan boundary, which is exactly the seam the false claim crossed.
     """
-    provider, consumer = _pair(sdk, "inverse plan-only")
-    index = {provider["name"]: [(provider["id"], "workflow")],
-             consumer["name"]: [(consumer["id"], "workflow")]}
+    provider = sdk._create_object("provider inverse plan-only", "product-strategy:component")
+    consumer = sdk._create_object("consumer inverse plan-only", "product-strategy:component")
+    index = {provider["name"]: [(provider["id"], "product-strategy:component")],
+             consumer["name"]: [(consumer["id"], "product-strategy:component")]}
     receipt = apply_relation_edges(
         sdk,
         [{"src": provider["name"], "dst": consumer["name"],
@@ -729,7 +769,10 @@ def test_the_inverse_suppression_states_ONLY_what_the_PLAN_knows(sdk):
           "predicate": "dependsOn"}],
         index)
     assert receipt["written"] == 1, receipt
-    assert receipt["edges"][0]["predicate"] == "serves", receipt["edges"]
+    assert receipt["edges"][0]["predicate"] == "coherence", receipt["edges"]
+    assert receipt["edges"][0]["label"] == "serves", receipt["edges"]
+    assert receipt["edges"][0]["write_path"] == RELATION_OPERATOR, receipt["edges"]
+    assert receipt["edges"][0].get("operator_id"), receipt["edges"]
     assert [d["predicate"] for d in receipt["drops"]] == ["dependsOn"], receipt
     reason = receipt["drops"][0]["reason"]
     assert "INVERSE SPELLING" in reason, reason
@@ -737,8 +780,13 @@ def test_the_inverse_suppression_states_ONLY_what_the_PLAN_knows(sdk):
     # The graph fact the review named, gone: this leg cannot see a write.
     assert "edge is written" not in reason, reason
     # ...and the one spelling the fact gets IS in the graph.
-    assert _edges_of(sdk, "serves", "inverse plan-only") == [
-        (provider["name"], consumer["name"], "serves")]
+    rows = sdk._get_proj().g.query(
+        "MATCH (a)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[:IMPL {idx: 1}]->(b) "
+        "WHERE a.id = $p AND b.id = $c "
+        "RETURN op.op_type, op.label, op.direction",
+        params={"p": provider["id"], "c": consumer["id"]},
+    ).result_set
+    assert rows == [["coherence", "serves", "->"]], rows
 
 
 def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
@@ -763,8 +811,9 @@ def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
     inverse = {"src": "billing", "dst": "ops", "predicate": "dependsOn"}
     for order in ([inverse, refused_serves], [refused_serves, inverse]):
         edges, drops = plan_relation_edges(list(order), idx)
-        assert [e.predicate for e in edges] == ["dependsOn"], [
-            (e.predicate, e.src_name, e.dst_name) for e in edges]
+        assert [(e.predicate, e.label, e.write_path) for e in edges] == [
+            ("coherence", "dependsOn", RELATION_OPERATOR)
+        ], [(e.predicate, e.label, e.src_name, e.dst_name) for e in edges]
         assert len(drops) == 1, [d.reason for d in drops]
         assert "INVERSE SPELLING" not in drops[0].reason, drops[0].reason
         # The one refusal is the `serves`'s own, and it names the qualifier.
@@ -820,8 +869,10 @@ def test_a_RE_PREDICATED_or_FOLDED_serves_still_suppresses_its_inverse():
     edges, drops = plan_relation_edges(
         [{"src": "epic", "dst": "issue", "predicate": "hasPart"}, inverse],
         idx)
-    assert [e.predicate for e in edges] == ["hasPart", "dependsOn"], [
-        (e.predicate, e.stated_predicate) for e in edges]
+    assert [(e.predicate, e.label, e.stated_predicate) for e in edges] == [
+        ("hasPart", None, "hasPart"),
+        ("coherence", "dependsOn", "dependsOn"),
+    ], [(e.predicate, e.label, e.stated_predicate) for e in edges]
     assert not drops, [d.reason for d in drops]
 
 
@@ -840,7 +891,9 @@ def test_dependson_still_writes_a_prerequisite_and_says_so():
     edges, drops = plan_relation_edges(
         [{"src": "deploy", "dst": "build", "predicate": "dependsOn"}], idx)
     assert not drops, [d.reason for d in drops]
-    assert [e.predicate for e in edges] == ["dependsOn"]
+    assert [(e.predicate, e.label, e.write_path) for e in edges] == [
+        ("coherence", "dependsOn", RELATION_OPERATOR)
+    ]
 
     gloss = SEMANTICS_DESCRIPTIONS["dependsOn"]
     assert "PREREQUISITE" in gloss, gloss

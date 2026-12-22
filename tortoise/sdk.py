@@ -30732,6 +30732,7 @@ class TortoiseSDK:
         "MUTUALLYSUPPORTIVE": "mutuallySupportive",
         "REFUTES": "refutes",
         "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
+        "SERVES": "serves",
     }
 
     # Spelled as if they were in the family above, but ONTOLOGY §8 gives them no
@@ -31054,12 +31055,27 @@ class TortoiseSDK:
                     confidence=confidence, weight=weight, label=label,
                     batch_id=batch_id, promote_source=promote_source))
 
+        if upper == "COHERENCE":
+            if operator is False:
+                raise ValueError(
+                    "link_entities: 'coherence' has no operator-less edge type "
+                    "and always requires a carrying operator (so dependencies "
+                    "stay mitigable). Drop `operator` or pass `operator=True`."
+                )
+            return _dispatch(
+                "create_operator",
+                lambda: self._create_operator(
+                    "coherence", from_id, [to_id], label=label,
+                    direction=direction or "bidirectional",
+                    promote_source=promote_source))
+
         # An epistemic relation that needs a carrying operator builds one;
         # everything else stays PLAIN. The set is the ontology's rule (operator iff
-        # mitigation, or Point↔Point support/contradict), NOT `CORE_OPERATOR_LABELS`
-        # — that set also contains STRUCTURAL predicates (`ownedBy`, `hasPart`,
-        # `dependsOn`, `related` …), so using it here would grow an operator on a
-        # relation the reification rule says must stay a plain edge.
+        # mitigation, or Point↔Point support/contradict, or `serves` coherence),
+        # NOT `CORE_OPERATOR_LABELS` — that set also contains STRUCTURAL
+        # predicates (`ownedBy`, `hasPart`, `dependsOn`, `related` …), so using
+        # it here would grow an operator on a relation the reification rule says
+        # must stay a plain edge.
         #
         # #10053: the MEANING names the edge; `SEMANTICS_MECHANISMS` fixes the
         # MECHANISM. Both are passed, in their OWN slots — `semantics=` for the
@@ -31093,10 +31109,12 @@ class TortoiseSDK:
                     f"plain edge is what you actually want."
                 )
 
+            _eff_label = label or (meaning if meaning == "serves" else None)
             return _dispatch(
                 "create_operator",
                 lambda: self._create_operator(
-                    SEMANTICS_MECHANISMS[meaning], from_id, [to_id], label=label,
+                    SEMANTICS_MECHANISMS[meaning], from_id, [to_id],
+                    label=_eff_label,
                     direction=direction or "bidirectional",
                     promote_source=promote_source, semantics=meaning))
 
@@ -31114,10 +31132,23 @@ class TortoiseSDK:
             )
 
         if operator is True:
+            from tortoise.pack_registry import SEMANTICS_MECHANISMS
+
+            _meaning_by_fold = {k.lower(): k for k in SEMANTICS_MECHANISMS}
+            _op_meaning = _meaning_by_fold.get(rel.lower())
+            if _op_meaning is not None:
+                return _dispatch(
+                    "create_operator",
+                    lambda: self._create_operator(
+                        SEMANTICS_MECHANISMS[_op_meaning], from_id, [to_id],
+                        label=label or _op_meaning,
+                        direction=direction or "bidirectional",
+                        promote_source=promote_source, semantics=_op_meaning))
+            _op_type = upper if upper in ("IMPL", "NAND") else rel
             return _dispatch(
                 "create_operator",
                 lambda: self._create_operator(
-                    upper, from_id, [to_id], label=label,
+                    _op_type, from_id, [to_id], label=label,
                     direction=direction or "bidirectional",
                     promote_source=promote_source))
 
@@ -83999,7 +84030,9 @@ class TortoiseSDK:
         _SUPPORT_MEANINGS = ("supports", "refutes", "mutuallySupportive",
                              "mutuallyExclusive")
         door = "create_direct_edge"
-        if meaning in _SUPPORT_MEANINGS:
+        if mechanism == "coherence":
+            door = "create_operator"
+        elif meaning in _SUPPORT_MEANINGS:
             kinds = self._endpoint_kind_map([from_id, to_id])
             labels = [kinds.get(from_id, (None, None))[0],
                       kinds.get(to_id, (None, None))[0]]

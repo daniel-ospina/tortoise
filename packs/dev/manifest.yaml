@@ -252,13 +252,13 @@ ontology:
       storeAs: claim
   relations:
   - predicate: decomposesInto
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: dev:epic
     toKind: dev:issue
     cardinality: one_to_many
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: dev:theme
     toKind: dev:epic
@@ -274,7 +274,7 @@ ontology:
     fromKind: dev:code
     toKind: core:deployment
   - predicate: dependsOn
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: dev:api
     toKind: dev:database
@@ -310,66 +310,58 @@ ontology:
     fromKind: dev:incident
     toKind: product-strategy:customerProblem
   - predicate: partOfSprint
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: pm:sprint
     toKind: dev:issue
     cardinality: one_to_many
   # Bridge 4 — System Architecture Spine (#16667, software/infrastructure/ops half)
   - predicate: dependsOn
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: product-strategy:component
     toKind: dev:infrastructure
   - predicate: dependsOn
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: dev:software
     toKind: dev:infrastructure
   - predicate: dependsOn
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: dev:software
     toKind: dev:database
   - predicate: realises
-    mechanism: IMPL
     semantics: realises
     direction: ->
     fromKind: dev:code
     toKind: dev:software
   - predicate: realises
-    mechanism: IMPL
     semantics: realises
     direction: ->
     fromKind: dev:code
     toKind: product-strategy:component
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: dev:incident
     toKind: product-strategy:component
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: dev:incident
     toKind: dev:infrastructure
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: dev:bug
     toKind: product-strategy:component
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: dev:bug
     toKind: dev:software
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: dev:doraMetric
     toKind: product-strategy:component
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: dev:doraMetric
     toKind: dev:software
@@ -387,13 +379,12 @@ ontology:
     toKind: core:strategy
     cardinality: many_to_many
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: dev:theme
     toKind: Subject
     cardinality: many_to_one
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: dev:epic
     toKind: dev:epic
@@ -417,7 +408,6 @@ ontology:
     toKind: product-strategy:requirement
     cardinality: many_to_many
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: dev:epic
     toKind: Subject
@@ -429,7 +419,7 @@ ontology:
     toKind: product-strategy:requirement
     cardinality: many_to_many
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: dev:issue
     toKind: dev:issue
@@ -447,13 +437,11 @@ ontology:
     fromKind: dev:pullRequest
     toKind: dev:code
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: dev:issue
     toKind: Subject
     cardinality: many_to_one
   - predicate: managedBy
-    mechanism: IMPL
     semantics: managedBy
     fromKind: dev:issue
     toKind: Subject

@@ -291,6 +291,20 @@ def _existing_pair_state(
             params={"aid": from_id, "bid": to_id},
         ).result_set
     )
+    if not serves_b_to_a:
+        _sb_ops = g.ro_query(
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL {idx: 1}]->(dst) "
+            "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            f"AND {_terminal_excluded('op.status')} "
+            "AND coalesce(op.direction, '->') <> '-' "
+            "AND coalesce(dst.id, dst.eventId, dst.url) = $aid "
+            "AND coalesce(src.id, src.eventId, src.url) = $bid "
+            "RETURN DISTINCT op.id",
+            params={"aid": from_id, "bid": to_id},
+        ).result_set
+        if visibility is not None:
+            _sb_ops = [r for r in _sb_ops if r and _admit_node(visibility, r[0])]
+        serves_b_to_a = bool(_sb_ops)
     serves_a_to_b = bool(
         g.ro_query(
             "MATCH (src)-[r]->(dst) "
@@ -302,6 +316,20 @@ def _existing_pair_state(
             params={"aid": from_id, "bid": to_id},
         ).result_set
     )
+    if not serves_a_to_b:
+        _sa_ops = g.ro_query(
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL {idx: 1}]->(dst) "
+            "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            f"AND {_terminal_excluded('op.status')} "
+            "AND coalesce(op.direction, '->') <> '-' "
+            "AND coalesce(src.id, src.eventId, src.url) = $aid "
+            "AND coalesce(dst.id, dst.eventId, dst.url) = $bid "
+            "RETURN DISTINCT op.id",
+            params={"aid": from_id, "bid": to_id},
+        ).result_set
+        if visibility is not None:
+            _sa_ops = [r for r in _sa_ops if r and _admit_node(visibility, r[0])]
+        serves_a_to_b = bool(_sa_ops)
     return existing_mech, serves_b_to_a, serves_a_to_b
 
 
@@ -572,7 +600,16 @@ def legal_relation_candidates(
         sem = (plan.get("meanings") or [meta.get("semantics") or pred])[0]
         mech = (plan.get("mechanisms") or [meta.get("mechanism") or "IMPL"])[0]
         paths = plan.get("paths") or meta.get("write_paths") or []
-        if pred in _STRUCTURAL_PREDICATES or "structural" in paths:
+        if pred == "serves" and mech == "coherence":
+            wpath = "operator"
+            dir_val = (
+                _direction_for(
+                    None, pred, semantics=sem,
+                    declared_direction=meta.get("effective_direction"),
+                )
+                or "->"
+            )
+        elif pred in _STRUCTURAL_PREDICATES or "structural" in paths:
             wpath = RELATION_STRUCTURAL
             dir_val = None
         else:

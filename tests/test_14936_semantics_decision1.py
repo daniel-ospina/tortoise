@@ -22,7 +22,11 @@ from tortoise.pack_registry import (
     SEMANTICS_VALUES,
     declared_relation_predicates,
 )
-from tortoise.relation_write import RELATION_STRUCTURAL, plan_relation_edges
+from tortoise.relation_write import (
+    RELATION_OPERATOR,
+    RELATION_STRUCTURAL,
+    plan_relation_edges,
+)
 
 
 def test_authored_by_and_participates_in_promoted_and_oriented_at_both_doors():
@@ -180,8 +184,10 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
     assert len(edges_chain) == 1
     assert edges_chain[0].src_id == "subj-team"
     assert edges_chain[0].dst_id == "subj-priya"
-    assert edges_chain[0].predicate == "hasPart"
-    assert edges_chain[0].write_path == RELATION_STRUCTURAL
+    assert edges_chain[0].predicate == "coherence"
+    assert edges_chain[0].label == "hasPart"
+    assert edges_chain[0].write_path == RELATION_OPERATOR
+    assert edges_chain[0].direction == "<-"
     assert edges_chain[0].stated_predicate == "memberOf"
 
     # 2. Standalone `hasMember` at Door 1 keeps `group -> member` and normalises to `hasPart`.
@@ -254,8 +260,9 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
         assert len(edges_d2) == 1
         assert edges_d2[0].src_id == "subj-team"
         assert edges_d2[0].dst_id == "subj-priya"
-        assert edges_d2[0].predicate == "hasPart"
-        assert edges_d2[0].write_path == RELATION_STRUCTURAL
+        assert edges_d2[0].predicate == "coherence"
+        assert edges_d2[0].label == "hasPart"
+        assert edges_d2[0].write_path == RELATION_OPERATOR
 
     # 6. Direct `plan_relation_edges` on `memberOf` declares the reversal on `orientation`,
     # while `hasMember` normalises without marking a reversal.
@@ -264,8 +271,8 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
         index,
     )
     assert d_mem == [] and len(e_mem) == 1
-    assert (e_mem[0].src_id, e_mem[0].predicate, e_mem[0].dst_id, e_mem[0].stated_predicate) == (
-        "subj-team", "hasPart", "subj-priya", "memberOf",
+    assert (e_mem[0].src_id, e_mem[0].predicate, e_mem[0].label, e_mem[0].dst_id, e_mem[0].stated_predicate) == (
+        "subj-team", "coherence", "hasPart", "subj-priya", "memberOf",
     )
     assert e_mem[0].orientation["evidence"] == "ontology-14936-memberOf-to-hasPart"
 
@@ -274,8 +281,8 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
         index,
     )
     assert d_hm == [] and len(e_hm) == 1
-    assert (e_hm[0].src_id, e_hm[0].predicate, e_hm[0].dst_id, e_hm[0].stated_predicate) == (
-        "subj-team", "hasPart", "subj-priya", "hasMember",
+    assert (e_hm[0].src_id, e_hm[0].predicate, e_hm[0].label, e_hm[0].dst_id, e_hm[0].stated_predicate) == (
+        "subj-team", "coherence", "hasPart", "subj-priya", "hasMember",
     )
     assert e_hm[0].orientation is None
 
@@ -302,8 +309,8 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
         index,
     )
     assert sem_drops == [] and len(sem_edges) == 1
-    assert (sem_edges[0].src_id, sem_edges[0].predicate, sem_edges[0].dst_id) == (
-        "subj-team", "hasPart", "subj-priya",
+    assert (sem_edges[0].src_id, sem_edges[0].predicate, sem_edges[0].label, sem_edges[0].dst_id) == (
+        "subj-team", "coherence", "hasPart", "subj-priya",
     )
     sem_hm_edges, sem_hm_drops = plan_relation_edges(
         [{"src": "Platform team", "dst": "Priya",
@@ -311,8 +318,8 @@ def test_member_of_and_has_member_normalise_onto_has_part_with_defined_direction
         index,
     )
     assert sem_hm_drops == [] and len(sem_hm_edges) == 1
-    assert (sem_hm_edges[0].src_id, sem_hm_edges[0].predicate, sem_hm_edges[0].dst_id) == (
-        "subj-team", "hasPart", "subj-priya",
+    assert (sem_hm_edges[0].src_id, sem_hm_edges[0].predicate, sem_hm_edges[0].label, sem_hm_edges[0].dst_id) == (
+        "subj-team", "coherence", "hasPart", "subj-priya",
     )
 
 

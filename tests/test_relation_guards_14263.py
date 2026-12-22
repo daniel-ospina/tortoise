@@ -932,7 +932,7 @@ class TestAReportedTargetIsAttributable:
         epic = _obj(sdk, "Epic", "dev:epic")
         issue = _obj(sdk, "Issue", "dev:issue")
         db = _obj(sdk, "DB", "dev:database")
-        out = sdk._create_operator("IMPL", epic, [issue, db], label="dependsOn")
+        out = sdk._create_operator("coherence", epic, [issue, db], label="dependsOn")
         reported = {w["relation_declaration"]["target"]
                     for w in out["warnings"]}
         assert reported == {issue, db}, (

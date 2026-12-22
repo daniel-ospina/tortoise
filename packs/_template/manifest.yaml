@@ -188,7 +188,11 @@ ontology:
   # Fields:
   #   - predicate:       domain verb (e.g., "addresses", "implements", "governedBy")
   #   - fromKind/toKind: prefixed pack kinds ("myapp:concept") or core kinds
-  #   - mechanism:       IMPL (supports) or NAND (contradicts); binds the verb to the operator write path
+  #   - mechanism:       IMPL (supports), NAND (contradicts), or coherence
+  #                      (downside-only dependency, minted as a mitigable operator);
+  #                      omit for epistemically neutral structural relations
+  #                      (realises, ownedBy, managedBy, authoredBy, participatesIn,
+  #                      related, transacts, access)
   #   - semantics:       optional core Layer-2 meaning (hasPart, addresses, supports,
   #                      mutuallySupportive, mutuallyExclusive, refutes, causes, produces,
   #                      dependsOn, transacts, related, ownedBy, managedBy, authoredBy,
@@ -201,7 +205,7 @@ ontology:
   # Example:
   #   relations:
   #     - predicate: contains
-  #       mechanism: IMPL
+  #       mechanism: coherence
   #       semantics: hasPart
   #       fromKind: myapp:concept
   #       toKind: myapp:subconcept

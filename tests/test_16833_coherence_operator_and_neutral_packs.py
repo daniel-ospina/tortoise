@@ -1,0 +1,389 @@
+"""#16833 / #16956 (D3.3b-A) / #12067 — `coherence` operator carriage and neutral packs.
+
+End-to-end verification across the SDK, MCP door, `relation_write`, `TortoiseEP`,
+and `PackRegistry`:
+
+  1. `#16833`: `sdk.link_entities("coherence"|"COHERENCE", a, b)` and MCP
+     `tortoise_link_entities("coherence"|"COHERENCE", a, [b])` mint a
+     `coherence` operator Point (`op_type="coherence"`, `direction="->"`) and
+     refuse `operator=False`.
+  2. `D3.3b-A` `serves`: `sdk.link_entities("serves", provider, consumer)` and
+     `apply_relation_edges` mint real mitigable `coherence` operators (`->`).
+     In `TortoiseEP`, provider >= 50% (including >80%) is neutral (never
+     raises consumer above baseline), provider < 50% pulls consumer down, and
+     `sdk._mitigate_operator(..., charge="decrease", magnitude="strong")` damps
+     the downside pull so consumer recovers toward baseline.
+  3. `D3.3b-A` `realises`: stays a plain structural `:realises` edge with no
+     operator Point and zero EP propagation regardless of source confidence.
+  4. Pack validator & `list_relations()`: neutral structural rows may omit
+     `mechanism` (leaving the key absent in `list_relations()` and silent in
+     `declared_mechanisms()`), non-structural Layer-3 neutral verbs without
+     `declarationOnly: true` fail validation, epistemic rows missing `mechanism`
+     fail validation, and `mechanism: coherence` validates on both
+     `ontology.relations[]` and `extraction.relationTemplates[]` and dispatches
+     `gatedBy` to a `coherence` operator via `_declared_verb_plan`.
+"""
+from __future__ import annotations
+
+import logging
+
+import pytest
+
+from tortoise import mcp_server as ms
+from tortoise.ep import TortoiseEP
+from tortoise.pack_registry import (
+    CARRIABLE_PACK_MECHANISMS,
+    PackRegistry,
+    declared_mechanisms,
+)
+from tortoise.relation_write import RELATION_OPERATOR, apply_relation_edges
+from tortoise.sdk import TortoiseSDK
+
+
+def _set_evidence(sdk: TortoiseSDK, node_id: str, alpha: float, beta: float) -> None:
+    sdk._get_proj().g.query(
+        "MATCH (n {id:$id}) SET n.ep_alpha=$al, n.ep_beta=$be, n.baseline_set=true",
+        params={"id": node_id, "al": alpha, "be": beta},
+    )
+
+
+def _run_ep(sdk: TortoiseSDK) -> dict[str, float]:
+    proj = sdk._get_proj()
+    op_ids = [
+        r[0]
+        for r in proj.g.query(
+            "MATCH (o:Point) WHERE o.is_operator = true RETURN o.id"
+        ).result_set
+    ]
+    ev = {
+        r[0]: (r[1], r[2])
+        for r in proj.g.query(
+            "MATCH (n) WHERE n.baseline_set = true AND n.ep_alpha IS NOT NULL "
+            "RETURN n.id, n.ep_alpha, n.ep_beta"
+        ).result_set
+    }
+    ep = TortoiseEP(proj, damping=0.5, n_quad=12, max_iter=50, tol=1e-3, evidence=ev)
+    if op_ids:
+        ep.run(op_ids, max_hops=2)
+    return {
+        r[0]: r[1]
+        for r in proj.g.query(
+            "MATCH (n) WHERE n.id IS NOT NULL AND n.confidence IS NOT NULL "
+            "RETURN n.id, n.confidence"
+        ).result_set
+    }
+
+
+def _op_row(sdk: TortoiseSDK, src_id: str, dst_id: str) -> list:
+    return sdk._get_proj().g.query(
+        "MATCH (a)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[:IMPL {idx: 1}]->(b) "
+        "WHERE a.id = $s AND b.id = $d "
+        "RETURN op.id, op.op_type, op.label, op.direction, op.direction_basis",
+        params={"s": src_id, "d": dst_id},
+    ).result_set
+
+
+def test_16833_link_entities_coherence_sdk_and_mcp(sdk_factory, monkeypatch):
+    sdk = sdk_factory()
+    try:
+        for spelling, op_flag in (
+            ("coherence", None),
+            ("COHERENCE", None),
+            ("coherence", True),
+            ("COHERENCE", True),
+        ):
+            a = sdk._create_point("statement", f"cond {spelling} {op_flag}", dedup=False)["id"]
+            b = sdk._create_point("statement", f"dep {spelling} {op_flag}", dedup=False)["id"]
+            res = sdk.link_entities(spelling, a, b, operator=op_flag)
+            assert isinstance(res, dict) and res.get("id"), (spelling, op_flag, res)
+            rows = _op_row(sdk, a, b)
+            assert len(rows) == 1, rows
+            assert rows[0][1] == "coherence"
+            assert rows[0][3] == "->"
+
+        x = sdk._create_point("statement", "cond false", dedup=False)["id"]
+        y = sdk._create_point("statement", "dep false", dedup=False)["id"]
+        with pytest.raises(ValueError, match="coherence"):
+            sdk.link_entities("coherence", x, y, operator=False)
+    finally:
+        sdk.close()
+
+    token = ms._transport_mode.set("stdio")
+    monkeypatch.setattr(ms, "_is_dev_mode", lambda: True)
+    try:
+        for spelling in ("coherence", "COHERENCE"):
+            calls: list[tuple] = []
+
+            def _rec(_self, *args, _calls=calls, **kwargs):
+                _calls.append((args, kwargs))
+                return {"id": "op-coh"}
+
+            monkeypatch.setattr(TortoiseSDK, "_create_operator", _rec, raising=True)
+            monkeypatch.setattr(ms, "_get_org_sdk", lambda: TortoiseSDK.__new__(TortoiseSDK))
+            out = ms.tortoise_link_entities(spelling, "src-1", ["dst-1"])
+            assert out == {"id": "op-coh"}
+            assert len(calls) == 1 and calls[0][0] == ("coherence", "src-1", ["dst-1"]), calls
+    finally:
+        ms._transport_mode.reset(token)
+
+
+def test_serves_coherence_ep_downside_only_and_mitigable(sdk_factory):
+    # 1. Neutral at >=50% (including >80%)
+    sdk_hi = sdk_factory()
+    try:
+        p_def = sdk_hi._create_object("Prov Def", "product-strategy:component")["id"]
+        c_def = sdk_hi._create_object("Cons Def", "product-strategy:component")["id"]
+        p_hi = sdk_hi._create_object("Prov Hi", "product-strategy:component")["id"]
+        c_hi = sdk_hi._create_object("Cons Hi", "product-strategy:component")["id"]
+
+        op_def = sdk_hi.link_entities("serves", p_def, c_def)
+        assert op_def.get("id")
+        rows_def = _op_row(sdk_hi, p_def, c_def)
+        assert rows_def and rows_def[0][1:] == ["coherence", "serves", "->", "semantics"], rows_def
+
+        sdk_hi.link_entities("serves", p_hi, c_hi)
+        _set_evidence(sdk_hi, p_def, 5.0, 5.0)    # 0.50
+        _set_evidence(sdk_hi, c_def, 5.0, 5.0)    # 0.50
+        _set_evidence(sdk_hi, p_hi, 9.0, 1.0)     # 0.90
+        _set_evidence(sdk_hi, c_hi, 5.0, 5.0)     # 0.50
+
+        conf_hi = _run_ep(sdk_hi)
+        assert conf_hi[c_def] == pytest.approx(0.5, abs=1e-3), conf_hi
+        assert conf_hi[c_hi] <= 0.5 + 1e-3, conf_hi
+    finally:
+        sdk_hi.close()
+
+    # 2. Downside propagation when provider < 50%, damped by mitigate_operator
+    sdk_lo = sdk_factory()
+    try:
+        p_lo = sdk_lo._create_object("Prov Lo", "product-strategy:component")["id"]
+        c_lo = sdk_lo._create_object("Cons Lo", "product-strategy:component")["id"]
+        op_lo = sdk_lo.link_entities("serves", p_lo, c_lo)
+        op_id = op_lo["id"]
+        _set_evidence(sdk_lo, p_lo, 0.5, 9.5)     # 0.05
+        _set_evidence(sdk_lo, c_lo, 9.0, 1.0)     # 0.90
+
+        conf_unmit = _run_ep(sdk_lo)
+        assert conf_unmit[c_lo] < 0.90 - 1e-2, (
+            f"weakened provider must pull consumer down from 0.90 baseline: {conf_unmit}"
+        )
+
+        sdk_lo._mitigate_operator(
+            op_id, "Fallback queue buffers provider outage",
+            charge="decrease", magnitude="strong",
+        )
+        conf_mit = _run_ep(sdk_lo)
+        assert conf_mit[c_lo] > conf_unmit[c_lo] + 1e-3, (
+            f"mitigation must damp downside pull: unmit={conf_unmit[c_lo]}, mit={conf_mit[c_lo]}"
+        )
+    finally:
+        sdk_lo.close()
+
+    # 3. apply_relation_edges mints coherence operators and returns operator_id
+    sdk_rec = sdk_factory()
+    try:
+        prov = sdk_rec._create_object("Auth Service", "product-strategy:component")["id"]
+        cons = sdk_rec._create_object("API Gateway", "product-strategy:component")["id"]
+        tranche = sdk_rec._create_object("Tranche A", "venture:tranche")["id"]
+        cond = sdk_rec._create_object("Audit Passed", "venture:condition")["id"]
+        idx = {
+            "Auth Service": [(prov, "product-strategy:component")],
+            "API Gateway": [(cons, "product-strategy:component")],
+            "Tranche A": [(tranche, "venture:tranche")],
+            "Audit Passed": [(cond, "venture:condition")],
+        }
+        receipt = apply_relation_edges(
+            sdk_rec,
+            [
+                {"src": "Auth Service", "dst": "API Gateway", "predicate": "serves"},
+                {"src": "Tranche A", "dst": "Audit Passed", "predicate": "gatedBy"},
+            ],
+            idx,
+        )
+        assert receipt["written"] == 2 and receipt["dropped"] == 0, receipt
+        for row in receipt["edges"]:
+            assert row["write_path"] == RELATION_OPERATOR, row
+            assert row["predicate"] == "coherence", row
+            assert row.get("operator_id"), row
+        assert _op_row(sdk_rec, prov, cons)[0][1:3] == ["coherence", "serves"]
+        assert _op_row(sdk_rec, tranche, cond)[0][1:3] == ["coherence", "gatedBy"]
+
+        # Direct sdk.link_entities on pack-declared coherence verb (`gatedBy`)
+        tranche2 = sdk_rec._create_object("Tranche B", "venture:tranche")["id"]
+        cond2 = sdk_rec._create_object("Board Signoff", "venture:condition")["id"]
+        gated = sdk_rec.link_entities("gatedBy", tranche2, cond2)
+        assert gated.get("id") and gated["relation_write"]["mechanism"] == "coherence", gated
+        assert gated["relation_write"]["path"] == "create_operator", gated
+        assert _op_row(sdk_rec, tranche2, cond2)[0][1:3] == ["coherence", "gatedBy"]
+    finally:
+        sdk_rec.close()
+
+
+def test_realises_stays_structural_and_ep_neutral(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        feat_lo = sdk._create_object("Feat Lo", "product-strategy:feature")["id"]
+        cap_lo = sdk._create_object("Cap Lo", "product-strategy:capability")["id"]
+        feat_hi = sdk._create_object("Feat Hi", "product-strategy:feature")["id"]
+        cap_hi = sdk._create_object("Cap Hi", "product-strategy:capability")["id"]
+
+        sdk.link_entities("realises", feat_lo, cap_lo)
+        idx = {
+            "Feat Hi": [(feat_hi, "product-strategy:feature")],
+            "Cap Hi": [(cap_hi, "product-strategy:capability")],
+        }
+        receipt = apply_relation_edges(
+            sdk,
+            [{"src": "Feat Hi", "dst": "Cap Hi", "predicate": "realises"}],
+            idx,
+        )
+        assert receipt["written"] == 1 and receipt["dropped"] == 0, receipt
+        assert receipt["edges"][0]["write_path"] == "structural", receipt
+
+        g = sdk._get_proj().g
+        ops = g.query(
+            "MATCH (o:Point) WHERE o.is_operator = true RETURN count(o)"
+        ).result_set[0][0]
+        assert ops == 0, f"realises must not mint an operator Point: {ops}"
+        edges = g.query(
+            "MATCH (a)-[:realises]->(b) WHERE a.id IN [$f1, $f2] RETURN a.id, b.id",
+            params={"f1": feat_lo, "f2": feat_hi},
+        ).result_set
+        assert {tuple(r) for r in edges} == {(feat_lo, cap_lo), (feat_hi, cap_hi)}
+
+        _set_evidence(sdk, feat_lo, 0.5, 9.5)  # 0.05
+        _set_evidence(sdk, cap_lo, 8.0, 2.0)   # 0.80
+        _set_evidence(sdk, feat_hi, 9.5, 0.5)  # 0.95
+        _set_evidence(sdk, cap_hi, 5.0, 5.0)   # 0.50
+
+        conf = _run_ep(sdk)
+        assert conf.get(cap_lo, 0.8) == pytest.approx(0.8, abs=1e-9), conf
+        assert conf.get(cap_hi, 0.5) == pytest.approx(0.5, abs=1e-9), conf
+    finally:
+        sdk.close()
+
+
+def test_pack_validator_and_list_relations_neutral_and_coherence(tmp_path, caplog):
+    assert frozenset({"IMPL", "NAND", "coherence"}) == CARRIABLE_PACK_MECHANISMS
+    validator = PackRegistry("/tmp/nonexistent")
+
+    # 1. Neutral structural predicates may omit `mechanism`
+    for pred in ("realises", "ownedBy", "related", "managedBy", "authoredBy", "participatesIn"):
+        errs = validator._validate({
+            "namespace": "acme", "name": "Acme",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["a", "b"],
+                "relations": [{
+                    "predicate": pred,
+                    "semantics": pred,
+                    "fromKind": "acme:a",
+                    "toKind": "acme:b",
+                }],
+            },
+        })
+        assert errs == [], (pred, errs)
+
+    # 2. Non-structural Layer-3 neutral verb omitting `mechanism` fails unless declarationOnly
+    l3_errs = validator._validate({
+        "namespace": "acme", "name": "Acme",
+        "ontology": {
+            "extends": "core",
+            "objectKinds": ["a", "b"],
+            "relations": [{
+                "predicate": "customNeutral",
+                "semantics": "related",
+                "fromKind": "acme:a",
+                "toKind": "acme:b",
+            }],
+        },
+    })
+    assert any("non-structural Layer-3" in e for e in l3_errs), l3_errs
+
+    decl_only_errs = validator._validate({
+        "namespace": "acme", "name": "Acme",
+        "ontology": {
+            "extends": "core",
+            "objectKinds": ["a", "b"],
+            "relations": [{
+                "predicate": "customView",
+                "semantics": "related",
+                "fromKind": "acme:a",
+                "toKind": "acme:b",
+                "declarationOnly": True,
+                "declarationOnlyReason": "read-only view",
+            }],
+        },
+    })
+    assert decl_only_errs == [], decl_only_errs
+
+    # 3. Epistemic semantics omitting `mechanism` fails
+    for ep_sem in ("supports", "serves", "dependsOn", "hasPart"):
+        ep_errs = validator._validate({
+            "namespace": "acme", "name": "Acme",
+            "ontology": {
+                "extends": "core",
+                "objectKinds": ["a", "b"],
+                "relations": [{
+                    "predicate": ep_sem,
+                    "semantics": ep_sem,
+                    "fromKind": "acme:a",
+                    "toKind": "acme:b",
+                }],
+            },
+        })
+        assert any("mechanism is required" in e for e in ep_errs), (ep_sem, ep_errs)
+
+    # 4. `mechanism: coherence` validates on both ontology.relations[] and relationTemplates[]
+    tpl_errs = validator._validate({
+        "namespace": "acme", "name": "Acme",
+        "ontology": {
+            "extends": "core",
+            "objectKinds": ["a", "b"],
+            "relations": [{
+                "predicate": "reliesOn",
+                "semantics": "dependsOn",
+                "mechanism": "coherence",
+                "fromKind": "acme:a",
+                "toKind": "acme:b",
+            }],
+        },
+        "extraction": {
+            "relationTemplates": [{
+                "predicate": "reliesOn",
+                "mechanism": "coherence",
+                "fromKind": "acme:a",
+                "toKind": "acme:b",
+            }],
+        },
+    })
+    assert tpl_errs == [], tpl_errs
+
+    # 5. list_relations() omits `"mechanism"` when absent in YAML, keeping declared_mechanisms silent
+    pack_dir = tmp_path / "acme"
+    pack_dir.mkdir()
+    (pack_dir / "manifest.yaml").write_text(
+        "namespace: acme\n"
+        "name: Acme\n"
+        "version: '0.1.0'\n"
+        "tier: free\n"
+        "ontology:\n"
+        "  extends: core\n"
+        "  objectKinds:\n"
+        "  - a\n"
+        "  - b\n"
+        "  relations:\n"
+        "  - predicate: realises\n"
+        "    semantics: realises\n"
+        "    fromKind: acme:a\n"
+        "    toKind: acme:b\n",
+        encoding="utf-8",
+    )
+    reg = PackRegistry(tmp_path)
+    assert reg.load_all() == 1, reg.errors
+    acme_rows = [r for r in reg.list_relations() if r["pack"] == "acme"]
+    assert len(acme_rows) == 1
+    assert "mechanism" not in acme_rows[0], acme_rows[0]
+    with caplog.at_level(logging.WARNING, logger="tortoise.pack_registry"):
+        assert declared_mechanisms(label="realises", registry=reg) == []
+    assert "NoneType" not in caplog.text, caplog.text

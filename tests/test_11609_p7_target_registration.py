@@ -255,7 +255,7 @@ class TestLinkEntitiesAnswersTheTwoDoorsItAbsorbs:
             f"a 2-target call produced {len(calls)} operator writes: {calls} — the "
             "fan-out must be ONE operator over N targets, as the retired door wrote it")
         args, kwargs = calls[0]
-        assert args == ("IMPL", "parent", ["c1", "c2"]), args
+        assert args == ("coherence", "parent", ["c1", "c2"]), args
         assert kwargs["semantics"] == "hasPart", kwargs
 
     @pytest.mark.parametrize("relation,mechanism", [
@@ -263,8 +263,9 @@ class TestLinkEntitiesAnswersTheTwoDoorsItAbsorbs:
         ("mutuallySupportive", "IMPL"),
         ("refutes", "NAND"),
         ("mutuallyExclusive", "NAND"),
-        ("hasPart", "IMPL"),
-        ("dependsOn", "IMPL"),
+        ("hasPart", "coherence"),
+        ("dependsOn", "coherence"),
+        ("serves", "coherence"),
         ("addresses", "IMPL"),
         ("causes", "IMPL"),
         ("produces", "IMPL"),

@@ -701,7 +701,7 @@
     {
       "from": "obj:goal-gate-b1",
       "to": "obj:goal-beta",
-      "op": "IMPL",
+      "op": "coherence",
       "label": "dependsOn",
       "direction": "->",
       "why": "Nothing ships to a beta while 15 P0-blockers and 29 P1-severe are open."
@@ -709,7 +709,7 @@
     {
       "from": "obj:goal-gate-b2",
       "to": "obj:goal-beta",
-      "op": "IMPL",
+      "op": "coherence",
       "label": "dependsOn",
       "direction": "->",
       "why": "The announcement must be ready to send to exactly the interested population."
@@ -725,35 +725,35 @@
     {
       "from": "obj:goal-c1",
       "to": "obj:goal-bottlenecks",
-      "op": "IMPL",
+      "op": "coherence",
       "label": "hasPart",
       "direction": "<->"
     },
     {
       "from": "obj:goal-c2",
       "to": "obj:goal-bottlenecks",
-      "op": "IMPL",
+      "op": "coherence",
       "label": "hasPart",
       "direction": "<->"
     },
     {
       "from": "obj:goal-c3",
       "to": "obj:goal-bottlenecks",
-      "op": "IMPL",
+      "op": "coherence",
       "label": "hasPart",
       "direction": "<->"
     },
     {
       "from": "obj:goal-c4",
       "to": "obj:goal-bottlenecks",
-      "op": "IMPL",
+      "op": "coherence",
       "label": "hasPart",
       "direction": "<->"
     },
     {
       "from": "obj:goal-c5",
       "to": "obj:goal-bottlenecks",
-      "op": "IMPL",
+      "op": "coherence",
       "label": "hasPart",
       "direction": "<->"
     },

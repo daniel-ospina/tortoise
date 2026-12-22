@@ -217,7 +217,8 @@ except Exception:  # standalone box: the literal set, never a silent pass
 #: Fallback for `pack_registry.SEMANTICS_MECHANISMS` — used only on a bare box
 #: with no checkout. The shipped mapping governs when the repo is importable.
 SEMANTICS_MECHANISMS_FALLBACK = {
-    "addresses": "IMPL", "causes": "IMPL", "dependsOn": "IMPL", "hasPart": "IMPL",
+    "addresses": "IMPL", "causes": "IMPL",
+    "dependsOn": "coherence", "hasPart": "coherence", "serves": "coherence",
     "supports": "IMPL", "mutuallySupportive": "IMPL", "produces": "IMPL",
     "refutes": "NAND", "mutuallyExclusive": "NAND",
 }

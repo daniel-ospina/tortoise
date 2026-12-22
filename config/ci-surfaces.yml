@@ -4343,6 +4343,7 @@ surfaces:
   - test_16684_embed_seam_interactive_priority.py
   - test_16700_mcp_write_latency.py
   - test_16804_p0_mcp_write_isolation.py
+  - test_16833_coherence_operator_and_neutral_packs.py
   - test_16839_skos_seed_fastpath_and_record_write.py
   - test_16860_pk_node_key_entity_match.py
   - test_16861_session_journal_lifecycle_index.py

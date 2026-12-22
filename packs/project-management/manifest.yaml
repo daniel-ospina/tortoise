@@ -114,7 +114,7 @@ ontology:
     - core:Point
   relations:
   - predicate: blocks
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     direction: <-
     fromKind: pm:card
@@ -125,7 +125,7 @@ ontology:
     - causes
     - related
   - predicate: partOfSprint
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: pm:sprint
     toKind: pm:card
@@ -145,7 +145,7 @@ ontology:
     - related
   # Bridge 5 — PM Work-Item Nesting & Goal Alignment (#16667)
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: pm:card
     toKind: pm:card
@@ -159,7 +159,6 @@ ontology:
     cardinality: many_to_many
     extractable: true
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: pm:card
     toKind: Subject
