@@ -1285,6 +1285,9 @@ class TestProductFeatureEvidence:
         ("Starter includes a replacement for templates.", False),
         ("Starter includes search, templates sold separately.", False),
         ("Starter includes search, templates are extra.", False),
+        ("Starter includes search, templates are also extra.", False),
+        ("Starter includes search, templates are not included.", False),
+        ("Starter includes search, templates are available separately.", False),
         ("Starter includes search, templates are separate.", False),
         ("Starter includes search, templates are unavailable.", False),
         ("Starter includes search but not templates.", False),
@@ -1328,6 +1331,12 @@ class TestProductFeatureEvidence:
 
     @pytest.mark.parametrize("feature,text,expected", [
         ("Alpha's login", "Alpha's login is not included.", False),
+        ("Alpha's login", "Alpha's login is also not included.", False),
+        ("Alpha's login", "Alpha's login is excluded.", False),
+        ("Alpha's login", "Alpha's login is passwordless.", True),
+        ("Calendar", "Alpha's features include Calendar.", True),
+        ("Calendar", "Alpha's competitors include Calendar.", False),
+        ("Calendar", "Alpha ships Calendar.", True),
         ("audit-log", "Alpha rotates its audit-log credentials.", True),
         ("audit-log", "Alpha has not rotated its audit-log credentials.", False),
     ])
@@ -1335,6 +1344,32 @@ class TestProductFeatureEvidence:
         batch = self.batch(["Alpha"], feature, [(text, ["Alpha"])])
         assert _edges(dispatch_connections(batch)) == (
             {("Alpha", feature)} if expected else set())
+
+        proposal = containment_proposal_grounding(
+            batch, src="Alpha", dst=feature, predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature")
+        assert proposal["grounded"] is expected
+
+    @pytest.mark.parametrize("text,expected", [
+        ("Calendar is part of Pro Plus.", {"Pro Plus"}),
+        ("Pro Plus includes Calendar.", {"Pro Plus"}),
+        ("Plus includes Calendar.", {"Plus"}),
+        ("Both Plus and Pro Plus include Calendar.", {"Plus", "Pro Plus"}),
+        ("Both Pro and Pro Plus use the same Calendar.", {"Pro", "Pro Plus"}),
+        ("Both Pro and Pro Plus exclude Calendar.", set()),
+    ])
+    def test_source_proposals_and_dispatch_match_whole_product_names(self, text, expected):
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        products = ["Pro", "Plus", "Pro Plus"]
+        batch = self.batch(products, "Calendar", [(text, products)])
+        assert _edges(dispatch_connections(batch)) == {(p, "Calendar") for p in expected}
+        batch["relations"] = [{"src": p, "dst": "Calendar", "predicate": "hasPart"}
+                              for p in products]
+        # Force grounding to use the actual source despite a contradictory draft.
+        batch["points"][0]["content"] = "Pro includes Calendar."
+        kept, _ = _ground_model_containment_proposals(batch, edus=[{"text": text}])
+        assert _edges(kept) == {(p, "Calendar") for p in expected}
 
     def test_only_unambiguous_indirect_reference_binds(self):
         text = "Lumen is our product. The capability inside it is Calendar."

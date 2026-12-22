@@ -1625,13 +1625,46 @@ def _feature_object(tokens: list[str], start: int, size: int) -> bool:
     """A comparison, substitute or separate charge is not an included item."""
     before = tokens[:start]
     after = tokens[start + size:]
+    if after[:1] in (["is"], ["are"]):
+        # A modifier ("also", "currently") can precede the exclusion. Stop
+        # at the next clause so a later denial cannot negate this feature.
+        for token in after[1:]:
+            if token in {"and", "but", "or", "which", "who", "that"}:
+                break
+            if token in _CONTAINMENT_BLOCK_BEFORE or token in {
+                    "extra", "excluded", "separate", "separately", "unavailable"}:
+                return False
     return not (
         before[-2:] in (["alternative", "to"], ["replacement", "for"])
         or before[-2:] == ["extra", "for"]
         or after[:1] in (["cost"], ["costs"], ["separately"])
-        or after[:2] == ["sold", "separately"]
-        or (after[:1] in (["is"], ["are"]) and len(after) > 1
-            and after[1] in {"extra", "excluded", "separate", "unavailable"}))
+        or after[:2] == ["sold", "separately"])
+
+
+def _product_anchors(tokens: list[str], product: list[str],
+                     products: list[list[str]]) -> list[int]:
+    """Match complete names, including both ends for verbs and prepositions."""
+    def spans(name: list[str]) -> Iterable[tuple[int, int]]:
+        last = frozenset({name[-1]})
+        for start in range(len(tokens) - len(name) + 1):
+            end = start + len(name)
+            if (tokens[start:end - 1] == name[:-1]
+                    and _anchor_matches(tokens[end - 1], last)):
+                yield start, end
+
+    # "Pro Plus" is neither a mention of Pro nor a mention of Plus. A
+    # separate mention of either outside that name still counts.
+    matches = list(spans(product)) if product else []
+    if not matches:
+        return []
+    longer = [span for other in products if len(other) > len(product)
+              for span in spans(other)]
+    indices = {i for start, end in matches
+               if not any(a <= start and end <= b for a, b in longer)
+               for i in range(start, end)}
+    # Retain the scoped possessive rule for a collection head, e.g.
+    # "Alpha's features", without licensing "Alpha's competitors".
+    return [i for i in _anchors_at(tokens, frozenset(product)) if i in indices]
 
 
 def _product_feature_cue(tokens: list[str], product: list[str],
@@ -1643,10 +1676,10 @@ def _product_feature_cue(tokens: list[str], product: list[str],
     # Require an actual description of the scoped feature, not just its name
     # in the entity list ("Alpha's login is passwordless").
     n = len(feature)
-    possessive = product[:-1] + [product[-1] + "'s"]
+    possessive = [*product[:-1], product[-1] + "'s"]
     if (feature[:len(product)] == possessive and tokens[:n] == feature
             and tokens[n:n + 1] == ["is"] and len(tokens) > n + 1
-            and tokens[n + 1] not in _CONTAINMENT_BLOCK_BEFORE):
+            and _feature_object(tokens, 0, n)):
         return "possessive"
     if tokens[:len(product)] == product:
         rest = tokens[len(product):]
@@ -1667,7 +1700,7 @@ def _product_feature_cue(tokens: list[str], product: list[str],
             if other == product:
                 continue
             for left, right in ((product, other), (other, product)):
-                subject = ["both"] + left + ["and"] + right
+                subject = ["both", *left, "and", *right]
                 for verb in (["use", "the", "same"], ["include"]):
                     prefix = subject + verb + feature
                     if tokens[:len(prefix)] == prefix:
@@ -1717,8 +1750,6 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         return None
     feature = _raw_token_seq(part_name)
     product = _raw_token_seq(container_name)
-    check_feature = bool(products) or (
-        require_named_container and part.get("kind") == "product-strategy:feature")
     for item_index, item in _batch_items(embed_list):
         own_item = item_index in part_items
         _text = str(item.get("content") or "")
@@ -1749,8 +1780,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             # Only a complete contrast can supply the missing verb object
             # ("Basic doesn't include export, but Studio does").
             if products and any(
-                    sentence_tokens == other + ["does", "not", "include"]
-                    + feature + ["but"] + product + ["does"]
+                    sentence_tokens == [*other, "does", "not", "include",
+                                        *feature, "but", *product, "does"]
                     for other in products if other != product):
                 return "affirmative contrast"
             sentence_set = _token_set_with_possessives(sentence_tokens)
@@ -1767,22 +1798,14 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 if not ctoks:
                     continue
                 if products:
-                    # A word shared with another plan is not a name. Match
-                    # complete phrases, including the distinction Pro / Pro Plus.
-                    cat = [i + len(product) - 1 for i in range(len(ctoks))
-                           if ctoks[i:i + len(product)] == product
-                           and not any(len(other) > len(product)
-                                       and ctoks[i:i + len(other)] == other
-                                       for other in products)]
-                else:
-                    cat = _anchors_at(ctoks, container_tokens) if container_present else []
-                if check_feature:
+                    cat = _product_anchors(ctoks, product, products)
                     # Model proposals and inferred links must both respect
                     # exclusions, including those following a list of benefits.
                     pat = [i for i in range(len(ctoks))
                            if ctoks[i:i + len(feature)] == feature
                            and _feature_object(ctoks, i, len(feature))]
                 else:
+                    cat = _anchors_at(ctoks, container_tokens) if container_present else []
                     pat = _anchors_at(ctoks, part_tokens) if part_present else []
                 clause_spans.append((ctoks, cat, pat))
             for tokens, container_at, part_at, index, token in (
@@ -1933,7 +1956,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         and container_present)
                     part_after_at = [j for j in part_at
                                      if (0 < j - index <= 8 or (
-                                         check_feature and j > index and
+                                         products and j > index and
                                          tokens[index + 1:index + 3] == ["everything", "in"]
                                          and "plus" in tokens[index + 3:j]))
                                      and not _contrast_between(tokens, index, j)
@@ -2295,9 +2318,18 @@ def containment_proposal_grounding(
         if ((part_fold and part_fold in names)
                 or (part_tokens and part_tokens <= content_tokens)):
             part_items.append(item_index)
-    part_record = {"name": part, "kind": part_kind, "items": sorted(part_items)}
+    part_record = {"name": part, "items": sorted(part_items)}
+    products = None
+    if (container_kind == "product-strategy:product"
+            and part_kind == "product-strategy:feature"):
+        products = [_raw_token_seq(container)]
+        products.extend(_raw_token_seq(row.get("name"))
+                        for row in embed_list.get("entities") or ()
+                        if isinstance(row, Mapping)
+                        and row.get("kind") == container_kind and row.get("name")
+                        and _fold(row["name"]) != _fold(container))
     cue = _states_containment(embed_list, part_record, part, container,
-                              require_named_container=True)
+                              require_named_container=True, products=products)
     grounded = cue is not None
     reason = (
         f"anchored containment cue {cue!r} states {container} ⊃ {part} in "
