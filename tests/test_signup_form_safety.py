@@ -43,6 +43,15 @@ SIGNUP = (DASHBOARD_PUBLIC / "signup.html").read_text()
 WELCOME = (DASHBOARD_PUBLIC / "welcome.html").read_text()
 
 
+def test_consent_banner_privacy_link_is_company_absolute() -> None:
+    """#17079: the app origin serves no /privacy (404); the shared banner must
+    link the page on the company host and must not auto-focus itself."""
+    consent = (WEBSITE / "consent.js").read_text()
+    assert 'href="https://premiselabs.co/privacy"' in consent
+    assert 'href="/privacy"' not in consent
+    assert "banner.focus()" not in consent
+
+
 def test_retired_signin_page_stays_deleted() -> None:
     """#4054: `website/signin.html` was the last page on the legacy
     cross-subdomain session bridge and is DELETED. Every `/signin*` URL 301s to

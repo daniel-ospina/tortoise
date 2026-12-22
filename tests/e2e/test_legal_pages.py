@@ -1843,6 +1843,10 @@ def test_consent_js_served_and_banner_present(page: Page) -> None:
         "consent.js missing the wired PostHog project API key"
     assert "tortoise_consent" in js, "consent.js missing the consent-state storage key"
     assert '"consent-banner"' in js, "consent.js missing the banner markup"
+    assert 'href="https://premiselabs.co/privacy"' in js, \
+        "consent banner must link the company-host Privacy Policy (app origin /privacy 404s, #17079)"
+    assert 'href="/privacy"' not in js, \
+        "consent banner still uses the app-origin-relative /privacy link (#17079)"
     assert "us.i.posthog.com" in js and "-assets.i.posthog.com" in js, \
         "consent.js missing the US loader (us-assets.i.posthog.com/static/array.js)"
 

@@ -573,7 +573,7 @@
 
   <div class="container">
     <div class="logo">
-      <a href="/">Premise <span>Labs</span></a>
+      <a href="/">Premise <span>Labs</span> · Tortoise</a>
     </div>
     <h1 id="page-title">Create your account</h1>
 
@@ -615,7 +615,13 @@
            page; API key and email+password open focused modals (confirm +
            cancel). Labels follow the Log in / Sign up toggle. -->
       <button class="btn-provider" type="button" onclick="showApiKeyModal()" id="btn-apikey">
-        <span aria-hidden="true">🔑</span>
+        <!-- Key icon -->
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="7.5" cy="15.5" r="4.5"/>
+          <path d="M10.9 12.1L21 2"/>
+          <path d="M17 6l3.5 3.5"/>
+          <path d="M14.5 8.5L18 12"/>
+        </svg>
         <span id="label-apikey">Log in with API key</span>
       </button>
       <button class="btn-provider" type="button" onclick="showEmailModal()" id="btn-email">
@@ -697,7 +703,7 @@
     </div>
 
     <div class="footer">
-      <p>Already have an account? <a href="/auth" onclick="setAuthMode(false); return false;">Sign in</a></p>
+      <p id="auth-mode-prompt"><span id="auth-mode-prompt-text">Already have an account?</span> <a href="/auth" id="auth-mode-link" onclick="toggleAuthModeFromFooter(); return false;">Sign in</a></p>
       <p class="footer-legal"><a href="https://premiselabs.co/tortoise/faq">FAQ</a> · <a href="https://premiselabs.co/privacy">Privacy Policy</a> · <a href="https://premiselabs.co/tos">Terms of Service</a> · <a href="https://premiselabs.co/tortoise/license">License</a> · <a href="https://premiselabs.co/dpa">DPA</a> · <a href="https://premiselabs.co/tortoise/security">Security</a></p>
     </div>
   </div>
@@ -1274,6 +1280,34 @@
     let modalWasOpened = false;  // focus restore only after a real open (a11y)
     let apiKeyModalWasOpened = false;  // same, for the API-key modal
 
+    // #1511/D3: the "last used" preference. It used to be provided by the
+    // deleted session bridge (supabase-session.js) alongside the token
+    // machinery. It is a UI preference, NOT a credential, so it is kept — here
+    // in the page — under the same `tt_last_auth_method` cookie the bridge wrote
+    // (host-only on the app origin), with the bridge's legacy localStorage key
+    // as a read-only fallback.
+    var LAST_AUTH_COOKIE = "tt_last_auth_method";
+    var LEGACY_LAST_AUTH = "tortoise_last_auth_method";
+    function getLastAuthMethod() {
+      try {
+        var m = document.cookie.match(/(?:^|; )tt_last_auth_method=([^;]*)/);
+        if (m) return decodeURIComponent(m[1] || "");
+        var legacy = window.localStorage.getItem(LEGACY_LAST_AUTH);
+        return legacy || "";
+      } catch (e) { return ""; }
+    }
+    function setLastAuthMethod(method) {
+      if (!method) return;
+      try {
+        var expires = new Date(Date.now() + 90 * 24 * 3600 * 1000).toUTCString();
+        document.cookie = LAST_AUTH_COOKIE + "=" + encodeURIComponent(method) +
+          "; Path=/; SameSite=Lax" + (window.location.protocol === "https:" ? "; Secure" : "") +
+          "; Expires=" + expires;
+      } catch (e) { /* best-effort */ }
+    }
+    window.getLastAuthMethod = getLastAuthMethod;
+    window.setLastAuthMethod = setLastAuthMethod;
+
     applyLastUsedPills();  // #1511/D3: "Last used" on the used-last option
 
     // #1493: ?mode=login lands on the Log in tab — the topbar "Login"
@@ -1281,15 +1315,27 @@
     // path point here. MUST run after `let authIsSignup` above — setAuthMode
     // reads it, and a TDZ ReferenceError here would kill this whole script
     // (the #527 failure class: one bad line disables everything below it).
-    // Skips when ?error/?error_code present — setAuthMode's clearError()
-    // must not wipe the #1224 OAuth state-expiry banner.
-    if (new URLSearchParams(window.location.search).get("mode") === "login") {
-      var modeParams = new URLSearchParams(window.location.search);
-      // #1224: never wipe the OAuth state-expiry banner (setAuthMode clears
-      // the error box) on a crafted ?mode=login&error=… landing.
-      if (!modeParams.get("error") && !modeParams.get("error_code")) {
-        setAuthMode(false);
-      }
+    // #17079: a returning visitor with a stored "Last used" method also lands
+    // on Log in (an explicit ?mode= overrides it). Skips when ?error/?error_code
+    // or a fragment OAuth error is present — setAuthMode's clearError() must
+    // not wipe the #1224 OAuth state-expiry banner.
+    var initParams = new URLSearchParams(window.location.search);
+    var initMode = initParams.get("mode");
+    var initLastUsed = "";
+    try {
+      initLastUsed = (typeof window.getLastAuthMethod === "function")
+        ? window.getLastAuthMethod() : "";
+    } catch (e) { initLastUsed = ""; }
+    var initHasLastUsed = (initLastUsed === "github" || initLastUsed === "google"
+      || initLastUsed === "apikey" || initLastUsed === "email");
+    var initHasAuthError = !!(window.__OAUTH_ERROR || initParams.get("error")
+      || initParams.get("error_code"));
+    if (!initHasAuthError && (initMode === "login" || (!initMode && initHasLastUsed))) {
+      setAuthMode(false);
+    }
+
+    function toggleAuthModeFromFooter() {
+      setAuthMode(!authIsSignup);
     }
 
     function setAuthMode(isSignup) {
@@ -1299,6 +1345,9 @@
       document.getElementById("toggle-signup").classList.toggle("active", isSignup);
       document.getElementById("toggle-signup").setAttribute("aria-selected", String(isSignup));
       document.getElementById("page-title").textContent = isSignup ? "Create your account" : "Log in to your account";
+      document.getElementById("auth-mode-prompt-text").textContent =
+        isSignup ? "Already have an account?" : "Don't have an account?";
+      document.getElementById("auth-mode-link").textContent = isSignup ? "Sign in" : "Sign up";
       document.getElementById("legal-accept").style.display = isSignup ? "" : "none";
       // #1494: FOUR always-visible options — the labels follow the mode so
       // each button states its workflow (GitHub/Google → OAuth page; API key
@@ -1488,34 +1537,6 @@
           "; Expires=" + expires;
       } catch (e) { /* best-effort */ }
     }
-
-    // #1511/D3: the "last used" preference. It used to be provided by the
-    // deleted session bridge (supabase-session.js) alongside the token
-    // machinery. It is a UI preference, NOT a credential, so it is kept — here
-    // in the page — under the same `tt_last_auth_method` cookie the bridge wrote
-    // (host-only on the app origin), with the bridge's legacy localStorage key
-    // as a read-only fallback.
-    var LAST_AUTH_COOKIE = "tt_last_auth_method";
-    var LEGACY_LAST_AUTH = "tortoise_last_auth_method";
-    function getLastAuthMethod() {
-      try {
-        var m = document.cookie.match(/(?:^|; )tt_last_auth_method=([^;]*)/);
-        if (m) return decodeURIComponent(m[1] || "");
-        var legacy = window.localStorage.getItem(LEGACY_LAST_AUTH);
-        return legacy || "";
-      } catch (e) { return ""; }
-    }
-    function setLastAuthMethod(method) {
-      if (!method) return;
-      try {
-        var expires = new Date(Date.now() + 90 * 24 * 3600 * 1000).toUTCString();
-        document.cookie = LAST_AUTH_COOKIE + "=" + encodeURIComponent(method) +
-          "; Path=/; SameSite=Lax" + (window.location.protocol === "https:" ? "; Secure" : "") +
-          "; Expires=" + expires;
-      } catch (e) { /* best-effort */ }
-    }
-    window.getLastAuthMethod = getLastAuthMethod;
-    window.setLastAuthMethod = setLastAuthMethod;
 
     // #1511/D3: "Last used" pills on the four option buttons.
     function applyLastUsedPills() {
