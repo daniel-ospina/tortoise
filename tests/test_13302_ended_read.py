@@ -374,6 +374,31 @@ def test_a_plan_that_happened_carries_its_occurrence(sdk):
     assert row["linkedEvents"], "the occurrence event must be visible on the row"
 
 
+@_docker_only
+def test_an_ended_object_weighed_by_a_decision_lists_the_decision_event(sdk):
+    """#15219: the decision menu moved to `consideredIn` / `selectedIn`.
+
+    A decision that weighed an Object links to it through those predicates, not
+    `aboutObject`; the ended row's `linkedEvents` must still name the decision.
+    """
+    weighed = sdk._create_object("Weighed option", objectKind="WorkItem")
+    chosen = sdk._create_object("Chosen option", objectKind="WorkItem")
+    decision = sdk._create_event("Pick one", "decision", status="live")
+    decision_id = decision.get("eventId") or decision["id"]
+    sdk.link_entities("consideredIn", weighed["id"], decision_id)
+    sdk.link_entities("selectedIn", chosen["id"], decision_id)
+    sdk.update_knowledge(weighed["id"], status="deprecated")
+    sdk.update_knowledge(chosen["id"], status="deprecated")
+
+    rows = {r["id"]: r for r in _ended(sdk, entity_type="object")}
+    assert decision_id in rows[weighed["id"]]["linkedEvents"], (
+        "a decision that weighed the option via consideredIn vanished from "
+        "linkedEvents (#15219)")
+    assert decision_id in rows[chosen["id"]]["linkedEvents"], (
+        "a decision that selected the option via selectedIn vanished from "
+        "linkedEvents (#15219)")
+
+
 # ── "how it ended" ─────────────────────────────────────────────────────────────
 
 

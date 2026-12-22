@@ -394,6 +394,66 @@ class TestTheBundleDoor:
         bundle["entities"][0]["status"] = "live"
         assert sdk._validate_bundle(bundle) == []
 
+    @pytest.mark.parametrize("status", ["deprecated", "superseded"])
+    def test_selectedIn_to_a_called_off_decision_is_refused_in_phase_1(
+            self, sdk, status):
+        """#15608: the bundle connections leg must reach the selection door's
+        target refusal, with ZERO partial writes."""
+        bundle = {
+            "points": [{"ref": "opt", "content": "the chosen option"}],
+            "entities": [{
+                "ref": "d1", "type": "event", "name": "D1",
+                "eventKind": "decision", "status": status,
+                "endedAt": _DECIDED_AT,
+            }],
+            "connections": [{
+                "from": "opt", "to": "d1", "relation": "selectedIn",
+            }],
+        }
+        violations = sdk._validate_bundle(bundle)
+        assert violations, "Phase 1 called a refused selectedIn bundle clean"
+        assert any("selectedIn" in v["message"] for v in violations), violations
+        g = sdk._get_proj().g
+        before_points = g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0]
+        before_events = g.ro_query(
+            "MATCH (e:Event) RETURN count(e)").result_set[0][0]
+        with pytest.raises(ValueError, match="selectedIn"):
+            sdk._ingest(bundle)
+        assert g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0] == before_points
+        assert g.ro_query(
+            "MATCH (e:Event) RETURN count(e)").result_set[0][0] == before_events
+
+    def test_a_valid_selectedIn_bundle_concludes_and_self_heals(self, sdk):
+        """#15608: the bundle route now stamps `endedAt` and heals the menu."""
+        bundle = {
+            "points": [{"ref": "opt", "content": "the chosen option"}],
+            "entities": [{
+                "ref": "d1", "type": "event", "name": "D1",
+                "eventKind": "decision", "status": "live",
+            }],
+            "connections": [{
+                "from": "opt", "to": "d1", "relation": "selectedIn",
+            }],
+        }
+        result = sdk._ingest(bundle)
+        option_id = result["ids"]["points"][0]
+        decision_id = result["ids"]["entities"][0]
+        assert result["created"]["connections"] == 1, result
+        stored = _event_props(sdk, decision_id)
+        assert stored.get("endedAt"), (
+            "a bundle selectedIn edge did not conclude the decision (#15608)")
+        g = sdk._get_proj().g
+        for predicate in ("selectedIn", "consideredIn"):
+            count = g.ro_query(
+                f"MATCH (o)-[:{predicate}]->(d:Event) "
+                "WHERE o.id = $o AND (d.id = $d OR d.eventId = $d) "
+                "RETURN count(o)",
+                params={"o": option_id, "d": decision_id},
+            ).result_set[0][0]
+            assert count == 1, (predicate, count)
+
 
 # ── 5. the STATE-OP door (the repair #15179's review measured) ───────────────
 

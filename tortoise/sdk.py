@@ -31185,7 +31185,11 @@ class TortoiseSDK:
         # replaced is refused. See `decide_wiring.participation_roles` for the
         # derivation these three facts feed.
         _selection_echo: dict = {}
+        _sel_ended = None
         if rel == "selectedIn":
+            # Read-only target validation runs BEFORE the write. The secondary
+            # writes (`endedAt` conclusion, menu self-heal, close readings) run
+            # only AFTER the selection edge itself lands (#15676).
             _proj_sel = self._get_proj()
             _found = _proj_sel.g.ro_query(
                 "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
@@ -31208,7 +31212,8 @@ class TortoiseSDK:
                     "is not one. WHAT TO DO: link the selection to the decision "
                     "Event (`eventKind: decision`) that chose it.")
             _sel_kind, _sel_status, _sel_ended = _found[0]
-            if (_sel_kind or "") != "decision":
+            from .lifecycle_vocabulary import names_a_decision
+            if not names_a_decision(_sel_kind):
                 raise ValueError(
                     f"Refused: {to_id!r} is an :Event of kind {_sel_kind!r}, and "
                     "only a decision records a selection. WHAT TO DO: link to "
@@ -31220,59 +31225,6 @@ class TortoiseSDK:
                     "was called off or replaced, so it cannot select anything. "
                     "WHAT TO DO: reopen it (a `live` decision with no `endedAt`), "
                     "then record the selection.")
-            if not _sel_ended:
-                # A selection IS the act of concluding (ADR practice: the
-                # decision date is the moment it is recorded). The stamp is
-                # ECHOED — AX rule 1: supplying a meaning is never silent — and
-                # an explicit `endedAt` passed by the caller wins over it.
-                # ⛔ FULL PRECISION, `_now_iso()` — see `_file_decision` step 2:
-                # `startedAt` is microsecond-precise, so a second-precision end
-                # simultaneously inverted the window (Z < .) and, once the start
-                # was truncated to match, would have collapsed two same-second
-                # decisions onto one ordering key (`decision_lifecycle`).
-                _stamp = _now_iso()
-                if _cache_denial is not None:
-                    _sel_committed = self._journal_entity_mutation(
-                        "Event", to_id, "revise",
-                        state={"endedAt": _stamp, "status": "live"})
-                    if _sel_committed is False:
-                        from .live_write import raise_write_not_landed
-                        raise_write_not_landed(
-                            to_id, getattr(_proj_sel, "graph_name", None), [],
-                            operation="link_entities(selectedIn)")
-                    if _sel_committed is not True:
-                        _raise_cache_fold_quota_exceeded(_cache_denial)
-                else:
-                    self.update_knowledge(to_id, endedAt=_stamp, status="live")
-                _selection_echo["concluded"] = {
-                    "endedAt": _stamp,
-                    "basis": ("a selection concludes the decision; the decision "
-                              "date is the moment it was recorded"),
-                }
-            # MENU SELF-HEAL: selecting X entails weighing X, so a missing menu
-            # edge is SUPPLIED rather than refused (AX rule 1) and echoed.
-            _in_menu = _proj_sel.g.ro_query(
-                "MATCH (s)-[:consideredIn]->(d:Event) "
-                "WHERE s.id = $sid "
-                "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
-                params={"sid": from_id, "did": to_id},
-            ).result_set
-            if not _in_menu and _cache_denial is not None:
-                _in_menu = self._has_edge_in_record(from_id, to_id, "consideredIn")
-            if not _in_menu:
-                # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
-                # `created: False` (no raise) when it cannot resolve an
-                # endpoint, and its resolver is WIDER than the `s.id = $sid`
-                # probe above (`id|eventId|url` for the source) — so an
-                # unconditional echo could report `added_to_menu` beside
-                # `edge.created: False`, a supplied meaning that is a fiction
-                # (AX rule 1).
-                _supplied = self._create_edge("consideredIn", from_id, to_id)
-                if _supplied.get("created"):
-                    _selection_echo["added_to_menu"] = {
-                        "relation": "consideredIn",
-                        "basis": "a selected option was necessarily weighed",
-                    }
         _res = _dispatch(
             "create_edge", lambda: self._create_edge(rel, from_id, to_id))
         # #16870: a containment edge to a planning cycle that carries an
@@ -31327,7 +31279,64 @@ class TortoiseSDK:
         # exist to remove — so a failure lands in the reply as
         # `close_readings.error` and in the log, and the repair is one call:
         # `decision_readings.close_readings(sdk, <decision id>)`.
-        if rel == "selectedIn" and isinstance(_res, dict):
+        if (rel == "selectedIn" and isinstance(_res, dict)
+                and _res.get("created")):
+            # The selection edge has landed. Only now stamp the conclusion,
+            # self-heal the menu, and write the close reading — an interrupted
+            # or unresolvable write leaves the decision OPEN (#15676).
+            if not _sel_ended:
+                # A selection IS the act of concluding (ADR practice: the
+                # decision date is the moment it is recorded). The stamp is
+                # ECHOED — AX rule 1: supplying a meaning is never silent — and
+                # an explicit `endedAt` passed by the caller wins over it.
+                # ⛔ FULL PRECISION, `_now_iso()` — see `_file_decision` step 2:
+                # `startedAt` is microsecond-precise, so a second-precision end
+                # simultaneously inverted the window (Z < .) and, once the start
+                # was truncated to match, would have collapsed two same-second
+                # decisions onto one ordering key (`decision_lifecycle`).
+                _stamp = _now_iso()
+                if _cache_denial is not None:
+                    _sel_committed = self._journal_entity_mutation(
+                        "Event", to_id, "revise",
+                        state={"endedAt": _stamp, "status": "live"})
+                    if _sel_committed is False:
+                        from .live_write import raise_write_not_landed
+                        raise_write_not_landed(
+                            to_id, getattr(_proj_sel, "graph_name", None), [],
+                            operation="link_entities(selectedIn)")
+                    if _sel_committed is not True:
+                        _raise_cache_fold_quota_exceeded(_cache_denial)
+                else:
+                    self.update_knowledge(to_id, endedAt=_stamp, status="live")
+                _selection_echo["concluded"] = {
+                    "endedAt": _stamp,
+                    "basis": ("a selection concludes the decision; the decision "
+                              "date is the moment it was recorded"),
+                }
+            # MENU SELF-HEAL: selecting X entails weighing X, so a missing menu
+            # edge is SUPPLIED rather than refused (AX rule 1) and echoed.
+            _in_menu = _proj_sel.g.ro_query(
+                "MATCH (s)-[:consideredIn]->(d:Event) "
+                "WHERE s.id = $sid "
+                "AND (d.id = $did OR d.eventId = $did) RETURN 1 LIMIT 1",
+                params={"sid": from_id, "did": to_id},
+            ).result_set
+            if not _in_menu and _cache_denial is not None:
+                _in_menu = self._has_edge_in_record(from_id, to_id, "consideredIn")
+            if not _in_menu:
+                # ⛔ ECHO ONLY WHAT WAS WRITTEN. `create_edge` returns
+                # `created: False` (no raise) when it cannot resolve an
+                # endpoint, and its resolver is WIDER than the `s.id = $sid`
+                # probe above (`id|eventId|url` for the source) — so an
+                # unconditional echo could report `added_to_menu` beside
+                # `edge.created: False`, a supplied meaning that is a fiction
+                # (AX rule 1).
+                _supplied = self._create_edge("consideredIn", from_id, to_id)
+                if _supplied.get("created"):
+                    _selection_echo["added_to_menu"] = {
+                        "relation": "consideredIn",
+                        "basis": "a selected option was necessarily weighed",
+                    }
             if _cache_denial is not None:
                 _selection_echo["close_readings"] = {
                     "written": 0,
@@ -45730,6 +45739,119 @@ class TortoiseSDK:
                                f"update_point(status='live')",
                 })
 
+    def _check_selected_in_targets(self, bundle: dict,
+                                   violations: list[dict]) -> None:
+        """#15608 — a `selectedIn` connection targets a decision :Event.
+
+        Phase-1 parity with the selection door (`link_entities`): the target
+        must resolve to an `:Event {eventKind: decision}` whose effective
+        status is not `deprecated`/`superseded`. Read-only; zero mutation, so a
+        refused bundle writes nothing.
+        """
+        from .lifecycle_vocabulary import names_a_decision
+
+        conns = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
+                 if isinstance(c, dict) and c.get("relation") == "selectedIn"]
+        if not conns:
+            return
+        local: dict[str, tuple[str, dict]] = {}
+        for section in ("sources", "points", "entities"):
+            for item in bundle.get(section) or []:
+                if isinstance(item, dict) and isinstance(item.get("ref"), str):
+                    local[item["ref"]] = (section, item)
+        external: set[str] = set()
+        for _i, conn in conns:
+            to = conn.get("to")
+            target = to[0] if isinstance(to, list) and to else to
+            if isinstance(target, str) and target not in local:
+                external.add(target)
+        ext_info: dict[str, dict] = {}
+        if external:
+            rows = self._get_proj().g.query(
+                "MATCH (n) WHERE n.id IN $vals OR n.eventId IN $vals "
+                "RETURN n.id, n.eventId, labels(n), n.eventKind, n.status",
+                params={"vals": sorted(external)},
+            ).result_set
+            for node_id, event_id, labels, event_kind, status in rows:
+                entry = {
+                    "labels": list(labels or []),
+                    "eventKind": event_kind,
+                    "status": status,
+                }
+                for alias in (node_id, event_id):
+                    if isinstance(alias, str) and alias and (
+                            alias not in ext_info or alias == node_id):
+                        ext_info[alias] = entry
+        for i, conn in conns:
+            to = conn.get("to")
+            targets = to if isinstance(to, list) else [to]
+            target = targets[0] if targets else None
+            if not isinstance(target, str) or not target:
+                continue  # shape/empty already reported by _check_connection
+            if target in local:
+                section, item = local[target]
+                if section == "entities":
+                    etype = _item_type_text(item)
+                    depth = _item_flatten_depth(item, "entities")
+                    declares, event_kind = _item_prop_at_depth(
+                        item, "eventKind", depth)
+                    if not declares:
+                        declares, event_kind = _item_prop_at_depth(
+                            item, "event_kind", depth)
+                    status = _item_effective_status(item, depth)
+                    labels = ["Event"] if etype == "event" else [
+                        etype or "entity"]
+                else:
+                    labels = [section]
+                    event_kind = None
+                    status = None
+            else:
+                info = ext_info.get(target)
+                if info is None:
+                    violations.append({
+                        "section": "connections", "index": i,
+                        "message": (
+                            f"ingest: connections[{i}] selectedIn target "
+                            f"{target!r} does not resolve to a decision :Event "
+                            "— the selection door refuses it, so the bundle is "
+                            "rejected at validation. WHAT TO DO: point `to` at "
+                            "an `:Event {eventKind: 'decision'}`."),
+                    })
+                    continue
+                labels = info["labels"]
+                event_kind = info["eventKind"]
+                status = info["status"]
+            if "Event" not in labels:
+                violations.append({
+                    "section": "connections", "index": i,
+                    "message": (
+                        f"ingest: connections[{i}] selectedIn target {target!r} "
+                        "is not an :Event — only a decision Event records a "
+                        "selection. WHAT TO DO: point `to` at an "
+                        "`:Event {eventKind: 'decision'}`."),
+                })
+                continue
+            if not names_a_decision(event_kind):
+                violations.append({
+                    "section": "connections", "index": i,
+                    "message": (
+                        f"ingest: connections[{i}] selectedIn target {target!r} "
+                        f"is an :Event of kind {event_kind!r}, not a decision. "
+                        "WHAT TO DO: point `to` at an "
+                        "`:Event {eventKind: 'decision'}`."),
+                })
+                continue
+            if status in ("deprecated", "superseded"):
+                violations.append({
+                    "section": "connections", "index": i,
+                    "message": (
+                        f"ingest: connections[{i}] selectedIn target {target!r} "
+                        f"is a decision with status {status!r} — it was called "
+                        "off or replaced, so it cannot select anything. WHAT TO "
+                        "DO: reopen it (a `live` decision with no `endedAt`) "
+                        "or drop the selection."),
+                })
+
     def _validate_bundle(self, bundle: dict, *,
                          promotion_policy: str = "gated") -> list[dict]:
         """Phase-1 validation (epic #902 A1 — plan §5.2 checks 1-8).
@@ -45813,6 +45935,7 @@ class TortoiseSDK:
                 effective_routes[i] if i < len(effective_routes) else None)
         self._check_refs(bundle, violations)
         self._check_endpoints(bundle, violations, effective_routes)
+        self._check_selected_in_targets(bundle, violations)
         self._check_duplicates(bundle, violations, effective_routes)
         self._check_pair_mechanisms(bundle, violations)
         self._check_gated_status(bundle, promotion_policy, violations)
@@ -47194,7 +47317,41 @@ class TortoiseSDK:
                 if rel == "uses":
                     # #15674: alias of `access(read)` — stored as `access`.
                     rel = "access"
-                if rel == "extractedFrom":
+                if rel == "selectedIn":
+                    # #15608: route through the guarded selection door, never
+                    # the raw projection primitive — it enforces the decision
+                    # target and concludes the decision / self-heals the menu.
+                    existed = proj.g.query(
+                        "MATCH (a)-[r:selectedIn]->(b) "
+                        "WHERE (a.id = $f OR a.eventId = $f OR a.url = $f) "
+                        "AND (b.id = $t OR b.eventId = $t OR b.url = $t) "
+                        "RETURN count(r)",
+                        params={"f": src, "t": dsts[0]},
+                    ).result_set
+                    try:
+                        _sel_res = self.link_entities(
+                            "selectedIn", src, dsts[0])
+                    except ValueError as e:
+                        raise Phase2Error(
+                            f"ingest: connections[{i}] could not create "
+                            f"'selectedIn' edge — {e}",
+                            batch_id=batch_id) from e
+                    if not isinstance(_sel_res, dict) \
+                            or not _sel_res.get("created"):
+                        raise Phase2Error(
+                            f"ingest: connections[{i}] could not create "
+                            "'selectedIn' edge — endpoints not found",
+                            batch_id=batch_id)
+                    hit = bool(existed and existed[0][0])
+                    if hit:
+                        deduped["connections"] += 1
+                    else:
+                        created["connections"] += 1
+                    conn_result = {
+                        "relation": rel, "from": src, "to": dsts[0],
+                        "deduped": hit,
+                    }
+                elif rel == "extractedFrom":
                     # (Point)-[:extractedFrom]->(Source) — MERGE-based, so
                     # re-ingest is safe. Source side resolves by url/ref.
                     # #3263 (re-review P2): `to` may be multi-valued — a claim
