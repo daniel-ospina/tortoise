@@ -163,8 +163,8 @@ export function MemberEmptyStateKeyNote({ variant, buildFork }) {
 // cross-module test asserts only that `graphMissingCta` and
 // `emptyStateActionRoute` take the same arm per fork, NOT that the lead-ins do.
 // The self/undecided fork's route clause, per card — ONE copy of the wording,
-// consumed by the three self-fork lead-ins and by `ownerLiveLeadIn`, so the
-// phrase cannot be re-typed per arm and drift.
+// consumed by the three self-fork lead-ins, so the phrase cannot be re-typed
+// per arm and drift.
 const SELF_ROUTE_CLAUSE = {
   reentry: ' to connect your agent',
   'graph-missing': ' — connect your agent below',
@@ -202,24 +202,6 @@ const OWNER_NO_KEY_AT_STEP = {
   mint: 'one is created on the connect step when you get there, or in the API Keys tab',
   loading: 'the connect step decides whether to show or create a key once it has read the keys your Organization holds',
   error: "the connect step reads your Organization's keys again before creating anything",
-}
-
-// A key the Organization already HOLDS, per gate mode — the two modes the
-// wizard's own key affordance distinguishes: 'embed' (a plaintext is held in
-// this browser and the step shows it) and 'existing' (a usable durable row
-// whose value is shown once, so the step routes to using it, and offers a fresh
-// mint as an explicit alternative — `wizardExistingKeyAffordance`). The clause
-// names both, because the affordance offers both.
-//
-// ⚠️ Neither clause is CAP-AWARE: `connectKeyGate` resolves 'mint'/'existing'
-// without consulting the plan's key allowance, and the card does not receive
-// `capNotice`/`wizardDurableCapped`. The pre-change copy had the same blind spot
-// ('one is created on the connect step' / 'can mint up to your plan's key
-// limit'), so this is a known pre-existing limit, not one this change
-// introduces.
-const OWNER_LIVE_KEY_AT_STEP = {
-  embed: 'the setup step shows your new key',
-  existing: 'the setup step can use a key your Organization already has, or create a new one if your plan has room',
 }
 
 // Any mode neither map admits is UNCLASSIFIED — the sentence then describes the
@@ -300,49 +282,30 @@ export function keyTabAffordance({ snippetKey, connectGate, isOwnerAdmin }) {
   return isOwnerAdmin === true && (!snippetKey || !ownerKeyLive(connectGate.mode))
 }
 
-// The key-live lead-in, fork-aware the same way the shared lead-ins are: the
-// build fork renders no chooser, so it is not told to "connect" through one.
-function ownerLiveLeadIn(variant, buildFork) {
-  // Total over `variant`, like the other arm's ternary: an untaught variant takes
-  // the graph-missing clause rather than interpolating `undefined` into a
-  // user-visible sentence.
-  const connect = buildFork === true
-    ? ''
-    : (SELF_ROUTE_CLAUSE[variant] || SELF_ROUTE_CLAUSE['graph-missing'])
-  return variant === 'reentry'
-    ? `Your Organization's API key is live — finish the setup below${connect} `
-    : `Your Organization's API keys are live${connect} `
-}
-
 // The owner/admin empty-state note. `keyLive` is main.jsx's `ownerKeyLive` of
-// the gate mode; `variant` selects the lead-in; `buildFork` and `connectGateMode`
+// the gate mode; `variant` selects the sentence; `buildFork` and `connectGateMode`
 // are the two derived facts documented above.
+//
+// Owner ruling (2026-12-22): the live-key card states the fact in one concise
+// sentence — no "finish the setup below" route clause and no per-mode
+// parenthetical. The unresolved/unknown-mode fallback stays promise-free.
 //
 // The `keyLive` PROP is deliberate: this component is told the state, it does not
 // infer it (it does not call `ownerKeyLive` itself) — so the state main.jsx
 // derived is visible at the call site and pinned by the wiring test, and the
 // render tests can exercise arms main.jsx cannot currently reach (defense in
-// depth). The trade-off is that a caller could pass `keyLive` disagreeing with
-// `connectGateMode`; no call site does (one derivation, one prop), and an
-// unreachable disagreement falls back to the promise-free sentence rather than to
-// a credential claim.
+// depth).
 //
 // Rendered as one component for the same reason the member note is: the guard
 // is an EXECUTED render of the live sentence, not a source-text grep.
 export function OwnerEmptyStateKeyNote({ variant, buildFork, connectGateMode, keyLive }) {
   if (keyLive === true) {
-    const liveClause = OWNER_LIVE_KEY_AT_STEP[connectGateMode] || OWNER_AT_STEP_FALLBACK
-    // The self/undecided fork may pick a key-less leaf (the chooser offers
-    // HARNESS_OAUTH connectors) whose setup step shows no key at all, so the
-    // requirement is CONDITIONAL there — the same conditional the member note
-    // and the no-key owner arm use. The build fork sets up the SDK, which needs
-    // a key by construction.
-    return React.createElement(
-      React.Fragment,
-      null,
-      ownerLiveLeadIn(variant, buildFork),
-      buildFork === true ? `(${liveClause}).` : `(if your setup needs an API key, ${liveClause}).`,
-    )
+    if (ownerKeyLive(connectGateMode)) {
+      return variant === 'graph-missing'
+        ? "Your Organization's API keys are live."
+        : "Your Organization's API key is live."
+    }
+    return `If your setup needs an API key, ${OWNER_AT_STEP_FALLBACK}.`
   }
   const leadIn = buildFork === true
     ? (variant === 'reentry' ? REENTRY_BUILD_LEAD_IN : GRAPH_MISSING_BUILD_LEAD_IN)

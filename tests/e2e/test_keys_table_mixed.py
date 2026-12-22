@@ -18,8 +18,8 @@ dashboard fixture (scope doc §S5, AC5 follow-up #2178):
       used to be "the held key") -> active + FULL actions — uniform rows
     - recovery non-live residual -> active + actionable
     - legacy NULL created_via -> active + actionable
-    - provisioned revoked -> truthful inline "revoked" (never hidden, never
-      "active", terminal — no actions)
+    - provisioned revoked -> truthful "revoked" behind the collapsed
+      "Show revoked (N)" toggle (never "active", terminal — no actions)
     - absent created_via (stale-cache shape) -> active + actionable
   BOOTSTRAP rows NEVER render (isManagedKey excludes created_via===
   'bootstrap' — #2426: an EXPIRING DURABLE (created_via provisioned/recovery/
@@ -139,7 +139,7 @@ PREFIXES = {
     "legacy_null": "tt_01020304",     # row 5: NULL created_via legacy durable
     "boot_active": "tt_0b1c2d3e",     # row 6: bootstrap, active (never renders)
     "boot_swept": "tt_0f0e0d0c",      # row 7: bootstrap, revoked (never renders)
-    "revoked": "tt_0d0c0b0a",         # row 8: provisioned revoked (renders inline)
+    "revoked": "tt_0d0c0b0a",         # row 8: provisioned revoked (behind Show revoked)
     "expiring": "tt_0e0d0c0b",        # row 9: provisioned + future expires_at — renders (#2426)
     "boot_expired": "tt_03040506",    # row 10: bootstrap, expired (never renders)
     "absent_via": "tt_04050607",      # row 11: created_via absent (stale-cache shape)
@@ -199,8 +199,9 @@ def _mixed_keys_fixture() -> list[dict]:
         _key_row("key_mixed_07", p["boot_swept"], None,
                  created_via="bootstrap", expires_at=_EXPIRY_24H,
                  revoked_at=_SWEEP_REVOKED_AT),
-        # 8. provisioned, revoked -> durable revocation stays INLINE (truthful
-        #    "revoked", terminal — no actions).
+        # 8. provisioned, revoked -> durable revocation collapses behind
+        #    "Show revoked (N)" by default (truthful "revoked", terminal — no
+        #    actions).
         _key_row("key_mixed_08", p["revoked"], "old ci",
                  created_via="provisioned",
                  revoked_at="2026-08-03T00:00:00.000Z"),
@@ -352,7 +353,10 @@ def _open_keys_tab(page: Page, mint_calls: list | None = None,
     page.locator('[data-tab="keys"]').click()
     # The keys table is the only <table> in the active tab's DOM (BackupsCard
     # is a div card; other tab sections don't render when inactive).
-    expect(page.locator("tbody tr")).to_have_count(8, timeout=15_000)
+    # #17080: revoked rows collapse behind "Show revoked (N)" by default —
+    # fixture has 8 managed rows, 1 revoked, so 7 active rows render.
+    expect(page.locator("tbody tr")).to_have_count(7, timeout=15_000)
+    expect(page.locator(".keys-revoked-toggle button")).to_have_text("Show revoked (1)", timeout=15_000)
 
 
 def test_off_state_copy_never_nags(page: Page) -> None:
@@ -472,8 +476,10 @@ def test_mixed_table_shows_only_durable_rows_with_truthful_statuses(page: Page) 
     expect(leg.locator(".key-trash")).to_be_visible()
     expect(leg.locator(".key-rotate")).to_be_visible()
 
-    # — Row 8: durable revocation stays inline + truthful ("revoked", never
-    #   "active", terminal — no actions at all) —
+    # — Row 8: durable revocation is collapsed by default, then truthful
+    #   ("revoked", never "active", terminal — no actions at all) once shown —
+    expect(page.locator("tbody tr", has_text=PREFIXES["revoked"])).to_have_count(0)
+    page.locator(".keys-revoked-toggle button").click()
     rev = page.locator("tbody tr", has_text=PREFIXES["revoked"])
     expect(rev.locator("span.revoked")).to_contain_text("revoked")
     expect(rev).not_to_contain_text("active")
@@ -628,7 +634,7 @@ def test_rotate_durable_key_replaces_in_place_without_holding(page: Page) -> Non
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
     page.locator('[data-tab="keys"]').click()
-    expect(page.locator("tbody tr")).to_have_count(8, timeout=15_000)
+    expect(page.locator("tbody tr")).to_have_count(7, timeout=15_000)
 
     # Rotate row 3 (the durable formerly known as "held") — a uniform action.
     row3 = page.locator("tbody tr", has_text=RESIDUE_PREFIX)
@@ -645,16 +651,19 @@ def test_rotate_durable_key_replaces_in_place_without_holding(page: Page) -> Non
     # The replacement is shown once (never installed into localStorage).
     expect(page.locator(".new-key")).to_contain_text("Your new key (shown once)", timeout=15_000)
     expect(page.locator(".new-key code.key-value")).to_have_text(ROT_NEW_HELD, timeout=15_000)
-    # The rotated row re-renders truthful revoked + terminal.
-    expect(row3.locator("span.revoked")).to_contain_text("revoked", timeout=15_000)
-    expect(row3.locator(".key-toggle")).to_have_count(0)
-    expect(row3.locator(".key-trash")).to_have_count(0)
-    expect(row3.locator(".key-rotate")).to_have_count(0)
     # The replacement row appeared (provisioned active, full actions).
     newrow = page.locator("tbody tr", has_text=ROT_NEW_PREFIX)
     expect(newrow.locator("span.live")).to_contain_text("active", timeout=15_000)
     expect(newrow.locator(".key-rotate")).to_be_visible()
     expect(newrow.locator(".key-trash")).to_be_visible()
+    # The rotated row re-renders truthful revoked + terminal once revoked is
+    # expanded (2 revoked rows now: the fixture row + the rotated row).
+    expect(page.locator(".keys-revoked-toggle button")).to_have_text("Show revoked (2)", timeout=15_000)
+    page.locator(".keys-revoked-toggle button").click()
+    expect(row3.locator("span.revoked")).to_contain_text("revoked", timeout=15_000)
+    expect(row3.locator(".key-toggle")).to_have_count(0)
+    expect(row3.locator(".key-trash")).to_have_count(0)
+    expect(row3.locator(".key-rotate")).to_have_count(0)
     # #4355: EXACTLY ONE call, and it is the rotate route — no stray mint or
     # delete leg survived the refactor.
     assert order == ["rotate"], f"#4355 rotate must be a single call: {order}"
@@ -778,14 +787,16 @@ def test_rotate_plaintext_less_mint_latches_no_reveal(page: Page) -> None:
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
     page.locator('[data-tab="keys"]').click()
-    expect(page.locator("tbody tr")).to_have_count(8, timeout=15_000)
+    expect(page.locator("tbody tr")).to_have_count(7, timeout=15_000)
 
     row3 = page.locator("tbody tr", has_text=RESIDUE_PREFIX)
     page.on("dialog", lambda d: d.accept())
     row3.locator(".key-rotate").click()
 
     # The rotate ran to completion (the single call created + revoked) — but no
-    # reveal latched.
+    # reveal latched. Expand the revoked section to inspect the displaced row.
+    expect(page.locator(".keys-revoked-toggle button")).to_have_text("Show revoked (2)", timeout=15_000)
+    page.locator(".keys-revoked-toggle button").click()
     expect(row3.locator("span.revoked")).to_contain_text("revoked", timeout=15_000)
     assert order == ["rotate"], f"#4355 rotate must be a single call: {order}"
     # NO reveal, NO empty `.key-value` square, NO clipboard write.
@@ -1106,7 +1117,7 @@ def _open_create_modal(page: Page, mint_response: tuple[int, dict],
     _goto_local_dashboard(page)
     expect(page.locator("body")).to_contain_text("Graphs", timeout=25_000)
     page.locator('[data-tab="keys"]').click()
-    expect(page.locator("tbody tr")).to_have_count(8, timeout=15_000)
+    expect(page.locator("tbody tr")).to_have_count(7, timeout=15_000)
     page.get_by_role("button", name="+ New key").click()
     expect(page.locator(".key-create-modal")).to_be_visible(timeout=10_000)
 
@@ -1147,7 +1158,7 @@ def test_create_key_402_keeps_the_form_and_surfaces_the_cap_inside_the_modal(
     expect(notice).to_contain_text("API keys")
     expect(notice).to_contain_text(re.compile(r"Upgrade|See pricing"))
     # Nothing was minted, so the table is unchanged.
-    expect(page.locator("tbody tr")).to_have_count(8)
+    expect(page.locator("tbody tr")).to_have_count(7)
 
 
 def test_create_key_success_reveals_a_real_key_with_separate_copy_and_done(
@@ -1185,8 +1196,8 @@ def test_create_key_success_reveals_a_real_key_with_separate_copy_and_done(
         "Copy must write the real key, never a stringified null"
     expect(modal).to_be_visible()  # Copy keeps the reveal open
 
-    # The created row is listed (the success path refetches).
-    expect(page.locator("tbody tr")).to_have_count(9, timeout=10_000)
+    # The created row is listed (the success path refetches); revoked stays collapsed.
+    expect(page.locator("tbody tr")).to_have_count(8, timeout=10_000)
     # Scoped to the table: the reveal's own `code.key-value` carries the same
     # prefix (the full key does), so a page-wide grep would double-match.
     expect(page.locator("tbody code", has_text=new_key[:10])).to_have_count(1)

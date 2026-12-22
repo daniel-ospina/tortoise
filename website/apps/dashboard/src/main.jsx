@@ -140,7 +140,7 @@ import { isManagedKey, durableConnectKey, connectKeyGate, keyDisplayName, reveal
 // #3874: the org's API-key allowance as the SERVER states it — the pre-cap
 // line + the at-cap notices derive from one server field so they cannot
 // desync, and no client-side number is ever fabricated.
-import { allowanceLine, upgradeNoticeFrom, rotateCapNoticeFrom, existingKeyNoteFrom, capRevokeFirstClause } from './keyAllowance.js'
+import { allowanceLine, upgradeNoticeFrom, rotateCapNoticeFrom, existingKeyNoteFrom, capRevokeFirstClause, apiKeyStatus } from './keyAllowance.js'
 // #4335: the billing CTA's honest-unavailable derivation — one pure source so
 // the three render sites cannot drift (see billingCta.js).
 import { COMPARE_PLANS_URL, CHECKOUT_UNAVAILABLE_REASON, checkoutCtaFor, capNoticeUpgrade, headerUpgradeCta } from './billingCta.js'
@@ -292,6 +292,47 @@ const REAUTH_EXCEEDED_MESSAGE = 'Re-authentication failed — try again later or
 // rejection, so this bound is the only thing that turns a hang into a retry
 // instead of an infinite "Checking…" (the dead end the failed-read fix closes).
 const KEYS_LOAD_SLOW_MS = 12000
+
+// Monochrome inline SVG icons for row actions and chrome (replacing the
+// yellow OS emoji glyphs that rendered inconsistently across platforms).
+const UI_ICON_PROPS = {
+  width: 14,
+  height: 14,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.8,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  className: 'ui-icon',
+  'aria-hidden': 'true',
+}
+function PencilIcon() {
+  return (
+    <svg {...UI_ICON_PROPS}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z" />
+    </svg>
+  )
+}
+function TrashIcon() {
+  return (
+    <svg {...UI_ICON_PROPS}>
+      <path d="M3 6h18" />
+      <path d="M8 6V4h8v2" />
+      <path d="M19 6l-1 14H6L5 6" />
+      <path d="M10 11v6M14 11v6" />
+    </svg>
+  )
+}
+function LockIcon() {
+  return (
+    <svg {...UI_ICON_PROPS}>
+      <rect x="4" y="10" width="16" height="11" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3" />
+    </svg>
+  )
+}
 
 // #2426: Custom date (YYYY-MM-DD) → whole days until that date, clamped to
 // 1..366. Null when missing/invalid/out-of-range — the + New key button stays
@@ -594,8 +635,8 @@ function BackupsCard({ status, count }) {
     : (status === 'loading' && !stale) ? <span className="skeleton" style={SKEL_VALUE} aria-hidden="true" />
       : '—'
   return (
-    <div className="card" style={{ marginTop: 16 }}>
-      <div className="card-val" style={{ fontSize: 18 }}>{value}</div>
+    <div className="card backups-card">
+      <div className="card-val">{value}</div>
       <div className="card-label">Backups{status === 'error' ? ' — could not load (retry later)' : ''}</div>
     </div>
   )
@@ -737,7 +778,7 @@ function SettingsTab(props) {
           step-mapped resume. ── */}
       <section className="settings-home" aria-labelledby="settings-setup-guide-heading">
         <h3 id="settings-setup-guide-heading">Setup guide</h3>
-        <p className="dim small">Where your Organization is in setup — Resume reopens the setup wizard and walks you through what's left (your Organization and fork choice are already saved).</p>
+        <p className="dim small">Where your Organization is in setup — Resume reopens the setup wizard and walks you through what's left. Your Organization is already saved.</p>
         <SetupGuideCard state={state} loading={loading} onResume={onResumeSetup} />
       </section>
 
@@ -1102,7 +1143,7 @@ function SettingsTab(props) {
               >
                 {selectorGraphs(graphs).map((g) => (
                   <option key={g.graph_id} value={g.graph_id}>
-                    {graphLabel(g)}{g.kind === 'default' ? ' (default)' : ''}
+                    {graphLabel(g)}{g.kind === 'default' && graphLabel(g) !== g.graph_id ? ' (default)' : ''}
                   </option>
                 ))}
               </select>
@@ -1315,6 +1356,7 @@ function bounceToAuth(search = "", hash = "") {
 const landingHash = window.location.hash
 // #2509: known dashboard tab names for URL↔hash sync (deep-linkability).
 const KNOWN_TABS = ['overview', 'map', 'keys', 'graphs', 'members', 'billing', 'settings', 'profile']
+const SETUP_HASH = '#/setup'
 function oauthErrorParams() {
   const p = new URLSearchParams(window.location.search)
   const h = new URLSearchParams(landingHash.replace(/^#/, ''))
@@ -1937,6 +1979,7 @@ function claimIntentInFlight() {
   const [keyCopyFailed, setKeyCopyFailed] = React.useState(false)
   // key-label: inline-rename state (which row is being edited + its draft text)
   const [editingKeyId, setEditingKeyId] = React.useState(null)
+  const [showRevokedKeys, setShowRevokedKeys] = React.useState(false)
   const [editingKeyName, setEditingKeyName] = React.useState('')
   const renameCancelRef = React.useRef(false) // key-label: Escape-in-edit suppresses the blur-save
   const [keysTabCapNotice, setCapNotice] = React.useState('') // #1147: tier-cap upgrade prompt (keys tab)
@@ -1949,7 +1992,9 @@ function claimIntentInFlight() {
   // #1287: welcome-as-dashboard-subpage — first-time users land on
   // /welcome (key reveal + MCP/SDK chooser); returning users get home.
   const [welcomeMode, setWelcomeMode] = React.useState(
-    () => window.location.pathname === '/welcome' || window.location.pathname === '/welcome/'
+    () => window.location.pathname === '/welcome'
+      || window.location.pathname === '/welcome/'
+      || window.location.hash === SETUP_HASH
   )
   // #1566: in-app provisioning (first-timers) — the reveal is atomic (A13),
   // so the key is displayed here and never elsewhere.
@@ -3072,6 +3117,10 @@ function claimIntentInFlight() {
       popProcessingRef.current = true
       setTimeout(() => { popProcessingRef.current = false }, 0)
       const h = window.location.hash
+      // Any hash other than the setup overlay leaves the wizard — this runs
+      // before the #2528 guard so a stale programmatic flag cannot keep the
+      // wizard mounted over the dashboard URL the user navigated back to.
+      if (h !== SETUP_HASH) setWelcomeMode(false)
       // #3890: a section deep-link (#settings-memory-heading) is NEVER
       // self-produced — the tab-sync effect only ever writes '#/<tab>' — so it
       // is always a real user navigation and must be resolved BEFORE the #2528
@@ -3082,6 +3131,7 @@ function claimIntentInFlight() {
       const section = resolveSectionHash(h)
       if (section) {
         programmaticTabChangeRef.current = false
+        setWelcomeMode(false)
         deepLinkRef.current = section
         setTab(section.tab)
         // #3890: a hash change to the tab we are already on is a state no-op —
@@ -3091,9 +3141,15 @@ function claimIntentInFlight() {
         setSessionDetail(null)
         return
       }
+      if (h === SETUP_HASH) {
+        programmaticTabChangeRef.current = false
+        setWelcomeMode(true)
+        return
+      }
       const nextMapRoute = parseMapHash(h)
       if (nextMapRoute) {
         programmaticTabChangeRef.current = false
+        setWelcomeMode(false)
         setMapRoute(nextMapRoute)
         setTab('map')
         setSelectedSessionId(null)
@@ -3109,6 +3165,7 @@ function claimIntentInFlight() {
       if (h.startsWith('#/')) {
         const candidate = h.slice(2)
         if (KNOWN_TABS.includes(candidate)) {
+          setWelcomeMode(false)
           setTab(candidate)
           setSelectedSessionId(null)
           setSessionDetail(null)
@@ -3121,6 +3178,7 @@ function claimIntentInFlight() {
       }
       // Unknown/malformed hash — fallback with replaceState (avoids
       // phantom history entry that pushState would create).
+      setWelcomeMode(false)
       setTab('overview')
       if (window.location.hash !== '#/overview') {
         window.history.replaceState({ tab: 'overview' }, '', '#/overview')
@@ -7538,6 +7596,7 @@ function claimIntentInFlight() {
     // team that owns it (`rotateOutcomeFor`), so it cannot leak into the new
     // team's header, and it is cleared on logout and on its own Copy & done.
     setNewKeyName('')      // key-label: a typed label must not leak onto another team's mint
+    setShowRevokedKeys(false)
     setNewKeyExpiryDate('') // #2426: a picked Custom date must not leak onto another team's mint
     setEditingKeyId(null)  // key-label: close any in-flight inline rename across teams
     renameCancelRef.current = true // key-label: the unmount-blur must not fire a rename for the old team
@@ -8699,6 +8758,17 @@ function claimIntentInFlight() {
   React.useEffect(() => {
     if (!overviewAnnounced && overviewDataComplete) setOverviewAnnounced(true)
   }, [overviewDataComplete, overviewAnnounced])
+  const tabStatusText = tab === 'overview'
+    ? (overviewAnnounced ? 'Overview loaded' : 'Loading overview…')
+    : ({
+        map: 'Map loaded',
+        keys: 'API Keys loaded',
+        graphs: 'Graphs loaded',
+        members: 'Members loaded',
+        billing: 'Billing loaded',
+        settings: 'Settings loaded',
+        profile: 'Profile loaded',
+      }[tab] || `${tab} loaded`)
 
   // #1842 P1 (re-review, b): eternal-skeleton floor — if ANY overview
   // skeleton has been showing for > STALE_LOADING_MS (e.g. loadTeams
@@ -9685,6 +9755,11 @@ function claimIntentInFlight() {
   // durable rows (bootstrap-exclusion only), so the table shows their
   // Expires column state (soon/expired tombstones stay listed).
   const managedKeys = (keys || []).filter(isManagedKey)
+  const activeManagedKeys = managedKeys.filter((k) => !k.revoked_at)
+  const revokedManagedKeys = managedKeys.filter((k) => k.revoked_at)
+  const visibleManagedKeys = showRevokedKeys
+    ? [...activeManagedKeys, ...revokedManagedKeys]
+    : activeManagedKeys
 
   // #2246 (review, P1): row-truth invalidation of in-memory plaintext. Post-
   // #2246 the keys-table actions are uniform one-click (Rotate/revoke/disable
@@ -10160,11 +10235,30 @@ function claimIntentInFlight() {
   // `onboardingRefreshedAtDoneRef` is reset on entry so the existing
   // step-3 landing refresh re-reads the server projection on this visit (its
   // once-per-landing latch, see the effect near its declaration).
+  function syncTabHash(nextTab) {
+    if (typeof window === 'undefined' || nextTab === 'map') return
+    const nextHash = '#/' + nextTab
+    if (window.location.hash === nextHash) return
+    // This pushState has no tab-sync effect behind it to consume the #2528
+    // guard, so clear any stale flag from an earlier programmatic push.
+    programmaticTabChangeRef.current = false
+    window.history.pushState({ tab: nextTab }, '', nextHash)
+  }
+  function goTab(nextTab) {
+    setTab(nextTab)
+    syncTabHash(nextTab)
+  }
   function openResumeWizard() {
     setWizardPaused(false)
     onboardingRefreshedAtDoneRef.current = false
     setWizardStep(resumeStep(onboarding, { hasOrg: welcomeHasOrg, graphMissing: overviewGraphMissing }))
     setWelcomeMode(true)
+    if (window.location.hash !== SETUP_HASH) {
+      // The setup overlay owns no tab-sync consumer; clear the guard so the
+      // first Back (or Safari's pushState popstate) is processed normally.
+      programmaticTabChangeRef.current = false
+      window.history.pushState({ setup: true }, '', SETUP_HASH)
+    }
   }
 
   // #2328/#2912: the connect step renders one of two Codex surfaces — 'codex'
@@ -12475,18 +12569,18 @@ function claimIntentInFlight() {
       <header className="dash-header">
         <div className="logo">Tortoise</div>
         <nav>
-          <button className={tab === 'overview' ? 'active' : ''} onClick={() => { setTab('overview'); setSelectedSessionId(null); setSessionDetail(null); }}>Overview</button>
-          <button className={tab === 'map' ? 'active' : ''} data-tab="map" onClick={() => setTab('map')}>Map</button>
-          <button className={tab === 'keys' ? 'active' : ''} data-tab="keys" onClick={() => { setTab('keys'); setSelectedSessionId(null); setSessionDetail(null); }}>API Keys</button>
-          <button className={tab === 'graphs' ? 'active' : ''} data-tab="graphs" onClick={() => setTab('graphs')}>Graphs</button>
-          <button className={tab === 'members' ? 'active' : ''} onClick={() => setTab('members')}>Members</button>
+          <button className={tab === 'overview' ? 'active' : ''} onClick={() => { goTab('overview'); setSelectedSessionId(null); setSessionDetail(null); }}>Overview</button>
+          <button className={tab === 'map' ? 'active' : ''} data-tab="map" onClick={() => goTab('map')}>Map</button>
+          <button className={tab === 'keys' ? 'active' : ''} data-tab="keys" onClick={() => { goTab('keys'); setSelectedSessionId(null); setSessionDetail(null); }}>API Keys</button>
+          <button className={tab === 'graphs' ? 'active' : ''} data-tab="graphs" onClick={() => goTab('graphs')}>Graphs</button>
+          <button className={tab === 'members' ? 'active' : ''} onClick={() => goTab('members')}>Members</button>
           {/* #1623: Billing — plan, usage, upgrade/portal. Session-gated like
               the rest of the dashboard (anon teams get the Protect screen). */}
-          <button className={tab === 'billing' ? 'active' : ''} onClick={() => setTab('billing')}>Billing</button>
+          <button className={tab === 'billing' ? 'active' : ''} onClick={() => goTab('billing')}>Billing</button>
           {/* #2000 (W4): Settings — the 7th tab (R2-11), owner of Memory
               sources + GitHub connect + Setup guide + capture view/delete
               homes (P3). W6/W9 consume (single-owner R2-10). */}
-          <button className={tab === 'settings' ? 'active' : ''} data-tab="settings" onClick={() => setTab('settings')}>Settings</button>
+          <button className={tab === 'settings' ? 'active' : ''} data-tab="settings" onClick={() => goTab('settings')}>Settings</button>
         </nav>
         {/* #2332: the right-side controls (Setup + account blob) are one
             atomic cluster — the CSS keeps them grouped at every width and
@@ -12950,7 +13044,7 @@ function claimIntentInFlight() {
             tab (a text change on tab-switch re-announced). Once flipped the
             text is stable, so the live region speaks exactly once. */}
         <p className="sr-only" role="status">
-          {overviewAnnounced ? 'Overview loaded' : 'Loading overview…'}
+          {tabStatusText}
         </p>
         {suspended && (
           <div className="error banner" role="alert">
@@ -13510,12 +13604,28 @@ function claimIntentInFlight() {
                 suppression (the browser never holds a key, so no row is held).
                 .keys-table-wrap = overflow-x:auto for the 4-action cell on
                 320-375px viewports. */}
+            {revokedManagedKeys.length > 0 && (
+              <div className="keys-revoked-toggle">
+                <button
+                  type="button"
+                  className="ghost small"
+                  aria-expanded={showRevokedKeys}
+                  onClick={() => setShowRevokedKeys((v) => !v)}
+                >
+                  {showRevokedKeys ? 'Hide revoked' : `Show revoked (${revokedManagedKeys.length})`}
+                </button>
+              </div>
+            )}
             <div className="keys-table-wrap">
             <table>
               <thead><tr><th scope="col">Name</th><th scope="col">Prefix</th><th scope="col">Created</th><th scope="col">Last used</th><th scope="col">Expires</th><th scope="col">Status</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody>
-                {managedKeys.length === 0 && <tr><td colSpan="7" className="dim">No keys yet.</td></tr>}
-                {managedKeys.map((k) => (
+                {visibleManagedKeys.length === 0 && (
+                  <tr><td colSpan="7" className="dim">{managedKeys.length === 0 ? 'No keys yet.' : 'No active keys.'}</td></tr>
+                )}
+                {visibleManagedKeys.map((k) => {
+                  const keyStatus = apiKeyStatus(k)
+                  return (
                   <tr key={k.id}>
                     <td>
                       {editingKeyId === k.id ? (
@@ -13545,7 +13655,7 @@ function claimIntentInFlight() {
                               onClick={() => { renameCancelRef.current = false; setEditingKeyId(k.id); setEditingKeyName(k.name || '') }}
                               aria-label={`Rename key ${k.key_prefix || k.id?.slice(0, 8)}`}
                               title="Rename key"
-                            >✏️</button>
+                            ><PencilIcon /></button>
                           )}
                         </span>
                       )}
@@ -13586,8 +13696,9 @@ function claimIntentInFlight() {
                       return <span className={ex.cls} title={ex.title || undefined}>{ex.text}</span>
                     })()}</td>
                     <td>
-                      {k.revoked_at ? <span className="revoked">revoked</span>
-                        : k.enabled === false ? <span className="dim">disabled</span>
+                      {keyStatus === 'revoked' ? <span className="revoked">revoked</span>
+                        : keyStatus === 'expired' ? <span className="expired">expired</span>
+                        : keyStatus === 'disabled' ? <span className="dim">disabled</span>
                         : <span className="live">active</span>}
                     </td>
                     <td>{!k.revoked_at && isOwnerAdmin && (
@@ -13609,8 +13720,10 @@ function claimIntentInFlight() {
                         <button
                           className="key-toggle"
                           role="switch"
-                          aria-checked={k.enabled !== false}
-                          data-on={k.enabled !== false}
+                          aria-checked={keyStatus !== 'expired' && k.enabled !== false}
+                          data-on={keyStatus !== 'expired' && k.enabled !== false}
+                          disabled={keyStatus === 'expired'}
+                          title={keyStatus === 'expired' ? 'Expired keys cannot be enabled — rotate to create a replacement' : undefined}
                           onClick={() => toggleKeyEnabled(k.id, k.enabled !== false)}
                           aria-label={`Toggle key ${k.key_prefix || k.id?.slice(0, 8)}`}
                         />
@@ -13623,11 +13736,12 @@ function claimIntentInFlight() {
                           onClick={() => revokeKey(k.id)}
                           aria-label={`Delete key ${k.key_prefix || k.id?.slice(0, 8)}`}
                           title="Delete key"
-                        >🗑</button>
+                        ><TrashIcon /></button>
                       </span>
                     )}</td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
             </div>
@@ -13646,7 +13760,7 @@ function claimIntentInFlight() {
                      free/anon — _GRAPH_TIER_BLOCKED; solo is NOT locked,
                      pricing.json max_graphs=2 with a 409 quota gate). */
                   <span className="dim small">
-                    🔒 Your plan includes {team && team.max_graphs} graph
+                    <LockIcon /> Your plan includes {team && team.max_graphs} graph
                     {(team && team.max_graphs) !== 1 ? 's' : ''} —{' '}
                     {/* #4386: this was a raw <button onClick={upgrade}> — an
                         ENABLED control that silently did nothing when the
@@ -13740,7 +13854,7 @@ function claimIntentInFlight() {
                               onClick={() => { graphRenameCancelRef.current = false; setEditingGraphId(g.graph_id); setEditingGraphName(g.name || '') }}
                               aria-label={`Rename graph ${g.name || g.graph_id}`}
                               title="Rename graph"
-                            >✏️</button>
+                            ><PencilIcon /></button>
                           )}
                         </span>
                       )}
@@ -13756,13 +13870,13 @@ function claimIntentInFlight() {
                         the numeric cell on default rows and offer the tab
                         affordance instead of a dead 0 (supabase) or an
                         unmanageable bound-default count (registry capstone). */
-                        <span className="default-keys-cell" title="The default graph has no per-graph keys — its team-wide keys are managed on the API Keys tab.">
+                        <span className="default-keys-cell" title="The default graph has no per-graph keys — its Organization-wide keys are managed on the API Keys tab.">
                           <span className="dim" aria-hidden="true">—</span>{' '}
                           <button
                             type="button"
                             className="ghost small"
                             onClick={() => setTab('keys')}
-                            aria-label="The default graph has no per-graph keys — manage its team-wide keys on the API Keys tab"
+                            aria-label="The default graph has no per-graph keys — manage its Organization-wide keys on the API Keys tab"
                           >
                             API Keys tab
                           </button>
@@ -13892,7 +14006,7 @@ function claimIntentInFlight() {
                             setConfirmDeleteId(g.graph_id)
                             setError('')
                           }}
-                        >🗑</button>
+                        ><TrashIcon /></button>
                         </span>
                       )}
                     </td>
@@ -13963,7 +14077,7 @@ function claimIntentInFlight() {
             {isOwnerAdmin && trash.length > 0 && (
               <details className="trash-section" open={false}>
                 <summary aria-label={`Trash, ${trash.length} item${trash.length === 1 ? '' : 's'}`}>
-                  🗑 Trash ({trash.length}) — deleted graphs are kept {TRASH_GRACE_DAYS} days, then permanently erased
+                  <TrashIcon /> Trash ({trash.length}) — deleted graphs are kept {TRASH_GRACE_DAYS} days, then permanently erased
                 </summary>
                 {trashMsg && <div className="error banner">{trashMsg}</div>}
                 {trashStatus === 'error' && <p className="dim small">Couldn't load trash — check your connection and try again.</p>}

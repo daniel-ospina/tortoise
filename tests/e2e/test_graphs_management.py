@@ -385,7 +385,7 @@ def test_free_tier_meter_hidden_lock_line_states_cap_once(page: Page) -> None:
     expect(page.locator("table tbody tr")).to_have_count(1)
     # The meter is hidden under the lock line — cap stated once + one CTA.
     expect(page.locator('[aria-label="Graph usage meter"]')).to_have_count(0)
-    expect(page.locator("section")).to_contain_text("🔒")
+    expect(page.locator("section")).to_contain_text("Your plan includes")
     expect(page.locator("section")).to_contain_text("Upgrade to add more")
 
 
@@ -395,7 +395,7 @@ def test_free_tier_create_locked_with_upgrade_cta(page: Page) -> None:
     _open_graphs_tab(page, _team_row("free", 1),
                      graphs=[DEFAULT_ROW])
     expect(page.get_by_label("New graph name")).to_have_count(0)
-    expect(page.locator("section")).to_contain_text("🔒")
+    expect(page.locator("section")).to_contain_text("Your plan includes")
     expect(page.locator("section")).to_contain_text("Upgrade to add more")
 
 
@@ -600,7 +600,7 @@ def test_solo_tier_create_stays_open_with_used_total_meter(page: Page) -> None:
                      graphs=[DEFAULT_ROW, CUSTOM_A])
     expect(page.get_by_label("New graph name")).to_be_visible()
     expect(page.locator('[aria-label="Graph usage meter"]')).to_contain_text("2/2 graphs used")
-    expect(page.locator("section")).not_to_contain_text("🔒")
+    expect(page.locator("section")).not_to_contain_text("Your plan includes")
 
 
 # ── #2298 (the #2248 sync-review gap): two-team panel-revoke pin ────────────

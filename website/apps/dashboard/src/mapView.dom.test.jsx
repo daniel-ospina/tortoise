@@ -691,7 +691,11 @@ describe('MapView', () => {
 
     releaseGoals()
     await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
-    expect(screen.queryByRole('group', { name: 'Map view' })).toBeNull()
+    // Empty graph keeps the Map view switcher + Search visible (no dead-end),
+    // while the redundant empty filter bar is hidden.
+    expect(screen.getByRole('group', { name: 'Map view' })).toBeTruthy()
+    expect(screen.getByLabelText('Search map')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Focus filters' })).toBeNull()
 
     rerender(
       <MapView
@@ -1481,6 +1485,8 @@ describe('MapView', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).toBeTruthy())
     await waitFor(() => expect(screen.getByRole('option', { name: 'Checkout Core' })).toBeTruthy())
+    expect(screen.queryByLabelText('Filter by customer segment')).toBeNull()
+    expect(screen.queryByRole('option', { name: 'Enterprise' })).toBeNull()
 
     // Select Product + Lifecycle filters -> URL hash and API requests update
     fireEvent.change(screen.getByLabelText('Filter by product or area'), { target: { value: 'prod-core' } })
@@ -1586,6 +1592,32 @@ describe('MapView', () => {
     await waitFor(() => expect(patchedCalls).toHaveLength(1))
     expect(patchedCalls[0].url).toContain('/sense-making/entities/g-solo-3')
     expect(patchedCalls[0].body).toEqual({ goalState: 'active' })
+  })
+
+  test('BusinessModelMap normalizes API/DORA Metric labels, disambiguates duplicate Issue cards, and lays out 51 unpopulated concepts as a compact horizontal grid', () => {
+    const kinds = [
+      { canonical_kind: 'dev:api', kind_label: 'Api', family: 'offering', count: 0, layer: 'Object', pack: 'dev', is_empty: true },
+      { canonical_kind: 'dev:doraMetric', kind_label: 'Dora Metric', family: 'execution', count: 0, layer: 'Object', pack: 'dev', is_empty: true },
+      { canonical_kind: 'dev:issue', kind_label: 'Issue', family: 'execution', count: 0, layer: 'Object', pack: 'dev', is_empty: true },
+      { canonical_kind: 'pm:issue', kind_label: 'Issue', family: 'execution', count: 0, layer: 'Object', pack: 'project-management', is_empty: true },
+      ...Array.from({ length: 47 }, (_, i) => ({
+        canonical_kind: `core:concept${i}`,
+        kind_label: `Concept ${i}`,
+        family: 'offering',
+        count: 0,
+        layer: 'Object',
+        pack: 'core',
+        is_empty: true,
+      })),
+    ]
+    render(<BusinessModelMap viewType="blueprint" blueprint={{ total_entities: 0, kinds, edges: [] }} includeEmpty />)
+    expect(screen.getByRole('article', { name: 'API' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'DORA Metric' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Issue · Dev' })).toBeTruthy()
+    expect(screen.getByRole('article', { name: 'Issue · Project Management' })).toBeTruthy()
+    const articles = screen.getAllByRole('article')
+    expect(articles.length).toBe(51)
+    expect(articles.every((el) => el.className.includes('sm-node-compact'))).toBe(true)
   })
 
   test('BusinessModelMap subtitle shows entity count when populated and unpopulated copy when empty', () => {
@@ -1814,6 +1846,9 @@ describe('MapView', () => {
     expect(screen.getByRole('button', { name: 'Goals (0)' }).disabled).toBe(false)
     expect(screen.getByText('No goals yet')).toBeTruthy()
     expect(screen.getByRole('button', { name: /\+ Create your first Goal/i })).toBeTruthy()
+    // No dead-end: the switcher and Search stay reachable on the empty Goals view.
+    expect(screen.getByRole('group', { name: 'Map view' })).toBeTruthy()
+    expect(screen.getByLabelText('Search map')).toBeTruthy()
   })
 
   test('renders pack badges on Data Model blueprint cards to disambiguate duplicate kind labels and separates Display options toolbar group', async () => {
@@ -1851,10 +1886,10 @@ describe('MapView', () => {
     )
     await waitFor(() => expect(screen.getByLabelText('Data Model conceptual schema')).toBeTruthy())
     expect(screen.getByRole('group', { name: 'Display options' })).toBeTruthy()
-    const issueCards = screen.getAllByRole('article', { name: 'Issue' })
-    expect(issueCards.length).toBe(2)
-    expect(issueCards.some((el) => el.textContent.includes('Dev'))).toBe(true)
-    expect(issueCards.some((el) => el.textContent.includes('Project Management'))).toBe(true)
+    const devIssue = screen.getByRole('article', { name: 'Issue · Dev' })
+    const pmIssue = screen.getByRole('article', { name: 'Issue · Project Management' })
+    expect(devIssue.textContent).toContain('Dev')
+    expect(pmIssue.textContent).toContain('Project Management')
     const goalCard = screen.getByRole('article', { name: 'Goal' })
     expect(goalCard.textContent).toContain('Core')
     expect(goalCard.textContent).not.toContain('Business Model')

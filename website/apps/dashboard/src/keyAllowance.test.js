@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import {
   allowanceLine,
+  apiKeyStatus,
   capLimitFrom,
   capRevokeFirstClause,
   existingKeyNoteFrom,
@@ -383,4 +384,17 @@ test('#4353: an unknown allowance never fabricates an at-cap clause', () => {
   assert.equal(capRevokeFirstClause({ max_api_keys: 'lots' }, []), '')
   assert.equal(capRevokeFirstClause({ max_api_keys: -3 }, []), '')
   assert.equal(capRevokeFirstClause(undefined, undefined), '')
+})
+
+// #17080: STATUS agrees with the expiry clock and the usage count — an expired
+// row renders expired (not green active) regardless of the stored enabled flag;
+// revoked wins over everything; disabled is the last arm before active.
+test('#17080 apiKeyStatus: expired beats enabled, revoked beats expired, disabled is distinct', () => {
+  const now = Date.parse('2026-12-22T12:00:00Z')
+  assert.equal(apiKeyStatus({ expires_at: '2026-12-21T00:00:00Z', enabled: true }, now), 'expired')
+  assert.equal(apiKeyStatus({ expires_at: '2026-12-23T00:00:00Z', enabled: true }, now), 'active')
+  assert.equal(apiKeyStatus({ expires_at: null, enabled: true }, now), 'active')
+  assert.equal(apiKeyStatus({ expires_at: '2026-12-21T00:00:00Z', revoked_at: '2026-12-20T00:00:00Z', enabled: true }, now), 'revoked')
+  assert.equal(apiKeyStatus({ expires_at: null, enabled: false }, now), 'disabled')
+  assert.equal(apiKeyStatus(null, now), 'active')
 })

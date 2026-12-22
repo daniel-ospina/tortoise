@@ -69,6 +69,14 @@ function isDefaultGraphRow(graph) {
   return Boolean(graph && (graph.kind === 'default' || graph.is_default === true))
 }
 
+function graphOptionLabel(graph) {
+  const label = graphLabel(graph)
+  if (!isDefaultGraphRow(graph)) return label
+  // A graph whose display name already IS its id (e.g. "default") must not
+  // read "default (default)".
+  return label === graph.graph_id ? label : `${label} (default)`
+}
+
 function truncateLabel(text, maxLen = 48) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim()
   if (!clean || clean.length <= maxLen) return clean
@@ -2397,19 +2405,17 @@ export function MapView({
               ? entityNeighborhood?.entity?.title || historyState.data?.entity?.title || ''
               : modelInstances?.kind?.kind_label || 'Data Model'
 
+  const graphHasAnyItems =
+    goals.length > 0 ||
+    structuredDecisionCount > 0 ||
+    loggedNotesCount > 0 ||
+    totalModelEntities > 0 ||
+    totalWorkItems > 0 ||
+    Number(spineData?.total_count || 0) > 0
   const showFocusBar =
     (mode === 'spine' || mode === 'goal' || mode === 'work' || mode === 'decision') &&
-    !isEmptyGraph &&
     !graphsPending &&
-    (goals.length > 0 ||
-      structuredDecisionCount > 0 ||
-      loggedNotesCount > 0 ||
-      totalModelEntities > 0 ||
-      totalWorkItems > 0 ||
-      Number(spineData?.total_count || 0) > 0 ||
-      hasActiveFocusFilters ||
-      mode === 'work' ||
-      mode === 'spine')
+    (graphHasAnyItems || hasActiveFocusFilters)
 
   return (
     <section className="sm-root" aria-label="Knowledge Map">
@@ -2435,7 +2441,7 @@ export function MapView({
                 <option value={resolvedGraphId}>{truncateLabel(resolvedGraphId, 32)}</option>
               )}
               {orderedGraphs.map((g) => {
-                const full = `${graphLabel(g)}${isDefaultGraphRow(g) ? ' (default)' : ''}`
+                const full = graphOptionLabel(g)
                 return (
                   <option key={g.graph_id} value={g.graph_id} title={full}>
                     {truncateLabel(full, 32)}
@@ -2451,9 +2457,7 @@ export function MapView({
             </button>
           )}
 
-          {(goals.length > 0 || structuredDecisionCount > 0 || loggedNotesCount > 0 || totalModelEntities > 0 || totalWorkItems > 0 || Number(spineData?.total_count || 0) > 0 || hasActiveFocusFilters || mode === 'work' || mode === 'model' || mode === 'spine') && (
-            <>
-              <div className="sm-seg" role="group" aria-label="Map view">
+          <div className="sm-seg" role="group" aria-label="Map view">
                 <button
                   type="button"
                   className={`sm-seg-btn ${mode === 'spine' ? 'active' : ''}`}
@@ -2516,19 +2520,17 @@ export function MapView({
                 >
                   Data Model
                 </button>
-              </div>
+          </div>
 
-              <MapSearchBar
-                goals={goals}
-                decisions={decisions}
-                blueprintKinds={blueprint?.kinds || []}
-                blueprintTotal={totalModelEntities}
-                currentFocusLabel={currentFocusLabel}
-                onSearch={handleSearch}
-                onSelect={handleSelectSearchResult}
-              />
-            </>
-          )}
+          <MapSearchBar
+            goals={goals}
+            decisions={decisions}
+            blueprintKinds={blueprint?.kinds || []}
+            blueprintTotal={totalModelEntities}
+            currentFocusLabel={currentFocusLabel}
+            onSearch={handleSearch}
+            onSelect={handleSelectSearchResult}
+          />
         </div>
 
         <div className="sm-toolbar-actions">
@@ -2628,7 +2630,7 @@ export function MapView({
                     className="sm-chip-btn"
                     onClick={() => handleSelectGraph(g.graph_id)}
                   >
-                    {graphLabel(g)}{isDefaultGraphRow(g) ? ' (default)' : ''}
+                    {graphOptionLabel(g)}
                   </button>
                 ))}
               </div>
