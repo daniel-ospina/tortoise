@@ -769,15 +769,6 @@
   color: var(--sm-accent);
 }
 
-.sm-zoombar {
-  touch-action: manipulation;
-}
-
-.sm-zoom-btn,
-.sm-zoom-pct {
-  touch-action: manipulation;
-}
-
 @media (max-width: 720px) {
   .sm-canvas {
     height: clamp(380px, calc(100dvh - 220px), 740px);

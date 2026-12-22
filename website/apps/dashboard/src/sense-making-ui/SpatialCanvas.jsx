@@ -82,10 +82,6 @@ export function SpatialCanvas({
   // fire faster than React commits state.
   const viewRef = useRef(view)
 
-  useEffect(() => {
-    viewRef.current = view
-  }, [view])
-
   const commitView = useCallback((next) => {
     viewRef.current = next
     setView(next)
@@ -106,23 +102,16 @@ export function SpatialCanvas({
     suppressClickRef.current = false
   }, [])
 
-  // Keep suppression armed for the whole gesture; a drag may last far longer
-  // than the post-release click window.
+  // Suppression always carries a short timeout that each move refreshes, so a
+  // long drag stays suppressed and no path can leave the flag armed forever.
   const holdSuppressClick = useCallback(() => {
     suppressClickRef.current = true
-    if (suppressTimerRef.current != null) {
-      clearTimeout(suppressTimerRef.current)
-      suppressTimerRef.current = null
-    }
-  }, [])
-
-  const armSuppressClick = useCallback(() => {
-    holdSuppressClick()
+    if (suppressTimerRef.current != null) clearTimeout(suppressTimerRef.current)
     suppressTimerRef.current = setTimeout(() => {
       suppressClickRef.current = false
       suppressTimerRef.current = null
     }, 600)
-  }, [holdSuppressClick])
+  }, [])
 
   const fitToView = useCallback(() => {
     cancelMomentum()
@@ -207,6 +196,7 @@ export function SpatialCanvas({
       if (!pointersRef.current.has(ev.pointerId)) return
       pointersRef.current.delete(ev.pointerId)
       cancelMomentum()
+      clearSuppressClick()
       panRef.current = null
       pinchRef.current = null
       setDragging(false)
@@ -225,7 +215,7 @@ export function SpatialCanvas({
       window.removeEventListener('pointercancel', onWindowPointerEnd)
       window.removeEventListener('pointermove', onWindowPointerMove)
     }
-  }, [cancelMomentum])
+  }, [cancelMomentum, clearSuppressClick])
 
   function adjustZoom(factor) {
     cancelMomentum()
@@ -255,7 +245,7 @@ export function SpatialCanvas({
     return { left: rect?.left || 0, top: rect?.top || 0 }
   }
 
-  function beginPinch(ids) {
+  function beginPinch(ids, moved = Boolean(pinchRef.current?.moved)) {
     const a = pointersRef.current.get(ids[0])
     const b = pointersRef.current.get(ids[1])
     if (!a || !b) return
@@ -269,7 +259,7 @@ export function SpatialCanvas({
       k0: cur.k,
       x0: cur.x,
       y0: cur.y,
-      moved: false,
+      moved,
     }
     panRef.current = null
   }
@@ -302,6 +292,9 @@ export function SpatialCanvas({
     if (typeof requestAnimationFrame !== 'function') return
     const speed = Math.hypot(velX, velY)
     const capped = speed > 1.2 ? 1.2 / speed : 1
+    const start = viewRef.current
+    let fx = start.x
+    let fy = start.y
     let vx = velX * capped
     let vy = velY * capped
     let last = nowMs()
@@ -318,12 +311,13 @@ export function SpatialCanvas({
         momentumRef.current = null
         return
       }
-      const cur = viewRef.current
+      fx += vx * dt
+      fy += vy * dt
       userAdjustedRef.current = true
       commitView({
-        ...cur,
-        x: Math.round(cur.x + vx * dt),
-        y: Math.round(cur.y + vy * dt),
+        ...viewRef.current,
+        x: Math.round(fx),
+        y: Math.round(fy),
       })
       token.raf = requestAnimationFrame(step)
     }
@@ -450,7 +444,7 @@ export function SpatialCanvas({
     if (pinch && pinch.ids.includes(ev.pointerId)) {
       const remaining = [...pointersRef.current.entries()]
       if (remaining.length >= 2) {
-        beginPinch(remaining.slice(0, 2).map(([id]) => id))
+        beginPinch(remaining.slice(0, 2).map(([id]) => id), pinch.moved)
         return
       }
       if (remaining.length === 1) {
@@ -463,7 +457,7 @@ export function SpatialCanvas({
       const pinchMoved = pinch.moved
       pinchRef.current = null
       resetGesture()
-      if (pinchMoved) armSuppressClick()
+      if (pinchMoved) holdSuppressClick()
       return
     }
 
@@ -474,7 +468,7 @@ export function SpatialCanvas({
       if (!pan.moved) {
         if (!pan.startedOnNode) onBackgroundClick?.(ev)
       } else {
-        armSuppressClick()
+        holdSuppressClick()
         if (pan.pointerType === 'touch') {
           if (nowMs() - pan.lastT < 120) startMomentum(pan.velX, pan.velY)
         }
@@ -505,6 +499,8 @@ export function SpatialCanvas({
 
   function handleClickCapture(ev) {
     if (!suppressClickRef.current) return
+    // Keyboard activation has no preceding pointerdown and must never be eaten.
+    if (ev.detail === 0) return
     if (ev.target?.closest?.(CONTROL_SELECTOR)) return
     clearSuppressClick()
     ev.stopPropagation()

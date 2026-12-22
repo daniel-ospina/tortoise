@@ -95,7 +95,6 @@ describe('SpatialCanvas mobile touch gestures', () => {
     expect(mobileBlock[1]).toMatch(/height:\s*clamp\(380px,\s*calc\(100dvh - 220px\),\s*740px\)/)
     expect(mobileBlock[1]).toMatch(/min-width:\s*40px/)
     expect(mobileBlock[1]).toMatch(/min-height:\s*40px/)
-    expect(css).toMatch(/touch-action:\s*manipulation/)
   })
 
   test('background drag pans the view and an empty-background tap fires onBackgroundClick', () => {
@@ -147,14 +146,14 @@ describe('SpatialCanvas mobile touch gestures', () => {
     expect(after.y).toBe(before.y + 10)
 
     // The synthetic click that follows a drag must be swallowed.
-    fireEvent.click(node)
+    fireEvent.click(node, { detail: 1 })
     expect(onNodeClick).not.toHaveBeenCalled()
     expect(onBackgroundClick).not.toHaveBeenCalled()
 
     // A tap (below threshold) on the card still selects it.
     down(node, { id: 2, x: 200, y: 150, type: 'touch' })
     up(node, { id: 2, x: 202, y: 151, type: 'touch' })
-    fireEvent.click(node)
+    fireEvent.click(node, { detail: 1 })
     expect(onNodeClick).toHaveBeenCalledTimes(1)
     expect(onBackgroundClick).not.toHaveBeenCalled()
   })
@@ -241,7 +240,7 @@ describe('SpatialCanvas mobile touch gestures', () => {
       vi.advanceTimersByTime(700)
       move(canvas, { id: 1, x: 240, y: 165, type: 'touch' })
       up(canvas, { id: 1, x: 240, y: 165, type: 'touch' })
-      fireEvent.click(node)
+      fireEvent.click(node, { detail: 1 })
       expect(onNodeClick).not.toHaveBeenCalled()
     } finally {
       vi.useRealTimers()
@@ -301,6 +300,62 @@ describe('SpatialCanvas mobile touch gestures', () => {
       expect(parseTransform(world)).toEqual(stopped)
       up(canvas, { id: 2, x: 100, y: 100, type: 'touch' })
     } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('sub-threshold two-finger jitter neither moves the view nor disables auto-fit', () => {
+    const customLayout = {
+      width: 1200,
+      height: 800,
+      focalIds: ['a'],
+      nodes: [
+        { id: 'a', x: 40, y: 40, w: 120, h: 60, title: 'A' },
+        { id: 'b', x: 900, y: 600, w: 120, h: 60, title: 'B' },
+      ],
+      edges: [],
+    }
+    const { canvas, world, rerender } = renderCanvas({ layout: customLayout, focalKey: 'a' })
+    const before = parseTransform(world)
+
+    down(canvas, { id: 1, x: 200, y: 150, type: 'touch' })
+    down(canvas, { id: 2, x: 300, y: 150, type: 'touch' })
+    move(canvas, { id: 1, x: 201, y: 151, type: 'touch' })
+    move(canvas, { id: 2, x: 299, y: 149, type: 'touch' })
+    up(canvas, { id: 1, x: 201, y: 151, type: 'touch' })
+    up(canvas, { id: 2, x: 299, y: 149, type: 'touch' })
+    expect(parseTransform(world)).toEqual(before)
+
+    rerender(
+      <SpatialCanvas
+        layout={{ ...customLayout, focalIds: ['b'] }}
+        focalKey="b"
+      >
+        <div className="sm-node">Card node</div>
+      </SpatialCanvas>,
+    )
+    expect(parseTransform(world)).not.toEqual(before)
+  })
+
+  test('momentum is disabled under prefers-reduced-motion', () => {
+    vi.useFakeTimers()
+    const originalMatchMedia = window.matchMedia
+    window.matchMedia = () => ({ matches: true })
+    try {
+      const { canvas, world } = renderCanvas()
+      down(canvas, { id: 1, x: 100, y: 100, type: 'touch' })
+      vi.advanceTimersByTime(16)
+      move(canvas, { id: 1, x: 200, y: 100, type: 'touch' })
+      vi.advanceTimersByTime(16)
+      move(canvas, { id: 1, x: 300, y: 100, type: 'touch' })
+      up(canvas, { id: 1, x: 300, y: 100, type: 'touch' })
+      const atRelease = parseTransform(world)
+      act(() => {
+        vi.advanceTimersByTime(64)
+      })
+      expect(parseTransform(world)).toEqual(atRelease)
+    } finally {
+      window.matchMedia = originalMatchMedia
       vi.useRealTimers()
     }
   })
