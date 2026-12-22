@@ -573,9 +573,10 @@ _GENERIC_TITLE_WORDS = frozenset({
 })
 _CUSTOMER_CONTEXT_RE = re.compile(
     r"(?:\b(?:our|happy|existing|current|trusted)\s+(?:customers?|clients?)\b(?!\s+success\b)|"
+    r"\btrusted\s+by\b|"
     r"\bis\s+our\s+(?:customer|client)\b(?!\s+success\b)|"
     r"\b(?:customers?|clients?)\s+(?:say|love|story|stories|testimonial|review|quote|case\s+study)\b|"
-    r"\b(?:testimonial|case\s+study|partner\s+story)\b)",
+    r"\b(?:testimonials?|case\s+studies|partner\s+stories|reviews?|customers)\b)",
     re.IGNORECASE,
 )
 _TEAM_HEADING_RE = re.compile(

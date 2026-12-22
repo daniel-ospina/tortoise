@@ -1837,3 +1837,51 @@ def test_preexisting_idless_node_adopted_by_extraction_is_not_deleted(
         assert int(remaining[0][0]) == 1
     finally:
         sdk.close()
+
+
+def test_about_testimonials_and_customers_headings_exclude_attributions(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Testimonial author with role"},
+        {"name": "Ivy Chen", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer title under Customers"},
+        {"name": "Sam Lee", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team CTO"},
+    ]))
+    about = b"""<!doctype html><html><head><title>About - Acme</title></head><body>
+    <h2>Testimonials</h2>
+    <p>Jane Doe, CEO, Globex</p>
+    <h2>Customers</h2>
+    <p>Ivy Chen, Customer</p>
+    <h2>Our team</h2>
+    <p>Sam Lee, CTO</p>
+    </body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, about)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "testimonialheads.db"),
+        event_log_path=str(tmp_path / "testimonialheads.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert "Jane Doe" not in people
+        assert "Ivy Chen" not in people
+        assert "Sam Lee" in people
+    finally:
+        sdk.close()
