@@ -15857,6 +15857,7 @@ async def _dispatch_with_ui_enrichment(
 ):
     """Run ``_original_call_tool`` and attach O(1)-gated MCP App UI / workspace links."""
     from tortoise.ep_visibility import (
+        _resolve_request_visible_ids_offload,
         _switch_graph_ep_visibility,
         bind_request_ep_visibility,
         get_ep_visibility_resolver,
@@ -15864,6 +15865,7 @@ async def _dispatch_with_ui_enrichment(
 
     _vis_cm: contextlib.AbstractContextManager = contextlib.nullcontext()
     if get_ep_visibility_resolver() is not None:
+        from tortoise import monitoring as _mon
         from tortoise.sdk import _current_actor_user_id
 
         _scopes = _current_scopes.get()
@@ -15879,13 +15881,25 @@ async def _dispatch_with_ui_enrichment(
             "legacy_full_access": _current_legacy_full_access.get(),
             "transport": _transport_mode.get() or "stdio",
         }
+
+        async def _offload_ep_vis(fn):
+            return await _mon.run_control_plane_call(
+                fn, op="ep_visibility.resolve", pool="auth")
+
+        _resolved_vis = await _resolve_request_visible_ids_offload(
+            _mcp_vis_ctx, _offload_ep_vis
+        )
         if _graph_switched:
             # Per-call `graph` arg switched target graph after OrgResolutionMiddleware;
             # rebind against the pre-request outer scope (never widening past it, and
             # never intersecting with the pre-switch graph's disjoint ID set).
-            _vis_cm = _switch_graph_ep_visibility(_mcp_vis_ctx)
+            _vis_cm = _switch_graph_ep_visibility(
+                _mcp_vis_ctx, pre_resolved=_resolved_vis
+            )
         else:
-            _vis_cm = bind_request_ep_visibility(_mcp_vis_ctx)
+            _vis_cm = bind_request_ep_visibility(
+                _mcp_vis_ctx, pre_resolved=_resolved_vis
+            )
 
     # #16804: activate one org_row_read_memo across the whole MCP tool dispatch
     # (quota gate + post-write onboarding observation + UI enrichment) so all

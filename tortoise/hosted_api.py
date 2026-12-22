@@ -9701,6 +9701,7 @@ class EPVisibilityMiddleware:
 
         from tortoise.ep_visibility import (
             _request_ep_visibility_frame,
+            _resolve_request_visible_ids_offload,
             get_ep_visibility_resolver,
         )
 
@@ -9727,7 +9728,10 @@ class EPVisibilityMiddleware:
             "headers": headers,
             "state": state,
         }
-        with _request_ep_visibility_frame(pre_auth_ctx):
+        resolved = await _resolve_request_visible_ids_offload(
+            pre_auth_ctx, _offload_ep_visibility
+        )
+        with _request_ep_visibility_frame(pre_auth_ctx, pre_resolved=resolved):
             await self.app(scope, receive, send)
 
 
@@ -14990,7 +14994,7 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
         # lives in _data_sdk, not here.
         from tortoise.sdk import _alias_actor_user_id
         aliased = _alias_actor_user_id(org_dict)
-        _bind_http_ep_visibility(aliased, request)
+        await _bind_http_ep_visibility_async(aliased, request)
         return aliased
     except HTTPException:
         raise
@@ -15105,7 +15109,7 @@ async def _get_current_org_supabase(request: Request, token: str) -> dict:
         # in _data_sdk, not here.
         from tortoise.sdk import _alias_actor_user_id
         aliased = _alias_actor_user_id(org)
-        _bind_http_ep_visibility(aliased, request)
+        await _bind_http_ep_visibility_async(aliased, request)
         return aliased
     except HTTPException:
         raise
@@ -15663,20 +15667,14 @@ def _bind_actor_context(org: dict) -> None:
         _current_actor_user_id.set(_actor)
 
 
-def _bind_http_ep_visibility(org: dict, request: Request | None = None) -> None:
-    """#16596: bind caller EP visibility scope from authenticated HTTP context.
+async def _offload_ep_visibility(fn):
+    """Run one ep_visibility resolver computation on the bounded auth worker."""
+    return await _cp_offload(fn, op="ep_visibility.resolve")
 
-    Fast-path no-op when no visibility resolver is registered. Must run
-    LOOP-side (before ``_graph_offload`` / ``_read_offload``) so worker threads
-    inherit the active ``ep_visibility_scope`` via ``contextvars.copy_context()``.
-    """
-    from tortoise.ep_visibility import (
-        _rebind_authenticated_ep_visibility,
-        get_ep_visibility_resolver,
-    )
 
-    if get_ep_visibility_resolver() is None:
-        return
+def _http_ep_visibility_context(
+    org: dict, request: Request | None = None,
+) -> dict:
     headers = (
         {k.lower(): v for k, v in request.headers.items()}
         if request is not None else {}
@@ -15687,7 +15685,7 @@ def _bind_http_ep_visibility(org: dict, request: Request | None = None) -> None:
         or org.get("created_by")
     )
     scopes = org.get("scopes")
-    _rebind_authenticated_ep_visibility({
+    return {
         "surface": "http",
         "authenticated": True,
         "org_id": org.get("org_id"),
@@ -15701,7 +15699,44 @@ def _bind_http_ep_visibility(org: dict, request: Request | None = None) -> None:
         "method": request.method if request is not None else None,
         "headers": headers,
         "state": request.state if request is not None else None,
-    })
+    }
+
+
+def _bind_http_ep_visibility(org: dict, request: Request | None = None) -> None:
+    """#16596: bind caller EP visibility scope from authenticated HTTP context.
+
+    Fast-path no-op when no visibility resolver is registered. Synchronous for
+    direct ``_data_sdk`` callers (which run off-loop); async HTTP callers use
+    :func:`_bind_http_ep_visibility_async` so a blocking resolver runs on the
+    bounded auth worker instead of the event loop (#17013).
+    """
+    from tortoise.ep_visibility import (
+        _rebind_authenticated_ep_visibility,
+        get_ep_visibility_resolver,
+    )
+
+    if get_ep_visibility_resolver() is None:
+        return
+    _rebind_authenticated_ep_visibility(_http_ep_visibility_context(org, request))
+
+
+async def _bind_http_ep_visibility_async(
+    org: dict, request: Request | None = None,
+) -> None:
+    """#17013: resolve off-loop, then bind ContextVars on the request task."""
+    from tortoise.ep_visibility import (
+        _rebind_authenticated_ep_visibility,
+        _resolve_request_visible_ids_offload,
+        get_ep_visibility_resolver,
+    )
+
+    if get_ep_visibility_resolver() is None:
+        return
+    context = _http_ep_visibility_context(org, request)
+    resolved = await _resolve_request_visible_ids_offload(
+        context, _offload_ep_visibility
+    )
+    _rebind_authenticated_ep_visibility(context, pre_resolved=resolved)
 
 
 def _bind_dispatch_record_tenant(sdk: TortoiseSDK, org_id: str,
@@ -16241,7 +16276,7 @@ async def _data_sdk_offloaded(org: dict, *,
     connect it does not use.
     """
     _bind_actor_context(org)
-    _bind_http_ep_visibility(org)
+    await _bind_http_ep_visibility_async(org)
     # #10893 second cycle: close the `dispatch`/`sdk_open` boundary. The graph
     # lane's SDK open + cold projection attach is a real WAIT this request owns,
     # and it is one of the three mechanisms a six-second `pre_handler` can be.
@@ -16364,7 +16399,7 @@ async def get_current_org_gated(request: Request) -> dict:
         if org.get("org_id"):
             request.state.org_id = org["org_id"]
             _publish_default_namespace(org)
-        _bind_http_ep_visibility(org, request)
+        await _bind_http_ep_visibility_async(org, request)
         return org
     return await get_current_org(request)
 
@@ -16555,7 +16590,7 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
         if org.get("org_id"):
             request.state.org_id = org["org_id"]
             _publish_default_namespace(org)
-        _bind_http_ep_visibility(org, request)
+        await _bind_http_ep_visibility_async(org, request)
         return org
     # Session JWT (eyJ...) — verify + resolve the user's org.
     user = await get_current_user(request)
@@ -16592,7 +16627,7 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
     # lives in _data_sdk, not here.
     from tortoise.sdk import _alias_actor_user_id
     aliased = _alias_actor_user_id(org)
-    _bind_http_ep_visibility(aliased, request)
+    await _bind_http_ep_visibility_async(aliased, request)
     return aliased
 
 
@@ -52352,7 +52387,7 @@ async def volunteer_context(
     # Metering: the per-key read rate limit is enforced by the shared
     # RateLimitMiddleware (429 + Retry-After) — reads are not charged.
     t0 = _time.monotonic()
-    sdk = _data_sdk(org)
+    sdk = await _data_sdk_offloaded(org)
     # SLO breach semantics (contract §3.2.3 / epic E2E-9 latency spec): the
     # HARD wall-clock p95 SLO lives in the dedicated perf lane; the blocking
     # CI assertions are the mechanism ones. The completion-breach degrade
