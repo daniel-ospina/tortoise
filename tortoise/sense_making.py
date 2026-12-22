@@ -26,6 +26,7 @@ import contextlib
 import logging
 import os
 import re
+import threading
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal, Protocol, runtime_checkable
 from urllib.parse import quote
@@ -233,13 +234,20 @@ def _skos_value_fields(
     registry: Any = None,
 ) -> tuple[str, ...]:
     """Collect safe scalar property names declared in SKOS ``behavior.values``."""
-    base = set(_ENTITY_READ_PROPS)
-    found: set[str] = set()
-    to_scan: list[Any] = list(caches or ())
     reg = registry if registry is not None else _safe_registry()
     reg_cache = getattr(reg, "concept_cache", None) if reg is not None else None
+    to_scan: list[Any] = list(caches or ())
     if reg_cache is not None and all(c is not reg_cache for c in to_scan):
         to_scan.append(reg_cache)
+    key = tuple(id(c) for c in to_scan)
+    with _SKOS_VALUE_FIELDS_LOCK:
+        hit = _SKOS_VALUE_FIELDS_CACHE.get(key)
+    if hit is not None and len(hit[1]) == len(to_scan) and all(
+        a is b for a, b in zip(hit[1], to_scan, strict=True)
+    ):
+        return hit[0]
+    base = set(_ENTITY_READ_PROPS)
+    found: set[str] = set()
     for cache in to_scan:
         concepts = getattr(cache, "_concepts", None)
         if not isinstance(concepts, Mapping):
@@ -252,7 +260,12 @@ def _skos_value_fields(
                     and _SAFE_SCALAR_PROP_RE.match(fname)
                 ):
                     found.add(fname)
-    return tuple(sorted(found))
+    result = tuple(sorted(found))
+    with _SKOS_VALUE_FIELDS_LOCK:
+        if len(_SKOS_VALUE_FIELDS_CACHE) >= _CACHE_MAX:
+            _SKOS_VALUE_FIELDS_CACHE.clear()
+        _SKOS_VALUE_FIELDS_CACHE[key] = (result, tuple(to_scan), reg)
+    return result
 
 #: Only the scalar Source fields structural grounding / source-picker reads.
 _SOURCE_READ_PROPS: tuple[str, ...] = (
@@ -346,12 +359,61 @@ def _projection_layer_groups(
     return {label: sorted(ids) for label, ids in groups.items() if ids}
 
 
+def _projection_anchor_groups(
+    candidates: Sequence[Mapping[str, Any]],
+) -> dict[tuple[str, str], list[str]]:
+    """Group candidate ids by the (layer, identity prop) that actually holds them.
+
+    Probing the same id list through every (layer, prop) arm multiplied UNWIND
+    work by ~4x on populated Spine reads; the candidate's own props say which
+    identity prop matched it, while an id with no recorded prop falls back to
+    all declared arms so an unusual node stays reachable.
+    """
+    groups: dict[tuple[str, str], set[str]] = {}
+    for cand in candidates:
+        cid = cand.get("id")
+        if not isinstance(cid, str) or not cid:
+            continue
+        layer = str(cand.get("layer") or "Object")
+        if layer not in _PROJECTION_LAYER_LABELS:
+            layer = "Object"
+        arms = _layer_prop_arms(layer)
+        props = cand.get("raw_props")
+        props = props if isinstance(props, Mapping) else {}
+        matched = next((p for p in arms if props.get(p) == cid), None)
+        if matched is None:
+            for p in arms:
+                groups.setdefault((layer, p), set()).add(cid)
+        else:
+            groups.setdefault((layer, matched), set()).add(cid)
+    return {
+        key: sorted(ids)
+        for key, ids in groups.items()
+        if ids
+    }
+
+
 def _layer_prop_arms(label: str) -> tuple[str, ...]:
     """Identity properties for a layer: every layer keys by id or url, and an
     Event also keys by eventId (all three carry a declared range index)."""
     if label == "Event":
         return ("id", "eventId", "url")
     return ("id", "url")
+
+
+def _group_ids_by_layer(
+    entries: Sequence[tuple[str, Sequence[Any]]],
+) -> dict[str, list[str]]:
+    """Group entity ids by primary label so UNWIND arms only query real layers."""
+    groups: dict[str, list[str]] = {}
+    for eid, labels in entries:
+        if not isinstance(eid, str) or not eid:
+            continue
+        layer = _primary_layer(labels)
+        if layer not in _INDEXED_ENTITY_LAYER_LABELS:
+            layer = "Object"
+        groups.setdefault(layer, []).append(eid)
+    return groups
 
 
 def _resolve_indexed_anchor(
@@ -638,6 +700,74 @@ def _safe_registry():
         return _get_registry()
     except Exception:  # pragma: no cover - defensive on unconfigured env
         return None
+
+
+_GRAPH_CONCEPT_SNAPSHOT_CACHE: dict[tuple[Any, ...], tuple[Any, ConceptCache]] = {}
+_GRAPH_CONCEPT_SNAPSHOT_LOCK = threading.Lock()
+_SKOS_VALUE_FIELDS_CACHE: dict[tuple[Any, ...], tuple[tuple[str, ...], tuple[Any, ...], Any]] = {}
+_SKOS_VALUE_FIELDS_LOCK = threading.Lock()
+_RELATION_CATALOG_CACHE: dict[tuple[Any, ...], tuple[dict[str, Any], Any, tuple[Any, ...]]] = {}
+_RELATION_CATALOG_LOCK = threading.Lock()
+_WORK_KINDS_CACHE: dict[int, tuple[set[str], Any]] = {}
+_WORK_KINDS_LOCK = threading.Lock()
+_SPINE_RAW_KINDS_CACHE: dict[tuple[Any, ...], tuple[set[str], Any, tuple[Any, ...]]] = {}
+_SPINE_RAW_KINDS_LOCK = threading.Lock()
+_CACHE_MAX = 128
+
+
+def _graph_snapshot_key(proj: Any, g: Any) -> tuple[Any, ...]:
+    return (
+        getattr(proj, "_path", None),
+        getattr(proj, "_host", None),
+        getattr(proj, "graph_name", None) or getattr(g, "name", None),
+    )
+
+
+def _graph_is_empty(g: Any) -> bool:
+    """True when the graph holds no data entity (metadata/SKOS scaffolding ignored)."""
+    try:
+        return not bool(g.ro_query(
+            "MATCH (n) WHERE NOT n:Meta AND NOT n:Concept AND NOT n:ConceptScheme "
+            "AND NOT n:Tag AND NOT n:GraphEvent AND NOT n:PackInstall "
+            "AND NOT n:PackSelection RETURN 1 LIMIT 1"
+        ).result_set)
+    except Exception:
+        return False
+
+
+def _cached_graph_concept_snapshot(proj: Any, g: Any) -> ConceptCache | None:
+    """Taxonomy snapshot reused across per-request projections by graph revision.
+
+    The hosted lane builds a fresh projection per request, so the old
+    ``ConceptCache.snapshot_for_projection`` paid 5 round trips on every read
+    (and 5 more on an empty graph with no taxonomy at all). The revision token
+    is still read from the graph each time; a None token additionally probes
+    for any Concept node before deciding the graph has no taxonomy.
+    """
+    key = _graph_snapshot_key(proj, g)
+    token = ConceptCache.graph_revision(g)
+    if token is not None:
+        with _GRAPH_CONCEPT_SNAPSHOT_LOCK:
+            hit = _GRAPH_CONCEPT_SNAPSHOT_CACHE.get(key)
+        if hit is not None and hit[0] == token:
+            return hit[1]
+    else:
+        rows = g.ro_query("MATCH (c:Concept) RETURN 1 LIMIT 1").result_set
+        if not rows:
+            return None
+    current = token
+    for _ in range(3):
+        cache = ConceptCache.load_from_graph(g)
+        after = ConceptCache.graph_revision(g)
+        if current == after:
+            if current is not None:
+                with _GRAPH_CONCEPT_SNAPSHOT_LOCK:
+                    if len(_GRAPH_CONCEPT_SNAPSHOT_CACHE) >= _CACHE_MAX:
+                        _GRAPH_CONCEPT_SNAPSHOT_CACHE.clear()
+                    _GRAPH_CONCEPT_SNAPSHOT_CACHE[key] = (current, cache)
+            return cache
+        current = after
+    raise RuntimeError("taxonomy changed repeatedly during load; retry the operation")
 
 
 def _entity_id_of(props: Mapping[str, Any]) -> str | None:
@@ -1368,6 +1498,8 @@ def search_entities(
     registry = _safe_registry()
     needle = (query or "").strip()
     cap = max(1, min(int(limit or 20), 100))
+    if _graph_is_empty(g):
+        return {"items": [], "query": needle, "count": 0}
 
     allowed_layers = (
         tuple(t for t in types if t in _SEARCH_LAYER_ORDER)
@@ -1388,6 +1520,9 @@ def search_entities(
     fetch_cap = cap * 4
 
     caches = _concept_caches_for_proj(proj, registry)
+    search_props_map = _entity_scalar_map(
+        "n", extra_fields=_skos_value_fields(caches=caches, registry=registry)
+    )
     kind_meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
     goal_kinds = (
         set(registry.read_filter_kinds("goal"))
@@ -1424,7 +1559,7 @@ def search_entities(
             f"WHERE {_NON_OPERATOR_CLAUSE} "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
             f"AND {text_match} "
-            "RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, properties(n) AS props "
+            f"RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n) AS labels, {search_props_map} AS props "
             f"{order_clause}"
             "SKIP $skip LIMIT $lim"
         )
@@ -1821,6 +1956,23 @@ def _focus_product_kind_tier(item: Mapping[str, Any]) -> int:
     return _FOCUS_PRODUCT_KIND_TIERS.get(kind, 2)
 
 
+_FOCUS_LIFECYCLE_OPTIONS: tuple[dict[str, str], ...] = (
+    {"value": "active", "label": "Active only"},
+    {"value": "include_drafts", "label": "Include drafts"},
+    {"value": "include_completed", "label": "Include completed"},
+    {"value": "all", "label": "All items"},
+)
+
+
+def _empty_focus_options() -> dict[str, Any]:
+    return {
+        "products": [],
+        "segments": [],
+        "owners": [],
+        "lifecycles": [dict(item) for item in _FOCUS_LIFECYCLE_OPTIONS],
+    }
+
+
 def focus_bar_options(
     sdk: Any,
     *,
@@ -1848,130 +2000,132 @@ def focus_bar_options(
             _FALLBACK_SEGMENT_KINDS,
         )
     )
+    node_map = _entity_scalar_map("n")
+    node_pred = (
+        "coalesce(n.is_operator, false) = false "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+    )
+    arms = [
+        f"MATCH (n:Object) WHERE n.objectKind IN $product_kinds AND {node_pred}"
+        "RETURN 'product' AS bucket, n.id AS eid, null AS cid, null AS clabel, "
+        f"labels(n) AS labels, {node_map} AS props",
+        f"MATCH (n:Object) WHERE n.objectKind IN $segment_kinds AND {node_pred}"
+        "RETURN 'segment' AS bucket, n.id AS eid, null AS cid, null AS clabel, "
+        f"labels(n) AS labels, {node_map} AS props",
+        "MATCH (s:Subject) WHERE coalesce(s.is_operator, false) = false "
+        "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
+        "RETURN 'owner' AS bucket, s.id AS eid, null AS cid, null AS clabel, "
+        f"labels(s) AS labels, {_entity_scalar_map('s')} AS props",
+    ]
+    tag_body = (
+        "WHERE coalesce(c.prefLabel, c.name) IS NOT NULL "
+        "WITH c "
+        "MATCH (c)<-[:TAGGED]-(e) "
+        "WHERE coalesce(e.is_operator, false) = false "
+        "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
+        "RETURN 'tag' AS bucket, coalesce(e.id, e.eventId, e.url) AS eid, "
+        "       coalesce(c.slug, c.id, c.prefLabel, c.name) AS cid, "
+        "       coalesce(c.prefLabel, c.name) AS clabel, null AS labels, null AS props"
+    )
+    for label in ("Concept", "Tag"):
+        arms.append(f"MATCH (c:{label}) {tag_body}")
+
+    rows = g.ro_query(
+        " UNION ALL ".join(arms),
+        params={"product_kinds": product_kinds, "segment_kinds": segment_kinds},
+    ).result_set
 
     products: list[dict[str, Any]] = []
     seen_prod: set[str] = set()
-    prod_rows = g.ro_query(
-        "MATCH (n:Object) WHERE n.objectKind IN $kinds "
-        "AND coalesce(n.is_operator, false) = false "
-        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-        f"RETURN n.id AS eid, labels(n) AS labels, {_entity_scalar_map('n')} AS props",
-        params={"kinds": product_kinds},
-    ).result_set
-    for eid, lbls, raw_props in prod_rows or ():
-        if not eid or eid in seen_prod or not _admit_node(visibility, eid):
-            continue
-        node = _project_node(dict(raw_props or {}), list(lbls or ["Object"]), registry=registry)
-        if node["is_terminal"] or (not include_drafts and node["is_draft"]):
-            continue
-        seen_prod.add(eid)
-        products.append({
-            "id": eid,
-            "label": node["title"],
-            "kind": node["kind"],
-            "kind_label": node["kind_label"],
-            "source": "entity",
-        })
-
-    # Also include SKOS Topic / Tag labels attached to live entities so tagged areas appear
-    tag_rows = g.ro_query(
-        " UNION ".join(
-            (
-                f"MATCH (c:{label}) "
-                "WHERE coalesce(c.prefLabel, c.name) IS NOT NULL "
-                "WITH c "
-                "MATCH (c)<-[:TAGGED]-(e) "
-                "WHERE coalesce(e.is_operator, false) = false "
-                "AND NOT e:Concept AND NOT e:ConceptScheme AND NOT e:Tag AND NOT e:GraphEvent "
-                "RETURN DISTINCT coalesce(c.slug, c.id, c.prefLabel, c.name) AS cid, "
-                "       coalesce(c.prefLabel, c.name) AS clabel, "
-                "       coalesce(e.id, e.eventId, e.url) AS eid"
+    segments: list[dict[str, Any]] = []
+    seen_seg: set[str] = set()
+    owners: list[dict[str, Any]] = []
+    seen_own: set[str] = set()
+    seen_tag_labels: set[str] = set()
+    product_entity_labels: set[str] = set()
+    bucket_rank = {"product": 0, "tag": 1, "segment": 2, "owner": 3}
+    ordered_rows = sorted(rows or (), key=lambda row: bucket_rank.get(row[0], 9))
+    for bucket, eid, cid, clabel, lbls, raw_props in ordered_rows:
+        if bucket == "product":
+            if not eid or eid in seen_prod or not _admit_node(visibility, eid):
+                continue
+            node = _project_node(
+                dict(raw_props or {}), list(lbls or ["Object"]), registry=registry
             )
-            for label in ("Concept", "Tag")
-        ),
-    ).result_set
-    seen_tag_labels: set[str] = {p["label"].lower() for p in products}
-    for cid, clabel, eid in tag_rows or ():
-        if not cid or not clabel or not _admit_node(visibility, eid):
-            continue
-        clean_label = str(clabel).strip()
-        if not clean_label or clean_label.lower() in seen_tag_labels or str(cid) in seen_prod:
-            continue
-        seen_prod.add(str(cid))
-        seen_tag_labels.add(clean_label.lower())
-        products.append({
-            "id": str(cid),
-            "label": clean_label,
-            "kind": "topic",
-            "kind_label": "Topic",
-            "source": "topic",
-        })
+            if node["is_terminal"] or (not include_drafts and node["is_draft"]):
+                continue
+            seen_prod.add(eid)
+            product_entity_labels.add(str(node["title"]).strip().lower())
+            products.append({
+                "id": eid,
+                "label": node["title"],
+                "kind": node["kind"],
+                "kind_label": node["kind_label"],
+                "source": "entity",
+            })
+        elif bucket == "tag":
+            if not cid or not clabel or not _admit_node(visibility, eid):
+                continue
+            clean_label = str(clabel).strip()
+            if (
+                not clean_label
+                or clean_label.lower() in seen_tag_labels
+                or clean_label.lower() in product_entity_labels
+                or str(cid) in seen_prod
+            ):
+                continue
+            seen_prod.add(str(cid))
+            seen_tag_labels.add(clean_label.lower())
+            products.append({
+                "id": str(cid),
+                "label": clean_label,
+                "kind": "topic",
+                "kind_label": "Topic",
+                "source": "topic",
+            })
+        elif bucket == "segment":
+            if not eid or eid in seen_seg or not _admit_node(visibility, eid):
+                continue
+            node = _project_node(
+                dict(raw_props or {}), list(lbls or ["Object"]), registry=registry
+            )
+            if node["is_terminal"] or (not include_drafts and node["is_draft"]):
+                continue
+            seen_seg.add(eid)
+            segments.append({
+                "id": eid,
+                "label": node["title"],
+                "kind": node["kind"],
+                "kind_label": node["kind_label"],
+                "source": "entity",
+            })
+        elif bucket == "owner":
+            if not eid or eid in seen_own or not _admit_node(visibility, eid):
+                continue
+            props = dict(raw_props or {})
+            raw_skind = str(props.get("subjectKind") or "").strip().lower()
+            if raw_skind.endswith("competitor"):
+                continue
+            node = _project_node(props, list(lbls or ["Subject"]), registry=registry)
+            if node["is_terminal"] or (not include_drafts and node["is_draft"]):
+                continue
+            seen_own.add(eid)
+            owners.append({
+                "id": eid,
+                "label": node["title"],
+                "kind": node["kind"],
+                "kind_label": node["kind_label"],
+            })
     products.sort(
         key=lambda x: (_focus_product_kind_tier(x), x["label"].lower(), x["id"])
     )
-
-    segments: list[dict[str, Any]] = []
-    seen_seg: set[str] = set()
-    seg_rows = g.ro_query(
-        "MATCH (n:Object) WHERE n.objectKind IN $kinds "
-        "AND coalesce(n.is_operator, false) = false "
-        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-        f"RETURN n.id AS eid, labels(n) AS labels, {_entity_scalar_map('n')} AS props",
-        params={"kinds": segment_kinds},
-    ).result_set
-    for eid, lbls, raw_props in seg_rows or ():
-        if not eid or eid in seen_seg or not _admit_node(visibility, eid):
-            continue
-        node = _project_node(dict(raw_props or {}), list(lbls or ["Object"]), registry=registry)
-        if node["is_terminal"] or (not include_drafts and node["is_draft"]):
-            continue
-        seen_seg.add(eid)
-        segments.append({
-            "id": eid,
-            "label": node["title"],
-            "kind": node["kind"],
-            "kind_label": node["kind_label"],
-            "source": "entity",
-        })
     segments.sort(key=lambda x: x["label"].lower())
-
-    owners: list[dict[str, Any]] = []
-    seen_own: set[str] = set()
-    own_rows = g.ro_query(
-        "MATCH (s:Subject) "
-        "WHERE coalesce(s.is_operator, false) = false "
-        "AND NOT s:Concept AND NOT s:ConceptScheme AND NOT s:Tag AND NOT s:GraphEvent "
-        f"RETURN s.id AS sid, labels(s) AS labels, {_entity_scalar_map('s')} AS props",
-    ).result_set
-    for sid, lbls, raw_props in own_rows or ():
-        if not sid or sid in seen_own or not _admit_node(visibility, sid):
-            continue
-        props = dict(raw_props or {})
-        raw_skind = str(props.get("subjectKind") or "").strip().lower()
-        if raw_skind.endswith("competitor"):
-            continue
-        node = _project_node(props, list(lbls or ["Subject"]), registry=registry)
-        if node["is_terminal"] or (not include_drafts and node["is_draft"]):
-            continue
-        seen_own.add(sid)
-        owners.append({
-            "id": sid,
-            "label": node["title"],
-            "kind": node["kind"],
-            "kind_label": node["kind_label"],
-        })
     owners.sort(key=lambda x: x["label"].lower())
-
     return {
         "products": products[:cap],
         "segments": segments[:cap],
         "owners": owners[:cap],
-        "lifecycles": [
-            {"value": "active", "label": "Active only"},
-            {"value": "include_drafts", "label": "Include drafts"},
-            {"value": "include_completed", "label": "Include completed"},
-            {"value": "all", "label": "All items"},
-        ],
+        "lifecycles": [dict(item) for item in _FOCUS_LIFECYCLE_OPTIONS],
     }
 
 
@@ -3441,10 +3595,18 @@ def list_sense_making_decisions(
         g, product=product, segment=segment, owner=owner, visibility=visibility
     )
 
+    decision_props_map = _scalar_cypher_map(
+        "e",
+        (
+            "id", "eventId", "name", "title", "content",
+            "status", "outdated", "eventKind",
+            "startedAt", "endedAt", "createdAt",
+        ),
+    )
     rows = g.ro_query(
         "MATCH (e:Event) "
         f"WHERE ({_DECISION_KIND_PREFILTER}) "
-        f"RETURN coalesce(e.id, e.eventId) AS did, {_entity_scalar_map('e')} AS props "
+        f"RETURN coalesce(e.id, e.eventId) AS did, {decision_props_map} AS props "
         "ORDER BY coalesce(e.startedAt, e.createdAt, '') DESC",
     ).result_set
     candidates: list[tuple[str, dict[str, Any], bool]] = []
@@ -4351,7 +4513,8 @@ def _concept_caches_for_proj(proj: Any, registry: Any = None) -> tuple[Any, ...]
     found: list[Any] = []
     if proj is not None:
         try:
-            snap = ConceptCache.snapshot_for_projection(proj)
+            g = proj.g
+            snap = _cached_graph_concept_snapshot(proj, g)
             if snap is not None and getattr(snap, "_concepts", None):
                 found.append(snap)
         except Exception:
@@ -4361,6 +4524,12 @@ def _concept_caches_for_proj(proj: Any, registry: Any = None) -> tuple[Any, ...]
     if reg_cache is not None and all(c is not reg_cache for c in found):
         found.append(reg_cache)
     return tuple(found)
+
+
+def _concept_caches_for_known_empty_graph(registry: Any = None) -> tuple[Any, ...]:
+    reg = registry if registry is not None else _safe_registry()
+    reg_cache = getattr(reg, "concept_cache", None) if reg is not None else None
+    return (reg_cache,) if reg_cache is not None else ()
 
 
 def _lookup_concept_record(
@@ -4782,6 +4951,13 @@ def _build_relation_catalog(
     caches: tuple[Any, ...],
     meta_cache: dict[tuple[str, str], dict[str, Any]],
 ) -> dict[str, Any]:
+    cache_key = (id(registry), tuple(id(c) for c in caches))
+    with _RELATION_CATALOG_LOCK:
+        hit = _RELATION_CATALOG_CACHE.get(cache_key)
+    if hit is not None and hit[1] is registry and len(hit[2]) == len(caches) and all(
+        a is b for a, b in zip(hit[2], caches, strict=True)
+    ):
+        return hit[0]
     rows_by_pred: dict[str, list[dict[str, Any]]] = {}
     containment_edges: list[tuple[str, str, str]] = []
     seen_containment: set[tuple[str, str]] = set()
@@ -4789,12 +4965,17 @@ def _build_relation_catalog(
     chains: list[dict[str, Any]] = []
 
     if registry is None:
-        return {
+        catalog = {
             "rows_by_pred": rows_by_pred,
             "containment_edges": containment_edges,
             "hierarchy_preds": hierarchy_preds,
             "chains": chains,
         }
+        with _RELATION_CATALOG_LOCK:
+            if len(_RELATION_CATALOG_CACHE) >= _CACHE_MAX:
+                _RELATION_CATALOG_CACHE.clear()
+            _RELATION_CATALOG_CACHE[cache_key] = (catalog, registry, caches)
+        return catalog
 
     def _canon_endpoint(ep: object) -> str | None:
         if not isinstance(ep, str) or not ep.strip():
@@ -4881,12 +5062,17 @@ def _build_relation_catalog(
                     "steps": resolved_steps,
                 })
 
-    return {
+    catalog = {
         "rows_by_pred": rows_by_pred,
         "containment_edges": containment_edges,
         "hierarchy_preds": hierarchy_preds,
         "chains": chains,
     }
+    with _RELATION_CATALOG_LOCK:
+        if len(_RELATION_CATALOG_CACHE) >= _CACHE_MAX:
+            _RELATION_CATALOG_CACHE.clear()
+        _RELATION_CATALOG_CACHE[cache_key] = (catalog, registry, caches)
+    return catalog
 
 
 def _match_catalog_row(
@@ -5046,6 +5232,7 @@ def _collect_owners_for_entities(
     catalog: Mapping[str, Any],
     include_drafts: bool,
     visibility: ReadVisibilityPolicy | None,
+    layer_groups: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     if not entity_ids:
         return {}
@@ -5057,7 +5244,17 @@ def _collect_owners_for_entities(
 
     dir_arms: list[str] = []
     op_arms: list[str] = []
-    for label in _INDEXED_ENTITY_LAYER_LABELS:
+    groups: dict[str, list[str]] = {}
+    if layer_groups is not None:
+        for label, vals in layer_groups.items():
+            if label not in _INDEXED_ENTITY_LAYER_LABELS:
+                continue
+            clean = [str(v) for v in vals if isinstance(v, str) and v]
+            if clean:
+                groups[label] = clean
+    if not groups:
+        groups = {label: ids for label in _INDEXED_ENTITY_LAYER_LABELS}
+    for label, _vals in groups.items():
         param = _layer_id_param(label)
         for prop in _layer_prop_arms(label):
             dir_arms.append(
@@ -5083,7 +5280,7 @@ def _collect_owners_for_entities(
                 "coalesce(op.direction, r.direction) AS dir, op.id AS op_id"
             )
     group_params = {
-        _layer_id_param(label): ids for label in _INDEXED_ENTITY_LAYER_LABELS
+        _layer_id_param(label): vals for label, vals in groups.items()
     }
     dir_rows = g.ro_query(
         " UNION ".join(dir_arms), params=group_params,
@@ -5291,7 +5488,12 @@ def business_model_blueprint(
     proj = sdk._get_proj()
     g = proj.g
     registry = _safe_registry()
-    caches = _concept_caches_for_proj(proj, registry)
+    graph_empty = _graph_is_empty(g)
+    caches = (
+        _concept_caches_for_known_empty_graph(registry)
+        if graph_empty
+        else _concept_caches_for_proj(proj, registry)
+    )
     meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
     catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
 
@@ -5333,27 +5535,24 @@ def business_model_blueprint(
         else:
             total_objects += cnt
 
-    if visibility is None:
-        obj_rows = g.ro_query(
+    if not graph_empty and visibility is None:
+        count_rows = g.ro_query(
             "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN coalesce(n.objectKind, 'Object') AS rk, coalesce(n.status, 'live') AS st, "
-            "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot, count(n) AS cnt"
-        ).result_set
-        for rk, st, outd, cls, slot, cnt in obj_rows:
-            if _row_is_active(st, outd, cls, slot, include_drafts=include_drafts):
-                _add_kind_count("Object", str(rk or "Object"), st, int(cnt or 0))
-
-        subj_rows = g.ro_query(
+            "RETURN 'Object' AS layer, coalesce(n.objectKind, 'Object') AS rk, "
+            "       coalesce(n.status, 'live') AS st, coalesce(n.outdated, false) AS outd, "
+            "       n.isClosed AS cls, n.pipelineSlot AS slot, count(n) AS cnt "
+            "UNION ALL "
             "MATCH (n:Subject) WHERE coalesce(n.is_operator, false) = false "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            "RETURN coalesce(n.subjectKind, 'Subject') AS rk, coalesce(n.status, 'live') AS st, "
-            "       coalesce(n.outdated, false) AS outd, n.isClosed AS cls, n.pipelineSlot AS slot, count(n) AS cnt"
+            "RETURN 'Subject' AS layer, coalesce(n.subjectKind, 'Subject') AS rk, "
+            "       coalesce(n.status, 'live') AS st, coalesce(n.outdated, false) AS outd, "
+            "       n.isClosed AS cls, n.pipelineSlot AS slot, count(n) AS cnt"
         ).result_set
-        for rk, st, outd, cls, slot, cnt in subj_rows:
+        for layer, rk, st, outd, cls, slot, cnt in count_rows or ():
             if _row_is_active(st, outd, cls, slot, include_drafts=include_drafts):
-                _add_kind_count("Subject", str(rk or "Subject"), st, int(cnt or 0))
-    else:
+                _add_kind_count(str(layer), str(rk or layer), st, int(cnt or 0))
+    elif not graph_empty:
         obj_nodes = g.ro_query(
             "MATCH (n:Object) WHERE coalesce(n.is_operator, false) = false "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
@@ -5462,7 +5661,7 @@ def business_model_blueprint(
             }
         edge_buckets[key]["edge_count"] += cnt
 
-    if visibility is None:
+    if (total_objects or total_subjects) and visibility is None:
         dir_bp_rows = g.ro_query(
             "MATCH (a)-[r]->(b) "
             "WHERE (a:Object OR a:Subject) AND (b:Object OR b:Subject) "
@@ -5507,7 +5706,7 @@ def business_model_blueprint(
                 mech=str(row[14] or "IMPL"), pred=str(row[15] or row[14] or "related"),
                 qual=row[16], direction=row[17], cnt=int(row[18] or 0),
             )
-    else:
+    elif total_objects or total_subjects:
         dir_vis_rows = g.ro_query(
             "MATCH (a)-[r]->(b) "
             "WHERE (a:Object OR a:Subject) AND (b:Object OR b:Subject) "
@@ -5647,8 +5846,12 @@ def business_model_blueprint(
         "kinds": kinds_list,
         "edges": edges_list,
         "chains": active_chains,
-        "focus_options": focus_bar_options(
-            sdk, include_drafts=include_drafts, visibility=visibility
+        "focus_options": (
+            _empty_focus_options()
+            if graph_empty
+            else focus_bar_options(
+                sdk, include_drafts=include_drafts, visibility=visibility
+            )
         ),
     }
 
@@ -5807,6 +6010,9 @@ def model_kind_instances(
     owners_map = _collect_owners_for_entities(
         g, page_ids, caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, include_drafts=include_drafts, visibility=visibility,
+        layer_groups=_group_ids_by_layer([
+            (n["id"], [n.get("layer") or "Object"]) for n in page_nodes
+        ]),
     )
     for item in page_nodes:
         item["owners"] = owners_map.get(item["id"], [])[:3]
@@ -6084,6 +6290,10 @@ def entity_neighborhood_projection(
     owners_map = _collect_owners_for_entities(
         g, selected_ids, caches=caches, registry=registry, meta_cache=meta_cache,
         catalog=catalog, include_drafts=include_drafts, visibility=visibility,
+        layer_groups=_group_ids_by_layer([
+            (nid, [neighbors_all[nid].get("layer") or "Object"])
+            for nid in selected_ids
+        ]),
     )
     for n in visible_nodes:
         n["owners"] = owners_map.get(n["id"], [])[:3]
@@ -6130,6 +6340,11 @@ def entity_neighborhood_projection(
 
 def _work_kinds_for_registry(registry: Any) -> set[str]:
     """Collect Work/Execution object kinds dynamically from registry + declared_hierarchy."""
+    key = id(registry)
+    with _WORK_KINDS_LOCK:
+        hit = _WORK_KINDS_CACHE.get(key)
+    if hit is not None and hit[1] is registry:
+        return set(hit[0])
     kinds = _expand_filter_kinds(
         registry,
         (
@@ -6160,6 +6375,10 @@ def _work_kinds_for_registry(registry: Any) -> set[str]:
                     kinds.add(bare)
                     with contextlib.suppress(Exception):
                         kinds |= set(registry.read_filter_kinds(k))
+    with _WORK_KINDS_LOCK:
+        if len(_WORK_KINDS_CACHE) >= _CACHE_MAX:
+            _WORK_KINDS_CACHE.clear()
+        _WORK_KINDS_CACHE[key] = (frozenset(kinds), registry)
     return kinds
 
 
@@ -6186,6 +6405,7 @@ def _batch_work_children(
     registry: Any = None,
     caches: tuple[Any, ...] = (),
     visibility: ReadVisibilityPolicy | None = None,
+    parent_groups: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Batch-fetch 1-level structural children for ``parent_ids`` via ``ro_query``."""
     ids = [pid for pid in dict.fromkeys(parent_ids) if isinstance(pid, str) and pid]
@@ -6221,12 +6441,21 @@ def _batch_work_children(
     child_props_map = _entity_scalar_map(
         "c", extra_fields=_skos_value_fields(caches=caches, registry=registry)
     )
-    parent_layers = _INDEXED_ENTITY_LAYER_LABELS
-    work_params = {_layer_id_param(label): ids for label in parent_layers}
+    groups: dict[str, list[str]] = {}
+    if parent_groups is not None:
+        for label, vals in parent_groups.items():
+            if label not in _INDEXED_ENTITY_LAYER_LABELS:
+                continue
+            clean = [str(v) for v in vals if isinstance(v, str) and v]
+            if clean:
+                groups[label] = clean
+    if not groups:
+        groups = {label: ids for label in _INDEXED_ENTITY_LAYER_LABELS}
+    work_params = {_layer_id_param(label): vals for label, vals in groups.items()}
 
     def _work_arms(build):
         out: list[str] = []
-        for label in parent_layers:
+        for label, _vals in groups.items():
             param = _layer_id_param(label)
             for prop in _layer_prop_arms(label):
                 out.append(build(label, param, prop))
@@ -6429,9 +6658,6 @@ def work_cascade_projection(
     proj = sdk._get_proj()
     g = proj.g
     registry = _safe_registry()
-    caches = _concept_caches_for_proj(proj, registry)
-    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
-    catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
 
     cap = max(1, min(int(limit or 50), 200))
     off = max(0, int(offset or 0))
@@ -6441,9 +6667,6 @@ def work_cascade_projection(
         lifecycle, include_drafts=include_drafts, include_completed=include_completed
     )
     structural_out, structural_in = _work_hierarchy_predicates(registry, group_by=clean_group)
-    focus_allowed = _focus_filter_allowed_ids(
-        g, product=product, segment=segment, owner=owner, visibility=visibility
-    )
     filters_meta = {
         "product": product.strip() if isinstance(product, str) and product.strip() else None,
         "segment": segment.strip() if isinstance(segment, str) and segment.strip() else None,
@@ -6452,6 +6675,40 @@ def work_cascade_projection(
         "include_drafts": eff_drafts,
         "include_completed": eff_completed,
     }
+    if not (isinstance(parent_id, str) and parent_id.strip()) and _graph_is_empty(g):
+        unlinked_label = (
+            "Not linked to any Goal"
+            if clean_group == "goal"
+            else "Not linked to any Feature"
+        )
+        return {
+            "mode": "roots",
+            "group_by": clean_group,
+            "filters": filters_meta,
+            "groups": [],
+            "total_groups": 0,
+            "limit": cap,
+            "offset": off,
+            "has_more": False,
+            "unlinked": {
+                "label": unlinked_label,
+                "collapsed_by_default": True,
+                "items": [],
+                "total_count": 0,
+                "limit": u_cap,
+                "offset": u_off,
+                "has_more": False,
+            },
+            "hierarchy_predicates": sorted(structural_out | structural_in),
+            "focus_options": _empty_focus_options(),
+        }
+
+    caches = _concept_caches_for_proj(proj, registry)
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    catalog = _build_relation_catalog(registry, caches=caches, meta_cache=meta_cache)
+    focus_allowed = _focus_filter_allowed_ids(
+        g, product=product, segment=segment, owner=owner, visibility=visibility
+    )
 
     extra_value_fields = _skos_value_fields(caches=caches, registry=registry)
     # Mode 1: Lazy 1-level child expansion for a specific parent_id
@@ -6473,6 +6730,7 @@ def work_cascade_projection(
             registry=registry,
             caches=caches,
             visibility=visibility,
+            parent_groups=_group_ids_by_layer([(canonical_pid, p_labels)]),
         ).get(canonical_pid, [])
 
         parent_matches_focus = focus_allowed is None or canonical_pid in focus_allowed
@@ -6503,6 +6761,9 @@ def work_cascade_projection(
             registry=registry,
             caches=caches,
             visibility=visibility,
+            parent_groups=_group_ids_by_layer([
+                (rec["child_id"], rec["child_labels"]) for rec in page_raw
+            ]),
         )
         owners_map = _collect_owners_for_entities(
             g,
@@ -6513,6 +6774,12 @@ def work_cascade_projection(
             catalog=catalog,
             include_drafts=eff_drafts,
             visibility=visibility,
+            layer_groups=_group_ids_by_layer([
+                (canonical_pid, p_labels),
+                *[
+                    (rec["child_id"], rec["child_labels"]) for rec in page_raw
+                ],
+            ]),
         )
         items: list[dict[str, Any]] = []
         for rec in page_raw:
@@ -6616,6 +6883,9 @@ def work_cascade_projection(
         registry=registry,
         caches=caches,
         visibility=visibility,
+        parent_groups=_group_ids_by_layer([
+            (rid, rlbls) for rid, rlbls, _rprops in admitted_roots
+        ]),
     )
 
     filtered_roots: list[tuple[str, list[Any], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
@@ -6687,6 +6957,9 @@ def work_cascade_projection(
         registry=registry,
         caches=caches,
         visibility=visibility,
+        parent_groups=_group_ids_by_layer([
+            (wid, wlbls) for wid, wlbls, _wprops in work_candidates
+        ]),
     )
     visible_work_ids: set[str] = {
         wid
@@ -6735,6 +7008,10 @@ def work_cascade_projection(
         catalog=catalog,
         include_drafts=eff_drafts,
         visibility=visibility,
+        layer_groups=_group_ids_by_layer([
+            *[(r[0], r[1]) for r in roots_page_raw],
+            *[(u[0], u[1]) for u in unlinked_page_raw],
+        ]),
     )
 
     groups: list[dict[str, Any]] = []
@@ -7280,43 +7557,45 @@ def _batch_compute_spine_grounding(
     sources_by_id: dict[str, list[dict[str, Any]]] = {cid: [] for cid in cand_ids}
     seen_sids_by_id: dict[str, set[str]] = {cid: set() for cid in cand_ids}
 
-    groups = _projection_layer_groups(candidates)
-    group_params = {_layer_id_param(label): ids for label, ids in groups.items()}
+    anchor_groups = _projection_anchor_groups(candidates)
+    group_params = {
+        f"{label.lower()}_{prop.lower()}_ids": ids
+        for (label, prop), ids in anchor_groups.items()
+    }
     src_map = _source_scalar_map("s")
     direct_arms: list[str] = []
     claim_arms: list[str] = []
     nbr_arms: list[str] = []
-    for label in groups:
+    for (label, prop), _ids in anchor_groups.items():
         if label not in _INDEXED_ENTITY_LAYER_LABELS:
             continue
-        param = _layer_id_param(label)
-        for prop in _layer_prop_arms(label):
-            direct_arms.append(
-                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (n)-[:references|extractedFrom]->(s:Source) "
-                f"RETURN DISTINCT nid AS nid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
-            )
-            direct_arms.append(
-                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (s:Source)-[:references]->(n) "
-                f"RETURN DISTINCT nid AS nid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
-            )
-            claim_arms.append(
-                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
-                "MATCH (p)-[:references|extractedFrom]->(s:Source) "
-                f"RETURN DISTINCT nid AS nid, p.id AS pid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
-            )
-            nbr_arms.append(
-                f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
-                "MATCH (n)-[r]-(m) "
-                "WHERE coalesce(m.id, m.eventId, m.url) IS NOT NULL "
-                "AND coalesce(m.id, m.eventId, m.url) <> nid "
-                "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
-                "RETURN DISTINCT nid AS nid, coalesce(m.id, m.eventId, m.url) AS mid, "
-                "labels(m) AS lbls, m.objectKind AS okind, m.subjectKind AS skind, "
-                "m.pointKind AS pkind, m.eventKind AS ekind"
-            )
+        param = f"{label.lower()}_{prop.lower()}_ids"
+        direct_arms.append(
+            f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+            "MATCH (n)-[:references|extractedFrom]->(s:Source) "
+            f"RETURN DISTINCT nid AS nid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
+        )
+        direct_arms.append(
+            f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+            "MATCH (s:Source)-[:references]->(n) "
+            f"RETURN DISTINCT nid AS nid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
+        )
+        claim_arms.append(
+            f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+            "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
+            "MATCH (p)-[:references|extractedFrom]->(s:Source) "
+            f"RETURN DISTINCT nid AS nid, p.id AS pid, coalesce(s.id, s.url) AS sid, {src_map} AS sp"
+        )
+        nbr_arms.append(
+            f"UNWIND ${param} AS nid MATCH (n:{label} {{{prop}: nid}}) WITH nid, n "
+            "MATCH (n)-[r]-(m) "
+            "WHERE coalesce(m.id, m.eventId, m.url) IS NOT NULL "
+            "AND coalesce(m.id, m.eventId, m.url) <> nid "
+            "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
+            "RETURN DISTINCT nid AS nid, coalesce(m.id, m.eventId, m.url) AS mid, "
+            "labels(m) AS lbls, m.objectKind AS okind, m.subjectKind AS skind, "
+            "m.pointKind AS pkind, m.eventKind AS ekind"
+        )
 
     # 1. Direct :Source provenance (both directions, matching fetch_node_sources)
     direct_src_rows = (
@@ -7414,6 +7693,86 @@ def _batch_compute_spine_grounding(
     return out
 
 
+def _spine_raw_kinds(caches: Sequence[Any], registry: Any) -> set[str]:
+    """Lowercased raw kind spellings whose resolved SKOS altitude is spine.
+
+    Enumerates every spelling the metadata resolver can resolve (cache
+    slug/pref/alt/id fields, the deterministic TABLE_KIND_MAPS aliases, and
+    LEGACY_KIND_ALIASES) and runs EACH through :func:`_resolve_kind_metadata`,
+    so legacy aliases, superseded-to-spine concepts and pack spellings agree
+    with the Python resolver instead of guessing from live records alone.
+    """
+    cache_key = (id(registry), tuple(id(c) for c in caches))
+    with _SPINE_RAW_KINDS_LOCK:
+        hit = _SPINE_RAW_KINDS_CACHE.get(cache_key)
+    if hit is not None and hit[1] is registry and len(hit[2]) == len(caches) and all(
+        a is b for a, b in zip(hit[2], caches, strict=True)
+    ):
+        return set(hit[0])
+
+    seeds: set[str] = set()
+    for cache in caches:
+        concepts = getattr(cache, "_concepts", None)
+        if not isinstance(concepts, Mapping):
+            continue
+        for rec in concepts.values():
+            for attr in ("slug", "pref_label", "id"):
+                val = getattr(rec, attr, None)
+                if isinstance(val, str) and val.strip():
+                    seeds.add(val.strip())
+                    if ":" in val:
+                        seeds.add(val.split(":", 1)[1])
+            for alt_label in getattr(rec, "alt_labels", None) or ():
+                if isinstance(alt_label, str) and alt_label.strip():
+                    seeds.add(alt_label.strip())
+    with contextlib.suppress(Exception):
+        from .skos_kind_resolver import (
+            OBJECT_KIND_TO_CONCEPT_ID,
+            SOURCE_KIND_TO_CONCEPT_ID,
+            SUBJECT_KIND_TO_CONCEPT_ID,
+        )
+
+        for mapping in (
+            OBJECT_KIND_TO_CONCEPT_ID,
+            SUBJECT_KIND_TO_CONCEPT_ID,
+            SOURCE_KIND_TO_CONCEPT_ID,
+        ):
+            for spelling in mapping:
+                if isinstance(spelling, str) and spelling.strip():
+                    seeds.add(spelling.strip())
+    with contextlib.suppress(Exception):
+        from .pack_registry import LEGACY_KIND_ALIASES
+
+        for current, aliases in LEGACY_KIND_ALIASES.items():
+            if isinstance(current, str) and current.strip():
+                seeds.add(current.strip())
+            for alias in aliases or ():
+                if isinstance(alias, str) and alias.strip():
+                    seeds.add(alias.strip())
+
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    spine: set[str] = set()
+    for seed in seeds:
+        lowered = seed.lower()
+        for layer in ("Object", "Subject", "Source"):
+            with contextlib.suppress(Exception):
+                meta = _resolve_kind_metadata(
+                    seed,
+                    layer,
+                    caches=caches,
+                    registry=registry,
+                    meta_cache=meta_cache,
+                )
+                if meta.get("altitude") == "spine":
+                    spine.add(lowered)
+                    break
+    with _SPINE_RAW_KINDS_LOCK:
+        if len(_SPINE_RAW_KINDS_CACHE) >= _CACHE_MAX:
+            _SPINE_RAW_KINDS_CACHE.clear()
+        _SPINE_RAW_KINDS_CACHE[cache_key] = (frozenset(spine), registry, caches)
+    return spine
+
+
 def business_spine_projection(
     sdk: Any,
     *,
@@ -7445,14 +7804,52 @@ def business_spine_projection(
     proj = sdk._get_proj()
     g = proj.g
     registry = _safe_registry()
-    caches = _concept_caches_for_proj(proj, registry)
-    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     cap = max(1, min(int(limit or 200), 500))
     off = max(0, int(offset or 0))
     eff_drafts, eff_completed, lifecycle_norm = _resolve_lifecycle_flags(
         lifecycle, include_drafts=include_drafts, include_completed=False
     )
+    clean_goal_id = str(goal_id or "").strip()
+    needle = (q or "").strip().lower()
+    stage_filter = (stage or "").strip().lower()
+    if stage_filter not in ("emerging", "established"):
+        stage_filter = ""
+
+    if _graph_is_empty(g):
+        filters_payload = {
+            "goal_id": clean_goal_id or None,
+            "q": (q or "").strip() or None,
+            "stage": stage_filter or None,
+            "contested_only": bool(contested_only),
+            "product": product or None,
+            "segment": segment or None,
+            "owner": owner or None,
+            "lifecycle": lifecycle_norm,
+        }
+        return {
+            "columns": [
+                {"id": col_id, "label": col_label, "items": [], "total": 0}
+                for col_id, col_label in _SPINE_COLUMNS
+            ],
+            "strips": [
+                {"id": st_id, "label": st_label, "items": [], "total": 0}
+                for st_id, st_label in _SPINE_STRIPS
+            ],
+            "items": [],
+            "total_count": 0,
+            "contested_count": 0,
+            "established_count": 0,
+            "emerging_count": 0,
+            "limit": cap,
+            "offset": off,
+            "truncated": False,
+            "filters": filters_payload,
+            "focus_options": _empty_focus_options(),
+        }
+
+    caches = _concept_caches_for_proj(proj, registry)
+    meta_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     allowed_ids = _focus_filter_allowed_ids(
         g,
@@ -7463,7 +7860,6 @@ def business_spine_projection(
     )
 
     goal_scope_ids: set[str] | None = None
-    clean_goal_id = str(goal_id or "").strip()
     if clean_goal_id:
         if not _admit_node(visibility, clean_goal_id):
             goal_scope_ids = set()
@@ -7537,26 +7933,35 @@ def business_spine_projection(
     # Query candidate live/draft entities across Object & Subject (documents
     # ride the :Source(documentKind) arm below — D10 retired :Document).
     spine_map = _spine_candidate_scalar_map("n")
+    spine_kinds = sorted(_spine_raw_kinds(caches, registry))
+    kind_filter = (
+        "AND (toLower(n.objectKind) IN $spine_kinds "
+        "OR toLower(n.subjectKind) IN $spine_kinds "
+        "OR toLower(n.documentKind) IN $spine_kinds) "
+        if spine_kinds else "AND false "
+    )
+    kind_params: dict[str, Any] = (
+        {"spine_kinds": spine_kinds} if spine_kinds else {}
+    )
     spine_arms: list[str] = []
     for label in ("Object", "Subject"):
         spine_arms.append(
             f"MATCH (n:{label}) "
             f"WHERE {_NON_OPERATOR_CLAUSE} "
             "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
+            f"{kind_filter}"
             f"RETURN labels(n) AS lbls, {spine_map} AS props"
         )
     spine_arms.append(
         "MATCH (n:Source) WHERE n.documentKind IS NOT NULL "
         f"AND {_NON_OPERATOR_CLAUSE} "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag "
+        f"{kind_filter}"
         f"RETURN labels(n) AS lbls, {spine_map} AS props"
     )
-    rows = g.ro_query(" UNION ALL ".join(spine_arms)).result_set
-
-    needle = (q or "").strip().lower()
-    stage_filter = (stage or "").strip().lower()
-    if stage_filter not in ("emerging", "established"):
-        stage_filter = ""
+    rows = g.ro_query(
+        " UNION ALL ".join(spine_arms), params=kind_params
+    ).result_set
 
     candidates: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
@@ -7606,6 +8011,11 @@ def business_spine_projection(
         kind_label = str(
             meta.get("pref_label") or _kind_display_label(raw_kind, lbls, registry=registry)
         )
+        column_id, strip_id = _classify_spine_bucket(
+            raw_kind, kind_label, layer, meta=meta
+        )
+        if column_id is None and strip_id is None:
+            continue
         kind_priority_by_id[eid] = _spine_kind_priority(
             raw_kind, meta.get("canonical_slug")
         )
@@ -7632,6 +8042,8 @@ def business_spine_projection(
             "name": name,
             "description": description,
             "status_norm": status_norm,
+            "column_id": column_id,
+            "strip_id": strip_id,
         })
 
     # Batch grounding signal collection in O(1) fixed Cypher queries (zero N+1 per-node queries).
@@ -7660,14 +8072,7 @@ def business_spine_projection(
         if contested_only and (not supersession or supersession.get("band") == "settled"):
             continue
 
-        column_id, strip_id = _classify_spine_bucket(
-            cand["raw_kind"], cand["kind_label"], cand["layer"], meta=cand["meta"]
-        )
-        # Commitment-lens owned kinds (Goals / Decisions) and other unplaced
-        # metadata return (None, None) — they belong to their own lens, never
-        # to a Spine column (and never to `products_features`).
-        if column_id is None and strip_id is None:
-            continue
+        column_id, strip_id = cand["column_id"], cand["strip_id"]
         item_caps = resolve_item_capabilities(
             eid,
             can_write=can_write,
