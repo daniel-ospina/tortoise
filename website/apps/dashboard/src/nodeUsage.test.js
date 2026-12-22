@@ -7,8 +7,8 @@
 // fail them) and by the level thresholds (amber ≥80 / red 100).
 //
 // The static half reads main.jsx (the repo's node --test tripwire convention):
-// a behaviour test cannot see JSX, so the wiring — the Billing Nodes card, the
-// usage bar, and the nudge — is pinned here.
+// a behaviour test cannot see JSX, so the wiring — the Billing plan-dimension
+// cards, bars, and recall nudge (#17106) — is pinned here.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -180,42 +180,58 @@ test('#4331: no purchasable step up → null (the honest no-price-id case)', () 
   )
 })
 
-// ── 5. Wiring: the Billing card ─────────────────────────────────────────
+// ── 5. Wiring: the Billing usage card (#17106) ──────────────────────────
 
-test('#4331: the Billing card shows nodes_used / max_nodes and never fabricates a 0', () => {
-  assert.match(flat, /Nodes used/, 'the Billing stats row must have a Nodes card')
-  assert.match(flat, /nodeState \? nodeState\.used\.toLocaleString\(\) : '—'/,
-    'the card value must be suppressed (not 0) when the count is unknown')
-  assert.match(flat, /nodeState && nodeState\.max > 0 \? ` \/ \$\{nodeState\.max\.toLocaleString\(\)\}`/,
-    'the card label must show the server max_nodes (and no ratio for a 0-cap)')
-  assert.match(flat, /team\.graph_ready !== false \? nodeUsage\(team\) : null/,
-    'an unreadable graph must make the node figure unknown, not zero')
-  assert.match(flat, /nodeUsageText\(nodeState\)/, 'the bar caption comes from the shared helper')
+test('#17106: the Billing stats row shows the three plan dimensions, never fabricating 0', () => {
+  assert.match(flat, /Ingest tokens/, 'the Billing stats row must have an Ingest tokens card')
+  assert.match(flat, /Accelerated recall/, 'the Billing stats row must have an Accelerated recall card')
+  assert.match(flat, /Storage/, 'the Billing stats row must have a Storage card')
+  assert.doesNotMatch(flat, /Write ops used/, 'the legacy write-ops meter is replaced')
+  assert.doesNotMatch(flat, /Nodes used/, 'the legacy node meter is replaced')
+  // The cards consume the pure derivations, so null stays "—" rather than 0.
+  assert.match(flat, /const ingestState = team \? ingestUsage\(team\) : null/,
+    'ingest usage must come from the shared helper')
+  assert.match(flat, /const storageState = team \? storageUsage\(team\) : null/,
+    'storage usage must come from the shared helper')
+  assert.match(flat, /const recallState = team \? recallUsage\(team\) : null/,
+    'recall usage must come from the shared helper')
+  assert.match(flat, /ingestState \? ingestState\.text : '—'/,
+    'ingest card must suppress to "—" when unknown')
+  assert.match(flat, /storageState \? storageState\.text : '—'/,
+    'storage card must suppress to "—" when unmeasured')
+  assert.match(flat, /recallState \? recallState\.text : '—'/,
+    'recall card must suppress to "—" when unknown')
   // The sibling Memories card must not fabricate a 0 on a broken graph either.
   assert.match(flat, /team\.graph_ready === false \? '—' : \(team\.point_count \?\? 0\)/,
-    'the Memories card must mirror the node card\'s uncertainty')
+    'the Memories card must mirror the graph uncertainty')
 })
 
-test('#4331: the node bar colour is graduated (accent < 80%, amber ≥ 80%, red at 100%)', () => {
-  assert.match(flat, /background: nodeBarColor\(nodeState\.level\)/,
-    'the bar colour must come from the level derivation')
-  assert.match(flat, /width: `\$\{nodeState\.pct\}%`/, 'the bar width must be the capped pct')
-})
-
-test('#4331: the nudge copy is purchasability-aware and never promises an unbuyable upgrade', () => {
-  assert.match(flat, /nodeNudge\(team, Boolean\(nodeNext\)\)/,
-    'the nudge must know whether a purchasable upgrade exists')
-})
-
-test('#4331: the nudge remedy matches the plan cards — portal for Stripe customers, checkout otherwise', () => {
-  assert.match(flat, /nodeHint && \(/, 'the nudge must render when nodeHint fires')
-  // The CTA is inside a canManageSubscription ? portal : nodeNext ? checkout
-  // : null chain — an active subscriber must never get the 409-ing checkout.
-  const start = flat.indexOf('{nodeHint && (')
-  assert.notEqual(start, -1, 'the nudge block must exist')
+test('#17106: ingest/storage/recall bars are graduated and the recall nudge is routed', () => {
+  assert.match(flat, /background: nodeBarColor\(ingestState\.level\)/,
+    'ingest bar colour must come from the level derivation')
+  assert.match(flat, /background: nodeBarColor\(recallState\.level\)/,
+    'recall bar colour must come from the level derivation')
+  assert.match(flat, /width: `\$\{recallState\.pct\}%`/,
+    'recall bar width must be the capped pct')
+  assert.match(flat, /recallNudge\(team, Boolean\(nodeNext\)\)/,
+    'the recall nudge must know whether a purchasable upgrade exists')
+  const start = flat.indexOf('{recallHint && (')
+  assert.notEqual(start, -1, 'the recall nudge block must exist')
   const nudge = flat.slice(start, start + 1400)
   assert.match(nudge, /canManageSubscription \? \(/, 'Stripe customers get the portal path')
   assert.match(nudge, /onClick=\{manageBilling\}/, 'the portal control manages the subscription')
   assert.match(nudge, /: nodeNext \? \(/, 'only a non-managed team gets the checkout CTA')
   assert.match(nudge, /Upgrade to \$\{nodeNext\.label\}/, 'the checkout CTA names the next plan')
+})
+
+test('#17106: active plan card has one Current plan indicator and one Compare plans link', () => {
+  assert.equal((flat.match(/Current plan/g) || []).length, 1,
+    'the active plan card must carry exactly one "Current plan" indicator')
+  assert.match(flat, /<h3[^>]*>Plans<\/h3> <a[^>]*>Compare plans<\/a>/,
+    'a single Compare plans link sits by the Plans header')
+  const plansAt = flat.lastIndexOf('className="plans-grid"')
+  assert.notEqual(plansAt, -1, 'the plans grid must exist')
+  const grid = flat.slice(plansAt, flat.indexOf('</section>', plansAt))
+  assert.doesNotMatch(grid, /Compare plans/,
+    'the plan cards must not repeat a Compare plans link per card')
 })

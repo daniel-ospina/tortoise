@@ -11,11 +11,11 @@ import { planOptions, STATUS_LABELS, TIER_LABELS } from './pricing.js'
 // #4639: paid-tier suppression for the header and the narrowed upgrade-nudge
 // gate for the error banner — pure, node --test unit-tested (upsellGate.test.js).
 import { errorMessage, headerUpgradeEligible, nudgeRoute, shouldNudgeUpgrade } from './upsellGate.js'
-// #4331: node usage vs the plan's ENFORCED node allowance — the server's
-// nodes_used/max_nodes pair and its display derivations (the Billing Nodes
-// card, the usage bar, and the at/near-limit nudge). Pure, node --test
-// unit-tested (nodeUsage.test.js).
-import { nextUpgradePlan, nodeBarColor, nodeNudge, nodeUsage, nodeUsageText } from './nodeUsage.js'
+// #4331/#17106: next-plan resolution + graduated bar colour stay shared with
+// the node-usage module; the Billing usage card's plan-dimension derivations
+// (ingest tokens, storage, accelerated recall) are pure and unit-tested.
+import { nextUpgradePlan, nodeBarColor } from './nodeUsage.js'
+import { ingestUsage, recallNudge, recallUsage, storageUsage } from './billingUsage.js'
 import {
   CANONICAL_MCP_URL, CAPTURE_OPT_IN_LINE, HARNESS_CAPTURE_REQUIRES_OPT_IN, HARNESS_CONTINUE_LABEL, HARNESS_COPY_LABEL, HARNESS_FAMILIES, HARNESS_INSTALL, HARNESS_INTRO, HARNESS_NAMES, HARNESS_OAUTH, HARNESS_OAUTH_FIRST, HARNESS_ORDER, HARNESS_PERSIST, HARNESS_RECORDER, HARNESS_SELF_INSTALL, HARNESS_SKILLS, HARNESS_SKILLLESS, HARNESS_SKILLS_IN_PROMPT, HARNESS_SKILLS_IN_STEPS, HARNESS_STEPS, SKILL_ARCHIVE_NAMES, analyticsHarnessOf, allMcpKeyless, canObserveHarness, connectKeyBlockLeaf, groupOwnsKeyAffordance, harnessDisplayName, localLaneKeyOwner, harnessFamilyOf, harnessMcpKeyless, localLaneSelected, nextWizardFamilyOpen, recordingBlockLeaf, skillArchiveUrl,
 } from './harnesses.js'
@@ -4436,14 +4436,13 @@ function claimIntentInFlight() {
   // Stripe customer, null (no nudge) otherwise. Never a dead control.
   const limitNudgeRoute = nudgeRoute(team)
 
-  // #4331: node usage vs the plan's ENFORCED node allowance, as /v1/team
-  // states both fields (never computed here). `nodeState` is null when the
-  // server has not supplied both numbers OR the tenant graph could not be
-  // read (`graph_ready === false`) — a failed read must never render as a
-  // confident "0 / N (0%)". `nodeHint` is the at/near-limit nudge (Billing
-  // card only); `nodeNext` is the next plan this deployment can actually
-  // check out (the nudge's checkout target).
-  const nodeState = team && team.graph_ready !== false ? nodeUsage(team) : null
+  // #17106: Billing usage card plan dimensions — never computed here; the
+  // server states the figures and None stays "—" (never a fabricated 0).
+  const ingestState = team ? ingestUsage(team) : null
+  const storageState = team ? storageUsage(team) : null
+  const recallState = team ? recallUsage(team) : null
+  // `nodeNext` is the next plan this deployment can actually check out (the
+  // recall nudge's checkout target).
   const nodeNext = nextUpgradePlan(planOptions(), team)
   // #4386: the Graphs-tab lock line's own upgrade target. Same derivation the
   // Billing grid and the node nudge use — deliberately a SEPARATE call, so a
@@ -4465,7 +4464,7 @@ function claimIntentInFlight() {
   // `hasUpgrade` keeps the nudge copy honest: no "upgrade for a higher
   // allowance" promise when no plan above the current one is purchasable
   // (top tier, or an empty catalog).
-  const nodeHint = nodeNudge(team, Boolean(nodeNext))
+  const recallHint = team ? recallNudge(team, Boolean(nodeNext)) : null
 
   // #1623: parameterized upgrade — the Billing page, the welcome plan step,
   // the node nudge and (since #4773) the header all pass a per-tier price id
@@ -14450,62 +14449,63 @@ function claimIntentInFlight() {
                 {team.customer_email && <span className="dim small">Billing: {team.customer_email}</span>}
               </div>
               <div className="cards" style={{ marginTop: 12, marginBottom: 0 }}>
-                <div className="card"><div className="card-val">{(team.write_ops_used ?? 0).toLocaleString()}</div><div className="card-label">Write ops used{(team.write_ops_limit ? ` / ${team.write_ops_limit.toLocaleString()}` : '')}{team.write_ops_period ? ` · ${team.write_ops_period}` : ''}</div></div>
-                {/* #4331: the ENFORCED node count vs the plan's node allowance
-                    (server fields — NOT point_count, which is :Point-only and
-                    demo-excluded). Both the value and the denominator come
-                    from nodeState, so an absent field / unreadable graph shows
-                    "—" rather than a fabricated 0. */}
-                <div className="card"><div className="card-val">{nodeState ? nodeState.used.toLocaleString() : '—'}</div><div className="card-label">Nodes used{nodeState && nodeState.max > 0 ? ` / ${nodeState.max.toLocaleString()}` : ''}</div></div>
+                {/* #17106: the three plan dimensions from product/pricing.json.
+                    None from the server renders "—", never a fabricated 0. */}
+                <div className="card"><div className="card-val">{ingestState ? ingestState.text : '—'}</div><div className="card-label">Ingest tokens</div></div>
+                <div className="card"><div className="card-val">{storageState ? storageState.text : '—'}</div><div className="card-label">{storageState ? storageState.caption : 'Storage'}</div></div>
+                <div className="card"><div className="card-val">{recallState ? recallState.text : '—'}</div><div className="card-label">{recallState ? recallState.caption : 'Accelerated recall'}</div></div>
                 {/* The sibling graph-derived count: a broken graph reads
-                    `graph_ready=false` with `point_count=0`, so mirror the
-                    node card's honesty instead of showing a fabricated 0. */}
+                    `graph_ready=false` with `point_count=0`, so show "—"
+                    instead of a fabricated 0. */}
                 <div className="card"><div className="card-val">{team.graph_ready === false ? '—' : (team.point_count ?? 0)}</div><div className="card-label">Memories</div></div>
                 <div className="card"><div className="card-val">{team.max_graphs == null ? '∞' : team.max_graphs}</div><div className="card-label">Graphs</div></div>
-                <div className="card"><div className="card-val">{team.max_users == null ? '∞' : team.max_users}</div><div className="card-label">Users</div></div>
+                <div className="card"><div className="card-val">{team.max_users == null ? '∞' : team.max_users}</div><div className="card-label">Collaborators</div></div>
               </div>
-              {(team.write_ops_limit ?? 0) > 0 && (
-                <div style={{ marginTop: 4 }}>
-                  <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
-                    <div style={{
-                      width: `${Math.min(100, Math.round(((team.write_ops_used ?? 0) / team.write_ops_limit) * 100))}%`,
-                      background: 'var(--accent, #06b6d4)',
-                      height: '100%',
-                    }} />
-                  </div>
-                  <p className="dim small" style={{ marginTop: 6 }}>
-                    {Math.round(((team.write_ops_used ?? 0) / team.write_ops_limit) * 100)}% of monthly write ops
-                    {team.overage_eligible && team.overage_cost_usd ? ` · overage so far this period: $${team.overage_cost_usd.toFixed(2)}` : ''}
-                  </p>
-                </div>
-              )}
-              {/* #4331: node usage bar + at/near-limit nudge. Same track and
-                  geometry as the write-ops bar, but graduated by level —
-                  accent < 80%, amber ≥ 80%, red at 100% (the write-ops bar
-                  stays accent at every level) — plus the upgrade nudge
-                  (Free: keep writing; paid: a higher allowance). The nudge
-                  deliberately promises no
-                  chargeable node overage: the owner DECIDED it (option B,
-                  ~$2/10k nodes/mo above cap on Solo/pro/Team, 2026-09-20)
-                  but it is NOT implemented in this lane. */}
-              {nodeState && (
+              {ingestState && ingestState.measured && ingestState.max > 0 && (
                 <div style={{ marginTop: 10 }}>
                   <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
                     <div style={{
-                      width: `${nodeState.pct}%`,
-                      background: nodeBarColor(nodeState.level),
+                      width: `${ingestState.pct}%`,
+                      background: nodeBarColor(ingestState.level),
                       height: '100%',
                     }} />
                   </div>
                   <p className="dim small" style={{ marginTop: 6 }}>
-                    {nodeUsageText(nodeState)}
+                    {ingestState.pct}% of ingest tokens
                   </p>
-                  {nodeHint && (
+                </div>
+              )}
+              {storageState && storageState.measured && storageState.max > 0 && (
+                <div style={{ marginTop: 10 }}>
+                  <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
+                    <div style={{
+                      width: `${storageState.pct}%`,
+                      background: nodeBarColor(storageState.level),
+                      height: '100%',
+                    }} />
+                  </div>
+                  <p className="dim small" style={{ marginTop: 6 }}>
+                    {storageState.pct}% of storage
+                  </p>
+                </div>
+              )}
+              {recallState && recallState.measured && recallState.max > 0 && (
+                <div style={{ marginTop: 10 }}>
+                  <div style={{ background: 'var(--surface-hover, rgba(255,255,255,0.06))', borderRadius: 6, height: 8, overflow: 'hidden' }}>
+                    <div style={{
+                      width: `${recallState.pct}%`,
+                      background: nodeBarColor(recallState.level),
+                      height: '100%',
+                    }} />
+                  </div>
+                  <p className="dim small" style={{ marginTop: 6 }}>
+                    {recallState.pct}% of accelerated recall
+                  </p>
+                  {recallHint && (
                     <p className="dim small" style={{ marginTop: 4 }}>
-                      {nodeHint}{' '}
+                      {recallHint}{' '}
                       {/* Same remedy routing as the Billing plans grid below: an
-                          existing Stripe customer (active/trialing/past_due/
-                          canceled/unpaid) manages through the portal —
+                          existing Stripe customer manages through the portal —
                           checkout 409s on an active subscription — while
                           everyone else gets the next purchasable plan. */}
                       {canManageSubscription ? (
@@ -14539,7 +14539,10 @@ function claimIntentInFlight() {
             </div>
 
             {/* Plan options */}
-            <h3 style={{ fontSize: 15, marginBottom: 10 }}>Plans</h3>
+            <div className="row" style={{ alignItems: 'baseline', marginBottom: 10 }}>
+              <h3 style={{ fontSize: 15, marginBottom: 0 }}>Plans</h3>
+              <a className="ghost small" href={COMPARE_PLANS_URL} target="_blank" rel="noreferrer">Compare plans</a>
+            </div>
             {/* #2789: the entitlement is per PERSON — surface it where plans
                 are explained, with the door to the paid-new-org flow. */}
             <p className="dim small" style={{ marginBottom: 10 }}>
@@ -14575,9 +14578,7 @@ function claimIntentInFlight() {
                     {p.overageLine && (
                       <p className="dim small" style={{ marginTop: 6 }}>{p.overageLine}</p>
                     )}
-                    {current ? (
-                      <button className="ghost" disabled title="You're on this plan">Current plan</button>
-                    ) : canManageSubscription ? (
+                    {current ? null : canManageSubscription ? (
                       <button className="ghost" onClick={manageBilling} disabled={billingPending}>
                         {billingPending ? 'Opening portal…' : 'Manage subscription'}
                       </button>
@@ -14586,10 +14587,7 @@ function claimIntentInFlight() {
                       // "temporarily unavailable" outage claim for it.
                       <button className="ghost" disabled title="The free plan needs no checkout">Free — no card needed</button>
                     ) : (
-                      <>
-                        <UpgradeCta priceId={hasPrice ? team.checkout_price_ids[p.tier] : ''} anyConfigured={Object.keys(team.checkout_price_ids || {}).length > 0} onUpgrade={() => upgradeToPrice(team.checkout_price_ids[p.tier])} pending={checkoutPending} className="btn-primary" block />
-                        <a className="ghost small" href={COMPARE_PLANS_URL} target="_blank" rel="noreferrer">Compare plans</a>
-                      </>
+                      <UpgradeCta priceId={hasPrice ? team.checkout_price_ids[p.tier] : ''} anyConfigured={Object.keys(team.checkout_price_ids || {}).length > 0} onUpgrade={() => upgradeToPrice(team.checkout_price_ids[p.tier])} pending={checkoutPending} className="btn-primary" block />
                     )}
                   </div>
                 )
