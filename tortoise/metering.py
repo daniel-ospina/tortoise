@@ -3087,6 +3087,47 @@ def get_graph_storage_reading(org_id: str) -> dict:
 # refuses it too, so both halves agree.
 
 
+# Scoped to the synchronous MCP worker. A copied ContextVar could share a
+# mutable batch with a background job that outlives the tool (#16700).
+_byte_meter = _threading.local()
+
+
+@contextlib.contextmanager
+def batch_postgres_bytes():
+    """Group committed Supabase increments for one synchronous hosted tool.
+
+    The worker can finish after the HTTP waiter leaves. Flush on worker exit,
+    including a partial failure, and never retain an open connection or SDK.
+    Like other best-effort metering, a process crash can lose pending counts.
+    """
+    if getattr(_byte_meter, "batch", None) is not None:
+        yield
+        return
+    batch: dict[tuple[str, MeteringPeriod], tuple[int, int]] = {}
+    _byte_meter.batch = batch
+    try:
+        yield
+    finally:
+        del _byte_meter.batch
+        if batch:
+            _submit_byte_increments(tuple(batch.items()))
+
+
+def _submit_byte_increments(increments):
+    from tortoise import monitoring
+
+    def flush():
+        for (org_id, period), (size, rows) in increments:
+            _increment_postgres_bytes(org_id, period, size, rows, supabase=True)
+
+    # False means the job was never accepted. Never retry an accepted RPC:
+    # a missing reply could mean the counter was already incremented.
+    if not monitoring.submit_control_plane_best_effort(
+            flush, pool="metering", op="metering.postgres_bytes"):
+        _logger.warning("postgres byte metering submission refused, flushing inline")
+        flush()
+
+
 def record_postgres_bytes_written(org_id: str | None, *, n_bytes: int,
                                   n_records: int = 0,
                                   _selfhost_transport: bool = False
@@ -3102,6 +3143,7 @@ def record_postgres_bytes_written(org_id: str | None, *, n_bytes: int,
 
     Returns the accumulated view on success, ``None`` when nothing was written
     (no org, the self-host transport, or a failed write — logged at WARNING).
+    A scoped hosted batch returns None for a pending increment as well.
     The increment write is non-fatal by contract: the caller on the record path
     is a write seam, and a meter must never fail a write.
 
@@ -3123,10 +3165,26 @@ def record_postgres_bytes_written(org_id: str | None, *, n_bytes: int,
         # a zero reading on an org that has none).
         return None
     period = _require_period(org_id, "postgres byte metering")
+    # Keep validation and window resolution at commit time. A previous RPC
+    # may hold the org lock for seconds, so take it only at the ledger write.
+    supabase = _supabase_mode()
+    batch = getattr(_byte_meter, "batch", None)
+    if supabase and batch is not None:
+        key = (org_id, period)
+        size, rows = batch.get(key, (0, 0))
+        batch[key] = (size + n_bytes, rows + n_records)
+        return None
+    return _increment_postgres_bytes(
+        org_id, period, n_bytes, n_records, supabase=supabase)
+
+
+def _increment_postgres_bytes(org_id: str, period: MeteringPeriod,
+                              n_bytes: int, n_records: int, *, supabase: bool
+                              ) -> dict | None:
     now_iso = datetime.now(timezone.utc).isoformat()  # noqa: UP017
     with _ask_meter_lock(org_id):
         try:
-            if _supabase_mode():
+            if supabase:
                 from tortoise.supabase_control import (  # noqa: I001
                     get_control_plane, metering_increment_postgres_bytes,
                 )
