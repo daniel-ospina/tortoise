@@ -1727,7 +1727,7 @@ def _same_uuid(a: object, b: object) -> bool:
         return a is b
     if not _is_uuid(a) or not _is_uuid(b):
         return a == b
-    return _uuid.UUID(str(a)) == _uuid.UUID(str(b))
+    return _uuid.UUID(str(a).strip()) == _uuid.UUID(str(b).strip())
 
 
 def mint_target_user_for_key(cp, key_created_by, org_id: str) -> str | None:
@@ -3287,7 +3287,7 @@ def user_email(user_id: str, *, timeout: float = 2.0) -> str | None:
     """
     if not _is_uuid(user_id):
         return None
-    uid = str(_uuid.UUID(user_id))
+    uid = str(_uuid.UUID(user_id.strip()))
     now = time.monotonic()
     hit = _user_email_cache.get(uid)
     if hit is not None and hit[1] > now:

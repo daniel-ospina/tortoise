@@ -82,7 +82,7 @@ def test_lookup_failure_self_fallback_no_500(monkeypatch):
         return {"org_id": ORG_ID, "role": "owner"}
 
     async def _current_user():
-        return {"user_id": _OWNER, "email": "self@example.com"}
+        return {"user_id": _OWNER.upper(), "email": "self@example.com"}
 
     monkeypatch.setattr(ha, "_require_owner_admin", _allow)
     ha.app.dependency_overrides[ha.get_current_user] = _current_user

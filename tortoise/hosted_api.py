@@ -45556,6 +45556,7 @@ async def list_members(org_id: str, user: dict = Depends(get_current_user)):  # 
     registry path stays for selfhost."""
     await _require_owner_admin(user["user_id"], org_id)
     from tortoise.supabase_control import (
+        _same_uuid,
         get_control_plane,
         is_supabase_enabled,
         org_members,
@@ -45569,7 +45570,8 @@ async def list_members(org_id: str, user: dict = Depends(get_current_user)):  # 
             raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
         self_email = user.get("email") or ""
         for row in rows:
-            if not row.get("email") and row.get("user_id") == user.get("user_id"):
+            if not row.get("email") and _same_uuid(
+                    row.get("user_id"), user.get("user_id")):
                 row["email"] = self_email
         return rows
     sdk = _make_sdk(namespace="registry")
