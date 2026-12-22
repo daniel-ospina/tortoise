@@ -63,6 +63,7 @@ export function SpatialCanvas({
   const momentumRef = useRef(null)
   const suppressClickRef = useRef(false)
   const suppressTimerRef = useRef(null)
+  const moveHandlerRef = useRef(null)
   const roomRef = useRef(DEFAULT_ROOM)
   const lastFocalKeyRef = useRef(focalKey)
   const userAdjustedRef = useRef(false)
@@ -197,9 +198,10 @@ export function SpatialCanvas({
     [cancelMomentum],
   )
 
-  // A mouse pressed near the canvas edge can be released off-canvas before the
-  // drag threshold is crossed (capture is only taken once the drag starts), so
-  // listen at the window to clear any pointer that never reached our pointerup.
+  // A mouse pressed near the canvas edge can leave the canvas before the drag
+  // threshold is crossed (capture is only taken once the drag starts). Track
+  // moves outside the canvas while a press is active, and clear any pointer
+  // that never reaches our pointerup.
   useEffect(() => {
     const onWindowPointerEnd = (ev) => {
       if (!pointersRef.current.has(ev.pointerId)) return
@@ -209,11 +211,19 @@ export function SpatialCanvas({
       pinchRef.current = null
       setDragging(false)
     }
+    const onWindowPointerMove = (ev) => {
+      const el = vpRef.current
+      if (!el) return
+      if (ev.target && el.contains(ev.target)) return
+      moveHandlerRef.current?.(ev, el)
+    }
     window.addEventListener('pointerup', onWindowPointerEnd)
     window.addEventListener('pointercancel', onWindowPointerEnd)
+    window.addEventListener('pointermove', onWindowPointerMove)
     return () => {
       window.removeEventListener('pointerup', onWindowPointerEnd)
       window.removeEventListener('pointercancel', onWindowPointerEnd)
+      window.removeEventListener('pointermove', onWindowPointerMove)
     }
   }, [cancelMomentum])
 
@@ -354,10 +364,17 @@ export function SpatialCanvas({
       moved: false,
       startedOnNode,
     })
+    // Background presses can capture immediately (no card click to preserve);
+    // card presses defer capture so a tap still reaches the card's click.
+    if (!startedOnNode) capturePointer(ev.currentTarget, ev.pointerId)
     setDragging(true)
   }
 
   function handlePointerMove(ev) {
+    applyPointerMove(ev, ev.currentTarget)
+  }
+
+  function applyPointerMove(ev, canvasEl) {
     const point = pointersRef.current.get(ev.pointerId)
     if (!point) return
     point.x = ev.clientX
@@ -400,7 +417,7 @@ export function SpatialCanvas({
     const dy = ev.clientY - pan.sy
     if (!pan.moved && Math.hypot(dx, dy) > dragThreshold(pan.pointerType)) {
       pan.moved = true
-      capturePointer(ev.currentTarget, pan.id)
+      capturePointer(canvasEl, pan.id)
     }
     if (!pan.moved) return
     holdSuppressClick()
@@ -495,9 +512,9 @@ export function SpatialCanvas({
   }
 
   function handleWheel(ev) {
+    cancelMomentum()
     if (!ev.ctrlKey && !ev.metaKey) return
     ev.preventDefault()
-    cancelMomentum()
     const rect = vpRef.current?.getBoundingClientRect()
     const ox = rect ? ev.clientX - rect.left : roomRef.current.width / 2
     const oy = rect ? ev.clientY - rect.top : roomRef.current.height / 2
@@ -515,6 +532,7 @@ export function SpatialCanvas({
 
   const worldWidth = Math.max(layout?.width || 640, 320)
   const worldHeight = Math.max(layout?.height || 420, 260)
+  moveHandlerRef.current = applyPointerMove
 
   return (
     <div

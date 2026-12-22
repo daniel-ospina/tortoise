@@ -116,6 +116,24 @@ describe('SpatialCanvas mobile touch gestures', () => {
     expect(onBackgroundClick).toHaveBeenCalledTimes(1)
   })
 
+  test('a mouse drag that leaves the canvas before the threshold still pans', () => {
+    const { canvas, world } = renderCanvas()
+    const before = parseTransform(world)
+
+    const outside = document.createElement('div')
+    document.body.appendChild(outside)
+    try {
+      down(canvas, { id: 1, x: 100, y: 100, type: 'mouse' })
+      move(outside, { id: 1, x: 150, y: 130, type: 'mouse' })
+      expect(parseTransform(world).x).toBe(before.x + 50)
+      expect(parseTransform(world).y).toBe(before.y + 30)
+      up(outside, { id: 1, x: 150, y: 130, type: 'mouse' })
+      expect(canvas.className).not.toContain('is-dragging')
+    } finally {
+      outside.remove()
+    }
+  })
+
   test('dragging from a card pans the view and suppresses the click, while a card tap keeps it', () => {
     const { canvas, world, node, onNodeClick, onBackgroundClick } = renderCanvas()
     const before = parseTransform(world)
