@@ -1,0 +1,186 @@
+name: record-backup
+
+# Manual Postgres record backup & DSN verification workflow (#11193).
+# Dispatch-only until `verify-dsn` and a full backup/drill confirm credentials
+# and measure the compressed dump size against #16225's 2 GiB encryption cap.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Action to run: verify-dsn (read-only), backup, or backup-and-drill"
+        required: true
+        type: choice
+        default: verify-dsn
+        options:
+          - verify-dsn
+          - backup
+          - backup-and-drill
+
+permissions:
+  contents: read
+
+concurrency:
+  group: record-backup
+  cancel-in-progress: false
+
+jobs:
+  record-backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL 17 client tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common ca-certificates curl
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-17
+          pg_dump --version
+          pg_restore --version
+
+      - name: Install Tortoise backup dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[postgres,backups]"
+
+      - name: Verify TORTOISE_RECORD_BACKUP_DSN (read-only)
+        if: inputs.mode == 'verify-dsn'
+        env:
+          TORTOISE_RECORD_BACKUP_DSN: ${{ secrets.TORTOISE_RECORD_BACKUP_DSN }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import sys
+          from urllib.parse import urlsplit
+
+          import psycopg2
+
+          from tortoise.record_backup import (
+              RecordBackupUnavailable,
+              require_bypassing_role,
+              require_direct_dsn,
+          )
+
+          dsn = (os.environ.get("TORTOISE_RECORD_BACKUP_DSN") or "").strip()
+          if not dsn:
+              print(json.dumps({"ok": False, "stage": "env", "reason": "TORTOISE_RECORD_BACKUP_DSN is empty"}))
+              sys.exit(1)
+
+          try:
+              parts = urlsplit(dsn)
+              host = parts.hostname or ""
+              port = parts.port or 5432
+              require_direct_dsn(dsn, label="record")
+          except RecordBackupUnavailable as exc:
+              print(json.dumps({"ok": False, "stage": "require_direct_dsn", "error": type(exc).__name__, "reason": str(exc)[:300]}))
+              sys.exit(1)
+          except ValueError as exc:
+              print(json.dumps({"ok": False, "stage": "parse_dsn", "error": type(exc).__name__}))
+              sys.exit(1)
+
+          try:
+              role = require_bypassing_role(dsn, label="record")
+          except RecordBackupUnavailable as exc:
+              msg = str(exc)
+              if dsn in msg:
+                  msg = msg.replace(dsn, "<redacted>")
+              if parts.password and parts.password in msg:
+                  msg = msg.replace(parts.password, "<redacted>")
+              print(json.dumps({"ok": False, "stage": "require_bypassing_role", "host": host, "port": port, "error": type(exc).__name__, "reason": msg[:300]}))
+              sys.exit(1)
+          except Exception as exc:
+              msg = str(exc)
+              if parts.password and parts.password in msg:
+                  msg = msg.replace(parts.password, "<redacted>")
+              print(json.dumps({"ok": False, "stage": "connect", "host": host, "port": port, "error": type(exc).__name__, "reason": msg[:300]}))
+              sys.exit(1)
+
+          try:
+              conn = psycopg2.connect(dsn, connect_timeout=20)
+              conn.set_session(readonly=True, autocommit=True)
+              try:
+                  with conn.cursor() as cur:
+                      cur.execute("SELECT version(), current_user, (SELECT count(*) FROM public.point)")
+                      pg_version, current_user, point_count = cur.fetchone()
+              finally:
+                  conn.close()
+          except Exception as exc:
+              msg = str(exc)
+              if parts.password and parts.password in msg:
+                  msg = msg.replace(parts.password, "<redacted>")
+              print(json.dumps({"ok": False, "stage": "select", "host": host, "port": port, "role": role, "error": type(exc).__name__, "reason": msg[:300]}))
+              sys.exit(1)
+
+          print(json.dumps({
+              "ok": True,
+              "host": host,
+              "port": port,
+              "role": role,
+              "current_user": current_user,
+              "pg_version": pg_version,
+              "point_count": int(point_count),
+          }))
+          PY
+
+      - name: Run record-backup (backup-only)
+        if: inputs.mode == 'backup'
+        env:
+          TORTOISE_RECORD_BACKUP_DSN: ${{ secrets.TORTOISE_RECORD_BACKUP_DSN }}
+          TORTOISE_BACKUP_KEY: ${{ secrets.TORTOISE_BACKUP_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          python -m tortoise record-backup
+
+      - name: Run record-backup with disposable PostgreSQL 17 restore drill
+        if: inputs.mode == 'backup-and-drill'
+        env:
+          TORTOISE_RECORD_BACKUP_DSN: ${{ secrets.TORTOISE_RECORD_BACKUP_DSN }}
+          TORTOISE_BACKUP_KEY: ${{ secrets.TORTOISE_BACKUP_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          CID="record-drill-pg17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          PG_PW="$(python -c 'import secrets; print(secrets.token_hex(16))')"
+          cleanup() {
+            docker rm -f "$CID" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run -d --name "$CID" \
+            -e "POSTGRES_PASSWORD=$PG_PW" \
+            -e "POSTGRES_DB=record_drill" \
+            -p "127.0.0.1::5432" \
+            pgvector/pgvector:pg17 >/dev/null
+
+          PORT="$(docker port "$CID" 5432/tcp | head -n 1 | awk -F: '{print $NF}')"
+          for _ in $(seq 1 60); do
+            if docker exec "$CID" pg_isready -U postgres -d record_drill >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$CID" pg_isready -U postgres -d record_drill >/dev/null
+
+          for mig in supabase/migrations/*.sql; do
+            docker exec -i "$CID" psql -U postgres -d record_drill -v ON_ERROR_STOP=1 < "$mig" >/dev/null
+          done
+
+          export TORTOISE_RECORD_SCRATCH_DSN="postgresql://postgres:${PG_PW}@127.0.0.1:${PORT}/record_drill"
+          python -m tortoise record-backup --reset-scratch
