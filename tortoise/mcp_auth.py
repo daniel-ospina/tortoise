@@ -2017,6 +2017,13 @@ def invalidate_auth_cache(
     return ep
 
 
+async def _offload_ep_visibility(fn):
+    """Run one ep_visibility resolver computation on the bounded auth worker."""
+    from tortoise.monitoring import run_control_plane_call
+    return await run_control_plane_call(
+        fn, op="ep_visibility.resolve", pool="auth")
+
+
 class OrgResolutionMiddleware(BaseHTTPMiddleware):
     """Bearer token → org_id ContextVar. 401 pre-tool-leak (D3, D17).
 
@@ -2695,6 +2702,7 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
         # request boundary via the policy-agnostic process-level resolver hook.
         from tortoise.ep_visibility import (
             _request_ep_visibility_frame,
+            _resolve_request_visible_ids_offload,
             get_ep_visibility_resolver,
         )
         if get_ep_visibility_resolver() is not None:
@@ -2714,12 +2722,17 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
                 "headers": {k.lower(): v for k, v in request.headers.items()},
                 "state": request.state,
             }
+            _ep_vis_resolved = await _resolve_request_visible_ids_offload(
+                _ep_vis_ctx, _offload_ep_visibility
+            )
             with (
                 tenant_scope,
                 recording_scope,
                 capture_consent_scope,
                 org_row_read_memo(),
-                _request_ep_visibility_frame(_ep_vis_ctx),
+                _request_ep_visibility_frame(
+                    _ep_vis_ctx, pre_resolved=_ep_vis_resolved
+                ),
             ):
                 return await call_next(request)
         with (

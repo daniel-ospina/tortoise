@@ -172,6 +172,10 @@ VisibilityResolver = Callable[[Mapping[str, Any]], AbstractSet[str] | None]
 _VISIBILITY_RESOLVER_LOCK = threading.Lock()
 _VISIBILITY_RESOLVER: VisibilityResolver | None = None
 
+# Distinguishes an explicitly pre-resolved ``None`` (unfiltered caller) from
+# "not provided — invoke the resolver synchronously" (#17013).
+_UNSET = object()
+
 
 def set_ep_visibility_resolver(
     resolver: VisibilityResolver | None,
@@ -247,6 +251,46 @@ def resolve_request_visible_ids(
         return frozenset()
 
 
+async def _resolve_request_visible_ids_offload(
+    context: Mapping[str, Any],
+    offload,
+) -> frozenset[str] | None:
+    """Resolve *context*'s visible IDs through *offload* with fail-closed errors.
+
+    ``_merge_request_context`` and the resolver run inside a COPY of the
+    submitting context on the caller's bounded worker pool; the returned value
+    is bound onto the request task's ContextVars by the caller after the await
+    (#17013 — ContextVar writes in a worker never reach the request task).
+    Any offload failure (saturation, timeout, context-copy failure) fails
+    closed to ``frozenset()`` — never open to ``None`` and never a raise.
+    """
+    from tortoise.monitoring import confine_context
+
+    frame = _REQUEST_VISIBILITY_FRAME.get()
+
+    def _compute() -> tuple[frozenset[str] | None]:
+        effective_context = _merge_request_context(frame, context)
+        return (resolve_request_visible_ids(effective_context),)
+
+    try:
+        outcome = await offload(confine_context(_compute))
+    except Exception:
+        logger.warning(
+            "ep_visibility resolver offload failed; failing closed to empty visible set",
+            exc_info=True,
+        )
+        return frozenset()
+    if isinstance(outcome, tuple) and len(outcome) == 1:
+        resolved = outcome[0]
+        if resolved is None or isinstance(resolved, frozenset):
+            return resolved
+    logger.warning(
+        "ep_visibility offload returned no result (%s); failing closed to empty visible set",
+        type(outcome).__name__,
+    )
+    return frozenset()
+
+
 def _narrow_visibility(
     ceiling: frozenset[str] | None,
     resolved: frozenset[str] | None,
@@ -302,18 +346,28 @@ def _merge_request_context(
 
 
 @contextmanager
-def bind_request_ep_visibility(context: Mapping[str, Any]):
+def bind_request_ep_visibility(
+    context: Mapping[str, Any],
+    *,
+    pre_resolved: object = _UNSET,
+):
     """Bind request caller visibility from the registered resolver for a read boundary.
 
     Never widens an already-active ambient :func:`ep_visibility_scope`:
     - ambient active + resolver returns a set → binds ``ambient & resolved``
     - ambient active + resolver returns ``None`` → keeps ``ambient``
     - no ambient scope → binds ``resolve_request_visible_ids(context)``
+
+    Pass ``pre_resolved`` (including an explicit ``None``) to bind a value
+    already computed off the event loop without invoking the resolver here.
     """
     ambient = current_ep_visibility_scope()
-    frame = _REQUEST_VISIBILITY_FRAME.get()
-    effective_context = _merge_request_context(frame, context)
-    resolved = resolve_request_visible_ids(effective_context)
+    if pre_resolved is _UNSET:
+        frame = _REQUEST_VISIBILITY_FRAME.get()
+        effective_context = _merge_request_context(frame, context)
+        resolved = resolve_request_visible_ids(effective_context)
+    else:
+        resolved = pre_resolved
     bound = _narrow_visibility(ambient, resolved)
     with ep_visibility_scope(bound):
         yield bound
@@ -322,6 +376,8 @@ def bind_request_ep_visibility(context: Mapping[str, Any]):
 @contextmanager
 def _request_ep_visibility_frame(
     initial_context: Mapping[str, Any] | None = None,
+    *,
+    pre_resolved: object = _UNSET,
 ):
     """Wrap an HTTP/MCP request so outer visibility is preserved and reset on exit.
 
@@ -336,7 +392,9 @@ def _request_ep_visibility_frame(
     base_meta = _extract_request_metadata(initial_context)
     initial_authed = bool(initial_context and initial_context.get("authenticated"))
     if initial_context is not None:
-        with bind_request_ep_visibility(initial_context) as bound:
+        with bind_request_ep_visibility(
+            initial_context, pre_resolved=pre_resolved
+        ) as bound:
             frame_token = _REQUEST_VISIBILITY_FRAME.set(
                 _RequestVisibilityFrame(
                     outer_visible_ids=outer,
@@ -367,6 +425,8 @@ def _request_ep_visibility_frame(
 
 def _resolve_authenticated_ep_visibility(
     context: Mapping[str, Any],
+    *,
+    pre_resolved: object = _UNSET,
 ) -> frozenset[str] | None:
     """Compute post-auth caller visibility without mutating ``_CURRENT_VISIBLE_IDS``.
 
@@ -386,11 +446,14 @@ def _resolve_authenticated_ep_visibility(
       authenticated or route-sensitive scope.
     """
     current = current_ep_visibility_scope()
-    if _VISIBILITY_RESOLVER is None:
+    if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
         return current
     frame = _REQUEST_VISIBILITY_FRAME.get()
-    effective_context = _merge_request_context(frame, context)
-    resolved = resolve_request_visible_ids(effective_context)
+    if pre_resolved is _UNSET:
+        effective_context = _merge_request_context(frame, context)
+        resolved = resolve_request_visible_ids(effective_context)
+    else:
+        resolved = pre_resolved
     if frame is not None and not frame.authenticated_bound:
         if current == frame.pre_auth_visible_ids:
             ceiling = frame.outer_visible_ids
@@ -406,6 +469,8 @@ def _resolve_authenticated_ep_visibility(
 
 def _rebind_authenticated_ep_visibility(
     context: Mapping[str, Any],
+    *,
+    pre_resolved: object = _UNSET,
 ) -> frozenset[str] | None:
     """Bind post-auth caller visibility on the active request context.
 
@@ -414,10 +479,12 @@ def _rebind_authenticated_ep_visibility(
     metadata on the frame, marks the frame authenticated so subsequent re-binds
     can only narrow (never widen), and resets both ContextVars on request exit.
     """
-    if _VISIBILITY_RESOLVER is None:
+    if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
         return current_ep_visibility_scope()
     frame = _REQUEST_VISIBILITY_FRAME.get()
-    bound = _resolve_authenticated_ep_visibility(context)
+    bound = _resolve_authenticated_ep_visibility(
+        context, pre_resolved=pre_resolved
+    )
     _CURRENT_VISIBLE_IDS.set(bound)
     if frame is not None:
         updated_meta = {
@@ -436,7 +503,11 @@ def _rebind_authenticated_ep_visibility(
 
 
 @contextmanager
-def _switch_graph_ep_visibility(context: Mapping[str, Any]):
+def _switch_graph_ep_visibility(
+    context: Mapping[str, Any],
+    *,
+    pre_resolved: object = _UNSET,
+):
     """Rebind caller visibility for an authorized per-call MCP graph switch (#16596).
 
     Unlike :func:`bind_request_ep_visibility` and
@@ -464,12 +535,15 @@ def _switch_graph_ep_visibility(context: Mapping[str, Any]):
        inside the switched call remain strictly monotonic, then restores both
        ContextVars in ``finally:``.
     """
-    if _VISIBILITY_RESOLVER is None:
+    if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
         yield current_ep_visibility_scope()
         return
     frame = _REQUEST_VISIBILITY_FRAME.get()
-    effective_context = _merge_request_context(frame, context)
-    resolved = resolve_request_visible_ids(effective_context)
+    if pre_resolved is _UNSET:
+        effective_context = _merge_request_context(frame, context)
+        resolved = resolve_request_visible_ids(effective_context)
+    else:
+        resolved = pre_resolved
     if frame is not None:
         ceiling = frame.outer_visible_ids
         updated_meta = {
