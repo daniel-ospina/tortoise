@@ -275,6 +275,40 @@ test('graph-scoped segment and value-proposition writes carry graph_id to the se
 })
 
 
+test('default-map segment and value-proposition writes link to the product when an anchor is available', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return { ok: true, status: 200, json: async () => ({ to_id: 'new-obj-1' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-1', status: 'live' }) }
+  }
+  const segment = await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(segment.id, 'new-obj-1')
+  assert.equal(calls[0].url, '/api/v1/relations/link?org_id=org_1')
+  const segmentBody = JSON.parse(calls[0].init.body)
+  assert.equal(segmentBody.from_id, 'prod-1')
+  assert.equal(segmentBody.predicate, 'targets')
+  assert.equal(segmentBody.graph_id, null)
+  assert.equal(calls[1].url, '/api/v1/sense-making/entities/new-obj-1/promote?org_id=org_1')
+
+  await confirmValueProposition({
+    proposal: { id: '', text: 'A calmer way.' },
+    text: 'A calmer way.',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(calls[2].url, '/api/v1/relations/link?org_id=org_1')
+  assert.equal(JSON.parse(calls[2].init.body).predicate, 'realises')
+})
+
 test('graph-scoped writes without an anchor refuse instead of using the default map', async () => {
   const calls = []
   const fetchImpl = async (url, init) => {

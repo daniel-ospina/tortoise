@@ -402,6 +402,11 @@ def test_snapshot_read_failure_skips_pruning(monkeypatch, tmp_path):
         assert int(g.ro_query(
             "MATCH (n {id: $id}) RETURN count(n)", params={"id": existing["id"]}
         ).result_set[0][0]) == 1
+        # The newly extracted segment must also survive when the snapshot read
+        # fails: pruning cannot decide what is new without it.
+        assert int(g.ro_query(
+            "MATCH (n:Object {name: 'Operations teams'}) RETURN count(n)"
+        ).result_set[0][0]) == 1
     finally:
         sdk.close()
 
@@ -444,6 +449,11 @@ def test_route_per_page_call_shape_reuses_org_and_only_homepage_proposes(
         second = seed.ingest_crawled_pages(sdk, secondary)
         assert second["anchors"]["website"]["id"] == first["anchors"]["website"]["id"]
         assert second["proposals"]["value_proposition"]["id"] == first["proposals"]["value_proposition"]["id"]
+        # Without the first page's draft, a secondary page must not mint a new
+        # value-proposition proposal (allow_new_proposal guard).
+        sdk.delete_knowledge(first["proposals"]["value_proposition"]["id"])
+        third = seed.ingest_crawled_pages(sdk, secondary)
+        assert third["proposals"]["value_proposition"] is None
         g = sdk._get_proj().g
         assert int(g.ro_query(
             "MATCH (s:Source)-[:references]->(o:Object {objectKind: 'marketing:channel'}) "

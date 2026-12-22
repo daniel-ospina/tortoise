@@ -175,7 +175,8 @@ describe('WebsiteSeedStep', () => {
       .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp', status: 'completed', result: preview }, 200))
       .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1' }, 200))
       .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1', status: 'live' }, 200))
-      .mockResolvedValueOnce(jsonResponse({ id: 'seg-1' }, 200))
+      .mockResolvedValueOnce(jsonResponse({ to_id: 'seg-1' }, 200))
+      .mockResolvedValueOnce(jsonResponse({ entity_id: 'seg-1', status: 'live' }, 200))
       .mockResolvedValueOnce(jsonResponse({ goal_id: 'goal-1' }, 200))
     render(<WebsiteSeedStep orgId="org-1" fetchImpl={fetchMock} pollIntervalMs={0} />)
     fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'https://acme.com' } })
@@ -203,14 +204,20 @@ describe('WebsiteSeedStep', () => {
     fireEvent.change(screen.getByLabelText('First goal'), { target: { value: 'Launch the workspace' } })
     fireEvent.click(screen.getByRole('button', { name: /Add to my map/i }))
     await waitFor(() => expect(screen.getByText('Saved to your map.')).toBeTruthy())
-    expect(fetchMock.mock.calls[4][0]).toContain('/api/v1/objects')
+    expect(fetchMock.mock.calls[4][0]).toContain('/api/v1/relations/link')
     expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual({
-      name: 'Operations teams',
-      objectKind: 'product-strategy:customerSegment',
-      status: 'live',
+      from_id: 'prod-1',
+      predicate: 'targets',
+      draft_target: {
+        layer: 'Object',
+        kind: 'product-strategy:customerSegment',
+        title: 'Operations teams',
+      },
+      graph_id: null,
     })
-    expect(fetchMock.mock.calls[5][0]).toContain('/api/v1/sense-making/goals')
-    expect(JSON.parse(fetchMock.mock.calls[5][1].body)).toEqual({ title: 'Launch the workspace' })
+    expect(fetchMock.mock.calls[5][0]).toContain('/api/v1/sense-making/entities/seg-1/promote')
+    expect(fetchMock.mock.calls[6][0]).toContain('/api/v1/sense-making/goals')
+    expect(JSON.parse(fetchMock.mock.calls[6][1].body)).toEqual({ title: 'Launch the workspace' })
   })
 
   test('Skip (don\'t add) dismisses the Value Proposition card but keeps the direct prompt', async () => {

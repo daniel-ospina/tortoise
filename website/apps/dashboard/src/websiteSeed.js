@@ -276,10 +276,7 @@ export async function confirmValueProposition({
     return { id, text: value, status: 'live' }
   }
   const linkFromId = String(fromId || productId || '').trim()
-  if (hasGraphScope(graphId)) {
-    if (!linkFromId) {
-      throw new Error('Refresh the map and try again.')
-    }
+  if (linkFromId) {
     return createLinkedDraftObject({
       value,
       kind: VALUE_PROPOSITION_KIND,
@@ -291,6 +288,9 @@ export async function confirmValueProposition({
       baseUrl,
       signal,
     })
+  }
+  if (hasGraphScope(graphId)) {
+    throw new Error('Refresh the map and try again.')
   }
   return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, baseUrl }), {
     method: 'POST',
@@ -330,10 +330,7 @@ export async function addCustomerSegment({
   const value = String(name ?? '').trim()
   if (!value) return null
   const linkFromId = String(fromId || productId || '').trim()
-  if (hasGraphScope(graphId)) {
-    if (!linkFromId) {
-      throw new Error('Refresh the map and try again.')
-    }
+  if (linkFromId) {
     return createLinkedDraftObject({
       value,
       kind: CUSTOMER_SEGMENT_KIND,
@@ -345,6 +342,9 @@ export async function addCustomerSegment({
       baseUrl,
       signal,
     })
+  }
+  if (hasGraphScope(graphId)) {
+    throw new Error('Refresh the map and try again.')
   }
   return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, baseUrl }), {
     method: 'POST',
