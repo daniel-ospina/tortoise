@@ -195,13 +195,14 @@ export const onRequest: PagesFunction<ProxyEnv> = async (ctx) => {
   if (upstreamRes.status >= 500 || upstreamRes.status === 429) {
     // The workspace displays detail verbatim. Keep gateway pages out of it,
     // including markup served without an HTML content type.
-    const isHtml = upstreamRes.headers.get("content-type")?.toLowerCase().includes("text/html");
-    const detail = isHtml ? "" : await upstreamRes.text().catch(() => "");
+    const mediaType = upstreamRes.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    const diagnostic = mediaType === "text/plain" || mediaType === "application/json" || mediaType?.endsWith("+json");
+    const detail = diagnostic ? await upstreamRes.text().catch(() => "") : "";
     return json(
       {
         error: "upstream_unavailable",
         upstream_status: upstreamRes.status,
-        detail: isHtml || detail.trimStart().startsWith("<")
+        detail: !detail.trim() || detail.trimStart().startsWith("<")
           ? "The service is temporarily unavailable. Please try again shortly."
           : detail.slice(0, 200),
       },
