@@ -228,3 +228,46 @@ test('Value Proposition proposal helpers confirm, promote, and skip the draft', 
   await addFirstGoal({ title: 'Launch the workspace', orgId: 'org_1', fetchImpl })
   assert.deepEqual(JSON.parse(calls[4].init.body), { title: 'Launch the workspace' })
 })
+
+
+test('graph-scoped segment and value-proposition writes carry graph_id to the selected map', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return { ok: true, status: 200, json: async () => ({ to_id: 'new-obj-1' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-1', status: 'live' }) }
+  }
+  const segment = await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    graphId: 'graph-2',
+    fetchImpl,
+  })
+  assert.equal(segment.id, 'new-obj-1')
+  assert.equal(calls[0].url, '/api/v1/sense-making/relations/link?org_id=org_1&graph_id=graph-2')
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    from_id: 'prod-1',
+    predicate: 'related',
+    draft_target: {
+      layer: 'Object',
+      kind: 'product-strategy:customerSegment',
+      title: 'Operations teams',
+    },
+    graph_id: 'graph-2',
+  })
+  assert.equal(calls[1].url, '/api/v1/sense-making/entities/new-obj-1/promote?org_id=org_1&graph_id=graph-2')
+
+  await confirmValueProposition({
+    proposal: { id: '', text: 'A calmer way to start.' },
+    text: 'A calmer way to start.',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    graphId: 'graph-2',
+    fetchImpl,
+  })
+  assert.equal(calls[2].url, '/api/v1/sense-making/relations/link?org_id=org_1&graph_id=graph-2')
+  assert.equal(JSON.parse(calls[2].init.body).draft_target.kind, 'product-strategy:valueProposition')
+})

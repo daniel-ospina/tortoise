@@ -235,3 +235,166 @@ def test_value_proposition_quote_is_verbatim_from_homepage_text():
     assert proposal is not None
     assert proposal["quote"] in text
     assert proposal["quote"] == "Acme Tools helps operations teams fix Slow handoffs with one Shared workspace."
+
+
+def test_org_id_namespace_is_used_for_created_anchor_and_reused_on_reseed(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "org.db"),
+        event_log_path=str(tmp_path / "org.jsonl"),
+        namespace="org-9",
+    )
+    try:
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        g = sdk._get_proj().g
+        org_rows = g.ro_query(
+            "MATCH (s:Subject {subjectKind: 'organization'}) RETURN s.id, s.org_id"
+        ).result_set
+        assert len(org_rows) == 1
+        assert org_rows[0][1] == "org-9"
+        assert result["anchors"]["organization"]["id"] == org_rows[0][0]
+    finally:
+        sdk.close()
+
+
+def test_identity_mismatch_does_not_adopt_another_org_or_person(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "ident.db"),
+        event_log_path=str(tmp_path / "ident.jsonl"),
+        namespace="org-target",
+    )
+    try:
+        other_org = sdk.create_entity(
+            "subject", "Other Org", subjectKind="organization", org_id="org-other"
+        )["node"]
+        other_person = sdk.create_entity(
+            "subject", "Other Person", subjectKind="naturalPerson", user_id="user-other"
+        )["node"]
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            user_id="user-target",
+        )
+        org_id = result["anchors"]["organization"]["id"]
+        assert org_id != other_org["id"]
+        assert result["anchors"]["person"] is None
+        g = sdk._get_proj().g
+        rows = g.ro_query(
+            "MATCH (p:Subject)-[:memberOf]->(o:Subject) "
+            "RETURN coalesce(p.id, p.eventId), coalesce(o.id, o.eventId)"
+        ).result_set
+        assert all(p != other_person["id"] for p, _ in rows)
+    finally:
+        sdk.close()
+
+
+def test_reseed_preserves_preexisting_products_and_segments_and_visibility(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "preserve.db"),
+        event_log_path=str(tmp_path / "preserve.jsonl"),
+    )
+    try:
+        first = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        g = sdk._get_proj().g
+        legacy = sdk.create_entity(
+            "object",
+            "Legacy Product",
+            objectKind="product-strategy:product",
+            source={"url": "https://example.com/", "sourceKind": "website"},
+        )["node"]
+        segment = sdk.create_entity(
+            "object",
+            "Curated Segment",
+            objectKind="product-strategy:customerSegment",
+            source={"url": "https://example.com/", "sourceKind": "website"},
+        )["node"]
+        again = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        assert again["proposals"]["value_proposition"]["id"] == first["proposals"]["value_proposition"]["id"]
+        assert int(g.ro_query(
+            "MATCH (n {id: $id}) RETURN count(n)", params={"id": legacy["id"]}
+        ).result_set[0][0]) == 1
+        assert int(g.ro_query(
+            "MATCH (n {id: $id}) RETURN count(n)", params={"id": segment["id"]}
+        ).result_set[0][0]) == 1
+
+        class _Policy:
+            allowed_ids = frozenset({first["proposals"]["product"]["id"]})
+
+            def allows_node(self, entity_id):
+                return entity_id in self.allowed_ids
+
+        filtered = seed.filter_preview_for_visibility(first, _Policy())
+        assert filtered["anchors"]["website"] is None
+        assert filtered["proposals"]["value_proposition"] is None
+        assert filtered["proposals"]["product"]["id"] == first["proposals"]["product"]["id"]
+    finally:
+        sdk.close()
+
+
+def test_snapshot_read_failure_skips_pruning(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "snapshot.db"),
+        event_log_path=str(tmp_path / "snapshot.jsonl"),
+    )
+    try:
+        existing = sdk.create_entity(
+            "object", "Existing Segment", objectKind="product-strategy:customerSegment"
+        )["node"]
+        monkeypatch.setattr(seed, "_all_entity_ids", lambda _sdk: None)
+        seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        g = sdk._get_proj().g
+        assert int(g.ro_query(
+            "MATCH (n {id: $id}) RETURN count(n)", params={"id": existing["id"]}
+        ).result_set[0][0]) == 1
+    finally:
+        sdk.close()

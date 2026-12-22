@@ -235,7 +235,7 @@ describe('WebsiteSeedStep', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Value proposition')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Skip (don\'t add)' }))
-    expect(screen.queryByLabelText('Value proposition')).toBeNull()
+    await waitFor(() => expect(screen.queryByLabelText('Value proposition')).toBeNull())
     expect(screen.getByLabelText('Customer segment')).toBeTruthy()
     expect(fetchMock.mock.calls[2][0]).toContain('/api/v1/sense-making/entities/vp-2/retract')
   })

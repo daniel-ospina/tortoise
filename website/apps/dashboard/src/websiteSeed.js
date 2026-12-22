@@ -167,6 +167,29 @@ function apiUrl(path, { orgId = '', graphId = null, baseUrl = '/api' } = {}) {
   return `${baseUrl}${path}${qs ? `?${qs}` : ''}`
 }
 
+const WRITE_ERROR_COPY = Object.freeze({
+  forbidden: 'You do not have permission to make that change.',
+  busy: 'The service is busy right now. Try again in a moment.',
+  quota_exceeded: 'Your Organization has reached its map limit. Try again later.',
+})
+
+function writeErrorMessage(data, status) {
+  const code = data && typeof data === 'object' ? data.code || data.detail?.code : null
+  if (code && WRITE_ERROR_COPY[code]) return WRITE_ERROR_COPY[code]
+  const detail = data && typeof data === 'object' ? data.detail : null
+  if (detail && typeof detail === 'object' && typeof detail.message === 'string' && detail.message.trim()) {
+    return detail.message.trim()
+  }
+  if (typeof detail === 'string' && detail.trim() && !detail.includes('upstream_unavailable')) {
+    return detail.trim()
+  }
+  if (status === 401 || status === 403) return WRITE_ERROR_COPY.forbidden
+  if (status === 429) return WRITE_ERROR_COPY.busy
+  if (status === 404) return 'We could not find that item anymore.'
+  if (status >= 500) return 'Something went wrong while saving. Try again.'
+  return 'Could not save that change. Try again.'
+}
+
 async function writeApi(fetchImpl, url, { method = 'POST', body = undefined, signal } = {}) {
   const doFetch = fetchImpl || globalThis.fetch.bind(globalThis)
   const headers = {}
@@ -177,13 +200,62 @@ async function writeApi(fetchImpl, url, { method = 'POST', body = undefined, sig
   }
   const res = await doFetch(url, init)
   const data = await readJson(res)
-  if (!res.ok) throw seedError(data, res.status)
+  if (!res.ok) {
+    const err = new Error(writeErrorMessage(data, res.status))
+    err.status = res.status
+    err.code = data?.code || data?.detail?.code || null
+    throw err
+  }
   return data
+}
+
+async function createLinkedDraftObject({
+  value,
+  kind,
+  fromId,
+  orgId,
+  graphId,
+  fetchImpl,
+  baseUrl,
+  signal,
+}) {
+  const linked = await writeApi(
+    fetchImpl,
+    apiUrl('/v1/sense-making/relations/link', { orgId, graphId, baseUrl }),
+    {
+      method: 'POST',
+      body: {
+        from_id: fromId,
+        predicate: 'related',
+        draft_target: { layer: 'Object', kind, title: value },
+        graph_id: graphId,
+      },
+      signal,
+    },
+  )
+  const targetId = String(linked?.to_id || '').trim()
+  if (targetId) {
+    await writeApi(
+      fetchImpl,
+      apiUrl(`/v1/sense-making/entities/${encodeURIComponent(targetId)}/promote`, {
+        orgId,
+        graphId,
+        baseUrl,
+      }),
+      { method: 'POST', body: {}, signal },
+    )
+  }
+  return { ...linked, id: targetId || linked?.id || '' }
+}
+
+function hasGraphScope(graphId) {
+  return Boolean(graphId && String(graphId).trim() && graphId !== 'default')
 }
 
 export async function confirmValueProposition({
   proposal,
   text,
+  productId = '',
   orgId = '',
   graphId = null,
   fetchImpl = null,
@@ -206,7 +278,19 @@ export async function confirmValueProposition({
     )
     return { id, text: value, status: 'live' }
   }
-  return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, graphId, baseUrl }), {
+  if (hasGraphScope(graphId) && String(productId || '').trim()) {
+    return createLinkedDraftObject({
+      value,
+      kind: VALUE_PROPOSITION_KIND,
+      fromId: String(productId).trim(),
+      orgId,
+      graphId,
+      fetchImpl,
+      baseUrl,
+      signal,
+    })
+  }
+  return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, baseUrl }), {
     method: 'POST',
     body: { name: value, objectKind: VALUE_PROPOSITION_KIND, status: 'live' },
     signal,
@@ -233,6 +317,7 @@ export async function skipValueProposition({
 
 export async function addCustomerSegment({
   name,
+  productId = '',
   orgId = '',
   graphId = null,
   fetchImpl = null,
@@ -241,7 +326,19 @@ export async function addCustomerSegment({
 } = {}) {
   const value = String(name ?? '').trim()
   if (!value) return null
-  return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, graphId, baseUrl }), {
+  if (hasGraphScope(graphId) && String(productId || '').trim()) {
+    return createLinkedDraftObject({
+      value,
+      kind: CUSTOMER_SEGMENT_KIND,
+      fromId: String(productId).trim(),
+      orgId,
+      graphId,
+      fetchImpl,
+      baseUrl,
+      signal,
+    })
+  }
+  return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, baseUrl }), {
     method: 'POST',
     body: { name: value, objectKind: CUSTOMER_SEGMENT_KIND, status: 'live' },
     signal,

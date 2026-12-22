@@ -610,6 +610,20 @@ def _site_hostname(url: str) -> str:
         return ""
 
 
+def _sdk_org_id(sdk: Any) -> str | None:
+    """Best-effort org id from the SDK's tenancy binding (hosted default)."""
+    namespace = getattr(sdk, "_namespace", None)
+    if isinstance(namespace, str) and namespace.strip():
+        return namespace.strip()
+    graph_name = getattr(sdk, "_graph_name", None)
+    if isinstance(graph_name, str) and graph_name.startswith("org_"):
+        tail = graph_name[4:]
+        name = tail.split("_g_", 1)[0].strip()
+        if name:
+            return name
+    return None
+
+
 def _clean_site_title(title: str | None, hostname: str) -> str:
     text = re.sub(r"\s+", " ", str(title or "")).strip()
     if not text:
@@ -658,8 +672,7 @@ def _ensure_identity_anchors(
     ]
     if org_id:
         matching = [pair for pair in orgs if pair[1].get("org_id") == org_id]
-        if matching:
-            orgs = matching
+        orgs = matching
     if orgs:
         orgs.sort(key=lambda pair: pair[0])
         org_node_id, org_props = orgs[0]
@@ -707,7 +720,8 @@ def _ensure_identity_anchors(
             if pair[1].get("email") == person_email:
                 person_match = pair
                 break
-    if person_match is None and len(persons) == 1:
+    identifying = bool(ref_user or person_email or (user_name or "").strip())
+    if person_match is None and not identifying and len(persons) == 1:
         person_match = persons[0]
 
     person_info = None
@@ -887,7 +901,7 @@ def _delete_entity_quietly(sdk: Any, entity_id: str) -> None:
         sdk.delete_knowledge(entity_id)
 
 
-def _excluded_entity_ids(sdk: Any) -> set[str]:
+def _all_entity_ids(sdk: Any) -> set[str] | None:
     try:
         rows = _read_rows(
             sdk,
@@ -895,21 +909,31 @@ def _excluded_entity_ids(sdk: Any) -> set[str]:
             "RETURN coalesce(n.id, n.eventId), properties(n)",
         )
     except Exception:
-        return set()
+        return None
     found: set[str] = set()
-    for eid, props in rows:
-        if not eid:
-            continue
-        props = dict(props or {})
-        kind = str(props.get("objectKind") or props.get("subjectKind") or "")
-        if _normalize_kind_token(kind) in _AUTO_EXCLUDED_ENTITY_TOKENS:
+    for eid, _props in rows:
+        if eid:
             found.add(str(eid))
     return found
 
 
-def _prune_new_excluded_entities(sdk: Any, preexisting: set[str]) -> None:
-    for eid in _excluded_entity_ids(sdk) - preexisting:
-        _delete_entity_quietly(sdk, eid)
+def _prune_new_excluded_entities(
+    sdk: Any, preexisting: set[str] | None
+) -> None:
+    if preexisting is None:
+        return
+    rows = _read_rows(
+        sdk,
+        "MATCH (n) WHERE (n:Object OR n:Subject) "
+        "RETURN coalesce(n.id, n.eventId), properties(n)",
+    )
+    for eid, props in rows:
+        if not eid or str(eid) in preexisting:
+            continue
+        props = dict(props or {})
+        kind = str(props.get("objectKind") or props.get("subjectKind") or "")
+        if _normalize_kind_token(kind) in _AUTO_EXCLUDED_ENTITY_TOKENS:
+            _delete_entity_quietly(sdk, str(eid))
 
 
 def _ensure_canonical_product(
@@ -919,6 +943,7 @@ def _ensure_canonical_product(
     product_name: str,
     org_id: str,
     products_found: list[tuple[str, str]],
+    preexisting_ids: set[str] | None,
 ) -> str:
     canonical_id = None
     canonical_key = re.sub(r"[^a-z0-9]+", "", product_name.lower())
@@ -937,9 +962,10 @@ def _ensure_canonical_product(
     if org_id and canonical_id:
         with suppress(Exception):
             sdk.link_entities("ownedBy", canonical_id, org_id)
-    for eid, _name in products_found:
-        if eid != canonical_id:
-            _delete_entity_quietly(sdk, eid)
+    if preexisting_ids is not None:
+        for eid, _name in products_found:
+            if eid != canonical_id and eid not in preexisting_ids:
+                _delete_entity_quietly(sdk, eid)
     return canonical_id
 
 
@@ -951,6 +977,7 @@ def _ensure_value_proposition_proposal(
     product_name: str,
     product_id: str,
     origin: str,
+    allow_new_proposal: bool = True,
 ) -> dict[str, str] | None:
     rows = _read_rows(
         sdk,
@@ -982,6 +1009,8 @@ def _ensure_value_proposition_proposal(
             "status": status,
         }
 
+    if not allow_new_proposal:
+        return None
     proposal = _propose_value_proposition(homepage_text, product_name)
     if not proposal:
         return None
@@ -1244,7 +1273,7 @@ def ingest_crawled_pages(
     written_pages = 0
     admit = _admitter(visibility)
     page_entries: list[dict[str, Any]] = []
-    preexisting_excluded = _excluded_entity_ids(sdk)
+    preexisting_entity_ids = _all_entity_ids(sdk)
 
     for fetched, parsed in pages:
         page_url = fetched.url
@@ -1328,7 +1357,7 @@ def ingest_crawled_pages(
         message = warnings[0] if warnings else "Nothing could be read from that website."
         raise OnboardingSeedError(message, code=ERR_FETCH_FAILED, status_code=502)
 
-    _prune_new_excluded_entities(sdk, preexisting_excluded)
+    _prune_new_excluded_entities(sdk, preexisting_entity_ids)
 
     primary_entry = next(
         (
@@ -1348,7 +1377,7 @@ def ingest_crawled_pages(
         homepage_url=primary_url,
         homepage_title=primary_title,
         org_name=org_name,
-        org_id=org_id,
+        org_id=org_id or _sdk_org_id(sdk),
         user_name=user_name,
         user_id=user_id,
         person_email=person_email,
@@ -1381,7 +1410,8 @@ def ingest_crawled_pages(
             if token in _AUTO_EXCLUDED_ENTITY_TOKENS:
                 continue
             if token == "valueproposition":
-                if str(props.get("proposedBy") or "") != "website_seed":
+                is_new = preexisting_entity_ids is not None and str(eid) not in preexisting_entity_ids
+                if is_new and str(props.get("proposedBy") or "") != "website_seed":
                     _delete_entity_quietly(sdk, str(eid))
                 continue
             if str(eid) == str(website_info.get("id") or ""):
@@ -1398,6 +1428,7 @@ def ingest_crawled_pages(
         product_name=product_name,
         org_id=str(org_info.get("id") or ""),
         products_found=products_found,
+        preexisting_ids=preexisting_entity_ids,
     )
     if not any(eid == canonical_product_id for eid, *_ in entity_rows):
         entity_rows.insert(
@@ -1414,6 +1445,11 @@ def ingest_crawled_pages(
             ),
         )
 
+    allow_new_proposal = bool(
+        homepage_url
+        or website_info.get("created")
+        or (urlsplit(primary_url).path or "/") == "/"
+    )
     value_proposition = _ensure_value_proposition_proposal(
         sdk,
         homepage_url=primary_url,
@@ -1421,6 +1457,7 @@ def ingest_crawled_pages(
         product_name=product_name,
         product_id=canonical_product_id,
         origin=origin,
+        allow_new_proposal=allow_new_proposal,
     )
     vp_id = str((value_proposition or {}).get("id") or "")
 
@@ -1439,7 +1476,11 @@ def ingest_crawled_pages(
         token = _normalize_kind_token(kind)
         if token in _AUTO_EXCLUDED_ENTITY_TOKENS:
             continue
-        if token == "product" and eid != canonical_product_id:
+        if (
+            token == "product"
+            and eid != canonical_product_id
+            and not (preexisting_entity_ids and eid in preexisting_entity_ids)
+        ):
             continue
         bucket = classify_entity_bucket(kind)
         counts[bucket] += 1
@@ -1482,6 +1523,37 @@ def ingest_crawled_pages(
     }
 
 
+def _filter_preview_extras(
+    result: dict[str, Any], admit
+) -> dict[str, Any]:
+    updated = dict(result)
+    anchors = result.get("anchors")
+    if isinstance(anchors, dict):
+        filtered_anchors: dict[str, Any] = {}
+        for key, value in anchors.items():
+            if value is None:
+                filtered_anchors[key] = None
+                continue
+            if isinstance(value, dict):
+                anchor_id = str(value.get("id") or "")
+                if anchor_id and not admit(anchor_id):
+                    filtered_anchors[key] = None
+                    continue
+            filtered_anchors[key] = value
+        updated["anchors"] = filtered_anchors
+    proposals = result.get("proposals")
+    if isinstance(proposals, dict):
+        filtered_proposals = dict(proposals)
+        for key in ("product", "value_proposition", "valueProposition"):
+            proposal = filtered_proposals.get(key)
+            if isinstance(proposal, dict):
+                proposal_id = str(proposal.get("id") or "")
+                if proposal_id and not admit(proposal_id):
+                    filtered_proposals[key] = None
+        updated["proposals"] = filtered_proposals
+    return updated
+
+
 def filter_preview_for_visibility(
     result: dict[str, Any] | None,
     visibility: Any,
@@ -1505,16 +1577,18 @@ def filter_preview_for_visibility(
             else:
                 hidden = True
         if not preview_changed and not hidden:
-            return result
+            return _filter_preview_extras(result, admit)
     elif not preview_changed:
-        return result
+        return _filter_preview_extras(result, admit)
     else:
         for row in entities:
             bucket = row.get("bucket")
             if bucket in counts:
                 counts[bucket] += 1
     counts["total_entities"] = sum(counts.values())
-    return {**result, "entities": entities, "counts": counts}
+    return _filter_preview_extras(
+        {**result, "entities": entities, "counts": counts}, admit
+    )
 
 
 def seed_website_spine(

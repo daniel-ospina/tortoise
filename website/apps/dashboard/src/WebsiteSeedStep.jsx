@@ -121,6 +121,7 @@ export function WebsiteSeedStep({
       const saved = await confirmValueProposition({
         proposal: vpProposal,
         text,
+        productId: productProposal?.id || '',
         orgId,
         graphId,
         fetchImpl,
@@ -133,11 +134,17 @@ export function WebsiteSeedStep({
     }
   }
 
-  function skipVp() {
+  async function skipVp() {
     if (!vpProposal || vpState === 'saving') return
+    setVpState('saving')
     setVpError('')
-    setVpState('skipped')
-    skipValueProposition({ proposal: vpProposal, orgId, graphId, fetchImpl }).catch(() => {})
+    try {
+      await skipValueProposition({ proposal: vpProposal, orgId, graphId, fetchImpl })
+      setVpState('skipped')
+    } catch (err) {
+      setVpError(err?.message || 'Could not skip that proposal. Try again.')
+      setVpState('pending')
+    }
   }
 
   async function saveCustomerDetails() {
@@ -148,7 +155,13 @@ export function WebsiteSeedStep({
     setDetailsError('')
     try {
       if (segment) {
-        await addCustomerSegment({ name: segment, orgId, graphId, fetchImpl })
+        await addCustomerSegment({
+          name: segment,
+          productId: productProposal?.id || '',
+          orgId,
+          graphId,
+          fetchImpl,
+        })
       }
       if (goal) {
         await addFirstGoal({ title: goal, orgId, graphId, fetchImpl })
