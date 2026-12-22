@@ -43,10 +43,9 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from time import monotonic as _monotonic
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import Any, ClassVar
 
-from . import derived_embedding
-from .bulk_ops import BULK_DELETE_CHUNK_SIZE
+from . import bulk_ops, derived_embedding
 from .domain_loader import known_kinds, register_kind
 # #9572: the "nothing was named" predicate for the identity doors, ONE home
 # shared with the hosted REST/commit doors and the eval lane (stdlib-only leaf,
@@ -438,9 +437,6 @@ try:
     from .cache_leg import note_tenant_graph as _note_tenant_graph
 except Exception:  # observability never denies a usable graph
     _note_tenant_graph = None
-
-if TYPE_CHECKING:
-    from .bulk_ops import BulkDeleteSelector
 
 # P0 Group 3: register custom kinds for diary + checkpoint
 register_kind("diary")
@@ -31600,7 +31596,7 @@ class TortoiseSDK:
 
     def bulk_delete_knowledge(
         self,
-        selector: BulkDeleteSelector | Mapping[str, Any] | None = None,
+        selector: bulk_ops.BulkDeleteSelector | Mapping[str, Any] | None = None,
         *,
         dry_run: bool,
         ids: Sequence[str] | None = None,
@@ -31608,7 +31604,7 @@ class TortoiseSDK:
         url_prefix: str | None = None,
         batch_id: str | None = None,
         tag: str | None = None,
-        chunk_size: int = BULK_DELETE_CHUNK_SIZE,
+        chunk_size: int = bulk_ops.BULK_DELETE_CHUNK_SIZE,
         maintenance: Callable[[], Any] | None = None,
     ) -> dict[str, Any]:
         """Delete many nodes selected by filters — **SDK-only** (not on MCP).
@@ -31630,8 +31626,6 @@ class TortoiseSDK:
         Source deletes are node-exact and do **not** cascade to extracted Points;
         select those Points explicitly with ``ids``, ``tag``, or ``batch_id``.
         """
-        from .bulk_ops import bulk_delete
-
         filters = {
             "ids": ids,
             "source_url": source_url,
@@ -31645,10 +31639,10 @@ class TortoiseSDK:
                 "bulk_delete_knowledge: pass either selector or individual "
                 "filter keywords, not both"
             )
-        payload: BulkDeleteSelector | Mapping[str, Any] = (
+        payload: bulk_ops.BulkDeleteSelector | Mapping[str, Any] = (
             selector if selector is not None else provided
         )
-        return bulk_delete(
+        return bulk_ops.bulk_delete(
             self,
             payload,
             dry_run=dry_run,
@@ -31688,9 +31682,7 @@ class TortoiseSDK:
         changed-scope confidence refresh after a write that acted on at least one
         Point.
         """
-        from .bulk_ops import bulk_retract
-
-        return bulk_retract(
+        return bulk_ops.bulk_retract(
             self,
             ids,
             corrected_by=corrected_by,
