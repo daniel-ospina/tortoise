@@ -566,7 +566,7 @@ _AUTO_EXCLUDED_ENTITY_TOKENS = frozenset({
 # customers, named customer organizations, or testimonial authors.
 _TEAM_PAGE_SEGMENTS = frozenset({
     "team", "our-team", "about", "about-us", "company", "leadership",
-    "people", "founders", "management", "who-we-are", "our-story", "story",
+    "people", "founders", "management", "who-we-are",
 })
 _GENERIC_TITLE_WORDS = frozenset({
     "home", "welcome", "index", "homepage", "untitled", "page",
@@ -575,6 +575,11 @@ _CUSTOMER_CONTEXT_RE = re.compile(
     r"(?:\b(?:our|happy|existing|current|trusted)\s+customers?\b|"
     r"\bcustomers?\s+(?:say|love|story|stories|testimonial|review|quote|case\s+study)\b|"
     r"\b(?:testimonial|case\s+study|partner\s+story)\b)",
+    re.IGNORECASE,
+)
+_REPORTING_VERB_RE = re.compile(
+    r"\b(?:said|says|told|tells|explains?|explained|shares?|shared|"
+    r"notes?|noted|adds?|added|comments?|commented|according to)\b",
     re.IGNORECASE,
 )
 _TEAM_CUE_RE = re.compile(
@@ -666,12 +671,12 @@ def _looks_like_role(candidate: str) -> bool:
 
 def _line_evidence(
     line: str, person_name: str, host_tokens: set[str]
-) -> tuple[str, bool, bool]:
-    """Return (role, testimonial_quoted, external_affiliation) for one line."""
+) -> tuple[str, bool, bool, bool]:
+    """Return (role, testimonial_quoted, external_affiliation, host_affiliation)."""
     low = line.lower()
     pos = low.find(person_name.lower())
     if pos < 0:
-        return "", False, False
+        return "", False, False, False
     before = line[:pos].rstrip()
     raw_after = line[pos + len(person_name):]
     after = raw_after.strip(" \t,|:;\u2013\u2014-")
@@ -683,6 +688,9 @@ def _line_evidence(
     if re.search(r'["\u201d\u2019\']\s*[\u2014\u2013-]\s*$', before):
         quoted = True
     if re.search(r'["\u201d]', before):
+        quoted = True
+    if _REPORTING_VERB_RE.search(raw_after):
+        # "Name, VP of Operations, said ..." is a customer quote.
         quoted = True
     role = ""
     if after:
@@ -698,6 +706,7 @@ def _line_evidence(
             elif _looks_like_role(candidate):
                 role = candidate[:80]
     external = False
+    host_affiliation = False
     for aff in re.finditer(
         r"(?:,\s*|\bat\s+|\b@\s*)([A-Z][\w.&'\-]*(?:\s+[A-Z][\w.&'\-]*){0,3})",
         raw_after,
@@ -706,25 +715,28 @@ def _line_evidence(
         if _looks_like_role(company):
             continue
         company_words = _company_words(company)
-        if (
-            company_words
-            and not company_words <= _CUSTOMER_ROLE_WORDS
-            and not company_words <= host_tokens
-        ):
+        if not company_words or company_words <= _CUSTOMER_ROLE_WORDS:
+            continue
+        if company_words <= host_tokens:
+            host_affiliation = True
+        else:
             external = True
             break
     if not role:
         match = _ROLE_TITLE_RE.search(line)
         if match and match.start() < pos and _looks_like_role(match.group(0)):
             role = match.group(0).strip()[:80]
-    return role, quoted, external
+    return role, quoted, external, host_affiliation
 
 
-def _line_mentions_host(line: str, host_tokens: set[str]) -> bool:
-    words = {
-        word for word in re.split(r"[^a-z0-9]+", line.lower()) if word
-    }
-    return bool(words & host_tokens)
+def _role_only_line(text: str) -> str:
+    """A standalone title line (team card next line), never a name+comma."""
+    line = str(text or "").strip(" \t,.;|\u2013\u2014-")
+    if not line or "," in line:
+        return ""
+    if _looks_like_role(line):
+        return line[:80]
+    return ""
 
 
 def _host_team_evidence(
@@ -745,15 +757,18 @@ def _host_team_evidence(
         quoted_lines = {
             str(q).strip().lower() for q in (entry.get("quotes") or ()) if str(q).strip()
         }
+        lines = text.splitlines()
         previous = ""
         established = False
-        for line in text.splitlines():
+        for index, line in enumerate(lines):
             stripped = line.strip()
             if not pattern.search(line):
                 if stripped:
                     previous = stripped
                 continue
-            role, quoted, external = _line_evidence(line, name, host_tokens)
+            role, quoted, external, host_affiliation = _line_evidence(
+                line, name, host_tokens
+            )
             in_quote = stripped.lower() in quoted_lines
             previous_quote = bool(
                 role and previous and re.search(r'["\u201d]', previous)
@@ -762,20 +777,28 @@ def _host_team_evidence(
             if external or in_quote:
                 continue
             if team_page:
-                if role:
-                    return True, role, page_url
+                effective_role = role
+                if not effective_role:
+                    for nxt in lines[index + 1:]:
+                        if not nxt.strip():
+                            continue
+                        if nxt.strip().lower() in quoted_lines:
+                            break
+                        effective_role = _role_only_line(nxt)
+                        break
+                if effective_role:
+                    return True, effective_role, page_url
                 if not best[0]:
                     best = (True, "", page_url)
                 continue
             if quoted or previous_quote:
                 continue
             cue = bool(_TEAM_CUE_RE.search(line))
-            host_mention = _line_mentions_host(line, host_tokens)
-            if cue or host_mention:
+            if cue:
                 established = True
-            if role and (established or cue or host_mention):
+            if role and (established or cue or host_affiliation):
                 return True, role, page_url
-            if (cue or host_mention) and not best[0]:
+            if cue and not best[0]:
                 best = (True, "", page_url)
     return best
 

@@ -1185,6 +1185,8 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
          "lifecycle": "created", "note": "Listed on team page"},
         {"name": "Ben Ito", "kind": "core:naturalPerson",
          "lifecycle": "created", "note": "Role stated later"},
+        {"name": "Cleo Park", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team card separate lines"},
     ]))
     homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
     <nav><a href="/team">Team</a></nav>
@@ -1199,6 +1201,8 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
       <li>Sam Lee, Software Engineer</li>
       <li>Ana Ruiz, Customer</li>
     </ul>
+    <h3>Cleo Park</h3>
+    <p>Head of Data</p>
     </body></html>"""
     routes = {
         ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
@@ -1222,7 +1226,7 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
                 "RETURN s.name"
             ).result_set
         }
-        assert {"Jane Doe", "Sam Lee", "Ana Ruiz", "Ben Ito"} <= people
+        assert {"Jane Doe", "Sam Lee", "Ana Ruiz", "Ben Ito", "Cleo Park"} <= people
         sam_roles = {
             row[0]
             for row in g.ro_query(
@@ -1239,6 +1243,14 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
             ).result_set
         }
         assert "Head of Design" in ben_roles
+        cleo_roles = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (p:Subject {name: 'Cleo Park'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+                "RETURN r.name"
+            ).result_set
+        }
+        assert "Head of Data" in cleo_roles
     finally:
         sdk.close()
 
@@ -1258,6 +1270,8 @@ def test_blockquote_and_comma_attributions_and_receipt_scoped_customers(
          "lifecycle": "created", "note": "Role then company attribution"},
         {"name": "Globex Inc", "kind": "core:organization",
          "lifecycle": "created", "note": "Named customer org"},
+        {"name": "Ravi Shah", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Inline customer quote"},
     ]))
     homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
     <nav><a href="/team">Team</a></nav>
@@ -1265,6 +1279,7 @@ def test_blockquote_and_comma_attributions_and_receipt_scoped_customers(
     <blockquote><p>We cut handoff time in half.</p><p>Bob Smith, Head of Ops</p></blockquote>
     <p>Rita Gomez, Globex</p>
     <p>Tom Hale, Head of Ops, Globex</p>
+    <p>Ravi Shah, VP of Operations, said Acme Tools cut handoff time in half.</p>
     </body></html>"""
     team = b"""<!doctype html><html><head><title>Team - Acme Tools</title></head><body>
     <p>&mdash; Jane Doe, CEO</p>
@@ -1295,6 +1310,7 @@ def test_blockquote_and_comma_attributions_and_receipt_scoped_customers(
         assert "Bob Smith" not in people
         assert "Rita Gomez" not in people
         assert "Tom Hale" not in people
+        assert "Ravi Shah" not in people
         orgs = {
             row[0]
             for row in g.ro_query(
