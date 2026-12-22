@@ -6,6 +6,14 @@ const ROOT = '/v1/permissions/'
 const RESTRICTED = 'restricted_exec_hr_finance'
 const presets = { org_open: 'Org Open', team_scoped: 'Team Scoped', [RESTRICTED]: 'Restricted' }
 const kinds = { owner: 'Owner', steward: 'Steward', preset: 'Preset', jit: 'Temporary (JIT)' }
+const isPublicPublishable = s => s?.is_public_queryable === true && s?.preset !== RESTRICTED
+
+function isWrongOrg(orgId, data, rows) {
+  if (!orgId) return false
+  if (data?.org_id && data.org_id !== orgId) return true
+  if (Array.isArray(rows) && rows.some(r => r?.org_id && r.org_id !== orgId)) return true
+  return false
+}
 
 function params(values) {
   const query = new URLSearchParams()
@@ -62,6 +70,8 @@ function Rollout({ config, graphId, graphCount, otherGraphsHaveUntagged, mutate 
   const [space, setSpace] = useState(config.default_space_id || '')
   const [confirmed, setConfirmed] = useState(false)
   const enabled = mode !== 'off'
+  const spaces = config.spaces ?? []
+  const validSpace = spaces.some(s => s.scope_id === space) ? space : ''
   const count = config.unscoped_item_count
   const warn = mode === 'enforce' && (count > 0 || graphCount > 1 || otherGraphsHaveUntagged)
   const needsConfirmation = warn && !(config.enabled && config.mode === 'enforce')
@@ -72,7 +82,7 @@ function Rollout({ config, graphId, graphCount, otherGraphsHaveUntagged, mutate 
   return <form className="card" onSubmit={e => {
     e.preventDefault()
     if (needsConfirmation && !confirmed) return
-    mutate('config', { enabled, mode, default_space_id: space || null, graph_id: graphId }, 'Settings saved.', 'PUT')
+    mutate('config', { enabled, mode, default_space_id: validSpace || null, graph_id: graphId }, 'Settings saved.', 'PUT')
   }}>
     <div className="perm-line">
       <h4>Access rules</h4>
@@ -88,8 +98,8 @@ function Rollout({ config, graphId, graphCount, otherGraphsHaveUntagged, mutate 
           <option value="enforce">Enforce — active</option>
         </select>
       </label>
-      <SpacePicker label="Default space" spaces={config.spaces ?? []} empty="No default"
-        value={space} onChange={e => setSpace(e.target.value)} />
+      <SpacePicker label="Default space" spaces={spaces} empty="No default"
+        value={validSpace} onChange={e => setSpace(e.target.value)} />
       <button disabled={needsConfirmation && !confirmed}>Save settings</button>
     </div>
     {warn && <div className="perm-warning">
@@ -155,7 +165,7 @@ function Spaces({ spaces, mutate }) {
       <div>
         <strong>{s.name}</strong> <code>{s.scope_id}</code>
         <span className="badge">{presets[s.preset] || s.preset}</span>
-        {s.is_public_queryable === true && <span className="badge perm-safe">Public API Safe</span>}
+        {isPublicPublishable(s) && <span className="badge perm-safe">Public API Safe</span>}
         <p className="dim">{s.description}</p>
       </div>
       <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'}</span>
@@ -180,13 +190,16 @@ function ItemList({ api, orgId, spaces, graphId, version }) {
   const [filter, setFilter] = useState('')
   const request = useRead(api, 'items/scopes' + params({ org_id: orgId, graph_id: graphId, scope_id: filter, limit: 100 }), version)
   const items = request.data?.items ?? request.data
+  const wrongOrg = isWrongOrg(orgId, request.data, items)
   return <>
     <SpacePicker label="Filter items" spaces={spaces} empty="All spaces" value={filter}
       onChange={e => setFilter(e.target.value)} />
     <ReadStatus {...request} />
-    {!request.loading && !request.error && (Array.isArray(items)
-      ? (items.length ? items.map(item => <p key={item.item_id}><code>{item.item_id}</code> {item.scope_id || 'Untagged'}</p>)
-        : <p>No items found.</p>) : <p role="alert">Couldn’t read the item list.</p>)}
+    {!request.loading && !request.error && (wrongOrg
+      ? <p role="alert" className="error">Items loaded for another organization. Check the selected organization and reload.</p>
+      : Array.isArray(items)
+        ? (items.length ? items.map(item => <p key={item.item_id}><code>{item.item_id}</code> {item.scope_id || 'Untagged'}</p>)
+          : <p>No items found.</p>) : <p role="alert">Couldn’t read the item list.</p>)}
   </>
 }
 
@@ -205,7 +218,7 @@ function Assignment({ api, orgId, spaces, graphId, version, mutate, graphName })
         result => `Assigned ${result.assigned_count} items. Skipped ${result.skipped_existing} already assigned.`
       )}>Backfill untagged items</button>
     </div>
-    {target?.is_public_queryable && <p className="perm-warning">Public endpoints can read items assigned to this space. Check that they contain no sensitive information.</p>}
+    {isPublicPublishable(target) && <p className="perm-warning">Public endpoints can read items assigned to this space. Check that they contain no sensitive information.</p>}
     <details onToggle={e => setOpen(e.currentTarget.open)}>
       <summary>View and assign individual items</summary>
       {open && <>
@@ -353,7 +366,7 @@ function TestQuery({ api, orgId, slug }) {
 }
 
 function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued }) {
-  const safe = spaces.filter(s => s.is_public_queryable === true && s.preset !== RESTRICTED)
+  const safe = spaces.filter(isPublicPublishable)
   const active = endpoints.filter(ep => !ep.revoked_at)
   const [selected, setSelected] = useState([])
   const allowed = safe.map(s => s.scope_id).filter(id => selected.includes(id))
@@ -428,32 +441,35 @@ function Activity({ api, orgId, version, mutate, audit }) {
     ? 'audit' + params({ org_id: orgId, limit: 50, event_type: filter })
     : 'quarantine' + params({ org_id: orgId, status: 'pending' }), version)
   const rows = audit ? request.data?.events : request.data?.items
+  const wrongOrg = isWrongOrg(orgId, request.data, rows)
   return <>
     {audit && <label>Audit events<select value={filter} onChange={e => setFilter(e.target.value)}>
       <option value="">All events</option>
       {Object.entries(auditTypes).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
     </select></label>}
     <ReadStatus {...request} />
-    {!request.loading && !request.error && (Array.isArray(rows) ? <>
-      {!rows.length && <p>{audit ? 'No matching events.' : 'No pending writes.'}</p>}
-      {rows.map((row, i) => {
-        const id = row.quarantine_id ?? row.id
-        const title = audit ? auditTypes[row.event_type] || row.event_type : row.item_id || id
-        return <div key={audit ? row.event_id ?? i : id ?? i} className="perm-row">
-          <div>
-            <strong>{title}</strong> {row.created_at && new Date(row.created_at).toLocaleString()}
-            <p className="dim">{[row.principal_id, row.scope_id, row.reason].filter(x => typeof x === 'string').join(' · ')}</p>
-            <details><summary>Details</summary><pre>{JSON.stringify(row, null, 2)}</pre></details>
+    {!request.loading && !request.error && (wrongOrg
+      ? <p role="alert" className="error">Activity loaded for another organization. Check the selected organization and reload.</p>
+      : Array.isArray(rows) ? <>
+        {!rows.length && <p>{audit ? 'No matching events.' : 'No pending writes.'}</p>}
+        {rows.map((row, i) => {
+          const id = row.quarantine_id ?? row.id
+          const title = audit ? auditTypes[row.event_type] || row.event_type : row.item_id || id
+          return <div key={audit ? row.event_id ?? i : id ?? i} className="perm-row">
+            <div>
+              <strong>{title}</strong> {row.created_at && new Date(row.created_at).toLocaleString()}
+              <p className="dim">{[row.principal_id, row.scope_id, row.reason].filter(x => typeof x === 'string').join(' · ')}</p>
+              <details><summary>Details</summary><pre>{JSON.stringify(row, null, 2)}</pre></details>
+            </div>
+            {!audit && ['approve', 'reject'].map(decision => <button type="button" key={decision}
+              className={decision === 'approve' ? 'small' : 'ghost small'} disabled={id == null}
+              onClick={() => mutate(`quarantine/${encodeURIComponent(id)}/decision`, { decision },
+                decision === 'approve' ? 'Write approved.' : 'Write rejected.')}>
+              {decision === 'approve' ? 'Approve' : 'Reject'}
+            </button>)}
           </div>
-          {!audit && ['approve', 'reject'].map(decision => <button type="button" key={decision}
-            className={decision === 'approve' ? 'small' : 'ghost small'} disabled={id == null}
-            onClick={() => mutate(`quarantine/${encodeURIComponent(id)}/decision`, { decision },
-              decision === 'approve' ? 'Write approved.' : 'Write rejected.')}>
-            {decision === 'approve' ? 'Approve' : 'Reject'}
-          </button>)}
-        </div>
-      })}
-    </> : <p role="alert">Couldn’t read the activity list.</p>)}
+        })}
+      </> : <p role="alert">Couldn’t read the activity list.</p>)}
   </>
 }
 
@@ -475,7 +491,7 @@ function GraphPermissions({
   const [message, setMessage] = useState('')
   const request = useRead(api, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
   const { data: config, error: failure, loading } = request
-  const wrongOrg = orgId && config?.org_id && orgId !== config.org_id
+  const wrongOrg = isWrongOrg(orgId, config)
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
   const count = config?.unscoped_item_count
   const hasCurrentCount = !loading && !failure && !wrongOrg && config?.entitled && !config?.schema_pending
@@ -610,7 +626,7 @@ function OrganizationPermissions({ graphs, members, orgId, issued, setIssued, ..
   </label> : <span>{graphName}</span>
   return <>
     {currentIssued && <section className="settings-home permissions" aria-label="Issued API key">
-      <KeyReveal issued={currentIssued} dismiss={() => saveIssued(null)} />
+      <KeyReveal key={currentIssued.key_id || currentIssued.api_key} issued={currentIssued} dismiss={() => saveIssued(null)} />
     </section>}
     <GraphPermissions key={graphId} members={members || []} {...props}
       {...{ orgId, graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged, recordUntagged,

@@ -479,3 +479,47 @@ test('approve pending writes and filter audit events', async () => {
     expect(api).toHaveBeenCalledWith(root + 'audit?org_id=org&limit=50&event_type=' + type, expect.anything())
   }
 })
+
+test('restricted space never displays Public API Safe badge and deleted default space submits null', async () => {
+  let spaces = [...config.spaces]
+  const api = await mount((route, body, method) => {
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      spaces = spaces.filter(s => s.scope_id !== 'docs')
+      return null
+    }
+    return undefined
+  }, {}, () => ({ ...config, default_space_id: 'team', spaces }))
+
+  const restrictedRow = screen.getByText('Restricted finance', { selector: 'strong' }).closest('.perm-row')
+  expect(within(restrictedRow).queryByText('Public API Safe')).toBeNull()
+  const docsRow = screen.getByText('Public docs', { selector: 'strong' }).closest('.perm-row')
+  expect(within(docsRow).getByText('Public API Safe')).toBeTruthy()
+
+  change('Default space', 'docs')
+  expect(byLabel('Default space').value).toBe('docs')
+  click('Delete Public docs')
+  click('Confirm delete')
+  await screen.findByText('Public docs removed.')
+  await settle()
+  expect(byLabel('Default space').value).toBe('')
+  await act(async () => { click('Save settings') })
+  expect(api).toHaveBeenCalledWith(root + 'config', {
+    method: 'PUT',
+    body: JSON.stringify({ org_id: 'org', enabled: true, mode: 'shadow', default_space_id: null, graph_id: 'g_docs' }),
+  })
+})
+
+test('secondary quarantine and audit reads reject foreign organization payloads', async () => {
+  const api = await mount(route => {
+    if (route.startsWith('quarantine?')) return { org_id: 'foreign-org', items: [{ id: 'q_foreign', item_id: 'secret_item' }] }
+    if (route.startsWith('audit?')) return { org_id: 'foreign-org', events: [{ event_type: 'policy_denied', reason: 'Foreign secret' }] }
+  })
+  fireEvent.click(screen.getByText(/Quarantine ·/))
+  await screen.findByText(/Activity loaded for another organization/)
+  expect(screen.queryByText('secret_item')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
+
+  fireEvent.click(screen.getByText('Audit log and shadow checks'))
+  expect(screen.queryByText('Foreign secret')).toBeNull()
+  expect(api.mock.calls.some(([url]) => url.includes('decision'))).toBe(false)
+})
