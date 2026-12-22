@@ -102,12 +102,11 @@ function SpacePicker({ spaces, label, empty = 'Choose a space', ...props }) {
   </label>
 }
 
-function Rollout({ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }) {
+function Rollout({ config, spaces = config.spaces ?? [], graphId, graphCount, otherGraphsHaveUntagged, mutate }) {
   const [mode, setMode] = useState(config.enabled ? config.mode : 'off')
   const [space, setSpace] = useState(config.default_space_id || '')
   const [confirmed, setConfirmed] = useState(false)
   const enabled = mode !== 'off'
-  const spaces = config.spaces ?? []
   const validSpace = spaces.some(s => s.scope_id === space) ? space : ''
   if (space !== validSpace) setSpace(validSpace)
   const count = config.unscoped_item_count
@@ -162,16 +161,15 @@ function Remove({ path, name, mutate, action = 'Revoke', onRemoved }) {
     <span>{action} {name}?</span>
     <button type="button" className="ghost small" onClick={() => setConfirm(false)}>Cancel</button>
     <button type="button" className="small" onClick={async () => {
-      if (await mutate(path, undefined, `${name} removed.`, 'DELETE')) {
+      if (await mutate(path, undefined, `${name} removed.`, 'DELETE', onRemoved)) {
         setConfirm(false)
-        onRemoved?.()
       }
     }}>Confirm {action.toLowerCase()}</button>
   </div> : <button type="button" className="ghost small" aria-label={`${action} ${name}`}
     onClick={() => setConfirm(true)}>{action}</button>
 }
 
-function Spaces({ spaces, mutate, setIssued }) {
+function Spaces({ spaces, mutate, setIssued, onSpaceDeleted }) {
   const [preset, setPreset] = useState('team_scoped')
   const [duplicateError, setDuplicateError] = useState('')
   const existingIds = new Set(spaces.map(s => String(s.scope_id || '').trim().toLowerCase()))
@@ -209,6 +207,7 @@ function Spaces({ spaces, mutate, setIssued }) {
       <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'}</span>
       <Remove action="Delete" path={`spaces/${encodeURIComponent(s.scope_id)}`} name={s.name} mutate={mutate}
         onRemoved={() => {
+          onSpaceDeleted?.(s.scope_id)
           setIssued(existing => {
             if (!existing || !Array.isArray(existing.allowed_scope_ids) || !existing.allowed_scope_ids.includes(s.scope_id)) return existing
             const remaining = existing.allowed_scope_ids.filter(id => id !== s.scope_id)
@@ -539,6 +538,12 @@ function GraphPermissions({
   const [message, setMessage] = useState('')
   const request = useRead(api, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
   const { data: config, error: failure, loading } = request
+  const [lastConfig, setLastConfig] = useState(config)
+  const [removedSpaceIds, setRemovedSpaceIds] = useState(() => new Set())
+  if (config !== lastConfig) {
+    setLastConfig(config)
+    if (removedSpaceIds.size) setRemovedSpaceIds(new Set())
+  }
   const wrongOrg = isWrongOrg(orgId, config)
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
   const clearIssued = useEffectEvent(() => setIssued(null))
@@ -575,7 +580,7 @@ function GraphPermissions({
   }
   const busy = loading || pending
 
-  async function mutate(path, body, success, method = 'POST') {
+  async function mutate(path, body, success, method = 'POST', onCommitted) {
     if (busy || failure || wrongOrg || !config?.entitled || config?.schema_pending || !graphId) return false
     if (!acquireOrgMutation(orgId)) return false
     setError('')
@@ -593,6 +598,7 @@ function GraphPermissions({
         method,
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       })
+      onCommitted?.(result)
       setMessage(typeof success === 'function' ? success(result) : success)
       succeeded = true
       return true
@@ -604,7 +610,8 @@ function GraphPermissions({
     }
   }
 
-  const spaces = config?.spaces ?? []
+  const spaces = (config?.spaces ?? []).filter(s => !removedSpaceIds.has(s.scope_id))
+  const markSpaceDeleted = scopeId => setRemovedSpaceIds(prev => new Set(prev).add(scopeId))
   return <section className="settings-home permissions" aria-labelledby="permissions-heading">
     <h3 id="permissions-heading">Permissions</h3>
     <ReadStatus {...request} />
@@ -639,9 +646,9 @@ function GraphPermissions({
         </div>}
         {graphsStatus === 'ok' && graphCount > 0 && <>
           <fieldset disabled={busy || !!failure} className="perm-controls">
-            <Rollout {...{ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
+            <Rollout {...{ config, spaces, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
               key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
-            <Spaces spaces={spaces} mutate={mutate} setIssued={setIssued} />
+            <Spaces spaces={spaces} mutate={mutate} setIssued={setIssued} onSpaceDeleted={markSpaceDeleted} />
             <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
             <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
             <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />

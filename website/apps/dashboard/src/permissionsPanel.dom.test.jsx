@@ -730,9 +730,12 @@ test('deleting a space clears item filter and never restores prior selections wh
   expect(screen.getByRole('checkbox', { name: 'Public docs' }).checked).toBe(true)
 
   click('Delete Public docs')
+  const callIndexBeforeDelete = api.mock.calls.length
   click('Confirm delete')
   await screen.findByText('Public docs removed.')
   await screen.findByText('team_surviving')
+  const postDeleteCalls = api.mock.calls.slice(callIndexBeforeDelete).map(([url]) => url)
+  expect(postDeleteCalls.some(url => url.includes('scope_id=docs'))).toBe(false)
   expect(byLabel('Filter items').value).toBe('')
   expect(byLabel('Destination space').value).toBe('')
   expect(byLabel('Default space').value).toBe('')
@@ -749,4 +752,52 @@ test('deleting a space clears item filter and never restores prior selections wh
   expect(byLabel('Destination space').value).toBe('')
   expect(byLabel('Default space').value).toBe('')
   expect(api.mock.calls.at(-1)[0]).not.toContain('scope_id=docs')
+})
+
+test('deleting a space clears all selections even when refresh fails and the same ID is recreated before retry', async () => {
+  let failRefresh = false
+  let spaces = [
+    ...config.spaces,
+    { scope_id: 'changelog', name: 'Changelog', preset: 'org_open', is_public_queryable: true, item_count: 5 },
+  ]
+  const api = await mount((route, body, method) => {
+    if (route.startsWith('items/scopes?')) return { items: [{ item_id: 'team_item', scope_id: 'team' }] }
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      failRefresh = true
+      return null
+    }
+    return undefined
+  }, {}, () => {
+    if (failRefresh) throw Object.assign(Error('Refresh failed'), { status: 503 })
+    return { ...config, spaces }
+  })
+
+  fireEvent.click(screen.getByText('View and assign individual items'))
+  await screen.findByText('team_item')
+  change('Filter items', 'docs')
+  change('Destination space', 'docs')
+  change('Default space', 'docs')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  expect(screen.getByRole('checkbox', { name: 'Public docs' }).checked).toBe(true)
+
+  click('Delete Public docs')
+  const callIndexBeforeDelete = api.mock.calls.length
+  click('Confirm delete')
+  await screen.findByText(/Refresh failed/)
+  const postDeleteItemCalls = api.mock.calls.slice(callIndexBeforeDelete).map(([url]) => url)
+  expect(postDeleteItemCalls.some(url => url.includes('scope_id=docs'))).toBe(false)
+
+  // Recreate "docs" externally with a new name and retry the failed config refresh.
+  failRefresh = false
+  spaces = [
+    ...config.spaces.filter(s => s.scope_id !== 'docs'),
+    { scope_id: 'docs', name: 'Replacement docs', preset: 'org_open', is_public_queryable: true, item_count: 0 },
+    { scope_id: 'changelog', name: 'Changelog', preset: 'org_open', is_public_queryable: true, item_count: 5 },
+  ]
+  click('Retry')
+  await screen.findByRole('checkbox', { name: 'Replacement docs' })
+  expect(screen.getByRole('checkbox', { name: 'Replacement docs' }).checked).toBe(false)
+  expect(byLabel('Filter items').value).toBe('')
+  expect(byLabel('Destination space').value).toBe('')
+  expect(byLabel('Default space').value).toBe('')
 })
