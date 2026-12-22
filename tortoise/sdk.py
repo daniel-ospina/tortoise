@@ -28,6 +28,7 @@ an extractor/indexer, update the catalog reference.
 """
 from __future__ import annotations  # noqa: I001
 
+import asyncio
 import contextlib
 import contextvars
 import functools
@@ -13714,6 +13715,27 @@ def _capture_filing_block(proj, session_id, extracted, meta) -> dict:
 _CAPTURE_PROVENANCE_LANE = "capture.provenance-stamp"
 
 
+def _refuse_on_running_event_loop(what: str) -> None:
+    """Refuse to run a blocking stamp-chain step on an asyncio loop thread.
+
+    The static pin (`tests/test_13722_stamp_chain_off_loop.py`) cannot see a
+    callable assembled at run time (string assembly, `getattr`, import by name),
+    so the runtime seam checks the executing thread itself (#14528). Off-loop
+    calls get `RuntimeError` from `get_running_loop()` and return unchanged; a
+    running loop means this thread is the event loop, which is the #13722
+    blocking-write wedge.
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    raise RuntimeError(
+        f"{what} executed on the asyncio event-loop thread "
+        f"({threading.current_thread().name!r}, loop={loop!r}); the capture "
+        "provenance stamp chain must run off the loop via "
+        "_run_off_loop(_CAPTURE_EXECUTOR, ...) (#13722/#14528)")
+
+
 def _stamp_capture_provenance(sdk, proj, ids, *, event_id, session_id,
                               harness, ingested_at, statement, what,
                               params=None) -> bool:
@@ -13751,6 +13773,7 @@ def _stamp_capture_provenance(sdk, proj, ids, *, event_id, session_id,
     ``_journal_write_failures`` and the capture receipt carries the #4240
     delta warning (both lanes).
     """
+    _refuse_on_running_event_loop("_stamp_capture_provenance")
     if not ids:
         return True
     if "IS NULL" in statement and "$stamp_ids" not in statement:
@@ -13850,6 +13873,7 @@ def _capture_stamp_targets(sdk, proj, statement: str, params: dict,
     P2-2 (measured: a ``SET`` smuggled into a caller's prefix left the arming
     gate reporting a fully-declared surface).
     """
+    _refuse_on_running_event_loop("_capture_stamp_targets")
     from .projection import _statement_writes
 
     if _statement_writes(statement):
