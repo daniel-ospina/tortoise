@@ -1640,7 +1640,14 @@ def _waiver_end(words: list[str], i: int) -> int:
 
 
 def _other_feature_subject(words: list[str], feature: list[str]) -> bool:
-    """Stop at 'the backups cost extra', not 'the cost is extra' or 'it costs extra'."""
+    """Stop at 'the backups cost extra', not 'the cost is extra' or 'it costs extra'.
+
+    A possessive NP with a DIFFERENT possessor than the feature's own names a
+    different feature: "Alpha's login is passwordless, but Beta's login is not
+    included" scopes the denial to Beta, not Alpha.
+    """
+    if words and words[0].endswith("'s") and words[0] not in feature:
+        return True
     if words and words[0] in {"a", "an", "the", "its", "their"}:
         words = words[1:]
     for i, word in enumerate(words):
@@ -1653,7 +1660,12 @@ def _other_feature_subject(words: list[str], feature: list[str]) -> bool:
 
 
 def _plan_restriction(words: list[str], i: int, product: list[str]) -> bool:
-    """'Only in Pro Plus' cannot support Pro, even when the fee is waived."""
+    """'Only in Pro Plus' cannot support Pro, even when the fee is waived.
+
+    A plan LIST names each permitted plan in full: "only in Starter or
+    Enterprise" permits Starter, "only in Starter Plus or Enterprise" does not
+    (Starter Plus is a distinct plan).
+    """
     preps = {"in", "on", "with", "for", "to"}
     j = i + 1
     if j < len(words) and words[j] in {"available", "offered", "included"}:
@@ -1662,18 +1674,25 @@ def _plan_restriction(words: list[str], i: int, product: list[str]) -> bool:
         name = words[j + 1:]
         # Stop at a following modifier, not at a prefix of a longer name.
         for k, token in enumerate(name):
-            if token in {"at", "without", "but", "though", "while", "and"}:
+            if token in {"at", "without", "but", "though", "while"}:
                 name = name[:k]
                 break
     else:
         # Postposed "only", as in "available in Enterprise only".
-        j = next((k for k in range(i - 1, 0, -1) if words[k] in preps), None)
+        j = next((k for k in range(i - 1, -1, -1) if words[k] in preps), None)
         if j is None:
             return False
         name = words[j + 1:i]
-    if name[:1] == ["the"]:
-        name = name[1:]
-    return name != product and name != [*product, "plan"]
+    start = 0
+    for end in range(len(name) + 1):
+        if end == len(name) or name[end] in {"or", "and"}:
+            option = name[start:end]
+            if option[:1] == ["the"]:
+                option = option[1:]
+            if option == product or option == [*product, "plan"]:
+                return False
+            start = end + 1
+    return True
 
 
 def _feature_object(tokens: list[str], start: int, size: int,
@@ -1681,65 +1700,72 @@ def _feature_object(tokens: list[str], start: int, size: int,
     """A comparison, substitute or separate charge is not an included item."""
     before = tokens[:start]
     after = tokens[start + size:]
-    if after[:1] in (["is"], ["are"]):
-        feature = tokens[start:start + size]
-        described = negated = False
-        skip_until = 1
-        for i, token in enumerate(after[1:], 1):
-            if i < skip_until:
-                continue
-            nxt = after[i + 1] if i + 1 < len(after) else ""
-            if token in {"and", "but", "or", "which", "who", "that",
-                         "though", "although", "while", "whereas"}:
-                following = after[i + 1:i + 6]
-                if _other_feature_subject(following, feature):
-                    if token != "while" or any(t in _PRICE_NOUNS or t in {
-                            "extra", "separate", "separately", "included", "excluded"}
-                            for t in following):
-                        break
-                # "while supplies last" qualifies availability. A contrast
-                # with a separate feature ("while backups cost extra") does not.
-                if token == "while":
-                    return False
-                negated = False
-                continue
-            skip_until = _waiver_end(after, i)
-            if skip_until > i:
-                if negated:
-                    return False
-                continue
-            if token == "not" and nxt in {"only", "just", "extra"}:
-                skip_until = i + 2
-                continue
-            if token == "cost" and nxt == "effective":
-                continue
-            if token in _PRICE_NOUNS or token in {
-                    "extra", "excluded", "separate", "separately", "unavailable"}:
+    if before[-2:] in (["alternative", "to"], ["replacement", "for"], ["extra", "for"]):
+        return False
+    # A new subject just after a list item ("templates, backups cost extra")
+    # qualifies that subject. A price or a modifier of this item stays in scope.
+    feature = tokens[start:start + size]
+    if (len(after) >= 2 and after[1] in {"cost", "costs", "is", "are"}
+            and after[0] not in {"extra", "additional", "separate", "at", "for"}
+            and _other_feature_subject(after[:2], feature)):
+        return True
+    negated = False
+    # "templates available for a fee" and "templates are available for
+    # a fee" carry the same restriction. Keep offsets in the source tail.
+    skip_until = int(after[:1] in (["is"], ["are"]))
+    described = not skip_until
+    for i, token in enumerate(after):
+        if i < skip_until:
+            continue
+        nxt = after[i + 1] if i + 1 < len(after) else ""
+        if token in {"and", "but", "or", "which", "who", "that",
+                     "though", "although", "while", "whereas"}:
+            following = after[i + 1:i + 6]
+            if _other_feature_subject(following, feature) and (
+                    token != "while" or any(t in _PRICE_NOUNS or t in {
+                        "extra", "separate", "separately", "included", "excluded"}
+                        for t in following)):
+                break
+            # "while supplies last" qualifies availability. A contrast
+            # with a separate feature ("while backups cost extra") does not.
+            if token == "while":
                 return False
-            if token == "only" and _plan_restriction(after, i, product):
+            negated = False
+            continue
+        skip_until = _waiver_end(after, i)
+        if skip_until > i:
+            if negated:
                 return False
-            if token in {"require", "requires", "requiring"} and any(
-                    t in {"upgrade", "payment", "subscription", "purchase", "plan"}
-                    for t in after[i + 1:i + 5]):
-                return False
-            # A description can deny a quality ("never stores a password")
-            # without denying membership ("never included").
-            if token in {"not", "never", "no"} and described:
-                negated = True
-                continue
-            if negated and (token in _CONTAINMENT_VERB_CUES or token in {
-                    "available", "part", "provided", "offered", "bundled", "free"}):
-                return False
-            if token in _CONTAINMENT_POST_CONDITIONAL or (
-                    not described and token in _CONTAINMENT_BLOCK_BEFORE):
-                return False
-            if token not in _SUBJECT_FILLER:
-                described = True
-    return not (
-        before[-2:] in (["alternative", "to"], ["replacement", "for"])
-        or before[-2:] == ["extra", "for"]
-        or after[:1] in (["cost"], ["costs"], ["separately"])
-        or after[:2] == ["sold", "separately"])
+            continue
+        if token == "not" and nxt in {"only", "just", "extra"}:
+            skip_until = i + 2
+            continue
+        if token == "cost" and nxt == "effective":
+            continue
+        if token in _PRICE_NOUNS or token in {
+                "extra", "excluded", "separate", "separately", "unavailable"}:
+            return False
+        if token == "only" and _plan_restriction(after, i, product):
+            return False
+        if token in {"require", "requires", "requiring"} and any(
+                t in {"upgrade", "payment", "subscription", "purchase", "plan"}
+                for t in after[i + 1:i + 5]):
+            return False
+        # A description can deny a quality ("never stores a password")
+        # without denying membership ("never included").
+        if token in {"not", "never", "no"} and described:
+            negated = True
+            continue
+        if negated and (token in _CONTAINMENT_VERB_CUES or token in {
+                "available", "part", "provided", "offered", "bundled", "free"}):
+            return False
+        if (token in _CONTAINMENT_POST_CONDITIONAL
+                and not any(t in _RELATIVE_MARKERS for t in after[:i])) or (
+                not described and token in _CONTAINMENT_BLOCK_BEFORE):
+            return False
+        if token not in _SUBJECT_FILLER:
+            described = True
+    return True
 
 
 def _product_anchors(tokens: list[str], product: list[str],
@@ -1769,6 +1795,41 @@ def _product_anchors(tokens: list[str], product: list[str],
             for i in range(start, end)]
 
 
+def _shared_use_cue(tokens: list[str], product: list[str], feature: list[str],
+                    products: list[list[str]]) -> str | None:
+    """Require two affirmative subjects immediately before a joint predicate."""
+    start = int(tokens[:1] == ["both"])
+    try:
+        split = tokens.index("and", start)
+    except ValueError:
+        return None
+    left = tokens[start:split]
+    for j in range(split + 2, len(tokens)):
+        if tokens[j:j + 3] == ["use", "the", "same"]:
+            obj = j + 3
+        elif tokens[j] in {"share", "shared", "include"}:
+            obj = j + 1
+        else:
+            continue
+        right = tokens[split + 1:j]
+        if product not in (left, right) or not left:
+            return None
+        # If the second product was missed, its name can still support
+        # the declared one. Never swallow a hedge or a separate clause.
+        other = right if left == product else left
+        if other not in products and (len(other) != 1 or other[0] in (
+                _CONTAINMENT_BLOCK_BEFORE | _SUBJECT_FILLER)):
+            return None
+        if tokens[obj:obj + len(feature)] != feature and tokens[obj:obj + 1] in (
+                ["the"], ["a"], ["an"], ["its"], ["their"]):
+            obj += 1
+        if (tokens[obj:obj + len(feature)] == feature
+                and _feature_object(tokens, obj, len(feature), product)):
+            return "shared use"
+        return None
+    return None
+
+
 def _product_feature_cue(tokens: list[str], product: list[str],
                          feature: list[str], products: list[list[str]]) -> str | None:
     """Positive subject forms beyond contains/includes. Never pool reuse cues."""
@@ -1782,33 +1843,21 @@ def _product_feature_cue(tokens: list[str], product: list[str],
             and tokens[n:n + 1] == ["is"] and len(tokens) > n + 1
             and _feature_object(tokens, 0, n, product)):
         return "possessive"
-    if "separately" in tokens:
-        return None
     if tokens[:len(product)] == product:
         rest = tokens[len(product):]
         for verb in (["ships"], ["ships", "capability", "called"]):
-            if rest[:len(verb) + n] == verb + feature:
+            if (rest[:len(verb) + n] == verb + feature
+                    and _feature_object(tokens, len(product) + len(verb), n, product)):
                 return "ships"
         # Rotating a feature credential implies operational use. Mere
         # mention of its key (or another product's key) is insufficient.
         if (rest[:1] in (["rotates"], ["rotated"])
                 and rest[1:2] in (["the"], ["its"])
                 and rest[2:2 + n] == feature
-                and rest[2 + n:3 + n] in (["key"], ["credentials"])):
+                and rest[2 + n:3 + n] in (["key"], ["credentials"])
+                and _feature_object(tokens, len(product) + 2, n, product)):
             return "feature credential rotation"
-    # "Both Alpha and Beta use the same module." Both must be candidates
-    # and the subject and object must belong to this affirmative clause.
-    if tokens[:1] == ["both"]:
-        for other in products:
-            if other == product:
-                continue
-            for left, right in ((product, other), (other, product)):
-                subject = ["both", *left, "and", *right]
-                for verb in (["use", "the", "same"], ["include"]):
-                    prefix = subject + verb + feature
-                    if tokens[:len(prefix)] == prefix:
-                        return "shared use"
-    return None
+    return _shared_use_cue(tokens, product, feature, products)
 
 
 def _states_containment(embed_list: Mapping, part: Mapping,
@@ -2571,9 +2620,16 @@ def _dispatch_part_of(
             not single_candidate
             and int(candidates[0]["shared_items"])
             > int(candidates[1]["shared_items"]))
+        product_feature_pair = all(
+            c["container_kind"] == "product-strategy:product"
+            and c["part_kind"] == "product-strategy:feature"
+            for c in candidates)
         containment_cue = (
-            _states_containment(embed_list, part, part.get("name"),
-                                candidates[0].get("name"))
+            _states_containment(
+                embed_list, part, part.get("name"),
+                candidates[0].get("name"),
+                products=[_raw_token_seq(c["name"]) for c in candidates]
+                if product_feature_pair else None)
             if single_candidate and int(candidates[0]["shared_items"]) == 0
             else None)
         has_document_evidence = (
@@ -2619,10 +2675,9 @@ def _dispatch_part_of(
                 stats["held"] += 1
                 continue
             chosen, band = [picked], "choice"
-        elif candidates[0]["shared_items"] and all(
-                c["container_kind"] == "product-strategy:product"
-                and c["part_kind"] == "product-strategy:feature"
-                for c in candidates):
+        elif product_feature_pair and (
+                candidates[0]["shared_items"] or (not single_candidate and reuse)
+                or any(_content_set(c["name"]) <= claim_tokens for c in candidates)):
             # A pricing comparison can mention the excluded plan most often.
             # Check each pair, including reuse, before any count or name-only
             # choice can reintroduce a link the statement never made.
@@ -2641,10 +2696,13 @@ def _dispatch_part_of(
                 out.append(Connection(
                     family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                     predicate="", band="held", rung="band",
-                    evidence="shared mention without affirmative inclusion",
+                    evidence="no document-context evidence of affirmative inclusion",
                     candidates=candidates[:MAX_CHOICE_CANDIDATES]))
                 continue
-            reuse = len(chosen) > 1
+            # "shared" is a JOINT assertion ("Both X and Y use the same Z"),
+            # never two independent "X includes Z" / "Y includes Z" statements.
+            reuse = len(chosen) > 1 and all(
+                product_cues.get(c["name"]) == "shared use" for c in chosen)
             band, rung = ("band_reuse" if reuse else "band"), "band"
         else:
             top = candidates[0]

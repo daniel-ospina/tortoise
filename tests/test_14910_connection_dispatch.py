@@ -1301,6 +1301,11 @@ class TestProductFeatureEvidence:
         ("Starter includes search, templates are available only in Starter at no extra cost.", True),
         ("Starter includes search, templates are available only in Starter but backups cost extra.", True),
         ("Starter includes search, templates are available only in Starter Plus.", False),
+        # A plan list permits each full name in it.
+        ("Starter includes search, templates are available only in Starter or Enterprise.", True),
+        ("Starter includes search, templates are available only in Enterprise or Starter.", True),
+        ("Starter includes search, templates are available only in Starter and Enterprise.", True),
+        ("Starter includes search, templates are available only in Starter Plus or Enterprise.", False),
         ("Starter includes search, templates are available but not free of charge.", False),
         ("Starter includes search, templates are available while backups are included.", True),
         ("Starter includes search, templates are only available in the Starter plan.", True),
@@ -1336,6 +1341,13 @@ class TestProductFeatureEvidence:
         ("Starter includes search, templates are available without extra cost but sold separately.", False),
         ("Starter includes search, templates are separate.", False),
         ("Starter includes search, templates are unavailable.", False),
+        ("Starter includes templates at extra cost.", False),
+        ("Starter includes templates for a fee.", False),
+        ("Starter includes templates at no extra cost.", True),
+        ("Starter includes templates but only in Enterprise.", False),
+        ("Starter includes templates, backups cost extra.", True),
+        ("Starter includes search, templates available separately.", False),
+        ("Starter includes search, templates available only in Enterprise.", False),
         ("Starter includes search but not templates.", False),
         ("Starter does not include templates.", False),
     ])
@@ -1357,6 +1369,74 @@ class TestProductFeatureEvidence:
         batch["points"][0]["about_entities"].append("audit-log")
         assert _edges(dispatch_connections(batch)) == {
             ("Alpha", "audit-log"), ("Beta", "audit-log"), ("Alpha", "Calendar")}
+
+    @pytest.mark.parametrize("tagged", [True, False])
+    @pytest.mark.parametrize("text,parents", [
+        ("Both Alpha and Beta share the Calendar.", {"Alpha", "Beta"}),
+        ("Alpha and Beta share Calendar.", {"Alpha", "Beta"}),
+        ("Both Alpha and Beta use the same Calendar.", {"Alpha", "Beta"}),
+        ("Both Alpha and Beta include Calendar only in Enterprise.", set()),
+        ("Both Alpha and Beta use the same Calendar only in Enterprise.", set()),
+        ("Both Alpha and Beta share Calendar for an extra fee.", set()),
+        ("Both Alpha and Beta use the same Calendar only in Alpha.", {"Alpha"}),
+        ("Both Alpha and Beta might share Calendar.", set()),
+        ("Alpha and Beta do not share Calendar.", set()),
+        ("Both Alpha and Beta use the same Calendar at no extra cost.", {"Alpha", "Beta"}),
+    ])
+    def test_joint_claim_checks_each_plan(self, text, parents, tagged):
+        products = ["Alpha", "Beta"]
+        batch = self.batch(products, "Calendar", [(text, products if tagged else [])])
+        decider = StubDecider({("part_of:Calendar", "any"): ["Alpha"]})
+        result = dispatch_connections(batch, decider=decider)
+        assert _edges(result) == {(p, "Calendar") for p in parents}
+        assert not decider.calls
+        for product in products:
+            proposal = containment_proposal_grounding(
+                batch, src=product, dst="Calendar", predicate="hasPart",
+                src_kind="product-strategy:product", dst_kind="product-strategy:feature")
+            assert proposal["applicable"]
+            assert proposal["grounded"] is (product in parents)
+
+    @pytest.mark.parametrize("product", ["Alpha", "Beta"])
+    def test_sole_candidate_named_sharing_still_binds(self, product):
+        batch = self.batch([product], "Calendar", [
+            ("Both Alpha and Beta use the same Calendar.", [product])])
+        assert _edges(dispatch_connections(batch)) == {(product, "Calendar")}
+        proposal = containment_proposal_grounding(
+            batch, src=product, dst="Calendar", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature")
+        assert proposal["grounded"]
+
+    def test_independent_statements_are_not_shared(self):
+        batch = self.batch(["Alpha", "Beta"], "Calendar", [
+            ("Alpha includes Calendar.", ["Alpha"]),
+            ("Beta includes Calendar.", ["Beta"]),
+        ])
+        result = dispatch_connections(batch)
+        assert _edges(result) == {("Alpha", "Calendar"), ("Beta", "Calendar")}
+        decisions = [d for d in result["decisions"] if d["dst"] == "Calendar"]
+        assert sorted(d["src"] for d in decisions) == ["Alpha", "Beta"]
+        for decision in decisions:
+            assert decision["band"] == "band"
+            assert "shared between containers" not in decision["evidence"]
+
+    @pytest.mark.parametrize("tagged", [True, False])
+    @pytest.mark.parametrize("tail,expected", [
+        ("cost extra", False), ("not included", False),
+        ("included at no extra charge", True), ("included for a fee", False),
+    ])
+    def test_product_tag_does_not_override_qualification(self, tagged, tail, expected):
+        text = f"Starter includes search, templates {tail}."
+        batch = self.batch(["Starter"], "templates", [(text, ["Starter"] if tagged else [])])
+        proposal = containment_proposal_grounding(
+            batch, src="Starter", dst="templates", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature")
+        assert proposal["applicable"]
+        assert proposal["grounded"] is expected
+        decider = StubDecider({("part_of:templates", "any"): ["Starter"]})
+        result = dispatch_connections(batch, decider=decider)
+        assert _edges(result) == ({("Starter", "templates")} if expected else set())
+        assert not decider.calls
 
     @pytest.mark.parametrize("all_named", [True, False])
     def test_comparison_does_not_credit_the_most_mentioned_plan(self, all_named):
@@ -1404,10 +1484,20 @@ class TestProductFeatureEvidence:
         ("Alpha's login", "Alpha's login is passwordless but not included.", False),
         ("Alpha's login", "Alpha's login is passwordless and is not included.", False),
         ("Alpha's login", "Alpha's login is passwordless but costs extra.", False),
+        # A denial scoped to a DIFFERENT possessor does not erase this login.
+        ("Alpha's login", "Alpha's login is passwordless, but Beta's login is not included.", True),
+        ("Alpha's login", "Alpha's login is passwordless, but Beta's login costs extra.", True),
+        # A same-possessor denial still denies.
+        ("Alpha's login", "Alpha's login is passwordless, but Alpha's login costs extra.", False),
         ("Calendar", "Alpha's features include Calendar.", True),
         ("Calendar", "Alpha's competitors include Calendar.", False),
         ("Calendar", "Alpha ships Calendar.", True),
+        # The ships/rotation cues carry the same price/plan qualification as
+        # ordinary inclusion.
+        ("Calendar", "Alpha ships Calendar at an extra cost.", False),
+        ("Calendar", "Alpha ships Calendar only in Enterprise.", False),
         ("audit-log", "Alpha rotates its audit-log credentials.", True),
+        ("audit-log", "Alpha rotates its audit-log credentials only in Enterprise.", False),
         ("audit-log", "Alpha has not rotated its audit-log credentials.", False),
     ])
     def test_scoped_feature_evidence(self, feature, text, expected):
@@ -1436,6 +1526,7 @@ class TestProductFeatureEvidence:
         ("Plus includes Calendar.", {"Plus"}),
         ("Both Plus and Pro Plus include Calendar.", {"Plus", "Pro Plus"}),
         ("Both Pro and Pro Plus use the same Calendar.", {"Pro", "Pro Plus"}),
+        ("Both Pro and Pro Plus use the same Calendar only in Enterprise.", set()),
         ("Both Pro and Pro Plus exclude Calendar.", set()),
     ])
     def test_source_proposals_and_dispatch_match_whole_product_names(self, text, expected):
