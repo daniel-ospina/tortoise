@@ -702,3 +702,62 @@ def test_email_match_never_adopts_a_person_with_a_different_user_id(tmp_path):
         assert int(linked[0][0]) == 0
     finally:
         sdk.close()
+
+
+def test_person_creation_is_idempotent_for_name_only_and_ambient_actor(
+    monkeypatch, tmp_path
+):
+    from tortoise.sdk import _current_actor_user_id
+
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "person.db"),
+        event_log_path=str(tmp_path / "person.jsonl"),
+    )
+    try:
+        for _ in range(2):
+            seed.seed_website_spine(
+                sdk=sdk,
+                url="https://example.com/",
+                max_pages=1,
+                resolver=_resolver_for(),
+                transport=_transport(routes),
+                user_name="Alex Rivera",
+            )
+        token = _current_actor_user_id.set("actor-123")
+        try:
+            seed.seed_website_spine(
+                sdk=sdk,
+                url="https://example.com/",
+                max_pages=1,
+                resolver=_resolver_for(),
+                transport=_transport(routes),
+                user_name="Sam Lee",
+            )
+            seed.seed_website_spine(
+                sdk=sdk,
+                url="https://example.com/",
+                max_pages=1,
+                resolver=_resolver_for(),
+                transport=_transport(routes),
+            )
+        finally:
+            _current_actor_user_id.reset(token)
+        g = sdk._get_proj().g
+        names = g.ro_query(
+            "MATCH (s:Subject {subjectKind: 'naturalPerson'}) RETURN s.name, s.user_id"
+        ).result_set
+        assert [row[0] for row in names].count("Alex Rivera") == 1
+        assert [row[0] for row in names].count("Sam Lee") == 1
+        members = g.ro_query(
+            "MATCH (p:Subject)-[:memberOf]->(o:Subject) RETURN count(p)"
+        ).result_set
+        assert int(members[0][0]) == 2
+        sam = next(row for row in names if row[0] == "Sam Lee")
+        assert sam[1] == "actor-123"
+    finally:
+        sdk.close()

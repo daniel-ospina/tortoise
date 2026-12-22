@@ -915,6 +915,12 @@ def _ensure_identity_anchors(
             ):
                 person_match = pair
                 break
+    if person_match is None and not ref_user and not person_email and (user_name or "").strip():
+        wanted_name = re.sub(r"\s+", " ", str(user_name)).strip().lower()
+        for pair in persons:
+            if re.sub(r"\s+", " ", str(pair[1].get("name") or "")).strip().lower() == wanted_name:
+                person_match = pair
+                break
     identifying = bool(ref_user or person_email or (user_name or "").strip())
     if person_match is None and not identifying and len(persons) == 1:
         person_match = persons[0]
@@ -925,8 +931,8 @@ def _ensure_identity_anchors(
         person_created = False
     elif (user_name or "").strip():
         props = {}
-        if user_id:
-            props["user_id"] = user_id
+        if ref_user:
+            props["user_id"] = ref_user
         if person_email:
             props["email"] = person_email
         props["websiteSeedAnchor"] = "naturalPerson"
