@@ -7,7 +7,7 @@ status: live
 tags: [tortoise, graph, decision, epistemology, ep-confidence]
 summary: "The decision workflow on the Tortoise graph — decision event, options as entities, criteria/findings as claims wired to the options → read-only EP scenario ranking via tortoise_rank_options. Tool-based (MCP) so it runs against hosted tenants; graph-scripts/decide.py is the self-host variant."
 created: 2026-08-23
-updated: 2026-12-18
+updated: 2026-12-22
 allowed-tools: read write bash grep
 ---
 
@@ -92,7 +92,7 @@ Follow these stages in order (the **Execution** section below breaks the operati
    document by section. Then wire what landed to the options (steps 4-5); the
    extracted Points are ordinary claims and take the same `IMPL`/`NAND` edges as
    any other finding.
-3. **Check with the user:** list the criteria (for value) + the options (for
+3. **Check with the user** (for human-requested decisions; for autonomous or deep technical trade-offs, pause only when crossing multiple org priorities or when Tortoise has low coverage — see **Mode Selection** below): list the criteria (for value) + the options (for
    completeness) — confirm before wiring edges.
 4. **Connect criteria → options.** For each criterion that supports or undermines
    an option, create an operator edge via `tortoise_link_entities(..., operator=True)`:
@@ -122,6 +122,26 @@ Follow these stages in order (the **Execution** section below breaks the operati
    (Use `tortoise_choices` only to group mutually exclusive option sets, never
    to record selection.) If the decision concludes without selecting any option
    or is called off, close it without a `selectedIn` edge.
+
+## Mode Selection: Light vs. Full
+
+Both modes use the exact same canonical graph model (`Event(eventKind="decision")`, draft/existing entity options via `consideredIn`, `statement` Points wired via `IMPL`/`NAND`, read-only `tortoise_rank_options`). Right-size the workflow depth to the question's complexity:
+
+| Mode | When to use | Scope |
+|---|---|---|
+| **Light** | Moderate trade-offs (complexity `2.5–<3.2`) | Single pass: 2–3 options, 3–5 criteria/findings (search Tortoise first), skip the multi-cycle `research-domain` gap loop and nested relevance modulations, and run one `tortoise_rank_options` call. |
+| **Full** | Complex, strategic, or high-stakes architecture trade-offs (complexity `>= 3.2`) | Pull existing org priorities/goals from Tortoise as criteria, run the `research-domain` UC2 gap loop (`tortoise_check_confidence(recall=True, mode="gaps", query=<decision label>)`, or pass `kind=<pointKind>` for a population scan), apply relevance modifiers/operator ratings, rank read-only with `tortoise_rank_options`, and surface open evidence gaps alongside the ranking. |
+
+For **deep technical / architecture trade-offs**, pair `tortoise-decide` with empirical validation (benchmarks, evals, invariants) rather than asking the human owner to pick low-level technical options. Pause for a brief **Criteria Check** (confirming the criteria before wiring edges) only when the decision crosses multiple org priorities or Tortoise has low coverage of the domain.
+
+## Revisiting or Updating a Prior Decision
+
+Prior recorded decisions reflect the context they were made in; new decisions arrive with new context. Do not stay locked into stale conclusions or silently overwrite prior reasoning — build on top of the **WHY**:
+
+1. Search Tortoise for the existing decision Event, follow its `consideredIn` / `selectedIn` option entities, and inspect the `statement` Points (`IMPL`/`NAND`) wired to those **options**, the relevance modifiers on those operators, and the `:Source` provenance via `extractedFrom` (the **WHY** behind the old choice).
+2. Create the updated decision Event (keeping the prior decision Event concluded and its reasoning intact), link all candidate options (existing or new `draft` entities) to it via `consideredIn`, add the new context, evidence, or updated constraints as `statement` Points (with `credibility` and `extractedFrom`), and wire them to the **options** via `IMPL`/`NAND` (`tortoise_link_entities(..., operator=True)`) or `tortoise_adjust_relationship`.
+3. Re-rank read-only with `tortoise_rank_options(decision=<new_decision_id>)`, close with the two calls (`tortoise_link_entities(relation="selectedIn", from_id=<winner_id>, to_id=<new_decision_id>)` and `tortoise_update_knowledge(id=<new_decision_id>, props={"endedAt": <iso_utc>})`), and record the prior decision Event ID in the new decision Event's notes/governing issue/session (optionally linking the two Events with a neutral `related` edge via `tortoise_link_entities(relation="related", from_id=<new_decision_id>, to_id=<prior_decision_id>)`; do not use `wasDerivedFrom` or `aboutEvent` between Events, and do not pass `nextEvent`, which is not in the live edge-predicate allow-list).
+4. Escalate to the human owner only when the change lands in a guarded domain (UX, ontology, user-facing copy, adding/removing/renaming public MCP/SDK surfaces, P0 irreversible risk) or requires strategic re-weighting of company priorities.
 
 ## Execution (tool-based — MCP tools)
 
