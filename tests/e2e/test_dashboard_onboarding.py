@@ -830,13 +830,13 @@ def test_new_organization_website_and_first_action(page: Page, website: str) -> 
     try:
         expect(business_map.locator(".sm-spine-layout")).to_be_visible(timeout=15_000)
         expect(page.get_by_role("button", name="Make a decision")).to_be_visible()
-        expect(business_map.get_by_text("Your map grows", exact=False)).to_be_visible()
         if website:
             expect(business_map.get_by_text("Reading your website", exact=False)).to_be_visible()
             expect(business_map.get_by_label("Website URL")).to_have_count(0)
             finished = True
             expect(business_map.locator('[data-spine-id="acme-app"]')).to_be_visible(timeout=10_000)
         else:
+            expect(business_map.get_by_text("Your map is empty", exact=False)).to_be_visible()
             expect(business_map.get_by_label("Website URL")).to_be_visible()
         assert set(spine_orgs) == {org["org_id"]}
         assert len(imports) == (1 if website else 0)

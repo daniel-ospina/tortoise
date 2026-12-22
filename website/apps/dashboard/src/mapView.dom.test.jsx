@@ -54,13 +54,15 @@ describe('MapView', () => {
       />,
     )
 
-    await waitFor(() => expect(screen.getByText(/\+ Create your first Goal/i)).toBeTruthy())
+    await waitFor(() => expect(screen.getByText('Your map is empty')).toBeTruthy())
+    expect(screen.getByText('Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Seed from website' })).toBeTruthy()
     expect(fetchMock.mock.calls.every(([u]) => String(u).includes('org_id=org-alpha'))).toBe(true)
 
-    fireEvent.click(screen.getByRole('button', { name: /Connect Data sources/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Connect an agent/i }))
     expect(onOpenDataSources).toHaveBeenCalledTimes(1)
 
-    fireEvent.click(screen.getByRole('button', { name: /\+ Create your first Goal/i }))
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add a goal here/i }))
     fireEvent.change(screen.getByLabelText(/Goal title/i), { target: { value: 'Ship SLO dashboard' } })
     fireEvent.click(screen.getByRole('button', { name: /^Create Goal$/i }))
     await waitFor(() =>
@@ -71,6 +73,35 @@ describe('MapView', () => {
       ).toBe(true),
     )
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Ship SLO dashboard' })).toBeTruthy())
+  })
+
+  test('empty map Seed from website CTA switches to the Business Map view', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/spine?')) {
+        return jsonResponse({ columns: [], strips: [], items: [], total_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-seed"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Your map is empty')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Seed from website' }))
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Business Map' }).className).toContain('active'),
+    )
+    expect(screen.getByRole('heading', { name: 'Business Map' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Start from your website' })).toBeTruthy()
   })
 
   test('guards org switches against late stale responses, enforces read-only capabilities, and handles shared 403/404 cleanly', async () => {
@@ -271,7 +302,7 @@ describe('MapView', () => {
     )
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy())
-    expect(screen.queryByText(/\+ Create your first Goal/i)).toBeNull()
+    expect(screen.queryByText(/\+ Add a goal here/i)).toBeNull()
     expect(screen.queryByText(/No goals yet/i)).toBeNull()
   })
 
@@ -568,7 +599,7 @@ describe('MapView', () => {
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Adopt Cloud Run for workers' })).toBeTruthy())
     expect(screen.getByRole('heading', { name: 'Cloud Run' })).toBeTruthy()
-    expect(screen.queryByText(/Start mapping goals/i)).toBeNull()
+    expect(screen.queryByText(/Your map is empty/i)).toBeNull()
     expect(screen.queryByLabelText('Goal selector')).toBeNull()
     expect(screen.queryByLabelText('Decision selector')).toBeNull()
     expect(screen.getByLabelText('Search map')).toBeTruthy()
@@ -1018,7 +1049,7 @@ describe('MapView', () => {
     expect(navigated.at(-1)).toBe('#/map/entity/svc-1')
   })
 
-  test('renders unpopulated Data Model conceptual schema, Kind Instances pagination, Entity Neighborhood, owner chips, expand chips, and Goal/Decision bridges', async () => {
+  test('renders unpopulated Data Model reference map, Kind Instances pagination, Entity Neighborhood, owner chips, expand chips, and Goal/Decision bridges', async () => {
     const navigated = []
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
@@ -1147,8 +1178,8 @@ describe('MapView', () => {
       />,
     )
 
-    // Unpopulated Data Model conceptual schema (legacy #/map/model normalizes cleanly; includes core + pack concepts with zero raw instance counts on cards)
-    await waitFor(() => expect(screen.getByLabelText('Data Model conceptual schema')).toBeTruthy())
+    // Unpopulated Data Model reference map (legacy #/map/model normalizes cleanly; includes core + pack types with zero raw instance counts on cards)
+    await waitFor(() => expect(screen.getByLabelText('Data Model reference map')).toBeTruthy())
     expect(screen.getByRole('article', { name: 'Services' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Teams' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Incidents' })).toBeTruthy()
@@ -1631,9 +1662,10 @@ describe('MapView', () => {
     }
     const { rerender } = render(<BusinessModelMap viewType="blueprint" blueprint={populated} />)
     expect(
-      screen.getByText(`${Number(11437).toLocaleString()} entities across 2 active concepts`),
+      screen.getByText(`${Number(11437).toLocaleString()} items across 2 active types`),
     ).toBeTruthy()
-    expect(screen.queryByText('Unpopulated reference map of core & installed packs')).toBeNull()
+    expect(screen.queryByText('Reference map of installed packs')).toBeNull()
+    expect(screen.getByText('Data Model · Types your map tracks (2 types)')).toBeTruthy()
 
     const empty = {
       total_entities: 0,
@@ -1644,7 +1676,7 @@ describe('MapView', () => {
       edges: [],
     }
     rerender(<BusinessModelMap viewType="blueprint" blueprint={empty} includeEmpty />)
-    expect(screen.getByText('Unpopulated reference map of core & installed packs')).toBeTruthy()
+    expect(screen.getByText('Reference map of installed packs')).toBeTruthy()
 
     const mixed = {
       total_entities: 45,
@@ -1656,7 +1688,7 @@ describe('MapView', () => {
       edges: [],
     }
     rerender(<BusinessModelMap viewType="blueprint" blueprint={mixed} includeEmpty />)
-    expect(screen.getByText('45 entities across 2 active concepts (showing 3)')).toBeTruthy()
+    expect(screen.getByText('45 items across 2 active types (showing 3)')).toBeTruthy()
 
     const singular = {
       total_entities: 1,
@@ -1666,12 +1698,12 @@ describe('MapView', () => {
       edges: [],
     }
     rerender(<BusinessModelMap viewType="blueprint" blueprint={singular} />)
-    expect(screen.getByText('1 entity across 1 active concept')).toBeTruthy()
+    expect(screen.getByText('1 item across 1 active type')).toBeTruthy()
 
     // Family filter narrows visible concepts without falsely claiming all active concepts are shown
     rerender(<BusinessModelMap viewType="blueprint" blueprint={mixed} />)
     fireEvent.click(screen.getByRole('button', { name: 'People & teams' }))
-    expect(screen.getByText('45 entities across 2 active concepts (showing 1)')).toBeTruthy()
+    expect(screen.getByText('45 items across 2 active types (showing 1)')).toBeTruthy()
   })
 
   test('MapSearchBar omits redundant (⌘K) suffix from placeholder text', () => {
@@ -1845,7 +1877,7 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('region', { name: 'Goals empty state' })).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Goals (0)' }).disabled).toBe(false)
     expect(screen.getByText('No goals yet')).toBeTruthy()
-    expect(screen.getByRole('button', { name: /\+ Create your first Goal/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /\+ Add a goal here/i })).toBeTruthy()
     // No dead-end: the switcher and Search stay reachable on the empty Goals view.
     expect(screen.getByRole('group', { name: 'Map view' })).toBeTruthy()
     expect(screen.getByLabelText('Search map')).toBeTruthy()
@@ -1884,7 +1916,7 @@ describe('MapView', () => {
         fetchImpl={fetchMock}
       />,
     )
-    await waitFor(() => expect(screen.getByLabelText('Data Model conceptual schema')).toBeTruthy())
+    await waitFor(() => expect(screen.getByLabelText('Data Model reference map')).toBeTruthy())
     expect(screen.getByRole('group', { name: 'Display options' })).toBeTruthy()
     const devIssue = screen.getByRole('article', { name: 'Issue · Dev' })
     const pmIssue = screen.getByRole('article', { name: 'Issue · Project Management' })
