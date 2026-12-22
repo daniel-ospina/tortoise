@@ -1937,6 +1937,7 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
 
         data_raw = self._decision(
             a_id, context="issue-15147-raw-id-selection")
+        data_raw["options"] = {"opt:a": {"id": a_id}, "opt:b": {"id": b_id}}
         decide.file_decision(sdk, data_raw)
         events_raw = [
             e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
@@ -1945,7 +1946,8 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
         assert participation_roles(sdk, events_raw[0]["id"])["selected"] == [a_id]
 
 
-    def test_a_rerun_on_a_superseded_record_reuses_without_raising(self, sdk):
+    def test_a_rerun_on_a_superseded_record_reuses_without_raising(
+            self, sdk, capsys):
         from tortoise.decide_wiring import participation_roles
 
         decide = _load_decide_script()
@@ -1965,12 +1967,56 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
             ["opt:a"], context="issue-15147-superseded-rerun")
         rerun["decision"]["status"] = "superseded"
         decide.file_decision(sdk, rerun)
+        reuse_out = capsys.readouterr().out
+        assert "reused" in reuse_out and "NOT applied" not in reuse_out, reuse_out
         after_events = [
             e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
             if e.get("name") == "issue-15147-superseded-rerun"]
         assert len(after_events) == 1, after_events
         assert after_events[0]["id"] == decision_id
         assert participation_roles(sdk, decision_id)["selected"] == before
+
+    def test_null_and_empty_selection_write_zero_edges_and_invalid_type_refused(
+            self, sdk):
+        from tortoise.decide_wiring import participation_roles
+
+        decide = _load_decide_script()
+        for idx, selected in enumerate((None, [])):
+            ctx = f"issue-15147-no-selection-{idx}"
+            data = self._decision(
+                "opt:a", context=ctx)
+            data["decision"] = {
+                "selected": selected,
+                "endedAt": "2026-12-03T17:00:00Z",
+                "status": "live",
+            }
+            decide.file_decision(sdk, data)
+            events = [
+                e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                if e.get("name") == ctx]
+            assert len(events) == 1, events
+            assert participation_roles(sdk, events[0]["id"])["selected"] == []
+
+        for idx, bad in enumerate((1, {"a": 1})):
+            ctx = f"issue-15147-bad-selected-type-{idx}"
+            data = self._decision("opt:a", context=ctx)
+            data["decision"] = {"selected": bad}
+            with pytest.raises(ValueError):
+                decide.file_decision(sdk, data)
+
+    def test_selection_echo_surfaces_added_to_menu_and_close_reading_error(
+            self, sdk, monkeypatch, capsys):
+        decide = _load_decide_script()
+        monkeypatch.setattr(sdk, "link_entities", lambda *a, **k: {
+            "created": True,
+            "added_to_menu": {"relation": "consideredIn"},
+            "close_readings": {"written": None, "error": "close reading boom"},
+        })
+        decide.file_decision(sdk, self._decision(
+            "opt:a", context="issue-15147-selection-echo"))
+        out = capsys.readouterr().out
+        assert "added the menu edge" in out, out
+        assert "close reading boom" in out, out
 
 class TestARefusedDecisionIsNeverASilentNoOp:
     """A write the door REFUSES must fail the run, not quietly file nothing.
@@ -2035,19 +2081,18 @@ class TestARefusedDecisionIsNeverASilentNoOp:
     def test_a_selection_that_is_not_an_option_is_refused_before_writing(self, sdk):
         decide = _load_decide_script()
         crit = sdk._create_point("statement", "Criterion 1", dedup=True)
+        finding = sdk._create_point("statement", "Finding 1", dedup=True)
         data = self._data("live", context="issue-15147-unresolved-selection")
-        data["criteria"] = {"crit:1": {"id": crit["id"]}}
+        data["criteria"] = {"crit:1": "Criterion 1"}
+        data["findings"] = {"finding:1": "Finding 1"}
         data["decision"]["selected"] = "opt:does-not-exist"
         with pytest.raises(ValueError):
             decide.file_decision(sdk, data)
 
-        data["decision"]["selected"] = "crit:1"
-        with pytest.raises(ValueError):
-            decide.file_decision(sdk, data)
-
-        data["decision"]["selected"] = crit["id"]
-        with pytest.raises(ValueError):
-            decide.file_decision(sdk, data)
+        for token in ("crit:1", crit["id"], "finding:1", finding["id"]):
+            data["decision"]["selected"] = token
+            with pytest.raises(ValueError):
+                decide.file_decision(sdk, data)
 
         ghost = self._data("live", context="issue-15147-ghost-option")
         ghost["options"] = {"opt:a": {"id": "does-not-exist-xyz"}}
@@ -2101,3 +2146,13 @@ class TestARefusedDecisionIsNeverASilentNoOp:
                 decide.file_decision(sdk, self._data("live", context=ctx))
             out = capsys.readouterr().out
             assert "✓ menu" not in out, out
+
+        def _boom(*a, **k):
+            raise RuntimeError("menu write failed")
+
+        monkeypatch.setattr(sdk, "_create_edge", _boom)
+        with pytest.raises(RuntimeError):
+            decide.file_decision(sdk, self._data(
+                "live", context="issue-15147-menu-write-error"))
+        out2 = capsys.readouterr().out
+        assert "✓ menu" not in out2, out2

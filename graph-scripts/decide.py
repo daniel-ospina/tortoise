@@ -279,10 +279,18 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 raise ValueError(
                     f"decision {ctx!r}: `selected` names {token!r}, which is a "
                     "criterion/finding, not an option")
-            if token not in allowed_selection_tokens and not _entity_exists(token):
+            if token not in allowed_selection_tokens:
                 raise ValueError(
                     f"decision {ctx!r}: `selected` names {token!r}, which is "
                     "not an option of this decision")
+            if token in (options or {}) and token not in declared_option_id_by_key:
+                _spec = options[token]
+                _text = (str(_spec.get("text") or _spec.get("name") or "")
+                         if isinstance(_spec, dict) else str(_spec))
+                if not _text:
+                    raise ValueError(
+                        f"decision {ctx!r}: `selected` option {token!r} has "
+                        "no text/name to create")
             if token not in tokens:
                 tokens.append(token)
         return tokens
@@ -460,14 +468,15 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         try:
             for target_id in targets:
                 sdk._mitigate_operator(target_id, reason, strength)
-            extra = "" if len(targets) == 1 else f" on {len(targets)} operators"
+            mitigation_suffix = ("" if len(targets) == 1
+                                 else f" on {len(targets)} operators")
             # ONE line, the shape every other decide writer prints: the
             # mitigation detail belongs to the relevance tick, not to a second
             # line (the pre-#6671 script printed it inline, and
             # `tortoise/__main__.py::_cmd_decide` used to).
             named = ", ".join(str(t) for t in targets)
             print(f"  ⚖ relevance: {src} --{op_type}--> {tgt} "
-                  f"(mitigated {strength:.2f}{extra}: {reason})")
+                  f"(mitigated {strength:.2f}{mitigation_suffix}: {reason})")
             if len(targets) > 1:
                 print(f"     damped: {named}")
         except Exception as e:
@@ -528,7 +537,7 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                     else:
                         raise ValueError(
                             f"decision {ctx!r}: `selected` option {token!r} "
-                            "is not an option of this decision")
+                            "was not created")
                     if resolved not in requested_selection:
                         requested_selection.append(resolved)
             decision_id, created = _decision_event(
