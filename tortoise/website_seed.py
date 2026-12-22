@@ -572,8 +572,8 @@ _GENERIC_TITLE_WORDS = frozenset({
     "home", "welcome", "index", "homepage", "untitled", "page",
 })
 _CUSTOMER_CONTEXT_RE = re.compile(
-    r"(?:\b(?:our|happy|existing|current|trusted)\s+(?:customers?|clients?)\b|"
-    r"\bis\s+our\s+(?:customer|client)\b|"
+    r"(?:\b(?:our|happy|existing|current|trusted)\s+(?:customers?|clients?)\b(?!\s+success\b)|"
+    r"\bis\s+our\s+(?:customer|client)\b(?!\s+success\b)|"
     r"\b(?:customers?|clients?)\s+(?:say|love|story|stories|testimonial|review|quote|case\s+study)\b|"
     r"\b(?:testimonial|case\s+study|partner\s+story)\b)",
     re.IGNORECASE,
@@ -789,6 +789,7 @@ def _host_team_evidence(
         previous_dom_quote = False
         previous_quote_mark = False
         established = False
+        customer_section = False
         for index, line in enumerate(lines):
             stripped = line.strip()
             if not pattern.search(line):
@@ -802,8 +803,11 @@ def _host_team_evidence(
                         # A team section heading establishes team context for
                         # the cards that follow it.
                         established = True
+                        customer_section = False
                     elif _CUSTOMER_CONTEXT_RE.search(stripped):
                         established = False
+                        if heading_like or stripped.endswith("?"):
+                            customer_section = True
                     elif (
                         heading_like
                         and "," not in stripped
@@ -811,6 +815,7 @@ def _host_team_evidence(
                     ):
                         # Another section heading ends the team context.
                         established = False
+                        customer_section = False
                     previous = stripped
                     previous_dom_quote = bool(in_quote_line)
                     previous_quote_mark = bool(re.search(r'["\u201d]', stripped))
@@ -828,6 +833,8 @@ def _host_team_evidence(
                 or in_quote
                 or line_previous_quote
                 or evidence.quote_marked
+                or evidence.customer_context
+                or customer_section
             ):
                 continue
             effective_role = evidence.role or _next_role(
@@ -839,11 +846,7 @@ def _host_team_evidence(
                 if not best[0]:
                     best = (True, "", page_url)
                 continue
-            if (
-                evidence.dash_byline
-                or evidence.customer_context
-                or previous_quote_mark
-            ):
+            if evidence.dash_byline or previous_quote_mark:
                 continue
             cue = bool(_TEAM_CUE_RE.search(line))
             if cue:

@@ -1630,3 +1630,59 @@ def test_colon_team_heading_and_long_role_titles_are_preserved(monkeypatch, tmp_
         assert "Senior Vice President of Global Sales and Marketing" in roles
     finally:
         sdk.close()
+
+
+def test_about_page_customer_section_authors_are_excluded_and_team_kept(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Bob Smith", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer section attribution"},
+        {"name": "Dan Fox", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Is our customer phrase"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team section CEO"},
+    ]))
+    about = b"""<!doctype html><html><head><title>About - Acme Tools</title></head><body>
+    <h2>What our customers say</h2>
+    <p>Acme Tools cut our handoff time in half.</p>
+    <p>Bob Smith, Head of Operations</p>
+    <p>Dan Fox is our customer.</p>
+    <h2>Our team</h2>
+    <p>Jane Doe, CEO</p>
+    </body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, about)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "aboutsection.db"),
+        event_log_path=str(tmp_path / "aboutsection.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert "Bob Smith" not in people
+        assert "Dan Fox" not in people
+        assert "Jane Doe" in people
+        roles = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (p:Subject {name: 'Jane Doe'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+                "RETURN r.name"
+            ).result_set
+        }
+        assert roles == {"CEO"}
+    finally:
+        sdk.close()
