@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import tokensCss from './tokens.css?raw'
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { SpatialCanvas } from './SpatialCanvas.jsx'
 
 // jsdom has no PointerEvent constructor; fireEvent falls back to Event, which
@@ -256,6 +256,35 @@ describe('SpatialCanvas mobile touch gestures', () => {
     expect(after.y).toBe(Math.round(100 - (100 - before.y) * ratio))
     up(canvas, { id: 1, x: 150, y: 150, type: 'touch' })
     up(canvas, { id: 2, x: 350, y: 150, type: 'touch' })
+  })
+
+  test('a touch flick coasts with momentum and a new press stops it', () => {
+    vi.useFakeTimers()
+    try {
+      const { canvas, world } = renderCanvas()
+      down(canvas, { id: 1, x: 100, y: 100, type: 'touch' })
+      vi.advanceTimersByTime(16)
+      move(canvas, { id: 1, x: 200, y: 100, type: 'touch' })
+      vi.advanceTimersByTime(16)
+      move(canvas, { id: 1, x: 300, y: 100, type: 'touch' })
+      const beforeUp = parseTransform(world)
+      up(canvas, { id: 1, x: 300, y: 100, type: 'touch' })
+      act(() => {
+        vi.advanceTimersByTime(64)
+      })
+      const coasted = parseTransform(world)
+      expect(coasted.x).toBeGreaterThan(beforeUp.x)
+
+      down(canvas, { id: 2, x: 100, y: 100, type: 'touch' })
+      const stopped = parseTransform(world)
+      act(() => {
+        vi.advanceTimersByTime(200)
+      })
+      expect(parseTransform(world)).toEqual(stopped)
+      up(canvas, { id: 2, x: 100, y: 100, type: 'touch' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   test('pointercancel and lostpointercapture clean up gesture state', () => {

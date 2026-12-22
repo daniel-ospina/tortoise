@@ -381,7 +381,8 @@ export function SpatialCanvas({
       ) {
         pinch.moved = true
       }
-      if (pinch.moved) holdSuppressClick()
+      if (!pinch.moved) return
+      holdSuppressClick()
       const nextK = clamp(pinch.k0 * (dist / pinch.dist0), MIN_ZOOM, MAX_ZOOM)
       const ratio = nextK / pinch.k0
       userAdjustedRef.current = true
