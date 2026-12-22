@@ -170,7 +170,7 @@ function Remove({ path, name, mutate, action = 'Revoke', onRemoved }) {
     onClick={() => setConfirm(true)}>{action}</button>
 }
 
-function Spaces({ spaces, mutate }) {
+function Spaces({ spaces, mutate, issued, setIssued }) {
   const [preset, setPreset] = useState('team_scoped')
   const [duplicateError, setDuplicateError] = useState('')
   const existingIds = new Set(spaces.map(s => String(s.scope_id || '').trim().toLowerCase()))
@@ -206,7 +206,12 @@ function Spaces({ spaces, mutate }) {
         <p className="dim">{s.description}</p>
       </div>
       <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'}</span>
-      <Remove action="Delete" path={`spaces/${encodeURIComponent(s.scope_id)}`} name={s.name} mutate={mutate} />
+      <Remove action="Delete" path={`spaces/${encodeURIComponent(s.scope_id)}`} name={s.name} mutate={mutate}
+        onRemoved={() => {
+          if (!issued || !Array.isArray(issued.allowed_scope_ids) || !issued.allowed_scope_ids.includes(s.scope_id)) return
+          const remaining = issued.allowed_scope_ids.filter(id => id !== s.scope_id)
+          setIssued(remaining.length ? { ...issued, allowed_scope_ids: remaining } : null)
+        }} />
     </div>)}
     {duplicateError && <p role="alert" className="error">{duplicateError}</p>}
     <form className="perm-line" onSubmit={create}>
@@ -530,11 +535,18 @@ function GraphPermissions({
   const wrongOrg = isWrongOrg(orgId, config)
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
   const clearIssued = useEffectEvent(() => setIssued(null))
+  const markIssuedSeenActive = useEffectEvent(() => {
+    if (issued && !issued.seen_active) setIssued({ ...issued, seen_active: true })
+  })
   const count = config?.unscoped_item_count
   const hasCurrentCount = !loading && !failure && !wrongOrg && config?.entitled && !config?.schema_pending
+  const endpoints = config?.public_endpoints || []
+  const matchingEndpoint = issued?.key_id ? endpoints.find(ep => ep.key_id === issued.key_id) : null
+  const issuedActiveNow = Boolean(hasCurrentCount && matchingEndpoint && !matchingEndpoint.revoked_at)
   const issuedRevoked = Boolean(
     issued && hasCurrentCount && (
-      (config.public_endpoints || []).some(ep => issued.key_id && ep.key_id === issued.key_id && ep.revoked_at) ||
+      Boolean(matchingEndpoint?.revoked_at) ||
+      (issued.seen_active && !matchingEndpoint) ||
       (Array.isArray(issued.allowed_scope_ids) && issued.allowed_scope_ids.length > 0 &&
         !issued.allowed_scope_ids.some(id => (config.spaces || []).some(s => s.scope_id === id)))
     ),
@@ -542,6 +554,9 @@ function GraphPermissions({
   useEffect(() => {
     if (hasCurrentCount && typeof count === 'number') reportUntagged(count)
   }, [hasCurrentCount, count])
+  useEffect(() => {
+    if (issuedActiveNow) markIssuedSeenActive()
+  }, [issuedActiveNow])
   useEffect(() => {
     if (issuedRevoked) clearIssued()
   }, [issuedRevoked])
@@ -619,7 +634,7 @@ function GraphPermissions({
           <fieldset disabled={busy || !!failure} className="perm-controls">
             <Rollout {...{ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
               key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
-            <Spaces spaces={spaces} mutate={mutate} />
+            <Spaces spaces={spaces} mutate={mutate} issued={issued} setIssued={setIssued} />
             <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
             <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
             <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
@@ -645,7 +660,8 @@ export function PermissionsPanel(props) {
 // create in one organization never overwrites another one's undismissed key
 // (#4429).
 export function withIssuedKey(keysByOrg, orgId, next) {
-  if (next && keysByOrg[orgId]) return keysByOrg
+  const existing = keysByOrg[orgId]
+  if (next && existing && existing.key_id !== next.key_id) return keysByOrg
   const keys = { ...keysByOrg }
   if (next) keys[orgId] = next
   else delete keys[orgId]

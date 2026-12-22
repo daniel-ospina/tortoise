@@ -595,3 +595,64 @@ test('deleting an endpoint’s only published space clears its revoked one-time 
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull())
   expect(api.mock.calls.some(([url, opts]) => url.startsWith(root + 'spaces/docs') && opts.method === 'DELETE')).toBe(true)
 })
+
+test('deleting an endpoint’s only space clears its key even when refresh fails, and omitted revoked endpoints clear after refresh', async () => {
+  let failConfig = false
+  let endpoints = [...config.public_endpoints]
+  const api = await mount((route, body, method) => {
+    if (method === 'POST' && route === 'public-endpoints') {
+      const created = { key_id: 'k_failref', public_slug: 'failref', label: 'FailRef', api_key: 'tk_failref', graph_id: 'g_docs', allowed_scope_ids: ['docs'], query_url: 'https://api.premiselabs.co/v1/public/failref/query' }
+      endpoints = [...endpoints, created]
+      return created
+    }
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      failConfig = true
+      return null
+    }
+    return undefined
+  }, {}, () => {
+    if (failConfig) throw Object.assign(Error('Refresh failed'), { status: 503 })
+    return { ...config, public_endpoints: endpoints }
+  })
+
+  change('Public slug', 'failref')
+  change('Endpoint label', 'FailRef')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+  await screen.findByText('FailRef')
+
+  click('Delete Public docs')
+  click('Confirm delete')
+  await screen.findByText(/Refresh failed/)
+  expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
+  cleanup()
+
+  // Revoked endpoint omitted from a later config snapshot (space still intact) also clears the key.
+  let omitCreated = false
+  let liveEndpoints = [...config.public_endpoints]
+  await mount((route, body, method) => {
+    if (method === 'POST' && route === 'public-endpoints') {
+      const created = { key_id: 'k_omit', public_slug: 'omit', label: 'Omit', api_key: 'tk_omit', graph_id: 'g_docs', allowed_scope_ids: ['docs'], query_url: 'https://api.premiselabs.co/v1/public/omit/query' }
+      liveEndpoints = [...liveEndpoints, created]
+      return created
+    }
+    if (method === 'PUT' && route === 'config') {
+      omitCreated = true
+      return { ...config }
+    }
+    return undefined
+  }, {}, () => ({
+    ...config,
+    public_endpoints: omitCreated ? config.public_endpoints : liveEndpoints,
+  }))
+
+  change('Public slug', 'omit')
+  change('Endpoint label', 'Omit')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+  await screen.findByText('Omit')
+  await act(async () => { click('Save settings') })
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull())
+})
