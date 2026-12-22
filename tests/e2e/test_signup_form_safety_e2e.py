@@ -70,6 +70,7 @@ if APP_BASE_URL.startswith("https://") and os.environ.get("ALLOW_PROD") != "1":
                 allow_module_level=True)
 
 SIGNUP_URL = APP_BASE_URL.rstrip("/") + "/signup"
+AUTH_URL = APP_BASE_URL.rstrip("/") + "/auth"
 
 # Browser-level network log noise from deliberately-failed requests (429 / 5xx)
 # — not page JS errors; the zero-console-errors assertions filter it.
@@ -355,6 +356,67 @@ def test_backend_unavailable_shows_retryable_not_dead_form(page: Page) -> None:
         "parseInt(sessionStorage.getItem('tortoise_signup_rate_limited_until') || '0', 10)")
     assert until == 0, f"a 503 wrote a lockout key: {until}"
     assert console_errors == [], f"page JS errors: {console_errors}"
+
+
+def test_auth_page_polish_and_footer_toggle(page: Page) -> None:
+    """#17079: footer matches the active tab, a stored Last-used method defaults
+    to Log in, the API-key option uses a monochrome SVG icon, and Tortoise
+    branding is visible beside Premise Labs."""
+    page.add_init_script(
+        f"window.__DASHBOARD_BASE_URL = {json.dumps(APP_BASE_URL.rstrip('/'))};"
+    )
+    page.goto(SIGNUP_URL, wait_until="domcontentloaded", timeout=30_000)
+
+    expect(page.locator("#toggle-signup")).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#auth-mode-prompt-text")).to_have_text("Already have an account?")
+    expect(page.locator("#auth-mode-link")).to_have_text("Sign in")
+    expect(page.locator(".logo a")).to_contain_text("Premise Labs")
+    expect(page.locator(".logo a")).to_contain_text("Tortoise")
+    assert page.locator("#btn-apikey svg").count() == 1
+    assert "🔑" not in page.locator("#btn-apikey").inner_text()
+    expect(page.locator("#label-apikey")).to_have_text("Log in with API key")
+
+    page.locator("#auth-mode-link").click()
+    expect(page.locator("#toggle-signin")).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#auth-mode-prompt-text")).to_have_text("Don't have an account?")
+    expect(page.locator("#auth-mode-link")).to_have_text("Sign up")
+    expect(page.locator("#label-apikey")).to_have_text("Log in with API key")
+
+    page.locator("#auth-mode-link").click()
+    expect(page.locator("#toggle-signup")).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#auth-mode-link")).to_have_text("Sign in")
+
+    page.evaluate("localStorage.setItem('tortoise_last_auth_method', 'google')")
+    page.reload(wait_until="domcontentloaded")
+    expect(page.locator("#toggle-signup")).to_have_attribute("aria-selected", "true")
+
+    page.goto(AUTH_URL, wait_until="domcontentloaded", timeout=30_000)
+    expect(page.locator("#toggle-signin")).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#label-google .last-used")).to_have_text("Last used")
+    expect(page.locator("#auth-mode-prompt-text")).to_have_text("Don't have an account?")
+
+
+def test_auth_consent_banner_privacy_link_and_no_focus_steal(browser) -> None:
+    """#17079: the banner links to the company-host Privacy Policy and does not
+    steal initial keyboard focus from the auth form."""
+    ctx = browser.new_context()
+    page = ctx.new_page()
+    page.add_init_script(
+        f"window.__DASHBOARD_BASE_URL = {json.dumps(APP_BASE_URL.rstrip('/'))};"
+        "Object.defineProperty(navigator, 'webdriver', {get: () => false});"
+    )
+    try:
+        page.goto(SIGNUP_URL, wait_until="domcontentloaded", timeout=30_000)
+        banner = page.locator("#consent-banner")
+        expect(banner).to_be_visible(timeout=10_000)
+        expect(banner.locator("a", has_text="Privacy Policy")).to_have_attribute(
+            "href", "https://premiselabs.co/privacy"
+        )
+        assert page.evaluate("document.activeElement && document.activeElement.id") != "consent-banner", (
+            "consent banner stole initial keyboard focus from the auth form"
+        )
+    finally:
+        ctx.close()
 
 
 def test_healthy_load_shows_no_error_banner(page: Page) -> None:

@@ -59,7 +59,6 @@
   }
 
   var bannerRendered = false;
-  var lastFocused = null; // element focused before the banner stole focus (#751)
 
   function hideBanner() {
     var banner = document.getElementById("consent-banner");
@@ -67,12 +66,6 @@
       banner.parentNode && banner.parentNode.removeChild(banner);
     }
     bannerRendered = false;
-    // Restore focus to the page element that had it before the banner
-    // appeared (standard dialog pattern).
-    if (lastFocused && typeof lastFocused.focus === "function" && document.body.contains(lastFocused)) {
-      lastFocused.focus();
-    }
-    lastFocused = null;
   }
 
   // ── Consent-decision seam (#13645) ──────────────────────────────────────
@@ -145,6 +138,7 @@
       "background:#0d1a2d;border-top:1px solid #1e293b;padding:0.9rem 1.25rem;" +
       "font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,'Cascadia Code','Fira Code','JetBrains Mono',monospace;" +
       "font-size:0.8rem;color:#cbd5e1;box-shadow:0 -4px 24px rgba(0,0,0,0.45)}" +
+      "#consent-banner:focus{outline:none}" +
       "#consent-banner .consent-banner-inner{display:flex;flex-wrap:wrap;align-items:center;" +
       "justify-content:space-between;gap:0.75rem 1.25rem;width:100%;margin:0 auto;max-width:72rem}" +
       "#consent-banner .consent-banner-text{margin:0;color:#94a3b8;line-height:1.5;max-width:38rem;flex:1 1 22rem}" +
@@ -163,12 +157,10 @@
     banner.id = "consent-banner";
     banner.setAttribute("role", "dialog");
     banner.setAttribute("aria-label", "Cookie and analytics consent");
-    banner.setAttribute("aria-modal", "true");
-    banner.setAttribute("tabindex", "-1"); // focusable so we can move focus into it (#751)
     banner.innerHTML =
       '<div class="consent-banner-inner">' +
       '<p class="consent-banner-text">We use cookies and analytics to understand how the product is used ' +
-      'and improve it. See our <a href="/privacy">Privacy Policy</a>.</p>' +
+      'and improve it. See our <a href="https://premiselabs.co/privacy">Privacy Policy</a>.</p>' +
       '<div class="consent-banner-actions">' +
       '<button type="button" id="consent-accept" class="consent-accept">Accept</button>' +
       '<button type="button" id="consent-decline" class="consent-decline">Decline</button>' +
@@ -188,10 +180,9 @@
       decline.addEventListener("click", onDecline);
     }
 
-    // ── Focus management (#751): move focus into the banner on inject, keep
-    //    Tab within it (simple focus trap), and let Escape decline.
-    lastFocused = document.activeElement;
-    banner.focus();
+    // ── Keyboard handling (#751/#17079): do NOT focus the banner on inject —
+    //    it stole initial keyboard focus (and focus ring) from the auth form.
+    //    Keep Escape-to-decline and the simple Tab trap once focus is inside.
     banner.addEventListener("keydown", function (e) {
       if (e.key === "Escape") {
         e.preventDefault();
