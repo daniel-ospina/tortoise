@@ -773,11 +773,17 @@ def _sdk_org_id(sdk: Any) -> str | None:
     if isinstance(namespace, str) and namespace.strip():
         return namespace.strip()
     graph_name = getattr(sdk, "_graph_name", None)
-    if isinstance(graph_name, str) and graph_name.startswith("org_"):
-        tail = graph_name[4:]
-        name = tail.split("_g_", 1)[0].strip()
-        if name:
-            return name
+    if not isinstance(graph_name, str):
+        return None
+    for prefix in ("org_", "team_"):
+        if graph_name.startswith(prefix):
+            tail = graph_name[len(prefix):].strip()
+            if not tail:
+                return None
+            # Per-graph namespaces are <prefix><org_id>_<graph_id>. Prefer
+            # the existing anchor match in _ensure_identity_anchors when the
+            # split is ambiguous.
+            return tail.rsplit("_", 1)[0] if "_" in tail else tail
     return None
 
 
@@ -885,6 +891,17 @@ def _ensure_identity_anchors(
     ]
     if org_id:
         matching = [pair for pair in orgs if pair[1].get("org_id") == org_id]
+        if not matching:
+            graph_name = str(getattr(sdk, "_graph_name", "") or "")
+            for pair in orgs:
+                oid = str(pair[1].get("org_id") or "")
+                if not oid:
+                    continue
+                if graph_name in (f"org_{oid}", f"team_{oid}") or (
+                    graph_name.startswith(f"org_{oid}_")
+                    or graph_name.startswith(f"team_{oid}_")
+                ):
+                    matching.append(pair)
         orgs = matching
     if orgs:
         orgs.sort(key=lambda pair: pair[0])
@@ -945,9 +962,16 @@ def _ensure_identity_anchors(
             ):
                 person_match = pair
                 break
-    if person_match is None and not ref_user and not person_email and (user_name or "").strip():
+    if (
+        person_match is None
+        and not ref_user
+        and not person_email
+        and (user_name or "").strip()
+    ):
         wanted_name = re.sub(r"\s+", " ", str(user_name)).strip().lower()
         for pair in persons:
+            if pair[1].get("user_id") is not None:
+                continue
             if re.sub(r"\s+", " ", str(pair[1].get("name") or "")).strip().lower() == wanted_name:
                 person_match = pair
                 break
@@ -1180,14 +1204,21 @@ def _delete_new_points_about(
             "MATCH (p:Point)-[:aboutObject|aboutSubject]->(n) "
             "WHERE coalesce(p.id, p.eventId) IN $pids "
             "AND coalesce(n.id, n.eventId) IN $nids "
-            "RETURN DISTINCT coalesce(p.id, p.eventId)",
+            "WITH DISTINCT p "
+            "MATCH (p)-[:aboutObject|aboutSubject]->(m) "
+            "RETURN coalesce(p.id, p.eventId), "
+            "collect(DISTINCT coalesce(m.id, m.eventId))",
             {"pids": sorted(point_ids), "nids": sorted(entity_ids)},
         )
     except Exception:
         return
     for row in rows:
-        if row and row[0]:
-            _delete_entity_quietly(sdk, str(row[0]))
+        if not row or not row[0]:
+            continue
+        point_id = str(row[0])
+        targets = {str(target) for target in (row[1] or ()) if target}
+        if targets and targets <= entity_ids:
+            _delete_entity_quietly(sdk, point_id)
 
 
 def _link_team_member(
@@ -1271,17 +1302,37 @@ def _ensure_canonical_product(
     org_id: str,
     products_found: list[tuple[str, str]],
     preexisting_ids: set[str] | None,
-) -> str:
+    origin: str = "",
+    snapshot: dict[str, Any] | None = None,
+) -> tuple[str, str]:
     canonical_id = None
-    canonical_key = re.sub(r"[^a-z0-9]+", "", product_name.lower())
-    for eid, name in products_found:
-        if re.sub(r"[^a-z0-9]+", "", name.lower()) == canonical_key:
-            canonical_id = eid
+    canonical_name = product_name
+    for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
+        if "Object" not in labels:
+            continue
+        props = dict(props or {})
+        if _normalize_kind_token(props.get("objectKind")) != "product":
+            continue
+        if (
+            origin
+            and str(props.get("siteOrigin") or "") == origin
+            and bool(props.get("websiteSeedCanonical"))
+        ):
+            canonical_id = str(eid)
+            canonical_name = _entity_name(props, str(eid))
             break
+    if canonical_id is None:
+        canonical_key = re.sub(r"[^a-z0-9]+", "", product_name.lower())
+        for eid, name in products_found:
+            if re.sub(r"[^a-z0-9]+", "", name.lower()) == canonical_key:
+                canonical_id = eid
+                canonical_name = name
+                break
     if canonical_id is None:
         for eid, props in _name_holders(sdk, product_name):
             if _normalize_kind_token(props.get("objectKind")) == "product":
                 canonical_id = eid
+                canonical_name = _entity_name(props, eid)
                 break
     if canonical_id is None:
         safe_name = _free_entity_name(
@@ -1291,9 +1342,13 @@ def _ensure_canonical_product(
             "object",
             safe_name,
             objectKind=PRODUCT_KIND,
+            siteOrigin=origin,
+            websiteSeedCanonical=True,
             source={"url": homepage_url, "sourceKind": "website"},
         )
-        canonical_id = str((result.get("node") or {}).get("id") or "")
+        node = dict(result.get("node") or {})
+        canonical_id = str(node.get("id") or "")
+        canonical_name = str(node.get("name") or safe_name)
     if org_id and canonical_id:
         with suppress(Exception):
             sdk.link_entities("ownedBy", canonical_id, org_id)
@@ -1301,7 +1356,7 @@ def _ensure_canonical_product(
         for eid, _name in products_found:
             if eid != canonical_id and eid not in preexisting_ids:
                 _delete_entity_quietly(sdk, eid)
-    return canonical_id
+    return canonical_id, canonical_name
 
 
 def _ensure_value_proposition_proposal(
@@ -1787,18 +1842,15 @@ def ingest_crawled_pages(
             )
             if token in _AUTO_EXCLUDED_ENTITY_TOKENS:
                 if is_new:
-                    _delete_entity_quietly(sdk, str(eid))
                     excluded_new_ids.add(str(eid))
                 continue
             if token == "valueproposition":
                 if is_new and str(props.get("proposedBy") or "") != "website_seed":
-                    _delete_entity_quietly(sdk, str(eid))
                     excluded_new_ids.add(str(eid))
                 continue
             if token == "organization" and str(eid) != org_anchor_id:
                 # Named customer/partner organizations are not auto-extracted.
                 if is_new:
-                    _delete_entity_quietly(sdk, str(eid))
                     excluded_new_ids.add(str(eid))
                 continue
             if token == "naturalperson" and str(eid) != person_anchor_id:
@@ -1809,7 +1861,6 @@ def ingest_crawled_pages(
                 if not found:
                     # Customer titles and testimonial authors are not host team.
                     if is_new:
-                        _delete_entity_quietly(sdk, str(eid))
                         excluded_new_ids.add(str(eid))
                     continue
                 team_members[str(eid)] = {
@@ -1824,17 +1875,22 @@ def ingest_crawled_pages(
                 (str(eid), list(labels or ()), dict(props or {}), str(entry["source_url"]))
             )
 
-    if excluded_new_ids and new_point_ids:
-        _delete_new_points_about(sdk, excluded_new_ids, new_point_ids)
+    if excluded_new_ids:
+        if new_point_ids:
+            _delete_new_points_about(sdk, excluded_new_ids, new_point_ids)
+        for eid in excluded_new_ids:
+            _delete_entity_quietly(sdk, eid)
 
     product_name = _canonical_product_name(site_title, primary_url, products_found)
-    canonical_product_id = _ensure_canonical_product(
+    canonical_product_id, product_name = _ensure_canonical_product(
         sdk,
         homepage_url=primary_url,
         product_name=product_name,
         org_id=org_anchor_id,
         products_found=products_found,
         preexisting_ids=preexisting_entity_ids,
+        origin=origin,
+        snapshot=snapshot,
     )
     for pid, info in team_members.items():
         _link_team_member(

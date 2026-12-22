@@ -831,3 +831,117 @@ def test_person_creation_is_idempotent_for_name_only_and_ambient_actor(
         assert sam[1] == "actor-123"
     finally:
         sdk.close()
+
+
+def test_per_graph_org_name_reuses_onboarding_org_anchor(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "pergraph.db"),
+        event_log_path=str(tmp_path / "pergraph.jsonl"),
+        graph_name="org_acme_g1",
+    )
+    try:
+        org = sdk.create_entity(
+            "subject", "Acme Org", subjectKind="organization", org_id="acme"
+        )["node"]
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+        )
+        assert result["anchors"]["organization"]["id"] == org["id"]
+        g = sdk._get_proj().g
+        orgs = g.ro_query(
+            "MATCH (s:Subject {subjectKind: 'organization'}) RETURN count(s)"
+        ).result_set
+        assert int(orgs[0][0]) == 1
+        owned = g.ro_query(
+            "MATCH (o:Object {objectKind: 'marketing:channel'})-[:ownedBy]->(s:Subject) "
+            "RETURN s.id"
+        ).result_set
+        assert [row[0] for row in owned] == [org["id"]]
+    finally:
+        sdk.close()
+
+
+def test_per_page_ingest_keeps_one_canonical_product(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "twopage.db"),
+        event_log_path=str(tmp_path / "twopage.jsonl"),
+    )
+    try:
+        pages1, w1 = seed.crawl_website_pages(
+            url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport({
+                ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+            }),
+        )
+        monkeypatch.setattr(
+            sdk_mod, "_V2SessionMock",
+            _model_with([{"name": "Acme Tools", "kind": "product-strategy:product",
+                          "lifecycle": "created", "note": "Product"}]),
+        )
+        first = seed.ingest_crawled_pages(sdk, pages1, initial_warnings=w1)
+
+        page2 = [(
+            seed.CrawledPageRef(url="https://example.com/product"),
+            seed.ParsedPage("Acme Product", "More about the product.", ()),
+        )]
+        monkeypatch.setattr(
+            sdk_mod, "_V2SessionMock",
+            _model_with([{"name": "Acme Platform", "kind": "product-strategy:product",
+                          "lifecycle": "created", "note": "Another product"}]),
+        )
+        second = seed.ingest_crawled_pages(sdk, page2)
+        assert second["proposals"]["product"]["id"] == first["proposals"]["product"]["id"]
+        assert second["proposals"]["product"]["name"] == "Acme Tools"
+        g = sdk._get_proj().g
+        names = [
+            row[0]
+            for row in g.ro_query(
+                "MATCH (n:Object {objectKind: 'product-strategy:product'}) RETURN n.name"
+            ).result_set
+        ]
+        assert names == ["Acme Tools"]
+    finally:
+        sdk.close()
+
+
+def test_name_only_person_match_does_not_adopt_an_identified_user(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "nameonly.db"),
+        event_log_path=str(tmp_path / "nameonly.jsonl"),
+    )
+    try:
+        other = sdk.create_entity(
+            "subject", "Alex Rivera", subjectKind="naturalPerson", user_id="user-other"
+        )["node"]
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            user_name="Alex Rivera",
+        )
+        assert result["anchors"]["person"]["id"] != other["id"]
+        g = sdk._get_proj().g
+        linked = g.ro_query(
+            "MATCH (p:Subject {id: $pid})-[:memberOf]->(:Subject) RETURN count(*)",
+            params={"pid": other["id"]},
+        ).result_set
+        assert int(linked[0][0]) == 0
+    finally:
+        sdk.close()
