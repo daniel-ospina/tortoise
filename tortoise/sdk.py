@@ -45753,6 +45753,13 @@ class TortoiseSDK:
         """
         from .lifecycle_vocabulary import is_lifecycle_ending, names_a_decision
 
+        def _plain_str(value: object) -> object:
+            # Read a str subclass's CONTENT, never its overridable methods
+            # (the write door's read_caller_status uses the same rule).
+            if not issubclass(type(value), str):
+                return value
+            return str.__str__(value)
+
         conns = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
                  if isinstance(c, dict) and c.get("relation") == "selectedIn"]
         if not conns:
@@ -45834,7 +45841,7 @@ class TortoiseSDK:
                         "`:Event {eventKind: 'decision'}`."),
                 })
                 continue
-            if not names_a_decision(event_kind):
+            if not names_a_decision(_plain_str(event_kind)):
                 violations.append({
                     "section": "connections", "index": i,
                     "message": (
@@ -45844,7 +45851,7 @@ class TortoiseSDK:
                         "`:Event {eventKind: 'decision'}`."),
                 })
                 continue
-            if is_lifecycle_ending(status):
+            if is_lifecycle_ending(_plain_str(status)):
                 violations.append({
                     "section": "connections", "index": i,
                     "message": (
@@ -47354,6 +47361,10 @@ class TortoiseSDK:
                         "relation": rel, "from": src, "to": dsts[0],
                         "deduped": hit,
                     }
+                    for _echo_key in (
+                            "concluded", "added_to_menu", "close_readings"):
+                        if _echo_key in _sel_res:
+                            conn_result[_echo_key] = _sel_res[_echo_key]
                 elif rel == "extractedFrom":
                     # (Point)-[:extractedFrom]->(Source) — MERGE-based, so
                     # re-ingest is safe. Source side resolves by url/ref.
@@ -47525,7 +47536,9 @@ class TortoiseSDK:
                 # no client asked for (round-4 review, F2).
                 ids["connections"].append(
                     {key: value for key, value in conn_result.items()
-                     if key not in ("relation_declaration", "warnings")})
+                     if key not in (
+                         "relation_declaration", "warnings",
+                         "concluded", "added_to_menu", "close_readings")})
             if results is not None:
                 results.append({"section": "connections", "index": i,
                                 "ref": conn.get("ref"), "item": conn,

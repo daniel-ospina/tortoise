@@ -415,6 +415,37 @@ class TestTheRoleIsDerived:
         assert "deprecated" in message, message
         assert "reopen" in message.lower(), message
 
+    @pytest.mark.parametrize("stored_status", [
+        " archived ", "DEPRECATED", "SUPERSEDED",
+    ])
+    def test_a_selection_on_a_legacy_spelling_is_refused(self, sdk,
+                                                          stored_status):
+        """#15608 review: the door's ending check normalizes stored spellings.
+
+        A legacy/case-variant stored status must read as ending at the direct
+        door too, not only in Phase 1's normalized comparison.
+        """
+        client, _journal = sdk
+        ids = _menu_world(client)
+        g = client._get_proj().g
+        g.query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "SET d.status = $s",
+            params={"d": ids["decision"], "s": stored_status})
+        with pytest.raises(ValueError) as excinfo:
+            client.link_entities("selectedIn", ids["point"], ids["decision"])
+        assert "cannot select" in str(excinfo.value), str(excinfo.value)
+        row = g.ro_query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "RETURN d.endedAt", params={"d": ids["decision"]},
+        ).result_set[0]
+        assert not row[0], "the refused selection still stamped endedAt"
+        assert g.ro_query(
+            "MATCH (o)-[:selectedIn]->(d:Event) "
+            "WHERE d.id = $d OR d.eventId = $d RETURN count(o)",
+            params={"d": ids["decision"]},
+        ).result_set[0][0] == 0
+
 
 class TestTheDecideWriterUsesTheMenu:
     def test_file_decision_wires_considered_in_for_three_labels(self, sdk):

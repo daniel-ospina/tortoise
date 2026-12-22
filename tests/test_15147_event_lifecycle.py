@@ -44,6 +44,32 @@ from tortoise.sdk import TortoiseSDK
 _DECIDED_AT = "2026-12-03T10:00:00Z"
 
 
+class _SpoofedStatus(str):
+    """A str subclass whose methods lie; the write door reads its CONTENT."""
+
+    def strip(self, *args):
+        return "live"
+
+    def lower(self):
+        return "live"
+
+    def __str__(self):
+        return "live"
+
+
+class _SpoofedKind(str):
+    """A str subclass claiming to be a decision via overrides."""
+
+    def strip(self, *args):
+        return "decision"
+
+    def lower(self):
+        return "decision"
+
+    def __str__(self):
+        return "decision"
+
+
 @pytest.fixture()
 def sdk():
     root = tempfile.mkdtemp(prefix="tortoise_15147_")
@@ -396,7 +422,7 @@ class TestTheBundleDoor:
 
     @pytest.mark.parametrize("status", [
         "deprecated", "superseded", "DEPRECATED", "SUPERSEDED",
-        " archived ", "retracted",
+        " archived ", "retracted", _SpoofedStatus("deprecated"),
     ])
     def test_selectedIn_to_a_called_off_decision_is_refused_in_phase_1(
             self, sdk, status):
@@ -440,10 +466,21 @@ class TestTheBundleDoor:
                 "from": "opt", "to": "d1", "relation": "selectedIn",
             }],
         }
-        result = sdk._ingest(bundle)
+        result = sdk._ingest(bundle, granularity="granular")
         option_id = result["ids"]["points"][0]
         decision_id = result["ids"]["entities"][0]
         assert result["created"]["connections"] == 1, result
+        conn_entry = next(
+            r for r in result["results"]
+            if r["section"] == "connections")["result"]
+        assert conn_entry.get("concluded"), (
+            "the bundle reply must echo that the decision was concluded")
+        assert conn_entry.get("added_to_menu"), (
+            "the bundle reply must echo the menu edge it supplied")
+        assert "close_readings" in conn_entry, conn_entry
+        for key in ("concluded", "added_to_menu", "close_readings"):
+            assert key not in result["ids"]["connections"][0], (
+                "the docs-stable ids connection shape grew " + key)
         stored = _event_props(sdk, decision_id)
         assert stored.get("endedAt"), (
             "a bundle selectedIn edge did not conclude the decision (#15608)")
@@ -485,6 +522,17 @@ class TestTheBundleDoor:
                 "connections": [{
                     "from": "opt", "to": "no-such-decision-target",
                     "relation": "selectedIn",
+                }],
+            },
+            {
+                "points": [{"ref": "opt", "content": "the chosen option"}],
+                "entities": [{
+                    "ref": "d1", "type": "event", "name": "SpoofedKind",
+                    "eventKind": _SpoofedKind("occurrence"),
+                    "status": "live",
+                }],
+                "connections": [{
+                    "from": "opt", "to": "d1", "relation": "selectedIn",
                 }],
             },
         ]
