@@ -248,7 +248,12 @@ def background_capture_embeds(fn):
 QUERY_EMBED_BUDGET_S = 2.5
 #: Time reserved inside the transport wait bound for the FTS + structural legs
 #: and response assembly that must still run after the query embed declines.
-QUERY_EMBED_READ_RESERVE_S = 2.0
+#: 1.0 s keeps external encodes (~225 ms p50) feasible even when the read is
+#: already late; the 2.0 s value clamped healthy ~8.5 s reads to the 0.05 s floor.
+QUERY_EMBED_READ_RESERVE_S = 1.0
+#: Time reserved for the LATE dense entity-key expansion pass, which runs after
+#: the primary legs have already answered: only response assembly remains.
+QUERY_EMBED_TAIL_RESERVE_S = 0.25
 #: Floor for the remaining-read-budget cap (never zero: a zero wait would turn
 #: a bound into an immediate decline with no attempt at the fast path).
 QUERY_EMBED_BUDGET_FLOOR_S = 0.05
@@ -767,16 +772,22 @@ def resolve_write_background_age_s() -> float:
         maximum=MAX_WAIT_MS_CEILING / 1000.0)
 
 
-def resolve_query_embed_budget_s() -> float:
+def resolve_query_embed_budget_s(*, reserve_s: float | None = None) -> float:
     """Budget for an interactive query embed, capped by remaining read budget (#16684).
 
     Reads the bound :class:`~tortoise.read_stages.ReadStages` timeline when one
-    exists and subtracts elapsed time plus :data:`QUERY_EMBED_READ_RESERVE_S`
-    from the transport wait bound (10 s), so a search that already spent most of
-    its budget does not spend 2.5 s more on a saturated embed seam. Unbound
-    callers (CLI/tests/direct SDK) receive the plain :data:`QUERY_EMBED_BUDGET_S`.
+    exists and subtracts elapsed time plus ``reserve_s`` (default
+    :data:`QUERY_EMBED_READ_RESERVE_S`) from the transport wait bound (10 s), so a
+    search that already spent most of its budget does not spend 2.5 s more on a
+    saturated embed seam. The late dense entity-key expansion passes
+    :data:`QUERY_EMBED_TAIL_RESERVE_S` because only response assembly remains;
+    reserving the full read-stage reserve there clamped healthy external encodes
+    to the 0.05 s floor. Unbound callers (CLI/tests/direct SDK) receive the
+    plain :data:`QUERY_EMBED_BUDGET_S`.
     """
     budget = float(QUERY_EMBED_BUDGET_S)
+    reserve = (QUERY_EMBED_READ_RESERVE_S if reserve_s is None
+               else max(0.0, float(reserve_s)))
     try:
         from . import mcp_auth, read_stages
 
@@ -784,8 +795,7 @@ def resolve_query_embed_budget_s() -> float:
         if stages is not None:
             transport_bound = float(
                 getattr(mcp_auth, "_TRANSPORT_WAIT_BOUND_S", 10.0))
-            remaining = (transport_bound - stages.elapsed_s()
-                         - float(QUERY_EMBED_READ_RESERVE_S))
+            remaining = transport_bound - stages.elapsed_s() - reserve
             budget = min(budget, remaining)
     except Exception:  # pragma: no cover — a budget read must never break a read
         pass
