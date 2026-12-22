@@ -186,7 +186,7 @@ import unicodedata
 import warnings
 import weakref
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -11578,6 +11578,43 @@ def _rejoin_numeric_signs(seq: list[str]) -> list[str]:
     return out
 
 
+# A single resolution compares the same claim and priors in many guards.
+# Keep only immutable text features for this synchronous call. Never share
+# customer text across resolutions, or cache a guard verdict (#16700).
+_PositionedTokens = tuple[tuple[int, str], ...]
+_FrameSplit = tuple[_PositionedTokens, _PositionedTokens]
+_claim_local = threading.local()
+_FEATURE_LIMIT = 64
+_FEATURE_TEXT_LIMIT = 4096
+
+
+@dataclass
+class _ClaimFeatures:
+    tokens: dict[str, tuple[str, ...]]
+    frames: dict[str, _FrameSplit]
+
+
+@contextlib.contextmanager
+def _claim_comparison_scope() -> Iterator[None]:
+    outer = getattr(_claim_local, "features", None)
+    features = _ClaimFeatures({}, {})
+    _claim_local.features = features
+    try:
+        yield
+    finally:
+        _claim_local.features = outer
+        features.tokens.clear()
+        features.frames.clear()
+
+
+def _claim_features(content: str) -> _ClaimFeatures | None:
+    # The uncached helpers also handle non-strings via _norm. Don't hash
+    # those inputs or assume a str subclass has built-in equality semantics.
+    if type(content) is str and len(content) <= _FEATURE_TEXT_LIMIT:
+        return getattr(_claim_local, "features", None)
+    return None
+
+
 def _guard_token_seq(content: str) -> list[str]:
     """Lowercased whitespace tokens with edge punctuation stripped, IN ORDER.
 
@@ -11585,6 +11622,16 @@ def _guard_token_seq(content: str) -> list[str]:
     check must not use it, because set iteration order is by hash and discards
     the positions the comparison is about.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.tokens:
+        return list(features.tokens[content])
+    tokens = _build_guard_token_seq(content)
+    if features is not None and len(features.tokens) < _FEATURE_LIMIT:
+        features.tokens[content] = tuple(tokens)
+    return tokens
+
+
+def _build_guard_token_seq(content: str) -> list[str]:
     text = _fold_unicode(_norm(content)).translate(_APOSTROPHES)
     # A possessive clitic detached from its owner ("bob\u200b's", where the
     # format character became a space) is still that owner's possessive; the
@@ -12449,9 +12496,17 @@ def _polarity_drop(a: str, b: str,
     return frozenset()
 
 
-def _frame_and_content(
-        content: str) -> tuple[tuple[tuple[int, str], ...],
-                               tuple[tuple[int, str], ...]]:
+def _frame_and_content(content: str) -> _FrameSplit:
+    features = _claim_features(content)
+    if features is not None and content in features.frames:
+        return features.frames[content]
+    result = _build_frame_and_content(content)
+    if features is not None and len(features.frames) < _FEATURE_LIMIT:
+        features.frames[content] = result
+    return result
+
+
+def _build_frame_and_content(content: str) -> _FrameSplit:
     """The claim split into its function-word FRAME and its CONTENT, in order.
 
     ``_content_tokens`` keeps only the second half, and gives it back as a SET

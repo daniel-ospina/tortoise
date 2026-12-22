@@ -4070,6 +4070,8 @@ surfaces:
   # above — it also guards `tortoise/embed_seam.py`, `fallback_snapshot.py`,
   # `record_writer.py` and `skos_type_seeder.py`, which map to `core` only.
   - test_16154_16890_mcp_p0_reliability.py
+  # #16700 covers metering.py (api) and the record writer (core).
+  - test_16700_mcp_write_latency.py
   # #15853 (#15761 Slice 3): DUAL-REGISTERED with `core` because it exercises
   # `tortoise/mcp_auth.py::RequestBodySizeMiddleware.MAX_BODY`, which maps to
   # `api` (not `core`).
@@ -4316,6 +4318,38 @@ surfaces:
   # Fast (3.7 s, hermetic — `tmp_path` only, no graph, no network).
   - test_public_repo_hygiene.py
   core:
+  - test_11656_endpoint_kind_binding_gate.py
+  - test_12211_entity_mutation_label_str_subclass.py
+  - test_13722_part_b_offload.py
+  - test_13722_skos_seed_batching.py
+  - test_13990_storage_capstone.py
+  - test_14691_wave2_paraphrase_fold.py
+  - test_14691_wave2_prb_provenance_links.py
+  - test_14691_wave3_t1_t2_dedup.py
+  - test_14712_record_capture_intake.py
+  - test_15094_skos_seed_savepoint.py
+  - test_15903_memory_consolidation.py
+  - test_16154_sentry_off_loop.py
+  - test_16265_zdr_failover.py
+  - test_16304_record_repeat_preserves_content.py
+  - test_16488_record_serve_parity.py
+  - test_16666_w1b1_decisions_urls_work.py
+  - test_16667_skos_altitude_and_spine_bridges.py
+  - test_16668_altitude_residency.py
+  - test_16668_structural_grounding.py
+  - test_16672_probabilistic_supersession.py
+  - test_16673_entity_criteria_and_decision_ui.py
+  - test_16675_create_entity_and_event_search_latency.py
+  - test_16684_embed_seam_interactive_priority.py
+  - test_16700_mcp_write_latency.py
+  - test_16804_p0_mcp_write_isolation.py
+  - test_16839_skos_seed_fastpath_and_record_write.py
+  - test_16860_pk_node_key_entity_match.py
+  - test_16861_session_journal_lifecycle_index.py
+  - test_16869_hard_constraint_feasibility_gate.py
+  - test_16870_planning_cycle_inheritance.py
+  - test_16871_core_risk_and_finance_gtm_packs.py
+  - test_16895_core_user_deprecation_and_sor_boundary.py
   # #16917: privacy/ops hardening pins — model_adapters/llm_trace/security/
   # search_engine/webhook_delivery/batch_ingest all resolve `core`.
   - test_16917_openrouter_zdr.py
@@ -4377,13 +4411,25 @@ surfaces:
   # ep_visibility) are `core`-selecting; also in `carve_out:` because it builds
   # per-test embedded stores (a file legitimately sits in both).
   - test_16682_canonical_drift.py
+  - test_16971_fts_bloat_compaction.py
+  - test_16987_spine_kind_hygiene.py
+  - test_16988_sense_making_projection_status.py
+  - test_16989_onboarding_website_seed.py
+  - test_1843_github_issue_extraction.py
   - test_8653_event_about_entities.py
+  - test_9710_source_on_create_parity.py
   # #16575: dual-registered with `api` so changes in analytic_base/goal_judgement/
   # record_projection/sdk run the suite under `core` selection as well.
   - test_analytic_feed_base.py
+  - test_blog_agent_get_and_images.py
   - test_ci_cache_restore_bounds_14515.py
+  - test_codex_cursor_session_start_probe.py
+  - test_codex_plugin_bundle.py
   - test_epistemic_properties.py
+  - test_event_parity_and_measurement_ep_isolation.py
   - test_fix_python_runpath.py
+  - test_org_display_name_16812.py
+  - test_pack_cross_pack_hygiene.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY
   # subject it pins is `core`-selecting — `tortoise/provider_balance.py` (the tier
   # ratchet, the balance parser, the stdlib R2/SigV4 driver), plus the two
@@ -4658,7 +4704,11 @@ surfaces:
   - test_14342_capture_intake_door.py
   - test_capture_intake.py
   - test_scratch_tenant.py
+  - test_sense_making_perf_and_skos_broader.py
   - test_session_link_relink.py
+  - test_w3a_business_spine_ui.py
+  - test_w3b3_decision_verbs_and_work_promotion.py
+  - test_w3d_spine_focus_and_auto_judgement.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
@@ -9942,6 +9992,7 @@ surfaces:
   # `tests/test_15700_baseline_script.py` as properties), and it never pins a
   # private helper's shape.
   - test_15700_unified_dedup.py
+  - test_16700_claim_comparisons.py
   # #5329: the vocabulary-gap census on the SAME seam as the two files below —
   # `extractor_v2._boundary` is the one place every fold/supersede decision
   # passes through, and the census counts the one-sided tokens a FOLD absorbed.

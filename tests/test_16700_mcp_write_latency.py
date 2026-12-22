@@ -290,3 +290,328 @@ def test_get_org_auto_inject_fails_closed_on_non_drift_error_under_memo(monkeypa
         before = fake.query_count
         assert sc.org_row_field(fake, ORG, "graph_name") == f"org_{ORG}"
         assert fake.query_count == before
+
+
+def _run_choices(monkeypatch, body, *, mode="http", org=ORG):
+    """Exercise the registered worker, including its real timeout boundary."""
+    import asyncio
+
+    tool = next(t for t in mcp_server.mcp._local_provider._components.values()
+                if getattr(t, "name", None) == "tortoise_choices")
+    monkeypatch.setattr(tool, "fn", body)
+
+    async def run():
+        transport = mcp_auth._transport_mode.set(mode)
+        tenant = mcp_auth._current_org_id.set(org)
+        try:
+            return await tool.run({})
+        finally:
+            mcp_auth._current_org_id.reset(tenant)
+            mcp_auth._transport_mode.reset(transport)
+
+    return asyncio.run(run()).structured_content
+
+
+def test_byte_meter_does_not_block_either_same_org_write(monkeypatch):
+    import threading
+
+    _fake_plane(monkeypatch)
+    entered, release, contended = (threading.Event() for _ in range(3))
+    calls = []
+    lock_for = metering._ask_meter_lock
+
+    def observe_lock(org):
+        lock = lock_for(org)
+        if lock.locked():
+            contended.set()
+        return lock
+
+    def blocked_rpc(cp, org, start, end, n_bytes, n_records):
+        calls.append((org, n_bytes, n_records))
+        entered.set()
+        release.wait(5)
+
+    monkeypatch.setattr(metering, "_ask_meter_lock", observe_lock)
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", blocked_rpc)
+
+    def choices():
+        for size in (11, 23):
+            metering.record_postgres_bytes_written(ORG, n_bytes=size, n_records=1)
+        return {"ok": True}
+
+    try:
+        for _ in range(2):
+            assert _run_choices(monkeypatch, choices) == {"ok": True}
+            assert entered.wait(2)
+            assert calls == [(ORG, 34, 2)]
+        assert contended.wait(2)
+        assert calls == [(ORG, 34, 2)]
+    finally:
+        release.set()
+        monitoring.control_plane_worker("metering").drain(timeout=10)
+    assert calls == [(ORG, 34, 2)] * 2
+
+
+def test_byte_batch_isolated_by_window_org_and_worker_exit(monkeypatch, caplog):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from tortoise import record_writer as rw
+
+    _fake_plane(monkeypatch)
+    calls, jobs = [], []
+    jan, feb, mar = (datetime(2027, m, 1, tzinfo=UTC) for m in (1, 2, 3))
+    first = metering.MeteringPeriod(jan, feb)
+    second = metering.MeteringPeriod(feb, mar)
+    windows = iter([first, None, second, first, first])
+
+    def resolve(org, what):
+        period = next(windows)
+        if period is None:
+            raise quota.QuotaCheckError("no window")
+        return period
+
+    def increment(cp, org, start, end, size, count):
+        calls.append((org, start, end, size, count))
+        if len(calls) == 1:
+            raise TimeoutError("reply lost after increment")
+
+    def submit(fn, *, pool, op):
+        jobs.append((fn, pool))
+        return True
+
+    monkeypatch.setattr(metering, "_require_period", resolve)
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", increment)
+    monkeypatch.setattr(monitoring, "submit_control_plane_best_effort", submit)
+
+    def choices():
+        for org, size in [(ORG, 13), (ORG, 999), (ORG, 14), ("other", 15)]:
+            rw._record_written_bytes(org, SimpleNamespace(written_bytes=size, written_rows=1))
+        return {"ok": True}
+
+    assert _run_choices(monkeypatch, choices) == {"ok": True}
+    assert not calls
+    (flush, pool), = jobs
+    assert pool == "metering"
+    flush()
+    assert "postgres byte metering write failed" in caplog.text
+    assert calls == [
+        (ORG, first.start_iso, first.end_iso, 13, 1),
+        (ORG, second.start_iso, second.end_iso, 14, 1),
+        ("other", first.start_iso, first.end_iso, 15, 1),
+    ]
+    assert metering.record_postgres_bytes_written(ORG, n_bytes=7)
+    assert calls[-1] == (ORG, first.start_iso, first.end_iso, 7, 0)
+
+
+def test_byte_batch_partial_failure_and_refused_submission(monkeypatch, caplog):
+    from unittest.mock import Mock
+
+    from tortoise import record_writer as rw
+
+    _fake_plane(monkeypatch)
+    rpc = Mock()
+    refuse = Mock(return_value=False)
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", rpc)
+    monkeypatch.setattr(monitoring, "submit_control_plane_best_effort", refuse)
+    monkeypatch.setattr(rw, "_live_write_verdict", lambda **kw: (None, (ORG, "g"), None))
+    monkeypatch.setattr(rw, "record_live_allocate", lambda: False)
+    monkeypatch.setattr(rw, "_trip_live_breaker", lambda: None)
+    good, bad = Mock(), Mock()
+    bad.commit.side_effect = RuntimeError("commit refused")
+    writes = [rw.RecordWrite(rw.RecordWriteOutcome.APPLIED, connection=conn,
+                             written_bytes=size, written_rows=1)
+              for conn, size in [(good, 7), (bad, 123)]]
+    monkeypatch.setattr(rw, "_write_records_with_retry", Mock(side_effect=writes))
+
+    with pytest.raises(RuntimeError, match="tool failed"), metering.batch_postgres_bytes():
+        assert rw.write_live_record({"type": "PointAdded"}, seq=1).applied
+        assert not rw.write_live_record({"type": "PointAdded"}, seq=2).applied
+        assert not rpc.called
+        raise RuntimeError("tool failed")
+    refuse.assert_called_once()
+    good.commit.assert_called_once()
+    bad.commit.assert_called_once()
+    rpc.assert_called_once()
+    assert rpc.call_args.args[-2:] == (7, 1)
+    assert "byte metering submission refused" in caplog.text
+
+
+def test_byte_batch_preserves_validation_and_transport_exemptions(monkeypatch):
+    from unittest.mock import Mock
+
+    _fake_plane(monkeypatch)
+    rpc, submit = Mock(), Mock()
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", rpc)
+    monkeypatch.setattr(monitoring, "submit_control_plane_best_effort", submit)
+    meter = metering.record_postgres_bytes_written
+    with metering.batch_postgres_bytes():
+        for size, count in [(-1, 1), (1, -1), (True, 1), (2, False)]:
+            with pytest.raises(ValueError):
+                meter(ORG, n_bytes=size, n_records=count)
+        meter(ORG, n_bytes=0)
+        meter(None, n_bytes=10)
+        meter(ORG, n_bytes=10, _selfhost_transport=True)
+    rpc.assert_not_called()
+
+    def direct():
+        return {"inline": bool(meter(ORG, n_bytes=8))}
+
+    assert _run_choices(monkeypatch, direct, mode="stdio") == {"inline": True}
+    rpc.assert_called_once()
+    submit.assert_not_called()
+
+
+def test_byte_batch_outlives_client_timeout(monkeypatch):
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import Mock
+
+    _fake_plane(monkeypatch)
+    ready, finish = threading.Event(), threading.Event()
+    rpc = Mock()
+    jobs = []
+
+    def choices():
+        metering.record_postgres_bytes_written(ORG, n_bytes=11, n_records=1)
+        ready.set()
+        assert finish.wait(10)
+        metering.record_postgres_bytes_written(ORG, n_bytes=19, n_records=1)
+        return {"ok": True}
+
+    async def timeout(fn, **kwargs):
+        future = executor.submit(fn)
+        assert ready.wait(5)
+        raise monitoring.ControlPlaneOffloadError("deadline", in_flight=future)
+
+    def enqueue(fn, **kwargs):
+        jobs.append(fn)
+        return True
+
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", rpc)
+    monkeypatch.setattr(monitoring, "run_control_plane_call", timeout)
+    monkeypatch.setattr(monitoring, "submit_control_plane_best_effort", enqueue)
+    monkeypatch.setattr(mcp_auth, "_cold_setup_ran_during", lambda *a: False)
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        try:
+            receipt = _run_choices(monkeypatch, choices)
+            assert receipt["code"] == "graph_unavailable" and not receipt["retryable"]
+            assert not jobs and not rpc.called
+        finally:
+            finish.set()
+    (flush,) = jobs
+    flush()
+    rpc.assert_called_once()
+    assert rpc.call_args.args[-2:] == (30, 2)
+
+
+def test_byte_batches_overlap_without_crossing_workers_or_leaking(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    _fake_plane(monkeypatch)
+    both_open = Barrier(2, timeout=10)
+    jobs, calls = [], []
+
+    def enqueue(fn, **kwargs):
+        jobs.append(fn)
+        return True
+
+    def increment(cp, org, start, end, size, count):
+        calls.append((org, size, count))
+
+    monkeypatch.setattr(monitoring, "submit_control_plane_best_effort", enqueue)
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", increment)
+
+    def worker(size):
+        meter = metering.record_postgres_bytes_written
+        with metering.batch_postgres_bytes():
+            meter(ORG, n_bytes=size, n_records=1)
+            both_open.wait()
+            meter(ORG, n_bytes=size, n_records=1)
+        # The same pool thread may serve an unrelated direct caller next.
+        assert meter(ORG, n_bytes=size, n_records=1) is not None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(worker, (3, 5)))
+    assert sorted(calls) == [(ORG, 3, 1), (ORG, 5, 1)]
+    assert len(jobs) == 2
+    for flush in jobs:
+        flush()
+    assert sorted(calls[2:]) == [(ORG, 6, 2), (ORG, 10, 2)]
+
+
+def test_byte_batch_distinguishes_hosted_selfhost_id_from_selfhost_transport(monkeypatch):
+    from unittest.mock import Mock
+
+    from tortoise.transport import _selfhost_transport
+
+    _fake_plane(monkeypatch)
+    rpc = Mock()
+    submit = Mock(return_value=True)
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", rpc)
+    monkeypatch.setattr(monitoring, "submit_control_plane_best_effort", submit)
+
+    def choices():
+        for size in (11, 23):
+            metering.record_postgres_bytes_written("selfhost", n_bytes=size, n_records=1)
+        return {"ok": True}
+
+    token = _selfhost_transport.set(True)
+    try:
+        assert _run_choices(monkeypatch, choices, org="selfhost") == {"ok": True}
+    finally:
+        _selfhost_transport.reset(token)
+    submit.assert_not_called()
+    rpc.assert_not_called()
+
+    assert _run_choices(monkeypatch, choices, org="selfhost") == {"ok": True}
+    rpc.assert_not_called()
+    submit.assert_called_once()
+    submit.call_args.args[0]()
+    rpc.assert_called_once()
+    assert rpc.call_args.args[1] == "selfhost"
+    assert rpc.call_args.args[-2:] == (34, 2)
+
+
+def test_byte_batch_cannot_block_gated_embed_for_hosted_selfhost_id(monkeypatch):
+    import threading
+
+    from tortoise import embed_metering
+
+    _fake_plane(monkeypatch, id="selfhost")
+    entered, release, expired = (threading.Event() for _ in range(3))
+    embeddings = []
+
+    def slow_rpc(*args):
+        entered.set()
+        if not release.wait(5):
+            expired.set()
+
+    def bill_embed(org, *args, **kwargs):
+        embeddings.append((org, kwargs["calls"]))
+
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", slow_rpc)
+    monkeypatch.setattr(metering, "_record_embedding_usage_locked", bill_embed)
+    monkeypatch.setattr(metering, "record_write_ops", lambda *a, **kw: None)
+    monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **kw: None)
+
+    def first():
+        metering.record_postgres_bytes_written("selfhost", n_bytes=11, n_records=1)
+        return {"ok": True}
+
+    def second():
+        embed_metering.note_encode(texts=1, chars=5, wall_ms=1)
+        return {"ok": True}
+
+    try:
+        assert _run_choices(monkeypatch, first, org="selfhost") == {"ok": True}
+        assert entered.wait(2)
+        gated = mcp_server._quota_gated(second)
+        assert _run_choices(monkeypatch, gated, org="selfhost") == {"ok": True}
+        assert not expired.is_set()
+        assert not embeddings
+    finally:
+        release.set()
+        monitoring.control_plane_worker("metering").drain(timeout=10)
+    assert embeddings == [("selfhost", 1)]
