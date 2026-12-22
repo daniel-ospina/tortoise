@@ -1187,6 +1187,14 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
          "lifecycle": "created", "note": "Role stated later"},
         {"name": "Cleo Park", "kind": "core:naturalPerson",
          "lifecycle": "created", "note": "Team card separate lines"},
+        {"name": "Lena Ortiz", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team title with location"},
+        {"name": "Omar Diaz", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team department only"},
+        {"name": "Pia Chen", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team city only"},
+        {"name": "Quinn Roe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Leads customer success team"},
     ]))
     homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
     <nav><a href="/team">Team</a></nav>
@@ -1203,6 +1211,10 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
     </ul>
     <h3>Cleo Park</h3>
     <p>Head of Data</p>
+    <li>Lena Ortiz, Head of Design, London</li>
+    <li>Omar Diaz, Design</li>
+    <li>Pia Chen, San Francisco</li>
+    <p>Quinn Roe leads our customer success team.</p>
     </body></html>"""
     routes = {
         ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
@@ -1226,7 +1238,10 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
                 "RETURN s.name"
             ).result_set
         }
-        assert {"Jane Doe", "Sam Lee", "Ana Ruiz", "Ben Ito", "Cleo Park"} <= people
+        assert {
+            "Jane Doe", "Sam Lee", "Ana Ruiz", "Ben Ito", "Cleo Park",
+            "Lena Ortiz", "Omar Diaz", "Pia Chen", "Quinn Roe",
+        } <= people
         sam_roles = {
             row[0]
             for row in g.ro_query(
@@ -1251,6 +1266,14 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
             ).result_set
         }
         assert "Head of Data" in cleo_roles
+        lena_roles = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (p:Subject {name: 'Lena Ortiz'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+                "RETURN r.name"
+            ).result_set
+        }
+        assert "Head of Design" in lena_roles
     finally:
         sdk.close()
 
@@ -1311,6 +1334,8 @@ def test_blockquote_and_comma_attributions_and_receipt_scoped_customers(
         assert "Rita Gomez" not in people
         assert "Tom Hale" not in people
         assert "Ravi Shah" not in people
+        assert "Ivy Chen" not in people
+        assert "Cora Bell" not in people
         orgs = {
             row[0]
             for row in g.ro_query(
@@ -1395,6 +1420,8 @@ def test_homepage_team_section_heading_includes_listed_people(monkeypatch, tmp_p
          "lifecycle": "created", "note": "Team section CTO"},
         {"name": "Gina Cole", "kind": "core:naturalPerson",
          "lifecycle": "created", "note": "Customer quote author"},
+        {"name": "Mia Wong", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team section separate role line"},
     ]))
     html = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
     <p>Acme Tools helps operations teams fix Slow handoffs.</p>
@@ -1403,6 +1430,8 @@ def test_homepage_team_section_heading_includes_listed_people(monkeypatch, tmp_p
       <li>Jane Doe, CEO</li>
       <li>Sam Lee, CTO</li>
     </ul>
+    <p>Mia Wong</p>
+    <p>Head of Data</p>
     <p>"Great tool." &mdash; Gina Cole, Head of Ops at Globex</p>
     </body></html>"""
     routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
@@ -1424,7 +1453,7 @@ def test_homepage_team_section_heading_includes_listed_people(monkeypatch, tmp_p
                 "RETURN s.name"
             ).result_set
         }
-        assert {"Jane Doe", "Sam Lee"} <= people
+        assert {"Jane Doe", "Sam Lee", "Mia Wong"} <= people
         assert "Gina Cole" not in people
         roles = {
             row[0]
@@ -1433,7 +1462,7 @@ def test_homepage_team_section_heading_includes_listed_people(monkeypatch, tmp_p
                 "RETURN r.name"
             ).result_set
         }
-        assert {"CEO", "CTO"} <= roles
+        assert {"CEO", "CTO", "Head of Data"} <= roles
     finally:
         sdk.close()
 
@@ -1453,6 +1482,10 @@ def test_non_team_prose_does_not_establish_team_context_and_about_quotes_are_exc
          "lifecycle": "created", "note": "About-page quote byline"},
         {"name": "Tom Hale", "kind": "core:naturalPerson",
          "lifecycle": "created", "note": "About-page reporting quote"},
+        {"name": "Ivy Chen", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Attribution after blockquote"},
+        {"name": "Cora Bell", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Is our client"},
     ]))
     homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
     <nav><a href="/about">About</a></nav>
@@ -1460,12 +1493,15 @@ def test_non_team_prose_does_not_establish_team_context_and_about_quotes_are_exc
     <p>Acme Tools helps operations teams fix slow handoffs.</p>
     <p>Trusted by customers.</p>
     <p>Rita Gomez, CEO</p>
+    <p>Cora Bell is our client.</p>
     </body></html>"""
     about = b"""<!doctype html><html><head><title>About - Acme Tools</title></head><body>
     <nav><a href="/about">About</a></nav>
     <p>Jane Doe, Head of Product</p>
     <p>"Great partner." &mdash; Bob Smith, Head of Ops</p>
     <p>Tom Hale, VP of Sales said it is great.</p>
+    <blockquote><p>Great partner.</p></blockquote>
+    <p>Ivy Chen, CEO</p>
     </body></html>"""
     routes = {
         ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
@@ -1493,5 +1529,43 @@ def test_non_team_prose_does_not_establish_team_context_and_about_quotes_are_exc
         assert "Bob Smith" not in people
         assert "Tom Hale" not in people
         assert "Jane Doe" in people
+    finally:
+        sdk.close()
+
+
+def test_same_name_extracted_feature_survives_canonical_product_creation(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:feature",
+         "lifecycle": "created", "note": "A feature named after the brand"},
+        {"name": "Widget", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "An extracted product"},
+    ]))
+    html = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <p>Acme Tools helps operations teams fix Slow handoffs with Widget.</p>
+    </body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "collide2.db"),
+        event_log_path=str(tmp_path / "collide2.jsonl"),
+    )
+    try:
+        result = seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes),
+        )
+        g = sdk._get_proj().g
+        features = g.ro_query(
+            "MATCH (n:Object {objectKind: 'product-strategy:feature'}) RETURN n.name"
+        ).result_set
+        assert [row[0] for row in features] == ["Acme Tools"]
+        products = g.ro_query(
+            "MATCH (n:Object {objectKind: 'product-strategy:product'}) RETURN n.name"
+        ).result_set
+        assert len(products) == 1
+        assert result["counts"]["products"] == 1
+        assert result["counts"]["features"] == 1
     finally:
         sdk.close()

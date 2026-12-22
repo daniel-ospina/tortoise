@@ -572,8 +572,9 @@ _GENERIC_TITLE_WORDS = frozenset({
     "home", "welcome", "index", "homepage", "untitled", "page",
 })
 _CUSTOMER_CONTEXT_RE = re.compile(
-    r"(?:\b(?:our|happy|existing|current|trusted)\s+customers?\b|"
-    r"\bcustomers?\s+(?:say|love|story|stories|testimonial|review|quote|case\s+study)\b|"
+    r"(?:\b(?:our|happy|existing|current|trusted)\s+(?:customers?|clients?)\b|"
+    r"\bis\s+our\s+(?:customer|client)\b|"
+    r"\b(?:customers?|clients?)\s+(?:say|love|story|stories|testimonial|review|quote|case\s+study)\b|"
     r"\b(?:testimonial|case\s+study|partner\s+story)\b)",
     re.IGNORECASE,
 )
@@ -674,26 +675,38 @@ def _looks_like_role(candidate: str) -> bool:
     )
 
 
+@dataclass
+class _LineEvidence:
+    role: str = ""
+    quote_marked: bool = False
+    customer_context: bool = False
+    dash_byline: bool = False
+    external: bool = False
+    host_affiliation: bool = False
+
+
 def _line_evidence(
     line: str, person_name: str, host_tokens: set[str]
-) -> tuple[str, bool, bool, bool, bool]:
-    """Return (role, hard_quoted, dash_byline, external_affiliation, host_affiliation)."""
+) -> _LineEvidence:
+    """Classify one line that names a person (role and testimony signals)."""
     low = line.lower()
     pos = low.find(person_name.lower())
     if pos < 0:
-        return "", False, False, False, False
+        return _LineEvidence()
     before = line[:pos].rstrip()
     raw_after = line[pos + len(person_name):]
     after = raw_after.strip(" \t,|:;\u2013\u2014-")
-    hard_quoted = bool(_CUSTOMER_CONTEXT_RE.search(line))
-    dash_byline = bool(before and not before.strip("\u2014\u2013 \t"))
+    evidence = _LineEvidence(
+        customer_context=bool(_CUSTOMER_CONTEXT_RE.search(line)),
+        dash_byline=bool(before and not before.strip("\u2014\u2013 \t")),
+    )
     if re.search(r'["\u201d\u2019\']\s*[\u2014\u2013-]\s*$', before):
-        hard_quoted = True
+        evidence.quote_marked = True
     if re.search(r'["\u201d]', before):
-        hard_quoted = True
+        evidence.quote_marked = True
     if _REPORTING_VERB_RE.search(raw_after):
         # "Name, VP of Operations, said ..." is a customer quote.
-        hard_quoted = True
+        evidence.quote_marked = True
     role = ""
     if after:
         candidate = re.split(r"[.;|(,]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
@@ -707,10 +720,8 @@ def _line_evidence(
                 role = found_role.group(0).strip()[:80]
             elif _looks_like_role(candidate):
                 role = candidate[:80]
-    external = False
-    host_affiliation = False
     for aff in re.finditer(
-        r"(?:,\s*|\bat\s+|\b@\s*)([A-Z][\w.&'\-]*(?:\s+[A-Z][\w.&'\-]*){0,3})",
+        r"(?:\bat\s+|\b@\s*)([A-Z][\w.&'\-]*(?:\s+[A-Z][\w.&'\-]*){0,3})",
         raw_after,
     ):
         company = aff.group(1)
@@ -720,15 +731,16 @@ def _line_evidence(
         if not company_words or company_words <= _CUSTOMER_ROLE_WORDS:
             continue
         if company_words <= host_tokens:
-            host_affiliation = True
+            evidence.host_affiliation = True
         else:
-            external = True
+            evidence.external = True
             break
     if not role:
         match = _ROLE_TITLE_RE.search(line)
         if match and match.start() < pos and _looks_like_role(match.group(0)):
             role = match.group(0).strip()[:80]
-    return role, hard_quoted, dash_byline, external, host_affiliation
+    evidence.role = role
+    return evidence
 
 
 def _role_only_line(text: str) -> str:
@@ -738,6 +750,16 @@ def _role_only_line(text: str) -> str:
         return ""
     if _looks_like_role(line):
         return line[:80]
+    return ""
+
+
+def _next_role(lines: list[str], index: int, quoted_lines: set[str]) -> str:
+    for nxt in lines[index + 1:]:
+        if not nxt.strip():
+            continue
+        if nxt.strip().lower() in quoted_lines:
+            return ""
+        return _role_only_line(nxt)
     return ""
 
 
@@ -761,11 +783,14 @@ def _host_team_evidence(
         }
         lines = text.splitlines()
         previous = ""
+        previous_dom_quote = False
+        previous_quote_mark = False
         established = False
         for index, line in enumerate(lines):
             stripped = line.strip()
             if not pattern.search(line):
                 if stripped:
+                    in_quote_line = stripped.lower() in quoted_lines
                     heading_like = (
                         len(stripped.split()) <= 6
                         and not stripped.endswith((".", "!", "?"))
@@ -784,43 +809,46 @@ def _host_team_evidence(
                         # Another section heading ends the team context.
                         established = False
                     previous = stripped
+                    previous_dom_quote = bool(in_quote_line)
+                    previous_quote_mark = bool(re.search(r'["\u201d]', stripped))
                 continue
-            (
-                role,
-                hard_quoted,
-                dash_byline,
-                external,
-                host_affiliation,
-            ) = _line_evidence(line, name, host_tokens)
+            evidence = _line_evidence(line, name, host_tokens)
             in_quote = stripped.lower() in quoted_lines
-            previous_quote = bool(
-                role and previous and re.search(r'["\u201d]', previous)
+            line_previous_quote = bool(previous and previous_dom_quote)
+            previous_quote_mark = bool(
+                previous and (previous_quote_mark or re.search(r'["\u201d]', previous))
             )
             previous = stripped
-            if external or in_quote or hard_quoted:
+            previous_dom_quote = in_quote
+            if (
+                evidence.external
+                or in_quote
+                or line_previous_quote
+                or evidence.quote_marked
+            ):
                 continue
+            effective_role = evidence.role or _next_role(
+                lines, index, quoted_lines
+            )
             if team_page:
-                effective_role = role
-                if not effective_role:
-                    for nxt in lines[index + 1:]:
-                        if not nxt.strip():
-                            continue
-                        if nxt.strip().lower() in quoted_lines:
-                            break
-                        effective_role = _role_only_line(nxt)
-                        break
                 if effective_role:
                     return True, effective_role, page_url
                 if not best[0]:
                     best = (True, "", page_url)
                 continue
-            if dash_byline or previous_quote:
+            if (
+                evidence.dash_byline
+                or evidence.customer_context
+                or previous_quote_mark
+            ):
                 continue
             cue = bool(_TEAM_CUE_RE.search(line))
             if cue:
                 established = True
-            if role and (established or cue or host_affiliation):
-                return True, role, page_url
+            if effective_role and (
+                established or cue or evidence.host_affiliation
+            ):
+                return True, effective_role, page_url
             if (cue or established) and not best[0]:
                 best = (True, "", page_url)
     return best
@@ -895,6 +923,18 @@ def _graph_snapshot(sdk: Any) -> dict[str, Any]:
         else:
             entities[str(eid)] = (labels, dict(props or {}))
     return {"ok": True, "entities": entities, "points": points}
+
+
+def _snapshot_kind_token(snapshot: dict[str, Any] | None, eid: str) -> str:
+    pair = ((snapshot or {}).get("entities") or {}).get(str(eid))
+    if not pair:
+        return ""
+    labels, props = pair
+    return _normalize_kind_token(
+        (props or {}).get("objectKind")
+        or (props or {}).get("subjectKind")
+        or (labels[0] if labels else "")
+    )
 
 
 def _seed_snapshot(sdk: Any) -> dict[str, Any] | None:
@@ -1975,6 +2015,11 @@ def ingest_crawled_pages(
         if preexisting_entity_ids is not None
         and eid not in preexisting_entity_ids
     }
+    new_org_ids = {
+        eid
+        for eid in new_entity_ids
+        if _snapshot_kind_token(snapshot, eid) == "organization"
+    }
     # Scope cleanup to ids THIS ingest's receipts wrote, never a whole-graph
     # delta (a concurrent writer's node is not ours to delete). Unattached
     # entities the receipt reported are claimed into their page's rows.
@@ -2012,7 +2057,7 @@ def ingest_crawled_pages(
         user_id=user_id,
         person_email=person_email,
         snapshot=snapshot,
-        ignore_ids=new_entity_ids,
+        ignore_ids=new_org_ids,
     )
     org_info = anchors["organization"]
     org_anchor_id = str(org_info.get("id") or "")
@@ -2025,7 +2070,6 @@ def ingest_crawled_pages(
         source_urls=[str(entry["source_url"]) for entry in page_entries],
         warnings=warnings,
         snapshot=snapshot,
-        ignore_ids=new_entity_ids,
     )
     anchors["website"] = website_info
     site_title = str(website_info.get("site_title") or primary_title or "")
@@ -2100,7 +2144,6 @@ def ingest_crawled_pages(
         origin=origin,
         snapshot=snapshot,
         new_point_ids=new_point_ids,
-        ignore_ids=new_entity_ids,
     )
     for pid, info in team_members.items():
         _link_team_member(
@@ -2139,7 +2182,6 @@ def ingest_crawled_pages(
         origin=origin,
         allow_new_proposal=allow_new_proposal,
         snapshot=snapshot,
-        ignore_ids=new_entity_ids,
     )
     vp_id = str((value_proposition or {}).get("id") or "")
 
