@@ -69,7 +69,7 @@ describe('WebsiteSeedStep', () => {
     expect(pollInit.method).toBe('GET')
     await waitFor(() => expect(
       screen.getByText(
-        'We mapped 1 product, 2 customer segments, 3 pain points, and 4 features from your site. Looks right?',
+        'We mapped 1 product, 3 pain points, 4 features, and 2 customer segments from your site.',
       ),
     ).toBeTruthy())
     const cta = screen.getByRole('link', { name: /Open Business Spine/i })
@@ -157,6 +157,89 @@ describe('WebsiteSeedStep', () => {
     expect(notes.textContent).toContain('Skipped /blog because it returned no main content.')
   })
 
+  test('Value Proposition card edits and confirms with its verbatim quote; Customer Segment is asked directly', async () => {
+    const preview = {
+      ...PREVIEW,
+      proposals: {
+        product: { id: 'prod-1', name: 'Acme Tools', source_url: 'https://acme.com/' },
+        value_proposition: {
+          id: 'vp-1',
+          text: 'Acme Tools helps operations teams fix Slow handoffs.',
+          quote: 'Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.',
+          source_url: 'https://acme.com/',
+        },
+      },
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp', status: 'started', status_url: '/v1/onboarding/seed-website/job-vp' }, 202))
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-vp', status: 'completed', result: preview }, 200))
+      .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1' }, 200))
+      .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-1', status: 'live' }, 200))
+      .mockResolvedValueOnce(jsonResponse({ id: 'seg-1' }, 200))
+      .mockResolvedValueOnce(jsonResponse({ goal_id: 'goal-1' }, 200))
+    render(<WebsiteSeedStep orgId="org-1" fetchImpl={fetchMock} pollIntervalMs={0} />)
+    fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'https://acme.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
+
+    await waitFor(() => expect(screen.getByLabelText('Value proposition')).toBeTruthy())
+    expect(screen.getByText('Acme Tools')).toBeTruthy()
+    expect(screen.getByText(
+      'Acme Tools helps operations teams fix Slow handoffs with one Shared workspace.',
+    )).toBeTruthy()
+    const vpField = screen.getByLabelText('Value proposition')
+    expect(vpField.value).toBe('Acme Tools helps operations teams fix Slow handoffs.')
+    fireEvent.change(vpField, { target: { value: 'Fix slow handoffs in one shared workspace.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(screen.getByText('Added to your map.')).toBeTruthy())
+    const patchCall = fetchMock.mock.calls[2]
+    expect(patchCall[0]).toContain('/api/v1/sense-making/entities/vp-1')
+    expect(patchCall[1].method).toBe('PATCH')
+    expect(JSON.parse(patchCall[1].body)).toEqual({ name: 'Fix slow handoffs in one shared workspace.' })
+    expect(fetchMock.mock.calls[3][0]).toContain('/api/v1/sense-making/entities/vp-1/promote')
+
+    expect(screen.getByLabelText('Customer segment')).toBeTruthy()
+    expect(screen.getByLabelText('First goal')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Customer segment'), { target: { value: 'Operations teams' } })
+    fireEvent.change(screen.getByLabelText('First goal'), { target: { value: 'Launch the workspace' } })
+    fireEvent.click(screen.getByRole('button', { name: /Add to my map/i }))
+    await waitFor(() => expect(screen.getByText('Saved to your map.')).toBeTruthy())
+    expect(fetchMock.mock.calls[4][0]).toContain('/api/v1/objects')
+    expect(JSON.parse(fetchMock.mock.calls[4][1].body)).toEqual({
+      name: 'Operations teams',
+      objectKind: 'product-strategy:customerSegment',
+      status: 'live',
+    })
+    expect(fetchMock.mock.calls[5][0]).toContain('/api/v1/sense-making/goals')
+    expect(JSON.parse(fetchMock.mock.calls[5][1].body)).toEqual({ title: 'Launch the workspace' })
+  })
+
+  test('Skip (don\'t add) dismisses the Value Proposition card but keeps the direct prompt', async () => {
+    const preview = {
+      ...PREVIEW,
+      proposals: {
+        value_proposition: {
+          id: 'vp-2',
+          text: 'A calmer way to start.',
+          quote: 'A calmer way to start.',
+          source_url: 'https://acme.com/',
+        },
+      },
+    }
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-skip', status: 'started', status_url: '/v1/onboarding/seed-website/job-skip' }, 202))
+      .mockResolvedValueOnce(jsonResponse({ job_id: 'job-skip', status: 'completed', result: preview }, 200))
+      .mockResolvedValueOnce(jsonResponse({ entity_id: 'vp-2', status: 'archived' }, 200))
+    render(<WebsiteSeedStep orgId="org-1" fetchImpl={fetchMock} pollIntervalMs={0} />)
+    fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'https://acme.com' } })
+    fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
+
+    await waitFor(() => expect(screen.getByLabelText('Value proposition')).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Skip (don\'t add)' }))
+    expect(screen.queryByLabelText('Value proposition')).toBeNull()
+    expect(screen.getByLabelText('Customer segment')).toBeTruthy()
+    expect(fetchMock.mock.calls[2][0]).toContain('/api/v1/sense-making/entities/vp-2/retract')
+  })
+
   test('renders humanized kind label for non-bucketed entities like userJourney', async () => {
     const previewWithJourney = {
       seeded_pages: [{ url: 'https://acme.com/', title: 'Acme', source_id: 'src_1' }],
@@ -183,7 +266,7 @@ describe('WebsiteSeedStep', () => {
     fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
 
     await waitFor(() => expect(
-      screen.getByText('We mapped 1 product, 1 customer segment, 0 pain points, 0 features, and 1 other item from your site. Looks right?'),
+      screen.getByText('We mapped 1 product, 1 customer segment, and 1 item from your site.'),
     ).toBeTruthy())
     const list = screen.getByRole('list', { name: 'Mapped items preview' })
     const journeyChip = list.querySelectorAll('li')[2]

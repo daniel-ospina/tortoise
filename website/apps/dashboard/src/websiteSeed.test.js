@@ -3,12 +3,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   SEED_ERROR_COPY,
+  addCustomerSegment,
+  addFirstGoal,
   buildWebsiteSeedPayload,
+  confirmValueProposition,
   formatEntityBucketLabel,
   formatSeedSummary,
+  getProductProposal,
+  getValuePropositionProposal,
   normalizeWebsiteUrl,
   seedErrorMessage,
   seedWebsite,
+  skipValueProposition,
   validateWebsiteSeedInput,
 } from './websiteSeed.js'
 
@@ -40,24 +46,24 @@ test('website URL normalization and payload build', () => {
 test('preview summary uses calm singular/plural copy', () => {
   assert.equal(
     formatSeedSummary({ products: 1, segments: 2, pain_points: 3, features: 4 }),
-    'We mapped 1 product, 2 customer segments, 3 pain points, and 4 features from your site. Looks right?',
+    'We mapped 1 product, 3 pain points, 4 features, and 2 customer segments from your site.',
   )
-  assert.match(formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0 }), /could not map/)
+  assert.match(formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0 }), /did not find products or features/)
   assert.equal(
     formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0, other: 2 }),
-    'We mapped 2 items from your site. Looks right?',
+    'We mapped 2 items from your site.',
   )
   assert.equal(
     formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0, other: 1 }),
-    'We mapped 1 item from your site. Looks right?',
+    'We mapped 1 item from your site.',
   )
   assert.equal(
     formatSeedSummary({ products: 1, segments: 1, pain_points: 1, features: 1, other: 1 }),
-    'We mapped 1 product, 1 customer segment, 1 pain point, 1 feature, and 1 other item from your site. Looks right?',
+    'We mapped 1 product, 1 pain point, 1 feature, 1 customer segment, and 1 item from your site.',
   )
   assert.equal(
     formatSeedSummary({ products: 1, segments: 0, pain_points: 2, features: 1, other: 3 }),
-    'We mapped 1 product, 0 customer segments, 2 pain points, 1 feature, and 3 other items from your site. Looks right?',
+    'We mapped 1 product, 2 pain points, 1 feature, and 3 items from your site.',
   )
   assert.equal(formatEntityBucketLabel('products'), 'Product')
   assert.equal(formatEntityBucketLabel('segments', 'product-strategy:customerSegment'), 'Customer segment')
@@ -171,4 +177,54 @@ test('seedWebsite surfaces the coded calm error copy', async () => {
       return true
     },
   )
+})
+
+
+test('Value Proposition proposal helpers confirm, promote, and skip the draft', async () => {
+  const preview = {
+    proposals: {
+      product: { id: 'p1', name: 'Acme Tools' },
+      value_proposition: {
+        id: 'vp1',
+        text: 'Acme helps operations teams.',
+        quote: 'Acme helps operations teams fix Slow handoffs with one Shared workspace.',
+        source_url: 'https://acme.com/',
+      },
+    },
+  }
+  assert.deepEqual(getProductProposal(preview), { id: 'p1', name: 'Acme Tools', source_url: '' })
+  const vp = getValuePropositionProposal(preview)
+  assert.equal(vp.id, 'vp1')
+  assert.equal(vp.quote, 'Acme helps operations teams fix Slow handoffs with one Shared workspace.')
+
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, status: 200, json: async () => ({ id: 'vp1' }) }
+  }
+  await confirmValueProposition({
+    proposal: vp,
+    text: 'Fix slow handoffs in one shared workspace.',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(calls.length, 2)
+  assert.match(calls[0].url, /\/api\/v1\/sense-making\/entities\/vp1\?org_id=org_1$/)
+  assert.equal(calls[0].init.method, 'PATCH')
+  assert.deepEqual(JSON.parse(calls[0].init.body), { name: 'Fix slow handoffs in one shared workspace.' })
+  assert.equal(calls[1].init.method, 'POST')
+  assert.match(calls[1].url, /\/promote\?org_id=org_1$/)
+
+  await skipValueProposition({ proposal: vp, orgId: 'org_1', fetchImpl })
+  assert.equal(calls[2].init.method, 'POST')
+  assert.match(calls[2].url, /\/retract\?org_id=org_1$/)
+
+  await addCustomerSegment({ name: 'Operations teams', orgId: 'org_1', fetchImpl })
+  assert.deepEqual(JSON.parse(calls[3].init.body), {
+    name: 'Operations teams',
+    objectKind: 'product-strategy:customerSegment',
+    status: 'live',
+  })
+  await addFirstGoal({ title: 'Launch the workspace', orgId: 'org_1', fetchImpl })
+  assert.deepEqual(JSON.parse(calls[4].init.body), { title: 'Launch the workspace' })
 })

@@ -1,10 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import {
   SPINE_HREF,
+  addCustomerSegment,
+  addFirstGoal,
+  confirmValueProposition,
   formatEntityBucketLabel,
   formatSeedSummary,
+  getProductProposal,
+  getValuePropositionProposal,
   seedErrorMessage,
   seedWebsite,
+  skipValueProposition,
   validateWebsiteSeedInput,
 } from './websiteSeed.js'
 
@@ -22,14 +28,25 @@ export function WebsiteSeedStep({
   ctaLabel = 'Open Business Spine',
   onOpenSpine = null,
   onSeeded = null,
+  onValuePropositionConfirmed = null,
 } = {}) {
   const titleId = useId()
   const urlId = useId()
+  const vpId = useId()
+  const segmentId = useId()
+  const goalId = useId()
   const [url, setUrl] = useState('')
   const [status, setStatus] = useState('idle')
   const [error, setError] = useState('')
   const [preview, setPreview] = useState(null)
   const [skipped, setSkipped] = useState(false)
+  const [vpDraft, setVpDraft] = useState('')
+  const [vpState, setVpState] = useState('pending')
+  const [vpError, setVpError] = useState('')
+  const [customerSegment, setCustomerSegment] = useState('')
+  const [firstGoal, setFirstGoal] = useState('')
+  const [detailsState, setDetailsState] = useState('idle')
+  const [detailsError, setDetailsError] = useState('')
   const abortRef = useRef(null)
 
   useEffect(() => () => {
@@ -64,6 +81,14 @@ export function WebsiteSeedStep({
       if (controller.signal.aborted) return
       setPreview(result)
       setStatus('done')
+      const nextVp = getValuePropositionProposal(result)
+      setVpDraft(nextVp?.text || '')
+      setVpState('pending')
+      setVpError('')
+      setCustomerSegment('')
+      setFirstGoal('')
+      setDetailsState('idle')
+      setDetailsError('')
       if (typeof onSeeded === 'function') onSeeded(result)
     } catch (err) {
       if (controller.signal.aborted) return
@@ -80,6 +105,60 @@ export function WebsiteSeedStep({
   const previewWarnings = Array.isArray(preview?.warnings)
     ? preview.warnings.map((w) => String(w || '').trim()).filter(Boolean)
     : []
+  const productProposal = getProductProposal(preview)
+  const vpProposal = getValuePropositionProposal(preview)
+
+  async function confirmVp() {
+    if (!vpProposal || vpState === 'saving' || vpState === 'confirmed') return
+    const text = vpDraft.trim()
+    if (!text) {
+      setVpError('Write a value proposition first.')
+      return
+    }
+    setVpState('saving')
+    setVpError('')
+    try {
+      const saved = await confirmValueProposition({
+        proposal: vpProposal,
+        text,
+        orgId,
+        graphId,
+        fetchImpl,
+      })
+      setVpState('confirmed')
+      if (typeof onValuePropositionConfirmed === 'function') onValuePropositionConfirmed(saved)
+    } catch (err) {
+      setVpError(err?.message || 'Could not add that value proposition. Try again.')
+      setVpState('pending')
+    }
+  }
+
+  function skipVp() {
+    if (!vpProposal || vpState === 'saving') return
+    setVpError('')
+    setVpState('skipped')
+    skipValueProposition({ proposal: vpProposal, orgId, graphId, fetchImpl }).catch(() => {})
+  }
+
+  async function saveCustomerDetails() {
+    const segment = customerSegment.trim()
+    const goal = firstGoal.trim()
+    if (!segment && !goal) return
+    setDetailsState('saving')
+    setDetailsError('')
+    try {
+      if (segment) {
+        await addCustomerSegment({ name: segment, orgId, graphId, fetchImpl })
+      }
+      if (goal) {
+        await addFirstGoal({ title: goal, orgId, graphId, fetchImpl })
+      }
+      setDetailsState('saved')
+    } catch (err) {
+      setDetailsError(err?.message || 'Could not save those details. Try again.')
+      setDetailsState('error')
+    }
+  }
 
   return (
     <section
@@ -88,7 +167,7 @@ export function WebsiteSeedStep({
     >
       <h2 id={titleId}>Start from your website</h2>
       <p className="dim website-seed-lead">
-        Tortoise can read your public website to start mapping your products and features.
+        Read your website to start your business map.
       </p>
       {status === 'done' && preview ? (
         <div className="website-seed-preview">
@@ -128,6 +207,101 @@ export function WebsiteSeedStep({
               ))}
             </ul>
           )}
+          {productProposal && (
+            <div className="website-seed-proposal" aria-label="Product proposal">
+              <p className="dim small">Product</p>
+              <p className="website-seed-proposal-name">{productProposal.name}</p>
+            </div>
+          )}
+          {vpProposal && vpState !== 'skipped' && (
+            <section className="website-seed-proposal" aria-label="Value proposition proposal">
+              <label htmlFor={vpId}>Value proposition</label>
+              <textarea
+                id={vpId}
+                className="website-seed-input"
+                rows={3}
+                value={vpDraft}
+                onChange={(event) => setVpDraft(event.target.value)}
+                disabled={vpState === 'saving' || vpState === 'confirmed'}
+              />
+              {vpProposal.quote && (
+                <blockquote className="website-seed-quote">
+                  <p>{vpProposal.quote}</p>
+                  {vpProposal.source_url && <cite>{vpProposal.source_url}</cite>}
+                </blockquote>
+              )}
+              {vpState === 'confirmed' ? (
+                <p role="status">Added to your map.</p>
+              ) : (
+                <div className="wizard-nav-actions website-seed-actions">
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={confirmVp}
+                    disabled={vpState === 'saving'}
+                  >
+                    Confirm
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={skipVp}
+                    disabled={vpState === 'saving'}
+                  >
+                    Skip (don&apos;t add)
+                  </button>
+                </div>
+              )}
+              {vpError && <p className="error" role="alert">{vpError}</p>}
+            </section>
+          )}
+          <section className="website-seed-details" aria-label="Customer and first goal">
+            <h3>Tell us who you serve</h3>
+            <div className="website-seed-fields">
+              <label htmlFor={segmentId}>Customer segment</label>
+              <input
+                id={segmentId}
+                className="website-seed-input"
+                type="text"
+                placeholder="Who is your main customer?"
+                value={customerSegment}
+                onChange={(event) => {
+                  setCustomerSegment(event.target.value)
+                  setDetailsState('idle')
+                }}
+                disabled={detailsState === 'saving'}
+              />
+              <label htmlFor={goalId}>First goal</label>
+              <input
+                id={goalId}
+                className="website-seed-input"
+                type="text"
+                placeholder="What do you want to achieve first?"
+                value={firstGoal}
+                onChange={(event) => {
+                  setFirstGoal(event.target.value)
+                  setDetailsState('idle')
+                }}
+                disabled={detailsState === 'saving'}
+              />
+            </div>
+            <div className="wizard-nav-actions website-seed-actions">
+              <button
+                type="button"
+                className="ghost"
+                onClick={saveCustomerDetails}
+                disabled={
+                  detailsState === 'saving' ||
+                  detailsState === 'saved' ||
+                  (!customerSegment.trim() && !firstGoal.trim())
+                }
+              >
+                Add to my map
+              </button>
+            </div>
+            {detailsState === 'saved' && <p role="status">Saved to your map.</p>}
+            {detailsError && <p className="error" role="alert">{detailsError}</p>}
+          </section>
           <div className="wizard-nav-actions website-seed-actions">
             <a
               className="btn-primary"
