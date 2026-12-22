@@ -217,7 +217,7 @@ async function createLinkedDraftObject({
 }) {
   const linked = await writeApi(
     fetchImpl,
-    apiUrl('/v1/sense-making/relations/link', { orgId, graphId, baseUrl }),
+    apiUrl('/v1/relations/link', { orgId, graphId, baseUrl }),
     {
       method: 'POST',
       body: {

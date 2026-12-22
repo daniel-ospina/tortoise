@@ -945,3 +945,83 @@ def test_name_only_person_match_does_not_adopt_an_identified_user(monkeypatch, t
         assert int(linked[0][0]) == 0
     finally:
         sdk.close()
+
+
+def test_reused_extracted_product_is_tagged_and_page_two_reuses_it(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "tagged.db"),
+        event_log_path=str(tmp_path / "tagged.jsonl"),
+    )
+    try:
+        home = b"""<!doctype html><html><head><title>Home - Acme</title></head><body>
+        <p>Acme Tools helps operations teams fix Slow handoffs.</p></body></html>"""
+        pages1, w1 = seed.crawl_website_pages(
+            url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport({
+                ("example.com", "/"): (200, {"content-type": "text/html"}, home),
+            }),
+        )
+        monkeypatch.setattr(
+            sdk_mod, "_V2SessionMock",
+            _model_with([{"name": "Acme Tools", "kind": "product-strategy:product",
+                          "lifecycle": "created", "note": "Product"}]),
+        )
+        first = seed.ingest_crawled_pages(sdk, pages1, initial_warnings=w1)
+        page2 = [(
+            seed.CrawledPageRef(url="https://example.com/about"),
+            seed.ParsedPage("About Acme", "We help teams.", ()),
+        )]
+        monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([]))
+        second = seed.ingest_crawled_pages(sdk, page2)
+        assert second["proposals"]["product"]["id"] == first["proposals"]["product"]["id"]
+        assert second["proposals"]["product"]["name"] == "Acme Tools"
+        g = sdk._get_proj().g
+        names = [
+            row[0]
+            for row in g.ro_query(
+                "MATCH (n:Object {objectKind: 'product-strategy:product'}) RETURN n.name"
+            ).result_set
+        ]
+        assert names == ["Acme Tools"]
+    finally:
+        sdk.close()
+
+
+def test_pruned_duplicate_product_removes_its_points(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    model = _model_with(
+        [
+            {"name": "Acme Tools", "kind": "product-strategy:product",
+             "lifecycle": "created", "note": "Product"},
+            {"name": "Beta Addon", "kind": "product-strategy:product",
+             "lifecycle": "created", "note": "Pricing tier"},
+        ],
+        points=[{
+            "content": "Beta Addon costs twenty dollars per seat.",
+            "pointKind": "statement",
+            "about_entities": ["Beta Addon"],
+            "quote": "Beta Addon costs twenty dollars per seat.",
+        }],
+    )
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", model)
+    html = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <p>Acme Tools helps operations teams fix Slow handoffs.</p></body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "prunepoint.db"),
+        event_log_path=str(tmp_path / "prunepoint.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes),
+        )
+        g = sdk._get_proj().g
+        live = g.ro_query(
+            "MATCH (p:Point) WHERE p.content = 'Beta Addon costs twenty dollars per seat.' "
+            "RETURN count(p)"
+        ).result_set
+        assert int(live[0][0]) == 0
+    finally:
+        sdk.close()

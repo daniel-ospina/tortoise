@@ -1304,6 +1304,7 @@ def _ensure_canonical_product(
     preexisting_ids: set[str] | None,
     origin: str = "",
     snapshot: dict[str, Any] | None = None,
+    new_point_ids: set[str] | None = None,
 ) -> tuple[str, str]:
     canonical_id = None
     canonical_name = product_name
@@ -1349,12 +1350,24 @@ def _ensure_canonical_product(
         node = dict(result.get("node") or {})
         canonical_id = str(node.get("id") or "")
         canonical_name = str(node.get("name") or safe_name)
+    if canonical_id and origin:
+        with suppress(Exception):
+            sdk.update_knowledge(
+                canonical_id, siteOrigin=origin, websiteSeedCanonical=True
+            )
     if org_id and canonical_id:
         with suppress(Exception):
             sdk.link_entities("ownedBy", canonical_id, org_id)
     if preexisting_ids is not None:
-        for eid, _name in products_found:
-            if eid != canonical_id and eid not in preexisting_ids:
+        pruned_ids = {
+            eid
+            for eid, _name in products_found
+            if eid != canonical_id and eid not in preexisting_ids
+        }
+        if pruned_ids:
+            if new_point_ids:
+                _delete_new_points_about(sdk, pruned_ids, new_point_ids)
+            for eid in pruned_ids:
                 _delete_entity_quietly(sdk, eid)
     return canonical_id, canonical_name
 
@@ -1891,6 +1904,7 @@ def ingest_crawled_pages(
         preexisting_ids=preexisting_entity_ids,
         origin=origin,
         snapshot=snapshot,
+        new_point_ids=new_point_ids,
     )
     for pid, info in team_members.items():
         _link_team_member(

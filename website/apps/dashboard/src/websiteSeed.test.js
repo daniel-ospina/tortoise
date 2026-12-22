@@ -247,7 +247,7 @@ test('graph-scoped segment and value-proposition writes carry graph_id to the se
     fetchImpl,
   })
   assert.equal(segment.id, 'new-obj-1')
-  assert.equal(calls[0].url, '/api/v1/sense-making/relations/link?org_id=org_1&graph_id=graph-2')
+  assert.equal(calls[0].url, '/api/v1/relations/link?org_id=org_1&graph_id=graph-2')
   assert.deepEqual(JSON.parse(calls[0].init.body), {
     from_id: 'prod-1',
     predicate: 'targets',
@@ -268,7 +268,7 @@ test('graph-scoped segment and value-proposition writes carry graph_id to the se
     graphId: 'graph-2',
     fetchImpl,
   })
-  assert.equal(calls[2].url, '/api/v1/sense-making/relations/link?org_id=org_1&graph_id=graph-2')
+  assert.equal(calls[2].url, '/api/v1/relations/link?org_id=org_1&graph_id=graph-2')
   const vpBody = JSON.parse(calls[2].init.body)
   assert.equal(vpBody.predicate, 'realises')
   assert.equal(vpBody.draft_target.kind, 'product-strategy:valueProposition')
