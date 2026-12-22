@@ -24,6 +24,7 @@ from tortoise import projection_eviction as pe
 from tortoise.allowance_gate import (
     DIMENSIONS,
     MeterReading,
+    clear_cache_fold_denial,
     enforce_allowances,
     reset_signal_state_for_tests,
 )
@@ -37,9 +38,13 @@ GRAPH = "org_team_15576"
 def _clean_state():
     reset_signal_state_for_tests()
     pe.reset_production_state_for_tests()
-    yield
-    pe.reset_production_state_for_tests()
-    reset_signal_state_for_tests()
+    clear_cache_fold_denial()
+    try:
+        yield
+    finally:
+        clear_cache_fold_denial()
+        pe.reset_production_state_for_tests()
+        reset_signal_state_for_tests()
 
 
 def _limits(**overrides) -> dict:
