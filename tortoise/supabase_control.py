@@ -3272,6 +3272,36 @@ def consume_unlink_permit(cp, *, user_id: str, consumed_at: str) -> int:
     return len(rows)
 
 
+def user_email(user_id: str) -> str | None:
+    """Resolve a Supabase auth user's email via the GoTrue admin API.
+
+    Best-effort: missing config, non-UUID ids, transport errors, non-200
+    responses and unreadable bodies all return None. Never raises and never
+    logs the service key or response body.
+    """
+    if not _is_uuid(user_id):
+        return None
+    uid = str(_uuid.UUID(user_id))
+    url = os.environ.get("SUPABASE_URL", "").rstrip("/")
+    key = _service_key()
+    if not url or not key:
+        return None
+    try:
+        resp = httpx.get(
+            f"{url}/auth/v1/admin/users/{uid}",
+            headers={"Authorization": f"Bearer {key}", "apikey": key},
+            timeout=2.0,
+        )
+    except Exception:
+        return None
+    if resp.status_code != 200:
+        return None
+    try:
+        return (resp.json() or {}).get("email") or None
+    except Exception:
+        return None
+
+
 def owner_email(cp, org_id: str) -> str | None:
     """Resolve an org's owner email (#1765 abuse-notify re-point): the
     ACTIVE owner's Supabase user email via the GoTrue admin API, falling
@@ -3281,23 +3311,7 @@ def owner_email(cp, org_id: str) -> str | None:
     uid = owner_user_id(cp, org_id)
     if not uid:
         return None
-    import os as _os
-    url = _os.environ.get("SUPABASE_URL", "").rstrip("/")
-    key = _os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or _os.environ.get("SUPABASE_SERVICE_KEY")
-    if not url or not key:
-        return None
-    import httpx as _httpx
-    try:
-        resp = _httpx.get(
-            f"{url}/auth/v1/admin/users/{uid}",
-            headers={"Authorization": f"Bearer {key}", "apikey": key},
-            timeout=10.0,
-        )
-    except Exception:
-        return None
-    if resp.status_code != 200:
-        return None
-    return (resp.json() or {}).get("email")
+    return user_email(uid)
 
 
 def membership_by_identity(cp, identity: str) -> dict | None:
@@ -5162,21 +5176,31 @@ def org_members(cp, org_id: str) -> list[dict]:
     ``identity`` as ``user_id`` so the members API can round-trip
     DELETE/PATCH /members/{user_id} against them (the registry stores the
     anon anchor in user_id directly; 0009 keeps it in ``identity``).
+    Emails prefer ``invited_email``; otherwise UUID member ids resolve via
+    the GoTrue admin API (#17081), best-effort (None → "").
     """
     rows = cp.query(
         "org_memberships",
         select=["user_id", "identity", "role", "status", "invited_email"],
         filters=[("org_id", "eq", org_id)],
     )
+    deadline = time.monotonic() + 4.0
     out = []
     for r in rows:
         if r.get("status") not in ("active", "invited"):
             continue
+        uid = r.get("user_id")
+        email = r.get("invited_email") or ""
+        if not email and _is_uuid(uid) and time.monotonic() < deadline:
+            try:
+                email = user_email(uid) or ""
+            except Exception:
+                email = ""
         out.append({
-            "user_id": r.get("user_id") or r.get("identity"),
+            "user_id": uid or r.get("identity"),
             "role": r.get("role"),
             "status": r.get("status"),
-            "email": r.get("invited_email") or "",
+            "email": email,
         })
     return out
 

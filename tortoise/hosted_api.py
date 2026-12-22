@@ -45560,11 +45560,16 @@ async def list_members(org_id: str, user: dict = Depends(get_current_user)):  # 
     )
     if is_supabase_enabled():
         try:
-            return await _cp_offload(
+            rows = await _cp_offload(
                 lambda: org_members(get_control_plane(), org_id),
                 op="org_members")
         except Exception:
             raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
+        self_email = user.get("email") or ""
+        for row in rows:
+            if not row.get("email") and row.get("user_id") == user.get("user_id"):
+                row["email"] = self_email
+        return rows
     sdk = _make_sdk(namespace="registry")
     # #3718 residual 2: sync FalkorDB (registry graph) read off the loop.
     rows = await asyncio.to_thread(
