@@ -36568,7 +36568,8 @@ def _actor_display_map(actor_ids: list[str], org_id: str) -> dict:
         )
         if not is_supabase_enabled():
             return {}  # registry: no email seam for members
-        members = org_members(get_control_plane(), org_id)
+        members = org_members(get_control_plane(), org_id,
+                              resolve_emails=False)
     except Exception:
         return {}  # never a doomed call, never a 500 — raw-id fallback
     email_of = {
@@ -43849,7 +43850,8 @@ async def invite_to_org(body: dict, user: dict = Depends(get_current_user)):  # 
                 if tier == "pro":
                     from datetime import datetime as _dt
                     _org_member_rows = await _cp_offload(
-                        lambda: org_members(get_control_plane(), org_id),
+                        lambda: org_members(get_control_plane(), org_id,
+                                            resolve_emails=False),
                         op="org_members")
                     active = [m for m in _org_member_rows
                               if m.get("status") == "active"]
@@ -45589,17 +45591,24 @@ async def list_members(org_id: str, user: dict = Depends(get_current_user)):  # 
     registry path stays for selfhost."""
     await _require_owner_admin(user["user_id"], org_id)
     from tortoise.supabase_control import (
+        _same_uuid,
         get_control_plane,
         is_supabase_enabled,
         org_members,
     )
     if is_supabase_enabled():
         try:
-            return await _cp_offload(
+            rows = await _cp_offload(
                 lambda: org_members(get_control_plane(), org_id),
                 op="org_members")
         except Exception:
             raise HTTPException(status_code=500, detail="Internal server error")  # noqa: B904
+        self_email = user.get("email") or ""
+        for row in rows:
+            if not row.get("email") and _same_uuid(
+                    row.get("user_id"), user.get("user_id")):
+                row["email"] = self_email
+        return rows
     sdk = _make_sdk(namespace="registry")
     # #3718 residual 2: sync FalkorDB (registry graph) read off the loop.
     rows = await asyncio.to_thread(
