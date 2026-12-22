@@ -1,9 +1,15 @@
 // Agent publish/edit API — issue #1795.
 //
+// GET /blog/api/posts/:slug   — READ own posts (#17057; created_by = calling
+//                               agent, same ownership contract as PATCH/DELETE)
+//                               so agents can read human edits made in the
+//                               Blog Admin UI before patching.
 // POST /blog/api/posts        — CREATE (default status='draft' → review queue;
 //                               status='published' only when the owner explicitly
 //                               asked for direct publishing — audited).
-// PATCH /blog/api/posts/:slug — UPDATE own posts (created_by = calling agent).
+// PATCH /blog/api/posts/:slug — UPDATE own posts (created_by = calling agent);
+//                               optional `expected_updated_at` optimistic lock
+//                               (#17057) refuses stale writes with 409 conflict.
 // DELETE /blog/api/posts/:slug — DELETE own posts (#4220; created_by = calling
 //                               agent, same ownership contract as PATCH). Added
 //                               because the API had no way to remove a row: the
@@ -87,15 +93,92 @@ const POST_RATE: RateLimit = { windowMs: RATE_WINDOW_MS, burst: RATE_BURST, dayM
 // this is best-effort, unit-tested at lowered thresholds — the durable guard is
 // the per-agent key + audit trail). The counters live in _shared/agent-auth.ts.
 
-function json(body: unknown, status: number): Response {
+function json(body: unknown, status: number, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json", ...HSTS },
+    headers: { "Content-Type": "application/json", ...HSTS, ...extraHeaders },
   });
 }
 
-function err(status: number, code: string, message: string): Response {
-  return json({ error: code, message }, status);
+function err(status: number, code: string, message: string, extra: Record<string, unknown> = {}): Response {
+  return json({ error: code, message, ...extra }, status);
+}
+
+// Strict ISO-8601 timestamp format for PostgREST `updated_at=eq.<ts>` predicates
+// (#17057): rejects commas, parens, spaces, multi-dot fractions, and filter operators.
+const ISO_TS_RE = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:?\d{2})$/;
+
+/** Compare two ISO-8601 timestamps to microsecond precision (Postgres timestamptz). */
+function parseIsoMicros(ts: string): { sec: number; micros: number } | null {
+  const m = ISO_TS_RE.exec(ts);
+  if (!m) return null;
+  const secMs = Date.parse(`${m[1]}${m[3]}`);
+  if (!Number.isFinite(secMs)) return null;
+  const frac = (m[2] ?? "").padEnd(6, "0").slice(0, 6);
+  return { sec: Math.trunc(secMs / 1000), micros: Number(frac) };
+}
+
+function timestampsEqual(a: string, b: string): boolean {
+  const pa = parseIsoMicros(a);
+  const pb = parseIsoMicros(b);
+  if (!pa || !pb) return a === b;
+  return pa.sec === pb.sec && pa.micros === pb.micros;
+}
+
+const MAX_POST_BODY_BYTES = 150_000;
+
+async function readJsonObjectBounded(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; value: PostInput } | { ok: false; response: Response }> {
+  const rawLen = request.headers.get("content-length");
+  if (rawLen !== null) {
+    if (!/^\d+$/.test(rawLen.trim())) {
+      return { ok: false, response: err(400, "invalid_content_length", "invalid Content-Length header") };
+    }
+    if (Number(rawLen) > maxBytes) {
+      return { ok: false, response: err(422, "body_too_large", "request body too large") };
+    }
+  }
+  if (!request.body) {
+    return { ok: false, response: err(400, "invalid_json", "request body must be valid JSON") };
+  }
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {});
+      return { ok: false, response: err(422, "body_too_large", "request body too large") };
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.byteLength;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder().decode(merged));
+  } catch {
+    return { ok: false, response: err(400, "invalid_json", "request body must be valid JSON") };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, response: err(400, "invalid_json", "request body must be a JSON object") };
+  }
+  return { ok: true, value: parsed as PostInput };
+}
+
+function extractSingleSlug(params: Record<string, unknown>): string | null {
+  const segs = (params.path as string[] | undefined) ?? [];
+  if (segs.length !== 1) return null;
+  const slug = segs[0] ?? "";
+  return SLUG_RE.test(slug) && slug.length <= SLUG_MAX ? slug : null;
 }
 
 // 400 {field: message} shape (plan §6) — 422 for body content errors
@@ -126,6 +209,7 @@ interface PostInput {
   author_image_url?: unknown;
   hold_for_review?: unknown;
   status?: unknown;
+  expected_updated_at?: unknown;
 }
 
 function str(v: unknown): string | null {
@@ -227,9 +311,23 @@ interface CreateValues {
   status: PostStatus;
 }
 
-function validatePatch(input: PostInput): { ok: true; value: PatchValues } | { ok: false; errors: Record<string, string> } {
+function validatePatch(
+  input: PostInput,
+): { ok: true; value: PatchValues; expectedUpdatedAt: string | null } | { ok: false; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const value: PatchValues = {};
+  let expectedUpdatedAt: string | null = null;
+  if (input.expected_updated_at !== undefined && input.expected_updated_at !== null) {
+    if (
+      typeof input.expected_updated_at !== "string" ||
+      input.expected_updated_at.length > 64 ||
+      parseIsoMicros(input.expected_updated_at) === null
+    ) {
+      errors.expected_updated_at = "expected_updated_at must be a valid ISO-8601 timestamp";
+    } else {
+      expectedUpdatedAt = input.expected_updated_at;
+    }
+  }
   const stringKeys = ["title", "body", "excerpt", "cover_image_url", "meta_title", "meta_description", "author", "author_image_url"] as const;
   for (const k of stringKeys) {
     if (input[k] !== undefined && input[k] !== null && typeof input[k] !== "string") {
@@ -311,7 +409,7 @@ function validatePatch(input: PostInput): { ok: true; value: PatchValues } | { o
   }
 
   if (Object.keys(errors).length) return { ok: false, errors };
-  return { ok: true, value };
+  return { ok: true, value, expectedUpdatedAt };
 }
 
 interface PatchValues {
@@ -339,7 +437,14 @@ function serviceHeaders(env: Env): Record<string, string> {
   };
 }
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUntil }) => {
+const AGENT_GET_COLUMNS =
+  "id,slug,title,body,excerpt,cover_image_url,tags,meta_title,meta_description," +
+  "author,author_image_url,status,hold_for_review,created_by,created_at,updated_at," +
+  "published_at,published_by,reviewed_at,reviewed_by,review_note";
+
+// GET /blog/api/posts/:slug — read back an agent's own post (#17057).
+// Mirrors PATCH/DELETE ownership: created_by must match calling agent_name.
+export const onRequestGet: PagesFunction<Env> = async ({ request, env, params }) => {
   if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
     return err(503, "not_configured", "agent API not configured");
   }
@@ -348,15 +453,48 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUnti
   const agent = auth.identity;
   if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
 
-  const contentLength = Number(request.headers.get("content-length") ?? "0");
-  if (contentLength > 150_000) return err(422, "body_too_large", "request body too large");
+  const slug = extractSingleSlug(params as Record<string, unknown>);
+  if (!slug) return err(400, "validation", "invalid slug");
 
-  let input: PostInput;
+  let getRes: Response;
   try {
-    input = (await request.json()) as PostInput;
+    getRes = await fetch(
+      `${env.SUPABASE_URL}/rest/v1/blog_posts?select=${AGENT_GET_COLUMNS}&slug=eq.${encodeURIComponent(slug)}&limit=1`,
+      { headers: serviceHeaders(env) },
+    );
   } catch {
-    return err(400, "invalid_json", "request body must be valid JSON");
+    return err(503, "upstream", "supabase unreachable");
   }
+  if (!getRes.ok) return err(503, "upstream", `supabase ${getRes.status}`);
+
+  const rows = (await getRes.json()) as Array<Record<string, unknown> & { created_by?: string | null }>;
+  const post = rows[0];
+  if (!post) return err(404, "not_found", "post not found");
+  if (post.created_by !== agent.agentName) {
+    return err(403, "forbidden", "you can only read posts you created");
+  }
+
+  return json(
+    { ...post, url: `${SITE_URL}/blog/${slug}` },
+    200,
+    { "Cache-Control": "no-store" },
+  );
+};
+
+export const onRequestPost: PagesFunction<Env> = async ({ request, env, params, waitUntil }) => {
+  if (!env.SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) {
+    return err(503, "not_configured", "agent API not configured");
+  }
+  const extraSegs = (params.path as string[] | undefined) ?? [];
+  if (extraSegs.length > 0) return err(400, "validation", "POST /blog/api/posts does not accept a path segment");
+  const auth = await authenticate(env, request);
+  if (!auth.ok) return err(auth.code, auth.code === 404 ? "inactive_agent" : "unauthorized", "invalid or missing X-Agent-Key");
+  const agent = auth.identity;
+  if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
+
+  const parsedBody = await readJsonObjectBounded(request, MAX_POST_BODY_BYTES);
+  if (!parsedBody.ok) return parsedBody.response;
+  const input = parsedBody.value;
 
   const v = validateCreate(input);
   if (!v.ok) return validationError(v.errors);
@@ -420,7 +558,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUnti
     return err(503, "upstream", `supabase ${res.status}`);
   }
 
-  const created = (await res.json()) as Array<{ id: string; slug: string }>;
+  const created = (await res.json()) as Array<{ id: string; slug: string; updated_at?: string | null }>;
   const post = created[0];
 
   // A create born `published` is a publish transition: the row is publicly
@@ -445,7 +583,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env, waitUnti
   }
 
   return json(
-    { id: post?.id, slug: post?.slug, url: post ? `${SITE_URL}/blog/${post.slug}` : null },
+    {
+      id: post?.id,
+      slug: post?.slug,
+      url: post ? `${SITE_URL}/blog/${post.slug}` : null,
+      updated_at: post?.updated_at ?? null,
+    },
     201,
   );
 };
@@ -460,40 +603,49 @@ export const onRequestPatch: PagesFunction<Env> = async ({ request, env, params,
   if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
 
   // [[path]] catch-all: params.path = [] for /blog/api/posts (create),
-  // [slug] for /blog/api/posts/{slug} (PATCH). Only the PATCH surface reads it.
-  const slug = ((params.path as string[] | undefined) ?? [])[0] ?? "";
-  if (!SLUG_RE.test(slug)) return err(400, "validation", "invalid slug");
+  // [slug] for /blog/api/posts/{slug} (PATCH). Only single-segment slugs are valid.
+  const slug = extractSingleSlug(params as Record<string, unknown>);
+  if (!slug) return err(400, "validation", "invalid slug");
 
-  const contentLength = Number(request.headers.get("content-length") ?? "0");
-  if (contentLength > 150_000) return err(422, "body_too_large", "request body too large");
-
-  let input: PostInput;
-  try {
-    input = (await request.json()) as PostInput;
-  } catch {
-    return err(400, "invalid_json", "request body must be valid JSON");
-  }
+  const parsedBody = await readJsonObjectBounded(request, MAX_POST_BODY_BYTES);
+  if (!parsedBody.ok) return parsedBody.response;
+  const input = parsedBody.value;
 
   const v = validatePatch(input);
   if (!v.ok) return validationError(v.errors);
   if (Object.keys(v.value).length === 0) return err(400, "validation", "empty patch — nothing to update");
 
-  // Load the post — check existence, ownership, terminal state
+  // Load the post — check existence, ownership, terminal state, optimistic lock
   let getRes: Response;
   try {
     getRes = await fetch(
-      `${env.SUPABASE_URL}/rest/v1/blog_posts?select=id,status,created_by,body,hold_for_review&slug=eq.${encodeURIComponent(slug)}&limit=1`,
+      `${env.SUPABASE_URL}/rest/v1/blog_posts?select=id,status,created_by,body,hold_for_review,updated_at&slug=eq.${encodeURIComponent(slug)}&limit=1`,
       { headers: serviceHeaders(env) },
     );
   } catch {
     return err(503, "upstream", "supabase unreachable");
   }
   if (!getRes.ok) return err(503, "upstream", `supabase ${getRes.status}`);
-  const rows = (await getRes.json()) as Array<{ id: string; status: string; created_by: string | null; body: string; hold_for_review: boolean | null }>;
+  const rows = (await getRes.json()) as Array<{
+    id: string;
+    status: string;
+    created_by: string | null;
+    body: string;
+    hold_for_review: boolean | null;
+    updated_at?: string | null;
+  }>;
   const post = rows[0];
   if (!post) return err(404, "not_found", "post not found");
   if (post.status === "archived") return err(409, "archived", "archived is terminal");
   if (post.created_by !== agent.agentName) return err(403, "forbidden", "you can only edit posts you created");
+  if (
+    v.expectedUpdatedAt !== null &&
+    (!post.updated_at || !timestampsEqual(post.updated_at, v.expectedUpdatedAt))
+  ) {
+    return err(409, "conflict", "post was modified since last read", {
+      current_updated_at: post.updated_at ?? null,
+    });
+  }
 
   // Empty-body-at-publish guard: RESULTING body + RESULTING status must be valid
   const resultingBody = v.value.body ?? post.body;
@@ -524,14 +676,19 @@ export const onRequestPatch: PagesFunction<Env> = async ({ request, env, params,
     patch.review_note = null;
   }
 
-  // created_by + status=not.eq.archived make ownership and the terminal state
-  // predicates on the write itself, not a read-then-trust gate: a row that
-  // changed hands or was archived between GET and PATCH is left untouched.
+  // created_by + status=not.eq.archived (+ optional updated_at optimistic lock)
+  // make ownership, terminal state, and concurrency predicates on the write
+  // itself, not a read-then-trust gate: a row that changed hands, was archived,
+  // or was edited in the Admin UI between GET and PATCH is left untouched.
+  const lockPredicate =
+    v.expectedUpdatedAt !== null && post.updated_at
+      ? `&updated_at=eq.${encodeURIComponent(post.updated_at)}`
+      : "";
   let res: Response;
   try {
     res = await fetch(
       `${env.SUPABASE_URL}/rest/v1/blog_posts?slug=eq.${encodeURIComponent(slug)}` +
-        `&created_by=eq.${encodeURIComponent(agent.agentName)}&status=not.eq.archived`,
+        `&created_by=eq.${encodeURIComponent(agent.agentName)}&status=not.eq.archived${lockPredicate}`,
       {
         method: "PATCH",
         headers: serviceHeaders(env),
@@ -545,15 +702,20 @@ export const onRequestPatch: PagesFunction<Env> = async ({ request, env, params,
     if (res.status >= 400 && res.status < 500) return err(res.status, "upstream_4xx", `supabase ${res.status}`);
     return err(503, "upstream", `supabase ${res.status}`);
   }
-  // TOCTOU: post archived between GET and PATCH → PostgREST returns 200 + [] rows
-  let updated: Array<{ id: string; slug: string }> = [];
+  // TOCTOU: post archived or modified between GET and PATCH → PostgREST returns 200 + [] rows
+  let updated: Array<{ id: string; slug: string; updated_at?: string | null }> = [];
   try {
-    updated = (await res.json()) as Array<{ id: string; slug: string }>;
+    updated = (await res.json()) as Array<{ id: string; slug: string; updated_at?: string | null }>;
   } catch {
     // 204 no-content (no-op) — already rejected above; treat empty as no-op success
-    return json({ id: post.id, slug, url: `${SITE_URL}/blog/${slug}` }, 200);
+    return json({ id: post.id, slug, url: `${SITE_URL}/blog/${slug}`, updated_at: post.updated_at ?? null }, 200);
   }
-  if (updated.length === 0) return err(409, "archived", "post was archived concurrently");
+  if (updated.length === 0) {
+    if (v.expectedUpdatedAt !== null) {
+      return err(409, "conflict", "post was modified or archived concurrently");
+    }
+    return err(409, "archived", "post was archived concurrently");
+  }
 
   // #9680 + #9803: IndexNow — submit the canonical URL when THIS patch makes the
   // row publicly readable, and only then. Two arms, one predicate (`becameLive`):
@@ -599,7 +761,15 @@ export const onRequestPatch: PagesFunction<Env> = async ({ request, env, params,
     );
   }
 
-  return json({ id: post.id, slug, url: `${SITE_URL}/blog/${slug}` }, 200);
+  return json(
+    {
+      id: post.id,
+      slug,
+      url: `${SITE_URL}/blog/${slug}`,
+      updated_at: updated[0]?.updated_at ?? null,
+    },
+    200,
+  );
 };
 
 // DELETE /blog/api/posts/:slug — remove a post the calling agent created (#4220).
@@ -634,8 +804,8 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env, params
   const agent = auth.identity;
   if (rateLimited(agent.agentName, POST_RATE)) return err(429, "rate_limited", "rate limit exceeded");
 
-  const slug = ((params.path as string[] | undefined) ?? [])[0] ?? "";
-  if (!SLUG_RE.test(slug)) return err(400, "validation", "invalid slug");
+  const slug = extractSingleSlug(params as Record<string, unknown>);
+  if (!slug) return err(400, "validation", "invalid slug");
 
   // Ownership + terminal-state read (same shape as PATCH).
   let getRes: Response;
@@ -698,7 +868,7 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env, params
 export const onRequestOptions: PagesFunction<Env> = async () => {
   return new Response(null, {
     status: 204,
-    headers: { Allow: "POST, PATCH, DELETE, OPTIONS", ...HSTS },
+    headers: { Allow: "GET, POST, PATCH, DELETE, OPTIONS", ...HSTS },
   });
 };
 
