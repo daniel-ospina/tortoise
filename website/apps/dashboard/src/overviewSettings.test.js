@@ -24,6 +24,7 @@ import { dirname, join } from 'node:path'
 // for the copy whose route clause the fork decides), so the copy sweep reads
 // the constant itself rather than main.jsx's prose.
 import { GRAPH_MISSING_SELF_LEAD_IN } from './onboardingEmptyStateKeyNote.js'
+import { WIZARD_STEPS } from './wizardFlow.js'
 import { commentFreeSource } from './commentFreeSource.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -376,7 +377,7 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   // the one line is the step's `sub` (the header lede) and lives in wizardFlow.js,
   // which this module reads as the copy's source of truth rather than expecting it
   // inline in main.jsx.
-  assert.ok(readFileSync(join(__dirname, 'wizardFlow.js'), 'utf8').includes('What would you like to do first?'),
+  assert.equal(WIZARD_STEPS[4].sub, 'What would you like to do first?',
     'wizard done copy (the success screen\'s one line)')
   assert.ok(mountCode.includes('DECIDE_PROMPT_OPTIONS'), 'wizard done copy (starter prompt switcher)')
   assert.ok(mountCode.includes('DECIDE_PAYOFF_NOTE'), 'wizard done copy (persistent-memory payoff note)')

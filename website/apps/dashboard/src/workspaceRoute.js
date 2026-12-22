@@ -134,7 +134,11 @@ export function parseMapHash(rawHash) {
   const queryFields = { graphId, product, segment, owner, lifecycle, drawer }
 
   if (segments.length === 1) {
-    return { kind: altitudeRedirectSpine ? 'spine' : 'index', id: null, ...queryFields }
+    if (altitudeRedirectSpine) {
+      if (orgId) queryFields.orgId = orgId
+      return { kind: 'spine', id: null, ...queryFields }
+    }
+    return { kind: 'index', id: null, ...queryFields }
   }
 
   const normalizedKind = normalizeMapKind(segments[1])

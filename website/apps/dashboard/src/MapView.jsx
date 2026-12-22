@@ -332,6 +332,7 @@ export function MapView({
       kind: initialKind,
       id: initialId,
       graphId: initialGraphId,
+      orgId,
       ...nextQuery,
     })
     if (lastSyncedHashRef.current === routeHash) {
@@ -1026,10 +1027,11 @@ export function MapView({
       id: nextId,
       graphId: nextGraph,
       ...q,
+      orgId,
     })
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
-  }, [onNavigateHash, resolvedGraphId, routeQuery])
+  }, [onNavigateHash, resolvedGraphId, routeQuery, orgId])
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
@@ -1558,6 +1560,7 @@ export function MapView({
       id: activeId,
       graphId: resolvedGraphId,
       ...routeQuery,
+      orgId,
     })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
