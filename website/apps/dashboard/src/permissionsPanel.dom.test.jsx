@@ -848,7 +848,6 @@ test.each(['completed', 'delayed'])('deleting a space invalidates %s TestQuery r
   ]
   const endpoints = [{ ...endpoint, allowed_scope_ids: ['docs', 'news'] }]
   await mount((route, body, method) => {
-    if (route === 'config' && failRefresh) return Promise.reject(Object.assign(new Error('503'), { status: 503 }))
     if (route === 'public-endpoints/product/test') {
       return timing === 'completed'
         ? Promise.resolve({ results: [{ text: 'Deleted docs content' }], count: 1, scope_enforced: true })
@@ -859,7 +858,10 @@ test.each(['completed', 'delayed'])('deleting a space invalidates %s TestQuery r
       return null
     }
     return undefined
-  }, {}, () => ({ ...config, spaces, public_endpoints: endpoints }))
+  }, {}, () => {
+    if (failRefresh) throw Object.assign(Error('Refresh failed'), { status: 503 })
+    return { ...config, spaces, public_endpoints: endpoints }
+  })
 
   change('Test Public Query', 'secret docs')
   click('Run')
@@ -867,7 +869,7 @@ test.each(['completed', 'delayed'])('deleting a space invalidates %s TestQuery r
 
   click('Delete Public docs')
   click('Confirm delete')
-  await screen.findByText('Public docs removed.')
+  await screen.findByText(/Refresh failed/)
 
   if (timing === 'delayed') {
     await act(async () => { finishQuery({ results: [{ text: 'Deleted docs content' }], count: 1, scope_enforced: true }) })
@@ -881,7 +883,6 @@ test.each(['completed', 'delayed'])('revoking an endpoint invalidates %s TestQue
   const delayedQuery = new Promise(resolve => { finishQuery = resolve })
   let failRefresh = false
   await mount((route, body, method) => {
-    if (route === 'config' && failRefresh) return Promise.reject(Object.assign(new Error('503'), { status: 503 }))
     if (route === 'public-endpoints/product/test') {
       return timing === 'completed'
         ? Promise.resolve({ results: [{ text: 'Revoked endpoint content' }], count: 1, scope_enforced: true })
@@ -892,7 +893,10 @@ test.each(['completed', 'delayed'])('revoking an endpoint invalidates %s TestQue
       return null
     }
     return undefined
-  }, {}, () => ({ ...config, public_endpoints: [endpoint] }))
+  }, {}, () => {
+    if (failRefresh) throw Object.assign(Error('Refresh failed'), { status: 503 })
+    return { ...config, public_endpoints: [endpoint] }
+  })
 
   change('Test Public Query', 'secret docs')
   click('Run')
@@ -900,11 +904,35 @@ test.each(['completed', 'delayed'])('revoking an endpoint invalidates %s TestQue
 
   click('Revoke product')
   click('Confirm revoke')
-  await screen.findByText('product removed.')
+  await screen.findByText(/Refresh failed/)
 
   if (timing === 'delayed') {
     await act(async () => { finishQuery({ results: [{ text: 'Revoked endpoint content' }], count: 1, scope_enforced: true }) })
   }
   expect(screen.queryByText(/Revoked endpoint content/)).toBeNull()
   expect(screen.queryByText('Scope enforced')).toBeNull()
+})
+
+test('revoking a grant removes it immediately even when config refresh returns 503', async () => {
+  let failRefresh = false
+  await mount((route, body, method) => {
+    if (method === 'DELETE' && route.startsWith('grants/grant-1')) {
+      failRefresh = true
+      return null
+    }
+    return undefined
+  }, {}, () => {
+    if (failRefresh) throw Object.assign(Error('Refresh failed'), { status: 503 })
+    return {
+      ...config,
+      grants: [{ grant_id: 'grant-1', principal_id: 'member-a', scope_id: 'team', grant_kind: 'owner', status: 'active' }],
+    }
+  })
+
+  expect(screen.getByText('member-a')).toBeTruthy()
+  click('Revoke access for member-a to team')
+  click('Confirm revoke')
+  await screen.findByText(/Refresh failed/)
+  expect(screen.queryByText('member-a')).toBeNull()
+  expect(screen.getByText('No active grants.')).toBeTruthy()
 })

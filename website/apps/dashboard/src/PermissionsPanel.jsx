@@ -285,7 +285,7 @@ function Assignment({ api, orgId, spaces, graphId, version, mutate, graphName })
   </div>
 }
 
-function Grants({ spaces, grants, members, mutate }) {
+function Grants({ spaces, grants, members, mutate, onGrantRevoked }) {
   const [kind, setKind] = useState('preset')
   const people = members.filter(m => m.user_id && m.status !== 'invited')
   const active = grants.filter(g => g.status === 'active')
@@ -310,7 +310,8 @@ function Grants({ spaces, grants, members, mutate }) {
       <div><code>{g.principal_id}</code> · {g.scope_id} <span className="badge">{kinds[g.grant_kind] || g.grant_kind}</span>
         <p className="dim">{g.expires_at ? `Expires ${new Date(g.expires_at).toLocaleString()}` : 'No expiry'}</p>
       </div>
-      <Remove path={`grants/${encodeURIComponent(g.grant_id)}`} name={`access for ${g.principal_id} to ${g.scope_id}`} mutate={mutate} />
+      <Remove path={`grants/${encodeURIComponent(g.grant_id)}`} name={`access for ${g.principal_id} to ${g.scope_id}`} mutate={mutate}
+        onRemoved={() => onGrantRevoked?.(g.grant_id)} />
     </div>)}
     <form className="perm-line" onSubmit={add}>
       {people.length ? <label>Member<select name="person" required defaultValue="">
@@ -548,10 +549,12 @@ function GraphPermissions({
   const [lastConfig, setLastConfig] = useState(config)
   const [removedSpaceIds, setRemovedSpaceIds] = useState(() => new Set())
   const [revokedEndpointKeyIds, setRevokedEndpointKeyIds] = useState(() => new Set())
+  const [revokedGrantIds, setRevokedGrantIds] = useState(() => new Set())
   if (config !== lastConfig) {
     setLastConfig(config)
     if (removedSpaceIds.size) setRemovedSpaceIds(new Set())
     if (revokedEndpointKeyIds.size) setRevokedEndpointKeyIds(new Set())
+    if (revokedGrantIds.size) setRevokedGrantIds(new Set())
   }
   const wrongOrg = isWrongOrg(orgId, config)
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
@@ -622,6 +625,8 @@ function GraphPermissions({
   const spaces = (config?.spaces ?? []).filter(s => !removedSpaceIds.has(s.scope_id))
   const markSpaceDeleted = scopeId => setRemovedSpaceIds(prev => new Set(prev).add(scopeId))
   const markEndpointRevoked = keyId => setRevokedEndpointKeyIds(prev => new Set(prev).add(keyId))
+  const markGrantRevoked = grantId => setRevokedGrantIds(prev => new Set(prev).add(grantId))
+  const visibleGrants = (config?.grants ?? []).filter(g => !revokedGrantIds.has(g.grant_id) && !removedSpaceIds.has(g.scope_id))
   const visibleEndpoints = (config?.public_endpoints ?? [])
     .filter(ep => !revokedEndpointKeyIds.has(ep.key_id))
     .reduce((acc, ep) => {
@@ -670,7 +675,7 @@ function GraphPermissions({
               key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
             <Spaces spaces={spaces} graphName={graphName} mutate={mutate} setIssued={setIssued} onSpaceDeleted={markSpaceDeleted} />
             <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
-            <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
+            <Grants spaces={spaces} grants={visibleGrants} members={members} mutate={mutate} onGrantRevoked={markGrantRevoked} />
             <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }}
               endpoints={visibleEndpoints} onEndpointRevoked={markEndpointRevoked} />
           </fieldset>
