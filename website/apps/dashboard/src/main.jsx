@@ -1945,6 +1945,11 @@ function claimIntentInFlight() {
   // reader and it resolves the ACTIVE team's record, so a retained refusal can
   // never render under another team's header.
   const [rotateOutcomes, setRotateOutcomes] = React.useState({})
+  // #17112: the one-time read-only public-API key is shown once and must
+  // survive a Settings tab switch — SettingsTab unmounts when the tab changes,
+  // and a click must not destroy a one-time secret (#2392). Tagged with the
+  // organization that minted it so it can never render under another one.
+  const [publicApiIssued, setPublicApiIssued] = React.useState(null)
   // key-create modal state
   const [keyModalOpen, setKeyModalOpen] = React.useState(false)
   const [keyModalBusy, setKeyModalBusy] = React.useState(false)
@@ -6698,6 +6703,7 @@ function claimIntentInFlight() {
     resetKeysLoadUnresolved()
     setSessions([])
     setNewKey(null)
+    setPublicApiIssued(null) // #17112: one-time public-API key plaintext is per-session
     setNewKeyExpiresAt(null) // #2426: expiry echo rides the show-once card
     // #4330 (review cycle 2, P2): the dialog's cap notice is per-session data.
     setKeyModalCapNotice('')
@@ -13380,6 +13386,10 @@ function claimIntentInFlight() {
               api, orgId: currentOrgId || team.org_id || team.id,
               members: membersStatus === 'ok' ? members : [],
               onBilling: () => goTab('billing'),
+              graphsStatus,
+              onRetryGraphs: () => loadGraphs(currentOrgId),
+              issued: publicApiIssued,
+              setIssued: setPublicApiIssued,
             } : null}
             packs={{
               graphId: packsHomeGraphId,

@@ -35,6 +35,12 @@ const click = name => fireEvent.click(button(name))
 const change = (label, value) => fireEvent.change(byLabel(label), { target: { value } })
 const settle = () => waitFor(() => expect(button('Save settings').matches(':disabled')).toBe(false))
 
+// App owns the one-time key and the graph status; mirror that contract here.
+function Panel({ ...props }) {
+  const [issued, setIssued] = React.useState(null)
+  return <PermissionsPanel issued={issued} setIssued={setIssued} graphs={graphs} graphsStatus="ok" orgId="org" {...props} />
+}
+
 async function mount(respond, props = {}, readConfig = () => config) {
   const api = vi.fn(async (path, options = {}) => {
     if (!path.startsWith(root)) throw Error('Unexpected path ' + path)
@@ -45,7 +51,7 @@ async function mount(respond, props = {}, readConfig = () => config) {
     }
     return respond?.(route, body, options.method)
   })
-  render(<PermissionsPanel api={api} graphs={graphs} orgId="org" {...props} />)
+  render(<Panel api={api} {...props} />)
   await screen.findByText('Product API')
   return api
 }
@@ -53,7 +59,7 @@ async function mount(respond, props = {}, readConfig = () => config) {
 test.each([{ status: 404 }, { status: 501 }, { status: 503, upstreamStatus: 501 }])(
   'unsupported config %j leaves no controls or banner', async failure => {
     const api = vi.fn().mockRejectedValue(failure)
-    const { container } = render(<PermissionsPanel api={api} />)
+    const { container } = render(<Panel api={api} orgId={undefined} graphs={undefined} />)
     await act(async () => { await api.mock.results[0].value.catch(() => {}) })
     expect(container.childElementCount).toBe(0)
     expect(api).toHaveBeenCalledExactlyOnceWith(root + 'config', expect.anything())
@@ -62,7 +68,7 @@ test.each([{ status: 404 }, { status: 501 }, { status: 503, upstreamStatus: 501 
 test('Builder gets only an upgrade link and no follow-up requests', async () => {
   const api = vi.fn().mockResolvedValue({ ...config, entitled: false, tier: 'pro' })
   const onBilling = vi.fn()
-  render(<PermissionsPanel api={api} onBilling={onBilling} />)
+  render(<Panel api={api} onBilling={onBilling} orgId={undefined} graphs={undefined} />)
   await screen.findByText(/Upgrade to Team or Enterprise/)
   expect(screen.queryByRole('button')).toBeNull()
   expect(screen.queryByRole('switch')).toBeNull()
@@ -75,12 +81,28 @@ test('Builder gets only an upgrade link and no follow-up requests', async () => 
 test('an ordinary 503 has a retry and a different organization never gets controls', async () => {
   const api = vi.fn().mockRejectedValueOnce(Object.assign(Error('Offline'), { status: 503 }))
     .mockResolvedValue(config)
-  render(<PermissionsPanel api={api} orgId="different" />)
+  render(<Panel api={api} orgId="different" />)
   await screen.findByText(/Offline/)
   click('Retry')
   await screen.findByText(/another organization/)
   expect(screen.queryByRole('switch')).toBeNull()
   expect(screen.queryByText('Public docs')).toBeNull()
+})
+
+test('a graph list that is loading or failed keeps graph-scoped writes off and offers a retry', async () => {
+  const api = vi.fn().mockResolvedValue(config)
+  const onRetryGraphs = vi.fn()
+  const { rerender } = render(<Panel api={api} graphs={[]} graphsStatus="loading" onRetryGraphs={onRetryGraphs} />)
+  await screen.findByText('Loading graphs…')
+  expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Create space' })).toBeNull()
+  expect(api.mock.calls.every(([, options]) => !options?.method)).toBe(true)
+
+  rerender(<Panel api={api} graphs={[]} graphsStatus="error" onRetryGraphs={onRetryGraphs} />)
+  await screen.findByText(/Couldn’t load the graph list/)
+  fireEvent.click(button('Retry'))
+  expect(onRetryGraphs).toHaveBeenCalledOnce()
+  expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
 })
 
 test('Team sees active records, a warning before enforcement, and a consistent mode and switch', async () => {
@@ -170,7 +192,7 @@ test('duplicate normalized space IDs are rejected client-side and schema_pending
   const pendingApi = vi.fn()
     .mockResolvedValueOnce({ ...config, schema_pending: true })
     .mockResolvedValueOnce(config)
-  render(<PermissionsPanel api={pendingApi} graphs={graphs} orgId="org" />)
+  render(<Panel api={pendingApi} />)
   await screen.findByText(/Permissions storage is provisioning/)
   expect(screen.queryByRole('switch')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
@@ -262,7 +284,7 @@ test('the issued key stays copyable while the graph list hydrates and until dism
     if (options.method === 'POST') return { key_id: 'k_late', public_slug: 'late', api_key: 'tk_late' }
     return path.includes('graph_id=g_docs') ? hydratedConfig : config
   })
-  const { rerender } = render(<PermissionsPanel api={api} graphs={[]} orgId="org" />)
+  const { rerender } = render(<Panel api={api} graphs={[]} />)
   await screen.findByText('Product API')
   change('Public slug', 'late')
   change('Endpoint label', 'Late')
@@ -271,7 +293,7 @@ test('the issued key stays copyable while the graph list hydrates and until dism
   await screen.findByRole('button', { name: 'Copy key' })
   expect(button('Copy key').disabled).toBe(false)
 
-  rerender(<PermissionsPanel api={api} graphs={graphs} orgId="org" />)
+  rerender(<Panel api={api} graphs={graphs} />)
   expect(button('Copy key').disabled).toBe(false)
   await act(async () => { finishHydration(config) })
   expect(button('Copy key').disabled).toBe(false)
@@ -281,6 +303,39 @@ test('the issued key stays copyable while the graph list hydrates and until dism
   click('I’ve saved the key')
   expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
   expect(byLabel('Graph').disabled).toBe(false)
+})
+
+test('the issued key survives leaving Settings and stays until dismissed', async () => {
+  vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } })
+  const api = vi.fn(async (path, options) => {
+    if (options.method === 'POST') return { key_id: 'k_tab', public_slug: 'tabs', api_key: 'tk_tab' }
+    return config
+  })
+  function AppLike() {
+    const [issued, setIssued] = React.useState(null)
+    const [tab, setTab] = React.useState('settings')
+    return <>
+      <button type="button" onClick={() => setTab(t => t === 'settings' ? 'keys' : 'settings')}>Another tab</button>
+      {tab === 'settings' && <PermissionsPanel api={api} graphs={graphs} graphsStatus="ok" orgId="org"
+        issued={issued} setIssued={setIssued} />}
+    </>
+  }
+  render(<AppLike />)
+  await screen.findByText('Product API')
+  change('Public slug', 'tabs')
+  change('Endpoint label', 'Tabs')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+
+  fireEvent.click(button('Another tab'))
+  expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
+  fireEvent.click(button('Another tab'))
+  await screen.findByRole('button', { name: 'Copy key' })
+  click('Reveal key')
+  expect(screen.getByText('tk_tab')).toBeTruthy()
+  click('I’ve saved the key')
+  expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
 })
 
 test('test queries stay on the permissions route and show the server’s scope verdict', async () => {
@@ -299,7 +354,7 @@ test('a failed refresh keeps the one-time key copyable and blocks stale writes u
     .mockResolvedValueOnce({ key_id: 'k_keep', public_slug: 'new', api_key: 'tk_keep' })
     .mockRejectedValueOnce(Error('Refresh failed'))
     .mockResolvedValue(config)
-  render(<PermissionsPanel api={api} graphs={graphs} orgId="org" />)
+  render(<Panel api={api} />)
   await screen.findByText('Product API')
   change('Public slug', 'new')
   change('Endpoint label', 'New')

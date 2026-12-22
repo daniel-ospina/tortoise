@@ -467,7 +467,7 @@ function Disclosure({ title, children }) {
 
 function GraphPermissions({
   api, orgId, graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged,
-  recordUntagged, members, onBilling, issued, setIssued,
+  recordUntagged, members, onBilling, issued, setIssued, graphsStatus, onRetryGraphs,
 }) {
   const [version, setVersion] = useState(0)
   const [pending, setPending] = useState(false)
@@ -538,26 +538,34 @@ function GraphPermissions({
           {graphPicker(busy || !!issued)}
           <span className="dim">{config.unscoped_item_count} untagged items</span>
         </div>
+        {graphsStatus !== 'ok' && <div className="card">
+          {graphsStatus === 'loading'
+            ? <p role="status" className="dim">Loading graphs…</p>
+            : <p role="alert" className="error">Couldn’t load the graph list, so graph permissions can’t be changed.{' '}
+              {onRetryGraphs && <button type="button" className="ghost small" onClick={onRetryGraphs}>Retry</button>}</p>}
+        </div>}
         <div className={pending || message || error ? 'perm-feedback' : undefined}>
           {error && <p role="alert" className="error">{error}</p>}
           <p role="status">{pending ? 'Saving…' : message}</p>
         </div>
-        <fieldset disabled={busy || !!failure} className="perm-controls">
-          <Rollout {...{ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
-            key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
-          <Spaces spaces={spaces} mutate={mutate} />
-          <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
-          <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
-          <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
-        </fieldset>
-        <fieldset disabled={busy || !!failure} className="perm-controls">
-          <Disclosure title={`Quarantine · ${config.pending_quarantine_count} pending writes`}>
-            <Activity {...{ api, orgId, version, mutate }} />
-          </Disclosure>
-          <Disclosure title="Audit log and shadow checks">
-            <Activity api={api} orgId={orgId} version={version} audit />
-          </Disclosure>
-        </fieldset>
+        {graphsStatus === 'ok' && <>
+          <fieldset disabled={busy || !!failure} className="perm-controls">
+            <Rollout {...{ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
+              key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
+            <Spaces spaces={spaces} mutate={mutate} />
+            <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
+            <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
+            <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
+          </fieldset>
+          <fieldset disabled={busy || !!failure} className="perm-controls">
+            <Disclosure title={`Quarantine · ${config.pending_quarantine_count} pending writes`}>
+              <Activity {...{ api, orgId, version, mutate }} />
+            </Disclosure>
+            <Disclosure title="Audit log and shadow checks">
+              <Activity api={api} orgId={orgId} version={version} audit />
+            </Disclosure>
+          </fieldset>
+        </>}
       </> : !loading && !failure && <p role="alert" className="error">Couldn’t read permissions.</p>}
   </section>
 }
@@ -566,9 +574,8 @@ export function PermissionsPanel(props) {
   return <OrganizationPermissions key={props.orgId} {...props} />
 }
 
-function OrganizationPermissions({ graphs, members, ...props }) {
+function OrganizationPermissions({ graphs, members, orgId, issued, setIssued, ...props }) {
   const [selection, setSelection] = useState(null)
-  const [issued, setIssued] = useState(null)
   const [untaggedByGraph, setUntaggedByGraph] = useState(() => new Map())
   const graphCount = graphs?.length ?? 0
   const rows = selectorGraphs(graphs)
@@ -576,8 +583,12 @@ function OrganizationPermissions({ graphs, members, ...props }) {
   const graphId = graph?.graph_id ?? null
   const graphName = graph ? graphLabel(graph) : 'Default graph'
   const otherGraphsHaveUntagged = [...untaggedByGraph].some(([id, count]) => id && id !== graphId && count > 0)
+  const currentIssued = issued && issued.orgId === orgId ? issued : null
   function recordUntagged(id, count) {
     setUntaggedByGraph(previous => previous.get(id) === count ? previous : new Map(previous).set(id, count))
+  }
+  function saveIssued(next) {
+    setIssued(next ? { ...next, orgId } : null)
   }
   const graphPicker = disabled => rows.length ? <label>Graph
     <select value={graphId} disabled={disabled} onChange={e => setSelection(e.target.value)}>
@@ -585,10 +596,11 @@ function OrganizationPermissions({ graphs, members, ...props }) {
     </select>
   </label> : <span>{graphName}</span>
   return <>
-    {issued && <section className="settings-home permissions" aria-label="Issued API key">
-      <KeyReveal issued={issued} dismiss={() => setIssued(null)} />
+    {currentIssued && <section className="settings-home permissions" aria-label="Issued API key">
+      <KeyReveal issued={currentIssued} dismiss={() => saveIssued(null)} />
     </section>}
     <GraphPermissions key={graphId} members={members || []} {...props}
-      {...{ graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged, recordUntagged, issued, setIssued }} />
+      {...{ orgId, graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged, recordUntagged,
+        issued: currentIssued, setIssued: saveIssued }} />
   </>
 }
