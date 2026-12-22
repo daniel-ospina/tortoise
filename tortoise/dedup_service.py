@@ -82,6 +82,7 @@ from typing import Any
 from tortoise.extractor_v2 import (
     DecisionRecord,
     _attachments_preserved,
+    _claim_comparison_scope,
     _content_tokens,
     _norm,
     _token_overlap,
@@ -541,6 +542,7 @@ def _new_decision_point_advisory(prior_id: str) -> dict[str, Any]:
     )
 
 
+@_claim_comparison_scope()
 def resolve_claim(
     point: Mapping[str, Any],
     priors: Sequence[Mapping[str, Any]],

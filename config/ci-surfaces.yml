@@ -9992,6 +9992,7 @@ surfaces:
   # `tests/test_15700_baseline_script.py` as properties), and it never pins a
   # private helper's shape.
   - test_15700_unified_dedup.py
+  - test_16700_claim_comparisons.py
   # #5329: the vocabulary-gap census on the SAME seam as the two files below —
   # `extractor_v2._boundary` is the one place every fold/supersede decision
   # passes through, and the census counts the one-sided tokens a FOLD absorbed.
