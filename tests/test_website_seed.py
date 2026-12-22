@@ -1025,3 +1025,64 @@ def test_pruned_duplicate_product_removes_its_points(monkeypatch, tmp_path):
         assert int(live[0][0]) == 0
     finally:
         sdk.close()
+
+
+
+def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_writes(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Dana Fox", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer title only"},
+        {"name": "Eve Tan", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer with shared brand token"},
+        {"name": "Fay Kim", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Founder in prose"},
+    ]))
+    html = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <p>Acme Tools helps operations teams fix Slow handoffs.</p>
+    <p>Dana Fox, Customer</p>
+    <p>"Nice." &mdash; Eve Tan, Head of Ops at Globex Tools</p>
+    <p>Fay Kim founded Acme Tools in 2019.</p>
+    </body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "boundary2.db"),
+        event_log_path=str(tmp_path / "boundary2.jsonl"),
+    )
+    try:
+        real_lookup = seed._entity_rows_for_source
+        state = {"done": False}
+
+        def wrapped(sdk_arg, source_url):
+            if not state["done"]:
+                state["done"] = True
+                sdk_arg.create_entity(
+                    "object", "Teams Segment", objectKind="product-strategy:customerSegment"
+                )
+            return real_lookup(sdk_arg, source_url)
+
+        monkeypatch.setattr(seed, "_entity_rows_for_source", wrapped)
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert people == {"Fay Kim"}
+        concurrent = g.ro_query(
+            "MATCH (n:Object {name: 'Teams Segment'}) RETURN count(n)"
+        ).result_set
+        assert int(concurrent[0][0]) == 1
+    finally:
+        sdk.close()

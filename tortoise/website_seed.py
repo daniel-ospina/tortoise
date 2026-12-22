@@ -558,6 +558,22 @@ _CUSTOMER_CONTEXT_RE = re.compile(
     r"\b(?:testimonial|case\s+study|partner\s+story)\b)",
     re.IGNORECASE,
 )
+_TEAM_CUE_RE = re.compile(
+    r"\b(founded|co-?founded|founder|co-?founder|our team|on the team|joined\s+[A-Z]|leads?\s+our)\b",
+    re.IGNORECASE,
+)
+_CUSTOMER_ROLE_WORDS = frozenset({
+    "customer", "customers", "client", "clients", "buyer", "buyers", "user",
+    "users", "prospect", "prospects", "lead", "leads", "partner", "partners",
+    "supplier", "suppliers", "vendor", "vendors",
+})
+_HOST_TOKEN_IGNORED = frozenset({
+    "the", "and", "www", "com", "net", "org", "inc", "llc", "ltd", "co",
+    "corp", "corporation", "tools", "app", "apps", "cloud", "labs", "tech",
+    "technologies", "technology", "company", "group", "solutions", "software",
+    "platform", "services", "systems", "studio", "studios", "digital", "media",
+    "global", "international", "ai",
+})
 _ROLE_TITLE_RE = re.compile(
     r"\b(?:co[\s-]?founder|founder|ceo|cto|coo|cfo|cpo|cmo|"
     r"chief\s+[a-z][a-z ]{1,30}?\s+officer|"
@@ -587,13 +603,20 @@ def _is_team_page(url: str) -> bool:
 
 
 def _host_tokens(*values: str | None) -> set[str]:
-    ignored = {"the", "and", "www", "com", "net", "org", "inc", "llc", "ltd", "co"}
     tokens: set[str] = set()
     for value in values:
         for tok in re.split(r"[^a-z0-9]+", str(value or "").lower()):
-            if len(tok) >= 3 and tok not in ignored:
+            if len(tok) >= 3 and tok not in _HOST_TOKEN_IGNORED:
                 tokens.add(tok)
     return tokens
+
+
+def _company_words(company: str) -> set[str]:
+    return {
+        word
+        for word in re.split(r"[^a-z0-9]+", str(company or "").lower())
+        if word and word not in _HOST_TOKEN_IGNORED
+    }
 
 
 def _looks_like_role(candidate: str) -> bool:
@@ -632,14 +655,16 @@ def _role_and_affiliation(
     if after:
         candidate = re.split(r"[.;|(]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
         candidate = candidate.strip(" \t,\u2013\u2014-")
-        if candidate and _looks_like_role(candidate):
+        candidate_words = set(re.findall(r"[a-z]+", candidate.lower()))
+        if candidate_words and candidate_words <= _CUSTOMER_ROLE_WORDS:
+            # A customer title alone does not make someone host team.
+            customer = True
+        elif candidate and _looks_like_role(candidate):
             role = candidate[:80]
     aff = re.search(r"\bat\s+([A-Za-z0-9][\w.&'\- ]{1,40})", after)
     if aff:
-        company = _name_key(aff.group(1))
-        if company and not any(
-            tok and (tok in company or company in tok) for tok in host_tokens
-        ):
+        company_words = _company_words(aff.group(1))
+        if company_words and not company_words <= host_tokens:
             customer = True
     if not role:
         match = _ROLE_TITLE_RE.search(line)
@@ -668,7 +693,7 @@ def _host_team_evidence(
             role, customer = _role_and_affiliation(line, name, host_tokens)
             if customer:
                 continue
-            if team_page or role:
+            if team_page or role or _TEAM_CUE_RE.search(line):
                 return True, role, page_url
     return False, "", ""
 
@@ -1788,9 +1813,15 @@ def ingest_crawled_pages(
             attached = {
                 eid for entry in page_entries for eid in (entry.get("rows") or {})
             }
-            orphan_rows = {
-                eid: pair for eid, pair in new_entities.items() if eid not in attached
-            }
+            page_text = "\n".join(str(entry.get("text") or "") for entry in page_entries)
+            page_text_low = re.sub(r"\s+", " ", page_text).lower()
+            orphan_rows = {}
+            for eid, pair in new_entities.items():
+                if eid in attached:
+                    continue
+                name = _entity_name(pair[1], eid)
+                if name and re.sub(r"\s+", " ", name).lower() in page_text_low:
+                    orphan_rows[eid] = pair
             if orphan_rows and page_entries:
                 page_entries[-1].setdefault("rows", {}).update(orphan_rows)
     primary_entry = next(
