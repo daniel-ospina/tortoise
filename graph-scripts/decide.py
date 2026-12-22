@@ -221,6 +221,71 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     relevance_edges = data.get("relevance_edges", [])
     proj = sdk._get_proj()
 
+    def _entity_exists(eid: str) -> bool:
+        try:
+            if sdk._get_entity(eid):
+                return True
+        except Exception:
+            pass
+        lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+        if callable(lookup):
+            try:
+                return bool(lookup(
+                    [eid], labels=("Point", "Subject", "Object", "Event")))
+            except Exception:
+                return False
+        return False
+
+    declared_option_id_by_key = {
+        key: str(spec["id"]) for key, spec in (options or {}).items()
+        if isinstance(spec, dict) and spec.get("id")}
+    for key, oid in declared_option_id_by_key.items():
+        if not _entity_exists(oid):
+            raise ValueError(
+                f"decision {ctx!r}: option {key!r} names {oid!r}, which does "
+                "not exist")
+    allowed_selection_tokens = (
+        set((options or {}).keys()) | set(declared_option_id_by_key.values()))
+
+    def _selection_tokens(raw) -> list[str]:
+        """Parse and validate `selected`/legacy `outcome` BEFORE any write."""
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            items = [raw]
+        elif isinstance(raw, (list, tuple)):
+            items = list(raw)
+        else:
+            raise ValueError(
+                f"decision {ctx!r}: `selected` must be an option key/id or a "
+                f"list of them (or 'none'), got {raw!r}")
+        tokens: list[str] = []
+        for item in items:
+            if item is None:
+                continue
+            token = str(item)
+            if token.strip().lower() == "none":
+                continue
+            if token not in allowed_selection_tokens:
+                raise ValueError(
+                    f"decision {ctx!r}: `selected` names {token!r}, which is "
+                    "not an option of this decision")
+            if token not in tokens:
+                tokens.append(token)
+        return tokens
+
+    decision_spec = data.get("decision")
+    selected_tokens = None
+    if decision_spec is not False:
+        decision_spec = decision_spec or {}
+        if "selected" in decision_spec:
+            selected_tokens = _selection_tokens(decision_spec.get("selected"))
+        elif "outcome" in decision_spec:
+            # Backward-compatible input alias: the retired field is no longer
+            # stored, only mapped to `selectedIn` edges.
+            selected_tokens = _selection_tokens(
+                decision_spec.get("outcome"))
+
     # Track all operator IDs for --context-free mode (a factor list must not
     # carry the same operator twice — EP would count one bridge as two).
     all_operator_ids: list[str] = []
@@ -386,74 +451,10 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # derivation; see its docstring. ⛔ Not `participatesIn` (that is
     # `Subject -> Event` / `schema:attendee`, minted by the event write path
     # from the participant list).
-    def _entity_exists(eid: str) -> bool:
-        try:
-            if sdk._get_entity(eid):
-                return True
-        except Exception:
-            pass
-        lookup = getattr(sdk, "_lookup_nodes_in_record", None)
-        if callable(lookup):
-            try:
-                return bool(lookup(
-                    [eid], labels=("Point", "Subject", "Object", "Event")))
-            except Exception:
-                return False
-        return False
-
-    def _selected_ids(raw) -> list[str]:
-        """Resolve a `selected`/legacy `outcome` value to declared option ids.
-
-        Accepts an option key/id, a list of them, or the literal `none` / null
-        (zero selection edges — concluded without choosing, no sentinel stored).
-        Any token that is not one of this decision's options, or whose option
-        node does not exist, is refused before any write.
-        """
-        if raw is None:
-            return []
-        if isinstance(raw, str):
-            items = [raw]
-        elif isinstance(raw, (list, tuple)):
-            items = list(raw)
-        else:
-            raise ValueError(
-                f"decision {ctx!r}: `selected` must be an option key/id or a "
-                f"list of them (or 'none'), got {raw!r}")
-        option_id_values = set(option_ids.values())
-        claim_ids = set(all_points.values()) - option_id_values
-        out: list[str] = []
-        for item in items:
-            if item is None:
-                continue
-            token = str(item)
-            if token.strip().lower() == "none":
-                continue
-            if token in option_ids:
-                resolved = option_ids[token]
-            elif token in option_id_values:
-                resolved = token
-            elif token in claim_ids:
-                raise ValueError(
-                    f"decision {ctx!r}: `selected` names {token!r}, which is a "
-                    "criterion/finding, not an option")
-            else:
-                raise ValueError(
-                    f"decision {ctx!r}: `selected` names {token!r}, which is "
-                    "not an option of this decision")
-            if not _entity_exists(resolved):
-                raise ValueError(
-                    f"decision {ctx!r}: `selected` option {token!r} resolves "
-                    f"to {resolved!r}, which does not exist")
-            if resolved not in out:
-                out.append(resolved)
-        return out
-
     decision_id = None
     created = False
     requested_selection = None
-    decision_spec = data.get("decision")
     if decision_spec is not False:
-        decision_spec = decision_spec or {}
         extra: dict = {}
         started = decision_spec.get("startedAt") or data.get("startedAt")
         if started:
@@ -482,13 +483,22 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                     "status 'live' for a concluded decision.")
 
         try:
-            if "selected" in decision_spec:
-                requested_selection = _selected_ids(decision_spec.get("selected"))
-            elif "outcome" in decision_spec:
-                # Backward-compatible input alias: the retired field is no
-                # longer stored, only mapped to `selectedIn` edges.
-                requested_selection = _selected_ids(
-                    decision_spec.get("outcome"))
+            if selected_tokens is not None:
+                requested_selection = []
+                for token in selected_tokens:
+                    if token in option_ids:
+                        resolved = option_ids[token]
+                    elif token in declared_option_id_by_key:
+                        resolved = declared_option_id_by_key[token]
+                    elif (token in option_ids.values()
+                          or token in declared_option_id_by_key.values()):
+                        resolved = token
+                    else:
+                        raise ValueError(
+                            f"decision {ctx!r}: `selected` option {token!r} "
+                            "was not created")
+                    if resolved not in requested_selection:
+                        requested_selection.append(resolved)
             decision_id, created = _decision_event(
                 sdk, ctx, extra, validate=_validate_create)
             if created:
@@ -526,17 +536,26 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             created = False
 
     if decision_id:
+        menu_linked = 0
         for pid, oid in option_ids.items():
             try:
                 # `_create_edge` is idempotent (MERGE), so a re-run re-asserts
                 # the same menu without minting twins. The SOURCE is the option
                 # and the TARGET is the decision event — `(entity)-[:consideredIn]
                 # ->(:Event)` — so the menu is label-agnostic by construction.
-                sdk._create_edge("consideredIn", oid, decision_id)
+                res = sdk._create_edge("consideredIn", oid, decision_id)
+                if isinstance(res, dict) and res.get("created") is not True:
+                    print(f"  ⚠ menu {ctx} → {pid}: edge not created")
+                    continue
+                menu_linked += 1
             except Exception as e:
                 print(f"  ⚠ menu {ctx} → {pid}: {e}")
         if option_ids:
-            print(f"  ✓ menu: {len(option_ids)} option(s) linked to the decision")
+            if menu_linked == len(option_ids):
+                print(f"  ✓ menu: {menu_linked} option(s) linked to the decision")
+            else:
+                print(f"  ⚠ menu: {menu_linked} of {len(option_ids)} option(s) "
+                      "linked to the decision")
         # Selection edges come AFTER the event and menu; only a freshly created
         # decision gets them. A reused record keeps its stored selection.
         if created and requested_selection is not None:
@@ -546,17 +565,18 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                     try:
                         res = sdk.link_entities(
                             "selectedIn", sel_id, decision_id)
-                        if not isinstance(res, dict) or res.get("created") is False:
+                        if (not isinstance(res, dict)
+                                or res.get("created") is not True):
                             raise ValueError(
                                 f"Refused: selection {sel_id!r} was NOT written "
                                 f"to decision {decision_id!r} (the selectedIn "
-                                "edge was not created)")
+                                "edge was not confirmed created)")
                     except ValueError as e:
                         print(f"  ✗ selection {ctx} → {sel_id}: {e}")
                         raise
                     except Exception as e:
                         print(f"  ⚠ selection {ctx} → {sel_id}: {e}")
-                        continue
+                        raise
                     written += 1
                     concluded = res.get("concluded")
                     if isinstance(concluded, dict):
@@ -573,13 +593,8 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                             and close.get("written") is None
                             and close.get("error")):
                         print(f"  ⚠ close readings {ctx}: {close['error']}")
-                if written == len(requested_selection):
-                    print(f"  ✓ selection: {written} option(s) selected on the "
-                          "decision")
-                else:
-                    print(f"  ⚠ selection: {written} of "
-                          f"{len(requested_selection)} selection edge(s) "
-                          "written — the rest were NOT applied")
+                print(f"  ✓ selection: {written} option(s) selected on the "
+                      "decision")
             else:
                 print("  ✓ selection: none (zero selectedIn edges)")
         if option_ids:
