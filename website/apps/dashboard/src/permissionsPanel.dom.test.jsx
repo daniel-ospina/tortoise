@@ -262,7 +262,8 @@ test('only public spaces can be published, key is masked until revealed and shel
   change('Endpoint label', 'News')
   fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
   click('Create public endpoint')
-  await screen.findByText('Endpoint created.')
+  await screen.findByText(/Endpoint created\. Save your one-time API key above now\./)
+  expect(document.activeElement?.className).toBe('perm-key')
   expect(byLabel('Graph').disabled).toBe(true)
   expect(screen.queryByText('tk_once')).toBeNull()
   click('Reveal key')
@@ -277,6 +278,22 @@ test('only public spaces can be published, key is masked until revealed and shel
   expect(writeText.mock.calls).toEqual([['tk_once'], [curl]])
   click('I’ve saved the key')
   expect(screen.queryByText('tk_once')).toBeNull()
+})
+
+test('a failed copy reveals and selects the one-time key so the manual fallback is usable', async () => {
+  const writeText = vi.fn().mockRejectedValue(new Error('denied'))
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  await mount(() => ({ key_id: 'k_fail', public_slug: 'fail', api_key: 'tk_fail' }))
+  change('Public slug', 'fail')
+  change('Endpoint label', 'Fail')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+  expect(screen.queryByText('tk_fail')).toBeNull()
+  await act(async () => { click('Copy key') })
+  expect(screen.getByText('tk_fail')).toBeTruthy()
+  expect(screen.getByText(/revealed and selected/)).toBeTruthy()
+  expect(window.getSelection().toString()).toBe('tk_fail')
 })
 
 test('the issued key stays copyable when the graph changes and until dismissal', async () => {

@@ -1,4 +1,4 @@
-import React, { useEffect, useEffectEvent, useState } from 'react'
+import React, { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { graphLabel, selectorGraphs } from './packs.js'
 import { revealablePlaintext } from './sessionKey.js'
 
@@ -328,7 +328,7 @@ function Grants({ spaces, grants, members, mutate, onGrantRevoked }) {
   </div>
 }
 
-function Copy({ label, text }) {
+function Copy({ label, text, onFail }) {
   const [message, setMessage] = useState('')
   return <div className="perm-line">
     <button className="ghost small" type="button" onClick={async () => {
@@ -336,7 +336,10 @@ function Copy({ label, text }) {
         await navigator.clipboard.writeText(text)
         setMessage('Copied')
       } catch {
-        setMessage('Copy failed. Select the text and copy it manually.')
+        setMessage(onFail
+          ? 'Copy failed. The key is revealed and selected — copy it manually.'
+          : 'Copy failed. Select the text and copy it manually.')
+        onFail?.()
       }
     }}>{label}</button>
     <span role="status">{message}</span>
@@ -345,6 +348,26 @@ function Copy({ label, text }) {
 
 function KeyReveal({ issued, dismiss }) {
   const [revealed, setRevealed] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const cardRef = useRef(null)
+  const keyRef = useRef(null)
+  // One-time secrets are rendered above the create form, so move focus to the
+  // reveal when it mounts (also scrolls it into view and announces it).
+  useEffect(() => { cardRef.current?.focus() }, [])
+  // A masked key cannot be copied manually; reveal and select it on failure.
+  useEffect(() => {
+    if (!revealed || !copyFailed) return
+    const el = keyRef.current
+    if (!el) return
+    const range = document.createRange()
+    range.selectNodeContents(el)
+    const selection = window.getSelection()
+    if (selection) {
+      selection.removeAllRanges()
+      selection.addRange(range)
+    }
+    setCopyFailed(false)
+  }, [revealed, copyFailed])
   // Keep credentials out of command history and only use the documented
   // public host in a command a user may paste into their shell.
   const url = `https://api.premiselabs.co/v1/public/${encodeURIComponent(issued.slug)}/query`
@@ -353,14 +376,17 @@ function KeyReveal({ issued, dismiss }) {
     "  -H 'Content-Type: application/json'",
     `  -d '{"query":"What is new?","limit":5}'`,
   ].join(' \\' + '\n')
-  return <div className="perm-key">
+  return <div className="perm-key" tabIndex={-1} ref={cardRef}>
     <strong>Save your optional read-only API key now. It’s shown only once.</strong>
     <div className="perm-line">
-      <code>{revealed ? issued.api_key : '••••••••••••••••••••••••'}</code>
+      <code ref={keyRef}>{revealed ? issued.api_key : '••••••••••••••••••••••••'}</code>
       <button type="button" className="ghost small" onClick={() => setRevealed(r => !r)}>
         {revealed ? 'Hide key' : 'Reveal key'}
       </button>
-      <Copy text={issued.api_key} label="Copy key" />
+      <Copy text={issued.api_key} label="Copy key" onFail={() => {
+        setRevealed(true)
+        setCopyFailed(true)
+      }} />
     </div>
     <p>Anyone with this public URL can run read-only queries while Enforce mode is active. Use the optional key above with standard <code>/v1/search</code> or MCP clients.</p>
     <pre>{curl}</pre>
@@ -437,7 +463,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
       const key = revealablePlaintext(result?.api_key)
       if (!key) return 'No key was returned. Check the endpoint list before trying again.'
       setIssued({ api_key: key, slug: result?.public_slug || slug, key_id: result?.key_id || null, allowed_scope_ids: allowed })
-      return 'Endpoint created.'
+      return 'Endpoint created. Save your one-time API key above now.'
     })) {
       form.reset()
       setSelected([])
@@ -452,7 +478,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
       <div className="perm-row">
         <div>
           <strong>{ep.label}</strong> <code>{ep.public_slug}</code>
-          <p className="dim">{ep.graph_id || 'Default graph'} · {ep.allowed_scope_ids.join(', ')}</p>
+          <p className="dim">{ep.graph_id || 'Default graph'} · {(ep.allowed_scope_ids || []).join(', ')}</p>
           <code>{ep.query_url}</code>
         </div>
         <Remove name={ep.public_slug} path={`public-endpoints/${encodeURIComponent(ep.key_id)}`} mutate={mutate}
