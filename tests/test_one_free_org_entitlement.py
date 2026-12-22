@@ -242,11 +242,13 @@ class TestNewOrgCheckout:
                     json={"name": "A" * 65, "price_id": _PRO_PRICE})
         assert r.status_code == 422, r.text
 
-    def test_duplicate_name_409_before_any_stripe_call(self, monkeypatch, user_client):
-        """teams.name is globally unique (0011) — a collision must fail BEFORE
-        money moves (a webhook-time collision would strand a paying customer)."""
+    def test_duplicate_display_name_allowed_and_checkout_starts(
+            self, monkeypatch, user_client):
+        """#16821: another org (even the caller's own) with the same display
+        name is not a collision — the paid-new-org checkout proceeds."""
         tc, fake = user_client
         fake.seed("organizations", [dict(FREE_TEAM, id="t-taken", name="Acme")])
+        _seed_membership(fake, "t-taken")
         calls: list = []
         import tortoise.billing as billing
         monkeypatch.setattr(
@@ -254,8 +256,9 @@ class TestNewOrgCheckout:
             lambda self, **kw: calls.append(kw) or ("cs_x", "https://x"))
         r = tc.post("/v1/billing/checkout/new-org",
                     json={"name": "Acme", "price_id": _PRO_PRICE})
-        assert r.status_code == 409, r.text
-        assert calls == [], "no Stripe session may be created for a taken name"
+        assert r.status_code == 200, r.text
+        assert len(calls) == 1
+        assert calls[0]["org_name"] == "Acme"
 
     def test_free_price_rejected_400(self, user_client):
         tc, _fake = user_client
@@ -586,10 +589,9 @@ class TestWebhookProvisioning:
         from tortoise.pricing import tier_limits
         assert t["max_users"] == tier_limits("pro")["max_users_per_team"]
 
-    def test_name_taken_at_payment_disambiguates(self, monkeypatch, user_client):
-        """The checkout-time pre-check cannot see a name created while the
-        customer was paying — provision deterministically instead of leaving a
-        paying customer with no org."""
+    def test_same_name_at_payment_is_allowed(self, monkeypatch, user_client):
+        """#16821: a same-named org created between checkout and payment is not
+        a collision — the paying customer's org keeps the intended name."""
         tc, fake = user_client
         import tortoise.billing as billing
         monkeypatch.setattr(billing.StripeClient, "get_subscription",
@@ -599,11 +601,11 @@ class TestWebhookProvisioning:
         assert _post_signed(
             tc, _checkout_event(tid, org_name="Contested")).status_code == 200
         t = _team_rows(fake, tid)[0]
-        # The suffix must be a name BOTH lanes accept (the registry SDK rejects
-        # parentheses) — see TestCollisionNameRule.
-        from tortoise.hosted_api import _new_org_collision_name
-        assert t["name"] == _new_org_collision_name("Contested", tid)
+        assert t["name"] == "Contested"
         assert t["tier"] == "pro"
+        same_name = [o for o in fake.query("organizations")
+                     if o.get("name") == "Contested"]
+        assert len(same_name) == 2
 
     def test_abandoned_checkout_leaves_nothing_and_does_not_consume_allowance(
             self, monkeypatch, user_client):
@@ -913,18 +915,14 @@ class TestRegistryLaneWebhookProvisioning:
             "MATCH (w:WebhookEvent {event_id:$e}) RETURN count(w)",
             params={"e": "evt_reg_replay"}).result_set[0][0] == 1
 
-    def test_name_collision_retry_succeeds_with_a_legal_name(
-            self, monkeypatch, registry_client):
-        """The pre-check cannot see a name taken between checkout and payment.
-        The retry MUST use a name the SAME lane accepts (no parentheses, <=64) —
-        otherwise it raises inside the except, 500s forever, and the paying
-        customer never gets an org."""
+    def test_same_name_provisioning_is_allowed(self, monkeypatch, registry_client):
+        """#16821: another tenant's same-named Team is not a collision — the
+        paying customer's org keeps the intended display name."""
         import tortoise.billing as billing
         monkeypatch.setattr(billing.StripeClient, "get_subscription",
                             lambda self, sid: FIXTURE_SUB)
-        # someone else took the name in the meantime
         _make = __import__("tortoise.hosted_api", fromlist=["_make_sdk"])
-        _make._make_sdk(namespace="registry")._org_create("Second Org")
+        existing = _make._make_sdk(namespace="registry")._org_create("Second Org")
         pre = "c" * 26
         r = _post_signed(registry_client,
                          _checkout_event(pre, org_name="Second Org",
@@ -932,12 +930,13 @@ class TestRegistryLaneWebhookProvisioning:
         assert r.status_code == 200, r.text
         names = [n for (n,) in _registry().query(
             "MATCH (t:Team) RETURN t.name").result_set]
-        assert names.count("Second Org") == 1, names  # the squatter's
-        alt = [n for n in names if n.startswith("Second Org") and n != "Second Org"]
-        assert len(alt) == 1, names
-        from tortoise.display_names import org_display_name_error
-        assert org_display_name_error(alt[0]) is None, alt
-        assert len(alt[0]) <= 64, alt
+        assert names.count("Second Org") == 2, names
+        rows = _registry().query(
+            "MATCH (t:Team {name:'Second Org'}) RETURN t.id").result_set
+        assert existing["id"] in {r[0] for r in rows}
+        assert len(rows) == 2
+        # no collision suffix was applied
+        assert not [n for n in names if n.startswith("Second Org ")], names
 
 
 # ── #2810: the cancel-lifecycle hole, PINNED (not silently carried) ─────────

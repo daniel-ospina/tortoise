@@ -68784,14 +68784,8 @@ class TortoiseSDK:
             api_key = f"tt_{uuid.uuid4().hex}"
             key_hash = hash_api_key(api_key)
 
-        # Duplicate name check
-        dup = reg.query(
-            "MATCH (t:Team {name:$name}) RETURN count(t) > 0",
-            params={"name": name},
-        ).result_set[0][0]
-        if dup:
-            raise ControlPlaneError(f"Team {name!r} already exists")
-
+        # #16821: display names are non-unique across orgs — no global name
+        # collision check. The physical namespace is org_{tid} below.
         tid = ulid()
         # #16812: mint the opaque id FIRST, then derive the physical graph
         # namespace from it (matching the Supabase lane's org_{org_id}). No

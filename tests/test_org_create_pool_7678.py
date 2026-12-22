@@ -158,7 +158,7 @@ def test_create_org_supabase_lane_routes_every_call_to_the_org_pool(monkeypatch)
     # server-wide listing probe is a REGISTRY read (`graph`, #3718/#3773).
     assert seen == [
         ("membership_count_since", "org"),
-        ("org_by_name", "org"),
+        ("owned_org_replay_by_name", "org"),
         ("owned_free_org_ids", "org"),
         ("active_membership_org_ids", "org"),
         # both are handed to the eager init ONLY as the legacy arm's inputs;

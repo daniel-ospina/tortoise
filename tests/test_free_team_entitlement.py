@@ -5,7 +5,7 @@ Covers both control-plane lanes:
   /v1/organizations gate matrix + the onboarding re-entry guard (FakeControlPlane,
   zero network — mirrors tests/test_writer_inventory.py).
 - Registry lane: the tier='free' proxy helper + the gate ordering (429 →
-  409 → 402) against the embedded registry (mirrors test_invites_http.py).
+  replay → 402) against the embedded registry (mirrors test_invites_http.py).
 
 UX-research note: this is backend-only — no user-facing surface in this
 file (the dashboard gate-on-click UX is covered by the e2e suite).
@@ -387,16 +387,16 @@ class TestCreateTeamEntitlement:
         assert r.status_code == 402
         _assert_capped(r.json()["detail"], org_id="team-free-a")
 
-    def test_dup_name_free_capped_409_not_402(self, user_client):
-        """Ordering pinned: 429 → 409 → 402 — a free-capped user creating a
-        duplicate name gets 409, not 402."""
+    def test_same_name_as_other_tenant_free_capped_402(self, user_client):
+        """#16821: another tenant's same-named org is not a collision; the
+        free-capped caller is refused by the entitlement gate (402), not 409."""
         tc, fake = user_client
         _seed_team(fake, "team-free-a")
         _seed_membership(fake, "team-free-a")
         fake.seed("organizations", [dict(FREE_TEAM, id="t-dup", name="acme")])
         r = tc.post("/v1/organizations", json={"name": "acme"})
-        assert r.status_code == 409
-        assert "already exists" in r.json()["detail"]
+        assert r.status_code == 402
+        _assert_capped(r.json()["detail"], org_id="team-free-a")
 
     def test_rate_limit_429_first(self, user_client):
         tc, fake = user_client
@@ -687,8 +687,9 @@ class TestRegistryEntitlement:
         rows = reg.query("MATCH (t:Team {name:'blocked'}) RETURN count(t)").result_set
         assert rows[0][0] == 0, "no team must be minted when gated"
 
-    def test_create_free_capped_dup_409(self, reg_client):
-        """Registry ordering: 429 → 409 (dup pre-check) → 402."""
+    def test_create_free_capped_same_name_as_other_tenant_402(self, reg_client):
+        """Registry ordering: 429 → replay → 402; another tenant's same-named
+        org is not a collision, so the entitlement gate answers 402."""
         tc, reg = reg_client
         _reg_seed(reg, "team-free-r")
         _reg_member(reg, "team-free-r")
@@ -700,8 +701,8 @@ class TestRegistryEntitlement:
             r = tc.post("/v1/organizations", json={"name": "acme"})
         finally:
             app.dependency_overrides.clear()
-        assert r.status_code == 409
-        assert "already exists" in r.json()["detail"]
+        assert r.status_code == 402
+        _assert_capped(r.json()["detail"], org_id="team-free-r")
 
     def test_create_team_keyless_registry(self, reg_client):
         """#1921 registry-lane parity: POST /v1/organizations provisions KEYLESS
@@ -862,8 +863,8 @@ class TestConcurrentTeamCreationTOCTOU:
     def test_concurrent_onboarding_sub_team_one_minted(self, team_client_factory):
         """The onboarding re-entry guard is read-then-write too: a
         concurrent double-call must mint exactly ONE sub-team (second gets
-        the 409 "Sub-team already created" — different names so the
-        duplicate-name 409 cannot mask the guard)."""
+        the 409 "Sub-team already created" — different names so only the
+        re-entry guard can answer 409)."""
         from tortoise.hosted_api import get_current_org_session
         _tc, fake = team_client_factory
         app.dependency_overrides[get_current_org_session] = lambda: dict(
@@ -1060,12 +1061,12 @@ class TestAtomicProvisionBackstop:
             "— the RPC may have committed, so this destroys a LIVE org's "
             "namespace (round-2 review P1)")
 
-    def test_a_duplicate_name_409_drops_the_graph(self, user_client,
-                                                  monkeypatch):
-        """The 409 IS attributable (PostgREST rejected the insert), so the
-        namespace is genuinely unowned and must be reclaimed — otherwise a
-        duplicate-name retry mints a NEW org id each attempt and leaks one
-        namespace per try (#1981 round-2 review, P2)."""
+    def test_a_4xx_provision_rejection_drops_the_graph(self, user_client,
+                                                      monkeypatch):
+        """A 4xx server rejection proves nothing landed, so the namespace is
+        genuinely unowned and must be reclaimed (#1981 round-2 review, P2).
+        #16821: display names are non-unique, so the answer is the generic 500,
+        not a misleading 'Organization name already exists' 409."""
         import tortoise.hosted_api as ha
         import tortoise.supabase_control as sc
         tc, _fake = user_client
@@ -1079,7 +1080,8 @@ class TestAtomicProvisionBackstop:
                             lambda org_id, graph_name=None: dropped.append(
                                 (org_id, graph_name)))
         r = tc.post("/v1/organizations", json={"name": "racer-dup"})
-        assert r.status_code == 409, r.text
+        assert r.status_code == 500, r.text
+        assert "already exists" not in r.text.lower()
         assert len(dropped) == 1, dropped
 
     def test_a_failing_drop_submission_cannot_swallow_the_402(
