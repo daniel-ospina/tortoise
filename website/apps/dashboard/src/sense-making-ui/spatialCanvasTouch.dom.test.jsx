@@ -95,6 +95,7 @@ describe('SpatialCanvas mobile touch gestures', () => {
     expect(mobileBlock[1]).toMatch(/height:\s*clamp\(380px,\s*calc\(100dvh - 220px\),\s*740px\)/)
     expect(mobileBlock[1]).toMatch(/min-width:\s*40px/)
     expect(mobileBlock[1]).toMatch(/min-height:\s*40px/)
+    expect(css).toMatch(/touch-action:\s*manipulation/)
   })
 
   test('background drag pans the view and an empty-background tap fires onBackgroundClick', () => {

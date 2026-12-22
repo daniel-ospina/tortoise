@@ -769,6 +769,14 @@
   color: var(--sm-accent);
 }
 
+/* #17104 requires the zoom controls to declare touch-action: manipulation;
+   kept explicit even though the canvas ancestor's touch-action: none intersects it. */
+.sm-zoombar,
+.sm-zoom-btn,
+.sm-zoom-pct {
+  touch-action: manipulation;
+}
+
 @media (max-width: 720px) {
   .sm-canvas {
     height: clamp(380px, calc(100dvh - 220px), 740px);
