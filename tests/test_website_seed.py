@@ -500,13 +500,13 @@ def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, t
     )
     try:
         other_org = sdk.create_entity(
-            "subject", "Acme Tools", subjectKind="organization", org_id="org-other"
+            "subject", "Acme  Tools.", subjectKind="organization", org_id="org-other"
         )["node"]
         other_person = sdk.create_entity(
-            "subject", "Alex Rivera", subjectKind="naturalPerson", user_id="user-other"
+            "subject", "Alex  Rivera.", subjectKind="naturalPerson", user_id="user-other"
         )["node"]
         feature = sdk.create_entity(
-            "object", "Acme Tools", objectKind="product-strategy:feature"
+            "object", "Acme  Tools.", objectKind="product-strategy:feature"
         )["node"]
         result = seed.seed_website_spine(
             sdk=sdk,
@@ -1076,6 +1076,11 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
                 sdk_arg.create_entity(
                     "object", "Teams Segment", objectKind="product-strategy:customerSegment"
                 )
+                # Name appears in the ingested page text, so a whole-graph delta
+                # would mis-claim this concurrent write as ours and prune it.
+                sdk_arg.create_entity(
+                    "object", "Slow handoffs", objectKind="product-strategy:customerSegment"
+                )
             return real_lookup(sdk_arg, source_url)
 
         monkeypatch.setattr(seed, "_entity_rows_for_source", wrapped)
@@ -1102,10 +1107,12 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
             "MATCH (p:Subject {name: 'Hugo Lima'})-[:memberOf]->(:Subject) RETURN count(*)"
         ).result_set
         assert int(hugo_member[0][0]) == 1
-        concurrent = g.ro_query(
-            "MATCH (n:Object {name: 'Teams Segment'}) RETURN count(n)"
-        ).result_set
-        assert int(concurrent[0][0]) == 1
+        for concurrent_name in ("Teams Segment", "Slow handoffs"):
+            concurrent = g.ro_query(
+                "MATCH (n:Object {name: $name}) RETURN count(n)",
+                params={"name": concurrent_name},
+            ).result_set
+            assert int(concurrent[0][0]) == 1
     finally:
         sdk.close()
 

@@ -30035,6 +30035,12 @@ class TortoiseSDK:
             "relation_grounding": out.get("relation_grounding") or {},
             # #16034: additive document-mode extraction surface.
             "entities_written": len(entity_index),
+            # Ids this extraction wrote, so callers can scope cleanup to the
+            # ingest's own writes rather than a whole-graph diff.
+            "entity_ids": sorted({
+                eid for entries in entity_index.values()
+                for eid, _kind in entries if eid
+            }),
             "budget_exhausted": bool(budget and budget.exhausted),
             "budget_unmeasured": bool(budget and budget.unmeasured),
         }
@@ -85266,6 +85272,7 @@ class TortoiseSDK:
                 "warnings": warnings,
                 "extract_mode": "document",
                 "entities_written": int(meta.get("entities_written") or 0),
+                "entity_ids": list(meta.get("entity_ids") or ()),
                 "operator_ids": operator_ids,
                 # #16034 review P2-2: structured budget outcome so a caller
                 # (e.g. the hosted docs job) can tell a METERING fault

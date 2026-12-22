@@ -878,13 +878,17 @@ def _name_holders(
     layer: str | None = None,
     ignore_ids: set[str] | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
+    from .entity_identity import name_key_space_same_entity
+
+    where, params = name_key_space_same_entity("n", name)
+    if not where:
+        return []
     rows = _read_rows(
         sdk,
-        "MATCH (n) WHERE (n:Object OR n:Subject) AND ("
-        "toLower(coalesce(n.name, '')) = toLower($name) OR "
-        "toLower(coalesce(n.canonical_name, '')) = toLower($name)) "
-        "RETURN coalesce(n.id, n.eventId), labels(n), properties(n)",
-        {"name": name},
+        "MATCH (n) WHERE (n:Object OR n:Subject) AND "
+        + where
+        + " RETURN coalesce(n.id, n.eventId), labels(n), properties(n)",
+        params,
     )
     out: list[tuple[str, dict[str, Any]]] = []
     for eid, labels, props in rows:
@@ -1740,7 +1744,8 @@ def ingest_crawled_pages(
     written_pages = 0
     admit = _admitter(visibility)
     page_entries: list[dict[str, Any]] = []
-    before_snapshot = _seed_snapshot(sdk)
+    new_point_ids: set[str] = set()
+    new_entity_ids: set[str] = set()
     preexisting_snapshot = _entity_kind_snapshot(sdk)
     preexisting_entity_ids = (
         set(preexisting_snapshot) if preexisting_snapshot is not None else None
@@ -1816,12 +1821,23 @@ def ingest_crawled_pages(
                 "Saved a page from your website, but could not read back its mapped items yet."
             )
             rows = {}
+        created_entity_ids = {
+            str(eid) for eid in (receipt.get("entity_ids") or ()) if eid
+        }
+        new_entity_ids.update(created_entity_ids)
+        new_point_ids.update(
+            str(pid) for pid in (receipt.get("point_ids") or ()) if pid
+        )
+        new_point_ids.update(
+            str(oid) for oid in (receipt.get("operator_ids") or ()) if oid
+        )
         page_entries.append({
             "page_url": page_url,
             "source_url": source_url,
             "title": seeded_title,
             "text": parsed.text,
             "rows": rows,
+            "created_entity_ids": created_entity_ids,
         })
 
     if not seeded_pages:
@@ -1838,33 +1854,30 @@ def ingest_crawled_pages(
         "entities": {},
         "points": set(),
     }
-    new_point_ids: set[str] = set()
-    new_entity_ids: set[str] | None = None
-    if before_snapshot is not None and snapshot.get("ok"):
-        new_entities = {
-            eid: pair
-            for eid, pair in snapshot["entities"].items()
-            if eid not in before_snapshot["entities"]
-        }
-        new_entity_ids = set(new_entities)
-        new_point_ids = set(snapshot.get("points") or ()) - set(
-            before_snapshot.get("points") or ()
-        )
-        if new_entities:
-            attached = {
-                eid for entry in page_entries for eid in (entry.get("rows") or {})
-            }
-            page_text = "\n".join(str(entry.get("text") or "") for entry in page_entries)
-            page_text_low = re.sub(r"\s+", " ", page_text).lower()
-            orphan_rows = {}
-            for eid, pair in new_entities.items():
-                if eid in attached:
+    new_entity_ids = {
+        eid for eid in new_entity_ids
+        if preexisting_entity_ids is not None
+        and eid not in preexisting_entity_ids
+    }
+    # Scope cleanup to ids THIS ingest's receipts wrote, never a whole-graph
+    # delta (a concurrent writer's node is not ours to delete). Unattached
+    # created entities are only claimed when their name appears on their page.
+    if preexisting_entity_ids is not None:
+        for entry in page_entries:
+            rows = dict(entry.get("rows") or {})
+            page_text_low = re.sub(
+                r"\s+", " ", str(entry.get("text") or "")
+            ).lower()
+            for eid in entry.get("created_entity_ids") or ():
+                if eid in rows or eid in preexisting_entity_ids:
+                    continue
+                pair = (snapshot.get("entities") or {}).get(eid)
+                if not pair:
                     continue
                 name = _entity_name(pair[1], eid)
                 if name and re.sub(r"\s+", " ", name).lower() in page_text_low:
-                    orphan_rows[eid] = pair
-            if orphan_rows and page_entries:
-                page_entries[-1].setdefault("rows", {}).update(orphan_rows)
+                    rows[eid] = pair
+            entry["rows"] = rows
     primary_entry = next(
         (
             entry
