@@ -1321,6 +1321,36 @@ def test_hydrate_preserves_embedding_when_coverage_is_unproven(monkeypatch):
         sdk.close()
 
 
+def test_hydrate_preserves_embedding_when_an_addressing_type_is_unproven(
+        monkeypatch):
+    """:Point` is addressed by both `point` and `operator` — ALL must stop."""
+    _verify_coverage(monkeypatch, "point")
+    sdk = _fresh_sdk()
+    try:
+        vec = [0.25] * 384
+        point_key = "p-partial-13629"
+        record = _FakeRecord(
+            rows={
+                ("Point", point_key): _point_row(
+                    point_key, "a claim", embedding=vec),
+            },
+            relations=[],
+        )
+        _install_record(monkeypatch, record)
+        res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Point", key=point_key)
+        assert res.hydrated is True
+        rows = sdk._get_proj().g._query(
+            "MATCH (n:Point {id: 'p-partial-13629'}) RETURN n.embedding"
+        ).result_set
+        assert len(rows) == 1
+        assert rows[0][0] is not None
+        assert len(rows[0][0]) == 384
+    finally:
+        sdk.close()
+
+
 def test_hydrate_omitting_point_embedding_does_not_write_verbatim_marker(monkeypatch):
     _verify_coverage(monkeypatch, "point", "operator")
     sdk = _fresh_sdk()
