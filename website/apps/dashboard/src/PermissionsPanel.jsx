@@ -15,6 +15,43 @@ function isWrongOrg(orgId, data, rows) {
   return false
 }
 
+const pendingByOrg = new Map()
+const versionByOrg = new Map()
+const orgSyncListeners = new Set()
+function notifyOrgSync() {
+  for (const listener of orgSyncListeners) listener()
+}
+function orgMutationState(orgId) {
+  const key = orgId || ''
+  return { pending: (pendingByOrg.get(key) || 0) > 0, version: versionByOrg.get(key) || 0 }
+}
+function acquireOrgMutation(orgId) {
+  const key = orgId || ''
+  if ((pendingByOrg.get(key) || 0) > 0) return false
+  pendingByOrg.set(key, 1)
+  notifyOrgSync()
+  return true
+}
+function releaseOrgMutation(orgId, bumpVersion = false) {
+  const key = orgId || ''
+  pendingByOrg.delete(key)
+  if (bumpVersion) versionByOrg.set(key, (versionByOrg.get(key) || 0) + 1)
+  notifyOrgSync()
+}
+function useOrgMutationState(orgId) {
+  const [state, setState] = useState(() => orgMutationState(orgId))
+  useEffect(() => {
+    const sync = () => setState(prev => {
+      const next = orgMutationState(orgId)
+      return prev.pending === next.pending && prev.version === next.version ? prev : next
+    })
+    sync()
+    orgSyncListeners.add(sync)
+    return () => orgSyncListeners.delete(sync)
+  }, [orgId])
+  return state
+}
+
 function params(values) {
   const query = new URLSearchParams()
   for (const [name, value] of Object.entries(values)) {
@@ -381,7 +418,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
     }, result => {
       const key = revealablePlaintext(result?.api_key)
       if (!key) return 'No key was returned. Check the endpoint list before trying again.'
-      setIssued({ api_key: key, slug: result?.public_slug || slug, key_id: result?.key_id || null })
+      setIssued({ api_key: key, slug: result?.public_slug || slug, key_id: result?.key_id || null, allowed_scope_ids: allowed })
       return 'Endpoint created.'
     })) {
       form.reset()
@@ -485,19 +522,29 @@ function GraphPermissions({
   api, orgId, graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged,
   recordUntagged, members, onBilling, issued, setIssued, graphsStatus, onRetryGraphs,
 }) {
-  const [version, setVersion] = useState(0)
-  const [pending, setPending] = useState(false)
+  const { pending, version } = useOrgMutationState(orgId)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const request = useRead(api, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
   const { data: config, error: failure, loading } = request
   const wrongOrg = isWrongOrg(orgId, config)
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
+  const clearIssued = useEffectEvent(() => setIssued(null))
   const count = config?.unscoped_item_count
   const hasCurrentCount = !loading && !failure && !wrongOrg && config?.entitled && !config?.schema_pending
+  const issuedRevoked = Boolean(
+    issued && hasCurrentCount && (
+      (config.public_endpoints || []).some(ep => issued.key_id && ep.key_id === issued.key_id && ep.revoked_at) ||
+      (Array.isArray(issued.allowed_scope_ids) && issued.allowed_scope_ids.length > 0 &&
+        !issued.allowed_scope_ids.some(id => (config.spaces || []).some(s => s.scope_id === id)))
+    ),
+  )
   useEffect(() => {
     if (hasCurrentCount && typeof count === 'number') reportUntagged(count)
   }, [hasCurrentCount, count])
+  useEffect(() => {
+    if (issuedRevoked) clearIssued()
+  }, [issuedRevoked])
 
   // The proxy reports upstream 501 as a retryable 503 with upstreamStatus.
   if (!config && loading) return null
@@ -508,9 +555,10 @@ function GraphPermissions({
 
   async function mutate(path, body, success, method = 'POST') {
     if (busy || failure || wrongOrg || !config?.entitled || config?.schema_pending || !graphId) return false
-    setPending(true)
+    if (!acquireOrgMutation(orgId)) return false
     setError('')
     setMessage('')
+    let succeeded = false
     try {
       const targetPath = method === 'DELETE'
         ? path + (path.includes('?') ? '&' : '?') + (orgId ? new URLSearchParams({ org_id: orgId }).toString() : '')
@@ -524,13 +572,13 @@ function GraphPermissions({
         ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
       })
       setMessage(typeof success === 'function' ? success(result) : success)
-      setVersion(n => n + 1)
+      succeeded = true
       return true
     } catch (err) {
       setError(err.message)
       return false
     } finally {
-      setPending(false)
+      releaseOrgMutation(orgId, succeeded)
     }
   }
 
@@ -597,6 +645,7 @@ export function PermissionsPanel(props) {
 // create in one organization never overwrites another one's undismissed key
 // (#4429).
 export function withIssuedKey(keysByOrg, orgId, next) {
+  if (next && keysByOrg[orgId]) return keysByOrg
   const keys = { ...keysByOrg }
   if (next) keys[orgId] = next
   else delete keys[orgId]

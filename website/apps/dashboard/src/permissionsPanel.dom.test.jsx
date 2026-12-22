@@ -520,6 +520,78 @@ test('secondary quarantine and audit reads reject foreign organization payloads'
   expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull()
 
   fireEvent.click(screen.getByText('Audit log and shadow checks'))
+  await waitFor(() => expect(screen.getAllByText(/Activity loaded for another organization/)).toHaveLength(2))
+  expect(api.mock.calls.some(([url]) => url.startsWith(root + 'audit?'))).toBe(true)
   expect(screen.queryByText('Foreign secret')).toBeNull()
   expect(api.mock.calls.some(([url]) => url.includes('decision'))).toBe(false)
+})
+
+test('leaving and returning to Settings keeps an in-flight create locked and prevents overlapping submits', async () => {
+  let finishCreate
+  const pendingPost = new Promise(resolve => { finishCreate = resolve })
+  let postCount = 0
+  let issuedByOrg = {}
+  const api = vi.fn(async (path, options = {}) => {
+    if (options.method === 'POST' && path.endsWith('public-endpoints')) {
+      postCount += 1
+      return pendingPost
+    }
+    return { ...config, org_id: 'org-inflight' }
+  })
+  const renderPanel = (rerenderFn) => {
+    const el = <PermissionsPanel
+      api={api} graphs={graphs} graphsStatus="ok" orgId="org-inflight"
+      issued={issuedByOrg['org-inflight'] ?? null}
+      setIssued={next => { issuedByOrg = { ...issuedByOrg, 'org-inflight': next } }}
+    />
+    return rerenderFn ? rerenderFn(el) : render(el)
+  }
+  const view = renderPanel()
+  await screen.findByText('Product API')
+  change('Public slug', 'first')
+  change('Endpoint label', 'First')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  expect(postCount).toBe(1)
+
+  view.unmount()
+  const remounted = renderPanel()
+  await screen.findByText('Product API')
+  expect(button('Create public endpoint').matches(':disabled')).toBe(true)
+  expect(screen.getByText('Saving…')).toBeTruthy()
+
+  await act(async () => { finishCreate({ key_id: 'k_first', public_slug: 'first', api_key: 'tk_first' }) })
+  renderPanel(remounted.rerender)
+  await screen.findByRole('button', { name: 'Reveal key' })
+  expect(screen.queryByText('tk_first')).toBeNull()
+  expect(postCount).toBe(1)
+})
+
+test('deleting an endpoint’s only published space clears its revoked one-time key banner', async () => {
+  let spaces = [...config.spaces]
+  let endpoints = [...config.public_endpoints]
+  const api = await mount((route, body, method) => {
+    if (method === 'POST' && route === 'public-endpoints') {
+      const created = { key_id: 'k_only', public_slug: 'only', label: 'Only', api_key: 'tk_only', graph_id: 'g_docs', allowed_scope_ids: ['docs'], query_url: 'https://api.premiselabs.co/v1/public/only/query' }
+      endpoints = [...endpoints, created]
+      return created
+    }
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      spaces = spaces.filter(s => s.scope_id !== 'docs')
+      endpoints = endpoints.filter(ep => ep.key_id !== 'k_only')
+      return null
+    }
+    return undefined
+  }, {}, () => ({ ...config, spaces, public_endpoints: endpoints }))
+
+  change('Public slug', 'only')
+  change('Endpoint label', 'Only')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+
+  click('Delete Public docs')
+  click('Confirm delete')
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull())
+  expect(api.mock.calls.some(([url, opts]) => url.startsWith(root + 'spaces/docs') && opts.method === 'DELETE')).toBe(true)
 })
