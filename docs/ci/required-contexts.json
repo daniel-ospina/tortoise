@@ -440,6 +440,12 @@
         "record"
       ]
     ],
+    "record-backup": [
+      [
+        "record-backup.yml",
+        "record-backup"
+      ]
+    ],
     "recut": [
       [
         "mergify-guard-recut.yml",
@@ -627,7 +633,7 @@
       ]
     ]
   },
-  "gate_digest": "9ee3fe143d6d715bb02503e56da9d2c342bbfe8925aba5f0380d4595ec295656",
+  "gate_digest": "268319d69c39e0e28b3b4b0d08fc1b21ba97b12a098f0e58d661fc5958825cf4",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -655,5 +661,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-20T10:37:13Z"
+  "verified_at": "2026-12-22T23:10:12Z"
 }
