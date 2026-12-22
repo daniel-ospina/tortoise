@@ -124,8 +124,43 @@ def test_western_adapters_request_shape_no_openrouter_provider_block(monkeypatch
         assert body["model"] == expected_model
         assert body["temperature"] == 0.0
         assert body["response_format"] == {"type": "json_object"}
-        assert body["reasoning"] == {"effort": "none"}
+        if cls is FireworksModel:
+            assert body["reasoning_effort"] == "none"
+            assert "reasoning" not in body
+        else:
+            assert body["reasoning"] == {"enabled": False}
+            assert "reasoning_effort" not in body
         assert "provider" not in body
+
+
+@pytest.mark.parametrize(
+    "cls", [FireworksModel, TogetherModel], ids=["fireworks", "together"])
+def test_western_adapters_send_no_reasoning_fields_when_reasoning_enabled(
+        monkeypatch, cls):
+    monkeypatch.setenv("FIREWORKS_API_KEY", "fw-key")
+    monkeypatch.setenv("TOGETHER_API_KEY", "tg-key")
+    calls = _install_post(monkeypatch, lambda url, body, idx: _Resp(payload=_ok()))
+
+    assert cls("deepseek/deepseek-v4-flash",
+               disable_reasoning=False).complete(system="s", user="u") == "ok"
+    body = calls[-1]["body"]
+    assert "reasoning" not in body
+    assert "reasoning_effort" not in body
+
+
+@pytest.mark.parametrize(
+    "cls", [FireworksModel, TogetherModel], ids=["fireworks", "together"])
+def test_western_adapters_thinking_budget_precedes_disable_reasoning(
+        monkeypatch, cls):
+    monkeypatch.setenv("FIREWORKS_API_KEY", "fw-key")
+    monkeypatch.setenv("TOGETHER_API_KEY", "tg-key")
+    calls = _install_post(monkeypatch, lambda url, body, idx: _Resp(payload=_ok()))
+
+    assert cls("deepseek/deepseek-v4-flash", thinking_budget=64,
+               disable_reasoning=True).complete(system="s", user="u") == "ok"
+    body = calls[-1]["body"]
+    assert body["reasoning"] == {"max_tokens": 64}
+    assert "reasoning_effort" not in body
 
 
 def test_western_adapters_honour_snapshot_env_overrides(monkeypatch):

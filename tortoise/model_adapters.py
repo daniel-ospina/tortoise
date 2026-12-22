@@ -462,8 +462,9 @@ class FireworksModel(OpenRouterModel):
     """Fireworks AI adapter — primary Western zero-retention lane (#16265).
 
     OpenAI-compatible, dials its own endpoint and takes NO OpenRouter vendor
-    routing block. JSON mode, temperature 0, reasoning suppression and the
-    usage/cache-hit capture all come from ``OpenRouterModel.complete``."""
+    routing block. JSON mode, temperature 0, usage/cache-hit capture and its
+    native reasoning suppression (``reasoning_effort="none"``) are wired here
+    and in ``OpenRouterModel.complete``."""
     provider = "fireworks"
     base_url = "https://api.fireworks.ai/inference/v1/chat/completions"
     key_env = "FIREWORKS_API_KEY"
@@ -477,13 +478,28 @@ class FireworksModel(OpenRouterModel):
         super().__init__(wire_id, max_tokens=max_tokens,
                          temperature=temperature, **kw)
 
+    def _apply_reasoning_suppression(self, body: dict) -> None:
+        """Fireworks' native suppression field is ``reasoning_effort="none"``.
+
+        Its OpenAI-compatible endpoint ignores a nested ``reasoning`` object
+        (live-verified on deepseek-v4p1-flash: ``{"effort": "none"}`` burned
+        reasoning tokens and returned no content; ``reasoning_effort="none"``
+        returned 0 reasoning tokens). ``thinking_budget > 0`` keeps the
+        bounded-budget shape.
+        """
+        if self.thinking_budget > 0:
+            body["reasoning"] = {"max_tokens": self.thinking_budget}
+        elif self.disable_reasoning:
+            body["reasoning_effort"] = "none"
+
 
 class TogetherModel(OpenRouterModel):
     """Together AI adapter — secondary Western zero-retention lane (#16265).
 
     OpenAI-compatible, dials its own endpoint and takes NO OpenRouter vendor
-    routing block. JSON mode, temperature 0, reasoning suppression and the
-    usage/cache-hit capture all come from ``OpenRouterModel.complete``."""
+    routing block. JSON mode, temperature 0, usage/cache-hit capture and its
+    native reasoning suppression (``reasoning={"enabled": False}``) are wired
+    here and in ``OpenRouterModel.complete``."""
     provider = "together"
     base_url = "https://api.together.xyz/v1/chat/completions"
     key_env = "TOGETHER_API_KEY"
@@ -496,6 +512,18 @@ class TogetherModel(OpenRouterModel):
             default=_TOGETHER_FLASH_MODEL)
         super().__init__(wire_id, max_tokens=max_tokens,
                          temperature=temperature, **kw)
+
+    def _apply_reasoning_suppression(self, body: dict) -> None:
+        """Together AI's native suppression field is ``reasoning={"enabled": False}``.
+
+        Live-verified on deepseek-ai/DeepSeek-V4.1-Flash (0 reasoning tokens in
+        both plain and ``json_object`` mode). ``thinking_budget > 0`` keeps
+        the bounded-budget shape.
+        """
+        if self.thinking_budget > 0:
+            body["reasoning"] = {"max_tokens": self.thinking_budget}
+        elif self.disable_reasoning:
+            body["reasoning"] = {"enabled": False}
 
 
 class DeepSeekDirectModel(OpenRouterModel):
