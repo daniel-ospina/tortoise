@@ -706,6 +706,8 @@ test('dismissing a two-space key while deleting one of its spaces never restores
   fireEvent.click(screen.getByRole('checkbox', { name: 'Changelog' }))
   click('Create public endpoint')
   await screen.findByRole('button', { name: 'Copy key' })
+  await screen.findByText('Two')
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Delete Public docs' }).disabled).toBe(false))
 
   click('Delete Public docs')
   click('Confirm delete')
@@ -952,4 +954,56 @@ test('revoking a grant removes it immediately even when config refresh returns 5
   await screen.findByText(/Refresh failed/)
   expect(screen.queryByText('member-a')).toBeNull()
   expect(screen.getByText('No active grants.')).toBeTruthy()
+})
+
+test.each([
+  ['space', 'spaces/docs', 'Delete Public docs', 'Confirm delete', () => screen.queryByRole('button', { name: 'Delete Public docs' })],
+  ['endpoint', `public-endpoints/${endpoint.key_id}`, 'Revoke product', 'Confirm revoke', () => screen.queryByText('Product API')],
+  ['grant', 'grants/grant-1', 'Revoke access for member-a to team', 'Confirm revoke', () => screen.queryByText('member-a')],
+])('revoked %s stays hidden after leaving and reopening Settings mid-delete when refresh returns 503', async (_kind, deletePrefix, triggerLabel, confirmLabel, queryStale) => {
+  let resolveDelete
+  const pendingDelete = new Promise(resolve => { resolveDelete = resolve })
+  let failRefresh = false
+  let view
+  const orgId = `org-tab-switch-${_kind}`
+  const api = vi.fn((url, options = {}) => {
+    const route = url.slice('/v1/permissions/'.length)
+    const method = options.method || 'GET'
+    if (route.startsWith('config')) {
+      if (failRefresh) return Promise.reject(Object.assign(Error('Refresh failed'), { status: 503 }))
+      return Promise.resolve({
+        ...config,
+        org_id: orgId,
+        public_endpoints: [endpoint],
+        grants: [{ grant_id: 'grant-1', principal_id: 'member-a', scope_id: 'team', grant_kind: 'owner', status: 'active' }],
+      })
+    }
+    if (method === 'DELETE' && route.startsWith(deletePrefix)) return pendingDelete
+    return Promise.resolve({})
+  })
+  const props = {
+    api,
+    orgId,
+    graphs: [{ graph_id: 'g_docs', name: 'Docs', is_default: true }],
+    graphsStatus: 'ok',
+    members: [],
+  }
+  view = render(<PermissionsPanel {...props} />)
+  await screen.findByText('Spaces')
+  expect(queryStale()).toBeTruthy()
+
+  click(triggerLabel)
+  click(confirmLabel)
+
+  // Leave and reopen Settings while the DELETE is still in flight.
+  view.unmount()
+  view = render(<PermissionsPanel {...props} />)
+  await screen.findByText('Spaces')
+
+  // Complete DELETE and fail the post-delete config refresh with 503.
+  failRefresh = true
+  await act(async () => { resolveDelete(null) })
+  await screen.findByText(/Refresh failed/)
+  expect(queryStale()).toBeNull()
+  view.unmount()
 })

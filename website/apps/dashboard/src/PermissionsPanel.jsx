@@ -17,13 +17,59 @@ function isWrongOrg(orgId, data, rows) {
 
 const pendingByOrg = new Map()
 const versionByOrg = new Map()
+const removalsByOrg = new Map()
 const orgSyncListeners = new Set()
 function notifyOrgSync() {
   for (const listener of orgSyncListeners) listener()
 }
+function orgRemovals(orgId) {
+  const key = orgId || ''
+  let entry = removalsByOrg.get(key)
+  if (!entry) {
+    entry = { spaces: new Map(), endpoints: new Map(), grants: new Map() }
+    removalsByOrg.set(key, entry)
+  }
+  return entry
+}
+function recordOrgRemoval(orgId, kind, id) {
+  if (!id) return
+  const key = orgId || ''
+  const nextVersion = (versionByOrg.get(key) || 0) + 1
+  orgRemovals(orgId)[kind].set(id, nextVersion)
+  notifyOrgSync()
+}
+function activeRemovalSet(orgId, kind, dataVersion) {
+  const entry = removalsByOrg.get(orgId || '')
+  const ids = new Set()
+  if (!entry) return ids
+  for (const [id, atVersion] of entry[kind]) {
+    if (atVersion > dataVersion) ids.add(id)
+  }
+  return ids
+}
+function pruneOrgRemovals(orgId, dataVersion) {
+  const entry = removalsByOrg.get(orgId || '')
+  if (!entry) return
+  for (const map of [entry.spaces, entry.endpoints, entry.grants]) {
+    for (const [id, atVersion] of map) {
+      if (atVersion <= dataVersion) map.delete(id)
+    }
+  }
+}
+function orgRemovalStamp(orgId) {
+  const entry = removalsByOrg.get(orgId || '')
+  if (!entry) return ''
+  return [entry.spaces, entry.endpoints, entry.grants]
+    .map(m => [...m.entries()].map(([id, v]) => `${id}@${v}`).join(','))
+    .join('|')
+}
 function orgMutationState(orgId) {
   const key = orgId || ''
-  return { pending: (pendingByOrg.get(key) || 0) > 0, version: versionByOrg.get(key) || 0 }
+  return {
+    pending: (pendingByOrg.get(key) || 0) > 0,
+    version: versionByOrg.get(key) || 0,
+    removalStamp: orgRemovalStamp(orgId),
+  }
 }
 function acquireOrgMutation(orgId) {
   const key = orgId || ''
@@ -43,7 +89,9 @@ function useOrgMutationState(orgId) {
   useEffect(() => {
     const sync = () => setState(prev => {
       const next = orgMutationState(orgId)
-      return prev.pending === next.pending && prev.version === next.version ? prev : next
+      return prev.pending === next.pending && prev.version === next.version && prev.removalStamp === next.removalStamp
+        ? prev
+        : next
     })
     sync()
     orgSyncListeners.add(sync)
@@ -70,10 +118,12 @@ function useRead(api, path, version = 0) {
     const controller = new AbortController()
     const { signal } = controller
     read(signal).then(data => {
-      if (!signal.aborted) setResult({ path, version, attempt, data })
+      if (!signal.aborted) setResult({ path, version, attempt, data, dataVersion: version })
     }).catch(error => {
       if (!signal.aborted) setResult(prev => ({
-        path, version, attempt, error, data: prev.path === path ? prev.data : undefined,
+        path, version, attempt, error,
+        data: prev.path === path ? prev.data : undefined,
+        dataVersion: prev.path === path ? prev.dataVersion : -1,
       }))
     })
     return () => controller.abort()
@@ -81,6 +131,7 @@ function useRead(api, path, version = 0) {
   const loading = result.path !== path || result.version !== version || result.attempt !== attempt
   return {
     loading, data: result.path === path ? result.data : undefined,
+    dataVersion: result.path === path && typeof result.dataVersion === 'number' ? result.dataVersion : -1,
     error: loading ? null : result.error, retry: () => setAttempt(n => n + 1),
   }
 }
@@ -571,18 +622,13 @@ function GraphPermissions({
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
   const request = useRead(api, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
-  const { data: config, error: failure, loading } = request
-  const [lastConfig, setLastConfig] = useState(config)
-  const [removedSpaceIds, setRemovedSpaceIds] = useState(() => new Set())
-  const [revokedEndpointKeyIds, setRevokedEndpointKeyIds] = useState(() => new Set())
-  const [revokedGrantIds, setRevokedGrantIds] = useState(() => new Set())
-  if (config !== lastConfig) {
-    setLastConfig(config)
-    if (removedSpaceIds.size) setRemovedSpaceIds(new Set())
-    if (revokedEndpointKeyIds.size) setRevokedEndpointKeyIds(new Set())
-    if (revokedGrantIds.size) setRevokedGrantIds(new Set())
-  }
+  const { data: config, dataVersion, error: failure, loading } = request
   const wrongOrg = isWrongOrg(orgId, config)
+  useEffect(() => {
+    if (!loading && !failure && !wrongOrg && config && dataVersion >= 0) {
+      pruneOrgRemovals(orgId, dataVersion)
+    }
+  }, [orgId, loading, failure, wrongOrg, config, dataVersion])
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
   const clearIssued = useEffectEvent(() => setIssued(null))
   const markIssuedSeenActive = useEffectEvent(() => {
@@ -648,10 +694,13 @@ function GraphPermissions({
     }
   }
 
+  const removedSpaceIds = activeRemovalSet(orgId, 'spaces', dataVersion)
+  const revokedEndpointKeyIds = activeRemovalSet(orgId, 'endpoints', dataVersion)
+  const revokedGrantIds = activeRemovalSet(orgId, 'grants', dataVersion)
   const spaces = (config?.spaces ?? []).filter(s => !removedSpaceIds.has(s.scope_id))
-  const markSpaceDeleted = scopeId => setRemovedSpaceIds(prev => new Set(prev).add(scopeId))
-  const markEndpointRevoked = keyId => setRevokedEndpointKeyIds(prev => new Set(prev).add(keyId))
-  const markGrantRevoked = grantId => setRevokedGrantIds(prev => new Set(prev).add(grantId))
+  const markSpaceDeleted = scopeId => recordOrgRemoval(orgId, 'spaces', scopeId)
+  const markEndpointRevoked = keyId => recordOrgRemoval(orgId, 'endpoints', keyId)
+  const markGrantRevoked = grantId => recordOrgRemoval(orgId, 'grants', grantId)
   const visibleGrants = (config?.grants ?? []).filter(g => !revokedGrantIds.has(g.grant_id) && !removedSpaceIds.has(g.scope_id))
   const visibleEndpoints = (config?.public_endpoints ?? [])
     .filter(ep => !revokedEndpointKeyIds.has(ep.key_id))
@@ -735,7 +784,7 @@ export function withIssuedKey(keysByOrg, orgId, next) {
   return keys
 }
 
-function OrganizationPermissions({ graphs, members, orgId, issued, setIssued, ...props }) {
+function OrganizationPermissions({ graphs, members, orgId, issued, setIssued = () => {}, ...props }) {
   const [selection, setSelection] = useState(null)
   const [untaggedByGraph, setUntaggedByGraph] = useState(() => new Map())
   const rows = selectorGraphs(graphs)
