@@ -3,7 +3,7 @@
 
 # Bounded capture intake progress
 
-### Scope + Plan — #16893
+## Scope + Plan — #16893
 
 **Confirmed problem** — A drain can hold a tenant indefinitely after the worker deadline releases its slot. Under overload both admission checks also reject a tenant indefinitely at two occupied slots. High confidence in the mechanisms. The exact live wait is unknown. Falsify by showing that today's drain completes an unrelated item while a real running worker stays blocked beyond its lease.
 

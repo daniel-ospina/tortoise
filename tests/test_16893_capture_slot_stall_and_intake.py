@@ -861,6 +861,7 @@ def stalled_queue(monkeypatch, tmp_path):
     monkeypatch.setattr(ha, "_capture_intake_open_sdk", lambda org: _DummySDK())
     monkeypatch.setattr(ha, "_data_graph_name", lambda org: None)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_TASKS", set())
+    monkeypatch.setattr(ha, "_CAPTURE_INTAKE_COUNTERS", queue.counters)
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_ORG_COOLDOWN", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE", {})
     monkeypatch.setattr(ha, "_CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE", {})
@@ -1039,9 +1040,16 @@ def test_cancelled_intake_keeps_a_running_worker_out_of_recovery(
             await asyncio.wait_for(started.wait(), timeout=5)
             await asyncio.wait_for(drain, timeout=5)
             tasks = list(ha._CAPTURE_INTAKE_TASKS)
+            assert len(tasks) == 1
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            assert tasks[0].cancelled()
+            # Only the future hold protects this key once the watchdog
+            # has returned capacity and the settlement has been cancelled.
+            async with asyncio.timeout(5):
+                while ha._capture_in_flight_count():
+                    await asyncio.sleep(0.01)
             now[0] += ci.CAPTURE_INTAKE_RECLAIM_AFTER_S + 1
             monkeypatch.setattr(ha, "_capture_intake_host_overloaded", lambda: False)
             with pytest.raises(ha.HTTPException) as refused:
@@ -1105,6 +1113,89 @@ def test_overlapping_receipts_preserve_org_cooldown(
         assert len(queue.store.rows(state="queued")) == 3
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("boundary", ["park", "claim", "body"])
+def test_refusal_stops_unstarted_probes(stalled_queue, monkeypatch, boundary):
+    org, key, queue, _ = stalled_queue
+    monkeypatch.setattr(ha, "_capture_intake_host_overloaded", lambda: False)
+    release = asyncio.Event()
+    parking = asyncio.Event()
+    calls = []
+    claims = []
+    reads = []
+    park = ha._capture_intake_park_sync
+    offload = ha._graph_offload
+    thread = asyncio.to_thread
+
+    async def refuse(body, *args, **kwargs):
+        calls.append(body.session_id)
+        if boundary != "park":
+            await release.wait()
+        raise ha.HTTPException(status_code=402, detail={"code": "quota_exceeded"})
+
+    async def gated_park(*args, **kwargs):
+        parking.set()
+        if boundary == "park":
+            await release.wait()
+        return await park(*args, **kwargs)
+
+    async def claim(fn, *, op, **kwargs):
+        item = await offload(fn, op=op, **kwargs)
+        if op == "capture_intake.claim" and item:
+            claims.append(item.item_id)
+            if boundary == "claim" and len(claims) == 2:
+                release.set()
+                await parking.wait()
+        return item
+
+    async def read(fn, *args, **kwargs):
+        item = getattr(fn, "__self__", None)
+        reading = isinstance(item, ci.CaptureIntakeItem) and fn.__name__ == "body"
+        if reading:
+            reads.append(item.item_id)
+        result = await thread(fn, *args, **kwargs)
+        if boundary == "body" and reading and item.item_id in claims[1:]:
+            release.set()
+            await parking.wait()
+        return result
+
+    monkeypatch.setattr(ha, "_capture_session_impl", refuse)
+    monkeypatch.setattr(ha, "_capture_intake_park_sync", gated_park)
+    monkeypatch.setattr(ha, "_graph_offload", claim)
+    monkeypatch.setattr(asyncio, "to_thread", read)
+
+    async def run():
+        try:
+            await asyncio.wait_for(ha._capture_intake_drain(org, None, key), 5)
+            assert ha._capture_intake_in_cooldown(key)
+        finally:
+            release.set()
+            parking.set()
+            await asyncio.gather(*ha._CAPTURE_INTAKE_TASKS, return_exceptions=True)
+        assert len(claims) == (1 if boundary == "park" else 2)
+        assert reads == (claims if boundary == "body" else claims[:1])
+        assert len(calls) == 1
+        assert len(queue.store.rows(state="failed")) == 1
+        assert [r.attempts for r in queue.store.rows(state="queued")] == [0] * 4
+        assert not ha._CAPTURE_SESSIONS
+
+    asyncio.run(run())
+
+
+def test_idle_single_slot_still_allows_sustained_trickle(stalled_queue, monkeypatch):
+    org, key, queue, _ = stalled_queue
+    monkeypatch.setattr(ha, "_CAPTURE_MAX_IN_FLIGHT", 1)
+    ha._CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE[key] = time.monotonic() - 120
+
+    async def capture(*args, **kwargs):
+        assert ha._capture_in_flight_count() == 1
+        return {"status": "ok"}
+
+    monkeypatch.setattr(ha, "_capture_session_impl", capture)
+    asyncio.run(ha._capture_intake_drain(org, None, key))
+    assert queue.counters.completed == 1
+    assert ha._capture_in_flight_count() == 0
 
 
 @pytest.mark.parametrize("trickle", [True, False])

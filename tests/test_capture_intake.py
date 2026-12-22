@@ -902,7 +902,7 @@ def test_the_graph_store_round_trips_put_claim_defer_reclaim_park_complete(
 
         # COMPLETE: the only deletion path, and it releases the body too.
         head = q.next_item()
-        assert head is not None
+        assert head is not None and head.item_id == first.item_id, "FIFO after re-arm"
         staged = head.staged_path
         q.finish(head)
         import os

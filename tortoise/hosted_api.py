@@ -2569,6 +2569,11 @@ def _capture_intake_live_sessions(org: dict) -> list[str]:
         return [key[len(prefix):] for key in _CAPTURE_SESSIONS if key.startswith(prefix)]
 
 
+def _capture_trickle_ceiling() -> int:
+    # Preserve the original idle trickle on a single-slot deployment.
+    return max(1, _CAPTURE_MAX_IN_FLIGHT - 1)
+
+
 def _reserve_capture_slot(session_key: str | None = None, *,
                           trickle: bool = False) -> _CaptureSlot:
     """Reserve a capture slot, or fail fast at capacity / on a duplicate.
@@ -2613,7 +2618,7 @@ def _reserve_capture_slot(session_key: str | None = None, *,
     with _CAPTURE_IN_FLIGHT_LOCK:
         # The count may have risen during the claim. Leave the last slot
         # for interactive requests even on the sustained-load path.
-        ceiling = _CAPTURE_MAX_IN_FLIGHT - int(trickle)
+        ceiling = _capture_trickle_ceiling() if trickle else _CAPTURE_MAX_IN_FLIGHT
         if ceiling <= _CAPTURE_IN_FLIGHT:
             # The values in the body are read INSIDE the lock, so they are LIVE:
             # the gate raises on `>=`, so `in_flight` EQUALS the limit.
@@ -2986,7 +2991,7 @@ def _capture_intake_overload_trickle_due(
     if _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE:
         return False
     occupied = _capture_in_flight_count()
-    if occupied >= _CAPTURE_MAX_IN_FLIGHT - 1:
+    if occupied >= _capture_trickle_ceiling():
         return False
     current = time.monotonic() if now is None else float(now)
     last_global = _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
@@ -4293,6 +4298,11 @@ async def _capture_intake_drain_body(
             # capacity does rather than failing the item.
             waits = 0
             while slot is None and waits < _CAPTURE_INTAKE_SLOT_WAIT_TRIES:
+                # An overdue item's refusal can arrive during the claim
+                # or any slot wait. Refund this unstarted turn (#16514).
+                if _capture_intake_in_cooldown(key):
+                    await _capture_intake_defer_sync(org, item, "org cooldown")
+                    return
                 try:
                     session_key = _capture_session_key(org, item.session_id)
                     slot = (_reserve_capture_slot(session_key, trickle=True)
@@ -4382,6 +4392,9 @@ async def _capture_intake_process_item(org: dict, key: str, item, slot: _Capture
         # through the attempt bound) and never a capture of the wrong bytes.
         # The read is a file read, so it rides a thread rather than the loop.
         queued_body = SessionRequest(**await asyncio.to_thread(item.body))
+        if _capture_intake_in_cooldown(key):
+            await _capture_intake_defer_sync(org, item, "org cooldown")
+            return
         # ⛔ `ingest_charged=True`: the door charged this org's ingest window
         # BEFORE it accepted the turn, so the drain must not charge it again
         # (#14707 review P1).
@@ -4409,11 +4422,12 @@ async def _capture_intake_process_item(org: dict, key: str, item, slot: _Capture
     except asyncio.CancelledError:
         raise
     except BaseException as exc:  # noqa: BLE001, RUF100 - one item's fault
+        # Publish the refusal before a slow park can outlive the driver wait.
+        _capture_intake_start_org_cooldown(key, exc)
         state = await _capture_intake_settle_sync(org, item, exc)
         _logger.warning(
             "capture intake item %s %s after attempt %s: %r",
             item.item_id, state, item.attempts, exc)
-        _capture_intake_start_org_cooldown(key, exc)
 
 
 class _CaptureIncomplete(RuntimeError):
