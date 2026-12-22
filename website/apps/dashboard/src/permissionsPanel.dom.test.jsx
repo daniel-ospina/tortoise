@@ -130,11 +130,16 @@ test('duplicate normalized space IDs are rejected client-side and schema_pending
   expect(api).toHaveBeenCalledOnce()
   cleanup()
 
-  const pendingApi = vi.fn().mockResolvedValue({ ...config, schema_pending: true })
+  const pendingApi = vi.fn()
+    .mockResolvedValueOnce({ ...config, schema_pending: true })
+    .mockResolvedValueOnce(config)
   render(<PermissionsPanel api={pendingApi} graphs={graphs} orgId="org" />)
   await screen.findByText(/Permissions storage is provisioning/)
   expect(screen.queryByRole('switch')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+  click('Check status')
+  await screen.findByText('Product API')
+  expect(pendingApi).toHaveBeenCalledTimes(2)
 })
 
 test('backfill and explicit assignments use the selected graph and destination', async () => {

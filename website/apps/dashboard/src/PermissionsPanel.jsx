@@ -505,7 +505,8 @@ function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members
         }}>View plans in Billing →</a>
       </div> : config?.entitled === true && config?.schema_pending ? <div className="card">
         <h4>Permissions storage is provisioning</h4>
-        <p className="dim">Database tables for permissions are not provisioned yet. Controls will unlock automatically once the migration completes.</p>
+        <p className="dim">Database tables for permissions are not provisioned yet. Refresh after the migration completes.</p>
+        <button type="button" className="ghost small" onClick={request.retry}>Check status</button>
       </div> : config?.entitled === true ? <>
         <div className="perm-line">
           {graphPicker(busy || !!issued)}

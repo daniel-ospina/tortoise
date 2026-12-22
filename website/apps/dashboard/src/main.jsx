@@ -1177,7 +1177,7 @@ function SettingsTab(props) {
           </>
         )}
       </section>
-      <PermissionsPanel key={permissions.orgId} graphs={graphs} {...permissions} />
+      {permissions && <PermissionsPanel key={permissions.orgId} graphs={graphs} {...permissions} />}
     </section>
   )
 }
