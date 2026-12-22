@@ -649,6 +649,35 @@ def _subject_rows(sdk: Any) -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
+def _name_holders(sdk: Any, name: str) -> list[tuple[str, dict[str, Any]]]:
+    rows = _read_rows(
+        sdk,
+        "MATCH (n) WHERE (n:Object OR n:Subject) AND ("
+        "toLower(coalesce(n.name, '')) = toLower($name) OR "
+        "toLower(coalesce(n.canonical_name, '')) = toLower($name)) "
+        "RETURN coalesce(n.id, n.eventId), properties(n)",
+        {"name": name},
+    )
+    out: list[tuple[str, dict[str, Any]]] = []
+    for eid, props in rows:
+        if eid:
+            out.append((str(eid), dict(props or {})))
+    return out
+
+
+def _free_entity_name(sdk: Any, base: str, suffix: str) -> str:
+    """A name this graph does not already hold, avoiding create_entity adoption."""
+    name = (base or "").strip() or suffix
+    if not _name_holders(sdk, name):
+        return name
+    candidate = f"{name} ({suffix})"
+    index = 2
+    while _name_holders(sdk, candidate):
+        candidate = f"{name} ({suffix} {index})"
+        index += 1
+    return candidate
+
+
 def _ensure_identity_anchors(
     sdk: Any,
     *,
@@ -687,8 +716,11 @@ def _ensure_identity_anchors(
         props: dict[str, Any] = {}
         if org_id:
             props["org_id"] = org_id
+        safe_name = _free_entity_name(
+            sdk, name, suffix=org_id or "organization"
+        )
         result = sdk.create_entity(
-            "subject", name, subjectKind="organization", **props
+            "subject", safe_name, subjectKind="organization", **props
         )
         org_props = dict(result.get("node") or {})
         org_node_id = str(org_props.get("id") or "")
@@ -734,8 +766,13 @@ def _ensure_identity_anchors(
             props["user_id"] = user_id
         if person_email:
             props["email"] = person_email
+        safe_name = _free_entity_name(
+            sdk,
+            str(user_name).strip(),
+            suffix=user_id or person_email or "person",
+        )
         result = sdk.create_entity(
-            "subject", str(user_name).strip(),
+            "subject", safe_name,
             subjectKind="naturalPerson", **props,
         )
         person_props = dict(result.get("node") or {})
@@ -804,6 +841,7 @@ def _ensure_website_channel(
 
     if existing is None:
         name = hostname or _clean_site_title(site_title, hostname) or origin
+        safe_name = _free_entity_name(sdk, name, suffix="website")
         props: dict[str, Any] = {
             "objectKind": WEBSITE_CHANNEL_KIND,
             "url": homepage_url,
@@ -812,7 +850,7 @@ def _ensure_website_channel(
         }
         result = sdk.create_entity(
             "object",
-            name,
+            safe_name,
             source={"url": homepage_url, "sourceKind": "website"},
             **props,
         )
@@ -901,7 +939,7 @@ def _delete_entity_quietly(sdk: Any, entity_id: str) -> None:
         sdk.delete_knowledge(entity_id)
 
 
-def _all_entity_ids(sdk: Any) -> set[str] | None:
+def _entity_kind_snapshot(sdk: Any) -> dict[str, dict[str, Any]] | None:
     try:
         rows = _read_rows(
             sdk,
@@ -910,11 +948,38 @@ def _all_entity_ids(sdk: Any) -> set[str] | None:
         )
     except Exception:
         return None
-    found: set[str] = set()
-    for eid, _props in rows:
+    found: dict[str, dict[str, Any]] = {}
+    for eid, props in rows:
         if eid:
-            found.add(str(eid))
+            found[str(eid)] = dict(props or {})
     return found
+
+
+def _restore_overwritten_kinds(
+    sdk: Any, snapshot: dict[str, dict[str, Any]] | None
+) -> None:
+    """Restore pre-existing entities whose kind a same-name extractor write adopted."""
+    if not snapshot:
+        return
+    rows = _read_rows(
+        sdk,
+        "MATCH (n) WHERE (n:Object OR n:Subject) "
+        "RETURN coalesce(n.id, n.eventId), properties(n)",
+    )
+    for eid, props in rows:
+        if not eid or str(eid) not in snapshot:
+            continue
+        original = snapshot[str(eid)]
+        current = dict(props or {})
+        restore: dict[str, Any] = {}
+        for prop in ("objectKind", "subjectKind"):
+            was = original.get(prop)
+            now = current.get(prop)
+            if was and now and now != was:
+                restore[prop] = was
+        if restore:
+            with suppress(Exception):
+                sdk.update_knowledge(str(eid), **restore)
 
 
 
@@ -936,9 +1001,15 @@ def _ensure_canonical_product(
             canonical_id = eid
             break
     if canonical_id is None:
+        for eid, props in _name_holders(sdk, product_name):
+            if _normalize_kind_token(props.get("objectKind")) == "product":
+                canonical_id = eid
+                break
+    if canonical_id is None:
+        safe_name = _free_entity_name(sdk, product_name, suffix="product")
         result = sdk.create_entity(
             "object",
-            product_name,
+            safe_name,
             objectKind=PRODUCT_KIND,
             source={"url": homepage_url, "sourceKind": "website"},
         )
@@ -998,9 +1069,12 @@ def _ensure_value_proposition_proposal(
     proposal = _propose_value_proposition(homepage_text, product_name)
     if not proposal:
         return None
+    safe_name = _free_entity_name(
+        sdk, proposal["text"], suffix="value proposition"
+    )
     result = sdk.create_entity(
         "object",
-        proposal["text"],
+        safe_name,
         objectKind=VALUE_PROPOSITION_KIND,
         status="draft",
         quote=proposal["quote"],
@@ -1257,7 +1331,10 @@ def ingest_crawled_pages(
     written_pages = 0
     admit = _admitter(visibility)
     page_entries: list[dict[str, Any]] = []
-    preexisting_entity_ids = _all_entity_ids(sdk)
+    preexisting_snapshot = _entity_kind_snapshot(sdk)
+    preexisting_entity_ids = (
+        set(preexisting_snapshot) if preexisting_snapshot is not None else None
+    )
 
     for fetched, parsed in pages:
         page_url = fetched.url
@@ -1340,6 +1417,11 @@ def ingest_crawled_pages(
     if not seeded_pages:
         message = warnings[0] if warnings else "Nothing could be read from that website."
         raise OnboardingSeedError(message, code=ERR_FETCH_FAILED, status_code=502)
+
+    _restore_overwritten_kinds(sdk, preexisting_snapshot)
+    for entry in page_entries:
+        with suppress(Exception):
+            entry["rows"] = _entity_rows_for_source(sdk, entry["source_url"])
 
     primary_entry = next(
         (

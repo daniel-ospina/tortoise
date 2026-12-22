@@ -251,6 +251,7 @@ export async function confirmValueProposition({
   proposal,
   text,
   productId = '',
+  fromId = '',
   orgId = '',
   graphId = null,
   fetchImpl = null,
@@ -273,11 +274,12 @@ export async function confirmValueProposition({
     )
     return { id, text: value, status: 'live' }
   }
-  if (hasGraphScope(graphId) && String(productId || '').trim()) {
+  const linkFromId = String(fromId || productId || '').trim()
+  if (hasGraphScope(graphId) && linkFromId) {
     return createLinkedDraftObject({
       value,
       kind: VALUE_PROPOSITION_KIND,
-      fromId: String(productId).trim(),
+      fromId: linkFromId,
       orgId,
       graphId,
       fetchImpl,
@@ -313,6 +315,7 @@ export async function skipValueProposition({
 export async function addCustomerSegment({
   name,
   productId = '',
+  fromId = '',
   orgId = '',
   graphId = null,
   fetchImpl = null,
@@ -321,11 +324,12 @@ export async function addCustomerSegment({
 } = {}) {
   const value = String(name ?? '').trim()
   if (!value) return null
-  if (hasGraphScope(graphId) && String(productId || '').trim()) {
+  const linkFromId = String(fromId || productId || '').trim()
+  if (hasGraphScope(graphId) && linkFromId) {
     return createLinkedDraftObject({
       value,
       kind: CUSTOMER_SEGMENT_KIND,
-      fromId: String(productId).trim(),
+      fromId: linkFromId,
       orgId,
       graphId,
       fetchImpl,

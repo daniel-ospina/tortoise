@@ -109,6 +109,11 @@ export function WebsiteSeedStep({
     : []
   const productProposal = getProductProposal(preview)
   const vpProposal = getValuePropositionProposal(preview)
+  const linkFromId =
+    productProposal?.id ||
+    preview?.anchors?.website?.id ||
+    preview?.anchors?.organization?.id ||
+    ''
 
   async function confirmVp() {
     if (!vpProposal || vpState === 'saving' || vpState === 'confirmed') return
@@ -124,6 +129,7 @@ export function WebsiteSeedStep({
         proposal: vpProposal,
         text,
         productId: productProposal?.id || '',
+        fromId: linkFromId,
         orgId,
         graphId,
         fetchImpl,
@@ -160,6 +166,7 @@ export function WebsiteSeedStep({
           addCustomerSegment({
             name: segment,
             productId: productProposal?.id || '',
+            fromId: linkFromId,
             orgId,
             graphId,
             fetchImpl,

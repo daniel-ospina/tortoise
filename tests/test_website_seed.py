@@ -387,7 +387,7 @@ def test_snapshot_read_failure_skips_pruning(monkeypatch, tmp_path):
         existing = sdk.create_entity(
             "object", "Existing Segment", objectKind="product-strategy:customerSegment"
         )["node"]
-        monkeypatch.setattr(seed, "_all_entity_ids", lambda _sdk: None)
+        monkeypatch.setattr(seed, "_entity_kind_snapshot", lambda _sdk: None)
         seed.seed_website_spine(
             sdk=sdk,
             url="https://example.com/",
@@ -480,5 +480,61 @@ def test_direct_ingest_visibility_filters_anchors_and_proposals(monkeypatch, tmp
         assert result["anchors"]["website"] is None
         assert result["proposals"]["product"] is None
         assert result["proposals"]["value_proposition"] is None
+    finally:
+        sdk.close()
+
+
+def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "collide.db"),
+        event_log_path=str(tmp_path / "collide.jsonl"),
+        namespace="org-target",
+    )
+    try:
+        other_org = sdk.create_entity(
+            "subject", "Acme Tools", subjectKind="organization", org_id="org-other"
+        )["node"]
+        other_person = sdk.create_entity(
+            "subject", "Alex Rivera", subjectKind="naturalPerson", user_id="user-other"
+        )["node"]
+        feature = sdk.create_entity(
+            "object", "Acme Tools", objectKind="product-strategy:feature"
+        )["node"]
+        result = seed.seed_website_spine(
+            sdk=sdk,
+            url="https://example.com/",
+            max_pages=1,
+            resolver=_resolver_for(),
+            transport=_transport(routes),
+            org_name="Acme Tools",
+            user_name="Alex Rivera",
+            user_id="user-target",
+        )
+        g = sdk._get_proj().g
+        assert result["anchors"]["organization"]["id"] != other_org["id"]
+        assert result["anchors"]["person"]["id"] != other_person["id"]
+        props = {
+            row[0]: (row[1], row[2])
+            for row in g.ro_query(
+                "MATCH (n) RETURN n.id, n.org_id, n.user_id"
+            ).result_set
+        }
+        assert props[other_org["id"]][0] == "org-other"
+        assert props[other_person["id"]][1] == "user-other"
+        feature_props = g.ro_query(
+            "MATCH (n {id: $id}) RETURN n.objectKind", params={"id": feature["id"]}
+        ).result_set
+        assert feature_props[0][0] == "product-strategy:feature"
+        product_id = result["proposals"]["product"]["id"]
+        assert product_id != feature["id"]
+        product_props = g.ro_query(
+            "MATCH (n {id: $id}) RETURN n.objectKind", params={"id": product_id}
+        ).result_set
+        assert product_props[0][0] == "product-strategy:product"
     finally:
         sdk.close()
