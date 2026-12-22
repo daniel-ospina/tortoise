@@ -537,12 +537,12 @@ export function BusinessModelMap({
         </div>
 
         <div className="sm-pill-group">
-          <span className="sm-pill dim">Conceptual schema</span>
+          <span className="sm-pill dim">Reference type</span>
           {sourceBadge && <span className="sm-pill">{sourceBadge}</span>}
         </div>
 
         <p className="sm-dim" style={{ margin: 0 }}>
-          Shows how this concept connects across your core and installed packs. Use Goals, Work, or Decisions to browse live items.
+          Shows how this type connects across your installed packs. Open Goals, Work, or Decisions to browse live items.
         </p>
 
         {connectedEdges.length > 0 && (
@@ -905,7 +905,7 @@ export function BusinessModelMap({
 
   const canvasAriaLabel =
     viewType === 'blueprint'
-      ? 'Data Model conceptual schema'
+      ? 'Data Model reference map'
       : viewType === 'instances'
         ? `${kindLabel} items spatial map`
         : `${neighborhood?.entity?.title || 'Entity'} neighborhood spatial map`
@@ -921,7 +921,7 @@ export function BusinessModelMap({
       ? !includeEmpty && familyFilter === 'all' && activeBlueprintConceptCount === visibleKinds.length
         ? `${totalBlueprintEntities.toLocaleString()} ${entityWord} across ${activeBlueprintConceptCount} active ${activeConceptWord}`
         : `${totalBlueprintEntities.toLocaleString()} ${entityWord} across ${activeBlueprintConceptCount} active ${activeConceptWord} (showing ${visibleKinds.length})`
-      : 'Unpopulated reference map of core & installed packs'
+      : 'Reference map of installed packs'
 
   return (
     <div className="sm-root">
@@ -942,8 +942,8 @@ export function BusinessModelMap({
           {viewType === 'blueprint' && (
             <>
               <span className="sm-kicker">
-                Data Model · Conceptual schema ({visibleKinds.length}{' '}
-                {visibleKinds.length === 1 ? 'concept' : 'concepts'})
+                Data Model · Types your map tracks ({visibleKinds.length}{' '}
+                {visibleKinds.length === 1 ? 'type' : 'types'})
               </span>
               <span className="sm-dim" style={{ fontSize: 12 }}>
                 {blueprintSubtitle}
@@ -1028,7 +1028,7 @@ export function BusinessModelMap({
                 aria-pressed={includeEmpty}
                 onClick={onToggleIncludeEmpty}
               >
-                {includeEmpty ? 'All pack concepts' : `Show all pack concepts (+${emptyKindCount})`}
+                {includeEmpty ? 'All installed types' : `Show all installed types (+${emptyKindCount})`}
               </button>
             )}
           </div>
@@ -1108,7 +1108,7 @@ export function BusinessModelMap({
       )}
 
       {viewType === 'blueprint' && visibleKinds.length === 0 && (
-        <p className="sm-dim">No schema concepts match the current filter.</p>
+        <p className="sm-dim">No types match the current filter.</p>
       )}
       {viewType === 'instances' && visibleInstances.length === 0 && (
         <p className="sm-dim">No items of this kind in the current view yet.</p>

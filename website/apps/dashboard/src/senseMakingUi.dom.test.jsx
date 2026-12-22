@@ -1182,16 +1182,22 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(col.querySelectorAll('.sm-spine-card')).toHaveLength(9)
   })
 
-  test('empty Business Spine shows honest empty copy and inline CTA when unfiltered', () => {
+  test('empty Business Map shows honest agent-first copy and inline CTA when unfiltered', () => {
     const empty = { columns: [], strips: [], items: [], total_count: 0, contested_count: 0, established_count: 0, emerging_count: 0 }
     const { rerender } = render(
       <BusinessSpineView
         spineData={empty}
         hasActiveFilters={false}
+        onOpenDataSources={() => {}}
+        onCreateGoal={async () => ({ id: 'goal-1' })}
         emptyStateCta={<div data-testid="inline-seed-cta">Seed CTA</div>}
       />,
     )
-    expect(screen.getByText('Build your Business Spine')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Business Map' })).toBeTruthy()
+    expect(screen.getByText('Your map is empty')).toBeTruthy()
+    expect(screen.getByText('Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect an agent →' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '+ Add a goal here' })).toBeTruthy()
     expect(screen.getByTestId('inline-seed-cta')).toBeTruthy()
 
     rerender(
@@ -1201,7 +1207,7 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
         emptyStateCta={<div data-testid="inline-seed-cta">Seed CTA</div>}
       />,
     )
-    expect(screen.getByText('No Business Spine items match the current filters')).toBeTruthy()
+    expect(screen.getByText('No Business Map items match the current filters')).toBeTruthy()
     expect(screen.queryByTestId('inline-seed-cta')).toBeNull()
   })
 
@@ -2648,6 +2654,6 @@ describe('Wave 3B.1 (#16673) entity criteria & decision UI parity', () => {
     expect(card.textContent).not.toContain('2 links')
     const statusBar = screen.getByRole('status')
     expect(statusBar.textContent).toContain('1 connected item')
-    expect(screen.getByText('Connected Spine items (1)')).toBeTruthy()
+    expect(screen.getByText('Connected Business Map items (1)')).toBeTruthy()
   })
 })

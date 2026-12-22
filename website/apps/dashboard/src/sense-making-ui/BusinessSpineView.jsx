@@ -138,6 +138,8 @@ export function BusinessSpineView({
   emptyStateCta = null,
   websiteStatus = 'idle',
   externalInspector = null,
+  onOpenDataSources = null,
+  onCreateGoal = null,
   onFilterChange = null,
   onSelectCard = null,
   onOpenDrift = null,
@@ -148,6 +150,9 @@ export function BusinessSpineView({
   onRestoreSupersession = null,
 }) {
   const [hoveredId, setHoveredId] = useState(null)
+  const [goalFormOpen, setGoalFormOpen] = useState(false)
+  const [goalTitle, setGoalTitle] = useState('')
+  const [goalBusy, setGoalBusy] = useState(false)
   const [expandedColumns, setExpandedColumns] = useState({})
   const [expandedStrips, setExpandedStrips] = useState({
     marketing_positioning: false,
@@ -204,6 +209,22 @@ export function BusinessSpineView({
     setExpandedColumns((prev) => ({ ...prev, [colId]: !prev[colId] }))
   }
 
+  const handleGoalSubmit = async (e) => {
+    e.preventDefault()
+    const trimmed = goalTitle.trim()
+    if (!trimmed || typeof onCreateGoal !== 'function' || goalBusy) return
+    setGoalBusy(true)
+    try {
+      await onCreateGoal(trimmed)
+      setGoalTitle('')
+      setGoalFormOpen(false)
+    } catch {
+      // Keep the form open for retry; the parent action banner carries the error.
+    } finally {
+      setGoalBusy(false)
+    }
+  }
+
   const totalCount = Number(spineData?.total_count ?? allItems.length)
   const contestedCount = Number(
     spineData?.contested_count ??
@@ -240,11 +261,11 @@ export function BusinessSpineView({
   }, [traceSourceCard, cardById])
 
   return (
-    <div className="sm-spine-layout" aria-label="Business Spine">
+    <div className="sm-spine-layout" aria-label="Business Map">
       <div className="sm-spine-main">
         <div className="sm-spine-header">
           <div className="sm-spine-summary">
-            <h2 className="sm-card-title">Business Spine</h2>
+            <h2 className="sm-card-title">Business Map</h2>
             <span className="sm-dim">
               {totalCount} {totalCount === 1 ? 'item' : 'items'} · {establishedCount} Established · {emergingCount} Emerging
               {contestedCount > 0 ? ` · ${contestedCount} awaiting review` : ''}
@@ -255,8 +276,8 @@ export function BusinessSpineView({
             <input
               type="search"
               className="sm-input sm-spine-search"
-              aria-label="Filter Business Spine"
-              placeholder="Filter Business Spine…"
+              aria-label="Filter Business Map"
+              placeholder="Filter Business Map…"
               value={filters?.q || ''}
               onChange={(e) => onFilterChange?.({ q: e.target.value })}
             />
@@ -302,7 +323,7 @@ export function BusinessSpineView({
         )}
 
         <p className="sm-dim">
-          Your map grows as you add products, features and customer needs through your agent and connected tools.
+          Tortoise builds this map automatically as your connected AI agents work — you can also interact with it directly here.
         </p>
         {websiteStatus === 'loading' && (
           <div className="sm-card sm-loading-card" role="status">
@@ -316,37 +337,68 @@ export function BusinessSpineView({
         {loading && !spineData ? (
           <div className="sm-card sm-loading-card" role="status">
             <span className="sm-spinner" aria-hidden="true" />
-            <span>Loading Business Spine…</span>
+            <span>Loading Business Map…</span>
           </div>
         ) : websiteStatus === 'loading' && totalCount === 0 && !hasActiveFilters ? null
           : totalCount === 0 ? (
-          <div className="sm-card" role="region" aria-label="Empty Business Spine">
-            {hasActiveFilters || !emptyStateCta ? (
+          <div className="sm-card" role="region" aria-label="Empty Business Map">
+            {hasActiveFilters ? (
               <>
-                <h3 className="sm-card-title">
-                  {hasActiveFilters
-                    ? 'No Business Spine items match the current filters'
-                    : 'Your Business Spine is empty'}
-                </h3>
+                <h3 className="sm-card-title">No Business Map items match the current filters</h3>
                 <p className="sm-dim">
-                  {hasActiveFilters
-                    ? 'Clear active filters or broaden your search to see your full Business Spine.'
-                    : 'Add Markets, Pain Points, Products, Features, or User Journeys to build your Business Spine.'}
+                  Clear active filters or broaden your search to see your full Business Map.
                 </p>
               </>
             ) : (
               <>
-                <h3 className="sm-card-title">Build your Business Spine</h3>
+                <h3 className="sm-card-title">Your map is empty</h3>
                 <p className="sm-dim">
-                  Your public website can help Tortoise find your products and features.
+                  Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.
                 </p>
-                <div className="website-seed-inline-wrap">{emptyStateCta}</div>
+                {(typeof onOpenDataSources === 'function' || typeof onCreateGoal === 'function') && (
+                  <div className="sm-pill-group">
+                    {typeof onOpenDataSources === 'function' && (
+                      <button type="button" className="sm-btn" onClick={onOpenDataSources}>
+                        Connect an agent →
+                      </button>
+                    )}
+                    {typeof onCreateGoal === 'function' && (
+                      <button
+                        type="button"
+                        className="sm-btn primary"
+                        onClick={() => setGoalFormOpen((v) => !v)}
+                      >
+                        + Add a goal here
+                      </button>
+                    )}
+                  </div>
+                )}
+                {goalFormOpen && typeof onCreateGoal === 'function' && (
+                  <form className="sm-form-panel" onSubmit={handleGoalSubmit}>
+                    <label className="sm-field">
+                      <span>Goal title</span>
+                      <input
+                        className="sm-input"
+                        value={goalTitle}
+                        onChange={(e) => setGoalTitle(e.target.value)}
+                        placeholder="e.g. Achieve 99.9% checkout reliability"
+                        required
+                      />
+                    </label>
+                    <button type="submit" className="sm-btn primary" disabled={goalBusy}>
+                      Create Goal
+                    </button>
+                  </form>
+                )}
+                {emptyStateCta && (
+                  <div className="website-seed-inline-wrap">{emptyStateCta}</div>
+                )}
               </>
             )}
           </div>
         ) : (
           <>
-            <div className="sm-spine-grid" role="region" aria-label="Business Spine swimlanes">
+            <div className="sm-spine-grid" role="region" aria-label="Business Map swimlanes">
               {columns.map((col) => {
                 const colItems = Array.isArray(col.items) ? col.items : []
                 const isExpanded = Boolean(expandedColumns[col.id])
@@ -419,7 +471,7 @@ export function BusinessSpineView({
               })}
             </div>
 
-            <div className="sm-spine-strips" aria-label="Supporting Business Spine strips">
+            <div className="sm-spine-strips" aria-label="Supporting Business Map strips">
               {strips.map((strip) => {
                 const stripItems = Array.isArray(strip.items) ? strip.items : []
                 const hasTracedItem = Boolean(
@@ -486,7 +538,7 @@ export function BusinessSpineView({
       </div>
 
       {(externalInspector || selectedCard) && (
-        <aside className="sm-spine-inspector" aria-label="Business Spine Inspector">
+        <aside className="sm-spine-inspector" aria-label="Business Map Inspector">
           {externalInspector}
 
           {selectedCard && !externalInspector && (
@@ -657,9 +709,9 @@ export function BusinessSpineView({
               )}
 
               {selectedNeighbors.length > 0 && (
-                <section aria-label="Connected Spine items">
+                <section aria-label="Connected Business Map items">
                   <div className="sm-section-label">
-                    Connected Spine items ({selectedNeighbors.length})
+                    Connected Business Map items ({selectedNeighbors.length})
                   </div>
                   <div className="sm-pill-group">
                     {selectedNeighbors.map((nbr) => (

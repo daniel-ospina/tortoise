@@ -495,7 +495,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
 
         # Switch to Data Model tab -> renders unpopulated conceptual schema map
         page.get_by_role("button", name="Data Model", exact=True).click()
-        expect(page.get_by_label("Data Model conceptual schema")).to_be_visible(timeout=15_000)
+        expect(page.get_by_label("Data Model reference map")).to_be_visible(timeout=15_000)
         expect(page.get_by_role("article", name="Service")).to_be_visible()
         expect(page.get_by_role("article", name="Team")).to_be_visible()
         bp_toolbar = page.locator(".sm-map-toolbar").bounding_box()
@@ -561,7 +561,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         assert external_requests == [], f"Strict CSP bundle made unexpected external requests: {external_requests}"
         assert app_console_errors == [], f"Strict CSP bundle console errors: {app_console_errors}"
 
-        # ── Scenario 3d: Day-1 empty graph "+ Create your first Goal" ─────────
+        # ── Scenario 3d: Day-1 empty graph "+ Add a goal here" ─────────
         role_state["org_id"] = "team-e2e-day1"
         role_state["graph_ns"] = "test_team_e2e_day1"
         role_state["role"] = "owner"
@@ -573,7 +573,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
         expect(day1_page.get_by_label("Active graph")).to_be_visible(timeout=15_000)
         quick_switch = day1_page.get_by_role("button", name="Architecture Decisions")
         expect(quick_switch).to_be_visible(timeout=15_000)
-        expect(day1_page.get_by_role("button", name="+ Create your first Goal")).to_be_visible(timeout=15_000)
+        expect(day1_page.get_by_role("button", name="+ Add a goal here")).to_be_visible(timeout=15_000)
 
         # Multi-graph empty-state quick-switch into a decision-only custom graph -> auto-opens Decision
         quick_switch.click()
@@ -583,8 +583,8 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
 
         # Switch back to default via the labeled Graph dropdown & create the first goal
         day1_page.get_by_label("Active graph").select_option("default")
-        expect(day1_page.get_by_role("button", name="+ Create your first Goal")).to_be_visible(timeout=15_000)
-        day1_page.get_by_role("button", name="+ Create your first Goal").click()
+        expect(day1_page.get_by_role("button", name="+ Add a goal here")).to_be_visible(timeout=15_000)
+        day1_page.get_by_role("button", name="+ Add a goal here").click()
         day1_page.get_by_label("Goal title").fill("Zero-defect deploys")
         day1_page.get_by_role("button", name="Create Goal").click()
         expect(day1_page.get_by_role("heading", name="Zero-defect deploys")).to_be_visible(timeout=15_000)
@@ -1024,7 +1024,7 @@ def test_spine_inline_website_seed_degraded_banner_and_search_placeholder(
 
     try:
         page.goto(f"{base_url}/#/map/spine", wait_until="domcontentloaded", timeout=20_000)
-        expect(page.get_by_text("Build your Business Spine")).to_be_visible(timeout=15_000)
+        expect(page.get_by_text("Your map is empty")).to_be_visible(timeout=15_000)
         expect(
             page.get_by_text(
                 "Live graph view is catching up — recent changes are safely saved and will appear shortly."
@@ -1043,7 +1043,7 @@ def test_spine_inline_website_seed_degraded_banner_and_search_placeholder(
         expect(page.get_by_text("Skipped /changelog (no main content).")).to_be_visible()
 
         # Refresh CTA pulls the newly seeded Spine immediately
-        page.get_by_role("link", name="Refresh Business Spine").click()
+        page.get_by_role("link", name="Refresh Business Map").click()
         expect(page.locator('[data-spine-id="e1"]')).to_be_visible(timeout=10_000)
         assert errors == [], f"Unexpected console/page errors: {errors}"
     finally:

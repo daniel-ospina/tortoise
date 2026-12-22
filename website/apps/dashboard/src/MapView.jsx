@@ -759,7 +759,7 @@ export function MapView({
         } catch (spineErr) {
           if (loadSeqRef.current !== seq) return
           setSpineData(null)
-          setActionError(spineErr?.message || 'Could not load Business Spine.')
+          setActionError(spineErr?.message || 'Could not load Business Map.')
         }
       } else if (mode === 'work') {
         setCascade(null)
@@ -1547,21 +1547,15 @@ export function MapView({
     }
   }, [api, modelInstances, loadingMoreModel, selectedModelKind])
 
-  async function handleCreateFirstGoal(e) {
-    e.preventDefault()
-    if (!firstGoalTitle.trim()) return
-    let res = null
-    try {
-      res = await runWrite(() =>
-        api.createGoal({
-          title: firstGoalTitle.trim(),
-          kind: 'core:goal',
-        }),
-      )
-    } catch {
-      // The action banner is set by runWrite; keep the form open for a retry.
-      return
-    }
+  async function createGoalAndOpen(title) {
+    const trimmed = String(title || '').trim()
+    if (!trimmed) throw new Error('Goal title is required.')
+    const res = await runWrite(() =>
+      api.createGoal({
+        title: trimmed,
+        kind: 'core:goal',
+      }),
+    )
     const newId = res?.goal_id || res?.id
     if (newId) {
       setFirstGoalTitle('')
@@ -1569,6 +1563,16 @@ export function MapView({
       setMode('goal')
       setSelectedGoalId(newId)
       syncRoute('goals', newId)
+    }
+    return res
+  }
+
+  async function handleCreateFirstGoal(e) {
+    e.preventDefault()
+    try {
+      await createGoalAndOpen(firstGoalTitle)
+    } catch {
+      // The action banner is set by runWrite; keep the form open for a retry.
     }
   }
 
@@ -2394,7 +2398,7 @@ export function MapView({
   ])
   const currentFocusLabel =
     mode === 'spine'
-      ? 'Business Spine'
+      ? 'Business Map'
       : mode === 'goal'
         ? selectedGoalObj?.title || (isAllGoalsOverview ? `All goals (${goals.length})` : cascade?.root?.title || '')
         : mode === 'work'
@@ -2463,7 +2467,7 @@ export function MapView({
                   className={`sm-seg-btn ${mode === 'spine' ? 'active' : ''}`}
                   onClick={() => handleOpenSpine(null)}
                 >
-                  Business Spine
+                  Business Map
                 </button>
                 <button
                   type="button"
@@ -2615,9 +2619,9 @@ export function MapView({
 
       {isEmptyGraph && (
         <div className="sm-card">
-          <h3 className="sm-card-title">Start mapping goals &amp; decisions</h3>
+          <h3 className="sm-card-title">Your map is empty</h3>
           <p className="sm-dim">
-            No goals or decisions found in &ldquo;{activeGraphName}&rdquo; yet.
+            Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.
           </p>
           {otherGraphs.length > 0 && (
             <div className="sm-empty-graphs">
@@ -2637,14 +2641,19 @@ export function MapView({
             </div>
           )}
           <div className="sm-pill-group">
-            {canWrite && (
-              <button type="button" className="sm-btn primary" onClick={() => setCreateGoalOpen((v) => !v)}>
-                + Create your first Goal
-              </button>
-            )}
             {typeof onOpenDataSources === 'function' && (
               <button type="button" className="sm-btn" onClick={onOpenDataSources}>
-                Connect Data sources →
+                Connect an agent →
+              </button>
+            )}
+            {canWrite && (
+              <button type="button" className="sm-btn" onClick={() => handleOpenSpine(null)}>
+                Seed from website
+              </button>
+            )}
+            {canWrite && (
+              <button type="button" className="sm-btn primary" onClick={() => setCreateGoalOpen((v) => !v)}>
+                + Add a goal here
               </button>
             )}
           </div>
@@ -2774,6 +2783,8 @@ export function MapView({
         <BusinessSpineView
           spineData={spineData}
           websiteStatus={websiteStatus}
+          onOpenDataSources={onOpenDataSources}
+          onCreateGoal={canWrite ? createGoalAndOpen : null}
           driftByEntityId={driftByEntityId}
           selectedId={selectedSpineId}
           focusSupersession={routeQuery.drawer === 'supersession'}
@@ -2793,7 +2804,7 @@ export function MapView({
                 graphId={resolvedGraphId}
                 fetchImpl={fetchImpl || undefined}
                 showSkip={false}
-                ctaLabel="Refresh Business Spine"
+                ctaLabel="Refresh Business Map"
                 onOpenSpine={() => {
                   lastRequestedKeyRef.current = null
                   setReloadNonce((n) => n + 1)
@@ -2903,12 +2914,12 @@ export function MapView({
           <div className="sm-pill-group">
             {canWrite && (
               <button type="button" className="sm-btn primary" onClick={() => setCreateGoalOpen((v) => !v)}>
-                + Create your first Goal
+                + Add a goal here
               </button>
             )}
             {typeof onOpenDataSources === 'function' && (
               <button type="button" className="sm-btn" onClick={onOpenDataSources}>
-                Connect Data sources →
+                Connect an agent →
               </button>
             )}
           </div>
