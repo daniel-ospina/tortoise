@@ -111,7 +111,7 @@ test('a graph list that is loading or failed keeps graph-scoped writes off and o
 
 test('Team sees active records, a warning before enforcement, and a consistent mode and switch', async () => {
   const api = await mount()
-  expect(screen.getByText('42 items')).toBeTruthy()
+  expect(screen.getByText('42 items in Docs')).toBeTruthy()
   expect(screen.getByText('Org Open', { selector: '.badge' })).toBeTruthy()
   expect(screen.getByText('member-a')).toBeTruthy()
   expect(screen.queryByText('former')).toBeNull()
@@ -802,4 +802,38 @@ test('deleting a space clears all selections even when refresh fails and the sam
   expect(byLabel('Filter items').value).toBe('')
   expect(byLabel('Destination space').value).toBe('')
   expect(byLabel('Default space').value).toBe('')
+})
+
+test('deleting a space discloses organization-wide impact and invalidates stale TestQuery results', async () => {
+  let finishQuery
+  const delayedQuery = new Promise(resolve => { finishQuery = resolve })
+  let spaces = [
+    ...config.spaces,
+    { scope_id: 'news', name: 'News', preset: 'org_open', is_public_queryable: true, item_count: 3 },
+  ]
+  let endpoints = [{
+    ...endpoint, allowed_scope_ids: ['docs', 'news'],
+  }]
+  await mount((route, body, method) => {
+    if (route === 'public-endpoints/product/test') return delayedQuery
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      spaces = spaces.filter(s => s.scope_id !== 'docs')
+      endpoints = [{ ...endpoint, allowed_scope_ids: ['news'] }]
+      return null
+    }
+    return undefined
+  }, {}, () => ({ ...config, spaces, public_endpoints: endpoints }))
+
+  expect(screen.getByText('42 items in Docs')).toBeTruthy()
+  change('Test Public Query', 'secret docs')
+  click('Run')
+
+  click('Delete Public docs')
+  expect(screen.getByText(/Removes this space and its assignments across all graphs/)).toBeTruthy()
+  click('Confirm delete')
+  await screen.findByText('Public docs removed.')
+
+  await act(async () => { finishQuery({ results: [{ text: 'Deleted docs content' }], count: 1, scope_enforced: true }) })
+  expect(screen.queryByText(/Deleted docs content/)).toBeNull()
+  expect(screen.queryByText('Scope enforced')).toBeNull()
 })

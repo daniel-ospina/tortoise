@@ -155,10 +155,10 @@ function Rollout({ config, spaces = config.spaces ?? [], graphId, graphCount, ot
   </form>
 }
 
-function Remove({ path, name, mutate, action = 'Revoke', onRemoved }) {
+function Remove({ path, name, mutate, action = 'Revoke', detail, onRemoved }) {
   const [confirm, setConfirm] = useState(false)
   return confirm ? <div className="perm-line">
-    <span>{action} {name}?</span>
+    <span>{action} {name}?{detail ? ` ${detail}` : ''}</span>
     <button type="button" className="ghost small" onClick={() => setConfirm(false)}>Cancel</button>
     <button type="button" className="small" onClick={async () => {
       if (await mutate(path, undefined, `${name} removed.`, 'DELETE', onRemoved)) {
@@ -169,7 +169,7 @@ function Remove({ path, name, mutate, action = 'Revoke', onRemoved }) {
     onClick={() => setConfirm(true)}>{action}</button>
 }
 
-function Spaces({ spaces, mutate, setIssued, onSpaceDeleted }) {
+function Spaces({ spaces, graphName, mutate, setIssued, onSpaceDeleted }) {
   const [preset, setPreset] = useState('team_scoped')
   const [duplicateError, setDuplicateError] = useState('')
   const existingIds = new Set(spaces.map(s => String(s.scope_id || '').trim().toLowerCase()))
@@ -204,8 +204,9 @@ function Spaces({ spaces, mutate, setIssued, onSpaceDeleted }) {
         {isPublicPublishable(s) && <span className="badge perm-safe">Public API Safe</span>}
         <p className="dim">{s.description}</p>
       </div>
-      <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'}</span>
+      <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'} in {graphName}</span>
       <Remove action="Delete" path={`spaces/${encodeURIComponent(s.scope_id)}`} name={s.name} mutate={mutate}
+        detail="Removes this space and its assignments across all graphs, and revokes public endpoints left without spaces."
         onRemoved={() => {
           onSpaceDeleted?.(s.scope_id)
           setIssued(existing => {
@@ -374,6 +375,11 @@ function TestQuery({ api, orgId, slug }) {
   const [pending, setPending] = useState(false)
   const [result, setResult] = useState(null)
   const [error, setError] = useState('')
+  const activeRef = React.useRef(true)
+  useEffect(() => {
+    activeRef.current = true
+    return () => { activeRef.current = false }
+  }, [])
   async function run(e) {
     e.preventDefault()
     if (pending || !query.trim()) return
@@ -384,11 +390,11 @@ function TestQuery({ api, orgId, slug }) {
       const data = await api(`${ROOT}public-endpoints/${encodeURIComponent(slug)}/test`, {
         method: 'POST', body: JSON.stringify({ ...(orgId ? { org_id: orgId } : {}), query: query.trim(), limit: 5 }),
       })
-      setResult(data)
+      if (activeRef.current) setResult(data)
     } catch (err) {
-      setError(err.message)
+      if (activeRef.current) setError(err.message)
     } finally {
-      setPending(false)
+      if (activeRef.current) setPending(false)
     }
   }
 
@@ -455,7 +461,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
             }
           }} />
       </div>
-      <TestQuery api={api} orgId={orgId} slug={ep.public_slug} />
+      <TestQuery key={`${ep.public_slug}:${(ep.allowed_scope_ids || []).join(',')}`} api={api} orgId={orgId} slug={ep.public_slug} />
     </div>)}
     {!safe.length ? <p className="dim">Create a Public API Safe space to publish an endpoint.</p> :
       <form onSubmit={create}>
@@ -648,7 +654,7 @@ function GraphPermissions({
           <fieldset disabled={busy || !!failure} className="perm-controls">
             <Rollout {...{ config, spaces, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
               key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
-            <Spaces spaces={spaces} mutate={mutate} setIssued={setIssued} onSpaceDeleted={markSpaceDeleted} />
+            <Spaces spaces={spaces} graphName={graphName} mutate={mutate} setIssued={setIssued} onSpaceDeleted={markSpaceDeleted} />
             <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
             <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
             <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
