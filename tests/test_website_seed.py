@@ -1041,12 +1041,18 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
          "lifecycle": "created", "note": "Customer with shared brand token"},
         {"name": "Fay Kim", "kind": "core:naturalPerson",
          "lifecycle": "created", "note": "Founder in prose"},
+        {"name": "Gina Park", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Role stated in prose"},
+        {"name": "Hugo Lima", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Host mention then team cue"},
     ]))
     html = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
     <p>Acme Tools helps operations teams fix Slow handoffs.</p>
     <p>Dana Fox, Customer</p>
     <p>"Nice." &mdash; Eve Tan, Head of Ops at Globex Tools</p>
     <p>Fay Kim founded Acme Tools in 2019.</p>
+    <p>Gina Park is our Head of Product.</p>
+    <p>Hugo Lima at Acme Tools leads our design team.</p>
     </body></html>"""
     routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
     sdk = TortoiseSDK(
@@ -1079,7 +1085,16 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
                 "RETURN s.name"
             ).result_set
         }
-        assert people == {"Fay Kim"}
+        assert people == {"Fay Kim", "Gina Park", "Hugo Lima"}
+        gina_roles = g.ro_query(
+            "MATCH (p:Subject {name: 'Gina Park'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+            "RETURN r.name"
+        ).result_set
+        assert [row[0] for row in gina_roles] == ["Head of Product"]
+        hugo_member = g.ro_query(
+            "MATCH (p:Subject {name: 'Hugo Lima'})-[:memberOf]->(:Subject) RETURN count(*)"
+        ).result_set
+        assert int(hugo_member[0][0]) == 1
         concurrent = g.ro_query(
             "MATCH (n:Object {name: 'Teams Segment'}) RETURN count(n)"
         ).result_set

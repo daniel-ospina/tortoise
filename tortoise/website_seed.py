@@ -659,9 +659,13 @@ def _role_and_affiliation(
         if candidate_words and candidate_words <= _CUSTOMER_ROLE_WORDS:
             # A customer title alone does not make someone host team.
             customer = True
-        elif candidate and _looks_like_role(candidate):
-            role = candidate[:80]
-    aff = re.search(r"\bat\s+([A-Za-z0-9][\w.&'\- ]{1,40})", after)
+        elif candidate:
+            found_role = _ROLE_TITLE_RE.search(candidate)
+            if found_role:
+                role = found_role.group(0).strip()[:80]
+            elif _looks_like_role(candidate):
+                role = candidate[:80]
+    aff = re.search(r"\bat\s+([A-Z0-9][\w.&'\-]*(?:\s+[A-Z0-9][\w.&'\-]*){0,3})", after)
     if aff:
         company_words = _company_words(aff.group(1))
         if company_words and not company_words <= host_tokens:
