@@ -1369,7 +1369,7 @@ def _ensure_canonical_product(
     product_name: str,
     org_id: str,
     products_found: list[tuple[str, str]],
-    preexisting_ids: set[str] | None,
+    new_entity_ids: set[str] | None,
     origin: str = "",
     snapshot: dict[str, Any] | None = None,
     new_point_ids: set[str] | None = None,
@@ -1427,11 +1427,11 @@ def _ensure_canonical_product(
     if org_id and canonical_id:
         with suppress(Exception):
             sdk.link_entities("ownedBy", canonical_id, org_id)
-    if preexisting_ids is not None:
+    if new_entity_ids is not None:
         pruned_ids = {
             eid
             for eid, _name in products_found
-            if eid != canonical_id and eid not in preexisting_ids
+            if eid != canonical_id and eid in new_entity_ids
         }
         if pruned_ids:
             if new_point_ids:
@@ -1942,10 +1942,7 @@ def ingest_crawled_pages(
                 or (labels[0] if labels else "")
             )
             token = _normalize_kind_token(kind)
-            is_new = (
-                preexisting_entity_ids is not None
-                and str(eid) not in preexisting_entity_ids
-            )
+            is_new = str(eid) in new_entity_ids
             if token in _AUTO_EXCLUDED_ENTITY_TOKENS:
                 if is_new:
                     excluded_new_ids.add(str(eid))
@@ -1994,7 +1991,7 @@ def ingest_crawled_pages(
         product_name=product_name,
         org_id=org_anchor_id,
         products_found=products_found,
-        preexisting_ids=preexisting_entity_ids,
+        new_entity_ids=new_entity_ids,
         origin=origin,
         snapshot=snapshot,
         new_point_ids=new_point_ids,
@@ -2059,7 +2056,7 @@ def ingest_crawled_pages(
         if (
             token == "product"
             and eid != canonical_product_id
-            and not (preexisting_entity_ids and eid in preexisting_entity_ids)
+            and str(eid) in new_entity_ids
         ):
             continue
         bucket = classify_entity_bucket(kind)

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+from contextlib import suppress
 from urllib.parse import urlsplit
 
 os.environ.setdefault("TORTOISE_SECRET_PEPPER", "test-static-pepper")
@@ -1087,11 +1088,16 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
                     "object", "Operations teams",
                     objectKind="product-strategy:customerSegment",
                 )
-                # Name appears in the ingested page text, so a whole-graph delta
-                # would mis-claim this concurrent write as ours and prune it.
-                sdk_arg.create_entity(
+                # Linked to the same page :Source and named in the page text, so
+                # only receipt-scoped ownership can tell it is not ours.
+                seg = sdk_arg.create_entity(
                     "object", "Slow handoffs", objectKind="product-strategy:customerSegment"
-                )
+                )["node"]
+                with suppress(Exception):
+                    sdk_arg.link_entities(
+                        "references", source_url, seg["id"],
+                        entity_label="Object", source_kind="website",
+                    )
             return real_lookup(sdk_arg, source_url)
 
         monkeypatch.setattr(seed, "_entity_rows_for_source", wrapped)
