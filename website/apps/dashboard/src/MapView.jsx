@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
+import { useOnboardingWebsite } from './onboardingWebsite.js'
 import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 import {
   BusinessSpineView,
@@ -125,7 +126,6 @@ export function MapView({
   graphsStatus = 'ok',
   onRetryGraphs = null,
   initialRoute = null,
-  refreshNonce = 0,
   fetchImpl = null,
   onNavigateHash = null,
   onOpenDataSources = null,
@@ -239,14 +239,6 @@ export function MapView({
   const explicitGoalsViewRef = useRef(initialNormKind === 'goals')
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
-  const prevRefreshNonceRef = useRef(refreshNonce)
-  useEffect(() => {
-    if (refreshNonce !== prevRefreshNonceRef.current) {
-      prevRefreshNonceRef.current = refreshNonce
-      lastRequestedKeyRef.current = null
-      setReloadNonce((n) => n + 1)
-    }
-  }, [refreshNonce])
   const blueprintFetchKeyRef = useRef(null)
   const focusOptionsFetchKeyRef = useRef(null)
 
@@ -276,6 +268,18 @@ export function MapView({
     () => orderedGraphs.find((g) => g.graph_id === resolvedGraphId) || null,
     [orderedGraphs, resolvedGraphId],
   )
+  const websiteStatus = useOnboardingWebsite(
+    mode === 'spine' && (resolvedGraphId === 'default' || isDefaultGraphRow(activeGraphObj)) ? orgId : '',
+  )
+  const previousWebsiteStatus = useRef(websiteStatus)
+  useEffect(() => {
+    // A map opened before the import finished may already have read an empty spine.
+    if (previousWebsiteStatus.current === 'loading' && websiteStatus === 'done') {
+      lastRequestedKeyRef.current = null
+      setReloadNonce((n) => n + 1)
+    }
+    previousWebsiteStatus.current = websiteStatus
+  }, [websiteStatus])
   const activeGraphName = activeGraphObj
     ? graphLabel(activeGraphObj)
     : (resolvedGraphId === 'default' ? 'Default graph' : resolvedGraphId)
@@ -2753,6 +2757,7 @@ export function MapView({
       {mode === 'spine' && (spineData || !isLoadingCanvas) && !unavailableError && (
         <BusinessSpineView
           spineData={spineData}
+          websiteStatus={websiteStatus}
           driftByEntityId={driftByEntityId}
           selectedId={selectedSpineId}
           focusSupersession={routeQuery.drawer === 'supersession'}

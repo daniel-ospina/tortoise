@@ -79,6 +79,7 @@ export function parseMapHash(rawHash) {
   if (root !== 'map' && root !== 'workspace') return null
 
   let graphId = null
+  let orgId = null
   let product = null
   let segment = null
   let owner = null
@@ -88,6 +89,7 @@ export function parseMapHash(rawHash) {
 
   if (queryPart) {
     const rawParams = parseRawQueryParams(queryPart)
+    orgId = safeDecode(rawParams.org)
     if (typeof rawParams.altitude === 'string' && rawParams.altitude !== '') {
       const decodedAlt = safeDecodeQueryParam(rawParams.altitude)
       if (decodedAlt && decodedAlt.toLowerCase() === 'spine') {
@@ -139,6 +141,7 @@ export function parseMapHash(rawHash) {
   if (!normalizedKind || normalizedKind === 'index') return null
 
   const effectiveKind = altitudeRedirectSpine ? 'spine' : normalizedKind
+  if (effectiveKind === 'spine' && orgId) queryFields.orgId = orgId
 
   if (segments.length === 2) {
     if (!OPTIONAL_ID_KINDS.has(effectiveKind)) return null
@@ -157,6 +160,7 @@ export function buildMapHash({
   kind = 'index',
   id = null,
   graphId = null,
+  orgId = null,
   product = null,
   segment = null,
   owner = null,
@@ -178,6 +182,9 @@ export function buildMapHash({
   }
 
   const queryParts = []
+  if (safeKind === 'spine' && typeof orgId === 'string' && orgId.trim()) {
+    queryParts.push(`org=${encodeURIComponent(orgId.trim())}`)
+  }
   if (typeof graphId === 'string' && graphId.trim() && graphId.trim() !== 'default') {
     queryParts.push(`graph=${encodeURIComponent(graphId.trim())}`)
   }

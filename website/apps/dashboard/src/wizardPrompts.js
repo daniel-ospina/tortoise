@@ -407,10 +407,10 @@ Inspect our repo's durable documentation first: architecture docs, recorded deci
 Summarize what you found, ask me if anything is outdated or out of scope, then store the durable business context, active decisions, and open constraints in Tortoise with tortoise_ingest_knowledge, one document per call.`
 
 export const DECIDE_PROMPT_OPTIONS = Object.freeze([
-  { id: 'product', label: 'Product: Prioritize next 2 weeks', text: DECIDE_PROMPT },
-  { id: 'engineering', label: 'Engineering: Build vs. buy', text: DECIDE_PROMPT_ENGINEERING },
-  { id: 'founder', label: 'Founder: Validate next assumption', text: DECIDE_PROMPT_FOUNDER },
-  { id: 'seed', label: 'Seed: Import repo docs and decisions', text: DECIDE_PROMPT_SEED },
+  { id: 'product', label: 'What should we prioritize in the next two weeks?', text: DECIDE_PROMPT },
+  { id: 'engineering', label: 'Should we build or buy?', text: DECIDE_PROMPT_ENGINEERING },
+  { id: 'founder', label: 'Which assumption should we test next?', text: DECIDE_PROMPT_FOUNDER },
+  { id: 'seed', label: 'Import repository docs and decisions', text: DECIDE_PROMPT_SEED },
 ])
 
 export const DECIDE_PAYOFF_NOTE = 'Your context, evidence, and decision are saved to Tortoise. When new evidence arrives, confidence updates automatically.'

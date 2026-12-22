@@ -159,6 +159,15 @@ test('savePendingMapHash and consumePendingMapHash round-trip and normalize vali
   assert.equal(consumePendingMapHash(storage), null)
 })
 
+test('the onboarding map keeps its organization through a sign-in round trip', () => {
+  const storage = makeMemoryStorage()
+  const hash = buildMapHash({ kind: 'spine', orgId: 'team_o' })
+  assert.equal(hash, '#/map/spine?org=team_o')
+  assert.equal(savePendingMapHash(hash, storage), true)
+  assert.equal(resolveInitialMapRoute('', storage).orgId, 'team_o')
+  assert.equal(resolveInitialMapRoute('', storage), null)
+})
+
 test('savePendingMapHash clears a stale pending entry when the current hash is not a map route', () => {
   const storage = makeMemoryStorage()
   assert.equal(savePendingMapHash('#/map/goal/g1', storage), true)

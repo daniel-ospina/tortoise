@@ -21,6 +21,7 @@ test('website URL normalization and payload build', () => {
   assert.equal(validateWebsiteSeedInput({ url: '' }), 'Enter your website URL first, or skip for now.')
   assert.match(validateWebsiteSeedInput({ url: 'ftp://acme.com' }), /public website URL/)
   assert.equal(validateWebsiteSeedInput({ url: 'acme.com' }), null)
+  assert.match(validateWebsiteSeedInput({ url: 'https://user:pass@acme.com' }), /public website URL/)
   assert.match(
     validateWebsiteSeedInput({ url: 'acme.com', extraUrl: 'ftp://acme.com/pricing' }),
     /docs or pricing URL/,

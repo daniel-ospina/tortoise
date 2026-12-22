@@ -36,8 +36,10 @@ import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 // (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
-// #16989: optional website seed card in the onboarding data-sources step.
-import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
+import { OrganizationLoading } from './OrganizationLoading.jsx'
+import { startOnboardingWebsite, useOnboardingWebsite } from './onboardingWebsite.js'
+import { validateWebsiteSeedInput } from './websiteSeed.js'
+import { FirstActions } from './FirstActions.jsx'
 // #16045: the integration-tile tooltip dismiss/rearm state machine, extracted
 // from `MemorySources` so the DOM lane can EXECUTE it (the static pins can see
 // the structure — `role="tooltip"`, the `aria-describedby` id — never the
@@ -3031,7 +3033,6 @@ function claimIntentInFlight() {
   })()
   const [tab, setTab] = React.useState(initialTab)
   const [mapRoute, setMapRoute] = React.useState(initialMapRoute)
-  const [mapRefreshNonce, setMapRefreshNonce] = React.useState(0)
   const mapRouteRef = React.useRef(initialMapRoute)
   React.useEffect(() => { mapRouteRef.current = mapRoute }, [mapRoute])
   // #3890: the section a deep link is waiting to focus, seeded from the
@@ -4746,6 +4747,9 @@ function claimIntentInFlight() {
   const LEGACY_WIZARD_ARCHIVED = false
   // #1997 (W1): org-create + fork-card state for the 5-step wizard.
   const [wizardOrgName, setWizardOrgName] = React.useState('')
+  const [wizardWebsite, setWizardWebsite] = React.useState('')
+  const [websiteError, setWebsiteError] = React.useState('')
+  const websiteStatus = useOnboardingWebsite(welcomeMode && !isBuildFork ? currentOrgId : '')
   const [wizardOrgError, setWizardOrgError] = React.useState('')
   const [wizardOrgBusy, setWizardOrgBusy] = React.useState(false)
   const [wizardForkBusy, setWizardForkBusy] = React.useState(false)
@@ -5571,13 +5575,7 @@ function claimIntentInFlight() {
   // one-argument form rather than a second copy of the 30-line cleanup, and
   // called with an explicit target so a click event can never be read as a tab.
   //
-  // ⛔ #14907 wave 3 (DECISION 12): this function was ARCHIVED-ONLY — its only
-  // caller sat inside the LEGACY_WIZARD_ARCHIVED block (`false` at this head),
-  // because the live success screen's only exit was the welcome header. #16989
-  // brought a live caller back: the website-seed card's "Open Business Spine"
-  // CTA (`WebsiteSeedStep` `onOpenSpine`, in the data-sources step) calls
-  // `wizardComplete('map')`. The rollback block still calls it too, and its
-  // two-destination contract is what both callers expect.
+  // Only the archived wizard exits here. The live map link leaves setup open.
   async function wizardComplete(targetTab) {
     // #14907: one exit, two destinations. `onClick={wizardComplete}` hands this
     // function the click EVENT, so the guard is `typeof` rather than a default
@@ -5720,7 +5718,7 @@ function claimIntentInFlight() {
         // still advances, and the connect step re-gates on the durable ROWS
         // instead of embedding a non-key or throwing on `welcomeKey.startsWith`.
         if (body && body.org_name) {
-          return { api_key: revealablePlaintext(body.api_key), org_name: body.org_name, graph_name: body.graph_name || '' }
+          return { org_id: body.org_id, api_key: revealablePlaintext(body.api_key), org_name: body.org_name, graph_name: body.graph_name || '' }
         }
       } catch { /* unreadable body — fall through to the error card */ }
       return null
@@ -6037,6 +6035,14 @@ function claimIntentInFlight() {
           }
         }
 
+        // A map opened from setup may return via sign-in. Never substitute
+        // a different organization's map when access has changed.
+        const mapOrg = initialMapRoute?.orgId
+        const mapTeam = mapOrg && teamsList.find((t) => t.org_id === mapOrg && !t.suspended_at)
+        if (mapOrg && !mapTeam) {
+          throw new Error('This account doesn’t have access to that organization’s map.')
+        }
+
         // #2323 (Option B): a first-timer (valid session, NO teams) is NOT
         // provisioned at mount — a display-name phantom org would exist
         // before the user names anything (the two-org confusion this fix
@@ -6080,7 +6086,7 @@ function claimIntentInFlight() {
         // the appeal card there (round-2 reviewer F1) — the teams-fetch catch
         // above is that mechanism; no probe belt is needed.
         if (!orgIdRef.current && teamsList.length) {
-          const firstHealthy = teamsList.find((t) => !t.suspended_at) || teamsList[0]
+          const firstHealthy = mapTeam || teamsList.find((t) => !t.suspended_at) || teamsList[0]
           if (firstHealthy) {
             setCurrentOrgId(firstHealthy.org_id)
             orgIdRef.current = firstHealthy.org_id
@@ -6997,6 +7003,9 @@ function claimIntentInFlight() {
     // An account that already holds an org never mints via this step — a
     // stray submit on the read-only path just advances.
     if (Array.isArray(teams) && teams.length > 0) { setWizardStep(1); return }
+    const url = wizardWebsite.trim()
+    const siteError = url && validateWebsiteSeedInput({ url })
+    if (siteError) { setWebsiteError(siteError); return }
     setWizardOrgBusy(true)
     setWizardOrgError('')
     try {
@@ -7023,6 +7032,14 @@ function claimIntentInFlight() {
       // never on this card. In-memory only (ADR-010); a mid-wizard reload
       // loses it and the connect step re-gates via the rows.
       setWizardOrgName('')
+      // Pin the import, setup checkpoints and map to the same organization
+      // before loadTeams can select a different, newly joined membership.
+      if (provisioned.org_id) {
+        orgIdRef.current = provisioned.org_id
+        setCurrentOrgId(provisioned.org_id)
+        if (url) void startOnboardingWebsite({ url, orgId: provisioned.org_id })
+      }
+      setWizardWebsite('')
       // #4370: the ONE write site for `welcomeKey` reads the shared predicate
       // too — belt to `provisionInApp`'s braces, so this state can never hold a
       // non-string even if a future producer hands one over. An empty value is
@@ -7033,9 +7050,7 @@ function claimIntentInFlight() {
       setWelcomeOrgName(provisioned.org_name || name)
       setWelcomeGraphName(provisioned.graph_name || '')
       setWelcomeTeamReady(true)
-      // Pin the new org so fork/connect checkpoints + key mint target it, and
-      // fetch alerts for the team row (parity with the pre-#2323 provisioned
-      // branch, #1860).
+      // Refresh memberships and alerts for the new team.
       await loadTeams().catch(() => {})
       refreshTeam('', undefined, teamRefreshSeqRef.current)
         .then((t) => { if (t && t.org_id) loadAlerts(t.org_id) })
@@ -9852,6 +9867,7 @@ function claimIntentInFlight() {
               <h1>Dashboard</h1>
               <div role="alert">
                 <p className="error">{mountError}</p>
+                {initialMapRoute?.orgId && <p><a href="/">Open my dashboard</a></p>}
                 {suspended && suspended.appeal_url ? (
                   // #308: the appeal CTA must be reachable even when the
                   // team is suspended pre-render (the authed banner is not
@@ -11163,12 +11179,7 @@ function claimIntentInFlight() {
         <main>
           <div className="welcome-card" style={{ maxWidth: 560, margin: '0 auto', padding: '1rem 0' }}>
             {welcomeProvisioning ? (
-              <>
-                <h1 style={{ fontFamily: 'var(--serif, Georgia, serif)', fontWeight: 400, marginBottom: '0.5rem' }}>
-                  Creating your Organization…
-                </h1>
-                <p className="dim">Creating your Organization and API key — one moment.</p>
-              </>
+              <OrganizationLoading />
             ) : welcomeProvisionError ? (
               <>
                 <h1 style={{ fontFamily: 'var(--serif, Georgia, serif)', fontWeight: 400, marginBottom: '0.5rem' }}>
@@ -11363,7 +11374,7 @@ function claimIntentInFlight() {
                         // deterministic org_id). #2324: value is state-only —
                         // no prefill fallback chain that resurrects text on
                         // delete, and no phantom org name to fight.
-                        <>
+                        <form onSubmit={(event) => { event.preventDefault(); handleWizardCreateOrg() }}>
                           <label className="small" style={{ display: 'flex', flexDirection: 'column', gap: '0.3rem', marginBottom: '0.6rem' }}>
                             <span className="dim small">Organization name</span>
                             <input
@@ -11376,6 +11387,25 @@ function claimIntentInFlight() {
                               style={{ padding: '0.5rem 0.7rem', background: 'var(--surface,#0d1a2d)', border: '1px solid var(--border,#1e293b)', borderRadius: 8, fontSize: 14 }}
                             />
                           </label>
+                          <div className="website-seed-fields org-website">
+                            <label htmlFor="org-website">Website (optional)</label>
+                            <input
+                              id="org-website"
+                              type="text"
+                              inputMode="url"
+                              autoComplete="url"
+                              className="website-seed-input"
+                              placeholder="example.com"
+                              value={wizardWebsite}
+                              aria-invalid={Boolean(websiteError)}
+                              aria-describedby="org-website-help"
+                              onChange={(e) => { setWizardWebsite(e.target.value); setWebsiteError('') }}
+                            />
+                            <span className="dim small" id="org-website-help">
+                              We’ll read your public pages to start your business map while you finish setup.
+                            </span>
+                            {websiteError && <span className="error" role="alert">{websiteError}</span>}
+                          </div>
                           {wizardOrgError && (
                             <p className="error" role="alert" style={{ marginBottom: '0.9rem' }}>{wizardOrgError}</p>
                           )}
@@ -11385,11 +11415,11 @@ function claimIntentInFlight() {
                             </p>
                           )}
                           <div className="wizard-nav-actions">
-                              <button type="button" className="btn-primary" onClick={handleWizardCreateOrg} disabled={wizardOrgBusy}>
+                              <button type="submit" className="btn-primary" disabled={wizardOrgBusy}>
                                 {wizardOrgBusy ? 'Creating…' : 'Create Organization'}
                               </button>
                             </div>
-                        </>
+                        </form>
                       )}
                       {pendingInvites && pendingInvites.length > 0 && (
                         <div className="pending-invites" style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px solid var(--border,#1e293b)' }}>
@@ -11924,21 +11954,6 @@ function claimIntentInFlight() {
                         Choose what Tortoise should remember. Everything here is optional, and you can
                         change it anytime in Settings → Data sources.
                       </p>
-                      <WebsiteSeedStep
-                        orgId={currentOrgId || orgIdRef.current || ''}
-                        onOpenSpine={() => {
-                          api(`/v1/onboarding/state${onboardingTeamQ()}`, {
-                            method: 'PATCH',
-                            useSession: true,
-                            body: JSON.stringify({ data_sources_reviewed: true }),
-                          }).then(() => refreshOnboarding()).catch(() => {})
-                          wizardComplete('map')
-                          setMapRefreshNonce((n) => n + 1)
-                          const parsed = parseMapHash('#/map/spine')
-                          if (parsed) setMapRoute(parsed)
-                          window.history.pushState({ tab: 'map' }, '', '#/map/spine')
-                        }}
-                      />
                       <MemorySources
                         {...memorySourcesProps}
                         order={DATA_SOURCES_ORDER}
@@ -12078,31 +12093,21 @@ function claimIntentInFlight() {
                         (() => {
                           const activeDecide = DECIDE_PROMPT_OPTIONS.find((opt) => opt.id === wizardDecideOption) || DECIDE_PROMPT_OPTIONS[0]
                           return (
-                            <>
-                              <div className="decide-prompt-switcher" role="group" aria-label="Starter decision">
-                                {DECIDE_PROMPT_OPTIONS.map((opt) => {
-                                  const selected = opt.id === activeDecide.id
-                                  return (
-                                    <button
-                                      key={opt.id}
-                                      type="button"
-                                      className={'decide-prompt-chip' + (selected ? ' active' : '')}
-                                      aria-pressed={selected}
-                                      onClick={() => setWizardDecideOption(opt.id)}
-                                    >
-                                      {opt.label}
-                                    </button>
-                                  )
-                                })}
-                              </div>
+                            <FirstActions
+                              orgId={currentOrgId || orgIdRef.current}
+                              websiteStatus={websiteStatus}
+                              options={DECIDE_PROMPT_OPTIONS}
+                              selected={activeDecide.id}
+                              onSelect={setWizardDecideOption}
+                            >
                               <WizardPromptCard
                                 text={activeDecide.text}
                                 label={COPY_PROMPT_LABEL}
                               />
-                              <p className="dim small done-payoff">
-                                {DECIDE_PAYOFF_NOTE}
-                              </p>
-                            </>
+                              {activeDecide.id !== 'seed' && (
+                                <p className="dim small done-payoff">{DECIDE_PAYOFF_NOTE}</p>
+                              )}
+                            </FirstActions>
                           )
                         })()
                       )}
@@ -14487,7 +14492,6 @@ function claimIntentInFlight() {
             graphsStatus={graphsStatus}
             onRetryGraphs={() => loadGraphs(currentOrgId || orgIdRef.current || team.org_id || team.id || '')}
             initialRoute={mapRoute}
-            refreshNonce={mapRefreshNonce}
             onNavigateHash={(nextHash) => {
               const parsed = parseMapHash(nextHash)
               if (parsed) setMapRoute(parsed)

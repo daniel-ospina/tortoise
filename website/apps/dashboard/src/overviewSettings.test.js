@@ -376,7 +376,7 @@ test('DE2E-2 copy sweep: new Overview/Settings copy says Organization, never wor
   // the one line is the step's `sub` (the header lede) and lives in wizardFlow.js,
   // which this module reads as the copy's source of truth rather than expecting it
   // inline in main.jsx.
-  assert.ok(readFileSync(join(__dirname, 'wizardFlow.js'), 'utf8').includes('Try giving this prompt to your agent'),
+  assert.ok(readFileSync(join(__dirname, 'wizardFlow.js'), 'utf8').includes('What would you like to do first?'),
     'wizard done copy (the success screen\'s one line)')
   assert.ok(mountCode.includes('DECIDE_PROMPT_OPTIONS'), 'wizard done copy (starter prompt switcher)')
   assert.ok(mountCode.includes('DECIDE_PAYOFF_NOTE'), 'wizard done copy (persistent-memory payoff note)')

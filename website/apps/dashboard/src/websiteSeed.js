@@ -1,6 +1,4 @@
-// #16989: pure helpers for the optional "Start from your website" onboarding card.
-// No React and no DOM: node --test unit-tested (websiteSeed.test.js) and imported
-// by WebsiteSeedStep.jsx.
+// Shared by the background onboarding import and the empty-map form.
 export const WEBSITE_SEED_ENDPOINT = '/v1/onboarding/seed-website'
 export const SPINE_HREF = '#/map/spine'
 export const SEED_POLL_INTERVAL_MS = 1500
@@ -46,7 +44,9 @@ function validateSingleUrl(raw, { label }) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     return `Enter a public ${label} that starts with https://.`
   }
-  if (!parsed.hostname) return `Enter a public ${label}.`
+  if (!parsed.hostname || parsed.username || parsed.password || raw.length > 2048) {
+    return `Enter a public ${label} like https://example.com.`
+  }
   return null
 }
 
@@ -192,7 +192,7 @@ function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-export async function seedWebsite({
+export async function submitWebsiteSeed({
   url,
   extraUrl = '',
   maxPages = 5,
@@ -201,9 +201,6 @@ export async function seedWebsite({
   fetchImpl = null,
   baseUrl = '/api',
   signal = undefined,
-  pollIntervalMs = SEED_POLL_INTERVAL_MS,
-  pollTimeoutMs = SEED_POLL_TIMEOUT_MS,
-  sleepImpl = defaultSleep,
 } = {}) {
   const payload = buildWebsiteSeedPayload({ url, extraUrl, maxPages })
   const params = new URLSearchParams()
@@ -220,17 +217,32 @@ export async function seedWebsite({
   })
   const data = await readJson(res)
   if (!res.ok) throw seedError(data, res.status)
-  // Synchronous preview (legacy shape) — return immediately.
-  if (data && Array.isArray(data.seeded_pages)) return data
-  const rawStatusUrl =
-    (data && data.status_url) ||
-    (data && data.job_id ? `${WEBSITE_SEED_ENDPOINT}/${data.job_id}` : null)
-  if (!rawStatusUrl) return data
-  let statusUrl = rawStatusUrl
-  if (orgId && !/[?&]org_id=/.test(statusUrl)) {
-    const sep = statusUrl.includes('?') ? '&' : '?'
-    statusUrl = `${statusUrl}${sep}org_id=${encodeURIComponent(String(orgId))}`
-  }
+  if (Array.isArray(data?.seeded_pages)) return { preview: data }
+  // Persist only a path-safe job identifier. Never follow a URL from storage.
+  const jobId = data?.job_id || data?.status_url?.match(/^\/v1\/onboarding\/seed-website\/([\w-]+)(?:\?|$)/)?.[1]
+  if (typeof jobId !== 'string' || !/^[\w-]+$/.test(jobId)) throw seedError(null, 500)
+  return { jobId }
+}
+
+export async function seedWebsite(options = {}) {
+  const { preview, jobId } = await submitWebsiteSeed(options)
+  return preview || pollWebsiteSeed({ ...options, jobId })
+}
+
+export async function pollWebsiteSeed({
+  jobId,
+  orgId = '',
+  fetchImpl = null,
+  baseUrl = '/api',
+  signal,
+  pollIntervalMs = SEED_POLL_INTERVAL_MS,
+  pollTimeoutMs = SEED_POLL_TIMEOUT_MS,
+  sleepImpl = defaultSleep,
+} = {}) {
+  if (typeof jobId !== 'string' || !/^[\w-]+$/.test(jobId)) throw seedError(null, 500)
+  const query = orgId ? `?org_id=${encodeURIComponent(orgId)}` : ''
+  const statusUrl = `${WEBSITE_SEED_ENDPOINT}/${jobId}${query}`
+  const doFetch = fetchImpl || globalThis.fetch.bind(globalThis)
   const startedAt = Date.now()
   while (true) {
     if (Date.now() - startedAt > pollTimeoutMs) {
@@ -239,6 +251,7 @@ export async function seedWebsite({
       throw err
     }
     if (pollIntervalMs > 0) await sleepImpl(pollIntervalMs)
+    if (signal?.aborted) throw signal.reason
     const pollRes = await doFetch(`${baseUrl}${statusUrl}`, {
       method: 'GET',
       credentials: 'same-origin',
