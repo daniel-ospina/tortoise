@@ -33,6 +33,16 @@ aboutObjects: ONTOLOGY.md, canonical ontology, model versions
 
 ---
 
+> **Changelog v3.50 (2026-12-22 — `serves` one-way `coherence` (`->`) while preserving `realises` as purely structural (`—`) — #16956, decision D3.3b-A):**
+>
+> **Owner approval of the exact changes:** Approved by Daniel Ospina on **2026-12-22** (concluded `live-v4` decision `1a29619aac7-5bc996aeac19`, selected option `D3.3b-A` `1a2961a8b12-c4f982dc0bed`, 96.3% scenario confidence; relayed on `#16956#issuecomment-7960799336`; exact `v3.50` diff approved 2026-12-22).
+>
+> **What the model now says:**
+>
+> 1. **`serves` (`provider -> consumer`) carries one-way `coherence` (`->`)** — neutral at default `50%` or above, pulling the consumer down when the provider drops below `50%`. Resolves the §8 one-fact, one-edge contradiction with `dependsOn` (`coherence <-`), where stating `"Y serves X"` refused inverse `"X dependsOn Y"` while silently stripping downside propagation. Supersedes the `serves` structural-only clause of `#15642` and the `serves` half of `D3.3-A`.
+> 2. **`realises` (`concrete -> capability/requirement`) stays purely structural (`—`, `->`)** — a standing capability outlives and permits multiple swappable implementations without false per-edge AND-drag (aligned with ArchiMate 3.2 `Serving` vs. `Realization` separation).
+> 3. **Follow-up code alignment (PR 2):** teaching the pack/relation write path to mint mitigable `coherence` operators for `serves`, `dependsOn`, and `hasPart`, allowing epistemically neutral pack rows (`realises`, `ownedBy`, `related`, etc.) to omit a fake `mechanism: IMPL`, and fixing `#16833` (`link_entities` upper-casing `'coherence'`).
+
 > **Changelog v3.49 (2026-12-19 — Track C ontology spec: governance `enforcement` + feasibility gate, planning horizons, lean Core + composable Domain Packs, and `core:user` deprecation with 3-level external System-of-Record abstraction boundary — #16869, #16870, #16871, #16895):**
 >
 > **Owner approval of the exact changes:** Approved by Daniel Ospina on **2026-12-19** (delegated final `core:user` deprecation & sales/marketing ops System-of-Record abstraction ruling to `tortoise decide` on `live-v4` — concluded decision `1a28e893245-9f5786e1b52e`, Option B at 82.4% — and authorized advancing all Track C ontology updates).
