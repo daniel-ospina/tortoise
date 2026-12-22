@@ -17985,6 +17985,16 @@ class OrgInfoResponse(BaseModel):
     write_ops_period: str = ""
     overage_eligible: bool = False
     overage_cost_usd: float | None = None
+    # #17106: Billing usage card plan dimensions (pricing.json). Additive;
+    # legacy write_ops_*/nodes_used/max_nodes stay for API compatibility.
+    # None means unreadable/unimplemented — never fabricated as 0.
+    ingest_tokens_used: int | None = None
+    ingest_tokens_limit: int | None = None
+    ingest_tokens_period: str = ""
+    postgres_storage_bytes_used: int | None = None
+    max_postgres_storage_bytes: int | None = None
+    graph_storage_mb_used: float | None = None
+    max_graph_storage_mb: int | None = None
     # #1082 (PR1): anon orgs (NULL-user_id active owner — Supabase mode)
     # render the dashboard claim card. Registry mode: always False (no
     # claim path in selfhost v1).
@@ -23713,6 +23723,35 @@ async def topic_summary(
         sdk.close()
 
 
+def _billing_usage_allowances(tier: str) -> dict:
+    """Pricing.json allowances for the Billing usage card (#17106)."""
+    from tortoise import pricing
+
+    data = pricing._load()
+    tiers = data.get("tiers", {})
+    key = tier if tier in tiers else "free"
+    t = tiers.get(key) or {}
+    ingest_limit = None
+    starter = key in ("free", "anon")
+    if "included_ingest_tokens_per_month" in t:
+        raw = t.get("included_ingest_tokens_per_month")
+        if type(raw) is int and raw >= 0:
+            ingest_limit = raw
+        starter = False
+    elif "included_ingest_tokens" in t:
+        raw = t.get("included_ingest_tokens")
+        if type(raw) is int and raw >= 0:
+            ingest_limit = raw
+        starter = True
+    storage = pricing.storage_limits(key)
+    return {
+        "ingest_tokens_limit": ingest_limit,
+        "ingest_tokens_starter": starter,
+        "max_postgres_storage_bytes": storage.get("max_postgres_storage_bytes"),
+        "max_graph_storage_mb": storage.get("max_graph_storage_mb"),
+    }
+
+
 @app.get("/v1/team", response_model=OrgInfoResponse)
 async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Get current org info: tier, usage, limits.
@@ -23832,6 +23871,7 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
     # best-effort contract is unchanged by where they run.
     from tortoise.metering import (
         get_ask_usage,
+        get_capture_usage,
         get_current_usage,
         get_embedding_usage,
         get_retrieval_usage,
@@ -23839,11 +23879,54 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
 
     def _read_usage():
         oid = org["org_id"]
+        graph_storage_mb = None
+        try:
+            from tortoise.allowance_gate import (
+                make_cached_graph_storage_meter,
+                read_dimension,
+            )
+            reading = read_dimension(
+                "graph_storage", oid,
+                meter=make_cached_graph_storage_meter())
+            if reading is not None and math.isfinite(reading.used):
+                graph_storage_mb = float(reading.used)
+        except Exception:
+            logging.getLogger("tortoise.api").warning(
+                "org_info graph storage usage unavailable (fail-soft): %s",
+                oid, exc_info=True)
         return (get_current_usage(oid), get_ask_usage(oid),
-                get_embedding_usage(oid), get_retrieval_usage(oid))
+                get_embedding_usage(oid), get_retrieval_usage(oid),
+                get_capture_usage(oid), graph_storage_mb)
 
-    usage, ask_usage, embed_usage, retrieval_usage = await asyncio.to_thread(
-        _read_usage)
+    (usage, ask_usage, embed_usage, retrieval_usage, capture_usage,
+     graph_storage_mb_used) = await asyncio.to_thread(_read_usage)
+
+    # #17106: ingest-token usage — unreadable is None; an absent cumulative
+    # ledger row is a real zero (allowance_gate.absent_is_zero).
+    ingest_tokens_used: int | None = None
+    if capture_usage.get("measured"):
+        raw_tokens = capture_usage.get("capture_tokens_total")
+        if (isinstance(raw_tokens, (int, float))
+                and math.isfinite(raw_tokens) and raw_tokens >= 0):
+            ingest_tokens_used = int(raw_tokens)
+    elif capture_usage.get("unmeasured_reason") == "absent":
+        ingest_tokens_used = 0
+
+    try:
+        allowances = _billing_usage_allowances(org.get("tier") or "free")
+    except Exception:
+        logging.getLogger("tortoise.api").warning(
+            "org_info billing allowances unavailable (fail-soft): %s",
+            org["org_id"], exc_info=True)
+        allowances = {
+            "ingest_tokens_limit": None,
+            "ingest_tokens_starter": False,
+            "max_postgres_storage_bytes": None,
+            "max_graph_storage_mb": None,
+        }
+    ingest_tokens_period = (
+        "starter" if allowances["ingest_tokens_starter"]
+        else (capture_usage.get("period") or usage.get("period") or ""))
 
     return OrgInfoResponse(
         org_id=org["org_id"],
@@ -23878,6 +23961,15 @@ async def org_info(org: dict = Depends(get_current_org_session_ungated)):  # noq
         write_ops_period=usage["period"],
         overage_eligible=usage["overage_eligible"],
         overage_cost_usd=usage["overage_cost_usd"],
+        # #17106: plan-dimension usage. postgres_storage has no per-org byte
+        # meter yet (quota.py:1739 / metering.py:2297) — stay None, never 0.
+        ingest_tokens_used=ingest_tokens_used,
+        ingest_tokens_limit=allowances["ingest_tokens_limit"],
+        ingest_tokens_period=ingest_tokens_period,
+        postgres_storage_bytes_used=None,
+        max_postgres_storage_bytes=allowances["max_postgres_storage_bytes"],
+        graph_storage_mb_used=graph_storage_mb_used,
+        max_graph_storage_mb=allowances["max_graph_storage_mb"],
         # #1987 Task 6: ask usage for the current period — the read degrades
         # to the zero-usage view on failure (never 500), and a fresh org
         # with no records renders ZEROS (the MERGE only creates the record
