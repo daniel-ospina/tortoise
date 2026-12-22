@@ -1255,37 +1255,37 @@ def test_hydrate_omits_embedding_when_record_coverage_is_verified(monkeypatch):
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384
-        subj_key, obj_key = "s-vec-13629", "o-vec-13629"
+        subj_id, obj_id = "s-vec-13629", "o-vec-13629"
         record = _FakeRecord(
             rows={
-                ("Subject", subj_key): {
-                    "id": subj_key,
+                ("Subject", subj_id): {
+                    "id": subj_id,
                     "name": "Daniel",
                     "embedding": vec,
                     "props": {},
                 },
-                ("Object", obj_key): {
-                    "id": obj_key,
+                ("Object", obj_id): {
+                    "id": obj_id,
                     "name": "Tortoise",
                     "embedding": vec,
                     "props": {},
                 },
             },
-            relations=[_relation("Subject", subj_key, "Object", obj_key, "related")],
+            relations=[_relation("Subject", subj_id, "Object", obj_id, "related")],
         )
         _install_record(monkeypatch, record)
         res = cache_rehydrate.hydrate_node_closure(
             sdk._get_proj(), org_id="org1", graph_id="g1",
-            label="Subject", key=subj_key)
+            label="Subject", key=subj_id)
         assert res.hydrated is True
         rows = sdk._get_proj().g._query(
             "MATCH (n) WHERE n.id IN ['s-vec-13629', 'o-vec-13629'] "
             "RETURN n.id, n.embedding"
         ).result_set
         by_id = {row[0]: row[1] for row in rows}
-        assert set(by_id) == {subj_key, obj_key}
-        assert by_id[subj_key] is None
-        assert by_id[obj_key] is None
+        assert set(by_id) == {subj_id, obj_id}
+        assert by_id[subj_id] is None
+        assert by_id[obj_id] is None
     finally:
         sdk.close()
 
@@ -1294,11 +1294,11 @@ def test_hydrate_preserves_embedding_when_coverage_is_unproven(monkeypatch):
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384
-        subj_key = "s-vec-keep-13629"
+        subj_id = "s-vec-keep-13629"
         record = _FakeRecord(
             rows={
-                ("Subject", subj_key): {
-                    "id": subj_key,
+                ("Subject", subj_id): {
+                    "id": subj_id,
                     "name": "Daniel",
                     "embedding": vec,
                     "props": {},
@@ -1309,7 +1309,7 @@ def test_hydrate_preserves_embedding_when_coverage_is_unproven(monkeypatch):
         _install_record(monkeypatch, record)
         res = cache_rehydrate.hydrate_node_closure(
             sdk._get_proj(), org_id="org1", graph_id="g1",
-            label="Subject", key=subj_key)
+            label="Subject", key=subj_id)
         assert res.hydrated is True
         rows = sdk._get_proj().g._query(
             "MATCH (n:Subject {id: 's-vec-keep-13629'}) RETURN n.embedding"
@@ -1323,23 +1323,23 @@ def test_hydrate_preserves_embedding_when_coverage_is_unproven(monkeypatch):
 
 def test_hydrate_preserves_embedding_when_an_addressing_type_is_unproven(
         monkeypatch):
-    """:Point` is addressed by both `point` and `operator` — ALL must stop."""
+    """`:Point` is addressed by both `point` and `operator` — ALL must stop."""
     _verify_coverage(monkeypatch, "point")
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384
-        point_key = "p-partial-13629"
+        point_id = "p-partial-13629"
         record = _FakeRecord(
             rows={
-                ("Point", point_key): _point_row(
-                    point_key, "a claim", embedding=vec),
+                ("Point", point_id): _point_row(
+                    point_id, "a claim", embedding=vec),
             },
             relations=[],
         )
         _install_record(monkeypatch, record)
         res = cache_rehydrate.hydrate_node_closure(
             sdk._get_proj(), org_id="org1", graph_id="g1",
-            label="Point", key=point_key)
+            label="Point", key=point_id)
         assert res.hydrated is True
         rows = sdk._get_proj().g._query(
             "MATCH (n:Point {id: 'p-partial-13629'}) RETURN n.embedding"
@@ -1356,11 +1356,11 @@ def test_hydrate_omitting_point_embedding_does_not_write_verbatim_marker(monkeyp
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384
-        point_key = "p-verbatim-13629"
+        point_id = "p-verbatim-13629"
         record = _FakeRecord(
             rows={
-                ("Point", point_key): _point_row(
-                    point_key, "a claim",
+                ("Point", point_id): _point_row(
+                    point_id, "a claim",
                     embedding=vec, embedding_verbatim=True),
             },
             relations=[],
@@ -1368,7 +1368,7 @@ def test_hydrate_omitting_point_embedding_does_not_write_verbatim_marker(monkeyp
         _install_record(monkeypatch, record)
         res = cache_rehydrate.hydrate_node_closure(
             sdk._get_proj(), org_id="org1", graph_id="g1",
-            label="Point", key=point_key)
+            label="Point", key=point_id)
         assert res.hydrated is True
         rows = sdk._get_proj().g._query(
             "MATCH (n:Point {id: 'p-verbatim-13629'}) "
