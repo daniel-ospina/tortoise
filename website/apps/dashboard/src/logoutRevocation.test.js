@@ -119,6 +119,9 @@ function sandbox(response) {
     },
     setError: (v) => { sb.errors.push(v) },
     setAuthed: (v) => { sb.authed = v },
+    // #17112: the one-time public-API key map must not survive sign-out.
+    publicApiKeys: undefined,
+    setPublicApiKeysByOrg: (v) => { sb.publicApiKeys = v },
     bounceToAuth: () => { sb.bounced = true },
     localStorage: { removeItem: () => {} },
     sessionStorage: { removeItem: () => {} },
@@ -171,6 +174,8 @@ test('a 200 revoke tears down local state and navigates to /auth', async () => {
 
   assert.equal(sb.bounced, true, 'a successful revoke must navigate to /auth')
   assert.equal(sb.authed, false, 'a successful revoke must drop the authed UI')
+  assert.deepEqual(sb.publicApiKeys, {},
+    'a successful revoke must clear the one-time public-API key map (#17112)')
   // Teardown clears the error banner (`setError('')`), so assert no FAILURE was
   // surfaced rather than that setError was never called.
   assert.ok(!sb.errors.some((e) => /Could not sign out/.test(e)),

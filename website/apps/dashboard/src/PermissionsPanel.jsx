@@ -574,6 +574,16 @@ export function PermissionsPanel(props) {
   return <OrganizationPermissions key={props.orgId} {...props} />
 }
 
+// #17112: the one-time read-only public key is kept per organization, so a
+// create in one organization never overwrites another one's undismissed key
+// (#4429).
+export function withIssuedKey(keysByOrg, orgId, next) {
+  const keys = { ...keysByOrg }
+  if (next) keys[orgId] = next
+  else delete keys[orgId]
+  return keys
+}
+
 function OrganizationPermissions({ graphs, members, orgId, issued, setIssued, ...props }) {
   const [selection, setSelection] = useState(null)
   const [untaggedByGraph, setUntaggedByGraph] = useState(() => new Map())

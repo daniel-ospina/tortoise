@@ -1,7 +1,7 @@
 import React from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { PermissionsPanel } from './PermissionsPanel.jsx'
+import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
 import './index.css'
 
 afterEach(() => {
@@ -35,10 +35,14 @@ const click = name => fireEvent.click(button(name))
 const change = (label, value) => fireEvent.change(byLabel(label), { target: { value } })
 const settle = () => waitFor(() => expect(button('Save settings').matches(':disabled')).toBe(false))
 
-// App owns the one-time key and the graph status; mirror that contract here.
-function Panel({ ...props }) {
-  const [issued, setIssued] = React.useState(null)
-  return <PermissionsPanel issued={issued} setIssued={setIssued} graphs={graphs} graphsStatus="ok" orgId="org" {...props} />
+// App owns the one-time key (per organization) and the graph status; mirror
+// that contract here.
+function Panel({ graphsStatus = 'ok', orgId = 'org', ...props }) {
+  const [keysByOrg, setKeysByOrg] = React.useState({})
+  return <PermissionsPanel graphs={graphs} graphsStatus={graphsStatus} orgId={orgId}
+    issued={keysByOrg[orgId] ?? null}
+    setIssued={next => setKeysByOrg(prev => withIssuedKey(prev, orgId, next))}
+    {...props} />
 }
 
 async function mount(respond, props = {}, readConfig = () => config) {
@@ -59,7 +63,7 @@ async function mount(respond, props = {}, readConfig = () => config) {
 test.each([{ status: 404 }, { status: 501 }, { status: 503, upstreamStatus: 501 }])(
   'unsupported config %j leaves no controls or banner', async failure => {
     const api = vi.fn().mockRejectedValue(failure)
-    const { container } = render(<Panel api={api} orgId={undefined} graphs={undefined} />)
+    const { container } = render(<PermissionsPanel api={api} issued={null} setIssued={() => {}} />)
     await act(async () => { await api.mock.results[0].value.catch(() => {}) })
     expect(container.childElementCount).toBe(0)
     expect(api).toHaveBeenCalledExactlyOnceWith(root + 'config', expect.anything())
@@ -68,7 +72,7 @@ test.each([{ status: 404 }, { status: 501 }, { status: 503, upstreamStatus: 501 
 test('Builder gets only an upgrade link and no follow-up requests', async () => {
   const api = vi.fn().mockResolvedValue({ ...config, entitled: false, tier: 'pro' })
   const onBilling = vi.fn()
-  render(<Panel api={api} onBilling={onBilling} orgId={undefined} graphs={undefined} />)
+  render(<PermissionsPanel api={api} onBilling={onBilling} issued={null} setIssued={() => {}} />)
   await screen.findByText(/Upgrade to Team or Enterprise/)
   expect(screen.queryByRole('button')).toBeNull()
   expect(screen.queryByRole('switch')).toBeNull()
@@ -336,6 +340,66 @@ test('the issued key survives leaving Settings and stays until dismissed', async
   expect(screen.getByText('tk_tab')).toBeTruthy()
   click('I’ve saved the key')
   expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
+})
+
+test('an issued key stays visible while the graph list is loading or failed', async () => {
+  vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } })
+  const api = vi.fn(async (path, options) => {
+    if (options.method === 'POST') return { key_id: 'k_gate', public_slug: 'gate', api_key: 'tk_gate' }
+    return config
+  })
+  const { rerender } = render(<Panel api={api} />)
+  await screen.findByText('Product API')
+  change('Public slug', 'gate')
+  change('Endpoint label', 'Gate')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+
+  rerender(<Panel api={api} graphs={[]} graphsStatus="loading" />)
+  await screen.findByText('Loading graphs…')
+  expect(button('Copy key').disabled).toBe(false)
+  rerender(<Panel api={api} graphs={[]} graphsStatus="error" onRetryGraphs={vi.fn()} />)
+  await screen.findByText(/Couldn’t load the graph list/)
+  expect(button('Copy key').disabled).toBe(false)
+  click('Reveal key')
+  expect(screen.getByText('tk_gate')).toBeTruthy()
+})
+
+test('an issued key is scoped to its organization and another organization keeps its own', async () => {
+  vi.stubGlobal('navigator', { clipboard: { writeText: vi.fn() } })
+  const api = vi.fn(async (path, options) => {
+    if (options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      return { key_id: 'k_' + body.public_slug, public_slug: body.public_slug, api_key: 'tk_' + body.public_slug }
+    }
+    return { ...config, org_id: path.includes('org_id=other') ? 'other' : 'org' }
+  })
+  const { rerender } = render(<Panel api={api} orgId="org" />)
+  await screen.findByText('Product API')
+  change('Public slug', 'one')
+  change('Endpoint label', 'One')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+  click('Reveal key')
+  expect(screen.getByText('tk_one')).toBeTruthy()
+
+  rerender(<Panel api={api} orgId="other" />)
+  await screen.findByText('Product API')
+  expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
+  change('Public slug', 'two')
+  change('Endpoint label', 'Two')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+  click('Reveal key')
+  expect(screen.getByText('tk_two')).toBeTruthy()
+
+  rerender(<Panel api={api} orgId="org" />)
+  await screen.findByText('Product API')
+  click('Reveal key')
+  expect(screen.getByText('tk_one')).toBeTruthy()
 })
 
 test('test queries stay on the permissions route and show the server’s scope verdict', async () => {

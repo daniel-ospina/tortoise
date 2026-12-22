@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute } from './workspaceRoute.js'
 import { MapView } from './MapView.jsx'
-import { PermissionsPanel } from './PermissionsPanel.jsx'
+import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
 // product.html's `labels` map is pinned by tests/test_website_static.py.
@@ -1947,9 +1947,10 @@ function claimIntentInFlight() {
   const [rotateOutcomes, setRotateOutcomes] = React.useState({})
   // #17112: the one-time read-only public-API key is shown once and must
   // survive a Settings tab switch — SettingsTab unmounts when the tab changes,
-  // and a click must not destroy a one-time secret (#2392). Tagged with the
-  // organization that minted it so it can never render under another one.
-  const [publicApiIssued, setPublicApiIssued] = React.useState(null)
+  // and a click must not destroy a one-time secret (#2392). Kept per
+  // organization so a create in one organization never overwrites another
+  // organization's undismissed key (#4429).
+  const [publicApiKeysByOrg, setPublicApiKeysByOrg] = React.useState({})
   // key-create modal state
   const [keyModalOpen, setKeyModalOpen] = React.useState(false)
   const [keyModalBusy, setKeyModalBusy] = React.useState(false)
@@ -6703,7 +6704,7 @@ function claimIntentInFlight() {
     resetKeysLoadUnresolved()
     setSessions([])
     setNewKey(null)
-    setPublicApiIssued(null) // #17112: one-time public-API key plaintext is per-session
+    setPublicApiKeysByOrg({}) // #17112: one-time public-API keys are per-session
     setNewKeyExpiresAt(null) // #2426: expiry echo rides the show-once card
     // #4330 (review cycle 2, P2): the dialog's cap notice is per-session data.
     setKeyModalCapNotice('')
@@ -12540,6 +12541,8 @@ function claimIntentInFlight() {
     )
   }
 
+  const permissionsOrgId = currentOrgId || team?.org_id || team?.id
+
   return (
     <div className="app">
       {banner && (
@@ -13383,13 +13386,13 @@ function claimIntentInFlight() {
             // this tab never carried — the graph selector needs it.
             graphs={graphs}
             permissions={isOwnerAdmin ? {
-              api, orgId: currentOrgId || team.org_id || team.id,
+              api, orgId: permissionsOrgId,
               members: membersStatus === 'ok' ? members : [],
               onBilling: () => goTab('billing'),
               graphsStatus,
               onRetryGraphs: () => loadGraphs(currentOrgId),
-              issued: publicApiIssued,
-              setIssued: setPublicApiIssued,
+              issued: permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null,
+              setIssued: next => setPublicApiKeysByOrg(prev => withIssuedKey(prev, permissionsOrgId, next)),
             } : null}
             packs={{
               graphId: packsHomeGraphId,
