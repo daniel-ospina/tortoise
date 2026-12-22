@@ -7,7 +7,7 @@ pre-open, open, concluded and called-off states read through ONE id. This file
 pins the four surfaces the note says lifting it costs, and the read rule the
 reversal deliberately keeps:
 
-1. **the write path** — ``draft`` → ``live`` → ``endedAt``+``outcome`` →
+1. **the write path** — ``draft`` → ``live`` → ``endedAt``+``selectedIn`` →
    ``superseded`` round-trips on one event id, at the same doors that used to
    refuse the word outright;
 2. **the projection/journal** — a status write is journalled and REPLAYS, so an
@@ -349,7 +349,7 @@ class TestTheBundleDoor:
     refusal the write door can raise.
 
     ⛔ The shape below is the one the #15147 review found: a `decision` item that
-    declares `(endedAt, outcome)` and NO word. The door refuses it
+    declares `endedAt` and NO word. The door refuses it
     (`decision_state_violation`'s `word is None` branch), but Phase 1 only entered
     the table check from a status value, so it returned CLEAN and step 3 raised
     AFTER the point items had committed — the #2422/#7925 partial-mutation class

@@ -1885,9 +1885,9 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
         assert len(events) == 1, events
         assert events[0].get("outcome") is None, events[0]
         selected = participation_roles(sdk, events[0]["id"])["selected"]
-        a_id = next(v for k, v in dict(sdk._get_proj().g.query(
-            "MATCH (o:Object) WHERE o.name = 'Option A' RETURN o.name, o.id"
-        ).result_set).items() if k == "Option A")
+        a_id = sdk._get_proj().g.query(
+            "MATCH (o:Object) WHERE o.name = 'Option A' RETURN o.id LIMIT 1"
+        ).result_set[0][0]
         assert selected == [a_id], selected
 
         data_none = self._decision("none", context="issue-15147-no-selection")
@@ -1903,19 +1903,47 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
         assert participation_roles(sdk, events_none[0]["id"])["selected"] == [], (
             "`selected: none` must write zero selectedIn edges")
 
+    def test_scalar_and_multi_selection_and_concluded_echo(self, sdk, capsys):
+        from tortoise.decide_wiring import participation_roles
+
+        decide = _load_decide_script()
+        data_scalar = self._decision(
+            "opt:a", context="issue-15147-scalar-selection")
+        data_scalar["decision"] = {"selected": "opt:a"}
+        decide.file_decision(sdk, data_scalar)
+        out = capsys.readouterr().out
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") == "issue-15147-scalar-selection"]
+        assert len(events) == 1, events
+        assert events[0].get("endedAt"), (
+            "the selectedIn door's conclusion stamp is missing from the record")
+        assert "concluded the decision" in out, out
+        assert len(participation_roles(sdk, events[0]["id"])["selected"]) == 1
+
+        data_multi = self._decision(
+            ["opt:a", "opt:b"], context="issue-15147-multi-selection")
+        decide.file_decision(sdk, data_multi)
+        events_multi = [
+            e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+            if e.get("name") == "issue-15147-multi-selection"]
+        assert len(events_multi) == 1, events_multi
+        selected = participation_roles(sdk, events_multi[0]["id"])["selected"]
+        assert len(selected) == 2, selected
+
 
 class TestARefusedDecisionIsNeverASilentNoOp:
     """A write the door REFUSES must fail the run, not quietly file nothing.
 
-    MEASURED (#15147 review cycles 5-7): `file_decision` wraps its decision write
-    in `except Exception`, so every refusal the write door raises was printed as
-    a `⚠`, followed by `decision_id = None` and a SUCCESSFUL run — a false PASS
-    on the one record the script exists to file. Two refusal families reach this
-    writer: the state model's (`decision state refused at …`: absent word,
-    `deprecated` with a selection, finished with no outcome) and the
-    vocabulary's (`status '…' was refused: …`: a bogus, retired or non-string
-    word). The assertion names NO message text — it asserts the raise, so a
-    future recut of either family's wording cannot make it pass vacuously.
+    MEASURED (#15147): `file_decision` wraps its decision write in
+    `except Exception`, so every refusal the write door raises was printed as a
+    `⚠`, followed by `decision_id = None` and a SUCCESSFUL run — a false PASS on
+    the one record the script exists to file. Refusals come from the state model
+    (`decision state refused at …`: ended with no word), the vocabulary
+    (`status '…' was refused: …`: bogus, retired or non-string word), the
+    selection door (a called-off/replaced decision cannot select), and an
+    unresolved selection token. The assertions name NO message text — they
+    assert the raise, so a future recut of the wording cannot make them pass
+    vacuously.
     """
 
     def _data(self, status, *, context="issue-15147-refusal-is-fatal",
@@ -1945,7 +1973,23 @@ class TestARefusedDecisionIsNeverASilentNoOp:
 
     def test_a_selection_on_a_called_off_or_replaced_decision_is_refused(self, sdk):
         decide = _load_decide_script()
+        contexts = []
         for status in ("deprecated", "superseded"):
+            context = f"issue-15147-selection-on-{status}"
+            contexts.append(context)
             with pytest.raises(ValueError):
-                decide.file_decision(sdk, self._data(
-                    status, context=f"issue-15147-selection-on-{status}"))
+                decide.file_decision(sdk, self._data(status, context=context))
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") in contexts]
+        assert events == [], (
+            f"a refused selection left decision record(s) behind: {events}")
+
+    def test_an_unresolved_selection_is_refused_before_writing(self, sdk):
+        decide = _load_decide_script()
+        data = self._data("live", context="issue-15147-unresolved-selection")
+        data["decision"]["selected"] = "opt:does-not-exist"
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, data)
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=10) or [])
+                  if e.get("name") == "issue-15147-unresolved-selection"]
+        assert events == [], events

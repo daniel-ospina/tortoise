@@ -3,8 +3,8 @@
 The design (`docs/plans/2026-12-03-decision-process-and-options.md` §3) names three
 role words — `considered` / `selected` / `rejected` — and originally put them on the
 participation edge. The owner's 2026-12-04 ruling settles that the role needs **no
-carrier**: the menu is one declared predicate, the selection is the decision event's
-own `outcome` slot, and `rejected` is derived.
+carrier**: the menu is one declared predicate, the selection is the decision
+event's own `selectedIn` edges, and `rejected` is derived.
 
 ⛔ WHAT THESE TESTS ARE FOR, measured rather than stylistic. Three failure modes are
 invisible to every other suite at this head:
@@ -341,14 +341,10 @@ class TestTheDecideWriterUsesTheMenu:
             "criteria": {},
             "findings": {},
             "edges": [],
-            # ⛔ THE LIFECYCLE WORD AND ITS DATE ARE DECLARED, and this line is the SEAM with
-            # #15179, not a weakening of this test: the write door on `main` (#15147 S3, landed
-            # after this PR's first cut) refuses an `:Event` whose state has no row — `outcome`
-            # without `endedAt` claims a conclusion with no date, and `outcome` without `status`
-            # claims one with no word — so a decision spec that declares only `outcome` is refused
-            # BEFORE the menu is ever wired. The menu assertion below is untouched: this test
-            # grades the PREDICATE and its role derivation, and the door's five-row rule is S3's
-            # to grade (it has its own suite: `tests/test_15147_event_lifecycle.py`).
+            # The lifecycle word and date are declared explicitly; this test
+            # grades the menu predicate and its role derivation, while the
+            # door's state table is S3's to grade
+            # (`tests/test_15147_event_lifecycle.py`).
             "decision": {"outcome": "opt:p", "status": "live",
                          "endedAt": "2026-12-04T00:00:00Z"},
         }, context_free=True)
@@ -358,8 +354,8 @@ class TestTheDecideWriterUsesTheMenu:
                 (point["id"], _decision_id(client)),
                 (subj["id"], _decision_id(client))} <= menu, (
             f"the menu is not label-agnostic: {menu}")
-        # A close reading legitimately links `aboutObject` to the chosen Object
-        # option (#15671); the menu must still never use the label-typed rel.
+        # A close reading legitimately links `aboutObject` to each Object
+        # option in the menu (#15671); the menu must never use the label-typed rel.
         decision = _decision_id(client)
         menu_about = {(src, tgt) for src, tgt in _edge_pairs(client, "aboutObject")
                       if tgt == decision}

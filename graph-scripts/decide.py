@@ -169,12 +169,11 @@ def _decision_event(sdk, ctx: str, props: dict) -> tuple[str, bool]:
     making "what did we decide" return N near-identical answers. The context label
     is the identity: it is the caller's own name for the deliberation.
 
-    ⚠️ A re-run does NOT rewrite the existing record. A decision is revised by
-    writing a NEW decision event — never by editing what the old one recorded
-    (the design note §1.1, "what survives from #13100"). So a second run with a
-    different ``selected`` reuses the record it finds and leaves its props and
-    selection edges alone; name the new deliberation differently if it is a new
-    decision.
+    ⚠️ A re-run does NOT rewrite the existing record: this writer reuses the
+    decision Event it finds and leaves its props and selection edges alone, so
+    the same filing stays idempotent (#6671). A second run with a different
+    ``selected`` therefore keeps the stored selection; name the new deliberation
+    differently if it is a new decision.
     """
     try:
         events = sdk._get_events(eventKind="decision", limit=200) or []
@@ -384,11 +383,28 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # derivation; see its docstring. ⛔ Not `participatesIn` (that is
     # `Subject -> Event` / `schema:attendee`, minted by the event write path
     # from the participant list).
+    def _entity_exists(eid: str) -> bool:
+        try:
+            if sdk._get_entity(eid):
+                return True
+        except Exception:
+            pass
+        lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+        if callable(lookup):
+            try:
+                return bool(lookup(
+                    [eid], labels=("Point", "Subject", "Object", "Event")))
+            except Exception:
+                return False
+        return False
+
     def _selected_ids(raw) -> list[str]:
         """Resolve a `selected`/legacy `outcome` value to option ids.
 
-        Accepts a key/id, a list of them, or the literal `none` / null (zero
-        selection edges — concluded without choosing, no sentinel stored).
+        Accepts an option key/id, a list of them, or the literal `none` / null
+        (zero selection edges — concluded without choosing, no sentinel stored).
+        An unresolved token or a criterion/finding key is refused before any
+        write.
         """
         if raw is None:
             return []
@@ -400,6 +416,7 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             raise ValueError(
                 f"decision {ctx!r}: `selected` must be an option key/id or a "
                 f"list of them (or 'none'), got {raw!r}")
+        option_id_values = set(option_ids.values())
         out: list[str] = []
         for item in items:
             if item is None:
@@ -407,8 +424,20 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             token = str(item)
             if token.strip().lower() == "none":
                 continue
-            resolved = (all_points.get(token)
-                        or option_ids.get(token) or token)
+            if token in option_ids:
+                resolved = option_ids[token]
+            elif token in option_id_values:
+                resolved = token
+            elif token in all_points:
+                raise ValueError(
+                    f"decision {ctx!r}: `selected` names {token!r}, which is a "
+                    "criterion/finding key, not an option")
+            elif _entity_exists(token):
+                resolved = token
+            else:
+                raise ValueError(
+                    f"decision {ctx!r}: `selected` names {token!r}, which is "
+                    "neither an option key nor an existing entity id")
             if resolved not in out:
                 out.append(resolved)
         return out
@@ -427,13 +456,27 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             extra["endedAt"] = decision_spec["endedAt"]
         if "status" in decision_spec:
             extra["status"] = decision_spec["status"]
-        if "selected" in decision_spec:
-            requested_selection = _selected_ids(decision_spec.get("selected"))
-        elif "outcome" in decision_spec:
-            # Backward-compatible input alias: the retired field is no longer
-            # stored, only mapped to `selectedIn` edges.
-            requested_selection = _selected_ids(decision_spec.get("outcome"))
         try:
+            if "selected" in decision_spec:
+                requested_selection = _selected_ids(decision_spec.get("selected"))
+            elif "outcome" in decision_spec:
+                # Backward-compatible input alias: the retired field is no
+                # longer stored, only mapped to `selectedIn` edges.
+                requested_selection = _selected_ids(
+                    decision_spec.get("outcome"))
+            # Validate the lifecycle + selection combination BEFORE any write,
+            # through the door's own predicate (no second spelling of the table).
+            from tortoise.live import refuse_event_lifecycle_state
+            refuse_event_lifecycle_state(
+                extra, door="graph-scripts/decide.py", event_kind="decision",
+                selected_count=len(requested_selection or ()))
+            if (requested_selection
+                    and extra.get("status") in ("deprecated", "superseded")):
+                raise ValueError(
+                    f"Refused: decision {ctx!r} is {extra['status']!r} — it was "
+                    "called off or replaced, so it cannot select anything. "
+                    "WHAT TO DO: leave it ended without a selection, or declare "
+                    "status 'live' for a concluded decision.")
             decision_id, created = _decision_event(sdk, ctx, extra)
             if created:
                 print(f"  ✓ decision event {ctx} → {decision_id}")
@@ -446,10 +489,10 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                           + (f"; selected {stored_selection}"
                              if stored_selection else "") + ")")
                 else:
-                    # ⛔ THE REQUEST IS NOT THE RECORD. A decision is revised by
-                    # writing a NEW event, never by editing the old one, so this
-                    # run's selection did NOT apply and saying it did would be a
-                    # false report.
+                    # ⛔ THE REQUEST IS NOT THE RECORD. This run reuses the
+                    # existing decision and does not rewrite its selection, so
+                    # the requested selection did NOT apply and saying it did
+                    # would be a false report.
                     print(f"  ⚠ decision event {ctx} → {decision_id} REUSED: "
                           "the record keeps selected "
                           f"{stored_selection!r}; this run's requested "
@@ -485,16 +528,45 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         # decision gets them. A reused record keeps its stored selection.
         if created and requested_selection is not None:
             if requested_selection:
+                written = 0
                 for sel_id in requested_selection:
                     try:
-                        sdk.link_entities("selectedIn", sel_id, decision_id)
+                        res = sdk.link_entities(
+                            "selectedIn", sel_id, decision_id)
+                        if not isinstance(res, dict) or res.get("created") is False:
+                            raise ValueError(
+                                f"Refused: selection {sel_id!r} was NOT written "
+                                f"to decision {decision_id!r} (the selectedIn "
+                                "edge was not created)")
                     except ValueError as e:
                         print(f"  ✗ selection {ctx} → {sel_id}: {e}")
                         raise
                     except Exception as e:
                         print(f"  ⚠ selection {ctx} → {sel_id}: {e}")
-                print(f"  ✓ selection: {len(requested_selection)} option(s) "
-                      "selected on the decision")
+                        continue
+                    written += 1
+                    concluded = res.get("concluded")
+                    if isinstance(concluded, dict):
+                        print(f"  ✓ selection concluded the decision at "
+                              f"{concluded.get('endedAt')}"
+                              + (f" ({concluded.get('basis')})"
+                                 if concluded.get("basis") else ""))
+                    added = res.get("added_to_menu")
+                    if isinstance(added, dict):
+                        print("  ✓ selection also added the menu edge for "
+                              f"{sel_id}")
+                    close = res.get("close_readings")
+                    if (isinstance(close, dict)
+                            and close.get("written") is None
+                            and close.get("error")):
+                        print(f"  ⚠ close readings {ctx}: {close['error']}")
+                if written == len(requested_selection):
+                    print(f"  ✓ selection: {written} option(s) selected on the "
+                          "decision")
+                else:
+                    print(f"  ⚠ selection: {written} of "
+                          f"{len(requested_selection)} selection edge(s) "
+                          "written — the rest were NOT applied")
             else:
                 print("  ✓ selection: none (zero selectedIn edges)")
         if option_ids:
