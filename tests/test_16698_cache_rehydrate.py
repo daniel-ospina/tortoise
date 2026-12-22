@@ -1235,12 +1235,20 @@ def test_tier_filter_python_defense_in_depth_refuses_record_only_rows():
         sdk.close()
 
 
-def test_hydrate_omits_embedding_when_record_vector_leg_explicitly_armed(monkeypatch):
-    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_LEG", "1")
+def test_hydrate_omits_embedding_and_verbatim_when_mirror_not_required(monkeypatch):
+    from tortoise import record_vector
+
+    seen_calls: list[tuple[str, tuple[str, str] | None]] = []
+
+    def _fake_mirror(entity_type, *, scope=None, **_kwargs):
+        seen_calls.append((entity_type, scope))
+        return False
+
+    monkeypatch.setattr(record_vector, "mirror_required", _fake_mirror)
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384
-        subj_key, obj_key = "s-vec-13629", "o-vec-13629"
+        subj_key, pt_key = "s-vec-13629", "p-vec-13629"
         record = _FakeRecord(
             rows={
                 ("Subject", subj_key): {
@@ -1249,34 +1257,37 @@ def test_hydrate_omits_embedding_when_record_vector_leg_explicitly_armed(monkeyp
                     "embedding": vec,
                     "props": {},
                 },
-                ("Object", obj_key): {
-                    "id": obj_key,
-                    "name": "Tortoise",
-                    "embedding": vec,
-                    "props": {},
-                },
+                ("Point", pt_key): _point_row(
+                    pt_key, "verbatim point",
+                    embedding=vec,
+                    embedding_verbatim=True,
+                ),
             },
-            relations=[_relation("Subject", subj_key, "Object", obj_key, "related")],
+            relations=[_relation("Subject", subj_key, "Point", pt_key, "related")],
         )
         _install_record(monkeypatch, record)
         res = cache_rehydrate.hydrate_node_closure(
             sdk._get_proj(), org_id="org1", graph_id="g1",
             label="Subject", key=subj_key)
         assert res.hydrated is True
+        assert ("subject", ("org1", "g1")) in seen_calls
+        assert ("point", ("org1", "g1")) in seen_calls
         rows = sdk._get_proj().g._query(
-            "MATCH (n) WHERE n.id IN ['s-vec-13629', 'o-vec-13629'] "
-            "RETURN n.id, n.embedding"
+            "MATCH (n) WHERE n.id IN ['s-vec-13629', 'p-vec-13629'] "
+            "RETURN n.id, n.embedding, n.embedding_verbatim"
         ).result_set
-        by_id = {row[0]: row[1] for row in rows}
-        assert set(by_id) == {subj_key, obj_key}
-        assert by_id[subj_key] is None
-        assert by_id[obj_key] is None
+        by_id = {row[0]: (row[1], row[2]) for row in rows}
+        assert set(by_id) == {subj_key, pt_key}
+        assert by_id[subj_key] == (None, None)
+        assert by_id[pt_key] == (None, None)
     finally:
         sdk.close()
 
 
-def test_hydrate_preserves_embedding_when_record_vector_leg_not_explicit(monkeypatch):
-    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_LEG", "0")
+def test_hydrate_preserves_embedding_when_mirror_required_or_unmeasured(monkeypatch):
+    from tortoise import record_vector
+
+    monkeypatch.setattr(record_vector, "mirror_required", lambda *_a, **_kw: True)
     sdk = _fresh_sdk()
     try:
         vec = [0.25] * 384

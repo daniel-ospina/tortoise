@@ -726,19 +726,41 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
 
     try:
         from .cache_projection import RecordNode
-        from .record_vector import arm_is_explicit
+        from .record_vector import mirror_required
+        from .stored_form import VERBATIM_MARKER
 
-        if arm_is_explicit():
-            written_nodes = [
-                RecordNode(
-                    label=n.label,
-                    key=n.key,
-                    props={k: v for k, v in n.props.items() if k != "embedding"},
-                )
-                if "embedding" in n.props
-                else n
-                for n in written_nodes
-            ]
+        # Omit redundant graph vectors only when the measured per-label coverage
+        # gate proves the record holds them (#13610 option 2 / #13971 — never on
+        # a bare deployment flag, and unknown => keep). Drop the verbatim marker
+        # alongside `embedding` and preserve `dropped_vectors` so `node_statement`
+        # never writes `embedding_verbatim: true` without a vector (#11747).
+        mirror_cache: dict[str, bool] = {}
+        pruned_nodes = []
+        for n in written_nodes:
+            if "embedding" in n.props:
+                lbl_key = n.label.lower()
+                if lbl_key not in mirror_cache:
+                    mirror_cache[lbl_key] = mirror_required(
+                        lbl_key, scope=(org_id, graph_id))
+                if not mirror_cache[lbl_key]:
+                    dropped = dict(n.dropped_vectors)
+                    dropped["embedding"] = (
+                        "record holds verified coverage (mirror_required=False)"
+                    )
+                    pruned_nodes.append(
+                        RecordNode(
+                            label=n.label,
+                            key=n.key,
+                            props={
+                                k: v for k, v in n.props.items()
+                                if k not in ("embedding", VERBATIM_MARKER)
+                            },
+                            dropped_vectors=dropped,
+                        )
+                    )
+                    continue
+            pruned_nodes.append(n)
+        written_nodes = pruned_nodes
         plan = record_plan(written_nodes, filtered_relations)
         graph = getattr(proj, "g", None)
         if graph is None:
