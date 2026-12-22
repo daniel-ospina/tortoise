@@ -7694,7 +7694,8 @@ def _cmd_install_antigravity(args) -> int:
         "MCP tools: use call_mcp_tool with ServerName \"tortoise\"). If the "
         "first connection opens Tortoise's sign-in page, sign in, pick the "
         "Organization you are onboarding, then Authorize. View MCP servers in "
-        "Antigravity App via Customizations → Installed → MCP Servers (or "
+        "Antigravity App via Plugins → Installed → MCP Servers (labeled "
+        "Customizations in earlier releases; or "
         "… → MCP Servers in IDE, /mcp and /hooks in CLI).")
     if scope == "workspace":
         scope_note = (

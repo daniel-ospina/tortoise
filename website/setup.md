@@ -43,7 +43,7 @@ Or in Antigravity CLI:
 agy mcp add --type http tortoise https://api.premiselabs.co/mcp
 ```
 
-Then ask the user to restart Antigravity (or start a new conversation) and complete OAuth in **Customizations -> Installed -> MCP Servers -> Authenticate** (or `/mcp` in Antigravity CLI): sign in to Tortoise, pick their Organization, and click **Authorize** (Antigravity may prompt to paste the authorization code back into Antigravity).
+Then ask the user to restart Antigravity (or start a new conversation) and complete OAuth in **Plugins -> Installed -> MCP Servers -> Authenticate** (labeled **Customizations** in earlier releases; switch **Settings -> General -> Interface Layout** to **Software Engineering** if MCP Servers is hidden) (or `/mcp` in Antigravity CLI): sign in to Tortoise, pick their Organization, and click **Authorize** (Antigravity may prompt to paste the authorization code back into Antigravity).
 
 Note: Antigravity lazy-loads MCP tools by default; invoke them via `call_mcp_tool` with `ServerName: "tortoise"`.
 

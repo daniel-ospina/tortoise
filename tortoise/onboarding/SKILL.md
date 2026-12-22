@@ -690,13 +690,15 @@ projects for the current OS user only; note that older Antigravity builds used
 **Where to find or edit MCP config in current Antigravity:**
 
 - **Global config file (all surfaces — App, IDE, CLI):** `~/.gemini/config/mcp_config.json`
-- **Workspace config file:** `<workspace>/.agents/mcp_config.json` — Antigravity's customization-discovery page defines the two scopes (`.agents/` and `~/.gemini/config/`) with the same layout, `mcp_config.json` under either; the MCP page names the workspace file for the CLI and for the IDE. The App's Customizations UI and its built-in `agy-customizations` docs surface the global file plus plugin `plugins/<name>/mcp_config.json`, and neither says the App ignores a workspace file
-- **Antigravity App UI:** **Customizations → Installed → MCP Servers** (use **Copy Config File Path** in the section header; per-server **More actions (`⋮`)** offers restart, disable, and delete). A server that needs OAuth also shows **Authenticate**: choose it, complete the sign-in in the browser, then paste the authorization code into the **Enter authorization code** field. Tokens are stored under `~/.gemini/antigravity/mcp_oauth_tokens.json`, refreshed automatically, and invalid ones are removed, so a dropped connection is repaired by authenticating the existing entry again.
+- **Workspace config file:** `<workspace>/.agents/mcp_config.json` — Antigravity's customization-discovery page defines the two scopes (`.agents/` and `~/.gemini/config/`) with the same layout, `mcp_config.json` under either; the MCP page names the workspace file for the CLI and for the IDE. The App's Plugins UI (labeled Customizations in earlier 2.x releases) and its built-in `agy-customizations` docs surface the global file plus plugin `plugins/<name>/mcp_config.json`, and neither says the App ignores a workspace file
+- **Antigravity App UI:** **Plugins → Installed → MCP Servers** (labeled **Customizations** in earlier 2.x releases; under the **Knowledge Work** layout, **Installed** shows **Plugins** only, so switch **Settings → General → Interface Layout** to **Software Engineering** to see **MCP Servers**) (use **Copy Config File Path** in the section header; per-server **More actions (`⋮`)** offers restart, disable, and delete). A server that needs OAuth also shows **Authenticate**: choose it, complete the sign-in in the browser, then paste the authorization code into the **Enter authorization code** field. Tokens are stored under `~/.gemini/antigravity/mcp_oauth_tokens.json`, refreshed automatically, and invalid ones are removed, so a dropped connection is repaired by authenticating the existing entry again.
 - **Antigravity IDE UI:** **`…`** (top of agent side panel) → **MCP Servers → Manage MCP Servers → View raw config**
 - **Antigravity CLI:** `/mcp` (interactive MCP manager) or `agy mcp add --type http tortoise https://api.premiselabs.co/mcp`
 
 > **Sources for the block above:** `antigravity.google/docs/mcp` documents it —
-> the App paths (**Customizations → Installed → MCP Servers**, **Copy Config File
+> the App paths (**Plugins → Installed → MCP Servers**, labeled **Customizations**
+> in earlier 2.x releases, the **Software Engineering** interface layout that
+> shows **MCP Servers**, **Copy Config File
 > Path**, per-server **More actions (⋮)**), the IDE path (**… → MCP Servers →
 > Manage MCP Servers → View raw config**), the CLI (`/mcp`, and
 > `agy mcp add [flags] <name> <commandOrUrl>` with `-t/--type stdio|http`), the
@@ -763,7 +765,9 @@ hook of that name is left exactly as it was, and our handlers are appended
 beside it. Then **restart Antigravity (or open a new conversation)** — hooks and
 MCP entries are read at conversation start. In Antigravity CLI you can inspect
 loaded hooks with `/hooks` and MCP servers with `/mcp`; in Antigravity App use
-**Customizations → Installed → MCP Servers**. MCP tools are lazy-loaded by
+**Plugins → Installed → MCP Servers** (labeled **Customizations** in earlier 2.x
+releases; if **MCP Servers** is hidden, switch **Settings → General → Interface
+Layout** to **Software Engineering**). MCP tools are lazy-loaded by
 default: call them through `call_mcp_tool` with `ServerName "tortoise"`, or read
 their cached schemas under `<app_data_dir>/mcp/tortoise/` —
 `~/.gemini/antigravity/mcp/tortoise/` in the App **and the IDE**, and

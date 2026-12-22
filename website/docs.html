@@ -302,7 +302,7 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
     }
   }
 }</code></pre>
-      <p>Restart Antigravity (or start a new conversation) and complete OAuth in <strong>Customizations → Installed → MCP Servers → Authenticate</strong> (or <code>/mcp</code> in the CLI). Antigravity lazy-loads MCP tools by default; invoke them via <code>call_mcp_tool</code> with <code>ServerName: "tortoise"</code>.</p>
+      <p>Restart Antigravity (or start a new conversation) and complete OAuth in <strong>Plugins → Installed → MCP Servers → Authenticate</strong> (labeled <strong>Customizations</strong> in earlier releases; switch <strong>Settings → General → Interface Layout</strong> to <strong>Software Engineering</strong> if MCP Servers is hidden) (or <code>/mcp</code> in the CLI). Antigravity lazy-loads MCP tools by default; invoke them via <code>call_mcp_tool</code> with <code>ServerName: "tortoise"</code>.</p>
 
       <h4>Claude Desktop</h4>
       <p>Claude Desktop connects key-less over <strong>OAuth 2.1</strong> — no API key to copy or paste. Open <strong>Settings → Connectors → Add custom connector</strong>, name it <code>Tortoise</code>, enter Server URL <code>https://api.premiselabs.co/mcp</code>, leave request headers empty, sign in to Tortoise, pick your Organization, and click <strong>Authorize</strong>. Do <em>not</em> put a remote HTTP server in <code>claude_desktop_config.json</code> (that file accepts local stdio servers only).</p>

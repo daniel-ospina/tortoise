@@ -295,7 +295,7 @@
         },
         {
           "label": "leaf='antigravity'",
-          "text": "This connection signs in with OAuth, so no API key is created or stored. If Antigravity marks the server as needing authentication, choose Authenticate in Customizations → Installed → MCP Servers (or /mcp in the Antigravity CLI), sign in to Tortoise, pick your Organization, then Authorize. Antigravity may ask you to paste the authorization code back into Antigravity. To disconnect, remove the tortoise entry from that file.",
+          "text": "This connection signs in with OAuth, so no API key is created or stored. If Antigravity marks the server as needing authentication, choose Authenticate in Plugins → Installed → MCP Servers (labeled Customizations in earlier releases; switch Settings → General → Interface Layout to Software Engineering if MCP Servers is hidden, or run /mcp in the Antigravity CLI), sign in to Tortoise, pick your Organization, then Authorize. Antigravity may ask you to paste the authorization code back into Antigravity. To disconnect, remove the tortoise entry from that file.",
           "tags": []
         }
       ]
