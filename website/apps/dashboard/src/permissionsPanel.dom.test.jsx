@@ -1,0 +1,258 @@
+import React from 'react'
+import { afterEach, expect, test, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { PermissionsPanel } from './PermissionsPanel.jsx'
+import './index.css'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const graphs = [{ graph_id: 'g_docs', kind: 'default', name: 'Docs' }, { graph_id: 'g_two', name: 'Second' }]
+const endpoint = {
+  key_id: 'key1', label: 'Product API', public_slug: 'product', graph_id: 'g_docs',
+  allowed_scope_ids: ['docs'], query_url: 'https://api.premiselabs.co/v1/public/product/query',
+}
+const config = {
+  org_id: 'org', entitled: true, tier: 'team', enabled: true, mode: 'shadow', default_space_id: 'team',
+  unscoped_item_count: 12, pending_quarantine_count: 1,
+  spaces: [
+    { scope_id: 'docs', name: 'Public docs', preset: 'org_open', is_public_queryable: true, item_count: 42 },
+    { scope_id: 'team', name: 'Internal', preset: 'team_scoped', is_public_queryable: false, item_count: 8 },
+  ],
+  grants: [
+    { grant_id: 'abc', principal_id: 'member-a', scope_id: 'team', grant_kind: 'owner', status: 'active' },
+    { grant_id: 'old', principal_id: 'former', scope_id: 'team', grant_kind: 'owner', status: 'revoked' },
+  ],
+  public_endpoints: [endpoint, { ...endpoint, key_id: 'old', label: 'Old API', revoked_at: '2026-01-01' }],
+}
+const root = '/v1/permissions/'
+const byLabel = label => screen.getByLabelText(label)
+const button = name => screen.getByRole('button', { name })
+const click = name => fireEvent.click(button(name))
+const change = (label, value) => fireEvent.change(byLabel(label), { target: { value } })
+const settle = () => waitFor(() => expect(button('Save settings').matches(':disabled')).toBe(false))
+
+async function mount(respond, props = {}) {
+  const api = vi.fn(async (path, options = {}) => {
+    if (!path.startsWith(root)) throw Error('Unexpected path ' + path)
+    const route = path.slice(root.length)
+    const body = options.body && JSON.parse(options.body)
+    if (route.startsWith('config?')) return { ...config }
+    return respond?.(route, body, options.method)
+  })
+  render(<PermissionsPanel api={api} graphs={graphs} orgId="org" {...props} />)
+  await screen.findByText('Product API')
+  return api
+}
+
+test.each([{ status: 404 }, { status: 501 }, { status: 503, upstreamStatus: 501 }])(
+  'unsupported config %j leaves no controls or banner', async failure => {
+    const api = vi.fn().mockRejectedValue(failure)
+    const { container } = render(<PermissionsPanel api={api} />)
+    await act(async () => { await api.mock.results[0].value.catch(() => {}) })
+    expect(container.childElementCount).toBe(0)
+    expect(api).toHaveBeenCalledExactlyOnceWith(root + 'config', expect.anything())
+  })
+
+test('Builder gets only an upgrade link and no follow-up requests', async () => {
+  const api = vi.fn().mockResolvedValue({ ...config, entitled: false, tier: 'pro' })
+  const onBilling = vi.fn()
+  render(<PermissionsPanel api={api} onBilling={onBilling} />)
+  await screen.findByText(/Upgrade to Team or Enterprise/)
+  expect(screen.queryByRole('button')).toBeNull()
+  expect(screen.queryByRole('switch')).toBeNull()
+  expect(screen.queryByText('Product API')).toBeNull()
+  fireEvent.click(screen.getByRole('link', { name: /Billing/ }))
+  expect(onBilling).toHaveBeenCalledOnce()
+  expect(api).toHaveBeenCalledOnce()
+})
+
+test('an ordinary 503 has a retry and a different organization never gets controls', async () => {
+  const api = vi.fn().mockRejectedValueOnce(Object.assign(Error('Offline'), { status: 503 }))
+    .mockResolvedValue(config)
+  render(<PermissionsPanel api={api} orgId="different" />)
+  await screen.findByText(/Offline/)
+  click('Retry')
+  await screen.findByText(/another organization/)
+  expect(screen.queryByRole('switch')).toBeNull()
+  expect(screen.queryByText('Public docs')).toBeNull()
+})
+
+test('Team sees active records, a warning before enforcement, and a consistent mode and switch', async () => {
+  const api = await mount()
+  expect(screen.getByText('42 items')).toBeTruthy()
+  expect(screen.getByText('Org Open', { selector: '.badge' })).toBeTruthy()
+  expect(screen.getByText('member-a')).toBeTruthy()
+  expect(screen.queryByText('former')).toBeNull()
+  expect(screen.queryByText('Old API')).toBeNull()
+  expect(screen.getByText(endpoint.query_url)).toBeTruthy()
+  expect(byLabel('Rollout mode').value).toBe('shadow')
+  expect(screen.queryByRole('alert')).toBeNull()
+  change('Rollout mode', 'enforce')
+  expect(screen.getByRole('alert').textContent).toMatch(/Unscoped items are hidden in Enforce mode/)
+  change('Default space', 'docs')
+  click('Save settings')
+  await settle()
+  expect(api).toHaveBeenCalledWith(root + 'config', {
+    method: 'PUT', body: JSON.stringify({ enabled: true, mode: 'enforce', default_space_id: 'docs' }),
+  })
+  fireEvent.click(screen.getByRole('switch'))
+  expect(byLabel('Rollout mode').value).toBe('off')
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test('restricted spaces cannot be published, even after checking public on another preset', async () => {
+  const api = await mount()
+  change('Space ID', 'finance')
+  change('Space name', 'Finance')
+  change('Description', 'Invoices')
+  const check = () => screen.getByRole('checkbox', { name: 'Public API Safe' })
+  fireEvent.click(check())
+  change('Preset', 'restricted_exec_hr_finance')
+  expect(check().disabled).toBe(true)
+  expect(check().checked).toBe(false)
+  click('Create space')
+  await screen.findByText('Space created.')
+  expect(api).toHaveBeenCalledWith(root + 'spaces', { method: 'POST', body: JSON.stringify({
+    scope_id: 'finance', name: 'Finance', preset: 'restricted_exec_hr_finance',
+    description: 'Invoices', is_public_queryable: false,
+  }) })
+})
+
+test('backfill and explicit assignments use the selected graph and destination', async () => {
+  const api = await mount(route => {
+    if (route === 'backfill') return { assigned_count: 120, skipped_existing: 10 }
+    if (route.startsWith('items/scopes?')) return { items: [{ item_id: 'doc1', scope_id: 'docs' }] }
+  })
+  change('Graph', 'g_two')
+  await screen.findByText('Assign items · Second')
+  expect(api).toHaveBeenCalledWith(root + 'config?graph_id=g_two', expect.anything())
+  change('Destination space', 'team')
+  click('Backfill untagged items')
+  await screen.findByText(/Assigned 120 items. Skipped 10/)
+  expect(api).toHaveBeenCalledWith(root + 'backfill', {
+    method: 'POST', body: JSON.stringify({ graph_id: 'g_two', scope_id: 'team', overwrite: false }),
+  })
+  await settle()
+  fireEvent.click(screen.getByText('View and assign individual items'))
+  await screen.findByText('doc1')
+  change('Filter items', 'docs')
+  await screen.findByText('doc1')
+  expect(api).toHaveBeenCalledWith(root + 'items/scopes?graph_id=g_two&scope_id=docs&limit=100', expect.anything())
+  change('Item IDs, separated by commas', 'doc1, doc2')
+  click('Assign to destination')
+  await screen.findByText('Items assigned.')
+  expect(api).toHaveBeenCalledWith(root + 'items/scopes', {
+    method: 'POST', body: JSON.stringify({ graph_id: 'g_two', scope_id: 'team', item_ids: ['doc1', 'doc2'] }),
+  })
+})
+
+test('add temporary member access and confirm grant revocation', async () => {
+  const api = await mount(null, { members: [{ user_id: 'u1', email: 'member@example.org' }] })
+  change('Member', 'u1')
+  change('Grant space', 'team')
+  change('Access type', 'jit')
+  change('Expiry in hours (optional)', '3')
+  click('Grant access')
+  await settle()
+  expect(api).toHaveBeenCalledWith(root + 'grants', { method: 'POST', body: JSON.stringify({
+    principal_id: 'u1', scope_id: 'team', grant_kind: 'jit', ttl_seconds: 10800,
+  }) })
+  click(/Revoke access for member-a/)
+  click('Confirm revoke')
+  await screen.findByText('access for member-a to team removed.')
+  expect(api).toHaveBeenCalledWith(root + 'grants/abc', expect.objectContaining({ method: 'DELETE' }))
+})
+
+test('only public spaces can be published, key and shell example copy separately and are dismissible', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  const api = await mount(() => ({ api_key: 'tk_once', query_url: 'https://api.premiselabs.co/v1/public/news/query' }))
+  expect(screen.queryByRole('checkbox', { name: 'Internal' })).toBeNull()
+  expect(button('Create public endpoint').disabled).toBe(true)
+  change('Public slug', 'news')
+  change('Endpoint label', 'News')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByText('tk_once')
+  expect(api).toHaveBeenCalledWith(root + 'public-endpoints', { method: 'POST', body: JSON.stringify({
+    public_slug: 'news', label: 'News', graph_id: 'g_docs', allowed_scope_ids: ['docs'],
+  }) })
+  const curl = screen.getByText(/curl -X POST/).textContent
+  expect(curl).toContain('https://api.premiselabs.co/v1/public/news/query')
+  expect(curl).not.toContain('tk_once')
+  await act(async () => { click('Copy key'); click('Copy curl') })
+  expect(writeText.mock.calls).toEqual([['tk_once'], [curl]])
+  click('I’ve saved the key')
+  expect(screen.queryByText('tk_once')).toBeNull()
+})
+
+test('test queries stay on the permissions route and show the server’s scope verdict', async () => {
+  const api = await mount(() => ({ results: [{ text: 'A public result' }], count: 1, scope_enforced: true }))
+  const card = within(screen.getByRole('group', { name: 'product' }))
+  change('Test Public Query', 'What is new?')
+  fireEvent.click(card.getByRole('button', { name: 'Run' }))
+  await card.findByText('Scope enforced')
+  expect(card.getByText(/A public result/)).toBeTruthy()
+  expect(api).toHaveBeenCalledWith(root + 'public-endpoints/product/test',
+    { method: 'POST', body: JSON.stringify({ query: 'What is new?', limit: 5 }) })
+})
+
+test('a failed refresh keeps the one-time key copyable and blocks stale writes until retry', async () => {
+  const api = vi.fn().mockResolvedValueOnce(config)
+    .mockResolvedValueOnce({ api_key: 'tk_keep' })
+    .mockRejectedValueOnce(Error('Refresh failed'))
+    .mockResolvedValue(config)
+  render(<PermissionsPanel api={api} graphs={graphs} />)
+  await screen.findByText('Product API')
+  change('Public slug', 'new')
+  change('Endpoint label', 'New')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByText(/Refresh failed/)
+  expect(screen.getByText('tk_keep')).toBeTruthy()
+  expect(button('Copy key').matches(':disabled')).toBe(false)
+  expect(button('Save settings').matches(':disabled')).toBe(true)
+  click('Retry')
+  await settle()
+  expect(screen.getByText('tk_keep')).toBeTruthy()
+  click('I’ve saved the key')
+  change('Graph', 'g_two')
+  await screen.findByText('Assign items · Second')
+  expect(screen.queryByText('tk_keep')).toBeNull()
+})
+
+test('deletion can be cancelled and endpoint revocation uses the key ID', async () => {
+  const api = await mount()
+  click('Delete Internal')
+  click('Cancel')
+  expect(api).toHaveBeenCalledOnce()
+  click('Revoke product')
+  click('Confirm revoke')
+  await screen.findByText('product removed.')
+  expect(api).toHaveBeenCalledWith(root + 'public-endpoints/key1', expect.objectContaining({ method: 'DELETE' }))
+})
+
+test('approve pending writes and filter audit events', async () => {
+  let pending = true
+  const api = await mount(route => {
+    if (route === 'quarantine?status=pending') return { items: pending ? [{ id: 'q1', item_id: 'write1' }] : [] }
+    if (route === 'quarantine/q1/decision') pending = false
+    if (route.startsWith('audit?')) return { events: [{ event_type: 'policy_shadow_would_deny', reason: 'Missing access' }] }
+  })
+  fireEvent.click(screen.getByText(/Quarantine ·/))
+  await screen.findByText('write1')
+  click('Approve')
+  await screen.findByText('No pending writes.')
+  expect(api).toHaveBeenCalledWith(root + 'quarantine/q1/decision',
+    { method: 'POST', body: JSON.stringify({ decision: 'approve' }) })
+  fireEvent.click(screen.getByText('Audit log and shadow checks'))
+  await screen.findByText('Missing access')
+  for (const type of ['policy_shadow_would_deny', 'policy_denied']) {
+    change('Audit events', type)
+    await screen.findByText('Missing access')
+    expect(api).toHaveBeenCalledWith(root + 'audit?limit=50&event_type=' + type, expect.anything())
+  }
+})

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute } from './workspaceRoute.js'
 import { MapView } from './MapView.jsx'
+import { PermissionsPanel } from './PermissionsPanel.jsx'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
 // product.html's `labels` map is pinned by tests/test_website_static.py.
@@ -670,7 +671,7 @@ function SettingsTab(props) {
     // had (every per-graph affordance lived on the Graphs tab); the home needs
     // it for the graph selector. `packs` bundles the summary read + handlers so
     // the home renders ONE state and the App stays the single owner of it.
-    graphs, packs,
+    graphs, packs, permissions,
   } = props
   const settingsReposCount = displayedReposCount({
     reposLoaded: reposCount != null,
@@ -1176,6 +1177,7 @@ function SettingsTab(props) {
           </>
         )}
       </section>
+      <PermissionsPanel key={permissions.orgId} graphs={graphs} {...permissions} />
     </section>
   )
 }
@@ -3877,6 +3879,7 @@ function claimIntentInFlight() {
       if (coded && typeof coded.org_id === 'string') err.orgId = coded.org_id
       throw err
     }
+    if (res.status === 204) return null
     return res.json()
   }
 
@@ -13373,6 +13376,11 @@ function claimIntentInFlight() {
             // #2728: the Configured-packs home (home 5). `graphs` is the prop
             // this tab never carried — the graph selector needs it.
             graphs={graphs}
+            permissions={{
+              api, orgId: currentOrgId || team.org_id || team.id,
+              members: membersStatus === 'ok' ? members : [],
+              onBilling: () => goTab('billing'),
+            }}
             packs={{
               graphId: packsHomeGraphId,
               // 'idle' has not started yet; render it as loading so the home

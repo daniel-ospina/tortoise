@@ -1,0 +1,518 @@
+import React, { useEffect, useEffectEvent, useState } from 'react'
+import { graphLabel, selectorGraphs } from './packs.js'
+import { revealablePlaintext } from './sessionKey.js'
+
+const ROOT = '/v1/permissions/'
+const RESTRICTED = 'restricted_exec_hr_finance'
+const presets = { org_open: 'Org Open', team_scoped: 'Team Scoped', [RESTRICTED]: 'Restricted' }
+const kinds = { owner: 'Owner', steward: 'Steward', preset: 'Preset', jit: 'Temporary (JIT)' }
+
+function params(values) {
+  const query = new URLSearchParams()
+  for (const [name, value] of Object.entries(values)) {
+    if (value) query.set(name, value)
+  }
+  return query.size ? `?${query}` : ''
+}
+
+// The dashboard's api function is recreated on render. Only a change of
+// resource or an explicit refresh should repeat a read.
+function useRead(api, path, version = 0) {
+  const [result, setResult] = useState({})
+  const [attempt, setAttempt] = useState(0)
+  const read = useEffectEvent((signal) => api(ROOT + path, { signal }))
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    read(signal).then(data => {
+      if (!signal.aborted) setResult({ path, version, attempt, data })
+    }).catch(error => {
+      if (!signal.aborted) setResult(prev => ({
+        path, version, attempt, error, data: prev.path === path ? prev.data : undefined,
+      }))
+    })
+    return () => controller.abort()
+  }, [path, version, attempt])
+  const loading = result.path !== path || result.version !== version || result.attempt !== attempt
+  return {
+    loading, data: result.path === path ? result.data : undefined,
+    error: loading ? null : result.error, retry: () => setAttempt(n => n + 1),
+  }
+}
+
+function ReadStatus({ loading, error, retry }) {
+  if (loading) return <p role="status" className="dim">Loading…</p>
+  if (error) return <p role="alert" className="error">
+    Couldn’t load the latest data. {error.message}{' '}
+    <button type="button" className="ghost small" onClick={retry}>Retry</button>
+  </p>
+}
+
+function SpacePicker({ spaces, label, empty = 'Choose a space', ...props }) {
+  return <label>{label}
+    <select {...props}>
+      <option value="">{empty}</option>
+      {spaces.map(s => <option value={s.scope_id} key={s.scope_id}>{s.name}</option>)}
+    </select>
+  </label>
+}
+
+function Rollout({ config, mutate }) {
+  const [mode, setMode] = useState(config.enabled ? config.mode : 'off')
+  const [space, setSpace] = useState(config.default_space_id || '')
+  const enabled = mode !== 'off'
+  const count = config.unscoped_item_count
+  return <form className="card" onSubmit={e => {
+    e.preventDefault()
+    mutate('config', { enabled, mode, default_space_id: space || null }, 'Settings saved.', 'PUT')
+  }}>
+    <div className="perm-line">
+      <h4>Access rules</h4>
+      <label className="perm-check">
+        <input type="checkbox" role="switch" aria-label="Enable permissions" checked={enabled}
+          onChange={e => setMode(e.target.checked ? 'shadow' : 'off')} />
+        {enabled ? 'On' : 'Off'}
+      </label>
+      <label>Rollout mode
+        <select value={mode} onChange={e => setMode(e.target.value)}>
+          <option value="off">Off</option>
+          <option value="shadow">Shadow — audit only</option>
+          <option value="enforce">Enforce — active</option>
+        </select>
+      </label>
+      <SpacePicker label="Default space" spaces={config.spaces ?? []} empty="No default"
+        value={space} onChange={e => setSpace(e.target.value)} />
+      <button>Save settings</button>
+    </div>
+    {mode === 'enforce' && count > 0 && <p className="perm-warning" role="alert">
+      Unscoped items are hidden in Enforce mode — backfill untagged items first. ({count} untagged)
+    </p>}
+    {mode === 'shadow' && <p className="dim">See which requests would be blocked in the audit log before you enforce the rules.</p>}
+  </form>
+}
+
+function Remove({ path, name, mutate, action = 'Revoke', onRemoved }) {
+  const [confirm, setConfirm] = useState(false)
+  return confirm ? <div className="perm-line">
+    <span>{action} {name}?</span>
+    <button type="button" className="ghost small" onClick={() => setConfirm(false)}>Cancel</button>
+    <button type="button" className="small" onClick={async () => {
+      if (await mutate(path, undefined, `${name} removed.`, 'DELETE')) {
+        setConfirm(false)
+        onRemoved?.()
+      }
+    }}>Confirm {action.toLowerCase()}</button>
+  </div> : <button type="button" className="ghost small" aria-label={`${action} ${name}`}
+    onClick={() => setConfirm(true)}>{action}</button>
+}
+
+function Spaces({ spaces, mutate }) {
+  const [preset, setPreset] = useState('team_scoped')
+  async function create(e) {
+    e.preventDefault()
+    const form = e.currentTarget
+    const data = new FormData(form)
+    if (await mutate('spaces', {
+      scope_id: data.get('id').trim(), name: data.get('name').trim(), preset,
+      description: data.get('description').trim(),
+      is_public_queryable: preset !== RESTRICTED && data.has('public'),
+    }, 'Space created.')) {
+      form.reset()
+      setPreset('team_scoped')
+    }
+  }
+
+  return <div className="card">
+    <h4>Spaces</h4>
+    {spaces.length === 0 && <p className="dim">Create a space to group items with the same access rules.</p>}
+    {spaces.map(s => <div key={s.scope_id} className="perm-row">
+      <div>
+        <strong>{s.name}</strong> <code>{s.scope_id}</code>
+        <span className="badge">{presets[s.preset] || s.preset}</span>
+        {s.is_public_queryable === true && <span className="badge perm-safe">Public API Safe</span>}
+        <p className="dim">{s.description}</p>
+      </div>
+      <span>{s.item_count} {s.item_count === 1 ? 'item' : 'items'}</span>
+      <Remove action="Delete" path={`spaces/${encodeURIComponent(s.scope_id)}`} name={s.name} mutate={mutate} />
+    </div>)}
+    <form className="perm-line" onSubmit={create}>
+      <label>Space name<input required name="name" /></label>
+      <label>Space ID<input required name="id" placeholder="product_docs" pattern="[a-zA-Z0-9_\-]+" /></label>
+      <label>Preset<select value={preset} onChange={e => setPreset(e.target.value)}>
+        {Object.entries(presets).map(([id, name]) => <option value={id} key={id}>{name}</option>)}
+      </select></label>
+      <label>Description<input name="description" /></label>
+      <label className="perm-check"><input key={preset} name="public" type="checkbox" disabled={preset === RESTRICTED} />
+        Public API Safe</label>
+      <button>Create space</button>
+    </form>
+  </div>
+}
+
+function ItemList({ api, spaces, graphId, version }) {
+  const [filter, setFilter] = useState('')
+  const request = useRead(api, 'items/scopes' + params({ graph_id: graphId, scope_id: filter, limit: 100 }), version)
+  const items = request.data?.items ?? request.data
+  return <>
+    <SpacePicker label="Filter items" spaces={spaces} empty="All spaces" value={filter}
+      onChange={e => setFilter(e.target.value)} />
+    <ReadStatus {...request} />
+    {!request.loading && !request.error && (Array.isArray(items)
+      ? (items.length ? items.map(item => <p key={item.item_id}><code>{item.item_id}</code> {item.scope_id || 'Untagged'}</p>)
+        : <p>No items found.</p>) : <p role="alert">Couldn’t read the item list.</p>)}
+  </>
+}
+
+function Assignment({ api, spaces, graphId, version, mutate, graphName }) {
+  const [space, setSpace] = useState('')
+  const [open, setOpen] = useState(false)
+  const target = spaces.find(s => s.scope_id === space)
+  const body = { graph_id: graphId, scope_id: space }
+  return <div className="card">
+    <h4>Assign items · {graphName}</h4>
+    <p className="dim">Backfill assigns only untagged items. Existing assignments stay in place.</p>
+    <div className="perm-line">
+      <SpacePicker label="Destination space" spaces={spaces} value={target ? space : ''}
+        onChange={e => setSpace(e.target.value)} />
+      <button type="button" disabled={!target} onClick={() => mutate('backfill', { ...body, overwrite: false },
+        result => `Assigned ${result.assigned_count} items. Skipped ${result.skipped_existing} already assigned.`
+      )}>Backfill untagged items</button>
+    </div>
+    {target?.is_public_queryable && <p className="perm-warning">Public endpoints can read items assigned to this space. Check that they contain no sensitive information.</p>}
+    <details onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary>View and assign individual items</summary>
+      {open && <>
+        <form className="perm-line" onSubmit={async e => {
+          e.preventDefault()
+          const form = e.currentTarget
+          const ids = new FormData(form).get('ids').split(/[,\s]+/).filter(Boolean)
+          if (ids.length && await mutate('items/scopes', { ...body, item_ids: ids }, 'Items assigned.')) form.reset()
+        }}>
+          <label>Item IDs, separated by commas<input name="ids" required /></label>
+          <button disabled={!target}>Assign to destination</button>
+        </form>
+        <ItemList api={api} spaces={spaces} graphId={graphId} version={version} />
+      </>}
+    </details>
+  </div>
+}
+
+function Grants({ spaces, grants, members, mutate }) {
+  const [kind, setKind] = useState('preset')
+  const people = members.filter(m => m.user_id && m.status !== 'invited')
+  const active = grants.filter(g => g.status === 'active')
+  async function add(e) {
+    e.preventDefault()
+    const form = e.currentTarget
+    const data = new FormData(form)
+    const hours = data.get('hours')
+    if (await mutate('grants', {
+      principal_id: data.get('person').trim(), scope_id: data.get('space'),
+      grant_kind: kind, ttl_seconds: hours ? Number(hours) * 3600 : null,
+    }, 'Access granted.')) {
+      form.reset()
+      setKind('preset')
+    }
+  }
+
+  return <div className="card">
+    <h4>Access grants</h4>
+    {!active.length && <p className="dim">No active grants.</p>}
+    {active.map(g => <div className="perm-row" key={g.grant_id}>
+      <div><code>{g.principal_id}</code> · {g.scope_id} <span className="badge">{kinds[g.grant_kind] || g.grant_kind}</span>
+        <p className="dim">{g.expires_at ? `Expires ${new Date(g.expires_at).toLocaleString()}` : 'No expiry'}</p>
+      </div>
+      <Remove path={`grants/${encodeURIComponent(g.grant_id)}`} name={`access for ${g.principal_id} to ${g.scope_id}`} mutate={mutate} />
+    </div>)}
+    <form className="perm-line" onSubmit={add}>
+      {people.length ? <label>Member<select name="person" required defaultValue="">
+        <option value="">Choose a member</option>
+        {people.map(m => <option key={m.user_id} value={m.user_id}>{m.email || m.user_id}</option>)}
+      </select></label> : <label>Member ID<input required name="person" placeholder="User UUID" /></label>}
+      <SpacePicker label="Grant space" spaces={spaces} name="space" required />
+      <label>Access type<select value={kind} onChange={e => setKind(e.target.value)}>
+        {Object.entries(kinds).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+      </select></label>
+      {kind === 'jit' && <label>Expiry in hours (optional)<input name="hours" type="number" min="1" /></label>}
+      <button>Grant access</button>
+    </form>
+  </div>
+}
+
+function Copy({ label, text }) {
+  const [message, setMessage] = useState('')
+  return <div className="perm-line">
+    <button className="ghost small" type="button" onClick={async () => {
+      try {
+        await navigator.clipboard.writeText(text)
+        setMessage('Copied')
+      } catch {
+        setMessage('Copy failed. Select the text and copy it manually.')
+      }
+    }}>{label}</button>
+    <span role="status">{message}</span>
+  </div>
+}
+
+function KeyReveal({ issued, dismiss }) {
+  // Keep credentials out of command history and only use the documented
+  // public host in a command a user may paste into their shell.
+  const url = `https://api.premiselabs.co/v1/public/${encodeURIComponent(issued.slug)}/query`
+  const curl = [
+    `curl -X POST '${url}'`,
+    '  -H "Authorization: Bearer $PUBLIC_API_KEY"',
+    "  -H 'Content-Type: application/json'",
+    `  -d '{"query":"What is new?","limit":5}'`,
+  ].join(' \\' + '\n')
+  return <div className="perm-key">
+    <strong>Save your read-only key now. It’s shown only once.</strong>
+    <pre>{issued.api_key}</pre>
+    <Copy text={issued.api_key} label="Copy key" />
+    <p>Set PUBLIC_API_KEY to this key in your shell, then run this example.</p>
+    <pre>{curl}</pre>
+    <div className="perm-line">
+      <Copy text={curl} label="Copy curl" />
+      <button type="button" className="small" onClick={dismiss}>I’ve saved the key</button>
+    </div>
+  </div>
+}
+
+function TestQuery({ api, slug }) {
+  const [query, setQuery] = useState('')
+  const [pending, setPending] = useState(false)
+  const [result, setResult] = useState(null)
+  const [error, setError] = useState('')
+  async function run(e) {
+    e.preventDefault()
+    if (pending || !query.trim()) return
+    setPending(true)
+    setResult(null)
+    setError('')
+    try {
+      const data = await api(`${ROOT}public-endpoints/${encodeURIComponent(slug)}/test`, {
+        method: 'POST', body: JSON.stringify({ query: query.trim(), limit: 5 }),
+      })
+      setResult(data)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return <>
+    <form className="perm-line" onSubmit={run}>
+      <label>Test Public Query<input value={query} disabled={pending} required onChange={e => {
+        setQuery(e.target.value)
+        setResult(null)
+        setError('')
+      }} /></label>
+      <button disabled={!query.trim() || pending}>{pending ? 'Running…' : 'Run'}</button>
+    </form>
+    {error && <p role="alert" className="error">{error}</p>}
+    {result && <div role="status">
+      {result.count} {result.count === 1 ? 'result' : 'results'}
+      {result.scope_enforced === true
+        ? <span className="badge perm-safe">Scope enforced</span>
+        : <span className="badge perm-warning">Scope enforcement unconfirmed</span>}
+      <pre>{JSON.stringify(result.results, null, 2)}</pre>
+    </div>}
+  </>
+}
+
+function PublicApi({ api, endpoints, spaces, graphId, graphName, mutate, issued, setIssued }) {
+  const safe = spaces.filter(s => s.is_public_queryable === true && s.preset !== RESTRICTED)
+  const active = endpoints.filter(ep => !ep.revoked_at)
+  const [selected, setSelected] = useState([])
+  const allowed = safe.map(s => s.scope_id).filter(id => selected.includes(id))
+  async function create(e) {
+    e.preventDefault()
+    const form = e.currentTarget
+    const data = new FormData(form)
+    const slug = data.get('slug').trim()
+    if (!allowed.length || issued) return
+    if (await mutate('public-endpoints', {
+      public_slug: slug, label: data.get('label').trim(), graph_id: graphId, allowed_scope_ids: allowed,
+    }, result => {
+      const key = revealablePlaintext(result?.api_key)
+      if (!key) return 'No key was returned. Check the endpoint list before trying again.'
+      setIssued({ api_key: key, slug })
+      return 'Endpoint created. Save the key below.'
+    })) {
+      form.reset()
+      setSelected([])
+    }
+  }
+
+  return <div className="card">
+    <h4>Public product API</h4>
+    <p className="dim">Anyone with a key can search the selected spaces. Share only non-sensitive product information.</p>
+    {!active.length && <p>No active endpoints.</p>}
+    {active.map(ep => <div key={ep.key_id} className="perm-endpoint" role="group" aria-label={ep.public_slug}>
+      <div className="perm-row">
+        <div>
+          <strong>{ep.label}</strong> <code>{ep.public_slug}</code>
+          <p className="dim">{ep.graph_id || 'Default graph'} · {ep.allowed_scope_ids.join(', ')}</p>
+          <code>{ep.query_url}</code>
+        </div>
+        <Remove name={ep.public_slug} path={`public-endpoints/${encodeURIComponent(ep.key_id)}`} mutate={mutate}
+          onRemoved={() => { if (issued?.slug === ep.public_slug) setIssued(null) }} />
+      </div>
+      <TestQuery api={api} slug={ep.public_slug} />
+    </div>)}
+    {!safe.length ? <p className="dim">Create a Public API Safe space to publish an endpoint.</p> :
+      <form onSubmit={create}>
+        <fieldset>
+          <legend>Spaces to publish · {graphName}</legend>
+          <div className="perm-line">
+            {safe.map(s => <label key={s.scope_id} className="perm-check">
+              <input type="checkbox" checked={allowed.includes(s.scope_id)} onChange={e =>
+                setSelected(e.target.checked ? [...allowed, s.scope_id] : allowed.filter(id => id !== s.scope_id))} />
+              {s.name}
+            </label>)}
+          </div>
+        </fieldset>
+        <div className="perm-line">
+          <label>Public slug<input required name="slug" pattern="[a-zA-Z0-9_\-]+" placeholder="product" /></label>
+          <label>Endpoint label<input required name="label" /></label>
+          <button disabled={!allowed.length || !!issued}>Create public endpoint</button>
+        </div>
+      </form>}
+  </div>
+}
+
+const auditTypes = {
+  policy_shadow_would_deny: 'Would be blocked in Enforce mode',
+  policy_denied: 'Blocked by policy',
+}
+
+function Activity({ api, version, mutate, audit }) {
+  const [filter, setFilter] = useState('')
+  const request = useRead(api, audit
+    ? 'audit' + params({ limit: 50, event_type: filter })
+    : 'quarantine?status=pending', version)
+  const rows = audit ? request.data?.events : request.data?.items
+  return <>
+    {audit && <label>Audit events<select value={filter} onChange={e => setFilter(e.target.value)}>
+      <option value="">All events</option>
+      {Object.entries(auditTypes).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+    </select></label>}
+    <ReadStatus {...request} />
+    {!request.loading && !request.error && (Array.isArray(rows) ? <>
+      {!rows.length && <p>{audit ? 'No matching events.' : 'No pending writes.'}</p>}
+      {rows.map((row, i) => {
+        const id = row.quarantine_id ?? row.id
+        const title = audit ? auditTypes[row.event_type] || row.event_type : row.item_id || id
+        return <div key={audit ? row.event_id ?? i : id ?? i} className="perm-row">
+          <div>
+            <strong>{title}</strong> {row.created_at && new Date(row.created_at).toLocaleString()}
+            <p className="dim">{[row.principal_id, row.scope_id, row.reason].filter(x => typeof x === 'string').join(' · ')}</p>
+            <details><summary>Details</summary><pre>{JSON.stringify(row, null, 2)}</pre></details>
+          </div>
+          {!audit && ['approve', 'reject'].map(decision => <button type="button" key={decision}
+            className={decision === 'approve' ? 'small' : 'ghost small'} disabled={id == null}
+            onClick={() => mutate(`quarantine/${encodeURIComponent(id)}/decision`, { decision },
+              decision === 'approve' ? 'Write approved.' : 'Write rejected.')}>
+            {decision === 'approve' ? 'Approve' : 'Reject'}
+          </button>)}
+        </div>
+      })}
+    </> : <p role="alert">Couldn’t read the activity list.</p>)}
+  </>
+}
+
+function Disclosure({ title, children }) {
+  const [open, setOpen] = useState(false)
+  return <details className="card" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary>{title}</summary>
+    {open && children}
+  </details>
+}
+
+function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members, onBilling }) {
+  const [version, setVersion] = useState(0)
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+  const [issued, setIssued] = useState(null)
+  const request = useRead(api, 'config' + params({ graph_id: graphId }), version)
+  const { data: config, error: failure, loading } = request
+  // The proxy reports upstream 501 as a retryable 503 with upstreamStatus.
+  if (!config && loading) return null
+  if ([404, 501].includes(failure?.status) || failure?.upstreamStatus === 501) {
+    return issued ? <KeyReveal issued={issued} dismiss={() => setIssued(null)} /> : null
+  }
+  const wrongOrg = orgId && config?.org_id && orgId !== config.org_id
+  const busy = loading || pending
+
+  async function mutate(path, body, success, method = 'POST') {
+    if (busy || failure || wrongOrg || !config?.entitled) return false
+    setPending(true)
+    setError('')
+    setMessage('')
+    try {
+      const result = await api(ROOT + path, { method, body: JSON.stringify(body) })
+      setMessage(typeof success === 'function' ? success(result) : success)
+      setVersion(n => n + 1)
+      return true
+    } catch (err) {
+      setError(err.message)
+      return false
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const spaces = config?.spaces ?? []
+  return <section className="settings-home permissions" aria-labelledby="permissions-heading">
+    <h3 id="permissions-heading">Permissions</h3>
+    <ReadStatus {...request} />
+    {wrongOrg ? <p role="alert" className="error">Permissions loaded for another organization. Check the selected organization and reload.</p>
+      : config?.entitled === false ? <div className="card">
+        <h4>Upgrade to Team or Enterprise</h4>
+        <p>Control who can access each space and publish a read-only API for public product information.</p>
+        <a href="#/billing" onClick={e => {
+          if (onBilling && !e.metaKey && !e.ctrlKey) { e.preventDefault(); onBilling() }
+        }}>View plans in Billing →</a>
+      </div> : config?.entitled === true ? <>
+        <div className="perm-line">
+          {graphPicker(busy || !!issued)}
+          <span className="dim">{config.unscoped_item_count} untagged items</span>
+        </div>
+        <div className={pending || message || error ? 'perm-feedback' : undefined}>
+          {error && <p role="alert" className="error">{error}</p>}
+          <p role="status">{pending ? 'Saving…' : message}</p>
+        </div>
+        <fieldset disabled={busy || !!failure} className="perm-controls">
+          <Rollout config={config} key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} mutate={mutate} />
+          <Spaces spaces={spaces} mutate={mutate} />
+          <Assignment {...{ api, spaces, graphId, graphName, version, mutate }} />
+          <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
+          <PublicApi {...{ api, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
+        </fieldset>
+        {issued && <KeyReveal issued={issued} dismiss={() => { setIssued(null); setMessage('') }} />}
+        <fieldset disabled={busy || !!failure} className="perm-controls">
+          <Disclosure title={`Quarantine · ${config.pending_quarantine_count} pending writes`}>
+            <Activity {...{ api, version, mutate }} />
+          </Disclosure>
+          <Disclosure title="Audit log and shadow checks">
+            <Activity api={api} version={version} audit />
+          </Disclosure>
+        </fieldset>
+      </> : !loading && !failure && <p role="alert" className="error">Couldn’t read permissions.</p>}
+  </section>
+}
+
+export function PermissionsPanel({ graphs, members, ...props }) {
+  const [selection, setSelection] = useState(null)
+  const rows = selectorGraphs(graphs)
+  const graph = rows.find(g => g.graph_id === selection) || rows[0]
+  const graphId = graph?.graph_id ?? null
+  const graphName = graph ? graphLabel(graph) : 'Default graph'
+  const graphPicker = disabled => rows.length ? <label>Graph
+    <select value={graphId} disabled={disabled} onChange={e => setSelection(e.target.value)}>
+      {rows.map(g => <option value={g.graph_id} key={g.graph_id}>{graphLabel(g)}</option>)}
+    </select>
+  </label> : <span>{graphName}</span>
+  return <GraphPermissions key={graphId} {...{ graphId, graphName, graphPicker }} members={members || []} {...props} />
+}
