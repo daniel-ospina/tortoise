@@ -710,8 +710,9 @@ def _line_evidence(
         evidence.quote_marked = True
     role = ""
     if after:
-        candidate = re.split(r"[.;|(,]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
+        candidate = re.split(r"[;|(,]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
         candidate = candidate.strip(" \t,\u2013\u2014-")
+        candidate = re.sub(r"[.!?]+$", "", candidate).strip()
         candidate_words = set(re.findall(r"[a-z]+", candidate.lower()))
         if candidate_words and candidate_words <= _CUSTOMER_ROLE_WORDS:
             role = ""
@@ -2011,11 +2012,13 @@ def ingest_crawled_pages(
         with suppress(Exception):
             entry["rows"] = _entity_rows_for_source(sdk, entry["source_url"])
 
-    snapshot = _seed_snapshot(sdk) or {
-        "ok": False,
-        "entities": {},
-        "points": set(),
-    }
+    snapshot = _seed_snapshot(sdk)
+    if snapshot is None:
+        raise OnboardingSeedError(
+            "Saved your website, but could not read the existing map yet.",
+            code=ERR_FETCH_FAILED,
+            status_code=502,
+        )
     new_entity_ids = {
         eid for eid in new_entity_ids
         if preexisting_entity_ids is not None
@@ -2087,6 +2090,16 @@ def ingest_crawled_pages(
     products_found: list[tuple[str, str]] = []
     excluded_new_ids: set[str] = set()
     team_members: dict[str, dict[str, str]] = {}
+    anchor_person = anchors.get("person") or {}
+    if person_anchor_id and str(anchor_person.get("name") or "").strip():
+        found, role, role_page_url = _host_team_evidence(
+            page_entries, str(anchor_person.get("name")), host_tokens
+        )
+        if found and role:
+            team_members[person_anchor_id] = {
+                "role": role,
+                "page_url": role_page_url or primary_url,
+            }
     for entry in page_entries:
         for eid, (labels, props) in (entry.get("rows") or {}).items():
             if not eid:
@@ -2111,20 +2124,29 @@ def ingest_crawled_pages(
                 if is_new:
                     excluded_new_ids.add(str(eid))
                 continue
-            if token == "naturalperson" and str(eid) != person_anchor_id:
+            if token == "naturalperson":
                 name = _entity_name(props, str(eid))
                 found, role, role_page_url = _host_team_evidence(
                     page_entries, name, host_tokens
                 )
-                if not found:
+                if str(eid) == person_anchor_id:
+                    # The onboarding user is already host team; a stated role
+                    # still links to the existing person anchor.
+                    if found and role:
+                        team_members[str(eid)] = {
+                            "role": role,
+                            "page_url": role_page_url or str(entry["page_url"]),
+                        }
+                elif not found:
                     # Customer titles and testimonial authors are not host team.
                     if is_new:
                         excluded_new_ids.add(str(eid))
                     continue
-                team_members[str(eid)] = {
-                    "role": role,
-                    "page_url": role_page_url or str(entry["page_url"]),
-                }
+                else:
+                    team_members[str(eid)] = {
+                        "role": role,
+                        "page_url": role_page_url or str(entry["page_url"]),
+                    }
             if str(eid) == str(website_info.get("id") or "") or token == "role":
                 continue
             if token == "product":

@@ -1686,3 +1686,80 @@ def test_about_page_customer_section_authors_are_excluded_and_team_kept(
         assert roles == {"CEO"}
     finally:
         sdk.close()
+
+
+def test_anchor_person_gets_stated_role_from_team_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Alex Rivera", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Extracted team member"},
+    ]))
+    html = b"""<!doctype html><html><head><title>Team - Acme</title></head><body>
+    <h2>Our team</h2>
+    <p>Alex Rivera, CEO</p>
+    </body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "anchorrole.db"),
+        event_log_path=str(tmp_path / "anchorrole.jsonl"),
+        namespace="org-route",
+    )
+    try:
+        org = sdk.create_entity(
+            "subject", "Acme", subjectKind="organization", org_id="org-route"
+        )["node"]
+        person = sdk.create_entity(
+            "subject", "Alex Rivera", subjectKind="naturalPerson", user_id="u-1"
+        )["node"]
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes),
+            user_id="u-1",
+        )
+        g = sdk._get_proj().g
+        rows = g.ro_query(
+            "MATCH (p:Subject {id: $pid})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+            "RETURN r.name",
+            params={"pid": person["id"]},
+        ).result_set
+        assert [row[0] for row in rows] == ["CEO"]
+        member = g.ro_query(
+            "MATCH (p:Subject {id: $pid})-[:memberOf]->(o:Subject) RETURN o.id",
+            params={"pid": person["id"]},
+        ).result_set
+        assert [row[0] for row in member] == [org["id"]]
+    finally:
+        sdk.close()
+
+
+def test_snapshot_read_failure_fails_closed_instead_of_minting_duplicates(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "snapfail.db"),
+        event_log_path=str(tmp_path / "snapfail.jsonl"),
+    )
+    try:
+        monkeypatch.setattr(seed, "_seed_snapshot", lambda _sdk: None)
+        try:
+            seed.seed_website_spine(
+                sdk=sdk, url="https://example.com/", max_pages=1,
+                resolver=_resolver_for(), transport=_transport(routes),
+            )
+            raised = False
+        except seed.OnboardingSeedError:
+            raised = True
+        assert raised
+        g = sdk._get_proj().g
+        orgs = g.ro_query(
+            "MATCH (s:Subject) WHERE s.subjectKind IN ['organization', 'core:organization'] "
+            "RETURN count(s)"
+        ).result_set
+        assert int(orgs[0][0]) == 0
+    finally:
+        sdk.close()
