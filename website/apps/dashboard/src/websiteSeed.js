@@ -3,6 +3,8 @@ export const WEBSITE_SEED_ENDPOINT = '/v1/onboarding/seed-website'
 export const SPINE_HREF = '#/map/spine'
 export const SEED_POLL_INTERVAL_MS = 1500
 export const SEED_POLL_TIMEOUT_MS = 120000
+export const VALUE_PROPOSITION_KIND = 'product-strategy:valueProposition'
+export const CUSTOMER_SEGMENT_KIND = 'product-strategy:customerSegment'
 
 export const SEED_ERROR_COPY = Object.freeze({
   invalid_url: 'Enter a full public website URL, like https://example.com.',
@@ -57,7 +59,7 @@ export function validateWebsiteSeedInput({ url, extraUrl = '' } = {}) {
   if (primaryErr) return primaryErr
   const extra = normalizeWebsiteUrl(extraUrl)
   if (extra) {
-    const extraErr = validateSingleUrl(extra, { label: 'docs or pricing URL' })
+    const extraErr = validateSingleUrl(extra, { label: 'URL' })
     if (extraErr) return extraErr
   }
   return null
@@ -65,6 +67,13 @@ export function validateWebsiteSeedInput({ url, extraUrl = '' } = {}) {
 
 function pluralize(count, singular, pluralForm = `${singular}s`) {
   return `${count} ${count === 1 ? singular : pluralForm}`
+}
+
+function joinList(parts) {
+  if (parts.length === 0) return ''
+  if (parts.length === 1) return parts[0]
+  if (parts.length === 2) return `${parts[0]} and ${parts[1]}`
+  return `${parts.slice(0, -1).join(', ')}, and ${parts[parts.length - 1]}`
 }
 
 export const BUCKET_LABELS = Object.freeze({
@@ -109,17 +118,271 @@ export function formatSeedSummary(counts = {}) {
   const painPoints = Number(counts.pain_points) || 0
   const features = Number(counts.features) || 0
   const other = Number(counts.other) || 0
-  const total = products + segments + painPoints + features
-  if (!total) {
-    if (other > 0) {
-      return `We mapped ${pluralize(other, 'item')} from your site. Looks right?`
+  const parts = []
+  if (products > 0) parts.push(pluralize(products, 'product'))
+  if (painPoints > 0) parts.push(pluralize(painPoints, 'pain point'))
+  if (features > 0) parts.push(pluralize(features, 'feature'))
+  if (segments > 0) parts.push(pluralize(segments, 'customer segment'))
+  if (other > 0) parts.push(pluralize(other, 'item'))
+  if (parts.length === 0) {
+    return 'We read your site, but did not find products or features to map yet. You can add them below.'
+  }
+  return `We mapped ${joinList(parts)} from your site.`
+}
+
+function normalizeProposal(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const text = String(raw.text ?? raw.name ?? raw.value ?? '').trim()
+  const quote = String(raw.quote ?? raw.source_quote ?? raw.sourceQuote ?? raw.verbatim_quote ?? text).trim()
+  const id = String(raw.id ?? raw.entity_id ?? '').trim()
+  const sourceUrl = String(raw.source_url ?? raw.sourceUrl ?? '').trim()
+  if (!text && !quote) return null
+  return { ...raw, id, text: text || quote, quote, source_url: sourceUrl }
+}
+
+export function getProductProposal(preview) {
+  const raw = preview?.proposals?.product ?? preview?.product_proposal ?? preview?.productProposal
+  if (!raw || typeof raw !== 'object') return null
+  const name = String(raw.name ?? raw.text ?? '').trim()
+  if (!name) return null
+  return { ...raw, name, source_url: String(raw.source_url ?? raw.sourceUrl ?? '').trim() }
+}
+
+export function getValuePropositionProposal(preview) {
+  const raw =
+    preview?.proposals?.value_proposition ??
+    preview?.proposals?.valueProposition ??
+    preview?.value_proposition_proposal ??
+    preview?.valuePropositionProposal ??
+    preview?.value_proposition ??
+    preview?.valueProposition
+  return normalizeProposal(raw)
+}
+
+function apiUrl(path, { orgId = '', graphId = null, baseUrl = '/api' } = {}) {
+  const params = new URLSearchParams()
+  if (orgId) params.set('org_id', String(orgId))
+  if (graphId && graphId !== 'default') params.set('graph_id', String(graphId))
+  const qs = params.toString()
+  return `${baseUrl}${path}${qs ? `?${qs}` : ''}`
+}
+
+const WRITE_ERROR_COPY = Object.freeze({
+  forbidden: 'You do not have permission to make that change.',
+  busy: 'The service is busy right now. Try again in a moment.',
+  quota_exceeded: 'Your Organization has reached its map limit. Try again later.',
+})
+
+function writeErrorMessage(data, status) {
+  const code = data && typeof data === 'object' ? data.code || data.detail?.code : null
+  if (code && WRITE_ERROR_COPY[code]) return WRITE_ERROR_COPY[code]
+  if (status === 401 || status === 403) return WRITE_ERROR_COPY.forbidden
+  if (status === 409) return 'That item is already on your map.'
+  if (status === 422) return 'Check that text and try again.'
+  if (status === 429) return WRITE_ERROR_COPY.busy
+  if (status === 404) return 'We could not find that item anymore.'
+  if (status >= 500) return 'Something went wrong while saving. Try again.'
+  return 'Could not save that change. Try again.'
+}
+
+async function writeApi(fetchImpl, url, { method = 'POST', body = undefined, signal } = {}) {
+  const doFetch = fetchImpl || globalThis.fetch.bind(globalThis)
+  const headers = {}
+  const init = { method, credentials: 'same-origin', headers, signal }
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+    init.body = JSON.stringify(body)
+  }
+  const res = await doFetch(url, init)
+  const data = await readJson(res)
+  if (!res.ok) {
+    const err = new Error(writeErrorMessage(data, res.status))
+    err.status = res.status
+    err.code = data?.code || data?.detail?.code || null
+    err.detail = typeof data?.detail === 'string' ? data.detail : null
+    throw err
+  }
+  return data
+}
+
+async function createLinkedDraftObject({
+  value,
+  kind,
+  fromId,
+  predicate = 'related',
+  orgId,
+  graphId,
+  fetchImpl,
+  baseUrl,
+  signal,
+}) {
+  let linked
+  try {
+    linked = await writeApi(
+      fetchImpl,
+      apiUrl('/v1/relations/link', { orgId, graphId, baseUrl }),
+      {
+        method: 'POST',
+        body: {
+          from_id: fromId,
+          predicate,
+          draft_target: { layer: 'Object', kind, title: value },
+          ...(String(graphId ?? '').trim() === 'default' ? {} : { graph_id: graphId }),
+        },
+        signal,
+      },
+    )
+  } catch (err) {
+    // A retry after a failed promote re-sends the same draft; the server
+    // refuses it with the existing holder's id, which we can promote instead.
+    if (err.status === 409 && err.detail) {
+      const quoted = [...String(err.detail).matchAll(/'([^']+)'/g)].map((m) => m[1])
+      const existingId = quoted.length ? quoted[quoted.length - 1] : ''
+      if (!existingId) throw err
+      linked = { to_id: existingId }
+    } else {
+      throw err
     }
-    return 'We read your site but could not map products, customer segments, pain points, or features yet. You can continue and add them by hand.'
   }
-  if (other > 0) {
-    return `We mapped ${pluralize(products, 'product')}, ${pluralize(segments, 'customer segment')}, ${pluralize(painPoints, 'pain point')}, ${pluralize(features, 'feature')}, and ${pluralize(other, 'other item')} from your site. Looks right?`
+  const targetId = String(linked?.to_id || '').trim()
+  if (targetId) {
+    await writeApi(
+      fetchImpl,
+      apiUrl(`/v1/sense-making/entities/${encodeURIComponent(targetId)}/promote`, {
+        orgId,
+        graphId,
+        baseUrl,
+      }),
+      { method: 'POST', body: {}, signal },
+    )
   }
-  return `We mapped ${pluralize(products, 'product')}, ${pluralize(segments, 'customer segment')}, ${pluralize(painPoints, 'pain point')}, and ${pluralize(features, 'feature')} from your site. Looks right?`
+  return { ...linked, id: targetId || linked?.id || '' }
+}
+
+function hasGraphScope(graphId) {
+  return Boolean(graphId && String(graphId).trim() && graphId !== 'default')
+}
+
+export async function confirmValueProposition({
+  proposal,
+  text,
+  productId = '',
+  fromId = '',
+  orgId = '',
+  graphId = null,
+  fetchImpl = null,
+  baseUrl = '/api',
+  signal,
+} = {}) {
+  const value = String(text ?? proposal?.text ?? '').trim()
+  if (!value) throw new Error('Write a value proposition first.')
+  const id = String(proposal?.id ?? '').trim()
+  if (id) {
+    await writeApi(
+      fetchImpl,
+      apiUrl(`/v1/sense-making/entities/${encodeURIComponent(id)}`, { orgId, graphId, baseUrl }),
+      { method: 'PATCH', body: { name: value }, signal },
+    )
+    await writeApi(
+      fetchImpl,
+      apiUrl(`/v1/sense-making/entities/${encodeURIComponent(id)}/promote`, { orgId, graphId, baseUrl }),
+      { method: 'POST', body: {}, signal },
+    )
+    return { id, text: value, status: 'live' }
+  }
+  const linkFromId = String(fromId || productId || '').trim()
+  if (linkFromId) {
+    return createLinkedDraftObject({
+      value,
+      kind: VALUE_PROPOSITION_KIND,
+      fromId: linkFromId,
+      predicate: 'realises',
+      orgId,
+      graphId,
+      fetchImpl,
+      baseUrl,
+      signal,
+    })
+  }
+  if (hasGraphScope(graphId)) {
+    throw new Error('Refresh the map and try again.')
+  }
+  return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, baseUrl }), {
+    method: 'POST',
+    body: { name: value, objectKind: VALUE_PROPOSITION_KIND, status: 'live' },
+    signal,
+  })
+}
+
+export async function skipValueProposition({
+  proposal,
+  orgId = '',
+  graphId = null,
+  fetchImpl = null,
+  baseUrl = '/api',
+  signal,
+} = {}) {
+  const id = String(proposal?.id ?? '').trim()
+  if (!id) return { skipped: true }
+  await writeApi(
+    fetchImpl,
+    apiUrl(`/v1/sense-making/entities/${encodeURIComponent(id)}/retract`, { orgId, graphId, baseUrl }),
+    { method: 'POST', body: { reason: 'Skipped from website seed' }, signal },
+  )
+  return { skipped: true }
+}
+
+export async function addCustomerSegment({
+  name,
+  productId = '',
+  fromId = '',
+  orgId = '',
+  graphId = null,
+  fetchImpl = null,
+  baseUrl = '/api',
+  signal,
+} = {}) {
+  const value = String(name ?? '').trim()
+  if (!value) return null
+  const linkFromId = String(fromId || productId || '').trim()
+  if (linkFromId) {
+    return createLinkedDraftObject({
+      value,
+      kind: CUSTOMER_SEGMENT_KIND,
+      fromId: linkFromId,
+      predicate: 'targets',
+      orgId,
+      graphId,
+      fetchImpl,
+      baseUrl,
+      signal,
+    })
+  }
+  if (hasGraphScope(graphId)) {
+    throw new Error('Refresh the map and try again.')
+  }
+  return writeApi(fetchImpl, apiUrl('/v1/objects', { orgId, baseUrl }), {
+    method: 'POST',
+    body: { name: value, objectKind: CUSTOMER_SEGMENT_KIND, status: 'live' },
+    signal,
+  })
+}
+
+export async function addFirstGoal({
+  title,
+  orgId = '',
+  graphId = null,
+  fetchImpl = null,
+  baseUrl = '/api',
+  signal,
+} = {}) {
+  const value = String(title ?? '').trim()
+  if (!value) return null
+  return writeApi(fetchImpl, apiUrl('/v1/sense-making/goals', { orgId, graphId, baseUrl }), {
+    method: 'POST',
+    body: { title: value },
+    signal,
+  })
 }
 
 function parseDetailObject(data) {

@@ -356,7 +356,7 @@ def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_p
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
     routes = {
         ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
-        ("example.com", "/pricing"): (200, {"content-type": "text/html"}, PRICING_HTML),
+        ("example.com", "/features"): (200, {"content-type": "text/html"}, PRICING_HTML),
     }
     transport = _transport(routes)
     sdk = TortoiseSDK(
@@ -375,7 +375,7 @@ def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_p
         assert len(result["seeded_pages"]) == 2
         assert {p["url"] for p in result["seeded_pages"]} == {
             "https://example.com/",
-            "https://example.com/pricing",
+            "https://example.com/features",
         }
         for page in result["seeded_pages"]:
             assert page["title"]
@@ -385,9 +385,9 @@ def test_website_seed_links_every_seeded_entity_to_its_source(monkeypatch, tmp_p
             counts[k] for k in ("products", "segments", "pain_points", "features", "other")
         )
         buckets = {e["bucket"] for e in result["entities"]}
-        assert {"products", "segments", "pain_points", "features"} <= buckets
+        assert {"products", "pain_points", "features"} <= buckets
         assert counts["products"] == 1
-        assert counts["segments"] == 1
+        assert counts["segments"] == 0
         assert counts["pain_points"] == 1
         assert counts["features"] == 1
         assert isinstance(result["warnings"], list)
@@ -668,15 +668,16 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     body = _poll_seed_job(client, started["job_id"]).json()["result"]
     stored_job = seed_routes._WEBSITE_SEED_JOBS[started["job_id"]]
     assert isinstance(stored_job.get("entity_buckets"), dict)
-    assert len(stored_job["entity_buckets"]) == 4
+    assert len(stored_job["entity_buckets"]) == 3
     assert calls == ["https://example.com/"]
     assert body["spine_path"] == "/map/spine"
     assert body["seeded_pages"][0]["url"] == "https://example.com/"
     assert body["seeded_pages"][0]["source_id"]
-    assert body["counts"]["total_entities"] == 4
+    assert body["counts"]["total_entities"] == 3
     assert body["counts"]["products"] == 1
+    assert body["counts"]["segments"] == 0
     assert {e["bucket"] for e in body["entities"]} >= {
-        "products", "segments", "pain_points", "features",
+        "products", "pain_points", "features",
     }
     assert isinstance(body["warnings"], list)
 
@@ -817,7 +818,7 @@ def test_reseed_does_not_over_meter_written_entities(tmp_path, monkeypatch):
             initial_warnings=crawl_warnings,
             stats_out=first_stats,
         )
-        assert first["counts"]["total_entities"] == 4
+        assert first["counts"]["total_entities"] == 3
         assert first_stats["pages_written"] == 1
         assert first_stats["entities_written"] > 0
 
@@ -828,13 +829,13 @@ def test_reseed_does_not_over_meter_written_entities(tmp_path, monkeypatch):
             initial_warnings=crawl_warnings,
             stats_out=second_stats,
         )
-        assert second["counts"]["total_entities"] == 4
+        assert second["counts"]["total_entities"] == 3
         assert second_stats["pages_written"] == 0
         assert second_stats["entities_written"] == 0
 
         # Merging two pages that reference the same entities deduplicates counts.
         merged = seed.merge_page_results([first, second])
-        assert merged["counts"]["total_entities"] == 4
+        assert merged["counts"]["total_entities"] == 3
         assert merged["counts"]["products"] == 1
         assert "_entity_buckets" not in merged
     finally:
@@ -1183,7 +1184,8 @@ def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, mo
     result = done.json()["result"]
     assert len(result["seeded_pages"]) == 1
     assert result["seeded_pages"][0]["url"] == "https://example.com/"
-    assert result["counts"]["total_entities"] == 0
+    assert result["counts"]["total_entities"] == 1
+    assert result["counts"]["products"] == 1
     assert any("could not map all of its details yet" in w for w in result["warnings"])
 
 
@@ -1241,7 +1243,8 @@ def test_ingest_quota_fault_propagates_instead_of_blaming_the_website():
         ("product-strategy:customerSegment", "segments"),
         ("gtm:icp", "segments"),
         ("marketing:audience", "segments"),
-        ("core:user", "segments"),
+        ("product-strategy:customer", "other"),
+        ("core:user", "other"),
         # Exact token matching must not collide on substrings like "user",
         # "market", "feature", or "product".
         ("product-strategy:userJourney", "other"),

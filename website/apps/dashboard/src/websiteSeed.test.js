@@ -3,12 +3,18 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   SEED_ERROR_COPY,
+  addCustomerSegment,
+  addFirstGoal,
   buildWebsiteSeedPayload,
+  confirmValueProposition,
   formatEntityBucketLabel,
   formatSeedSummary,
+  getProductProposal,
+  getValuePropositionProposal,
   normalizeWebsiteUrl,
   seedErrorMessage,
   seedWebsite,
+  skipValueProposition,
   validateWebsiteSeedInput,
 } from './websiteSeed.js'
 
@@ -24,7 +30,7 @@ test('website URL normalization and payload build', () => {
   assert.match(validateWebsiteSeedInput({ url: 'https://user:pass@acme.com' }), /public website URL/)
   assert.match(
     validateWebsiteSeedInput({ url: 'acme.com', extraUrl: 'ftp://acme.com/pricing' }),
-    /docs or pricing URL/,
+    /public URL/,
   )
   assert.equal(validateWebsiteSeedInput({ url: 'acme.com', extraUrl: 'acme.com/pricing' }), null)
   assert.deepEqual(
@@ -40,24 +46,24 @@ test('website URL normalization and payload build', () => {
 test('preview summary uses calm singular/plural copy', () => {
   assert.equal(
     formatSeedSummary({ products: 1, segments: 2, pain_points: 3, features: 4 }),
-    'We mapped 1 product, 2 customer segments, 3 pain points, and 4 features from your site. Looks right?',
+    'We mapped 1 product, 3 pain points, 4 features, and 2 customer segments from your site.',
   )
-  assert.match(formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0 }), /could not map/)
+  assert.match(formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0 }), /did not find products or features/)
   assert.equal(
     formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0, other: 2 }),
-    'We mapped 2 items from your site. Looks right?',
+    'We mapped 2 items from your site.',
   )
   assert.equal(
     formatSeedSummary({ products: 0, segments: 0, pain_points: 0, features: 0, other: 1 }),
-    'We mapped 1 item from your site. Looks right?',
+    'We mapped 1 item from your site.',
   )
   assert.equal(
     formatSeedSummary({ products: 1, segments: 1, pain_points: 1, features: 1, other: 1 }),
-    'We mapped 1 product, 1 customer segment, 1 pain point, 1 feature, and 1 other item from your site. Looks right?',
+    'We mapped 1 product, 1 pain point, 1 feature, 1 customer segment, and 1 item from your site.',
   )
   assert.equal(
     formatSeedSummary({ products: 1, segments: 0, pain_points: 2, features: 1, other: 3 }),
-    'We mapped 1 product, 0 customer segments, 2 pain points, 1 feature, and 3 other items from your site. Looks right?',
+    'We mapped 1 product, 2 pain points, 1 feature, and 3 items from your site.',
   )
   assert.equal(formatEntityBucketLabel('products'), 'Product')
   assert.equal(formatEntityBucketLabel('segments', 'product-strategy:customerSegment'), 'Customer segment')
@@ -171,4 +177,211 @@ test('seedWebsite surfaces the coded calm error copy', async () => {
       return true
     },
   )
+})
+
+
+test('Value Proposition proposal helpers confirm, promote, and skip the draft', async () => {
+  const preview = {
+    proposals: {
+      product: { id: 'p1', name: 'Acme Tools' },
+      value_proposition: {
+        id: 'vp1',
+        text: 'Acme helps operations teams.',
+        quote: 'Acme helps operations teams fix Slow handoffs with one Shared workspace.',
+        source_url: 'https://acme.com/',
+      },
+    },
+  }
+  assert.deepEqual(getProductProposal(preview), { id: 'p1', name: 'Acme Tools', source_url: '' })
+  const vp = getValuePropositionProposal(preview)
+  assert.equal(vp.id, 'vp1')
+  assert.equal(vp.quote, 'Acme helps operations teams fix Slow handoffs with one Shared workspace.')
+
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, status: 200, json: async () => ({ id: 'vp1' }) }
+  }
+  await confirmValueProposition({
+    proposal: vp,
+    text: 'Fix slow handoffs in one shared workspace.',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(calls.length, 2)
+  assert.match(calls[0].url, /\/api\/v1\/sense-making\/entities\/vp1\?org_id=org_1$/)
+  assert.equal(calls[0].init.method, 'PATCH')
+  assert.deepEqual(JSON.parse(calls[0].init.body), { name: 'Fix slow handoffs in one shared workspace.' })
+  assert.equal(calls[1].init.method, 'POST')
+  assert.match(calls[1].url, /\/promote\?org_id=org_1$/)
+
+  await skipValueProposition({ proposal: vp, orgId: 'org_1', fetchImpl })
+  assert.equal(calls[2].init.method, 'POST')
+  assert.match(calls[2].url, /\/retract\?org_id=org_1$/)
+
+  await addCustomerSegment({ name: 'Operations teams', orgId: 'org_1', fetchImpl })
+  assert.deepEqual(JSON.parse(calls[3].init.body), {
+    name: 'Operations teams',
+    objectKind: 'product-strategy:customerSegment',
+    status: 'live',
+  })
+  await addFirstGoal({ title: 'Launch the workspace', orgId: 'org_1', fetchImpl })
+  assert.deepEqual(JSON.parse(calls[4].init.body), { title: 'Launch the workspace' })
+})
+
+
+test('graph-scoped segment and value-proposition writes carry graph_id to the selected map', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return { ok: true, status: 200, json: async () => ({ to_id: 'new-obj-1' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-1', status: 'live' }) }
+  }
+  const segment = await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    graphId: 'graph-2',
+    fetchImpl,
+  })
+  assert.equal(segment.id, 'new-obj-1')
+  assert.equal(calls[0].url, '/api/v1/relations/link?org_id=org_1&graph_id=graph-2')
+  assert.deepEqual(JSON.parse(calls[0].init.body), {
+    from_id: 'prod-1',
+    predicate: 'targets',
+    draft_target: {
+      layer: 'Object',
+      kind: 'product-strategy:customerSegment',
+      title: 'Operations teams',
+    },
+    graph_id: 'graph-2',
+  })
+  assert.equal(calls[1].url, '/api/v1/sense-making/entities/new-obj-1/promote?org_id=org_1&graph_id=graph-2')
+
+  await confirmValueProposition({
+    proposal: { id: '', text: 'A calmer way to start.' },
+    text: 'A calmer way to start.',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    graphId: 'graph-2',
+    fetchImpl,
+  })
+  assert.equal(calls[2].url, '/api/v1/relations/link?org_id=org_1&graph_id=graph-2')
+  const vpBody = JSON.parse(calls[2].init.body)
+  assert.equal(vpBody.predicate, 'realises')
+  assert.equal(vpBody.draft_target.kind, 'product-strategy:valueProposition')
+})
+
+
+test('default-map segment and value-proposition writes link to the product when an anchor is available', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return { ok: true, status: 200, json: async () => ({ to_id: 'new-obj-1' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-1', status: 'live' }) }
+  }
+  const segment = await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(segment.id, 'new-obj-1')
+  assert.equal(calls[0].url, '/api/v1/relations/link?org_id=org_1')
+  const segmentBody = JSON.parse(calls[0].init.body)
+  assert.equal(segmentBody.from_id, 'prod-1')
+  assert.equal(segmentBody.predicate, 'targets')
+  assert.equal(segmentBody.graph_id, null)
+  assert.equal(calls[1].url, '/api/v1/sense-making/entities/new-obj-1/promote?org_id=org_1')
+
+  await confirmValueProposition({
+    proposal: { id: '', text: 'A calmer way.' },
+    text: 'A calmer way.',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  assert.equal(calls[2].url, '/api/v1/relations/link?org_id=org_1')
+  assert.equal(JSON.parse(calls[2].init.body).predicate, 'realises')
+})
+
+test('graph-scoped writes without an anchor refuse instead of using the default map', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    return { ok: true, status: 200, json: async () => ({}) }
+  }
+  await assert.rejects(
+    () => addCustomerSegment({ name: 'Operations teams', orgId: 'org_1', graphId: 'graph-2', fetchImpl }),
+    /Refresh the map/,
+  )
+  await assert.rejects(
+    () => confirmValueProposition({ proposal: { id: '', text: 'A calmer way.' }, text: 'A calmer way.', orgId: 'org_1', graphId: 'graph-2', fetchImpl }),
+    /Refresh the map/,
+  )
+  assert.equal(calls.length, 0)
+})
+
+
+test('default-map writes still link a prompted segment or value proposition to the product', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return { ok: true, status: 200, json: async () => ({ to_id: 'new-obj-9' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-9' }) }
+  }
+  await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  const segmentBody = JSON.parse(calls[0].init.body)
+  assert.equal(segmentBody.predicate, 'targets')
+  assert.equal(segmentBody.from_id, 'prod-1')
+  assert.equal(segmentBody.draft_target.kind, 'product-strategy:customerSegment')
+
+  await confirmValueProposition({
+    proposal: { id: '', text: 'A calmer way to start.' },
+    text: 'A calmer way to start.',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    fetchImpl,
+  })
+  const links = calls.filter((call) => call.url.includes('/relations/link'))
+  assert.equal(links.length, 2)
+  assert.equal(JSON.parse(links[1].init.body).predicate, 'realises')
+})
+
+test('a retried draft link recovers the existing holder id and promotes it', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          detail: "Draft entity 'Operations teams' already exists as 'new-obj-7'.",
+        }),
+      }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-7', status: 'live' }) }
+  }
+  const saved = await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    graphId: 'graph-2',
+    fetchImpl,
+  })
+  assert.equal(saved.id, 'new-obj-7')
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].url, /\/v1\/sense-making\/entities\/new-obj-7\/promote/)
 })
