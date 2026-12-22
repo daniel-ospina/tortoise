@@ -1,6 +1,6 @@
 ---
 audience: public
-title: "Attention feed — scope for approval"
+title: "Exploration · What can Tortoise infer, ask or suggest?"
 type: engineering
 domain: product
 doc_status: draft
@@ -11,117 +11,51 @@ aboutSubjects: epistemic-team
 aboutObjects: Tortoise Attention feed, 17089
 ---
 
-# Attention feed — scope for approval
+# Exploration · What can Tortoise infer, ask or suggest?
 
-[Issue #17089](https://github.com/daniel-ospina/tortoise/issues/17089) · [Rationale](01-alignment.md) · [Research](research-brief.md)
+[Why this matters](01-alignment.md) · [Research context](research-brief.md) · [#17089](https://github.com/daniel-ospina/tortoise/issues/17089)
 
-**Decision requested.** Is it worth exploring how a team can catch a consequential mistake, correct it once and trust the next answer without supervising every automatic change?
+**Research question.** Given the imperfect record of a real business, can an agent find something consequential that the team does not already know, or help someone make a better decision?
 
-“Attention feed” names the information people and authorized agents can receive. The UX phase will establish how people encounter it, what they want to do and when Tortoise should stay quiet.
+Start by looking at the work. Keep proposed changes on paper. No writes of speculative relationships into shared memory, notifications, external actions or new maintenance jobs. The [previous delivery scenarios](https://github.com/daniel-ospina/tortoise/blob/43d9a2d0159e6f2873696cd288bc8f828e3a40c1/docs/epics/2026-12-22-17089-attention/03-scope.md) are archived examples for a possible later phase.
 
-## Scope Boundaries
+## Three independent lines of inquiry
 
-### In Scope
+### 1. Which connections can the agent know?
 
-1. **Notice what matters.** People can discover consequential changes beyond the entities they already know to check. They can choose the kinds and amount of information they receive and revisit permitted changes later.
-2. **Understand and correct.** People can tell what already took effect, what is uncertain, what might be affected and what evidence supports it. They can supply first-hand confirmation, contrary evidence or a correction that improves subsequent answers.
-3. **Resolve uncertainty from connected knowledge.** The existing memory consolidation process (“dreaming”) checks the available evidence, including permitted original source material where needed. It can resolve a routine gap, record a provisional inference or leave a question open for an authorized person.
-4. **Share selected items with a chosen agent.** Provide a recoverable data feed and an attributed response path. Test one opt-in consumer for work outside Tortoise. People can answer directly without installing a harness. Delivery preferences and authority to respond remain independent.
-5. **Check one outcome.** A closed issue can still lack evidence for its goal. Distinguish existing proof from a need for a new observation. Exercise one external check through the opted-in harness.
+Start from a concrete objective or decision. Try to explain why some work matters to it, through which intermediate outcome, and what evidence would disprove that explanation. Let the agent discover candidate relationships without supplying a list of missing edges.
 
-### Out of Scope
+Compare what it inferred with what the map already records, then check original sources, dates and superseding decisions. Separate an explicit fact, a supported inference, a plausible alternative and an unknowable intention. Shared words, an empty field or a disconnected item alone justify no link. Include a plausible but wrong connection and a case where nothing is missing. Ask a domain owner what important relationship the agent overlooked.
 
-Defer general external research, general task dispatch, cross-provider recovery and other business workflows. No new notification channels, changes to existing subscriptions by default or wider rollout before design-partner evaluation under [#14404](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7109875272). No new MCP tools, ontology vocabulary, parallel maintenance schedule, mandatory review of routine changes or full database audit. Learned ranking requires comparative evidence.
+### 2. Which questions earn a person's time?
 
-### Boundary Rationale
+Let a capable agent generate questions freely before introducing categories, templates or ranking. Keep the raw attempts. Check the connected record for each answer. Drop repeats, questions already settled and requests to do the agent's own research. Treat inaccessible material as an access limitation.
 
-Use the evidence needed to decide who does the work.
+For each survivor, write out two credible answers. What would change in the explanation, priority or next action under each? Who could answer from experience? Would the benefit justify the interruption now? Allow no question. Ask the person to judge usefulness before revealing the agent's rationale. Preserve their rewording and the rejected questions.
 
-- **Dreaming examines what is already connected.** Start with existing claims and evidence. If needed, use the agreed storage and access paths to inspect the relevant original passage within budget. A connected document can live outside Tortoise. Its location does not make it external research. Keep its source, version and passage. Never count the extracted claim and its original as independent witnesses.
-- **Attention exposes the result.** Make applied changes inspectable. Surface unresolved, consequential questions and accept authorized answers against the current revision. A missing permission, failed read or exhausted budget leaves the result unverified. It never authorizes a second search through a more privileged agent.
-- **People supply judgment.** A disputed objective or decision requiring authority stays open even if the system finds supporting material. A person can also correct an automatic change after the fact.
-- **A user or their harness obtains new evidence.** Looking outside the connected corpus or running a live check requires separate authorization. The pilot uses only the live check for external work. Tortoise can publish a request and record a result. Subscription alone cannot start or authorize a business action.
+### 3. Can the agent suggest a useful next step?
 
-[Consolidation](https://github.com/daniel-ospina/tortoise/issues/15903#issuecomment-7828389534) owns the internal investigation. [Its approved two-stage design](https://github.com/daniel-ospina/tortoise/issues/16956#issuecomment-7896908797) bounds expensive work. Retrieving permitted original passages through that worker is a dependency to demonstrate. This epic owns the full round trip and must expose any missing connection to those existing workstreams. No second scanner, cron job or budget.
+Start from an objective, current state, dependencies and constraints. Ask what is preventing progress and what observation supports that diagnosis. Compare a proposed step with the team's actual plan and doing nothing. Check whether it duplicates work, depends on an unmade decision or confuses a closed task with an achieved result. Name an observable change that would make it useful and when to abandon it. Leave the suggestion unevaluated if the owner or outcome is unavailable.
 
-## Customer Value Map
+## First desk exercise · 22 December 2026
 
-| Capability | What someone gets |
-|---|---|
-| Review | Find the one important change without opening every entity or clearing an inbox. |
-| Inspect and correct | Understand why the connection appeared and fix the next answer. |
-| Answer | Resolve uncertainty once, even if several records depend on it. |
-| Subscribe | Choose what an agent receives and what it may do independently. |
-| Follow a goal | See when a closed ticket still leaves the customer problem unsolved. |
+These are selected examples from existing records, interpreted by an agent with context. They illustrate the method. There was no blind trial, owner grading or measured customer impact.
 
-## What the UX prototypes should settle
+**Onboarding.** [The setup decision](https://github.com/daniel-ospina/tortoise/issues/1976#issuecomment-7960630029) and [the first actions](../../../website/apps/dashboard/src/FirstActions.jsx) offer a decision and a business map. [The GitHub analysis decision](https://github.com/daniel-ospina/tortoise/issues/1843#issuecomment-7896288549) calls for connecting issues to business entities. One plausible connection is that imported work can make that first map explain a real business decision. These sources do not prove a new user actually learns why the team did the work.
 
-A team asks why it built GitHub import. Tortoise connected the work to onboarding because the ticket mentions setup. The acceptance test points to retrieval. Meanwhile the issue has closed, but nobody has checked whether a customer can find an imported document.
+- Discard “Should setup offer a map or a decision?” The choice is recorded. Also avoid inferring that opening a map proves activation. [Completion rules](../../../tortoise/onboarding/state.py) differ by path.
+- Candidate for a team choosing what to improve next — “A new teammate can name our products after seeing the map but still cannot explain why a project was funded. What, if anything, did we need them to understand on that first visit?” If orientation is enough, examine omissions and confusing labels. If explaining decisions matters, trace one work item to the decision and its rationale. Check for an existing answer before asking.
+- Candidate step — take one real imported issue with a known rationale. Ask an unfamiliar teammate to explain it using the map. Then reveal the original issue. If the rationale is absent there too, the missing input matters. If it exists, trace whether extraction, linking, retrieval or presentation lost it before recommending a fix.
 
-During UX, try contrasting interactive prototypes with the owner using this same story. One could let someone encounter the problem in their normal work. Another could invite them to review changes across the workspace. Include an interruption, a return after doing nothing and a new verification result. Compare with current Clarify. Let people use each version without coaching and ask them to predict what happens next.
+**False goals.** [An audit](https://github.com/daniel-ospina/tortoise/issues/15909#issuecomment-7878463251) found bare issue numbers classified as goals. Asking which strategic goal a ticket number represents would burden someone with an extraction mistake. [An existing fix](https://github.com/daniel-ospina/tortoise/issues/16987#issuecomment-7897153225) covers classification. Suppress the question and avoid suggesting the same fix again. If current evidence is needed, distinguish historic records from newly ingested examples before drawing conclusions about today's data.
 
-- Which moments deserve attention? Which feel like chores? What is missed when nobody opens the affected entity?
-- What would someone want to do here? What evidence or explanation of uncertainty helps them decide?
-- Can they tell what has already happened, what still needs them and what they can safely ignore?
-- Does the follow-up on the customer outcome help, or belong elsewhere?
+## How to learn from the next cases
 
-Agree on the experience and minimum useful behavior together before detailed planning. Leave navigation, grouping, labels, defaults, volume, ordering, confidence display and interactions open. Drop ideas that do not help. Return material changes in scope for approval.
+1. **Discover.** Select varied real situations, including a business decision outside engineering, a stalled objective, a completed objective and a case where silence is correct. Preserve what was available at the time. Include cases chosen by someone who knows what the agent is likely to miss. Keep sensitive examples private.
+2. **Challenge.** Give a fresh agent the objective and accessible record without the desired answer or previous suggestions. Save its initial output. Compare graph evidence alone with permitted original passages. Reveal a withheld decision or later outcome only after recording the predictions. Check for leakage from newer summaries. Keep historical reconstruction distinct from discovering something genuinely new.
+3. **Judge.** Show anonymized alternatives in mixed order alongside the existing approach, where available, and a no-intervention option. Collect first-hand judgments, reasons, disagreements and the actual change in understanding or intended action. An interesting question may be untimely. A sensible next step may already be underway. A preferred suggestion still needs follow-up to establish impact.
+4. **Generalize cautiously.** Describe patterns only after examining the outputs. Try them on different, unseen cases. Report misses, false connections, redundant interruptions, abstentions and unresolved judgments alongside successes. Track effort for later comparison. Only once useful examples recur should we test whether rules, retrieval, a classifier or a cheaper model preserve them.
 
-## Boundaries that apply to every prototype
+## Research output and stopping point
 
-- A reversible automatic inference may remain provisional. An unresolved high-impact conflict waits for an authorized decision. Silence, delivery and personal preferences supply neither evidence nor permission.
-- Keep impact separate from confidence. Preserve origin, disagreement and prior evidence. A first-hand assertion is attributable. Repeating a source adds no corroboration. Correcting a structural link does not itself transmit belief.
-- Reuse the existing budgeted memory sweep. The optional external harness runs only the explicitly allowed check within its budget, with fresh permissions and no automatic paid overflow. It can supply evidence, never impersonate an owner. Reconnects, retries and late replies must be safe. Pausing or unsubscribing stops further dispatch.
-
-## Complexity
-
-| Axis | Rating | Reason |
-|---|---|---|
-| UX | High | People need to distinguish already-applied changes from unanswered questions. |
-| Architecture | High | Subscriptions, delayed replies, replay and access changes cross environments. |
-| Ontology | Medium | Reuse existing claims and sources without turning a structural edit into belief. |
-| Accessibility | Medium | Live updates and corrections must preserve focus and convey state without color. |
-
-### Axis Research Notes
-
-> **Findings date:** 2026-12-22
-
-UX, architecture and ontology reuse [UX Pattern Research, Tech Stack Research and Workflow Pattern Research](research-brief.md), respectively. Those sections cover the boundary questions of filtering, delegation and source identity. Accessibility needed two additional primary reads (2 of 2 returned). Follow [keyboard operation](https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html) and [status messages](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html) when new items arrive during review.
-
-## High-level end-to-end tests
-
-Use isolated workspaces and fixed examples. Exercise the real producer, user and subscription paths. Check stored evidence, fresh reads and the consumer’s execution records. Use the same issue with different evidence in separate runs. The examples specify observable outcomes. They do not prescribe an interface or exact wording.
-
-### E2E-1 · Recover an automatic change
-**Given** an automatic change to an unopened issue and a routine change of a different type and impact, **when** an authorized user narrows and then widens their selection, **then** the narrow result contains only the matching change and the wider result contains both **and** the user can inspect the affected link, origin, evidence and applied state. A second user’s selection stays unchanged. Vary type and impact separately to prove both preferences work.
-
-### E2E-2 · Resolve a gap from the original document
-**Given** an unlinked issue, an existing objective and a permitted connected document whose text alone names their unambiguous routine relationship, **when** the scheduled consolidation runs with the harness disabled, **then** a fresh read returns the expected provisional link and cites the correct document version and passage **and** no question or external job is created for that gap. A repeat sweep adds no second link or independent support. Removing the passage in a fresh control workspace must prevent that sourced result.
-
-### E2E-3 · Preserve an unresolved decision
-**Given** two permitted sources supporting incompatible goals for a consequential issue, **when** consolidation runs twice and nobody responds, **then** one unresolved question remains with both sources and no newly approved goal **and** ignoring it neither increases support nor triggers external work. A separate low-risk provisional link remains provisional. In a second run, an authorized owner answers the question with an attributed decision. Verify that the question closes once, the selected goal appears in a fresh read and both original sources remain inspectable.
-
-### E2E-4 · Correct once and verify the next answer
-**Given** an automatic onboarding link and an authorized owner who knows the issue serves retrieval, **when** the owner corrects it with first-hand evidence using the keyboard as another update arrives, **then** focus is preserved, the result is announced and a fresh session returns retrieval with the owner’s attribution **and** the prior link remains in history only. Replaying the same evidence leaves the independent source count unchanged. A subsequent high-impact contradiction creates one pending question and preserves the correction history.
-
-### E2E-5 · Deliver and receive a result
-**Given** an opt-in consumer subscribed solely to missing verification and a workspace with an unrelated question, **when** a closed issue lacks a required live observation, **then** the consumer receives that request alone and can return an attributed observation against its revision **and** the human and programmatic reads agree on the issue, revision and evidence. An existing valid observation for that same release and acceptance criterion produces no new request.
-
-### E2E-6 · Recover after interruption
-**Given** an offline subscriber and an outstanding request, **when** its cursor expires, it reconnects, receives a duplicate and replies after a human has superseded the request, **then** the current request is recovered and executed at most once **and** the stale reply cannot overwrite the correction or add duplicate support. Verify one execution for an eligible recovered request and zero for a request already superseded before dispatch.
-
-### E2E-7 · Enforce access and cost limits
-**Given** separate runs with a restricted source, a failed source read, exhausted internal budget, a paused subscription, revoked reply rights or exhausted external budget, **when** each affected operation is attempted, **then** hidden content and counts stay absent, failed or capped reads give no verified answer, paused delivery stops, revoked writes fail and capped work incurs no extra spend **and** none of those failures redirects the investigation to a different agent. Check each case independently against a permitted control.
-
-### E2E-8 · Prove the promised customer result
-**Given** a release that promises imported documents can be found, **when** an authorized harness imports a uniquely named document and searches for it as the intended user in the deployed test workspace, **then** only retrieval of that document records a pass with the release, observation and source **and** a completed search missing it records failure while an unavailable test stays unverified. Closing a ticket or delivering a request alone leaves the outcome unverified. Run this once for a standalone fix and once for a component. In the latter, closing the component leaves the parent outcome unverified until the full path passes.
-
-## How we judge the pilot
-
-**Functional acceptance.** Require the outcomes above on fixed cases, including negative controls. Distinguish a real source read from an already-extracted answer and a real consumer run from successful delivery. Record a missing dependency as unverified. An isolated simulation cannot establish the deployed result.
-
-**UX evaluation.** Compare prototypes with current Clarify on matched tasks at equal review time. Label consequential mistakes beforehand. Measure unaided detection, unnecessary interruptions, time to correct and whether people predict the effects of acting or ignoring. A reachable change can still go unnoticed.
-
-**Customer value and cost.** Check fresh answers against independent evidence, count unnecessary questions and measure the cost of useful corrections and completed checks separately. Compare the live check with manual verification. Track unresolved customer outcomes after issue closure. An individual passing check establishes only the tested behavior on that release. Set pilot thresholds before evaluation. Consider learned ranking only if simpler approaches miss important cases. Wider use requires better answers, acceptable effort, no access violations or duplicate actions in the challenge cases and design-partner validation.
-
-**Gate** · Scope approval pending. Independent scope and duplication reviews, interactive UX exploration and agreement, test design, planning, decomposition and deployment verification are outstanding.
+Keep a small set of source-backed cases showing what the agent saw, its initial attempt, what survived checking, what the person said and what changed. For each of the three questions, report what appears possible, when it fails and what evidence is still missing. Recommend further exploration, stopping, improving inputs or considering a separate product proposal. A negative result is valuable. No automatic transition to UX, feature planning or implementation.

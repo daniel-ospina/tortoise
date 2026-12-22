@@ -15,6 +15,14 @@ aboutObjects: Tortoise Attention feed, 17089
 
 > **Findings date:** 2026-12-22
 
+**Current research direction · 2026-12-22.** [The exploration](03-scope.md) supersedes the delivery proposal below. Earlier integration and UX recommendations remain background only. No pilot is underway.
+
+**[HIGH]** [The operating-model ruling](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7109875272) calls for qualitative checks of required and erroneous links. [Current consolidation](../../../tortoise/memory_consolidation.py) ranks a bounded set of merge, connection and finding proposals using impact and uncertainty. These provide examples for comparison. The score alone cannot establish what a human answer would change.
+
+**[LOW]** Whether richer questions or useful action suggestions recur is unknown. The two desk examples in the study are hypothesis generation only. Verify with independent cases, original sources and domain-owner judgment.
+
+## Earlier work on a possible feed
+
 **Question.** People trying to correct consequential mistakes in shared memory cannot review every edit. Could a small set of exceptions help? Could history alone work? What if nobody looks?
 
 **Method.** Complex user behaviour, familiar delivery mechanisms. Test the former with real use and the latter with repeatable examples. No parent brief. Reuse [support drift](../../architecture/SUPPORT-DRIFT.md) for the meaning of a change in support. No repeat investigation of confidence propagation. This brief covers the review experience and integration gap. It precedes implementation.
@@ -104,3 +112,4 @@ Test missed high-impact items, review time, cost per useful correction, stale re
 - **2026-12-22T15:15:33** [precedent] ChatGPT exposes some sources at use. Mem0 separates feedback and history. Letta versions memory and separately mediates tool calls. LangChain pauses actions.
 - **2026-12-22T15:15:33** [adversarial] A high-confidence error can escape uncertainty-only selection. Prior confirmation can go stale. Test discovery outside the current task and when nobody responds.
 - **2026-12-22T15:42:07** [canonical] At 3656807fcc, memory_consolidation.py:1114–1220 reads graph data and source IDs. STORAGE-ARCHITECTURE §12.5a separates the evidence decision from actual retrieval. Use a document-only control to verify the integration.
+- **2026-12-22T17:09:56** [adversarial] Reframed #17089 as discovery. Existing onboarding choices answer a tempting question. An issue number mistaken for a goal can generate a pointless question. See the two worked examples in 03-scope.md.

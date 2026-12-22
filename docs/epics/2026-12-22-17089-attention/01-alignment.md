@@ -1,6 +1,6 @@
 ---
 audience: public
-title: "Attention feed — alignment for #17089"
+title: "Can memory help a team reason about its business?"
 type: engineering
 domain: product
 doc_status: draft
@@ -11,22 +11,14 @@ aboutSubjects: epistemic-team
 aboutObjects: Tortoise Attention feed, 17089
 ---
 
-# Attention feed — alignment for #17089
+# Can memory help a team reason about its business?
 
-**Recommendation — proceed to a bounded pilot.** Important, with no evidence of an emergency. Customer reliability fixes take precedence. Scope remains subject to approval.
+[Research epic #17089](https://github.com/daniel-ospina/tortoise/issues/17089) · [Study and first examples](03-scope.md)
 
-Someone trying to use a business map needs to find the few mistakes that change an answer. A list of every link asks them to reconstruct the consequences. A list limited to unresolved questions hides mistakes the system already made.
+**Discovery only.** We assumed we had useful things to surface. First find out whether an agent can identify a missing piece of business logic, ask something worth interrupting a person for, or suggest a step that advances an objective. Any of the three could work independently. A feed is one possible later application.
 
-## Alternatives and reasons to stop
+[The earlier owner ruling](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7109875272) asks whether the operating model emerges from real evidence. Both invented and missing relationships matter. A sparse map can be correct. More links, answered questions or completed tasks alone cannot establish success.
 
-1. Improve ingestion first if missing sources explain most incorrect answers. A feed cannot replace absent evidence.
-2. Keep the existing Clarify drawer alone if its open questions are sufficient. It offers the lowest review burden but misses automatic links on entities the reviewer never opens.
-3. Expose the existing event log alone if every user has an integration. This moves interpretation and access control work onto clients.
+Use existing work. [Operating-model evaluation](https://github.com/daniel-ospina/tortoise/issues/15521) asks whether a story can be traced through the map. [Planning evaluation](https://github.com/daniel-ospina/tortoise/issues/15909) asks whether memory changes decisions. [Dreaming](https://github.com/daniel-ospina/tortoise/issues/16956#issuecomment-7896908797) owns consolidation. This study asks which interventions would improve the team's reasoning and how we would know.
 
-Unsolicited reviews might make trust worse. Compare matched cases against current Clarify. Score fresh answers against held-out evidence, measure review time and check repeat use. Stop expansion if answer quality does not improve or unnecessary review outweighs gains. A working internal loop does not establish external demand.
-
-## Assumptions
-
-High confidence that existing consolidation can supply candidates. Medium confidence that simple impact rules can surface them. Low confidence that internal usage predicts customer adoption.
-
-Independent strategy review, cycle 1, 2026-12-22 — NO ISSUES FOUND. The commercial assessment stays private. See [the epic](https://github.com/daniel-ospina/tortoise/issues/17089).
+A useful result might be that the necessary context was never captured, that most apparent questions are answerable internally, or that useful recommendations require knowledge of constraints the system lacks. Report those outcomes honestly. No feature, UX, automation or cost-optimization work is authorized by this study.
