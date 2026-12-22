@@ -2115,4 +2115,35 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByText('Closed Goal')).toBeTruthy())
     expect(screen.queryByText('No goals yet')).toBeNull()
   })
+
+  test('an org-bound map keeps ?org= when navigating to a non-spine view', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/spine')) {
+        return jsonResponse({ columns: [], strips: [], items: [], total_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/work')) {
+        return jsonResponse({ groups: [], unlinked: [], items: [], capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], capabilities: { can_write: true } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 200)
+    })
+
+    render(
+      <MapView
+        orgId="org-bound"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        initialRoute={{ kind: 'spine', id: null, graphId: 'default', orgId: 'org-bound' }}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Work$/ })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: /^Work$/ }))
+    await waitFor(() => expect(navigated.at(-1)).toContain('org=org-bound'))
+    expect(navigated.at(-1)).toContain('#/map/work')
+  })
 })

@@ -132,20 +132,16 @@ export function parseMapHash(rawHash) {
   }
 
   const queryFields = { graphId, product, segment, owner, lifecycle, drawer }
+  if (orgId) queryFields.orgId = orgId
 
   if (segments.length === 1) {
-    if (altitudeRedirectSpine) {
-      if (orgId) queryFields.orgId = orgId
-      return { kind: 'spine', id: null, ...queryFields }
-    }
-    return { kind: 'index', id: null, ...queryFields }
+    return { kind: altitudeRedirectSpine ? 'spine' : 'index', id: null, ...queryFields }
   }
 
   const normalizedKind = normalizeMapKind(segments[1])
   if (!normalizedKind || normalizedKind === 'index') return null
 
   const effectiveKind = altitudeRedirectSpine ? 'spine' : normalizedKind
-  if (effectiveKind === 'spine' && orgId) queryFields.orgId = orgId
 
   if (segments.length === 2) {
     if (!OPTIONAL_ID_KINDS.has(effectiveKind)) return null
@@ -186,7 +182,7 @@ export function buildMapHash({
   }
 
   const queryParts = []
-  if (safeKind === 'spine' && typeof orgId === 'string' && orgId.trim()) {
+  if (typeof orgId === 'string' && orgId.trim()) {
     queryParts.push(`org=${encodeURIComponent(orgId.trim())}`)
   }
   if (typeof graphId === 'string' && graphId.trim() && graphId.trim() !== 'default') {

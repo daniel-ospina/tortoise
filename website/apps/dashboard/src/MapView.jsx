@@ -130,6 +130,17 @@ export function MapView({
   onNavigateHash = null,
   onOpenDataSources = null,
 }) {
+  // A map opened from setup carries its org in the URL; keep that binding on
+  // every in-map navigation so reload/share/sign-in cannot substitute another org.
+  const boundOrgIdRef = useRef(
+    typeof initialRoute?.orgId === 'string' && initialRoute.orgId.trim()
+      ? initialRoute.orgId.trim()
+      : null,
+  )
+  const orgIdForHash = (kind) => {
+    if (boundOrgIdRef.current) return boundOrgIdRef.current
+    return normalizeMapKind(kind) === 'spine' ? orgId : null
+  }
   const orderedGraphs = useMemo(() => {
     const sorted = selectorGraphs(graphs)
     return sorted.slice().sort((a, b) => {
@@ -332,7 +343,7 @@ export function MapView({
       kind: initialKind,
       id: initialId,
       graphId: initialGraphId,
-      orgId,
+      orgId: orgIdForHash(initialKind),
       ...nextQuery,
     })
     if (lastSyncedHashRef.current === routeHash) {
@@ -1027,7 +1038,7 @@ export function MapView({
       id: nextId,
       graphId: nextGraph,
       ...q,
-      orgId,
+      orgId: orgIdForHash(nextKind),
     })
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
@@ -1560,7 +1571,7 @@ export function MapView({
       id: activeId,
       graphId: resolvedGraphId,
       ...routeQuery,
-      orgId,
+      orgId: orgIdForHash(activeKind),
     })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =

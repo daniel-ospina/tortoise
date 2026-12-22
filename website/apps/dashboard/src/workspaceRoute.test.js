@@ -171,6 +171,10 @@ test('the onboarding map keeps its organization through a sign-in round trip', (
   assert.equal(parseMapHash('#/map?altitude=spine&org=team_o').orgId, 'team_o')
   assert.equal(savePendingMapHash(hash, storage), true)
   assert.equal(resolveInitialMapRoute('', storage).orgId, 'team_o')
+  assert.equal(buildMapHash({ kind: 'decisions', orgId: 'team_o' }), '#/map/decisions?org=team_o')
+  assert.equal(parseMapHash('#/map/decisions?org=team_o').orgId, 'team_o')
+  assert.equal(savePendingMapHash('#/map/decisions?org=team_o', storage), true)
+  assert.equal(resolveInitialMapRoute('', storage).orgId, 'team_o')
   assert.equal(resolveInitialMapRoute('', storage), null)
 })
 
