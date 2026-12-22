@@ -581,26 +581,81 @@ def temporary_analytic_provider(
         unregister_analytic_provider(source_type)
 
 
+def _join_route_prefix(prefix: str, path: str) -> str:
+    clean_prefix = prefix.rstrip("/")
+    if clean_prefix:
+        if not path:
+            full_path = clean_prefix
+        elif path.startswith("/"):
+            full_path = f"{clean_prefix}{path}"
+        else:
+            full_path = f"{clean_prefix}/{path}"
+    else:
+        full_path = path
+    if len(full_path) > 1:
+        full_path = full_path.rstrip("/")
+    return full_path
+
+
+def _collect_route_signatures(
+    routes: Iterable[Any],
+    *,
+    prefix: str,
+    sigs: list[tuple[str, str]],
+) -> None:
+    for route in routes:
+        effective_contexts = getattr(route, "effective_route_contexts", None)
+        original_router = getattr(route, "original_router", None)
+        include_context = getattr(route, "include_context", None)
+        include_prefix = getattr(include_context, "prefix", "") or ""
+
+        # FastAPI 0.141+ wraps included routers on app.routes instead of
+        # flattening their APIRoutes; expand their effective route contexts.
+        if callable(effective_contexts):
+            contexts = list(effective_contexts())
+            if contexts:
+                for context in contexts:
+                    target = getattr(context, "starlette_route", None) or context
+                    _collect_route_signatures([target], prefix=prefix, sigs=sigs)
+                continue
+
+        if original_router is not None:
+            nested_prefix = (
+                _join_route_prefix(prefix, include_prefix)
+                if include_prefix else prefix
+            )
+            _collect_route_signatures(
+                getattr(original_router, "routes", ()),
+                prefix=nested_prefix,
+                sigs=sigs,
+            )
+            continue
+
+        path = getattr(route, "path", None)
+        methods = getattr(route, "methods", None)
+        nested_routes = getattr(route, "routes", None)
+
+        if isinstance(path, str) and methods:
+            full_path = _join_route_prefix(prefix, path)
+            for method in sorted(methods):
+                sigs.append((str(method).upper(), full_path))
+
+        if nested_routes is not None:
+            nested_prefix = (
+                _join_route_prefix(prefix, path)
+                if isinstance(path, str) else prefix
+            )
+            _collect_route_signatures(
+                nested_routes,
+                prefix=nested_prefix,
+                sigs=sigs,
+            )
+
+
 def _route_signatures(routes: Iterable[Any], *, prefix: str = "") -> list[tuple[str, str]]:
     """Extract normalized ``(METHOD, path)`` pairs from Starlette/FastAPI routes."""
     sigs: list[tuple[str, str]] = []
-    clean_prefix = prefix.rstrip("/")
-    for route in routes:
-        path = getattr(route, "path", None)
-        methods = getattr(route, "methods", None)
-        if not isinstance(path, str) or not methods:
-            continue
-        if clean_prefix:
-            full_path = (
-                f"{clean_prefix}{path}" if path.startswith("/")
-                else (f"{clean_prefix}/{path}" if path else clean_prefix)
-            )
-        else:
-            full_path = path
-        if len(full_path) > 1:
-            full_path = full_path.rstrip("/")
-        for method in sorted(methods):
-            sigs.append((str(method).upper(), full_path))
+    _collect_route_signatures(routes, prefix=prefix, sigs=sigs)
     return sigs
 
 

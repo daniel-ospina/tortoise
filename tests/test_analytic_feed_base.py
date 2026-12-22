@@ -48,6 +48,8 @@ os.environ.setdefault("TORTOISE_ENCRYPTION_KEY", Fernet.generate_key().decode())
 import pytest
 from fastapi import APIRouter, FastAPI
 from fastapi.testclient import TestClient
+from starlette.routing import Mount as StarletteMount
+from starlette.routing import Route as StarletteRoute
 
 from tests._http_fixtures import patched_tortoise_sdk
 from tests.fake_control_plane import FakeControlPlane
@@ -71,6 +73,7 @@ from tortoise.connectors.analytic_base import (
     SnapshotRowRecord,
     SnapshotRunSpec,
     StaleConfigGenerationError,
+    _route_signatures,
     erase_customer_pii,
     get_analytic_provider,
     mount_analytic_routers,
@@ -565,6 +568,103 @@ def test_runtime_provider_registration_and_per_app_router_mounting() -> None:
     assert "synthetic_feed" not in registered_analytic_providers()
     assert "synthetic_metric" not in SOURCE_KIND_DEFAULTS
     assert unregister_analytic_provider("synthetic_feed") is False
+
+
+def test_route_signatures_and_mount_collisions_across_included_routers() -> None:
+    """Included-router wrappers, Starlette Route/Mount nesting, collisions, and idempotent mounts."""
+    included = APIRouter()
+
+    @included.get("/status")
+    def _included_status() -> dict:
+        return {"ok": True}
+
+    app = FastAPI()
+    app.include_router(included, prefix="/v1/connectors/example")
+    assert ("GET", "/v1/connectors/example/status") in _route_signatures(app.routes)
+
+    def _noop(*_args, **_kwargs) -> None:
+        return None
+
+    starlette_router = APIRouter()
+    starlette_router.routes.append(
+        StarletteRoute("/direct", endpoint=_noop, methods=["POST"]))
+    starlette_router.routes.append(
+        StarletteMount("/nested", routes=[
+            StarletteRoute("/item", endpoint=_noop, methods=["GET", "PUT"]),
+        ]))
+    outer = APIRouter()
+    outer.include_router(starlette_router, prefix="/inner")
+    app_nested = FastAPI()
+    app_nested.include_router(outer, prefix="/api")
+    nested_sigs = _route_signatures(app_nested.routes)
+    assert ("POST", "/api/inner/direct") in nested_sigs
+    assert ("GET", "/api/inner/nested/item") in nested_sigs
+    assert ("PUT", "/api/inner/nested/item") in nested_sigs
+
+    def _make_alpha_router() -> APIRouter:
+        router = APIRouter()
+
+        @router.get("/health")
+        def _health() -> dict:
+            return {"ok": True}
+
+        return router
+
+    def _make_example_router() -> APIRouter:
+        router = APIRouter()
+
+        @router.get("/status")
+        def _status() -> dict:
+            return {"ok": True}
+
+        return router
+
+    with (
+        temporary_analytic_provider("alpha_feed", router_factory=_make_alpha_router),
+        temporary_analytic_provider("example", router_factory=_make_example_router),
+    ):
+        # Collision with an included pre-existing route refuses ALL providers atomically.
+        app_collide = FastAPI()
+        app_collide.include_router(
+            included, prefix="/v1/connectors/example")
+        before = _route_signatures(app_collide.routes)
+        with pytest.raises(ValueError, match=r"duplicate.*example"):
+            mount_analytic_routers(app_collide)
+        assert _route_signatures(app_collide.routes) == before
+        assert not hasattr(app_collide.state, "analytic_router_prefixes")
+
+        # Double-call idempotency sees all included routes with zero false collisions.
+        app_ok = FastAPI()
+        first = mount_analytic_routers(app_ok)
+        assert first == [
+            "/v1/connectors/alpha_feed",
+            "/v1/connectors/example",
+        ]
+        assert mount_analytic_routers(app_ok) == first
+        app_sigs = _route_signatures(app_ok.routes)
+        assert ("GET", "/v1/connectors/alpha_feed/health") in app_sigs
+        assert ("GET", "/v1/connectors/example/status") in app_sigs
+
+    def _make_duplicate_mount_router() -> APIRouter:
+        router = APIRouter()
+        inner = APIRouter()
+        inner.routes.append(
+            StarletteMount("/nested", routes=[
+                StarletteRoute("/dup", endpoint=_noop, methods=["GET"]),
+                StarletteRoute("/dup", endpoint=_noop, methods=["GET"]),
+            ]))
+        router.include_router(inner, prefix="/outer")
+        return router
+
+    with temporary_analytic_provider(
+        "duplicate_feed", router_factory=_make_duplicate_mount_router
+    ):
+        app_dup = FastAPI()
+        before_dup = _route_signatures(app_dup.routes)
+        with pytest.raises(ValueError, match=r"duplicate.*duplicate_feed"):
+            mount_analytic_routers(app_dup)
+        assert _route_signatures(app_dup.routes) == before_dup
+        assert not hasattr(app_dup.state, "analytic_router_prefixes")
 
 
 # ── 2. Whole-batch PII refusal across payloads, coordinates, and cursors ────
