@@ -4783,26 +4783,27 @@ def _real_fly_toml() -> dict:
 
 
 
-def test_vm_block_declares_the_four_core_shape():
-    """A revert of `cpus` to 2 — the #13665 regression — must redden this."""
+def test_vm_block_declares_the_performance_1x_shape():
+    """#17024 pins the dedicated performance-1x:4GB shape for the API box."""
     vm = _real_fly_toml()["vm"]
     assert isinstance(vm, list) and len(vm) == 1, (
         "fly.toml must declare exactly one [[vm]] block: a second process group "
         "left at the old size is the same declared-vs-live drift, one table over"
     )
     shape = vm[0]
-    assert shape["cpu_kind"] == "shared", (
-        "the measured 4-core shape is `shared`; `cpu_kind` is part of the "
-        "declared shape, so changing it changes what a deploy provisions"
+    assert shape["cpu_kind"] == "performance", (
+        "#17024 moved the API box to dedicated performance CPU (0% steal); "
+        "cpu_kind is part of the declared shape, so changing it changes what a "
+        "deploy provisions"
     )
-    assert shape["cpus"] == 4, (
-        "the box runs 4 cores (#13665, measured); a versioned 2 is the revert "
-        "that made the hand-resize not survive a deploy"
+    assert shape["cpus"] == 1, (
+        "#17024 pins performance-1x (4x sustained dedicated CPU in one core); "
+        "changing it is a different Fly machine size and price"
     )
-    assert shape["memory_mb"] == 8192, (
-        "memory_mb is pinned separately: #16154 raised the hosted API from "
-        "4096 to 8192 MB (8 GB) for memory containment after repeated OOM "
-        "exits (#13722); a reduction is a real regression"
+    assert shape["memory_mb"] == 4096, (
+        "#17024 pins 4096 MB for the performance-1x:4GB shape ($45/mo) now that "
+        "embeddings are offloaded off-box; Phase 1b may lower to 2048 MB after "
+        "post-deploy RSS is verified"
     )
 
 

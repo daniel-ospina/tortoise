@@ -762,6 +762,9 @@ class TestClassifierConstruction:
         calls = {"n": 0}
 
         class FakeDefault:
+            def __init__(self, *args, **kwargs):
+                pass
+
             def encode(self, texts):
                 calls["n"] += 1
                 rng = np.random.default_rng(1)
@@ -812,6 +815,9 @@ class TestClassifierConstruction:
         state = {"up": False}
 
         class FakeDefault:
+            def __init__(self, *args, **kwargs):
+                pass
+
             def encode(self, texts):
                 rng = np.random.default_rng(1)
                 return rng.standard_normal((len(texts), 4)), not state["up"]

@@ -48,6 +48,7 @@ constants — frozen on the calibrate split before the A/B per the plan.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 
@@ -72,7 +73,7 @@ UNCLASSIFIED = "unclassified"
 def _default_encoder():
     from tortoise.kind_index import _DefaultEncoder
 
-    return _DefaultEncoder()
+    return _DefaultEncoder(local_degrade=True)
 
 
 def _bounded_cost(value: object) -> float | None:
@@ -164,6 +165,9 @@ class KindClassifier:
         back-compat path for a graph with no ``:PackInstall`` records).
         Ignored when ``index`` is injected (the caller supplied its own)."""
         self.encoder = encoder if encoder is not None else _default_encoder()
+        self._injected_index = index is not None
+        self._injected_encoder = encoder is not None
+        self._installed_namespaces = installed_namespaces
         # Pass the RAW constructor arg: None (the production default path)
         # → load-then-build with persist+memoize; an injected stub encoder
         # → stub build (never memoized — the vector space differs).
@@ -216,29 +220,42 @@ class KindClassifier:
         builds are never memoized/persisted (a stub build must never shadow
         the production index)."""
         import tortoise.kind_index as ki
+        from tortoise import embed_seam
         from tortoise.value_extractor import compile_kind_index_spec
 
         spec = compile_kind_index_spec(installed_namespaces=installed_namespaces)
         if encoder is None:
-            from tortoise.embeddings import EmbeddingModel
-            if EmbeddingModel.get() is None:
-                # Embedder down NOW: the persisted npz (real-embedder dims)
-                # would dimension-mismatch the degraded TF-IDF item lane.
-                # Rebuild in-process degraded and do NOT overwrite the good
-                # npz. The memo is evicted for this key so a previously
-                # loaded/built good-dim index can't shadow the rebuild — and
-                # the degraded build is evicted AGAIN after building (FIX-N:
-                # the classifier holds its own reference; the memo must not
-                # retain a degraded entry that a recovered embedder's
-                # load() could later memo-hit).
-                ki._evict_index(ki.cache_key_for(spec))
-                idx = ki.KindIndex.build(spec, persist=False)
-                ki._evict_index(ki.cache_key_for(spec))
-                return idx
+            is_external = (
+                embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL)
+            if not is_external:
+                from tortoise.embeddings import EmbeddingModel
+                if EmbeddingModel.get() is None:
+                    # Embedder down NOW: the persisted npz (real-embedder dims)
+                    # would dimension-mismatch the degraded TF-IDF item lane.
+                    # Rebuild in-process degraded and do NOT overwrite the good
+                    # npz. The memo is evicted for this key so a previously
+                    # loaded/built good-dim index can't shadow the rebuild — and
+                    # the degraded build is evicted AGAIN after building (FIX-N:
+                    # the classifier holds its own reference; the memo must not
+                    # retain a degraded entry that a recovered embedder's
+                    # load() could later memo-hit).
+                    ki._evict_index(ki.cache_key_for(spec))
+                    idx = ki.KindIndex.build(spec, persist=False)
+                    ki._evict_index(ki.cache_key_for(spec))
+                    return idx
             idx = ki.KindIndex.load(spec)
             if idx is not None:
                 return idx
-            return ki.KindIndex.build(spec, persist=True)
+            if not is_external:
+                return ki.KindIndex.build(spec, persist=True)
+            # External backing: build without persisting so a degraded
+            # build (remote encoder unavailable) never overwrites a good npz.
+            idx = ki.KindIndex.build(spec, persist=False)
+            if idx.degraded:
+                ki._evict_index(ki.cache_key_for(spec))
+                return idx
+            idx.persist()
+            return idx
         return ki.KindIndex.build(spec, encoder=encoder, persist=False)
 
     # ── candidate restriction ──────────────────────────────────────────────
@@ -312,6 +329,39 @@ class KindClassifier:
                 stats["embedding_errors"] += 1
                 assignments[iid] = self._fallback(item)
                 continue
+            if _degraded != self.index.degraded:
+                if _degraded and not self.index.degraded:
+                    import tortoise.kind_index as ki
+                    try:
+                        if self._injected_index:
+                            rebuilt = ki.build_degraded_index(
+                                self.index._spec_of())
+                        else:
+                            rebuilt = ki.build_degraded_index(
+                                installed_namespaces=self._installed_namespaces)
+                        self.index = rebuilt
+                        self._restrict_cache.clear()
+                        _degraded = True
+                    except Exception:
+                        pass
+                elif not _degraded and self.index.degraded:
+                    if not self._injected_index and not self._injected_encoder:
+                        try:
+                            restored = self._build_index(
+                                None, self._installed_namespaces)
+                            if restored is not None and not restored.degraded:
+                                self.index = restored
+                                self._restrict_cache.clear()
+                        except Exception:
+                            pass
+            if (self.index.degraded
+                    and getattr(self.index, "_tfidf_vectorizer", None)
+                    is not None):
+                # Always encode against the index's own local TF-IDF space
+                # while it stays degraded (recovery skipped or failed).
+                with contextlib.suppress(Exception):
+                    vectors = self.index.encode_degraded(
+                        [str(item["text"])])
             try:
                 top = self.index.nearest(
                     vectors[0], k=5, restrict=self._restrict(item.get("type"))

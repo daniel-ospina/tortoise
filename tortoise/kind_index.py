@@ -35,6 +35,7 @@ import json
 import os
 import threading
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
@@ -217,23 +218,109 @@ class _DefaultEncoder:
     ``encode(texts)`` → ``(vectors: np.ndarray, degraded: bool)``.
     """
 
+    def __init__(self, *, force_degraded: bool = False,
+                 local_degrade: bool = False,
+                 batch_timeout: bool = False) -> None:
+        self._force_degraded = force_degraded
+        self._local_degrade = local_degrade or force_degraded
+        self._batch_timeout = batch_timeout
+        self._last_vectorizer = None
+
     def encode(self, texts: list[str]) -> tuple[np.ndarray, bool]:
         global _TFIDF
-        from tortoise.embeddings import EmbeddingModel
-        model = EmbeddingModel.get()
-        if model is not None:
+        from tortoise import embed_seam
+
+        self._last_vectorizer = None
+        if self._force_degraded:
+            pass
+        elif embed_seam.resolve_backing() == embed_seam.BACKING_EXTERNAL:
             try:
-                vecs = model.encode(texts, show_progress_bar=False)
-                if vecs is not None and len(vecs) > 0:
-                    return np.asarray(vecs, dtype=np.float64), False
+                timeout_s = (
+                    embed_seam.resolve_timeout_s()
+                    if self._batch_timeout else None)
+                vecs = embed_seam.encode_read_texts(
+                    texts, timeout_s=timeout_s)
+                if (vecs is not None and len(vecs) == len(texts)
+                        and len(vecs) > 0
+                        and all(row is not None for row in vecs)):
+                    arr = np.asarray(vecs, dtype=np.float64)
+                    if (arr.ndim == 2 and arr.shape[0] == len(texts)
+                            and arr.shape[1] > 0
+                            and np.isfinite(arr).all()):
+                        return arr, False
             except Exception:  # degrade path
                 pass
+        else:
+            from tortoise.embeddings import EmbeddingModel
+            model = EmbeddingModel.get()
+            if model is not None:
+                try:
+                    vecs = model.encode(texts, show_progress_bar=False)
+                    if vecs is not None and len(vecs) > 0:
+                        arr = np.asarray(vecs, dtype=np.float64)
+                        if (arr.ndim == 2 and arr.shape[0] == len(texts)
+                                and arr.shape[1] > 0
+                                and np.isfinite(arr).all()):
+                            return arr, False
+                except Exception:  # degrade path
+                    pass
         TfidfVectorizer = import_tfidf_vectorizer()  # lazy + serialized: [embeddings] extra
+        if self._local_degrade:
+            vectorizer = TfidfVectorizer()
+            try:
+                fitted = vectorizer.fit_transform(texts)
+            except ValueError:
+                # Empty vocabulary (punctuation/stopword-only text): return a
+                # stable-width zero matrix and leave no unfit vectorizer
+                # behind. Assigning `_TFIDF` before a successful fit would
+                # poison the module global with NotFittedError forever.
+                return np.zeros((len(texts), 1), dtype=np.float64), True
+            self._last_vectorizer = vectorizer
+            return np.asarray(fitted.toarray(), dtype=np.float64), True
         with _TFIDF_LOCK:
             if _TFIDF is None:
-                _TFIDF = TfidfVectorizer()
-                return _TFIDF.fit_transform(texts).toarray(), True
-            return _TFIDF.transform(texts).toarray(), True
+                tv = TfidfVectorizer()
+                try:
+                    fitted = tv.fit_transform(texts)
+                except ValueError:
+                    return np.zeros(
+                        (len(texts), 1), dtype=np.float64), True
+                _TFIDF = tv
+                self._last_vectorizer = tv
+                return np.asarray(fitted.toarray(), dtype=np.float64), True
+            try:
+                transformed = _TFIDF.transform(texts)
+            except ValueError:
+                return np.zeros((len(texts), 1), dtype=np.float64), True
+            self._last_vectorizer = _TFIDF
+            return np.asarray(transformed.toarray(), dtype=np.float64), True
+
+
+def build_degraded_index(
+    spec: dict | None = None, *,
+    installed_namespaces: Sequence[str] | None = None,
+) -> KindIndex:
+    """Build a fresh TF-IDF kind index fitted on the SPEC texts (#17024).
+
+    The vectorizer is LOCAL to the returned index (it never clears or mutates
+    the module-global ``_TFIDF``), and the degraded build is never
+    persisted/memoized.
+    """
+    if spec is None:
+        from tortoise.value_extractor import compile_kind_index_spec
+
+        spec = compile_kind_index_spec(
+            installed_namespaces=installed_namespaces)
+    kind_names = sorted(spec)
+    texts = [spec[k]["text"] for k in kind_names]
+    TfidfVectorizer = import_tfidf_vectorizer()
+    vectorizer = TfidfVectorizer()
+    vectors = np.asarray(
+        vectorizer.fit_transform(texts).toarray(), dtype=np.float64)
+    return KindIndex(
+        kind_names, vectors,
+        {k: dict(spec[k]) for k in kind_names},
+        degraded=True, vectorizer=vectorizer)
 
 
 class KindIndex:
@@ -244,15 +331,29 @@ class KindIndex:
     """
 
     def __init__(
-        self, kind_names: list[str], vectors: np.ndarray, metadata: dict, *, degraded: bool = False
+        self, kind_names: list[str], vectors: np.ndarray, metadata: dict, *,
+        degraded: bool = False, vectorizer=None,
     ) -> None:
         self.kind_names = list(kind_names)
         self.vectors = np.asarray(vectors, dtype=np.float64)
         self.metadata = metadata  # kind → spec dict (text/synonyms/...)
         self.degraded = degraded
+        self._tfidf_vectorizer = vectorizer
         norms = np.linalg.norm(self.vectors, axis=1, keepdims=True)
         norms[norms == 0] = 1.0
         self._norm = self.vectors / norms
+
+    def encode_degraded(self, texts: list[str]) -> np.ndarray:
+        """Encode texts in THIS index's fitted TF-IDF space (degraded lane)."""
+        if self._tfidf_vectorizer is None:
+            raise RuntimeError(
+                "degraded KindIndex has no attached TF-IDF vectorizer")
+        if not texts:
+            return np.zeros((0, self.vectors.shape[1]), dtype=np.float64)
+        cleaned = ["" if t is None else str(t) for t in texts]
+        return np.asarray(
+            self._tfidf_vectorizer.transform(cleaned).toarray(),
+            dtype=np.float64)
 
     # ── construction ───────────────────────────────────────────────────────
 
@@ -275,17 +376,43 @@ class KindIndex:
         if memoize:
             cached = _INDEX_CACHE.get(key)
             if cached is not None:
-                if persist:
+                if persist and not cached.degraded:
                     target = KindIndex._path_for(key, cache_dir)
                     if not target.exists():
                         cached.persist(cache_dir=cache_dir)
                 return cached
-        enc = encoder or _DefaultEncoder()
+        if encoder is None:
+            try:
+                enc = _DefaultEncoder(
+                    local_degrade=True, batch_timeout=True)
+            except TypeError:
+                enc = _DefaultEncoder()
+        else:
+            enc = encoder
         kind_names = sorted(spec)
         texts = [spec[k]["text"] for k in kind_names]
         vectors, degraded = enc.encode(texts)
-        idx = cls(kind_names, vectors, {k: dict(spec[k]) for k in kind_names}, degraded=degraded)
-        if persist:
+        vectorizer = None
+        if degraded:
+            # Reuse the fitted vectorizer the local encoder already built on
+            # these same texts; only fit here when the encoder did not expose
+            # one (e.g. an injected stub encoder).
+            vectorizer = getattr(enc, "_last_vectorizer", None)
+            if vectorizer is None:
+                TfidfVectorizer = import_tfidf_vectorizer()
+                candidate = TfidfVectorizer()
+                try:
+                    vectors = np.asarray(
+                        candidate.fit_transform(texts).toarray(),
+                        dtype=np.float64)
+                except ValueError:
+                    vectorizer = None
+                else:
+                    vectorizer = candidate
+        idx = cls(
+            kind_names, vectors, {k: dict(spec[k]) for k in kind_names},
+            degraded=degraded, vectorizer=vectorizer)
+        if persist and not degraded:
             idx.persist(cache_dir=cache_dir)
         if memoize:
             _memoize_index(key, idx)
