@@ -1070,7 +1070,7 @@ def test_owner_boundary_rejects_customer_titles_and_keeps_prose_and_concurrent_w
     <p>Fay Kim founded Acme Tools in 2019.</p>
     <p>Gina Park is our Head of Product.</p>
     <p>Hugo Lima at Acme Tools leads our design team.</p>
-    <p>Jo Park, Lead</p>
+    <p>Jo Park, Lead at Acme Tools</p>
     </body></html>"""
     routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
     sdk = TortoiseSDK(
@@ -1239,5 +1239,70 @@ def test_team_page_listed_people_survive_and_prefer_role_evidence(monkeypatch, t
             ).result_set
         }
         assert "Head of Design" in ben_roles
+    finally:
+        sdk.close()
+
+
+def test_blockquote_and_comma_attributions_and_receipt_scoped_customers(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Bob Smith", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Blockquote testimonial author"},
+        {"name": "Rita Gomez", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Comma company attribution"},
+        {"name": "Tom Hale", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Role then company attribution"},
+        {"name": "Globex Inc", "kind": "core:organization",
+         "lifecycle": "created", "note": "Named customer org"},
+    ]))
+    homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <nav><a href="/team">Team</a></nav>
+    <p>Acme Tools helps operations teams fix slow handoffs for Globex Corporation.</p>
+    <blockquote><p>We cut handoff time in half.</p><p>Bob Smith, Head of Ops</p></blockquote>
+    <p>Rita Gomez, Globex</p>
+    <p>Tom Hale, Head of Ops, Globex</p>
+    </body></html>"""
+    team = b"""<!doctype html><html><head><title>Team - Acme Tools</title></head><body>
+    <p>&mdash; Jane Doe, CEO</p>
+    <blockquote><p>Great partner.</p><p>Bob Smith, Head of Ops</p></blockquote>
+    </body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
+        ("example.com", "/team"): (200, {"content-type": "text/html"}, team),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "quotes.db"),
+        event_log_path=str(tmp_path / "quotes.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=2,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert "Bob Smith" not in people
+        assert "Rita Gomez" not in people
+        assert "Tom Hale" not in people
+        orgs = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['organization', 'core:organization'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert "Globex Inc" not in orgs
     finally:
         sdk.close()

@@ -224,7 +224,7 @@ async function createLinkedDraftObject({
         from_id: fromId,
         predicate,
         draft_target: { layer: 'Object', kind, title: value },
-        graph_id: graphId,
+        ...(String(graphId ?? '').trim() === 'default' ? {} : { graph_id: graphId }),
       },
       signal,
     },

@@ -113,6 +113,7 @@ class ParsedPage:
     title: str
     text: str
     links: tuple[str, ...]
+    quotes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,8 @@ class _ReadableHTML(HTMLParser):
         self._title_parts: list[str] = []
         self._parts: list[str] = []
         self._skipped_parts: list[str] = []
+        self._quote_parts: list[str] = []
+        self._quote_depth = 0
         self._raw_links: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -157,8 +160,12 @@ class _ReadableHTML(HTMLParser):
                 self._raw_links.append(href)
         if self._skip_depth > 0:
             return
+        if tag in ("blockquote", "q"):
+            self._quote_depth += 1
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
+            if self._quote_depth > 0:
+                self._quote_parts.append("\n")
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
@@ -188,8 +195,12 @@ class _ReadableHTML(HTMLParser):
             return
         if self._skip_depth > 0:
             return
+        if tag in ("blockquote", "q") and self._quote_depth > 0:
+            self._quote_depth -= 1
         if tag in _BLOCK_TAGS:
             self._parts.append("\n")
+            if self._quote_depth > 0:
+                self._quote_parts.append("\n")
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
@@ -201,6 +212,8 @@ class _ReadableHTML(HTMLParser):
             self._skipped_parts.append(data)
             return
         self._parts.append(data)
+        if self._quote_depth > 0:
+            self._quote_parts.append(data)
 
     def close(self) -> None:
         # HTML5 auto-closes an unclosed skip tag at EOF; without this an
@@ -223,6 +236,11 @@ class _ReadableHTML(HTMLParser):
     @property
     def raw_links(self) -> tuple[str, ...]:
         return tuple(self._raw_links)
+
+    @property
+    def quotes(self) -> tuple[str, ...]:
+        cleaned = _clean_text("".join(self._quote_parts))
+        return tuple(line.strip() for line in cleaned.splitlines() if line.strip())
 
 
 def _clean_text(raw: str, *, max_chars: int = MAX_PAGE_TEXT_CHARS) -> str:
@@ -311,6 +329,7 @@ def extract_readable_text(
         parser.title,
         parser.text,
         _normalize_links(parser.raw_links, base_url),
+        parser.quotes,
     )
 
 
@@ -559,7 +578,8 @@ _CUSTOMER_CONTEXT_RE = re.compile(
     re.IGNORECASE,
 )
 _TEAM_CUE_RE = re.compile(
-    r"\b(founded|co-?founded|founder|co-?founder|our team|on the team|joined\s+[A-Z]|leads?\s+our)\b",
+    r"\b(founded|co-?founded|founder|co-?founder|our team|on the team|"
+    r"joined\s+[A-Z]|leads?\s+our|is our|our\s+(?:head|team|company|mission))\b",
     re.IGNORECASE,
 )
 _CUSTOMER_ROLE_WORDS = frozenset({
@@ -581,6 +601,15 @@ _ROLE_TITLE_RE = re.compile(
     r"(?:vice\s+president|vp)\s+[a-z][a-z &/-]{1,30}|"
     r"(?:senior\s+|staff\s+|lead\s+)?(?:product|engineering|design|marketing|"
     r"sales|operations|growth|people|finance|legal)\s+(?:manager|lead|director))\b",
+    re.IGNORECASE,
+)
+_ROLE_WORD_RE = re.compile(
+    r"\b(?:founder|co[\s-]?founder|ceo|cto|coo|cfo|cpo|cmo|chief|president|"
+    r"vice\s+president|vp|head|director|manager|lead|principal|senior|staff|"
+    r"engineer|developer|designer|scientist|analyst|architect|consultant|"
+    r"specialist|coordinator|officer|executive|representative|recruiter|"
+    r"accountant|counsel|owner|intern|administrator|strategist|producer|"
+    r"editor|writer|marketer|partner)\b",
     re.IGNORECASE,
 )
 
@@ -620,63 +649,82 @@ def _company_words(company: str) -> set[str]:
 
 
 def _looks_like_role(candidate: str) -> bool:
+    """A role phrase names a job title, not just a capitalized company name."""
     words = candidate.split()
     if not (1 <= len(words) <= 6):
         return False
     if candidate.endswith((".", "!", "?")):
         return False
-    if _ROLE_TITLE_RE.search(candidate):
-        return True
-    connectors = {"of", "and", "&", "for", "the", "in"}
+    if not _ROLE_WORD_RE.search(candidate):
+        return False
+    connectors = {"of", "and", "&", "for", "the", "in", "at"}
     return all(
         word.lower() in connectors or not word[0].islower()
         for word in words
     )
 
 
-def _role_and_affiliation(
+def _line_evidence(
     line: str, person_name: str, host_tokens: set[str]
-) -> tuple[str, bool]:
-    """Return (stated role, customer_context) for one line naming a person."""
+) -> tuple[str, bool, bool]:
+    """Return (role, testimonial_quoted, external_affiliation) for one line."""
     low = line.lower()
     pos = low.find(person_name.lower())
     if pos < 0:
-        return "", False
+        return "", False, False
     before = line[:pos].rstrip()
-    after = line[pos + len(person_name):].strip(" \t,|:;\u2013\u2014-")
-    customer = bool(_CUSTOMER_CONTEXT_RE.search(line))
-    # An em/en-dash byline before the name (optionally after a closing quote)
-    # is a testimonial attribution; an ASCII bullet is not.
+    raw_after = line[pos + len(person_name):]
+    after = raw_after.strip(" \t,|:;\u2013\u2014-")
+    quoted = bool(_CUSTOMER_CONTEXT_RE.search(line))
+    # An em/en-dash byline (or a dash after a closing quote) is a testimonial
+    # attribution; an ASCII bullet is not.
     if before and not before.strip("\u2014\u2013 \t"):
-        customer = True
+        quoted = True
     if re.search(r'["\u201d\u2019\']\s*[\u2014\u2013-]\s*$', before):
-        customer = True
+        quoted = True
     if re.search(r'["\u201d]', before):
-        customer = True
+        quoted = True
     role = ""
     if after:
-        candidate = re.split(r"[.;|(]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
+        candidate = re.split(r"[.;|(,]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
         candidate = candidate.strip(" \t,\u2013\u2014-")
         candidate_words = set(re.findall(r"[a-z]+", candidate.lower()))
         if candidate_words and candidate_words <= _CUSTOMER_ROLE_WORDS:
-            # A customer title is not a host-team role.
             role = ""
         elif candidate:
             found_role = _ROLE_TITLE_RE.search(candidate)
-            if found_role:
+            if found_role and _looks_like_role(found_role.group(0)):
                 role = found_role.group(0).strip()[:80]
             elif _looks_like_role(candidate):
                 role = candidate[:80]
-    aff = re.search(r"\bat\s+([A-Z0-9][\w.&'\-]*(?:\s+[A-Z0-9][\w.&'\-]*){0,3})", after)
-    if aff:
-        company_words = _company_words(aff.group(1))
-        if company_words and not company_words <= host_tokens:
-            customer = True
+    external = False
+    for aff in re.finditer(
+        r"(?:,\s*|\bat\s+|\b@\s*)([A-Z][\w.&'\-]*(?:\s+[A-Z][\w.&'\-]*){0,3})",
+        raw_after,
+    ):
+        company = aff.group(1)
+        if _looks_like_role(company):
+            continue
+        company_words = _company_words(company)
+        if (
+            company_words
+            and not company_words <= _CUSTOMER_ROLE_WORDS
+            and not company_words <= host_tokens
+        ):
+            external = True
+            break
     if not role:
         match = _ROLE_TITLE_RE.search(line)
-        if match and match.start() < pos:
+        if match and match.start() < pos and _looks_like_role(match.group(0)):
             role = match.group(0).strip()[:80]
-    return role, customer
+    return role, quoted, external
+
+
+def _line_mentions_host(line: str, host_tokens: set[str]) -> bool:
+    words = {
+        word for word in re.split(r"[^a-z0-9]+", line.lower()) if word
+    }
+    return bool(words & host_tokens)
 
 
 def _host_team_evidence(
@@ -694,28 +742,43 @@ def _host_team_evidence(
             continue
         page_url = str(entry.get("page_url") or "")
         team_page = _is_team_page(page_url)
+        quoted_lines = {
+            str(q).strip().lower() for q in (entry.get("quotes") or ()) if str(q).strip()
+        }
         previous = ""
+        established = False
         for line in text.splitlines():
             stripped = line.strip()
             if not pattern.search(line):
                 if stripped:
                     previous = stripped
                 continue
-            role, customer = _role_and_affiliation(line, name, host_tokens)
-            quoted_attribution = bool(
-                not team_page
-                and role
-                and previous
-                and re.search(r'["\u201d]', previous)
+            role, quoted, external = _line_evidence(line, name, host_tokens)
+            in_quote = stripped.lower() in quoted_lines
+            previous_quote = bool(
+                role and previous and re.search(r'["\u201d]', previous)
             )
             previous = stripped
-            if customer or quoted_attribution:
+            if external or in_quote:
                 continue
-            if role:
+            if team_page:
+                if role:
+                    return True, role, page_url
+                if not best[0]:
+                    best = (True, "", page_url)
+                continue
+            if quoted or previous_quote:
+                continue
+            cue = bool(_TEAM_CUE_RE.search(line))
+            host_mention = _line_mentions_host(line, host_tokens)
+            if cue or host_mention:
+                established = True
+            if role and (established or cue or host_mention):
                 return True, role, page_url
-            if (team_page or _TEAM_CUE_RE.search(line)) and not best[0]:
+            if (cue or host_mention) and not best[0]:
                 best = (True, "", page_url)
     return best
+
 
 def classify_entity_bucket(kind: str | None) -> str:
     """Map an entity kind to a calm Spine preview bucket using exact tokens."""
@@ -1842,6 +1905,7 @@ def ingest_crawled_pages(
             "source_url": source_url,
             "title": seeded_title,
             "text": parsed.text,
+            "quotes": parsed.quotes,
             "rows": rows,
             "created_entity_ids": created_entity_ids,
         })
@@ -1867,22 +1931,17 @@ def ingest_crawled_pages(
     }
     # Scope cleanup to ids THIS ingest's receipts wrote, never a whole-graph
     # delta (a concurrent writer's node is not ours to delete). Unattached
-    # created entities are only claimed when their name appears on their page.
+    # entities the receipt reported are claimed into their page's rows.
     if preexisting_entity_ids is not None:
         for entry in page_entries:
             rows = dict(entry.get("rows") or {})
-            page_text_low = re.sub(
-                r"\s+", " ", str(entry.get("text") or "")
-            ).lower()
             for eid in entry.get("created_entity_ids") or ():
                 if eid in rows or eid in preexisting_entity_ids:
                     continue
                 pair = (snapshot.get("entities") or {}).get(eid)
                 if not pair:
                     continue
-                name = _entity_name(pair[1], eid)
-                if name and re.sub(r"\s+", " ", name).lower() in page_text_low:
-                    rows[eid] = pair
+                rows[eid] = pair
             entry["rows"] = rows
     primary_entry = next(
         (
@@ -1970,7 +2029,7 @@ def ingest_crawled_pages(
                     "role": role,
                     "page_url": role_page_url or str(entry["page_url"]),
                 }
-            if str(eid) == str(website_info.get("id") or ""):
+            if str(eid) == str(website_info.get("id") or "") or token == "role":
                 continue
             if token == "product":
                 products_found.append((str(eid), _entity_name(props, str(eid))))
