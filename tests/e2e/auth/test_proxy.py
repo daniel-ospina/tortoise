@@ -182,7 +182,8 @@ def test_credential_never_reaches_the_browser(proxied):
     assert "Set-Cookie" not in headers, f"proxy must not set cookies, got {headers.get('Set-Cookie')}"
 
 
-def test_upstream_failure_is_503_not_401(proxied):
+@pytest.mark.parametrize("path, upstream_status", [("teams", 500), ("sense-making/decisions/example", 504)])
+def test_upstream_failure_is_503_not_401(proxied, path, upstream_status):
     """The #3485 rule, at the proxy layer: an upstream fault is not a sign-out.
 
     This test previously documented that it could not reach the failure branch and
@@ -192,7 +193,7 @@ def test_upstream_failure_is_503_not_401(proxied):
     cookie = _session_cookie()
     _fault(upstream=True)
     try:
-        req = urllib.request.Request(f"{APP}/api/v1/teams", method="GET")
+        req = urllib.request.Request(f"{APP}/api/v1/{path}", method="GET")
         req.add_header("Cookie", cookie)
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
@@ -206,7 +207,13 @@ def test_upstream_failure_is_503_not_401(proxied):
         f"an upstream outage must be 503 (try again), never 401 (signed out) — "
         f"got {status} {body}"
     )
-    assert json.loads(body)["error"] != "not_signed_in"
+    payload = json.loads(body)
+    assert payload["error"] == "upstream_unavailable"
+    assert payload["upstream_status"] == upstream_status
+    if upstream_status == 504:
+        assert payload["detail"] and "<" not in payload["detail"]
+    else:
+        assert json.loads(payload["detail"])["error"] == "injected_upstream_outage"
 
 
 def _refresh_grants(reset: bool = False) -> int:

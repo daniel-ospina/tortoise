@@ -264,6 +264,10 @@ const server = createServer((req, res) => {
     // Upstream API echo for the W6 proxy tests: reports the credential the proxy
     // attached, so "did the server hold the token?" is observed, not assumed.
     if (url.pathname.startsWith("/v1/")) {
+      if (FAULTS.upstream && url.pathname === "/v1/sense-making/decisions/example") {
+        res.writeHead(504, { "Content-Type": "text/html; charset=utf-8" });
+        return res.end("<!DOCTYPE html><!--[if lt IE 7]><html><body>Gateway timeout</body></html>");
+      }
       if (FAULTS.upstream) return json(res, 500, { error: "injected_upstream_outage" });
       if (FAULTS.upstream401) return json(res, 401, { error: "injected_upstream_401" });
       res.writeHead(200, { "Content-Type": "application/json" });

@@ -193,12 +193,18 @@ export const onRequest: PagesFunction<ProxyEnv> = async (ctx) => {
   // out. Collapsing those is the #3485 class. 4xx still passes through, because
   // those are genuine refusals that belong to the caller.
   if (upstreamRes.status >= 500 || upstreamRes.status === 429) {
-    const detail = await upstreamRes.text().catch(() => "");
+    // The workspace displays detail verbatim. Keep gateway pages out of it,
+    // including markup served without an HTML content type.
+    const mediaType = upstreamRes.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+    const diagnostic = mediaType === "text/plain" || mediaType === "application/json" || mediaType?.endsWith("+json");
+    const detail = diagnostic ? await upstreamRes.text().catch(() => "") : "";
     return json(
       {
         error: "upstream_unavailable",
         upstream_status: upstreamRes.status,
-        detail: detail.slice(0, 200),
+        detail: !detail.trim() || detail.trimStart().startsWith("<")
+          ? "The service is temporarily unavailable. Please try again shortly."
+          : detail.slice(0, 200),
       },
       { status: 503 },
     );
