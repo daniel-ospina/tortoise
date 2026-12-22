@@ -2536,6 +2536,10 @@ def _capture_session_key(org: dict, session_id: str | None) -> str | None:
     """
     if not session_id:
         return None
+    return _capture_session_prefix(org) + session_id
+
+
+def _capture_session_prefix(org: dict) -> str:
     # #10452 review: the KEY must name the graph the WRITE opens. Both read the
     # ONE source — `_admitted_default_namespace`, the namespace this request was
     # admitted with — and both fall through to the historical
@@ -2555,10 +2559,18 @@ def _capture_session_key(org: dict, session_id: str | None) -> str | None:
         # `registry_tortoise`, `tortoise`), so the sentinel cannot collide with
         # a real graph's bucket even if one were named `unresolved…`.
         graph = f"unresolved::{org.get('graph_id')}"
-    return f"{org.get('org_id')}:{graph}:{session_id}"
+    return f"{org.get('org_id')}:{graph}:"
 
 
-def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
+def _capture_intake_live_sessions(org: dict) -> list[str]:
+    """Snapshot only this tenant's live keys. Session ids can contain colons."""
+    prefix = _capture_session_prefix(org)
+    with _CAPTURE_IN_FLIGHT_LOCK:
+        return [key[len(prefix):] for key in _CAPTURE_SESSIONS if key.startswith(prefix)]
+
+
+def _reserve_capture_slot(session_key: str | None = None, *,
+                          trickle: bool = False) -> _CaptureSlot:
     """Reserve a capture slot, or fail fast at capacity / on a duplicate.
 
     Called at ADMISSION — before the impl writes anything. A 429 raised later
@@ -2599,7 +2611,10 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
     global _CAPTURE_IN_FLIGHT
     session_key = session_key or None
     with _CAPTURE_IN_FLIGHT_LOCK:
-        if _CAPTURE_IN_FLIGHT >= _CAPTURE_MAX_IN_FLIGHT:
+        # The count may have risen during the claim. Leave the last slot
+        # for interactive requests even on the sustained-load path.
+        ceiling = _CAPTURE_MAX_IN_FLIGHT - int(trickle)
+        if ceiling <= _CAPTURE_IN_FLIGHT:
             # The values in the body are read INSIDE the lock, so they are LIVE:
             # the gate raises on `>=`, so `in_flight` EQUALS the limit.
             raise HTTPException(
@@ -2609,7 +2624,7 @@ def _reserve_capture_slot(session_key: str | None = None) -> _CaptureSlot:
                     "message": _CAPTURE_CAPACITY_MESSAGE,
                     "retry_after": _CAPTURE_CAPACITY_RETRY_AFTER_S,
                     "in_flight": _CAPTURE_IN_FLIGHT,
-                    "limit": _CAPTURE_MAX_IN_FLIGHT,
+                    "limit": ceiling,
                 },
                 headers={"Retry-After": str(_CAPTURE_CAPACITY_RETRY_AFTER_S)})
         if session_key in _CAPTURE_SESSIONS:
@@ -2700,6 +2715,8 @@ _CAPTURE_INTAKE_COUNTERS = _IntakeCounters()
 #: drainers of one queue compete for the same slots and neither converges.
 _CAPTURE_INTAKE_DRAINERS: set[str] = set()
 _CAPTURE_INTAKE_TASKS: set = set()
+# One extra unresolved settlement across the process, never a second driver.
+_CAPTURE_INTAKE_OVERDUE: asyncio.Task | None = None
 #: Tenants this process has SERVED, and when each was last drained. The intake
 #: row is tenant-scoped, so there is nothing to scan globally — this registry is
 #: what lets a sweep resume work for a tenant whose queue stranded (#14707 review
@@ -2730,8 +2747,8 @@ _CAPTURE_INTAKE_HOST_OVERLOAD_REASONS = frozenset({
 #: capture slots are idle. Preserve #16514's backpressure (immediate deferral,
 #: never a backlog burst) while allowing a bounded 1-item trickle per interval
 #: once the tenant has waited `TORTOISE_CAPTURE_INTAKE_OVERLOAD_TRICKLE_S`
-#: (default 120s; <= 0 disables trickle) AND in-flight captures are below
-#: `_CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT`.
+#: (default 120s; <= 0 disables trickle). With busy slots require three
+#: intervals of sustained pressure and room for an interactive reservation.
 _CAPTURE_INTAKE_OVERLOAD_TRICKLE_DEFAULT_S = 120.0
 _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT = 2
 _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE: dict[str, float] = {}
@@ -2960,7 +2977,7 @@ def _capture_intake_clear_overload_state(key: str | None = None) -> None:
 
 
 def _capture_intake_overload_trickle_due(
-        key: str, now: float | None = None) -> bool:
+        key: str, now: float | None = None, *, trickle: bool = False) -> bool:
     """True when `key` has waited long enough under sustained host overload AND
     capture slots are healthy enough to admit a single bounded trickle item."""
     interval = _capture_intake_overload_trickle_s()
@@ -2968,19 +2985,23 @@ def _capture_intake_overload_trickle_due(
         return False
     if _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE:
         return False
-    if _capture_in_flight_count() >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT:
+    occupied = _capture_in_flight_count()
+    if occupied >= _CAPTURE_MAX_IN_FLIGHT - 1:
         return False
     current = time.monotonic() if now is None else float(now)
     last_global = _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
     if last_global > 0.0 and (current - last_global) < interval:
         return False
+    busy = occupied >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT
+    if trickle and not busy:
+        return True  # existing preselected sweep path
     anchor = _CAPTURE_INTAKE_OVERLOAD_LAST_TRICKLE.get(key)
     if anchor is None:
         anchor = _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE.get(key)
     if anchor is None:
         _CAPTURE_INTAKE_OVERLOAD_DEFERRED_SINCE[key] = current
         return False
-    return (current - anchor) >= interval
+    return (current - anchor) >= interval * (3 if busy else 1)
 
 
 def _capture_intake_trickle_claim(
@@ -2994,17 +3015,7 @@ def _capture_intake_trickle_claim(
     """
     global _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
     global _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE
-    interval = _capture_intake_overload_trickle_s()
-    if interval <= 0.0:
-        return False
-    if _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE:
-        return False
-    if _capture_in_flight_count() >= _CAPTURE_INTAKE_OVERLOAD_TRICKLE_MAX_IN_FLIGHT:
-        return False
-    last_global = _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE
-    if last_global > 0.0 and (now - last_global) < interval:
-        return False
-    if not trickle and not _capture_intake_overload_trickle_due(key, now):
+    if not _capture_intake_overload_trickle_due(key, now, trickle=trickle):
         return False
     _CAPTURE_INTAKE_OVERLOAD_TRICKLE_ACTIVE = True
     _CAPTURE_INTAKE_OVERLOAD_GLOBAL_LAST_TRICKLE = now
@@ -4211,6 +4222,12 @@ async def _capture_intake_drain_body(
     while True:
         if item_budget is not None and processed >= item_budget:
             return
+        if _capture_intake_in_cooldown(key) or _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.active():
+            return
+        if item_budget is None and _capture_intake_host_overloaded():
+            _capture_intake_note_overload_deferred(key)
+            _CAPTURE_INTAKE_COUNTERS.bump("deferred")
+            return
         try:
             item = await _graph_offload(
                 functools.partial(_capture_intake_claim_sync, org),
@@ -4277,8 +4294,9 @@ async def _capture_intake_drain_body(
             waits = 0
             while slot is None and waits < _CAPTURE_INTAKE_SLOT_WAIT_TRIES:
                 try:
-                    slot = _reserve_capture_slot(
-                        _capture_session_key(org, item.session_id))
+                    session_key = _capture_session_key(org, item.session_id)
+                    slot = (_reserve_capture_slot(session_key, trickle=True)
+                            if item_budget is not None else _reserve_capture_slot(session_key))
                 except HTTPException as exc:
                     if not _capture_intake_fault_is_a_condition(exc):
                         raise
@@ -4308,49 +4326,94 @@ async def _capture_intake_drain_body(
             if _capture_intake_start_org_cooldown(key, exc):
                 return
             continue
-        try:
-            # ⛔ THE BODY COMES FROM THE STAGED FILE, NOT FROM THE ROW (#14707
-            # review P1-a). The row carries a pointer and a `content_sha256`;
-            # reading it back verifies the fingerprint, so a truncated or
-            # replaced file is a reported fault (`StagedBodyUnavailable`, settled
-            # through the attempt bound) and never a capture of the wrong bytes.
-            # The read is a file read, so it rides a thread rather than the loop.
-            queued_body = SessionRequest(**await asyncio.to_thread(item.body))
-            # ⛔ `ingest_charged=True`: the door charged this org's ingest window
-            # BEFORE it accepted the turn, so the drain must not charge it again
-            # (#14707 review P1).
-            _verb = await _capture_session_impl(
-                queued_body, None, org, slot=slot,
-                state={}, deferred_resume=True, ingest_charged=True)
-            # ⛔ A RETURNED RECEIPT IS NOT AUTOMATICALLY SUCCESS (#14707
-            # review P1): a partial extraction comes back as a normal return,
-            # and `finish()` deletes the row AND the staged body. Route it
-            # through the attempt bound exactly like a raised fault — the
-            # client already dropped its spool copy on our 202, so deleting it
-            # here is the permanent loss this queue exists to remove.
-            _incomplete = _capture_incomplete_receipt(_verb)
-            if _incomplete is not None:
-                await _capture_intake_fail_sync(org, item, _incomplete)
-                _logger.warning(
-                    "capture intake item %s did not complete (attempt %s): %s",
-                    item.item_id, item.attempts, _incomplete)
-                continue
-            await _graph_offload(
-                functools.partial(_capture_intake_finish_sync, org, item),
-                op="capture_intake.finish")
-            _capture_intake_clear_org_cooldown(key)
-        except asyncio.CancelledError:
-            raise
-        except BaseException as exc:  # noqa: BLE001, RUF100 - one item's fault
-            state = await _capture_intake_settle_sync(org, item, exc)
-            _logger.warning(
-                "capture intake item %s %s after attempt %s: %r",
-                item.item_id, state, item.attempts, exc)
-            if _capture_intake_start_org_cooldown(key, exc):
+        await _capture_intake_run_item(org, key, item, slot)
+
+
+async def _capture_intake_run_item(org: dict, key: str, item, slot: _CaptureSlot) -> None:
+    """Bound the driver's wait, never the lifetime of a running settlement.
+
+    One item may outlive its driver wait process-wide. All later drivers
+    still wait for their own item, or for that single place to become free.
+    The admission key protects the row across later sweeps, even after the
+    worker watchdog has returned capacity.
+    """
+    global _CAPTURE_INTAKE_OVERDUE
+
+    def done(task):
+        global _CAPTURE_INTAKE_OVERDUE
+        slot.release()  # also covers cancellation before the first task step
+        _CAPTURE_INTAKE_TASKS.discard(task)
+        if _CAPTURE_INTAKE_OVERDUE is task:
+            _CAPTURE_INTAKE_OVERDUE = None
+            if not task.cancelled() and task.exception() is not None:
+                _logger.warning("overdue intake settlement failed (%s)", key)
+
+    try:
+        task = asyncio.create_task(_capture_intake_process_item(org, key, item, slot))
+    except BaseException:
+        slot.release()
+        raise
+    _CAPTURE_INTAKE_TASKS.add(task)
+    task.add_done_callback(done)
+    try:
+        deadline = _capture_worker_deadline_s()
+        await asyncio.wait({task}, timeout=deadline or None)
+        while not task.done():
+            previous = _CAPTURE_INTAKE_OVERDUE
+            if previous is None:
+                # No await between testing and claiming the single place.
+                _CAPTURE_INTAKE_OVERDUE = task
+                _logger.warning("intake item still running after %.1fs (%s)", deadline, key)
                 return
-        finally:
-            if slot is not None:
-                slot.release()
+            await asyncio.wait({task, previous}, return_when=asyncio.FIRST_COMPLETED)
+        task.result()
+    except asyncio.CancelledError:
+        task.cancel()
+        raise
+
+
+async def _capture_intake_process_item(org: dict, key: str, item, slot: _CaptureSlot) -> None:
+    """Only this task settles its claim, however long extraction takes."""
+    try:
+        # ⛔ THE BODY COMES FROM THE STAGED FILE, NOT FROM THE ROW (#14707
+        # review P1-a). The row carries a pointer and a `content_sha256`;
+        # reading it back verifies the fingerprint, so a truncated or
+        # replaced file is a reported fault (`StagedBodyUnavailable`, settled
+        # through the attempt bound) and never a capture of the wrong bytes.
+        # The read is a file read, so it rides a thread rather than the loop.
+        queued_body = SessionRequest(**await asyncio.to_thread(item.body))
+        # ⛔ `ingest_charged=True`: the door charged this org's ingest window
+        # BEFORE it accepted the turn, so the drain must not charge it again
+        # (#14707 review P1).
+        _verb = await _capture_session_impl(
+            queued_body, None, org, slot=slot,
+            state={}, deferred_resume=True, ingest_charged=True)
+        # ⛔ A RETURNED RECEIPT IS NOT AUTOMATICALLY SUCCESS (#14707
+        # review P1): a partial extraction comes back as a normal return,
+        # and `finish()` deletes the row AND the staged body. Route it
+        # through the attempt bound exactly like a raised fault — the
+        # client already dropped its spool copy on our 202, so deleting it
+        # here is the permanent loss this queue exists to remove.
+        _incomplete = _capture_incomplete_receipt(_verb)
+        if _incomplete is not None:
+            await _capture_intake_fail_sync(org, item, _incomplete)
+            _logger.warning(
+                "capture intake item %s did not complete (attempt %s): %s",
+                item.item_id, item.attempts, _incomplete)
+            return
+        await _graph_offload(
+            functools.partial(_capture_intake_finish_sync, org, item),
+            op="capture_intake.finish")
+        # No cooldown was active at admission. Any current refusal came
+        # from an overlapping item and must survive this receipt.
+    except asyncio.CancelledError:
+        raise
+    except BaseException as exc:  # noqa: BLE001, RUF100 - one item's fault
+        state = await _capture_intake_settle_sync(org, item, exc)
+        _logger.warning(
+            "capture intake item %s %s after attempt %s: %r",
+            item.item_id, state, item.attempts, exc)
+        _capture_intake_start_org_cooldown(key, exc)
 
 
 class _CaptureIncomplete(RuntimeError):
@@ -4499,7 +4562,8 @@ def _capture_intake_reclaim_sync(org: dict) -> int:
     sdk = None
     try:
         sdk = _capture_intake_open_sdk(org)
-        return _capture_intake_for_proj(sdk._get_proj()).reclaim()
+        return _capture_intake_for_proj(sdk._get_proj()).reclaim(
+            exclude_sessions=_capture_intake_live_sessions(org))
     finally:
         if sdk is not None:
             with contextlib.suppress(Exception):
@@ -4554,7 +4618,8 @@ def _capture_intake_claim_sync(org: dict):
     sdk = None
     try:
         sdk = _capture_intake_open_sdk(org)
-        return _capture_intake_for_proj(sdk._get_proj()).next_item()
+        return _capture_intake_for_proj(sdk._get_proj()).next_item(
+            exclude_sessions=_capture_intake_live_sessions(org))
     except _IntakeStoreUnavailable:
         raise
     except Exception as exc:  # noqa: BLE001, RUF100 - normalised for the caller
@@ -4755,6 +4820,9 @@ async def _run_capture_bounded(slot, fn, /, *args, **kwargs):
         # `mark_worker_bound`. Anything that dies BEFORE this line has no future
         # to report, so its releaser must know it is the last one.
         slot.mark_worker_bound()
+        # The watchdog can return capacity even though the worker still
+        # runs. Cancellation must not release that session or its lease.
+        slot.hold_until(cfut)
         cfut.add_done_callback(slot.worker_done)
         # #16804: a stalled provider/extraction worker must not pin the
         # capture slot forever. The worker thread cannot be cancelled, so the

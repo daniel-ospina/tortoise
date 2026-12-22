@@ -1835,14 +1835,35 @@ def test_capture_intake_record_store_round_trips_on_the_armed_record(armed):
     assert store.oldest_queued_at() == base
     assert store.session_item(first.session_id).item_id == first.item_id
 
+    from dataclasses import replace
+
+    sibling_graph = f"graph-{tag}-sibling"
+    with armed.conn.cursor() as cur:
+        cur.execute("INSERT INTO public.graphs (id, org_id, name) VALUES (%s, %s, %s)",
+                    (sibling_graph, org, sibling_graph))
+    sibling = ci.RecordIntakeStore(
+        org_id=org, graph_id=sibling_graph, dsn=_app_role_dsn(armed.dsn))
+    sibling.put(replace(first, session_id="sibling-active", enqueued_at=base - 2))
+    sibling.put(replace(second, session_id="sibling-queued", enqueued_at=base - 1))
+    assert sibling.claim_next(base).item_id == first.item_id
+    assert store.claim_next(base + 2, exclude_sessions=[
+        first.session_id, second.session_id]) is None
+    skipped = store.claim_next(base + 2, exclude_sessions=[first.session_id])
+    assert skipped is not None and skipped.item_id == second.item_id
     claimed = store.claim_next(base + 2)
     assert claimed is not None and claimed.item_id == first.item_id
     assert claimed.state == ci.IntakeState.EXTRACTING.value
     assert claimed.attempts == 1
+    assert store.reclaim_stale(base + 10_000, exclude_sessions=[first.session_id]) == 1
     # depth() counts QUEUED rows only: the claimed row is now extracting.
     assert store.depth() == 1
     # A fresh claim is not reclaimable — the lease-age cutoff is honoured.
     assert store.reclaim_stale(base + 10) == 0
+    assert store.reclaim_stale(base + 10_000, exclude_sessions=[first.session_id]) == 0
+    assert sibling.session_item("sibling-active").state == "extracting"
+    assert sibling.session_item("sibling-queued").attempts == 0
+    sibling.complete(first.item_id)
+    sibling.complete(second.item_id)
     # put_row is INSERT-IF-ABSENT: re-putting the claimed item must not reset
     # its state or attempts.
     store.put(first)

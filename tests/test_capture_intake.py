@@ -851,9 +851,13 @@ def test_the_graph_store_round_trips_put_claim_defer_reclaim_park_complete(
         assert stored[0].body()["conversation"][0]["content"] == marker
 
         # CLAIM: FIFO by id, and the claim is a state transition with a lease.
+        assert q.next_item(exclude_sessions=["s1", "s2"]) is None
+        skipped = q.next_item(exclude_sessions=["s1"])
+        assert skipped is not None and skipped.session_id == "s2"
         claimed = q.next_item()
         assert claimed is not None and claimed.item_id == first.item_id
         assert claimed.attempts == 1 and claimed.state == IntakeState.EXTRACTING.value
+        assert q.store.reclaim_stale(clock() + 10_000, exclude_sessions=["s1"]) == 1
         assert q.store.depth() == 1, "a claimed item is no longer queued"
 
         # DEFER: the refund arm — a transient condition costs NO attempt, and the
@@ -872,6 +876,7 @@ def test_the_graph_store_round_trips_put_claim_defer_reclaim_park_complete(
 
         # RECLAIM: `next_attempt_at = null` must clear the predicate, or a
         # reclaimed item stays invisible until the old backoff expires.
+        assert q.store.reclaim_stale(clock() + 10_000, exclude_sessions=["s2"]) == 0
         assert q.store.reclaim_stale(clock() + 10_000) == 1
         reclaimed = q.store.session_item("s2")
         assert reclaimed is not None and reclaimed.state == IntakeState.QUEUED.value

@@ -84,13 +84,13 @@ class _FakeCursor:
                 }
             return
         if "WITH next_item AS" in sql:
-            (org_id, graph_id, queued, now, extracting, _now2,
+            (org_id, graph_id, queued, now, excluded, extracting, _now2,
              org2, graph2) = params
             self._enforce_scope(org_id)
             candidates = [
                 row for row in self.db.rows.values()
                 if row["org_id"] == org2 and row["graph_id"] == graph2
-                and row["state"] == queued
+                and row["state"] == queued and row["session_id"] not in excluded
                 and (row["next_attempt_at"] is None
                      or row["next_attempt_at"] <= now)
             ]
@@ -123,12 +123,12 @@ class _FakeCursor:
                     row["attempts"] = int(row["attempts"]) - 1
             return
         if "FROM reclaimed" in sql:
-            queued, error, org_id, graph_id, extracting, cutoff = params
+            queued, error, org_id, graph_id, extracting, cutoff, excluded = params
             self._enforce_scope(org_id)
             count = 0
             for row in self.db.rows.values():
                 if (row["org_id"] == org_id and row["graph_id"] == graph_id
-                        and row["state"] == extracting
+                        and row["state"] == extracting and row["session_id"] not in excluded
                         and row["claimed_at"] is not None
                         and row["claimed_at"] <= cutoff):
                     row["state"] = queued

@@ -124,7 +124,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Protocol
@@ -752,7 +752,8 @@ class IntakeStore(Protocol):
 
     def item_ids(self) -> set[str]: ...
 
-    def claim_next(self, now: float) -> CaptureIntakeItem | None: ...
+    def claim_next(self, now: float, *,
+                   exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None: ...
 
     def complete(self, item_id: str) -> None: ...
 
@@ -765,7 +766,8 @@ class IntakeStore(Protocol):
     def oldest_queued_at(self) -> float | None: ...
 
     def reclaim_stale(self, now: float,
-                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int: ...
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S, *,
+                      exclude_sessions: Sequence[str] = ()) -> int: ...
 
     def rearm_failed(self, now: float,
                      limit: int | None = None) -> int: ...
@@ -804,11 +806,14 @@ class MemoryIntakeStore:
         with self._lock:
             return set(self._rows)
 
-    def claim_next(self, now: float) -> CaptureIntakeItem | None:
+    def claim_next(self, now: float, *,
+                   exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None:
         with self._lock:
             for item_id in sorted(self._rows):
                 row = self._rows[item_id]
                 if row["state"] != IntakeState.QUEUED.value:
+                    continue
+                if row["session_id"] in exclude_sessions:
                     continue
                 if float(row.get("next_attempt_at") or 0.0) > now:
                     continue
@@ -854,7 +859,8 @@ class MemoryIntakeStore:
             return min(envs) if envs else None
 
     def reclaim_stale(self, now: float,
-                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int:
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S, *,
+                      exclude_sessions: Sequence[str] = ()) -> int:
         """The same lease reclaim the graph store does (see its docstring).
 
         Present on BOTH stores: a drain that only survives a kill on one
@@ -865,6 +871,8 @@ class MemoryIntakeStore:
             reclaimed = 0
             for row in self._rows.values():
                 if row["state"] != IntakeState.EXTRACTING.value:
+                    continue
+                if row["session_id"] in exclude_sessions:
                     continue
                 claimed_at = row.get("claimed_at")
                 if claimed_at is None or float(claimed_at) > cutoff:
@@ -960,6 +968,7 @@ class MemoryIntakeStore:
 _CLAIM_CYPHER = (
     f"MATCH (i:{CAPTURE_INTAKE_LABEL}) "
     "WHERE i.state = $queued AND (i.next_attempt_at IS NULL OR i.next_attempt_at <= $now) "
+    "  AND NOT (i.session_id IN $excluded) "
     "WITH i ORDER BY i.item_id ASC LIMIT 1 "
     "SET i.state = $extracting, i.claimed_at = $now, "
     "    i.attempts = coalesce(i.attempts, 0) + 1 "
@@ -1025,6 +1034,7 @@ _ROWS_CYPHER = (
 _RECLAIM_STALE_CYPHER = (
     f"MATCH (i:{CAPTURE_INTAKE_LABEL}) "
     "WHERE i.state = $extracting AND i.claimed_at IS NOT NULL "
+    "  AND NOT (i.session_id IN $excluded) "
     "  AND i.claimed_at <= $cutoff "
     "SET i.state = $queued, i.claimed_at = null, i.next_attempt_at = null, "
     "    i.failed_at = null, i.last_error = $error "
@@ -1131,8 +1141,10 @@ class GraphIntakeStore:
         rows = self._run(_ITEM_IDS_CYPHER, {})
         return {str(r[0]) for r in rows if r and r[0] is not None}
 
-    def claim_next(self, now: float) -> CaptureIntakeItem | None:
+    def claim_next(self, now: float, *,
+                   exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None:
         rows = self._run(_CLAIM_CYPHER, {
+            "excluded": list(exclude_sessions),
             "queued": IntakeState.QUEUED.value,
             "extracting": IntakeState.EXTRACTING.value,
             "now": float(now),
@@ -1198,7 +1210,8 @@ class GraphIntakeStore:
         return None
 
     def reclaim_stale(self, now: float,
-                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int:
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S, *,
+                      exclude_sessions: Sequence[str] = ()) -> int:
         """Return items whose worker died to `queued`.
 
         ⛔ A claim is a LEASE, not a move: without this, a process that dies
@@ -1208,6 +1221,7 @@ class GraphIntakeStore:
         the longest legitimate capture.
         """
         rows = self._run(_RECLAIM_STALE_CYPHER, {
+            "excluded": list(exclude_sessions),
             "extracting": IntakeState.EXTRACTING.value,
             "queued": IntakeState.QUEUED.value,
             "cutoff": float(now) - float(after_s),
@@ -1307,6 +1321,7 @@ _RECORD_CLAIM_SQL = (
     "  SELECT item_id FROM public.capture_intake "
     "  WHERE org_id = %s AND graph_id = %s AND state = %s "
     "    AND (next_attempt_at IS NULL OR next_attempt_at <= %s) "
+    "    AND session_id <> ALL(%s::text[]) "
     "  ORDER BY enqueued_at ASC, item_id ASC "
     "  LIMIT 1 FOR UPDATE SKIP LOCKED "
     ") "
@@ -1368,6 +1383,7 @@ _RECORD_RECLAIM_SQL = (
     "      failed_at = NULL, last_error = %s "
     "  WHERE org_id = %s AND graph_id = %s AND state = %s "
     "    AND claimed_at IS NOT NULL AND claimed_at <= %s "
+    "    AND session_id <> ALL(%s::text[]) "
     "  RETURNING 1 "
     ") SELECT count(*) FROM reclaimed"
 )
@@ -1529,10 +1545,11 @@ class RecordIntakeStore:
             _RECORD_ITEM_IDS_SQL, (self.org_id, self.graph_id), fetch_all=True)
         return {str(r[0]) for r in rows if r and r[0] is not None}
 
-    def claim_next(self, now: float) -> CaptureIntakeItem | None:
+    def claim_next(self, now: float, *,
+                   exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None:
         row = self._execute(_RECORD_CLAIM_SQL, (
             self.org_id, self.graph_id, IntakeState.QUEUED.value, float(now),
-            IntakeState.EXTRACTING.value, float(now), self.org_id, self.graph_id,
+            list(exclude_sessions), IntakeState.EXTRACTING.value, float(now), self.org_id, self.graph_id,
         ), fetch_one=True)
         if not row:
             return None
@@ -1589,12 +1606,13 @@ class RecordIntakeStore:
         return _item_from_row(_record_row_to_dict(row))
 
     def reclaim_stale(self, now: float,
-                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S) -> int:
+                      after_s: float = CAPTURE_INTAKE_RECLAIM_AFTER_S, *,
+                      exclude_sessions: Sequence[str] = ()) -> int:
         row = self._execute(_RECORD_RECLAIM_SQL, (
             IntakeState.QUEUED.value,
             "previous drain stopped before this item finished (claim reclaimed)",
             self.org_id, self.graph_id, IntakeState.EXTRACTING.value,
-            float(now) - float(after_s),
+            float(now) - float(after_s), list(exclude_sessions),
         ), fetch_one=True)
         return int(row[0]) if row and row[0] is not None else 0
 
@@ -1804,14 +1822,15 @@ class CaptureIntake:
         )
 
     # ── the drain ──────────────────────────────────────────────────────────
-    def reclaim(self) -> int:
+    def reclaim(self, *, exclude_sessions: Sequence[str] = ()) -> int:
         """Return any dead drain's claimed items to the queue. Idempotent.
 
         Called at the START of a drain (not on a timer): the only moment a stale
         claim can be acted on is when a drain is about to run anyway.
         """
         try:
-            return int(self.store.reclaim_stale(float(self.now())))
+            return int(self.store.reclaim_stale(
+                float(self.now()), exclude_sessions=exclude_sessions))
         except Exception:  # noqa: BLE001, RUF100 - a reclaim failure must not stop a drain
             return 0
 
@@ -1845,9 +1864,9 @@ class CaptureIntake:
         self.counters.bump("rearmed", n)
         return n
 
-    def next_item(self) -> CaptureIntakeItem | None:
+    def next_item(self, *, exclude_sessions: Sequence[str] = ()) -> CaptureIntakeItem | None:
         """Claim the oldest runnable item, respecting per-item backoff."""
-        return self.store.claim_next(float(self.now()))
+        return self.store.claim_next(float(self.now()), exclude_sessions=exclude_sessions)
 
     def body(self, item: CaptureIntakeItem) -> dict:
         """The item's staged payload, fingerprint-verified.
