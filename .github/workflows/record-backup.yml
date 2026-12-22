@@ -50,7 +50,7 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          python -m pip install -e ".[postgres,backups]"
+          python -m pip install -e ".[postgres,backups]" pytest
 
       - name: Verify TORTOISE_RECORD_BACKUP_DSN (read-only)
         if: inputs.mode == 'verify-dsn'
@@ -178,9 +178,60 @@ jobs:
           done
           docker exec "$CID" pg_isready -U postgres -d record_drill >/dev/null
 
-          for mig in supabase/migrations/*.sql; do
-            docker exec -i "$CID" psql -U postgres -d record_drill -v ON_ERROR_STOP=1 < "$mig" >/dev/null
-          done
-
           export TORTOISE_RECORD_SCRATCH_DSN="postgresql://postgres:${PG_PW}@127.0.0.1:${PORT}/record_drill"
+          # Reuse the repo's exact record-schema bootstrapper (`_PREAMBLE` +
+          # `RECORD_MIGRATION_FILES`) so Supabase roles/auth stubs match CI, then
+          # copy the source's control-plane tenancy rows (`organizations` +
+          # `graphs`) into scratch so data-only FK constraints pass.
+          python - <<'PY'
+          import os
+          import psycopg2
+          from psycopg2.extras import execute_values
+          from tests.test_9078_record_written_by_production_path import (
+              _ensure_record_schema,
+          )
+
+          src_dsn = os.environ["TORTOISE_RECORD_BACKUP_DSN"]
+          dst_dsn = os.environ["TORTOISE_RECORD_SCRATCH_DSN"]
+
+          dst = psycopg2.connect(dst_dsn)
+          dst.autocommit = True
+          try:
+              _ensure_record_schema(dst)
+          finally:
+              dst.close()
+
+          src = psycopg2.connect(src_dsn, connect_timeout=20)
+          src.set_session(readonly=True, autocommit=True)
+          dst = psycopg2.connect(dst_dsn)
+          dst.autocommit = False
+          try:
+              with src.cursor() as scur, dst.cursor() as dcur:
+                  scur.execute("SELECT id, name, graph_name FROM public.organizations")
+                  orgs = scur.fetchall()
+                  if orgs:
+                      execute_values(
+                          dcur,
+                          "INSERT INTO public.organizations (id, name, graph_name) "
+                          "VALUES %s ON CONFLICT (id) DO NOTHING",
+                          orgs,
+                      )
+                  scur.execute("SELECT id, org_id, name, namespace FROM public.graphs")
+                  graphs = scur.fetchall()
+                  if graphs:
+                      execute_values(
+                          dcur,
+                          "INSERT INTO public.graphs (id, org_id, name, namespace) "
+                          "VALUES %s ON CONFLICT (id) DO NOTHING",
+                          graphs,
+                      )
+              dst.commit()
+              print(f"seeded scratch tenancy: organizations={len(orgs)} graphs={len(graphs)}")
+          except Exception:
+              dst.rollback()
+              raise
+          finally:
+              src.close()
+              dst.close()
+          PY
           python -m tortoise record-backup --reset-scratch
