@@ -577,6 +577,11 @@ _CUSTOMER_CONTEXT_RE = re.compile(
     r"\b(?:testimonial|case\s+study|partner\s+story)\b)",
     re.IGNORECASE,
 )
+_TEAM_HEADING_RE = re.compile(
+    r"^(?:meet\s+(?:the\s+|our\s+)?|our\s+|the\s+)?"
+    r"(?:team|leadership|founders?|management|people|who\s+we\s+are)\b",
+    re.IGNORECASE,
+)
 _REPORTING_VERB_RE = re.compile(
     r"\b(?:said|says|told|tells|explains?|explained|shares?|shared|"
     r"notes?|noted|adds?|added|comments?|commented|according to)\b",
@@ -671,27 +676,24 @@ def _looks_like_role(candidate: str) -> bool:
 
 def _line_evidence(
     line: str, person_name: str, host_tokens: set[str]
-) -> tuple[str, bool, bool, bool]:
-    """Return (role, testimonial_quoted, external_affiliation, host_affiliation)."""
+) -> tuple[str, bool, bool, bool, bool]:
+    """Return (role, hard_quoted, dash_byline, external_affiliation, host_affiliation)."""
     low = line.lower()
     pos = low.find(person_name.lower())
     if pos < 0:
-        return "", False, False, False
+        return "", False, False, False, False
     before = line[:pos].rstrip()
     raw_after = line[pos + len(person_name):]
     after = raw_after.strip(" \t,|:;\u2013\u2014-")
-    quoted = bool(_CUSTOMER_CONTEXT_RE.search(line))
-    # An em/en-dash byline (or a dash after a closing quote) is a testimonial
-    # attribution; an ASCII bullet is not.
-    if before and not before.strip("\u2014\u2013 \t"):
-        quoted = True
+    hard_quoted = bool(_CUSTOMER_CONTEXT_RE.search(line))
+    dash_byline = bool(before and not before.strip("\u2014\u2013 \t"))
     if re.search(r'["\u201d\u2019\']\s*[\u2014\u2013-]\s*$', before):
-        quoted = True
+        hard_quoted = True
     if re.search(r'["\u201d]', before):
-        quoted = True
+        hard_quoted = True
     if _REPORTING_VERB_RE.search(raw_after):
         # "Name, VP of Operations, said ..." is a customer quote.
-        quoted = True
+        hard_quoted = True
     role = ""
     if after:
         candidate = re.split(r"[.;|(,]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
@@ -726,7 +728,7 @@ def _line_evidence(
         match = _ROLE_TITLE_RE.search(line)
         if match and match.start() < pos and _looks_like_role(match.group(0)):
             role = match.group(0).strip()[:80]
-    return role, quoted, external, host_affiliation
+    return role, hard_quoted, dash_byline, external, host_affiliation
 
 
 def _role_only_line(text: str) -> str:
@@ -764,23 +766,38 @@ def _host_team_evidence(
             stripped = line.strip()
             if not pattern.search(line):
                 if stripped:
-                    if _TEAM_CUE_RE.search(stripped):
+                    heading_like = (
+                        len(stripped.split()) <= 6
+                        and not stripped.endswith((".", "!", "?"))
+                    )
+                    if heading_like and _TEAM_HEADING_RE.match(stripped):
                         # A team section heading establishes team context for
                         # the cards that follow it.
                         established = True
                     elif _CUSTOMER_CONTEXT_RE.search(stripped):
                         established = False
+                    elif (
+                        heading_like
+                        and "," not in stripped
+                        and not _ROLE_WORD_RE.search(stripped)
+                    ):
+                        # Another section heading ends the team context.
+                        established = False
                     previous = stripped
                 continue
-            role, quoted, external, host_affiliation = _line_evidence(
-                line, name, host_tokens
-            )
+            (
+                role,
+                hard_quoted,
+                dash_byline,
+                external,
+                host_affiliation,
+            ) = _line_evidence(line, name, host_tokens)
             in_quote = stripped.lower() in quoted_lines
             previous_quote = bool(
                 role and previous and re.search(r'["\u201d]', previous)
             )
             previous = stripped
-            if external or in_quote:
+            if external or in_quote or hard_quoted:
                 continue
             if team_page:
                 effective_role = role
@@ -797,7 +814,7 @@ def _host_team_evidence(
                 if not best[0]:
                     best = (True, "", page_url)
                 continue
-            if quoted or previous_quote:
+            if dash_byline or previous_quote:
                 continue
             cue = bool(_TEAM_CUE_RE.search(line))
             if cue:

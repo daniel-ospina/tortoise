@@ -1436,3 +1436,62 @@ def test_homepage_team_section_heading_includes_listed_people(monkeypatch, tmp_p
         assert {"CEO", "CTO"} <= roles
     finally:
         sdk.close()
+
+
+def test_non_team_prose_does_not_establish_team_context_and_about_quotes_are_excluded(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Rita Gomez", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer title after mission prose"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team member on about page"},
+        {"name": "Bob Smith", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "About-page quote byline"},
+        {"name": "Tom Hale", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "About-page reporting quote"},
+    ]))
+    homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <nav><a href="/about">About</a></nav>
+    <p>Our mission is to calm operations.</p>
+    <p>Acme Tools helps operations teams fix slow handoffs.</p>
+    <p>Trusted by customers.</p>
+    <p>Rita Gomez, CEO</p>
+    </body></html>"""
+    about = b"""<!doctype html><html><head><title>About - Acme Tools</title></head><body>
+    <nav><a href="/about">About</a></nav>
+    <p>Jane Doe, Head of Product</p>
+    <p>"Great partner." &mdash; Bob Smith, Head of Ops</p>
+    <p>Tom Hale, VP of Sales said it is great.</p>
+    </body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
+        ("example.com", "/about"): (200, {"content-type": "text/html"}, about),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "prose.db"),
+        event_log_path=str(tmp_path / "prose.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=2,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert "Rita Gomez" not in people
+        assert "Bob Smith" not in people
+        assert "Tom Hale" not in people
+        assert "Jane Doe" in people
+    finally:
+        sdk.close()
