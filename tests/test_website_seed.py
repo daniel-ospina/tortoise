@@ -200,9 +200,10 @@ def test_website_seed_creates_deterministic_anchors_proposals_and_prunes_segment
         assert int(segment_rows[0][0]) == 0
         assert result["counts"]["segments"] == 0
         product_rows = g.ro_query(
-            "MATCH (n:Object {objectKind: 'product-strategy:product'}) RETURN count(n)"
+            "MATCH (n:Object {objectKind: 'product-strategy:product'}) RETURN count(n), collect(n.name)"
         ).result_set
         assert int(product_rows[0][0]) == 1
+        assert product_rows[0][1] == ["Acme Tools"]
 
         proposal = result["proposals"]["value_proposition"]
         assert proposal["status"] == "draft"

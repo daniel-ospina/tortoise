@@ -649,30 +649,37 @@ def _subject_rows(sdk: Any) -> list[tuple[str, dict[str, Any]]]:
     return out
 
 
-def _name_holders(sdk: Any, name: str) -> list[tuple[str, dict[str, Any]]]:
+def _name_holders(
+    sdk: Any, name: str, *, layer: str | None = None
+) -> list[tuple[str, dict[str, Any]]]:
     rows = _read_rows(
         sdk,
         "MATCH (n) WHERE (n:Object OR n:Subject) AND ("
         "toLower(coalesce(n.name, '')) = toLower($name) OR "
         "toLower(coalesce(n.canonical_name, '')) = toLower($name)) "
-        "RETURN coalesce(n.id, n.eventId), properties(n)",
+        "RETURN coalesce(n.id, n.eventId), labels(n), properties(n)",
         {"name": name},
     )
     out: list[tuple[str, dict[str, Any]]] = []
-    for eid, props in rows:
-        if eid:
-            out.append((str(eid), dict(props or {})))
+    for eid, labels, props in rows:
+        if not eid:
+            continue
+        if layer and layer not in list(labels or ()):
+            continue
+        out.append((str(eid), dict(props or {})))
     return out
 
 
-def _free_entity_name(sdk: Any, base: str, suffix: str) -> str:
-    """A name this graph does not already hold, avoiding create_entity adoption."""
+def _free_entity_name(
+    sdk: Any, base: str, suffix: str, *, layer: str | None = None
+) -> str:
+    """A name this graph does not already hold on the same layer."""
     name = (base or "").strip() or suffix
-    if not _name_holders(sdk, name):
+    if not _name_holders(sdk, name, layer=layer):
         return name
     candidate = f"{name} ({suffix})"
     index = 2
-    while _name_holders(sdk, candidate):
+    while _name_holders(sdk, candidate, layer=layer):
         candidate = f"{name} ({suffix} {index})"
         index += 1
     return candidate
@@ -717,7 +724,7 @@ def _ensure_identity_anchors(
         if org_id:
             props["org_id"] = org_id
         safe_name = _free_entity_name(
-            sdk, name, suffix=org_id or "organization"
+            sdk, name, suffix="Organization", layer="Subject"
         )
         result = sdk.create_entity(
             "subject", safe_name, subjectKind="organization", **props
@@ -770,9 +777,7 @@ def _ensure_identity_anchors(
         if person_email:
             props["email"] = person_email
         safe_name = _free_entity_name(
-            sdk,
-            str(user_name).strip(),
-            suffix=user_id or person_email or "person",
+            sdk, str(user_name).strip(), suffix="Person", layer="Subject"
         )
         result = sdk.create_entity(
             "subject", safe_name,
@@ -844,7 +849,9 @@ def _ensure_website_channel(
 
     if existing is None:
         name = hostname or _clean_site_title(site_title, hostname) or origin
-        safe_name = _free_entity_name(sdk, name, suffix="website")
+        safe_name = _free_entity_name(
+            sdk, name, suffix="Website", layer="Object"
+        )
         props: dict[str, Any] = {
             "objectKind": WEBSITE_CHANNEL_KIND,
             "url": homepage_url,
@@ -1009,7 +1016,9 @@ def _ensure_canonical_product(
                 canonical_id = eid
                 break
     if canonical_id is None:
-        safe_name = _free_entity_name(sdk, product_name, suffix="product")
+        safe_name = _free_entity_name(
+            sdk, product_name, suffix="Product", layer="Object"
+        )
         result = sdk.create_entity(
             "object",
             safe_name,
@@ -1073,7 +1082,7 @@ def _ensure_value_proposition_proposal(
     if not proposal:
         return None
     safe_name = _free_entity_name(
-        sdk, proposal["text"], suffix="value proposition"
+        sdk, proposal["text"], suffix="Value Proposition", layer="Object"
     )
     result = sdk.create_entity(
         "object",
