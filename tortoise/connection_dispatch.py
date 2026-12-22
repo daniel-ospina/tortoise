@@ -1621,17 +1621,68 @@ def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
                for k in range(len(tail) - 1))
 
 
-def _feature_object(tokens: list[str], start: int, size: int) -> bool:
+_PRICE_NOUNS = frozenset({"cost", "costs", "fee", "fees", "charge", "charges"})
+
+
+def _waiver_end(words: list[str], i: int) -> int:
+    """Consume a complete price waiver, never the qualifications after it."""
+    if words[i] in {"no", "without"}:
+        j = i + 1
+    elif words[i] == "free" and words[i + 1:i + 2] in (["of"], ["from"]):
+        j = i + 2
+    else:
+        return i
+    if j < len(words) and words[j] in {"any", "all", "an", "a"}:
+        j += 1
+    if j < len(words) and words[j] in {"extra", "additional"}:
+        j += 1
+    return j + 1 if j < len(words) and words[j] in _PRICE_NOUNS else i
+
+
+def _other_feature_subject(words: list[str], feature: list[str]) -> bool:
+    """Stop at 'the backups cost extra', not 'the cost is extra' or 'it costs extra'."""
+    if words and words[0] in {"a", "an", "the", "its", "their"}:
+        words = words[1:]
+    for i, word in enumerate(words):
+        if word in {"is", "are", "cost", "costs", "includes", "include"}:
+            return i > 0
+        if (word in feature or word in _PRICE_NOUNS or word in _SUBJECT_FILLER
+                or word in {"it", "they", "this", "these", "and", "but", "or"}):
+            return False
+    return False
+
+
+def _plan_restriction(words: list[str], i: int, product: list[str]) -> bool:
+    """'Only in Pro Plus' cannot support Pro, even when the fee is waived."""
+    preps = {"in", "on", "with", "for", "to"}
+    j = i + 1
+    if j < len(words) and words[j] in {"available", "offered", "included"}:
+        j += 1
+    if j < len(words) and words[j] in preps:
+        name = words[j + 1:]
+        # Stop at a following modifier, not at a prefix of a longer name.
+        for k, token in enumerate(name):
+            if token in {"at", "without", "but", "though", "while", "and"}:
+                name = name[:k]
+                break
+    else:
+        # Postposed "only", as in "available in Enterprise only".
+        j = next((k for k in range(i - 1, 0, -1) if words[k] in preps), None)
+        if j is None:
+            return False
+        name = words[j + 1:i]
+    if name[:1] == ["the"]:
+        name = name[1:]
+    return name != product and name != [*product, "plan"]
+
+
+def _feature_object(tokens: list[str], start: int, size: int,
+                    product: list[str]) -> bool:
     """A comparison, substitute or separate charge is not an included item."""
     before = tokens[:start]
     after = tokens[start + size:]
     if after[:1] in (["is"], ["are"]):
-        # Keep a second predicate about this feature ("but costs extra"),
-        # stopping at a new subject ("but backups are extra"). A positive
-        # description can contrast with another quality ("passwordless,
-        # not slow") without overriding an explicit denial of inclusion.
-        charges = {"cost", "costs", "fee", "fees", "charge", "charges"}
-        excluded = charges | {"extra", "excluded", "separate", "separately", "unavailable"}
+        feature = tokens[start:start + size]
         described = negated = False
         skip_until = 1
         for i, token in enumerate(after[1:], 1):
@@ -1640,34 +1691,47 @@ def _feature_object(tokens: list[str], start: int, size: int) -> bool:
             nxt = after[i + 1] if i + 1 < len(after) else ""
             if token in {"and", "but", "or", "which", "who", "that",
                          "though", "although", "while", "whereas"}:
-                if nxt not in excluded | {"is", "are", "not", "sold", "it", "they", "also"}:
-                    break
+                following = after[i + 1:i + 6]
+                if _other_feature_subject(following, feature):
+                    if token != "while" or any(t in _PRICE_NOUNS or t in {
+                            "extra", "separate", "separately", "included", "excluded"}
+                            for t in following):
+                        break
+                # "while supplies last" qualifies availability. A contrast
+                # with a separate feature ("while backups cost extra") does not.
+                if token == "while":
+                    return False
                 negated = False
                 continue
-            # Negating a fee does not negate the feature. Consume only the
-            # price phrase, so a later denial or condition still applies.
-            if token in {"no", "without"}:
-                k = i + 1
-                if nxt in {"extra", "additional"}:
-                    k += 1
-                if k < len(after) and after[k] in charges:
-                    skip_until = k + 1
-                    continue
+            skip_until = _waiver_end(after, i)
+            if skip_until > i:
+                if negated:
+                    return False
+                continue
             if token == "not" and nxt in {"only", "just", "extra"}:
                 skip_until = i + 2
                 continue
-            if (token == "cost" and nxt == "effective") or (
-                    token == "charge" and after[i - 2:i] == ["free", "of"]):
+            if token == "cost" and nxt == "effective":
                 continue
-            if token in excluded:
+            if token in _PRICE_NOUNS or token in {
+                    "extra", "excluded", "separate", "separately", "unavailable"}:
                 return False
-            if token == "not" and described:
+            if token == "only" and _plan_restriction(after, i, product):
+                return False
+            if token in {"require", "requires", "requiring"} and any(
+                    t in {"upgrade", "payment", "subscription", "purchase", "plan"}
+                    for t in after[i + 1:i + 5]):
+                return False
+            # A description can deny a quality ("never stores a password")
+            # without denying membership ("never included").
+            if token in {"not", "never", "no"} and described:
                 negated = True
                 continue
             if negated and (token in _CONTAINMENT_VERB_CUES or token in {
                     "available", "part", "provided", "offered", "bundled", "free"}):
                 return False
-            if token in _CONTAINMENT_BLOCK_BEFORE:
+            if token in _CONTAINMENT_POST_CONDITIONAL or (
+                    not described and token in _CONTAINMENT_BLOCK_BEFORE):
                 return False
             if token not in _SUBJECT_FILLER:
                 described = True
@@ -1708,8 +1772,7 @@ def _product_anchors(tokens: list[str], product: list[str],
 def _product_feature_cue(tokens: list[str], product: list[str],
                          feature: list[str], products: list[list[str]]) -> str | None:
     """Positive subject forms beyond contains/includes. Never pool reuse cues."""
-    if (not product or not feature or _trailing_conditional(tokens, 0)
-            or "separately" in tokens):
+    if not product or not feature or _trailing_conditional(tokens, 0):
         return None
     # Require an actual description of the scoped feature, not just its name
     # in the entity list ("Alpha's login is passwordless").
@@ -1717,8 +1780,10 @@ def _product_feature_cue(tokens: list[str], product: list[str],
     possessive = [*product[:-1], product[-1] + "'s"]
     if (feature[:len(product)] == possessive and tokens[:n] == feature
             and tokens[n:n + 1] == ["is"] and len(tokens) > n + 1
-            and _feature_object(tokens, 0, n)):
+            and _feature_object(tokens, 0, n, product)):
         return "possessive"
+    if "separately" in tokens:
+        return None
     if tokens[:len(product)] == product:
         rest = tokens[len(product):]
         for verb in (["ships"], ["ships", "capability", "called"]):
@@ -1830,6 +1895,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             container_present = container_tokens <= sentence_set
             part_present = part_tokens <= sentence_set
             clause_spans = []
+            # Anchor names inside their clause, but check price qualifications
+            # against the original sentence. A split can detach "though the
+            # fee is separate". Keep repeated mentions in source order.
+            cursor = 0
             for clause in _split_clauses(
                     chunk, part_tokens | container_tokens):
                 ctoks = _raw_token_seq(clause)
@@ -1839,9 +1908,17 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     cat = _product_anchors(ctoks, product, products)
                     # Model proposals and inferred links must both respect
                     # exclusions, including those following a list of benefits.
-                    pat = [i for i in range(len(ctoks))
-                           if ctoks[i:i + len(feature)] == feature
-                           and _feature_object(ctoks, i, len(feature))]
+                    # Discarded delimiters can leave tokens between spans.
+                    # Never use an unmatched offset as affirmative evidence.
+                    while cursor < len(sentence_tokens) and sentence_tokens[cursor] != ctoks[0]:
+                        cursor += 1
+                    pat = []
+                    if sentence_tokens[cursor:cursor + len(ctoks)] == ctoks:
+                        pat = [i for i in range(len(ctoks))
+                               if ctoks[i:i + len(feature)] == feature
+                               and _feature_object(sentence_tokens, cursor + i,
+                                                   len(feature), product)]
+                        cursor += len(ctoks)
                 else:
                     cat = _anchors_at(ctoks, container_tokens) if container_present else []
                     pat = _anchors_at(ctoks, part_tokens) if part_present else []
