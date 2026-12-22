@@ -199,6 +199,7 @@ async function writeApi(fetchImpl, url, { method = 'POST', body = undefined, sig
     const err = new Error(writeErrorMessage(data, res.status))
     err.status = res.status
     err.code = data?.code || data?.detail?.code || null
+    err.detail = typeof data?.detail === 'string' ? data.detail : null
     throw err
   }
   return data
@@ -215,20 +216,34 @@ async function createLinkedDraftObject({
   baseUrl,
   signal,
 }) {
-  const linked = await writeApi(
-    fetchImpl,
-    apiUrl('/v1/relations/link', { orgId, graphId, baseUrl }),
-    {
-      method: 'POST',
-      body: {
-        from_id: fromId,
-        predicate,
-        draft_target: { layer: 'Object', kind, title: value },
-        ...(String(graphId ?? '').trim() === 'default' ? {} : { graph_id: graphId }),
+  let linked
+  try {
+    linked = await writeApi(
+      fetchImpl,
+      apiUrl('/v1/relations/link', { orgId, graphId, baseUrl }),
+      {
+        method: 'POST',
+        body: {
+          from_id: fromId,
+          predicate,
+          draft_target: { layer: 'Object', kind, title: value },
+          ...(String(graphId ?? '').trim() === 'default' ? {} : { graph_id: graphId }),
+        },
+        signal,
       },
-      signal,
-    },
-  )
+    )
+  } catch (err) {
+    // A retry after a failed promote re-sends the same draft; the server
+    // refuses it with the existing holder's id, which we can promote instead.
+    if (err.status === 409 && err.detail) {
+      const quoted = [...String(err.detail).matchAll(/'([^']+)'/g)].map((m) => m[1])
+      const existingId = quoted.length ? quoted[quoted.length - 1] : ''
+      if (!existingId) throw err
+      linked = { to_id: existingId }
+    } else {
+      throw err
+    }
+  }
   const targetId = String(linked?.to_id || '').trim()
   if (targetId) {
     await writeApi(

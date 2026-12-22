@@ -584,6 +584,7 @@ _TEAM_HEADING_RE = re.compile(
     r"(?:\s+(?:team|members?|page|overview))?:?$",
     re.IGNORECASE,
 )
+_LONG_QUOTE_RE = re.compile(r'["\u201c][^"\u201d]{24,}["\u201d]')
 _REPORTING_VERB_RE = re.compile(
     r"\b(?:said|says|told|tells|explains?|explained|shares?|shared|"
     r"notes?|noted|adds?|added|comments?|commented|according to)\b",
@@ -787,7 +788,7 @@ def _host_team_evidence(
         }
         lines = text.splitlines()
         previous = ""
-        previous_dom_quote = False
+        previous_quote_statement = False
         previous_quote_mark = False
         established = False
         customer_section = False
@@ -818,17 +819,21 @@ def _host_team_evidence(
                         established = False
                         customer_section = False
                     previous = stripped
-                    previous_dom_quote = bool(in_quote_line)
-                    previous_quote_mark = bool(re.search(r'["\u201d]', stripped))
+                    previous_quote_statement = bool(
+                        in_quote_line or _LONG_QUOTE_RE.search(stripped)
+                    )
+                    previous_quote_mark = bool(
+                        re.search(r'["\u201c\u201d]', stripped)
+                    )
                 continue
             evidence = _line_evidence(line, name, host_tokens)
             in_quote = stripped.lower() in quoted_lines
-            line_previous_quote = bool(previous and previous_dom_quote)
+            line_previous_quote = bool(previous and previous_quote_statement)
             previous_quote_mark = bool(
-                previous and (previous_quote_mark or re.search(r'["\u201d]', previous))
+                previous and (previous_quote_mark or re.search(r'["\u201c\u201d]', previous))
             )
             previous = stripped
-            previous_dom_quote = in_quote
+            previous_quote_statement = in_quote
             if (
                 evidence.external
                 or in_quote
@@ -915,13 +920,17 @@ def _graph_snapshot(sdk: Any) -> dict[str, Any]:
         rows = _read_rows(
             sdk,
             "MATCH (n) WHERE n:Object OR n:Subject OR n:Point "
-            "RETURN labels(n), coalesce(n.id, n.eventId), properties(n)",
+            "RETURN labels(n), coalesce(n.id, n.eventId), properties(n), id(n)",
         )
     except Exception:
         return {"ok": False, "entities": {}, "points": set()}
     entities: dict[str, tuple[list[str], dict[str, Any]]] = {}
     points: set[str] = set()
-    for labels, eid, props in rows:
+    node_keys: dict[str, str] = {}
+    internal_keys: set[str] = set()
+    for labels, eid, props, node_key in rows:
+        if node_key is not None:
+            internal_keys.add(str(node_key))
         if not eid:
             continue
         labels = [str(label) for label in (labels or ())]
@@ -929,7 +938,15 @@ def _graph_snapshot(sdk: Any) -> dict[str, Any]:
             points.add(str(eid))
         else:
             entities[str(eid)] = (labels, dict(props or {}))
-    return {"ok": True, "entities": entities, "points": points}
+            if node_key is not None:
+                node_keys[str(eid)] = str(node_key)
+    return {
+        "ok": True,
+        "entities": entities,
+        "points": points,
+        "node_keys": node_keys,
+        "internal_keys": internal_keys,
+    }
 
 
 def _snapshot_kind_token(snapshot: dict[str, Any] | None, eid: str) -> str:
@@ -1908,6 +1925,7 @@ def ingest_crawled_pages(
     page_entries: list[dict[str, Any]] = []
     new_point_ids: set[str] = set()
     new_entity_ids: set[str] = set()
+    before_snapshot = _seed_snapshot(sdk)
     preexisting_snapshot = _entity_kind_snapshot(sdk)
     preexisting_entity_ids = (
         set(preexisting_snapshot) if preexisting_snapshot is not None else None
@@ -2024,6 +2042,14 @@ def ingest_crawled_pages(
         if preexisting_entity_ids is not None
         and eid not in preexisting_entity_ids
     }
+    if before_snapshot is not None and new_entity_ids:
+        before_internal = before_snapshot.get("internal_keys") or set()
+        after_keys = snapshot.get("node_keys") or {}
+        for eid in list(new_entity_ids):
+            if after_keys.get(eid) in before_internal:
+                # The extraction adopted a pre-existing id-less node.
+                new_entity_ids.discard(eid)
+                preexisting_entity_ids.add(eid)
     new_org_ids = {
         eid
         for eid in new_entity_ids

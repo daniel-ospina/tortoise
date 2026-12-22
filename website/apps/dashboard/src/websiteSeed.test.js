@@ -358,3 +358,30 @@ test('default-map writes still link a prompted segment or value proposition to t
   assert.equal(links.length, 2)
   assert.equal(JSON.parse(links[1].init.body).predicate, 'realises')
 })
+
+test('a retried draft link recovers the existing holder id and promotes it', async () => {
+  const calls = []
+  const fetchImpl = async (url, init) => {
+    calls.push({ url, init })
+    if (url.includes('/relations/link')) {
+      return {
+        ok: false,
+        status: 409,
+        json: async () => ({
+          detail: "Draft entity 'Operations teams' already exists as 'new-obj-7'.",
+        }),
+      }
+    }
+    return { ok: true, status: 200, json: async () => ({ id: 'new-obj-7', status: 'live' }) }
+  }
+  const saved = await addCustomerSegment({
+    name: 'Operations teams',
+    productId: 'prod-1',
+    orgId: 'org_1',
+    graphId: 'graph-2',
+    fetchImpl,
+  })
+  assert.equal(saved.id, 'new-obj-7')
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].url, /\/v1\/sense-making\/entities\/new-obj-7\/promote/)
+})

@@ -1763,3 +1763,77 @@ def test_snapshot_read_failure_fails_closed_instead_of_minting_duplicates(
         assert int(orgs[0][0]) == 0
     finally:
         sdk.close()
+
+
+def test_long_quoted_testimonial_before_attribution_on_about_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Rita Gomez", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Testimonial after long quote"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team CEO"},
+    ]))
+    about = ("""<!doctype html><html><head><title>About - Acme</title></head><body>
+    <p>\u201cAcme cut our onboarding time in half.\u201d</p>
+    <p>Rita Gomez, Head of Ops, Globex</p>
+    <h2>Our team</h2>
+    <p>Jane Doe, CEO</p>
+    </body></html>""").encode()
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, about)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "longquote.db"),
+        event_log_path=str(tmp_path / "longquote.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert "Rita Gomez" not in people
+        assert "Jane Doe" in people
+    finally:
+        sdk.close()
+
+
+def test_preexisting_idless_node_adopted_by_extraction_is_not_deleted(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Legacy Seg", "kind": "product-strategy:customerSegment",
+         "lifecycle": "created", "note": "Adopts pre-existing raw node"},
+    ]))
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "idless.db"),
+        event_log_path=str(tmp_path / "idless.jsonl"),
+    )
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (n:Object {name: 'Legacy Seg', "
+            "objectKind: 'product-strategy:customerSegment'})"
+        )
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        remaining = g.ro_query(
+            "MATCH (n:Object {name: 'Legacy Seg'}) RETURN count(n)"
+        ).result_set
+        assert int(remaining[0][0]) == 1
+    finally:
+        sdk.close()
