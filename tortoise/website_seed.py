@@ -580,7 +580,8 @@ _CUSTOMER_CONTEXT_RE = re.compile(
 )
 _TEAM_HEADING_RE = re.compile(
     r"^(?:meet\s+(?:the\s+|our\s+)?|our\s+|the\s+)?"
-    r"(?:team|leadership|founders?|management|people|who\s+we\s+are)\b",
+    r"(?:team|leadership|founders?|management|people|who\s+we\s+are)"
+    r"(?:\s+(?:team|members?|page|overview))?$",
     re.IGNORECASE,
 )
 _REPORTING_VERB_RE = re.compile(
