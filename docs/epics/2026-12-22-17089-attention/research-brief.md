@@ -25,7 +25,27 @@ aboutObjects: Tortoise Attention feed, 17089
 
 ### UX Pattern Research
 
-**[MEDIUM]** [Linear Inbox](https://linear.app/docs/inbox) separates priority and other updates and lets readers change grouping. Our [Clarify drawer](../../../website/apps/dashboard/src/sense-making-ui/ClarifyDrawer.jsx) already gives people controls for pending edits. [MapView](../../../website/apps/dashboard/src/MapView.jsx) requests five items and supports entity history. The UX review identified a blind spot when an important change lands on an entity nobody opens. Test a short priority view plus searchable history, with type and impact filters. Include a keyboard-only correction and an unselected entity. Never let a low-confidence cosmetic edit outrank a highly consequential mistake solely because it is more uncertain.
+**[MEDIUM]** [Linear Inbox](https://linear.app/docs/inbox) separates priority and other updates and lets readers change grouping. Our [Clarify drawer](../../../website/apps/dashboard/src/sense-making-ui/ClarifyDrawer.jsx) already gives people controls for pending edits. [MapView](../../../website/apps/dashboard/src/MapView.jsx) requests five items and supports entity history. The UX review identified a blind spot when an important change lands on an entity nobody opens. Treat a short priority view as one hypothesis. Compare it with review during an ordinary task. Include a keyboard-only correction and an unselected entity. Never let a low-confidence cosmetic edit outrank a highly consequential mistake solely because it is more uncertain.
+
+#### When should someone review a memory?
+
+[updated 2026-12-22 — added direct comparisons with agent memory systems and reopened interaction choices]
+
+**[MEDIUM]** The closest precedent is an API for reviewing inferences that can already affect retrieval. A second pattern asks before saving. A third checks the memory when it matters to an answer. These behaviors can coexist. Product documentation establishes available mechanisms. It provides no comparative evidence that a dedicated inbox improves decisions in a shared workspace.
+
+| Product and evidence | What actually happens | What to test in Tortoise |
+|---|---|---|
+| [Supermemory inferred memory review](https://supermemory.ai/docs/recall/memory-review.md) | Its v3 API lists unreviewed inferences within a namespace. Approval removes the inference flag and keeps the memory searchable. Declining removes it from search. Undo restores it to review. | Can people tell that a provisional inference may already affect results? Can they repair an accidental rejection? This is evidence for a queue API. The UI, ranking and impact policy remain open. |
+| [GitHub Copilot Memory](https://docs.github.com/en/copilot/concepts/prompting-and-context/copilot-memory) | Interactive CLI and app sessions can ask before storage. Cloud agent and code review do not ask. At use, Copilot is instructed to check repository citations against the current branch. That check is fallible. | A previously confirmed connection loses its supporting evidence. Does a person discover this before relying on it again? Could an authorized source check resolve it quietly? |
+| [ChatGPT memory](https://help.openai.com/en/articles/8590148-memory-in-chatgpt) | People can correct a summary. Sources can appear with an answer and may omit some influences. Availability varies. | Try correcting from the answer someone is using. Also test a consequential mistake on an entity they never visit. Personal memory controls alone cannot establish authority over shared facts. |
+| [Mem0 feedback](https://docs.mem0.ai/platform/features/feedback-mechanism) and [history](https://docs.mem0.ai/api-reference/memory/history-memory) | Developers can record a reaction and reason against a memory and retrieve its history. | Can people distinguish “irrelevant to me” from “this is wrong for everyone”? Only an attributable factual contribution should change shared support. |
+| [Letta MemFS](https://docs.letta.com/concepts/memfs/index.md) and [tool permissions](https://docs.letta.com/agent-sdk/permissions/index.md) | Memory edits have version history. Independently, an application can approve, deny or edit tool calls. | Can someone inspect a past edit without granting permission for a future action? Neither feature alone demonstrates an inference inbox. |
+
+**[LOW]** Each product description is a single-vendor observation. Verify against a live version when available. [LangChain's human-in-the-loop workflow](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) provides an adjacent example of pausing a proposed action and resuming after a response. This is useful for the external harness. Applying it to every inference would block routine reversible learning.
+
+**[MEDIUM]** Approval has several meanings. Permission to store a claim, testimony that it is true, preference about what to see and permission to act have different consequences. A reviewer who hides an item has supplied no factual evidence. A reviewer who knows the real goal can supply an attributed correction. A consumer repeating the original source supplies no independent corroboration. Preserve these distinctions across human and agent responses.
+
+**[LOW]** Prototype hypothesis — compare discovering a consequential error during ordinary work with actively reviewing outstanding changes. Use the same cases and time allowance, include a confidently wrong link and a harmless uncertain one, and let people walk away. Ask what they believe changed, what will wait, and who can act. Check their next answer, missed mistakes and unnecessary interruptions. A separate review destination may add no value. No source here validates a fixed count, a classifier or a particular layout.
 
 ### Workflow Pattern Research
 
@@ -47,10 +67,23 @@ aboutObjects: Tortoise Attention feed, 17089
 | A small set of rules can rank consequential mistakes | Medium | Existing impact and uncertainty ranking, Linear precedent | Compare chronology, current ranking and rules against blind reviewer labels |
 | A classifier adds enough value | Low, single-source proposal, verify when labelled data is available | Epic hypothesis | Evaluate only on ambiguous cases, count cost and misses |
 | Internal use predicts external adoption | Low, single-source hypothesis, verify with design partners | Alignment | Measure repeat use and retention with opt-in users before expansion |
+| A separate review destination improves detection | Low, single-source hypothesis | Supermemory exposes a queue API | Compare against correction in context and current Clarify with equal review time |
+| People distinguish factual confirmation from granting permission | Low, unverified | Comparison above | Ask users to predict the next answer and any external effects before responding |
 
 ## Contradictions and adoption
 
-**[HIGH]** An exhaustive log and a five-item review budget serve different needs. Keep the complete authorized history available and enforce a limited default. A high-impact unresolved conflict stays open when ignored. The recommendation to automatically investigate applies only to an opted-in external client. [#14404](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7109875272) reserves wider proactive delivery for validation. Pilot actively internally, with no new default event types for existing subscribers. Retain the existing MCP tool count. No revised ontology or new business execution authority.
+**[HIGH]** A record of past changes and a request for a decision serve different needs. Preserve access to covered changes. Test how much to bring forward. The existing Clarify limit applies to that workflow only. A high-impact unresolved conflict stays open when ignored. The recommendation to automatically investigate applies only to an opted-in external client. [#14404](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7109875272) reserves wider proactive delivery for validation. Pilot actively internally, with no new default event types for existing subscribers. Retain the existing MCP tool count. No revised ontology or new business execution authority.
+
+**[HIGH]** Supermemory clears an inference flag on approval. Our prior [consolidation boundary](https://github.com/daniel-ospina/tortoise/issues/16956) preserves the distinction between a reversible proposal and a contested change. Keep the origin of an inference even when someone confirms it. Prior confirmation cannot settle later contradictory evidence. An agent permission check cannot resolve a factual dispute.
+
+## Source Confidence Summary
+
+| Claim | Confidence | Basis |
+|---|---|---|
+| Review timing varies across systems | Medium | Five product families, vendor documentation only |
+| A memory correction and permission to execute have different effects | Medium | Supermemory, Mem0, Letta and LangChain |
+| Any one documented product behavior holds in our deployment | Low | Single vendor per product, verify in a live pilot |
+| A dedicated destination or learned ranking improves outcomes | Low | No comparative results in the reviewed sources |
 
 ## Required Evidence
 
@@ -63,3 +96,6 @@ Test missed high-impact items, review time, cost per useful correction, stale re
 - **2026-12-22T13:45:40** [adversarial] A user may never open a changed entity. A consumer may repeat existing evidence. Test both explicitly.
 - **2026-12-22T13:48:56** [canonical] WCAG 2.2 keyboard operation https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html
 - **2026-12-22T13:48:56** [pitfalls] WCAG 2.2 status updates without changing focus https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html
+- **2026-12-22T15:15:33** [competitor] Supermemory v3 reviews inferred memories already searchable. GitHub Copilot can ask before storage, then check citations at use. See linked primary documentation above.
+- **2026-12-22T15:15:33** [precedent] ChatGPT exposes some sources at use. Mem0 separates feedback and history. Letta versions memory and separately mediates tool calls. LangChain pauses actions.
+- **2026-12-22T15:15:33** [adversarial] A high-confidence error can escape uncertainty-only selection. Prior confirmation can go stale. Test discovery outside the current task and when nobody responds.
