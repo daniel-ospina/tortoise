@@ -152,8 +152,33 @@ from tortoise.decide_wiring import (  # noqa: E402
 )
 
 
-def _decision_event(sdk, ctx: str, props: dict, *,
-                    validate=None) -> tuple[str, bool]:
+def _lookup_decision_event(sdk, ctx: str) -> str | None:
+    """Find the existing decision Event for ``ctx`` (by name), or ``None``."""
+    try:
+        events = sdk._get_events(eventKind="decision", limit=200) or []
+        for ev in events:
+            if ev.get("name") == ctx:
+                return ev["id"]
+        if len(events) >= 200:
+            # ⛔ THE BOUNDED LOOKUP, SAID OUT LOUD (#15147 review P3-6a).
+            # `_get_events` is `ORDER BY e.startedAt DESC LIMIT $lim`, so this
+            # identity check only sees the 200 most recent decision events. Past
+            # that the lookup MISSES and a second record is minted for the same
+            # context — the exact outcome this function exists to prevent — and
+            # silence is what makes it undiagnosable. A default run writes no
+            # `startedAt`, which a graph with many dated decisions can push out
+            # of the window entirely. Not raised to a hard failure: a new record
+            # is still better than no record.
+            print(f"  ⚠ the decision-identity lookup was TRUNCATED at 200 events "
+                  f"and did not find {ctx!r} — if it already exists this run "
+                  "files a SECOND record for the same context (a by-name read "
+                  "is not available at this head)")
+    except Exception as e:  # a read failure must not lose the write
+        print(f"  ⚠ decision lookup failed ({e}) — writing a new record")
+    return None
+
+
+def _decision_event(sdk, ctx: str, props: dict, *, existing_id=None) -> tuple[str, bool]:
     """The decision Event for ``ctx`` — ONE per context, reused on a re-run.
 
     Returns ``(id, created)``. ``created`` is False on the reuse path; the
@@ -176,29 +201,8 @@ def _decision_event(sdk, ctx: str, props: dict, *,
     ``selected`` therefore keeps the stored selection; name the new deliberation
     differently if it is a new decision.
     """
-    try:
-        events = sdk._get_events(eventKind="decision", limit=200) or []
-        for ev in events:
-            if ev.get("name") == ctx:
-                return ev["id"], False
-        if len(events) >= 200:
-            # ⛔ THE BOUNDED LOOKUP, SAID OUT LOUD (#15147 review P3-6a).
-            # `_get_events` is `ORDER BY e.startedAt DESC LIMIT $lim`, so this
-            # identity check only sees the 200 most recent decision events. Past
-            # that the lookup MISSES and a second record is minted for the same
-            # context — the exact outcome this function exists to prevent — and
-            # silence is what makes it undiagnosable. A default run writes no
-            # `startedAt`, which a graph with many dated decisions can push out
-            # of the window entirely. Not raised to a hard failure: a new record
-            # is still better than no record.
-            print(f"  ⚠ the decision-identity lookup was TRUNCATED at 200 events "
-                  f"and did not find {ctx!r} — if it already exists this run "
-                  "files a SECOND record for the same context (a by-name read "
-                  "is not available at this head)")
-    except Exception as e:  # a read failure must not lose the write
-        print(f"  ⚠ decision lookup failed ({e}) — writing a new record")
-    if validate is not None:
-        validate()
+    if existing_id is not None:
+        return existing_id, False
     return sdk._create_event(ctx, "decision", **props)["id"], True
 
 
@@ -244,6 +248,11 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             raise ValueError(
                 f"decision {ctx!r}: option {key!r} names {oid!r}, which does "
                 "not exist")
+    claim_keys = set((criteria or {}).keys()) | set((findings or {}).keys())
+    declared_claim_ids = {
+        str(spec["id"])
+        for spec in {**(criteria or {}), **(findings or {})}.values()
+        if isinstance(spec, dict) and spec.get("id")}
     allowed_selection_tokens = (
         set((options or {}).keys()) | set(declared_option_id_by_key.values()))
 
@@ -266,7 +275,11 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             token = str(item)
             if token.strip().lower() == "none":
                 continue
-            if token not in allowed_selection_tokens:
+            if token in claim_keys or token in declared_claim_ids:
+                raise ValueError(
+                    f"decision {ctx!r}: `selected` names {token!r}, which is a "
+                    "criterion/finding, not an option")
+            if token not in allowed_selection_tokens and not _entity_exists(token):
                 raise ValueError(
                     f"decision {ctx!r}: `selected` names {token!r}, which is "
                     "not an option of this decision")
@@ -276,8 +289,16 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
 
     decision_spec = data.get("decision")
     selected_tokens = None
+    extra: dict = {}
     if decision_spec is not False:
         decision_spec = decision_spec or {}
+        started = decision_spec.get("startedAt") or data.get("startedAt")
+        if started:
+            extra["startedAt"] = started
+        if "endedAt" in decision_spec:
+            extra["endedAt"] = decision_spec["endedAt"]
+        if "status" in decision_spec:
+            extra["status"] = decision_spec["status"]
         if "selected" in decision_spec:
             selected_tokens = _selection_tokens(decision_spec.get("selected"))
         elif "outcome" in decision_spec:
@@ -285,6 +306,38 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             # stored, only mapped to `selectedIn` edges.
             selected_tokens = _selection_tokens(
                 decision_spec.get("outcome"))
+
+    def _validate_create():
+        """Refusals that must happen before a NEW decision is written."""
+        # The door's own predicate owns the state table and the
+        # deprecated-with-selection refusal.
+        from tortoise.live import refuse_event_lifecycle_state
+        refuse_event_lifecycle_state(
+            extra, door="graph-scripts/decide.py", event_kind="decision",
+            selected_count=len(selected_tokens or ()))
+        # The selectedIn door also refuses a selection on a superseded
+        # decision (sdk.link_entities); mirror it before the Event exists so a
+        # refused run leaves no record.
+        if (selected_tokens
+                and extra.get("status") in ("deprecated", "superseded")):
+            raise ValueError(
+                f"Refused: decision {ctx!r} is {extra['status']!r} — it was "
+                "called off or replaced, so it cannot select anything. "
+                "WHAT TO DO: leave it ended without a selection, or declare "
+                "status 'live' for a concluded decision.")
+
+    existing_decision_id = None
+    if decision_spec is not False:
+        existing_decision_id = _lookup_decision_event(sdk, ctx)
+        if existing_decision_id is None:
+            try:
+                _validate_create()
+            except Exception as e:
+                if isinstance(e, ValueError):
+                    print(f"  ✗ decision event {ctx}: {e}")
+                    raise
+                print(f"  ⚠ decision event {ctx}: {e}")
+                raise
 
     # Track all operator IDs for --context-free mode (a factor list must not
     # carry the same operator twice — EP would count one bridge as two).
@@ -455,52 +508,31 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     created = False
     requested_selection = None
     if decision_spec is not False:
-        extra: dict = {}
-        started = decision_spec.get("startedAt") or data.get("startedAt")
-        if started:
-            extra["startedAt"] = started
-        if "endedAt" in decision_spec:
-            extra["endedAt"] = decision_spec["endedAt"]
-        if "status" in decision_spec:
-            extra["status"] = decision_spec["status"]
-        def _validate_create():
-            """Refusals that must happen before a NEW Event is written."""
-            # The door's own predicate owns the state table and the
-            # deprecated-with-selection refusal.
-            from tortoise.live import refuse_event_lifecycle_state
-            refuse_event_lifecycle_state(
-                extra, door="graph-scripts/decide.py", event_kind="decision",
-                selected_count=len(requested_selection or ()))
-            # The selectedIn door also refuses a selection on a superseded
-            # decision (sdk.link_entities); mirror it before the Event exists so
-            # a refused run leaves no record.
-            if (requested_selection
-                    and extra.get("status") in ("deprecated", "superseded")):
-                raise ValueError(
-                    f"Refused: decision {ctx!r} is {extra['status']!r} — it was "
-                    "called off or replaced, so it cannot select anything. "
-                    "WHAT TO DO: leave it ended without a selection, or declare "
-                    "status 'live' for a concluded decision.")
-
         try:
             if selected_tokens is not None:
                 requested_selection = []
+                option_id_values = set(option_ids.values())
+                claim_ids = set(all_points.values()) - option_id_values
                 for token in selected_tokens:
                     if token in option_ids:
                         resolved = option_ids[token]
                     elif token in declared_option_id_by_key:
                         resolved = declared_option_id_by_key[token]
-                    elif (token in option_ids.values()
+                    elif (token in option_id_values
                           or token in declared_option_id_by_key.values()):
                         resolved = token
+                    elif token in claim_ids:
+                        raise ValueError(
+                            f"decision {ctx!r}: `selected` names {token!r}, "
+                            "which is a criterion/finding, not an option")
                     else:
                         raise ValueError(
                             f"decision {ctx!r}: `selected` option {token!r} "
-                            "was not created")
+                            "is not an option of this decision")
                     if resolved not in requested_selection:
                         requested_selection.append(resolved)
             decision_id, created = _decision_event(
-                sdk, ctx, extra, validate=_validate_create)
+                sdk, ctx, extra, existing_id=existing_decision_id)
             if created:
                 print(f"  ✓ decision event {ctx} → {decision_id}")
             else:
@@ -544,12 +576,17 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 # and the TARGET is the decision event — `(entity)-[:consideredIn]
                 # ->(:Event)` — so the menu is label-agnostic by construction.
                 res = sdk._create_edge("consideredIn", oid, decision_id)
-                if isinstance(res, dict) and res.get("created") is not True:
-                    print(f"  ⚠ menu {ctx} → {pid}: edge not created")
-                    continue
+                if (not isinstance(res, dict)
+                        or res.get("created") is not True):
+                    raise ValueError(
+                        f"Refused: menu edge {ctx} → {pid} was NOT created")
                 menu_linked += 1
+            except ValueError as e:
+                print(f"  ✗ menu {ctx} → {pid}: {e}")
+                raise
             except Exception as e:
                 print(f"  ⚠ menu {ctx} → {pid}: {e}")
+                raise
         if option_ids:
             if menu_linked == len(option_ids):
                 print(f"  ✓ menu: {menu_linked} option(s) linked to the decision")

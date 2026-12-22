@@ -1937,7 +1937,6 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
 
         data_raw = self._decision(
             a_id, context="issue-15147-raw-id-selection")
-        data_raw["options"] = {"opt:a": {"id": a_id}, "opt:b": {"id": b_id}}
         decide.file_decision(sdk, data_raw)
         events_raw = [
             e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
@@ -2012,6 +2011,9 @@ class TestARefusedDecisionIsNeverASilentNoOp:
                   if e.get("name") == "issue-15147-refusal-is-fatal"]
         assert events == [], (
             f"a refused decision left {len(events)} record(s) behind: {events}")
+        assert sdk._get_proj().g.query(
+            "MATCH (o:Object) WHERE o.name = 'Option A' RETURN count(o)"
+        ).result_set[0][0] == 0, "a refused decision wrote option nodes"
 
     def test_a_selection_on_a_called_off_or_replaced_decision_is_refused(self, sdk):
         decide = _load_decide_script()
@@ -2025,6 +2027,10 @@ class TestARefusedDecisionIsNeverASilentNoOp:
                   if e.get("name") in contexts]
         assert events == [], (
             f"a refused selection left decision record(s) behind: {events}")
+        assert sdk._get_proj().g.query(
+            "MATCH (o:Object) WHERE o.name = 'Option A' RETURN count(o)"
+        ).result_set[0][0] == 0, (
+            "a refused selection wrote option nodes before refusing")
 
     def test_a_selection_that_is_not_an_option_is_refused_before_writing(self, sdk):
         decide = _load_decide_script()
@@ -2084,3 +2090,14 @@ class TestARefusedDecisionIsNeverASilentNoOp:
                 "live", context="issue-15147-selection-write-error"))
         out2 = capsys.readouterr().out
         assert "✓ selection" not in out2, out2
+
+    def test_an_unconfirmed_menu_edge_is_fatal(self, sdk, monkeypatch, capsys):
+        decide = _load_decide_script()
+        for idx, reply in enumerate((None, {}, {"created": False})):
+            ctx = f"issue-15147-menu-reply-{idx}"
+            monkeypatch.setattr(sdk, "_create_edge",
+                                lambda *a, _r=reply, **k: _r)
+            with pytest.raises(ValueError):
+                decide.file_decision(sdk, self._data("live", context=ctx))
+            out = capsys.readouterr().out
+            assert "✓ menu" not in out, out
