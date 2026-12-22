@@ -66643,8 +66643,11 @@ class TortoiseSDK:
                 return None
         try:
             # #16684: this expansion also honours the interactive query budget.
+            # It runs after the primary legs answered, so only response assembly
+            # remains — use the tail reserve instead of the full read-stage reserve.
             with _embed_seam.query_encode_budget(
-                    _embed_seam.resolve_query_embed_budget_s()):
+                    _embed_seam.resolve_query_embed_budget_s(
+                        reserve_s=_embed_seam.QUERY_EMBED_TAIL_RESERVE_S)):
                 # THE bounded extra embed: one string, one vector — and on a remote
                 # backing a SECOND round trip for this read: the primary encode
                 # above has RETURNED, so this opens its own batch. What the seam
