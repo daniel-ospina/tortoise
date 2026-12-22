@@ -169,3 +169,23 @@ test('switching org/graph scope invalidates cached entries so switching back ref
   await apiA3.getFocusOptions({})
   assert.equal(calls.length, 3)
 })
+
+test('live-refresh spine reads coalesce in flight but are not reused after settling', async () => {
+  const orgId = `org-spine-${Date.now()}-${Math.random()}`
+  let release
+  const gate = new Promise((resolve) => { release = resolve })
+  let calls = 0
+  const fetchImpl = async () => {
+    calls += 1
+    if (calls === 1) await gate
+    return jsonResponse({ items: [], total_count: 0 })
+  }
+  const api = createWorkspaceApi({ orgId, fetchImpl, cacheTtlMs: 5000 })
+  const p1 = api.getBusinessSpine({})
+  const p2 = api.getBusinessSpine({})
+  release()
+  await Promise.all([p1, p2])
+  assert.equal(calls, 1, 'concurrent spine reads still coalesce')
+  await api.getBusinessSpine({})
+  assert.equal(calls, 2, 'spine refresh must hit the API instead of reusing TTL cache')
+})

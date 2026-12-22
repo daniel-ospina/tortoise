@@ -122,7 +122,7 @@ export function createWorkspaceApi({
     return data
   }
 
-  async function requestJson(path, { method = 'GET', params = {}, body = undefined } = {}) {
+  async function requestJson(path, { method = 'GET', params = {}, body = undefined, noCache = false } = {}) {
     const headers = {}
     const init = { method, credentials: 'same-origin', headers }
     if (body !== undefined) {
@@ -145,8 +145,9 @@ export function createWorkspaceApi({
         invalidateScope(orgKey)
       }
     }
-    if (ttlMs <= 0) {
-      // Still coalesce identical concurrent GETs even when reuse is disabled.
+    if (ttlMs <= 0 || noCache) {
+      // Coalesce identical concurrent GETs even when cross-request reuse is
+      // disabled (the live-refreshing Spine read uses this path).
       const key = cacheKeyFor(url)
       const existing = _getInflight.get(key)
       if (existing) return existing
@@ -262,6 +263,10 @@ export function createWorkspaceApi({
       offset = 0,
     } = {}) =>
       requestJson('/sense-making/spine', {
+        // Spine is a live view: website-seed completion and the explicit
+        // Refresh Business Spine action expect the next read to hit the API.
+        // Keep concurrent in-flight dedupe, but no post-resolve TTL reuse.
+        noCache: true,
         params: {
           goal_id: goalId,
           q,
