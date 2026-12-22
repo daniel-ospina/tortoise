@@ -16112,6 +16112,11 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 # `_INTERACTIVE_WRITE_EXECUTOR`.
                 tok = _INTERACTIVE_WRITE_LANE.set(True)
                 try:
+                    if _mcp_post_write_offload_active(_current_org_id.get()):
+                        from tortoise.metering import batch_postgres_bytes
+
+                        with batch_postgres_bytes():
+                            return _validate_input(type_adapter, arguments, strict=strict)
                     return _validate_input(type_adapter, arguments, strict=strict)
                 finally:
                     _INTERACTIVE_WRITE_LANE.reset(tok)
