@@ -57,24 +57,32 @@ function SpacePicker({ spaces, label, empty = 'Choose a space', ...props }) {
   </label>
 }
 
-function Rollout({ config, graphId, mutate }) {
+function Rollout({ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }) {
   const [mode, setMode] = useState(config.enabled ? config.mode : 'off')
   const [space, setSpace] = useState(config.default_space_id || '')
+  const [confirmed, setConfirmed] = useState(false)
   const enabled = mode !== 'off'
   const count = config.unscoped_item_count
+  const warn = mode === 'enforce' && (count > 0 || graphCount > 1 || otherGraphsHaveUntagged)
+  const needsConfirmation = warn && !(config.enabled && config.mode === 'enforce')
+  function changeMode(nextMode) {
+    setMode(nextMode)
+    setConfirmed(false)
+  }
   return <form className="card" onSubmit={e => {
     e.preventDefault()
+    if (needsConfirmation && !confirmed) return
     mutate('config', { enabled, mode, default_space_id: space || null, graph_id: graphId }, 'Settings saved.', 'PUT')
   }}>
     <div className="perm-line">
       <h4>Access rules</h4>
       <label className="perm-check">
         <input type="checkbox" role="switch" aria-label="Enable permissions" checked={enabled}
-          onChange={e => setMode(e.target.checked ? 'shadow' : 'off')} />
+          onChange={e => changeMode(e.target.checked ? 'shadow' : 'off')} />
         {enabled ? 'On' : 'Off'}
       </label>
       <label>Rollout mode
-        <select value={mode} onChange={e => setMode(e.target.value)}>
+        <select value={mode} onChange={e => changeMode(e.target.value)}>
           <option value="off">Off</option>
           <option value="shadow">Shadow — audit only</option>
           <option value="enforce">Enforce — active</option>
@@ -82,11 +90,20 @@ function Rollout({ config, graphId, mutate }) {
       </label>
       <SpacePicker label="Default space" spaces={config.spaces ?? []} empty="No default"
         value={space} onChange={e => setSpace(e.target.value)} />
-      <button>Save settings</button>
+      <button disabled={needsConfirmation && !confirmed}>Save settings</button>
     </div>
-    {mode === 'enforce' && count > 0 && <p className="perm-warning" role="alert">
-      Unscoped items are hidden in Enforce mode — backfill untagged items first. ({count} untagged)
-    </p>}
+    {warn && <div className="perm-warning">
+      <p role="alert">
+        Enforcement applies organization-wide across all graphs. Unscoped items are hidden in Enforce mode.
+        {count > 0 && ` The selected graph has ${count} untagged items.`}
+        {otherGraphsHaveUntagged ? ' Other graphs also have untagged items.'
+          : graphCount > 1 && ' Review untagged items in the other graphs before enforcing.'}
+      </p>
+      {needsConfirmation && <label className="perm-check">
+        <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
+        Confirm organization-wide enforcement
+      </label>}
+    </div>}
     {mode === 'shadow' && <p className="dim">See which requests would be blocked in the audit log before you enforce the rules.</p>}
   </form>
 }
@@ -352,7 +369,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
       const key = revealablePlaintext(result?.api_key)
       if (!key) return 'No key was returned. Check the endpoint list before trying again.'
       setIssued({ api_key: key, slug: result?.public_slug || slug, key_id: result?.key_id || null })
-      return 'Endpoint created. Save the key below.'
+      return 'Endpoint created.'
     })) {
       form.reset()
       setSelected([])
@@ -448,20 +465,29 @@ function Disclosure({ title, children }) {
   </details>
 }
 
-function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members, onBilling }) {
+function GraphPermissions({
+  api, orgId, graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged,
+  recordUntagged, members, onBilling, issued, setIssued,
+}) {
   const [version, setVersion] = useState(0)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
-  const [issued, setIssued] = useState(null)
   const request = useRead(api, 'config' + params({ org_id: orgId, graph_id: graphId }), version)
   const { data: config, error: failure, loading } = request
+  const wrongOrg = orgId && config?.org_id && orgId !== config.org_id
+  const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
+  const count = config?.unscoped_item_count
+  const hasCurrentCount = !loading && !failure && !wrongOrg && config?.entitled && !config?.schema_pending
+  useEffect(() => {
+    if (hasCurrentCount && typeof count === 'number') reportUntagged(count)
+  }, [hasCurrentCount, count])
+
   // The proxy reports upstream 501 as a retryable 503 with upstreamStatus.
   if (!config && loading) return null
   if ([404, 501].includes(failure?.status) || failure?.upstreamStatus === 501) {
-    return issued ? <KeyReveal issued={issued} dismiss={() => setIssued(null)} /> : null
+    return null
   }
-  const wrongOrg = orgId && config?.org_id && orgId !== config.org_id
   const busy = loading || pending
 
   async function mutate(path, body, success, method = 'POST') {
@@ -517,13 +543,13 @@ function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members
           <p role="status">{pending ? 'Saving…' : message}</p>
         </div>
         <fieldset disabled={busy || !!failure} className="perm-controls">
-          <Rollout config={config} graphId={graphId} key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} mutate={mutate} />
+          <Rollout {...{ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
+            key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
           <Spaces spaces={spaces} mutate={mutate} />
           <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
           <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
           <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
         </fieldset>
-        {issued && <KeyReveal issued={issued} dismiss={() => { setIssued(null); setMessage('') }} />}
         <fieldset disabled={busy || !!failure} className="perm-controls">
           <Disclosure title={`Quarantine · ${config.pending_quarantine_count} pending writes`}>
             <Activity {...{ api, orgId, version, mutate }} />
@@ -536,16 +562,33 @@ function GraphPermissions({ api, orgId, graphId, graphName, graphPicker, members
   </section>
 }
 
-export function PermissionsPanel({ graphs, members, ...props }) {
+export function PermissionsPanel(props) {
+  return <OrganizationPermissions key={props.orgId} {...props} />
+}
+
+function OrganizationPermissions({ graphs, members, ...props }) {
   const [selection, setSelection] = useState(null)
+  const [issued, setIssued] = useState(null)
+  const [untaggedByGraph, setUntaggedByGraph] = useState(() => new Map())
+  const graphCount = graphs?.length ?? 0
   const rows = selectorGraphs(graphs)
   const graph = rows.find(g => g.graph_id === selection) || rows[0]
   const graphId = graph?.graph_id ?? null
   const graphName = graph ? graphLabel(graph) : 'Default graph'
+  const otherGraphsHaveUntagged = [...untaggedByGraph].some(([id, count]) => id && id !== graphId && count > 0)
+  function recordUntagged(id, count) {
+    setUntaggedByGraph(previous => previous.get(id) === count ? previous : new Map(previous).set(id, count))
+  }
   const graphPicker = disabled => rows.length ? <label>Graph
     <select value={graphId} disabled={disabled} onChange={e => setSelection(e.target.value)}>
       {rows.map(g => <option value={g.graph_id} key={g.graph_id}>{graphLabel(g)}</option>)}
     </select>
   </label> : <span>{graphName}</span>
-  return <GraphPermissions key={graphId} {...{ graphId, graphName, graphPicker }} members={members || []} {...props} />
+  return <>
+    {issued && <section className="settings-home permissions" aria-label="Issued API key">
+      <KeyReveal issued={issued} dismiss={() => setIssued(null)} />
+    </section>}
+    <GraphPermissions key={graphId} members={members || []} {...props}
+      {...{ graphId, graphName, graphPicker, graphCount, otherGraphsHaveUntagged, recordUntagged, issued, setIssued }} />
+  </>
 }

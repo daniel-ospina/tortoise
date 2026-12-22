@@ -20,6 +20,7 @@ const config = {
   spaces: [
     { scope_id: 'docs', name: 'Public docs', preset: 'org_open', is_public_queryable: true, item_count: 42 },
     { scope_id: 'team', name: 'Internal', preset: 'team_scoped', is_public_queryable: false, item_count: 8 },
+    { scope_id: 'restricted', name: 'Restricted finance', preset: 'restricted_exec_hr_finance', is_public_queryable: true },
   ],
   grants: [
     { grant_id: 'abc', principal_id: 'member-a', scope_id: 'team', grant_kind: 'owner', status: 'active' },
@@ -34,12 +35,14 @@ const click = name => fireEvent.click(button(name))
 const change = (label, value) => fireEvent.change(byLabel(label), { target: { value } })
 const settle = () => waitFor(() => expect(button('Save settings').matches(':disabled')).toBe(false))
 
-async function mount(respond, props = {}) {
+async function mount(respond, props = {}, readConfig = () => config) {
   const api = vi.fn(async (path, options = {}) => {
     if (!path.startsWith(root)) throw Error('Unexpected path ' + path)
     const route = path.slice(root.length)
     const body = options.body && JSON.parse(options.body)
-    if (route.startsWith('config?')) return { ...config }
+    if (route === 'config' || route.startsWith('config?')) {
+      if (!options.method) return readConfig(route)
+    }
     return respond?.(route, body, options.method)
   })
   render(<PermissionsPanel api={api} graphs={graphs} orgId="org" {...props} />)
@@ -93,14 +96,48 @@ test('Team sees active records, a warning before enforcement, and a consistent m
   change('Rollout mode', 'enforce')
   expect(screen.getByRole('alert').textContent).toMatch(/Unscoped items are hidden in Enforce mode/)
   change('Default space', 'docs')
-  click('Save settings')
-  await settle()
+  fireEvent.click(byLabel('Confirm organization-wide enforcement'))
+  await act(async () => { click('Save settings') })
   expect(api).toHaveBeenCalledWith(root + 'config', {
     method: 'PUT', body: JSON.stringify({ org_id: 'org', enabled: true, mode: 'enforce', default_space_id: 'docs', graph_id: 'g_docs' }),
   })
   fireEvent.click(screen.getByRole('switch'))
   expect(byLabel('Rollout mode').value).toBe('off')
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+test.each([true, false])('enforcement requires confirmation for multiple graphs (visited another graph: %s)', async visitOther => {
+  const api = await mount(null, {}, route => ({
+    ...config, unscoped_item_count: route.includes('graph_id=g_two') ? 8 : 0,
+  }))
+  if (visitOther) {
+    change('Graph', 'g_two')
+    await screen.findByText('8 untagged items')
+    change('Graph', 'g_docs')
+  }
+  await screen.findByText('0 untagged items')
+  change('Rollout mode', 'enforce')
+  const warning = screen.getByRole('alert').textContent
+  expect(warning).toMatch(/organization-wide across all graphs/i)
+  expect(warning).toMatch(visitOther ? /Other graphs also have untagged items/ : /Review untagged items in the other graphs/)
+  const save = button('Save settings')
+  expect(save.disabled).toBe(true)
+  fireEvent.submit(save.form)
+  expect(api.mock.calls.some(([, options]) => options.method === 'PUT')).toBe(false)
+
+  fireEvent.click(byLabel('Confirm organization-wide enforcement'))
+  expect(save.disabled).toBe(false)
+  await act(async () => { click('Save settings') })
+  expect(api).toHaveBeenCalledWith(root + 'config', {
+    method: 'PUT', body: JSON.stringify({ org_id: 'org', enabled: true, mode: 'enforce', default_space_id: 'team', graph_id: 'g_docs' }),
+  })
+})
+
+test('a single graph with no untagged items can enforce without confirmation', async () => {
+  await mount(null, { graphs: graphs.slice(0, 1) }, () => ({ ...config, unscoped_item_count: 0 }))
+  change('Rollout mode', 'enforce')
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(button('Save settings').disabled).toBe(false)
 })
 
 test('restricted spaces cannot be published, even after checking public on another preset', async () => {
@@ -193,12 +230,14 @@ test('only public spaces can be published, key is masked until revealed and shel
   const api = await mount(() => ({ key_id: 'k_news', public_slug: 'news', api_key: 'tk_once', query_url: 'https://api.premiselabs.co/v1/public/news/query' }))
   expect(screen.getByText(/without an API key while Enforce mode is active/)).toBeTruthy()
   expect(screen.queryByRole('checkbox', { name: 'Internal' })).toBeNull()
+  expect(screen.queryByRole('checkbox', { name: 'Restricted finance' })).toBeNull()
   expect(button('Create public endpoint').disabled).toBe(true)
   change('Public slug', 'News')
   change('Endpoint label', 'News')
   fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
   click('Create public endpoint')
-  await screen.findByText('Endpoint created. Save the key below.')
+  await screen.findByText('Endpoint created.')
+  expect(byLabel('Graph').disabled).toBe(true)
   expect(screen.queryByText('tk_once')).toBeNull()
   click('Reveal key')
   expect(screen.getByText('tk_once')).toBeTruthy()
@@ -212,6 +251,36 @@ test('only public spaces can be published, key is masked until revealed and shel
   expect(writeText.mock.calls).toEqual([['tk_once'], [curl]])
   click('I’ve saved the key')
   expect(screen.queryByText('tk_once')).toBeNull()
+})
+
+test('the issued key stays copyable while the graph list hydrates and until dismissal', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('navigator', { clipboard: { writeText } })
+  let finishHydration
+  const hydratedConfig = new Promise(resolve => { finishHydration = resolve })
+  const api = vi.fn(async (path, options) => {
+    if (options.method === 'POST') return { key_id: 'k_late', public_slug: 'late', api_key: 'tk_late' }
+    return path.includes('graph_id=g_docs') ? hydratedConfig : config
+  })
+  const { rerender } = render(<PermissionsPanel api={api} graphs={[]} orgId="org" />)
+  await screen.findByText('Product API')
+  change('Public slug', 'late')
+  change('Endpoint label', 'Late')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  click('Create public endpoint')
+  await screen.findByRole('button', { name: 'Copy key' })
+  expect(button('Copy key').disabled).toBe(false)
+
+  rerender(<PermissionsPanel api={api} graphs={graphs} orgId="org" />)
+  expect(button('Copy key').disabled).toBe(false)
+  await act(async () => { finishHydration(config) })
+  expect(button('Copy key').disabled).toBe(false)
+  expect(byLabel('Graph').disabled).toBe(true)
+  await act(async () => { click('Copy key') })
+  expect(writeText).toHaveBeenCalledExactlyOnceWith('tk_late')
+  click('I’ve saved the key')
+  expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
+  expect(byLabel('Graph').disabled).toBe(false)
 })
 
 test('test queries stay on the permissions route and show the server’s scope verdict', async () => {
