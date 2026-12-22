@@ -30,7 +30,7 @@ test('website URL normalization and payload build', () => {
   assert.match(validateWebsiteSeedInput({ url: 'https://user:pass@acme.com' }), /public website URL/)
   assert.match(
     validateWebsiteSeedInput({ url: 'acme.com', extraUrl: 'ftp://acme.com/pricing' }),
-    /docs or pricing URL/,
+    /public URL/,
   )
   assert.equal(validateWebsiteSeedInput({ url: 'acme.com', extraUrl: 'acme.com/pricing' }), null)
   assert.deepEqual(

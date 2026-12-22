@@ -1569,3 +1569,64 @@ def test_same_name_extracted_feature_survives_canonical_product_creation(
         assert result["counts"]["features"] == 1
     finally:
         sdk.close()
+
+
+def test_colon_team_heading_and_long_role_titles_are_preserved(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Colon heading CEO"},
+        {"name": "Sam Lee", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Colon heading no title"},
+        {"name": "Lena Ortiz", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Long director title"},
+        {"name": "Omar Diaz", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Long VP title"},
+    ]))
+    homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <nav><a href="/team">Team</a></nav>
+    <h2>Our Team:</h2>
+    <p>Jane Doe, CEO</p>
+    <p>Sam Lee</p>
+    </body></html>"""
+    team = b"""<!doctype html><html><head><title>Team - Acme Tools</title></head><body>
+    <p>Lena Ortiz, Director of Product Marketing and Communications</p>
+    <p>Omar Diaz, Senior Vice President of Global Sales and Marketing</p>
+    </body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
+        ("example.com", "/team"): (200, {"content-type": "text/html"}, team),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "longroles.db"),
+        event_log_path=str(tmp_path / "longroles.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=2,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert {"Jane Doe", "Sam Lee", "Lena Ortiz", "Omar Diaz"} <= people
+        roles = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (p:Subject)-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+                "RETURN r.name"
+            ).result_set
+        }
+        assert "CEO" in roles
+        assert "Director of Product Marketing and Communications" in roles
+        assert "Senior Vice President of Global Sales and Marketing" in roles
+    finally:
+        sdk.close()

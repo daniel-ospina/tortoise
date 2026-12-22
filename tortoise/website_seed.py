@@ -581,7 +581,7 @@ _CUSTOMER_CONTEXT_RE = re.compile(
 _TEAM_HEADING_RE = re.compile(
     r"^(?:meet\s+(?:the\s+|our\s+)?|our\s+|the\s+)?"
     r"(?:team|leadership|founders?|management|people|who\s+we\s+are)"
-    r"(?:\s+(?:team|members?|page|overview))?$",
+    r"(?:\s+(?:team|members?|page|overview))?:?$",
     re.IGNORECASE,
 )
 _REPORTING_VERB_RE = re.compile(
@@ -663,7 +663,7 @@ def _company_words(company: str) -> set[str]:
 def _looks_like_role(candidate: str) -> bool:
     """A role phrase names a job title, not just a capitalized company name."""
     words = candidate.split()
-    if not (1 <= len(words) <= 6):
+    if not (1 <= len(words) <= 10):
         return False
     if candidate.endswith((".", "!", "?")):
         return False
@@ -716,11 +716,13 @@ def _line_evidence(
         if candidate_words and candidate_words <= _CUSTOMER_ROLE_WORDS:
             role = ""
         elif candidate:
-            found_role = _ROLE_TITLE_RE.search(candidate)
-            if found_role and _looks_like_role(found_role.group(0)):
-                role = found_role.group(0).strip()[:80]
-            elif _looks_like_role(candidate):
-                role = candidate[:80]
+            if _looks_like_role(candidate):
+                role = candidate[:120]
+            else:
+                found_role = _ROLE_TITLE_RE.search(candidate)
+                if found_role and _looks_like_role(found_role.group(0)):
+                    role = found_role.group(0).strip()[:120]
+            role = re.sub(r"\s+(?:and|of|for|the|&)\s*$", "", role, flags=re.IGNORECASE)
     for aff in re.finditer(
         r"(?:\bat\s+|\b@\s*)([A-Z][\w.&'\-]*(?:\s+[A-Z][\w.&'\-]*){0,3})",
         raw_after,
@@ -750,7 +752,7 @@ def _role_only_line(text: str) -> str:
     if not line or "," in line:
         return ""
     if _looks_like_role(line):
-        return line[:80]
+        return line[:120]
     return ""
 
 

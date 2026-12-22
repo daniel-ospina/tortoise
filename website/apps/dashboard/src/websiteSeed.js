@@ -59,7 +59,7 @@ export function validateWebsiteSeedInput({ url, extraUrl = '' } = {}) {
   if (primaryErr) return primaryErr
   const extra = normalizeWebsiteUrl(extraUrl)
   if (extra) {
-    const extraErr = validateSingleUrl(extra, { label: 'docs or pricing URL' })
+    const extraErr = validateSingleUrl(extra, { label: 'URL' })
     if (extraErr) return extraErr
   }
   return null
