@@ -491,7 +491,7 @@ function GraphPermissions({
   const busy = loading || pending
 
   async function mutate(path, body, success, method = 'POST') {
-    if (busy || failure || wrongOrg || !config?.entitled || config?.schema_pending) return false
+    if (busy || failure || wrongOrg || !config?.entitled || config?.schema_pending || !graphId) return false
     setPending(true)
     setError('')
     setMessage('')
@@ -548,7 +548,10 @@ function GraphPermissions({
           {error && <p role="alert" className="error">{error}</p>}
           <p role="status">{pending ? 'Saving…' : message}</p>
         </div>
-        {graphsStatus === 'ok' && <>
+        {graphsStatus === 'ok' && graphCount === 0 && <div className="card">
+          <p>No graphs yet. Space permissions and public endpoints are configured per graph — create a graph first.</p>
+        </div>}
+        {graphsStatus === 'ok' && graphCount > 0 && <>
           <fieldset disabled={busy || !!failure} className="perm-controls">
             <Rollout {...{ config, graphId, graphCount, otherGraphsHaveUntagged, mutate }}
               key={JSON.stringify([config.enabled, config.mode, config.default_space_id])} />
@@ -587,8 +590,8 @@ export function withIssuedKey(keysByOrg, orgId, next) {
 function OrganizationPermissions({ graphs, members, orgId, issued, setIssued, ...props }) {
   const [selection, setSelection] = useState(null)
   const [untaggedByGraph, setUntaggedByGraph] = useState(() => new Map())
-  const graphCount = graphs?.length ?? 0
   const rows = selectorGraphs(graphs)
+  const graphCount = rows.length
   const graph = rows.find(g => g.graph_id === selection) || rows[0]
   const graphId = graph?.graph_id ?? null
   const graphName = graph ? graphLabel(graph) : 'Default graph'

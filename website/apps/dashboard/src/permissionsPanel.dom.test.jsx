@@ -279,7 +279,7 @@ test('only public spaces can be published, key is masked until revealed and shel
   expect(screen.queryByText('tk_once')).toBeNull()
 })
 
-test('the issued key stays copyable while the graph list hydrates and until dismissal', async () => {
+test('the issued key stays copyable when the graph changes and until dismissal', async () => {
   const writeText = vi.fn().mockResolvedValue(undefined)
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   let finishHydration
@@ -288,7 +288,7 @@ test('the issued key stays copyable while the graph list hydrates and until dism
     if (options.method === 'POST') return { key_id: 'k_late', public_slug: 'late', api_key: 'tk_late' }
     return path.includes('graph_id=g_docs') ? hydratedConfig : config
   })
-  const { rerender } = render(<Panel api={api} graphs={[]} />)
+  const { rerender } = render(<Panel api={api} graphs={[graphs[1]]} />)
   await screen.findByText('Product API')
   change('Public slug', 'late')
   change('Endpoint label', 'Late')
@@ -307,6 +307,15 @@ test('the issued key stays copyable while the graph list hydrates and until dism
   click('I’ve saved the key')
   expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
   expect(byLabel('Graph').disabled).toBe(false)
+})
+
+test('a known-empty graph list shows no write controls', async () => {
+  const api = vi.fn().mockResolvedValue(config)
+  render(<Panel api={api} graphs={[]} graphsStatus="ok" />)
+  await screen.findByText(/No graphs yet/)
+  expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Create space' })).toBeNull()
+  expect(api.mock.calls.every(([, options]) => !options?.method)).toBe(true)
 })
 
 test('the issued key survives leaving Settings and stays until dismissed', async () => {
