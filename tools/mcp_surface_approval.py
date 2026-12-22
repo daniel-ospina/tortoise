@@ -48,7 +48,7 @@ WHY NOT `tools/surface-target-check.py`
     OVERRIDES: the frozen-snapshot-as-approval-baseline practice — a snapshot of the
     implementation cannot be the approved target; the target is read from
     docs/product/canonical-mcp-tools.md (owner, 29 MCP tools) and from the declared SDK
-    surface in tortoise/__all__.py (owner, 40 methods; cross-checked against
+    surface in tortoise/__all__.py (owner, 42 methods; cross-checked against
     docs/product/beta-sdk-surface.md) — never from a count beside them. Same ruling, same
     marker as `tools/surface-guard.py`, `tools/surface_manifest.py` and
     `tools/surface-target-check.py`; this is its NAMES half.

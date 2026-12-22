@@ -156,7 +156,8 @@ class TestDeclaration:
         # batch, this PR: the remaining 66 off-surface methods privatised in one pass — an
         # off-surface departure, so the approved 40 does not move and the growth pin follows
         # the live count DOWN to 39, which is what `config/surface-manifest.yml` states).
-        assert len(public) == 39, f"SDK surface changed: {len(public)} != 39"
+        # 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
+        assert len(public) == 41, f"SDK surface changed: {len(public)} != 41"
 
     def test_retired_sdk_bindings_that_resolve_are_still_public(self):
         from tortoise.sdk import TortoiseSDK

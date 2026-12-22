@@ -517,7 +517,7 @@ CITES: dict[str, tuple[str, str]] = {
     # paragraph (canonical lines 27–32). The old anchor authored a mid-paragraph wrapped
     # line, so the sentence it belonged to could be cut.
     "w2_rename": (CANON, "> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` "
-                         "(40 methods), not this document.**"),
+                         "(42 methods), not this document.**"),
     "w3": (CANON, "| W3 | `register_source` | #11 |"),
     "w3_cut": (BETA, "| `complete_source` | 1 | **Cut.** Its entire body populates "
                      "`contentHash`, `version`, `externalId` — fields `register_source` "
@@ -596,7 +596,7 @@ CITES: dict[str, tuple[str, str]] = {
                   "→ `delete_knowledge`. |"),
     "w12_canon": (CANON, "| W12 | `delete_knowledge` | #18 | `delete_knowledge`, "
                         "`delete`, `delete_point`, `delete_entity`, "
-                        "`delete_point_wrapped` | keep, collapse |"),
+                        "`delete_point_wrapped`, `bulk_delete_knowledge` | keep, collapse |"),
     "w13_canon": (CANON, "| W13 | `stabilize_beliefs` | #19 |"),
     "w15": (BETA, "| `mitigate_operator`, `operator_action`, `annotate_operator` | 3 | "
                   "→ `adjust_relationship` for strength, `update_knowledge` for "
@@ -799,6 +799,9 @@ OVERRIDE: dict[str, tuple[str, str]] = {
     "link_entities": (UNCHANGED, "unchanged4"),
     "update_knowledge": (UNCHANGED, "unchanged4"),
     "delete_knowledge": (UNCHANGED, "unchanged4"),
+    # #16915 (owner ruling 2026-12-22): SDK-only bulk rows 41-42.
+    "bulk_delete_knowledge": (UNCHANGED, "unchanged4"),
+    "bulk_retract_knowledge": (UNCHANGED, "unchanged4"),
     # W10/W11 — three more canonical names are PUBLIC methods as well as targets
     # (#11609 Phase 2): `write_question`, `record_decision` and `supersede_knowledge`
     # gained their `def` while the four doors they absorb
@@ -1392,10 +1395,10 @@ def _validate(methods: dict[str, int], groups: dict[str, list[str]],
             errs.append(f"PHANTOM RESOLVED: {name} now has a `def` on TortoiseSDK — "
                         f"remove it from PHANTOMS (it is no longer a doc/code mismatch)")
 
-    # 6. The target surface is 40 methods. A count that moves is a finding.
-    if len(targets) != 40:
+    # 6. The target surface is 42 methods (40 + rows 41-42 SDK-only bulk ops, 2026-12-22).
+    if len(targets) != 42:
         errs.append(f"TARGET SURFACE: parsed {len(targets)} target methods from "
-                    f"{BETA}, expected 40")
+                    f"{BETA}, expected 42")
     return errs
 
 
@@ -1758,7 +1761,7 @@ def render(rows: list[dict], targets: list[str], groups: dict[str, list[str]],
         "into `tortoise/sdk.py` — or was merely behind a main that did — red on correct "
         "content (5 PRs). An offset is derived only where a diagnostic needs one, never "
         "written down. The method set and the `def` count are **read from the AST at "
-        "build time**, so they cannot drift from the code they describe. The 40 target "
+        "build time**, so they cannot drift from the code they describe. The 42 target "
         "names are **parsed out of "
         "`docs/product/beta-sdk-surface.md`** (owner-approved 2026-09-21), and the "
         "R/W/N group partition out of `docs/product/canonical-sdk-methods.md`; every "
