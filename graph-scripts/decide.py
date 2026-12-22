@@ -152,7 +152,8 @@ from tortoise.decide_wiring import (  # noqa: E402
 )
 
 
-def _decision_event(sdk, ctx: str, props: dict) -> tuple[str, bool]:
+def _decision_event(sdk, ctx: str, props: dict, *,
+                    validate=None) -> tuple[str, bool]:
     """The decision Event for ``ctx`` — ONE per context, reused on a re-run.
 
     Returns ``(id, created)``. ``created`` is False on the reuse path; the
@@ -196,6 +197,8 @@ def _decision_event(sdk, ctx: str, props: dict) -> tuple[str, bool]:
                   "is not available at this head)")
     except Exception as e:  # a read failure must not lose the write
         print(f"  ⚠ decision lookup failed ({e}) — writing a new record")
+    if validate is not None:
+        validate()
     return sdk._create_event(ctx, "decision", **props)["id"], True
 
 
@@ -399,12 +402,12 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         return False
 
     def _selected_ids(raw) -> list[str]:
-        """Resolve a `selected`/legacy `outcome` value to option ids.
+        """Resolve a `selected`/legacy `outcome` value to declared option ids.
 
         Accepts an option key/id, a list of them, or the literal `none` / null
         (zero selection edges — concluded without choosing, no sentinel stored).
-        An unresolved token or a criterion/finding key is refused before any
-        write.
+        Any token that is not one of this decision's options, or whose option
+        node does not exist, is refused before any write.
         """
         if raw is None:
             return []
@@ -417,6 +420,7 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 f"decision {ctx!r}: `selected` must be an option key/id or a "
                 f"list of them (or 'none'), got {raw!r}")
         option_id_values = set(option_ids.values())
+        claim_ids = set(all_points.values()) - option_id_values
         out: list[str] = []
         for item in items:
             if item is None:
@@ -428,16 +432,18 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 resolved = option_ids[token]
             elif token in option_id_values:
                 resolved = token
-            elif token in all_points:
+            elif token in claim_ids:
                 raise ValueError(
                     f"decision {ctx!r}: `selected` names {token!r}, which is a "
-                    "criterion/finding key, not an option")
-            elif _entity_exists(token):
-                resolved = token
+                    "criterion/finding, not an option")
             else:
                 raise ValueError(
                     f"decision {ctx!r}: `selected` names {token!r}, which is "
-                    "neither an option key nor an existing entity id")
+                    "not an option of this decision")
+            if not _entity_exists(resolved):
+                raise ValueError(
+                    f"decision {ctx!r}: `selected` option {token!r} resolves "
+                    f"to {resolved!r}, which does not exist")
             if resolved not in out:
                 out.append(resolved)
         return out
@@ -456,6 +462,25 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             extra["endedAt"] = decision_spec["endedAt"]
         if "status" in decision_spec:
             extra["status"] = decision_spec["status"]
+        def _validate_create():
+            """Refusals that must happen before a NEW Event is written."""
+            # The door's own predicate owns the state table and the
+            # deprecated-with-selection refusal.
+            from tortoise.live import refuse_event_lifecycle_state
+            refuse_event_lifecycle_state(
+                extra, door="graph-scripts/decide.py", event_kind="decision",
+                selected_count=len(requested_selection or ()))
+            # The selectedIn door also refuses a selection on a superseded
+            # decision (sdk.link_entities); mirror it before the Event exists so
+            # a refused run leaves no record.
+            if (requested_selection
+                    and extra.get("status") in ("deprecated", "superseded")):
+                raise ValueError(
+                    f"Refused: decision {ctx!r} is {extra['status']!r} — it was "
+                    "called off or replaced, so it cannot select anything. "
+                    "WHAT TO DO: leave it ended without a selection, or declare "
+                    "status 'live' for a concluded decision.")
+
         try:
             if "selected" in decision_spec:
                 requested_selection = _selected_ids(decision_spec.get("selected"))
@@ -464,20 +489,8 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 # longer stored, only mapped to `selectedIn` edges.
                 requested_selection = _selected_ids(
                     decision_spec.get("outcome"))
-            # Validate the lifecycle + selection combination BEFORE any write,
-            # through the door's own predicate (no second spelling of the table).
-            from tortoise.live import refuse_event_lifecycle_state
-            refuse_event_lifecycle_state(
-                extra, door="graph-scripts/decide.py", event_kind="decision",
-                selected_count=len(requested_selection or ()))
-            if (requested_selection
-                    and extra.get("status") in ("deprecated", "superseded")):
-                raise ValueError(
-                    f"Refused: decision {ctx!r} is {extra['status']!r} — it was "
-                    "called off or replaced, so it cannot select anything. "
-                    "WHAT TO DO: leave it ended without a selection, or declare "
-                    "status 'live' for a concluded decision.")
-            decision_id, created = _decision_event(sdk, ctx, extra)
+            decision_id, created = _decision_event(
+                sdk, ctx, extra, validate=_validate_create)
             if created:
                 print(f"  ✓ decision event {ctx} → {decision_id}")
             else:

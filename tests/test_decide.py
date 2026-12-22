@@ -1931,6 +1931,25 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
         assert len(selected) == 2, selected
 
 
+    def test_a_rerun_on_a_superseded_record_reuses_without_raising(self, sdk):
+        from tortoise.decide_wiring import participation_roles
+
+        decide = _load_decide_script()
+        data = self._decision(
+            ["opt:a"], context="issue-15147-superseded-rerun")
+        decide.file_decision(sdk, data)
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") == "issue-15147-superseded-rerun"]
+        assert len(events) == 1, events
+        decision_id = events[0]["id"]
+        sdk.update_knowledge(decision_id, status="superseded")
+
+        rerun = self._decision(
+            ["opt:a"], context="issue-15147-superseded-rerun")
+        rerun["decision"]["status"] = "superseded"
+        decide.file_decision(sdk, rerun)
+        assert len(participation_roles(sdk, decision_id)["selected"]) == 1
+
 class TestARefusedDecisionIsNeverASilentNoOp:
     """A write the door REFUSES must fail the run, not quietly file nothing.
 
@@ -1984,12 +2003,58 @@ class TestARefusedDecisionIsNeverASilentNoOp:
         assert events == [], (
             f"a refused selection left decision record(s) behind: {events}")
 
-    def test_an_unresolved_selection_is_refused_before_writing(self, sdk):
+    def test_a_selection_that_is_not_an_option_is_refused_before_writing(self, sdk):
         decide = _load_decide_script()
         data = self._data("live", context="issue-15147-unresolved-selection")
+        data["criteria"] = {"crit:1": "Criterion 1"}
         data["decision"]["selected"] = "opt:does-not-exist"
         with pytest.raises(ValueError):
             decide.file_decision(sdk, data)
-        events = [e for e in (sdk._get_events(eventKind="decision", limit=10) or [])
-                  if e.get("name") == "issue-15147-unresolved-selection"]
+
+        data["decision"]["selected"] = "crit:1"
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, data)
+
+        crit_id = sdk._get_proj().g.query(
+            "MATCH (p:Point) WHERE p.content = 'Criterion 1' "
+            "RETURN p.id LIMIT 1").result_set[0][0]
+        data["decision"]["selected"] = crit_id
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, data)
+
+        ghost = self._data("live", context="issue-15147-ghost-option")
+        ghost["options"] = {"opt:a": {"id": "does-not-exist-xyz"}}
+        ghost["decision"] = {
+            "selected": "opt:a",
+            "endedAt": "2026-12-03T17:00:00Z",
+            "status": "live",
+        }
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, ghost)
+
+        contexts = ("issue-15147-unresolved-selection",
+                    "issue-15147-ghost-option")
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") in contexts]
         assert events == [], events
+
+    def test_a_missing_selectedin_edge_is_a_refusal_and_write_errors_do_not_claim_success(
+            self, sdk, monkeypatch, capsys):
+        decide = _load_decide_script()
+        monkeypatch.setattr(sdk, "link_entities",
+                            lambda *a, **k: {"edge": {}, "created": False})
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, self._data(
+                "live", context="issue-15147-missing-selectedin-edge"))
+        out = capsys.readouterr().out
+        assert "✓ selection" not in out, out
+
+        def _boom(*a, **k):
+            raise RuntimeError("connection lost")
+
+        monkeypatch.setattr(sdk, "link_entities", _boom)
+        decide.file_decision(sdk, self._data(
+            "live", context="issue-15147-selection-write-error"))
+        out2 = capsys.readouterr().out
+        assert "✓ selection" not in out2, out2
+        assert "0 of 1" in out2 and "NOT applied" in out2, out2
