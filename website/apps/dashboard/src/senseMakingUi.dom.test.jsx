@@ -1214,6 +1214,9 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
         onCreateGoal={rejectedGoal}
       />,
     )
+    expect(
+      screen.getByText('Tortoise builds this map automatically as your connected AI agents work — or add a goal here.'),
+    ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: '+ Add a goal here' }))
     fireEvent.change(screen.getByLabelText('Goal title'), { target: { value: 'Keep me' } })
     fireEvent.click(screen.getByRole('button', { name: 'Create Goal' }))
