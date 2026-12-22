@@ -1626,14 +1626,32 @@ def _feature_object(tokens: list[str], start: int, size: int) -> bool:
     before = tokens[:start]
     after = tokens[start + size:]
     if after[:1] in (["is"], ["are"]):
-        # A modifier ("also", "currently") can precede the exclusion. Stop
-        # at the next clause so a later denial cannot negate this feature.
-        for token in after[1:]:
+        # Keep a second predicate about this feature ("but costs extra"),
+        # stopping at a new subject ("but backups are extra"). A positive
+        # description can contrast with another quality ("passwordless,
+        # not slow") without overriding an explicit denial of inclusion.
+        excluded = {"extra", "excluded", "separate", "separately", "unavailable",
+                    "cost", "costs"}
+        described = negated = False
+        for i, token in enumerate(after[1:], 1):
             if token in {"and", "but", "or", "which", "who", "that"}:
-                break
-            if token in _CONTAINMENT_BLOCK_BEFORE or token in {
-                    "extra", "excluded", "separate", "separately", "unavailable"}:
+                if i + 1 == len(after) or after[i + 1] not in (
+                        excluded | {"is", "are", "not", "sold"}):
+                    break
+                negated = False
+                continue
+            if token in excluded:
                 return False
+            if token == "not" and described:
+                negated = True
+                continue
+            if negated and (token in _CONTAINMENT_VERB_CUES or token in {
+                    "available", "part", "provided", "offered", "bundled", "free"}):
+                return False
+            if token in _CONTAINMENT_BLOCK_BEFORE:
+                return False
+            if token not in _SUBJECT_FILLER:
+                described = True
     return not (
         before[-2:] in (["alternative", "to"], ["replacement", "for"])
         or before[-2:] == ["extra", "for"]
