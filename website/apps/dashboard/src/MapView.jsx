@@ -2621,7 +2621,7 @@ export function MapView({
         <div className="sm-card">
           <h3 className="sm-card-title">Your map is empty</h3>
           <p className="sm-dim">
-            {canWrite || typeof onOpenDataSources === 'function'
+            {canWrite
               ? 'Tortoise builds this map automatically as your connected AI agents work — or kick it off here from your website or a goal.'
               : 'Tortoise builds this map automatically as your connected AI agents work.'}
           </p>

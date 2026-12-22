@@ -244,7 +244,6 @@ export function BusinessSpineView({
   const selectedDrift = selectedCard ? lookupDrift(selectedCard.id) : null
   const selectedDriftLastSynced = selectedDrift ? formatLastSyncedAgo(selectedDrift.last_synced_at) : null
   const hasEmptyMapActions =
-    typeof onOpenDataSources === 'function' ||
     typeof onCreateGoal === 'function' ||
     Boolean(emptyStateCta)
 

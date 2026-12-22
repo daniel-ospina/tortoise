@@ -1223,6 +1223,19 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     rerender(
       <BusinessSpineView
         spineData={empty}
+        hasActiveFilters={false}
+        onOpenDataSources={() => {}}
+      />,
+    )
+    expect(
+      screen.getByText('Tortoise builds this map automatically as your connected AI agents work.'),
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Connect an agent →' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '+ Add a goal here' })).toBeNull()
+
+    rerender(
+      <BusinessSpineView
+        spineData={empty}
         hasActiveFilters
         emptyStateCta={<div data-testid="inline-seed-cta">Seed CTA</div>}
       />,
