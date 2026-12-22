@@ -2068,7 +2068,7 @@ def test_account_switch_keeps_the_address_but_not_local_setup(page: Page, signou
     expect(create).to_have_count(0)
     local.check()
     expect(create).to_be_visible()
-    expect(page).to_have_url(re.compile(r"#/keys$"))
+    expect(page).to_have_url(re.compile(r"#/setup$"))
     assert not calls["mint"]
 
     # With no newer check in flight, a current 401 must still sign out.
