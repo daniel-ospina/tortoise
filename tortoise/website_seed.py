@@ -564,8 +564,8 @@ _TEAM_CUE_RE = re.compile(
 )
 _CUSTOMER_ROLE_WORDS = frozenset({
     "customer", "customers", "client", "clients", "buyer", "buyers", "user",
-    "users", "prospect", "prospects", "lead", "leads", "partner", "partners",
-    "supplier", "suppliers", "vendor", "vendors",
+    "users", "prospect", "prospects", "supplier", "suppliers", "vendor",
+    "vendors",
 })
 _HOST_TOKEN_IGNORED = frozenset({
     "the", "and", "www", "com", "net", "org", "inc", "llc", "ltd", "co",
@@ -651,6 +651,8 @@ def _role_and_affiliation(
         customer = True
     if re.search(r'["\u201d\u2019\']\s*[\u2014\u2013-]\s*$', before):
         customer = True
+    if re.search(r'["\u201d]', before):
+        customer = True
     role = ""
     if after:
         candidate = re.split(r"[.;|(]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
@@ -691,11 +693,19 @@ def _host_team_evidence(
             continue
         page_url = str(entry.get("page_url") or "")
         team_page = _is_team_page(page_url)
+        previous = ""
         for line in text.splitlines():
+            stripped = line.strip()
             if not pattern.search(line):
+                if stripped:
+                    previous = stripped
                 continue
             role, customer = _role_and_affiliation(line, name, host_tokens)
-            if customer:
+            quoted_attribution = bool(
+                role and previous and re.search(r'["\u201d]', previous)
+            )
+            previous = stripped
+            if customer or quoted_attribution:
                 continue
             if team_page or role or _TEAM_CUE_RE.search(line):
                 return True, role, page_url
@@ -862,7 +872,11 @@ def _subject_rows(
 
 
 def _name_holders(
-    sdk: Any, name: str, *, layer: str | None = None
+    sdk: Any,
+    name: str,
+    *,
+    layer: str | None = None,
+    ignore_ids: set[str] | None = None,
 ) -> list[tuple[str, dict[str, Any]]]:
     rows = _read_rows(
         sdk,
@@ -876,6 +890,8 @@ def _name_holders(
     for eid, labels, props in rows:
         if not eid:
             continue
+        if ignore_ids and str(eid) in ignore_ids:
+            continue
         if layer and layer not in list(labels or ()):
             continue
         out.append((str(eid), dict(props or {})))
@@ -883,15 +899,20 @@ def _name_holders(
 
 
 def _free_entity_name(
-    sdk: Any, base: str, suffix: str, *, layer: str | None = None
+    sdk: Any,
+    base: str,
+    suffix: str,
+    *,
+    layer: str | None = None,
+    ignore_ids: set[str] | None = None,
 ) -> str:
     """A name this graph does not already hold on the same layer."""
     name = (base or "").strip() or suffix
-    if not _name_holders(sdk, name, layer=layer):
+    if not _name_holders(sdk, name, layer=layer, ignore_ids=ignore_ids):
         return name
     candidate = f"{name} ({suffix})"
     index = 2
-    while _name_holders(sdk, candidate, layer=layer):
+    while _name_holders(sdk, candidate, layer=layer, ignore_ids=ignore_ids):
         candidate = f"{name} ({suffix} {index})"
         index += 1
     return candidate
@@ -908,6 +929,7 @@ def _ensure_identity_anchors(
     user_id: str | None = None,
     person_email: str | None = None,
     snapshot: dict[str, Any] | None = None,
+    ignore_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Seed/reuse the deterministic Organization, person, and website anchors."""
     hostname = _site_hostname(homepage_url)
@@ -950,7 +972,7 @@ def _ensure_identity_anchors(
             props["org_id"] = org_id
         props["websiteSeedAnchor"] = "organization"
         safe_name = _free_entity_name(
-            sdk, name, suffix="Organization", layer="Subject"
+            sdk, name, suffix="Organization", layer="Subject", ignore_ids=ignore_ids
         )
         result = sdk.create_entity(
             "subject", safe_name, subjectKind="organization", **props
@@ -1022,7 +1044,11 @@ def _ensure_identity_anchors(
             props["email"] = person_email
         props["websiteSeedAnchor"] = "naturalPerson"
         safe_name = _free_entity_name(
-            sdk, str(user_name).strip(), suffix="Person", layer="Subject"
+            sdk,
+            str(user_name).strip(),
+            suffix="Person",
+            layer="Subject",
+            ignore_ids=ignore_ids,
         )
         result = sdk.create_entity(
             "subject", safe_name,
@@ -1071,6 +1097,7 @@ def _ensure_website_channel(
     source_urls: list[str],
     warnings: list[str],
     snapshot: dict[str, Any] | None = None,
+    ignore_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     origin = _site_origin(homepage_url) or homepage_url
     hostname = _site_hostname(homepage_url)
@@ -1092,7 +1119,7 @@ def _ensure_website_channel(
     if existing is None:
         name = hostname or _clean_site_title(site_title, hostname) or origin
         safe_name = _free_entity_name(
-            sdk, name, suffix="Website", layer="Object"
+            sdk, name, suffix="Website", layer="Object", ignore_ids=ignore_ids
         )
         props: dict[str, Any] = {
             "objectKind": WEBSITE_CHANNEL_KIND,
@@ -1336,6 +1363,7 @@ def _ensure_canonical_product(
     origin: str = "",
     snapshot: dict[str, Any] | None = None,
     new_point_ids: set[str] | None = None,
+    ignore_ids: set[str] | None = None,
 ) -> tuple[str, str]:
     canonical_id = None
     canonical_name = product_name
@@ -1361,14 +1389,14 @@ def _ensure_canonical_product(
                 canonical_name = name
                 break
     if canonical_id is None:
-        for eid, props in _name_holders(sdk, product_name):
+        for eid, props in _name_holders(sdk, product_name, ignore_ids=ignore_ids):
             if _normalize_kind_token(props.get("objectKind")) == "product":
                 canonical_id = eid
                 canonical_name = _entity_name(props, eid)
                 break
     if canonical_id is None:
         safe_name = _free_entity_name(
-            sdk, product_name, suffix="Product", layer="Object"
+            sdk, product_name, suffix="Product", layer="Object", ignore_ids=ignore_ids
         )
         result = sdk.create_entity(
             "object",
@@ -1413,6 +1441,7 @@ def _ensure_value_proposition_proposal(
     origin: str,
     allow_new_proposal: bool = True,
     snapshot: dict[str, Any] | None = None,
+    ignore_ids: set[str] | None = None,
 ) -> dict[str, str] | None:
     for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
         if "Object" not in labels:
@@ -1446,7 +1475,11 @@ def _ensure_value_proposition_proposal(
     if not proposal:
         return None
     safe_name = _free_entity_name(
-        sdk, proposal["text"], suffix="Value Proposition", layer="Object"
+        sdk,
+        proposal["text"],
+        suffix="Value Proposition",
+        layer="Object",
+        ignore_ids=ignore_ids,
     )
     result = sdk.create_entity(
         "object",
@@ -1806,12 +1839,14 @@ def ingest_crawled_pages(
         "points": set(),
     }
     new_point_ids: set[str] = set()
+    new_entity_ids: set[str] | None = None
     if before_snapshot is not None and snapshot.get("ok"):
         new_entities = {
             eid: pair
             for eid, pair in snapshot["entities"].items()
             if eid not in before_snapshot["entities"]
         }
+        new_entity_ids = set(new_entities)
         new_point_ids = set(snapshot.get("points") or ()) - set(
             before_snapshot.get("points") or ()
         )
@@ -1853,6 +1888,7 @@ def ingest_crawled_pages(
         user_id=user_id,
         person_email=person_email,
         snapshot=snapshot,
+        ignore_ids=new_entity_ids,
     )
     org_info = anchors["organization"]
     org_anchor_id = str(org_info.get("id") or "")
@@ -1865,6 +1901,7 @@ def ingest_crawled_pages(
         source_urls=[str(entry["source_url"]) for entry in page_entries],
         warnings=warnings,
         snapshot=snapshot,
+        ignore_ids=new_entity_ids,
     )
     anchors["website"] = website_info
     site_title = str(website_info.get("site_title") or primary_title or "")
@@ -1942,6 +1979,7 @@ def ingest_crawled_pages(
         origin=origin,
         snapshot=snapshot,
         new_point_ids=new_point_ids,
+        ignore_ids=new_entity_ids,
     )
     for pid, info in team_members.items():
         _link_team_member(
@@ -1980,6 +2018,7 @@ def ingest_crawled_pages(
         origin=origin,
         allow_new_proposal=allow_new_proposal,
         snapshot=snapshot,
+        ignore_ids=new_entity_ids,
     )
     vp_id = str((value_proposition or {}).get("id") or "")
 
