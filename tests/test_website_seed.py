@@ -575,6 +575,12 @@ def test_owner_boundary_keeps_host_team_with_role_and_drops_customers(monkeypatc
          "lifecycle": "created", "note": "Team member"},
         {"name": "Bob Smith", "kind": "core:naturalPerson",
          "lifecycle": "created", "note": "Customer quote author"},
+        {"name": "Carol Diaz", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Quote author without company"},
+        {"name": "Sam Lee", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Non-executive team member"},
+        {"name": "Ana Ruiz", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer-facing title on team"},
         {"name": "Globex", "kind": "core:organization",
          "lifecycle": "created", "note": "A named customer"},
     ])
@@ -583,9 +589,12 @@ def test_owner_boundary_keeps_host_team_with_role_and_drops_customers(monkeypatc
     <nav><a href="/team">Team</a></nav>
     <p>Acme Tools helps operations teams fix Slow handoffs.</p>
     <p>"Great tool." &mdash; Bob Smith, Head of Ops at Globex</p>
+    <p>"Love it." &mdash; Carol Diaz, Head of Ops</p>
     </body></html>"""
     team = b"""<!doctype html><html><head><title>Team - Acme Tools</title></head><body>
     <p>Jane Doe, Head of Product</p>
+    <p>Sam Lee, Software Engineer</p>
+    <p>Ana Ruiz, Head of Product &amp; Customer Success</p>
     </body></html>"""
     routes = {
         ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
@@ -609,8 +618,9 @@ def test_owner_boundary_keeps_host_team_with_role_and_drops_customers(monkeypatc
                 "RETURN s.name"
             ).result_set
         }
-        assert "Jane Doe" in people
+        assert {"Jane Doe", "Sam Lee", "Ana Ruiz"} <= people
         assert "Bob Smith" not in people
+        assert "Carol Diaz" not in people
         orgs = [
             row[0]
             for row in g.ro_query(
@@ -631,6 +641,66 @@ def test_owner_boundary_keeps_host_team_with_role_and_drops_customers(monkeypatc
             "RETURN r.name"
         ).result_set
         assert [row[0] for row in roles] == ["Head of Product"]
+        sam_roles = g.ro_query(
+            "MATCH (p:Subject {name: 'Sam Lee'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+            "RETURN r.name"
+        ).result_set
+        assert [row[0] for row in sam_roles] == ["Software Engineer"]
+    finally:
+        sdk.close()
+
+
+def test_per_page_route_ingest_keeps_one_canonical_product(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+
+    class _TieredModel(_WebsiteMockModel):
+        def complete(self, *, system, user, max_tokens=None):
+            name = "Starter" if "Starter pricing" in user else "Acme Tools"
+            return json.dumps({
+                "entities": [
+                    {"name": name, "kind": "product-strategy:product",
+                     "lifecycle": "created", "note": "A product"},
+                ],
+                "events": [],
+                "points": [],
+                "operators": [],
+                "relations": [],
+                "chain_notes": [],
+                "link_before_create": [],
+            })
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _TieredModel)
+    home = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <p>Acme Tools helps operations teams fix Slow handoffs.</p>
+    <a href="/pricing">Pricing</a></body></html>"""
+    pricing = b"""<!doctype html><html><head><title>Pricing - Acme Tools</title></head><body>
+    <p>Starter pricing plan for small teams.</p></body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, home),
+        ("example.com", "/pricing"): (200, {"content-type": "text/html"}, pricing),
+    }
+    pages, _warnings = seed.crawl_website_pages(
+        url="https://example.com/", max_pages=2,
+        resolver=_resolver_for(), transport=_transport(routes),
+    )
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "route2.db"),
+        event_log_path=str(tmp_path / "route2.jsonl"),
+    )
+    try:
+        results = []
+        for page in pages:
+            results.append(seed.ingest_crawled_pages(sdk, [page], initial_warnings=[]))
+        merged = seed.merge_page_results(results)
+        assert merged["proposals"]["product"]["name"] == "Acme Tools"
+        g = sdk._get_proj().g
+        names = [
+            row[0]
+            for row in g.ro_query(
+                "MATCH (n:Object {objectKind: 'product-strategy:product'}) RETURN n.name"
+            ).result_set
+        ]
+        assert names == ["Acme Tools"]
     finally:
         sdk.close()
 

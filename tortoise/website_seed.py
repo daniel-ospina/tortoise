@@ -553,7 +553,9 @@ _GENERIC_TITLE_WORDS = frozenset({
     "home", "welcome", "index", "homepage", "untitled", "page",
 })
 _CUSTOMER_CONTEXT_RE = re.compile(
-    r"\b(customer|client|testimonial|review|case[\s-]+study|partner[\s-]+story)\b",
+    r"(?:\b(?:our|happy|existing|current|trusted)\s+customers?\b|"
+    r"\bcustomers?\s+(?:say|love|story|stories|testimonial|review|quote|case\s+study)\b|"
+    r"\b(?:testimonial|case\s+study|partner\s+story)\b)",
     re.IGNORECASE,
 )
 _ROLE_TITLE_RE = re.compile(
@@ -594,6 +596,21 @@ def _host_tokens(*values: str | None) -> set[str]:
     return tokens
 
 
+def _looks_like_role(candidate: str) -> bool:
+    words = candidate.split()
+    if not (1 <= len(words) <= 6):
+        return False
+    if candidate.endswith((".", "!", "?")):
+        return False
+    if _ROLE_TITLE_RE.search(candidate):
+        return True
+    connectors = {"of", "and", "&", "for", "the", "in"}
+    return all(
+        word.lower() in connectors or not word[0].islower()
+        for word in words
+    )
+
+
 def _role_and_affiliation(
     line: str, person_name: str, host_tokens: set[str]
 ) -> tuple[str, bool]:
@@ -605,14 +622,17 @@ def _role_and_affiliation(
     before = line[:pos].rstrip()
     after = line[pos + len(person_name):].strip(" \t,|:;\u2013\u2014-")
     customer = bool(_CUSTOMER_CONTEXT_RE.search(line))
-    # A byline dash right before the name is a testimonial attribution.
-    if before.endswith(("\u2014", "\u2013", "-")) and not before.strip("\u2014\u2013- \t"):
+    # A byline dash before the name (optionally after a closing quote) is a
+    # testimonial attribution.
+    if before and not before.strip("\u2014\u2013- \t"):
+        customer = True
+    if re.search(r'["\u201d\u2019\']\s*[\u2014\u2013-]\s*$', before):
         customer = True
     role = ""
     if after:
         candidate = re.split(r"[.;|(]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
         candidate = candidate.strip(" \t,\u2013\u2014-")
-        if candidate and len(candidate.split()) <= 6 and _ROLE_TITLE_RE.search(candidate):
+        if candidate and _looks_like_role(candidate):
             role = candidate[:80]
     aff = re.search(r"\bat\s+([A-Za-z0-9][\w.&'\- ]{1,40})", after)
     if aff:
@@ -761,6 +781,12 @@ def _sdk_org_id(sdk: Any) -> str | None:
     return None
 
 
+def _hostname_brand(hostname: str) -> str:
+    label = (hostname or "").split(".")[0]
+    words = [word for word in re.split(r"[-_]+", label) if word]
+    return " ".join(word[:1].upper() + word[1:] for word in words)
+
+
 def _clean_site_title(title: str | None, hostname: str) -> str:
     text = re.sub(r"\s+", " ", str(title or "")).strip()
     if not text:
@@ -781,6 +807,10 @@ def _clean_site_title(title: str | None, hostname: str) -> str:
                     break
         if chosen and len(chosen) >= 2:
             text = chosen
+    if text.lower() in _GENERIC_TITLE_WORDS:
+        brand = _hostname_brand(hostname)
+        if brand:
+            text = brand
     return text[:200]
 
 
@@ -1119,7 +1149,9 @@ def _canonical_product_name(
     for key, (_count, name) in counts.items():
         if key in (brand_key, host_key) or brand_key in key or key in brand_key:
             return name
-    return max(counts.values(), key=lambda item: item[0])[1]
+    # Extracted products that do not match the site brand are usually pricing
+    # tiers or add-on noise; the brand stays the single canonical product.
+    return brand
 
 
 def _delete_entity_quietly(sdk: Any, entity_id: str) -> None:
