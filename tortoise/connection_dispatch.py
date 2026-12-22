@@ -1630,15 +1630,34 @@ def _feature_object(tokens: list[str], start: int, size: int) -> bool:
         # stopping at a new subject ("but backups are extra"). A positive
         # description can contrast with another quality ("passwordless,
         # not slow") without overriding an explicit denial of inclusion.
-        excluded = {"extra", "excluded", "separate", "separately", "unavailable",
-                    "cost", "costs"}
+        charges = {"cost", "costs", "fee", "fees", "charge", "charges"}
+        excluded = charges | {"extra", "excluded", "separate", "separately", "unavailable"}
         described = negated = False
+        skip_until = 1
         for i, token in enumerate(after[1:], 1):
-            if token in {"and", "but", "or", "which", "who", "that"}:
-                if i + 1 == len(after) or after[i + 1] not in (
-                        excluded | {"is", "are", "not", "sold"}):
+            if i < skip_until:
+                continue
+            nxt = after[i + 1] if i + 1 < len(after) else ""
+            if token in {"and", "but", "or", "which", "who", "that",
+                         "though", "although", "while", "whereas"}:
+                if nxt not in excluded | {"is", "are", "not", "sold", "it", "they", "also"}:
                     break
                 negated = False
+                continue
+            # Negating a fee does not negate the feature. Consume only the
+            # price phrase, so a later denial or condition still applies.
+            if token in {"no", "without"}:
+                k = i + 1
+                if nxt in {"extra", "additional"}:
+                    k += 1
+                if k < len(after) and after[k] in charges:
+                    skip_until = k + 1
+                    continue
+            if token == "not" and nxt in {"only", "just", "extra"}:
+                skip_until = i + 2
+                continue
+            if (token == "cost" and nxt == "effective") or (
+                    token == "charge" and after[i - 2:i] == ["free", "of"]):
                 continue
             if token in excluded:
                 return False
@@ -1677,12 +1696,13 @@ def _product_anchors(tokens: list[str], product: list[str],
         return []
     longer = [span for other in products if len(other) > len(product)
               for span in spans(other)]
-    indices = {i for start, end in matches
-               if not any(a <= start and end <= b for a, b in longer)
-               for i in range(start, end)}
-    # Retain the scoped possessive rule for a collection head, e.g.
-    # "Alpha's features", without licensing "Alpha's competitors".
-    return [i for i in _anchors_at(tokens, frozenset(product)) if i in indices]
+    # A possessive must modify a collection head for the WHOLE name.
+    # Otherwise "Pro" can still anchor "part of Pro Plus's roadmap".
+    anchors = set(_anchors_at(tokens, frozenset(product)))
+    return [i for start, end in matches
+            if end - 1 in anchors
+            and not any(a <= start and end <= b for a, b in longer)
+            for i in range(start, end)]
 
 
 def _product_feature_cue(tokens: list[str], product: list[str],
