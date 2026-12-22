@@ -245,12 +245,12 @@ Personal data is shared only with the processors and providers listed below, and
 
 The table in [the Data Processing Agreement, §8](../../website/dpa.html#subprocessors) is the canonical subprocessor list, with the same providers, processing tasks, and statuses.
 
-- **Fly.io** — the hosted API (`api.premiselabs.co`) is hosted and TLS-terminated by Fly.io, and local text-embedding compute runs there (no external embedding provider). In use.
-- **Cloudflare** — the website and dashboard (`premiselabs.co`, `app.premiselabs.co`) are hosted and delivered by Cloudflare, with bot protection (Turnstile) and encrypted backup storage (R2). In use.
+- **Fly.io** — the hosted API (`api.premiselabs.co`) is hosted and TLS-terminated by Fly.io. In use.
+- **Cloudflare** — the website and dashboard (`premiselabs.co`, `app.premiselabs.co`) are hosted and delivered by Cloudflare, with bot protection (Turnstile), encrypted backup storage (R2), and text-embedding compute via Workers AI (no retention after request processing, no model training). In use.
 - **Supabase** — authentication, account records (email/login), the primary relational database, and audit logging are processed by Supabase. In use.
 - **FalkorDB Cloud** — active memory graphs are stored in the managed graph database operated by FalkorDB Cloud. In use.
-- **Fireworks AI** — primary AI extraction inference is processed by Fireworks AI (United States; Zero Data Retention, no model training). In use.
-- **Together AI** — fallback AI extraction inference is processed by Together AI (United States; Zero Data Retention, no model training). In use.
+- **Fireworks AI** — primary AI extraction inference is processed by Fireworks AI (US provider; Zero Data Retention, no model training). In use.
+- **Together AI** — fallback AI extraction inference is processed by Together AI (US provider; Zero Data Retention, no model training). In use.
 - **OpenRouter** — tertiary fallback AI extraction routing is processed by OpenRouter, restricted to Zero Data Retention Western providers. In use.
 - **Resend** — transactional emails (organization invitations, sign-in verification, billing notices) are processed by Resend. In use.
 - **Sentry** — hosted API error tracking and operational fault monitoring are processed by Sentry. In use.

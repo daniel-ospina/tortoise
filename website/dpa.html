@@ -213,12 +213,12 @@
         <tbody>
           <tr>
             <td>Fly.io</td>
-            <td>Hosting and TLS termination for the hosted API (api.premiselabs.co) and local text-embedding compute (no external embedding provider)</td>
+            <td>Hosting and TLS termination for the hosted API (api.premiselabs.co)</td>
             <td>In use</td>
           </tr>
           <tr>
             <td>Cloudflare</td>
-            <td>Hosting and delivery of the website and dashboard (premiselabs.co, app.premiselabs.co), bot protection (Turnstile), and encrypted backup storage (R2)</td>
+            <td>Hosting and delivery of the website and dashboard (premiselabs.co, app.premiselabs.co), bot protection (Turnstile), encrypted backup storage (R2), and text-embedding compute (Workers AI; no retention after request processing, no model training)</td>
             <td>In use</td>
           </tr>
           <tr>
@@ -233,12 +233,12 @@
           </tr>
           <tr>
             <td>Fireworks AI</td>
-            <td>Primary AI extraction inference (US; Zero Data Retention, no model training)</td>
+            <td>Primary AI extraction inference (US provider; Zero Data Retention, no model training)</td>
             <td>In use</td>
           </tr>
           <tr>
             <td>Together AI</td>
-            <td>Fallback AI extraction inference (US; Zero Data Retention, no model training)</td>
+            <td>Fallback AI extraction inference (US provider; Zero Data Retention, no model training)</td>
             <td>In use</td>
           </tr>
           <tr>
@@ -344,7 +344,7 @@
           <tr>
             <td>1.2</td>
             <td>2026-12-21</td>
-            <td>Corrective and non-material — the Provider is the same natural person, no right is reduced, and no customer notice email is sent (owner ruling, 2026-12-21). Reconciled the §8 subprocessor table with the deployed processing path so it matches the Privacy Policy (§10) and Security page: corrected Cloudflare's role to website and dashboard hosting, bot protection and R2 backup storage (it read API hosting), added Fly.io for hosted API hosting and TLS termination plus local text-embedding compute (no external embedding provider), added FalkorDB Cloud, Fireworks AI, Together AI, OpenRouter (restricted to Zero Data Retention Western providers), Resend and Sentry, updated Supabase's role to authentication, account records, primary relational database and audit logging, and recorded Stripe as in use for paid plans (it read "When billing is live"). No new purpose is introduced and no AI-training commitment changes.</td>
+            <td>Corrective and non-material — the Provider is the same natural person, no right is reduced, and no customer notice email is sent (owner ruling, 2026-12-21). Reconciled the §8 subprocessor table with the deployed processing path so it matches the Privacy Policy (§10) and Security page: corrected Cloudflare's role to website and dashboard hosting, bot protection, R2 backup storage, and Workers AI text-embedding compute (it read API hosting), added Fly.io for hosted API hosting and TLS termination, added FalkorDB Cloud, Fireworks AI, Together AI, OpenRouter (restricted to Zero Data Retention Western providers), Resend and Sentry, updated Supabase's role to authentication, account records, primary relational database and audit logging, and recorded Stripe as in use for paid plans (it read "When billing is live"). No new purpose is introduced and no AI-training commitment changes.</td>
           </tr>
           <tr>
             <td>1.1</td>
