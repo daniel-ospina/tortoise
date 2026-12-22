@@ -31212,14 +31212,17 @@ class TortoiseSDK:
                     "is not one. WHAT TO DO: link the selection to the decision "
                     "Event (`eventKind: decision`) that chose it.")
             _sel_kind, _sel_status, _sel_ended = _found[0]
-            from .lifecycle_vocabulary import names_a_decision
+            from .lifecycle_vocabulary import (
+                is_lifecycle_ending,
+                names_a_decision,
+            )
             if not names_a_decision(_sel_kind):
                 raise ValueError(
                     f"Refused: {to_id!r} is an :Event of kind {_sel_kind!r}, and "
                     "only a decision records a selection. WHAT TO DO: link to "
                     "the `eventKind: decision` event, or record this as a plain "
                     "`consideredIn` menu edge if it was only weighed.")
-            if _sel_status in ("deprecated", "superseded"):
+            if is_lifecycle_ending(_sel_status):
                 raise ValueError(
                     f"Refused: the decision {to_id!r} is {_sel_status!r} — it "
                     "was called off or replaced, so it cannot select anything. "
@@ -45748,7 +45751,7 @@ class TortoiseSDK:
         status is not `deprecated`/`superseded`. Read-only; zero mutation, so a
         refused bundle writes nothing.
         """
-        from .lifecycle_vocabulary import names_a_decision
+        from .lifecycle_vocabulary import is_lifecycle_ending, names_a_decision
 
         conns = [(i, c) for i, c in enumerate(bundle.get("connections") or [])
                  if isinstance(c, dict) and c.get("relation") == "selectedIn"]
@@ -45841,7 +45844,7 @@ class TortoiseSDK:
                         "`:Event {eventKind: 'decision'}`."),
                 })
                 continue
-            if status in ("deprecated", "superseded"):
+            if is_lifecycle_ending(status):
                 violations.append({
                     "section": "connections", "index": i,
                     "message": (
