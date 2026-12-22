@@ -1322,3 +1322,63 @@ def test_blockquote_and_comma_attributions_and_receipt_scoped_customers(
         assert "Globex Inc" not in orgs
     finally:
         sdk.close()
+
+
+def test_concurrent_entity_adopted_by_extraction_is_not_pruned(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "adopt.db"),
+        event_log_path=str(tmp_path / "adopt.jsonl"),
+    )
+    created: dict[str, str] = {}
+
+    class _AdoptingModel:
+        document_mode = True
+        provider = "mock"
+        last_prompt_tokens = 0
+        last_completion_tokens = 0
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.last_prompt_tokens = max(1, (len(system) + len(user)) // 4)
+            self.last_completion_tokens = 1
+            if "id" not in created:
+                created["id"] = sdk.create_entity(
+                    "object", "Slow handoffs",
+                    objectKind="product-strategy:customerSegment",
+                )["node"]["id"]
+            return json.dumps({
+                "entities": [
+                    {"name": "Acme Tools", "kind": "product-strategy:product",
+                     "lifecycle": "created", "note": "A product"},
+                    {"name": "Slow handoffs", "kind": "product-strategy:customerSegment",
+                     "lifecycle": "created", "note": "Concurrent segment"},
+                ],
+                "events": [],
+                "points": [{
+                    "content": "Acme Tools helps operations teams fix Slow handoffs.",
+                    "pointKind": "statement",
+                    "about_entities": ["Acme Tools", "Slow handoffs"],
+                    "quote": "Acme Tools helps operations teams fix Slow handoffs.",
+                }],
+                "operators": [],
+                "relations": [],
+                "chain_notes": [],
+                "link_before_create": [],
+            })
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _AdoptingModel)
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, HOMEPAGE_HTML),
+    }
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        assert int(g.ro_query(
+            "MATCH (n:Object {id: $id}) RETURN count(n)",
+            params={"id": created["id"]},
+        ).result_set[0][0]) == 1
+    finally:
+        sdk.close()

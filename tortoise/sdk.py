@@ -28692,6 +28692,7 @@ class TortoiseSDK:
         # wrote, so the S5 Job 1 relation leg can resolve a stated endpoint
         # name to the node it denotes (see the write leg below).
         entity_index: dict[str, list[tuple[str, str | None]]] = {}
+        minted_entity_ids: set[str] = set()
         write_links: list[dict[str, str]] = []
         _write_links_seen: set[tuple[str, str, str]] = set()
 
@@ -28770,6 +28771,9 @@ class TortoiseSDK:
                     _written, "subject" if _is_subject else "object", _ekind)
                 _landed_layers.setdefault(name, set()).add(_landed_layer)
                 if _node_id:
+                    _written_identity = (_written or {}).get("identity") or {}
+                    if _written_identity.get("outcome") == "minted":
+                        minted_entity_ids.add(_node_id)
                     if _aliases_for_name:
                         _carried_aliases[_node_id] = (
                             _carried_aliases.get(_node_id, set())
@@ -30035,12 +30039,9 @@ class TortoiseSDK:
             "relation_grounding": out.get("relation_grounding") or {},
             # #16034: additive document-mode extraction surface.
             "entities_written": len(entity_index),
-            # Ids this extraction wrote, so callers can scope cleanup to the
-            # ingest's own writes rather than a whole-graph diff.
-            "entity_ids": sorted({
-                eid for entries in entity_index.values()
-                for eid, _kind in entries if eid
-            }),
+            # Ids this extraction MINTED (not adopted pre-existing holders),
+            # so callers can scope cleanup to the ingest's own new nodes.
+            "entity_ids": sorted(minted_entity_ids),
             "budget_exhausted": bool(budget and budget.exhausted),
             "budget_unmeasured": bool(budget and budget.unmeasured),
         }
