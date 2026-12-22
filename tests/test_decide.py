@@ -2018,6 +2018,46 @@ class TestADecisionRecordIsNeverRewrittenByARerun:
         assert "added the menu edge" in out, out
         assert "close reading boom" in out, out
 
+    def test_selecting_a_draft_option_promotes_it_to_live(self, sdk):
+        from tortoise.decide_wiring import participation_roles
+
+        decide = _load_decide_script()
+        data = self._decision(
+            "opt:a", context="issue-15147-draft-selection")
+        data["options"] = {"opt:a": "Option A", "opt:b": "Option B"}
+        decide.file_decision(sdk, data)
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") == "issue-15147-draft-selection"]
+        assert len(events) == 1, events
+        selected = participation_roles(sdk, events[0]["id"])["selected"]
+        assert len(selected) == 1, selected
+        stored = sdk._get_proj().g.query(
+            "MATCH (o:Object {id:$id}) RETURN o.status",
+            params={"id": selected[0]}).result_set[0][0]
+        assert stored == "live", stored
+
+    def test_a_relevance_edge_does_not_clobber_the_decision_props(self, sdk):
+        from tortoise.decide_wiring import participation_roles
+
+        decide = _load_decide_script()
+        data = self._decision(
+            ["opt:a"], context="issue-15147-relevance-decision")
+        data["edges"] = [["crit:1", "IMPL", "opt:a"],
+                         ["crit:1", "NAND", "opt:b"]]
+        data["relevance_edges"] = [{
+            "source": "crit:1", "op_type": "NAND", "target": "opt:b",
+            "reason": "weak relevance", "strength": 0.2,
+        }]
+        decide.file_decision(sdk, data)
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") == "issue-15147-relevance-decision"]
+        assert len(events) == 1, events
+        assert len(participation_roles(sdk, events[0]["id"])["selected"]) == 1
+        mitigated = sdk._get_proj().g.query(
+            "MATCH (op:Point)-[:mitigated_by]->(m) RETURN count(m)"
+        ).result_set[0][0]
+        assert mitigated > 0, "the relevance edge was not applied"
+
 class TestARefusedDecisionIsNeverASilentNoOp:
     """A write the door REFUSES must fail the run, not quietly file nothing.
 
@@ -2104,8 +2144,18 @@ class TestARefusedDecisionIsNeverASilentNoOp:
         with pytest.raises(ValueError):
             decide.file_decision(sdk, ghost)
 
+        empty = self._data("live", context="issue-15147-empty-option")
+        empty["options"] = {"opt:a": {"text": ""}}
+        empty["decision"] = {
+            "selected": "opt:a",
+            "endedAt": "2026-12-03T17:00:00Z",
+            "status": "live",
+        }
+        with pytest.raises(ValueError):
+            decide.file_decision(sdk, empty)
         contexts = ("issue-15147-unresolved-selection",
-                    "issue-15147-ghost-option")
+                    "issue-15147-ghost-option",
+                    "issue-15147-empty-option")
         events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
                   if e.get("name") in contexts]
         assert events == [], events
@@ -2125,6 +2175,9 @@ class TestARefusedDecisionIsNeverASilentNoOp:
                 decide.file_decision(sdk, self._data("live", context=ctx))
             out = capsys.readouterr().out
             assert "✓ selection" not in out, out
+            assert [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                    if e.get("name") == ctx] == [], (
+                "a failed selection left the new decision event behind")
 
         def _boom(*a, **k):
             raise RuntimeError("connection lost")
@@ -2156,3 +2209,27 @@ class TestARefusedDecisionIsNeverASilentNoOp:
                 "live", context="issue-15147-menu-write-error"))
         out2 = capsys.readouterr().out
         assert "✓ menu" not in out2, out2
+
+    def test_a_menu_failure_rolls_back_new_event_and_retry_lands(
+            self, sdk, monkeypatch):
+        from tortoise.decide_wiring import participation_roles
+
+        decide = _load_decide_script()
+        original = sdk._create_edge
+
+        def _boom(*a, **k):
+            raise RuntimeError("menu write failed")
+
+        monkeypatch.setattr(sdk, "_create_edge", _boom)
+        data = self._data("live", context="issue-15147-retry-after-menu-error")
+        with pytest.raises(RuntimeError):
+            decide.file_decision(sdk, data)
+        assert [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                if e.get("name") == "issue-15147-retry-after-menu-error"] == []
+
+        monkeypatch.setattr(sdk, "_create_edge", original)
+        decide.file_decision(sdk, data)
+        events = [e for e in (sdk._get_events(eventKind="decision", limit=20) or [])
+                  if e.get("name") == "issue-15147-retry-after-menu-error"]
+        assert len(events) == 1, events
+        assert len(participation_roles(sdk, events[0]["id"])["selected"]) == 1

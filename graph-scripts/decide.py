@@ -149,6 +149,7 @@ from tortoise.decide_wiring import (  # noqa: E402
     participation_roles,
     resolve_or_create_operator,
     select_damp_targets,
+    select_decision_option,
 )
 
 
@@ -576,6 +577,15 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
             decision_id = None
             created = False
 
+    def _rollback_new_decision():
+        """Undo a freshly created Event when its menu/selection writes fail."""
+        if not created or not decision_id:
+            return
+        try:
+            sdk.delete_knowledge(decision_id)
+        except Exception as e:
+            print(f"  ⚠ could not roll back new decision event {decision_id}: {e}")
+
     if decision_id:
         menu_linked = 0
         for pid, oid in option_ids.items():
@@ -592,9 +602,11 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 menu_linked += 1
             except ValueError as e:
                 print(f"  ✗ menu {ctx} → {pid}: {e}")
+                _rollback_new_decision()
                 raise
             except Exception as e:
                 print(f"  ⚠ menu {ctx} → {pid}: {e}")
+                _rollback_new_decision()
                 raise
         if option_ids:
             if menu_linked == len(option_ids):
@@ -609,8 +621,9 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                 written = 0
                 for sel_id in requested_selection:
                     try:
-                        res = sdk.link_entities(
-                            "selectedIn", sel_id, decision_id)
+                        picked = select_decision_option(
+                            sdk, decision_id, sel_id)
+                        res = picked.get("selection_result")
                         if (not isinstance(res, dict)
                                 or res.get("created") is not True):
                             raise ValueError(
@@ -619,9 +632,11 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
                                 "edge was not confirmed created)")
                     except ValueError as e:
                         print(f"  ✗ selection {ctx} → {sel_id}: {e}")
+                        _rollback_new_decision()
                         raise
                     except Exception as e:
                         print(f"  ⚠ selection {ctx} → {sel_id}: {e}")
+                        _rollback_new_decision()
                         raise
                     written += 1
                     concluded = res.get("concluded")
