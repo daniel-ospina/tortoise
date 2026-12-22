@@ -61,3 +61,5 @@ Test missed high-impact items, review time, cost per useful correction, stale re
 - **2026-12-22T13:45:40** [precedent] Linear Inbox and Stripe webhook types. Separate narrowing a view from activating delivery.
 - **2026-12-22T13:45:40** [pitfalls] Google SRE and GitHub webhook delivery. Limit interruptions and protect against repeat delivery.
 - **2026-12-22T13:45:40** [adversarial] A user may never open a changed entity. A consumer may repeat existing evidence. Test both explicitly.
+- **2026-12-22T13:48:56** [canonical] WCAG 2.2 keyboard operation https://www.w3.org/WAI/WCAG22/Understanding/keyboard.html
+- **2026-12-22T13:48:56** [pitfalls] WCAG 2.2 status updates without changing focus https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html
