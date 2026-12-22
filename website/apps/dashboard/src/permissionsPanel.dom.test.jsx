@@ -698,3 +698,55 @@ test('dismissing a two-space key while deleting one of its spaces never restores
   expect(screen.queryByRole('button', { name: 'Copy key' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Reveal key' })).toBeNull()
 })
+
+test('deleting a space clears item filter and never restores prior selections when recreated with the same ID', async () => {
+  let spaces = [
+    ...config.spaces,
+    { scope_id: 'changelog', name: 'Changelog', preset: 'org_open', is_public_queryable: true, item_count: 5 },
+  ]
+  const api = await mount((route, body, method) => {
+    if (route.startsWith('items/scopes?')) {
+      if (route.includes('scope_id=docs')) return { items: [{ item_id: 'doc_only', scope_id: 'docs' }] }
+      return { items: [{ item_id: 'team_surviving', scope_id: 'team' }] }
+    }
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      spaces = spaces.filter(s => s.scope_id !== 'docs')
+      return null
+    }
+    if (method === 'POST' && route === 'spaces') {
+      spaces = [...spaces, { ...body, item_count: 0 }]
+      return body
+    }
+    return undefined
+  }, {}, () => ({ ...config, spaces }))
+
+  fireEvent.click(screen.getByText('View and assign individual items'))
+  await screen.findByText('team_surviving')
+  change('Filter items', 'docs')
+  await screen.findByText('doc_only')
+  change('Destination space', 'docs')
+  change('Default space', 'docs')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public docs' }))
+  expect(screen.getByRole('checkbox', { name: 'Public docs' }).checked).toBe(true)
+
+  click('Delete Public docs')
+  click('Confirm delete')
+  await screen.findByText('Public docs removed.')
+  await screen.findByText('team_surviving')
+  expect(byLabel('Filter items').value).toBe('')
+  expect(byLabel('Destination space').value).toBe('')
+  expect(byLabel('Default space').value).toBe('')
+
+  change('Space ID', 'docs')
+  change('Space name', 'Recreated docs')
+  change('Preset', 'org_open')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Public API Safe' }))
+  click('Create space')
+  await screen.findByText('Space created.')
+  await screen.findByRole('checkbox', { name: 'Recreated docs' })
+  expect(screen.getByRole('checkbox', { name: 'Recreated docs' }).checked).toBe(false)
+  expect(byLabel('Filter items').value).toBe('')
+  expect(byLabel('Destination space').value).toBe('')
+  expect(byLabel('Default space').value).toBe('')
+  expect(api.mock.calls.at(-1)[0]).not.toContain('scope_id=docs')
+})

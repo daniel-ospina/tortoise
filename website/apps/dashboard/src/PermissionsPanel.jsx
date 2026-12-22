@@ -109,6 +109,7 @@ function Rollout({ config, graphId, graphCount, otherGraphsHaveUntagged, mutate 
   const enabled = mode !== 'off'
   const spaces = config.spaces ?? []
   const validSpace = spaces.some(s => s.scope_id === space) ? space : ''
+  if (space !== validSpace) setSpace(validSpace)
   const count = config.unscoped_item_count
   const warn = mode === 'enforce' && (count > 0 || graphCount > 1 || otherGraphsHaveUntagged)
   const needsConfirmation = warn && !(config.enabled && config.mode === 'enforce')
@@ -232,11 +233,13 @@ function Spaces({ spaces, mutate, setIssued }) {
 
 function ItemList({ api, orgId, spaces, graphId, version }) {
   const [filter, setFilter] = useState('')
-  const request = useRead(api, 'items/scopes' + params({ org_id: orgId, graph_id: graphId, scope_id: filter, limit: 100 }), version)
+  const validFilter = spaces.some(s => s.scope_id === filter) ? filter : ''
+  if (filter !== validFilter) setFilter(validFilter)
+  const request = useRead(api, 'items/scopes' + params({ org_id: orgId, graph_id: graphId, scope_id: validFilter, limit: 100 }), version)
   const items = request.data?.items ?? request.data
   const wrongOrg = isWrongOrg(orgId, request.data, items)
   return <>
-    <SpacePicker label="Filter items" spaces={spaces} empty="All spaces" value={filter}
+    <SpacePicker label="Filter items" spaces={spaces} empty="All spaces" value={validFilter}
       onChange={e => setFilter(e.target.value)} />
     <ReadStatus {...request} />
     {!request.loading && !request.error && (wrongOrg
@@ -251,6 +254,7 @@ function Assignment({ api, orgId, spaces, graphId, version, mutate, graphName })
   const [space, setSpace] = useState('')
   const [open, setOpen] = useState(false)
   const target = spaces.find(s => s.scope_id === space)
+  if (space && !target) setSpace('')
   const body = { graph_id: graphId, scope_id: space }
   return <div className="card">
     <h4>Assign items · {graphName}</h4>
@@ -414,6 +418,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
   const active = endpoints.filter(ep => !ep.revoked_at)
   const [selected, setSelected] = useState([])
   const allowed = safe.map(s => s.scope_id).filter(id => selected.includes(id))
+  if (selected.length !== allowed.length) setSelected(allowed)
   async function create(e) {
     e.preventDefault()
     const form = e.currentTarget
