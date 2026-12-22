@@ -549,11 +549,8 @@ def test_grounded_non_containment_predicate_over_hierarchy_kinds_is_kept(
 
 def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
         sdk, monkeypatch, tmp_path):
-    """P2 parity: a valid non-`hasPart` semantics gloss skips the writer's
-    `_containment_orientation`, so a reversed proposal over
-    feature -> product lands the STATED edge `Quickstart --hasPart--> Harbor`.
-    The gate must orient the same way: flipped evidence is refused, and
-    stated-direction evidence is grounded and lands that same edge."""
+    """The declared hasPart pair orients even a related gloss product-first.
+    Require evidence in that direction and reject the inverse."""
     flipped_sentence = "Harbor contains Quickstart."
     flipped = _capture_with(
         sdk, monkeypatch,
@@ -566,9 +563,9 @@ def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
     assert flipped.get("errors") == [], flipped.get("errors")
     frg = flipped["relation_grounding"]
     assert frg["containment_proposals"] == 1, frg
-    assert frg["containment_refused"] == 1, frg
-    assert frg["containment_kept"] == 0, frg
-    assert ("Quickstart", "Harbor") not in _containment_edges(sdk)
+    assert frg["containment_refused"] == 0, frg
+    assert frg["containment_kept"] == 1, frg
+    assert _containment_edges(sdk) == {("Harbor", "Quickstart")}
 
     from tortoise.sdk import TortoiseSDK
 
@@ -585,9 +582,9 @@ def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
     assert stated.get("errors") == [], stated.get("errors")
     srg = stated["relation_grounding"]
     assert srg["containment_proposals"] == 1, srg
-    assert srg["containment_kept"] == 1, srg
-    assert srg["containment_refused"] == 0, srg
-    assert _containment_edges(stated_sdk) == {("Quickstart", "Harbor")}
+    assert srg["containment_kept"] == 0, srg
+    assert srg["containment_refused"] == 1, srg
+    assert _containment_edges(stated_sdk) == set()
 
 
 def test_malformed_relations_are_not_counted_as_containment_proposals(
@@ -691,7 +688,10 @@ def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demot
     assert res.get("errors") == [], res.get("errors")
     demoted = {e["name"] for e in res["admission"]["demoted"]
                if e.get("section") == "entities"}
-    assert "The Harbor" in demoted, res["admission"]["demoted"]
+    # Stage 1 can resolve "The Harbor" to the stored name before admission.
+    # Check that the product was demoted under that same identity.
+    from tortoise.entity_resolver import normalize_entity_name
+    assert {normalize_entity_name(name) for name in demoted} == {"harbor"}, demoted
     assert _containment_edges(sdk) == set()
     rg = res["relation_grounding"]
     assert rg["applied"] is True, rg
@@ -1004,3 +1004,66 @@ def test_non_containment_relation_survives_and_grounding_is_idempotent(
     assert _containment_edges(sdk) == set()
     sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
     assert _containment_edges(sdk) == set()
+
+
+def test_website_exclusion_retains_evidence_and_only_the_included_plan(tmp_path):
+    """A pricing comparison must survive replay without reversing exclusions."""
+    excluded = "Starter does not include templates."
+    included = "Studio includes everything in Starter plus templates."
+    url = "https://example.org/pricing"
+    embed = {
+        "entities": [
+            {"name": "Starter", "kind": "product-strategy:product"},
+            {"name": "Studio", "kind": "product-strategy:product"},
+            {"name": "templates", "kind": "product-strategy:feature"},
+        ],
+        "points": [
+            {"content": excluded, "pointKind": "statement", "quote": excluded,
+             "about_entities": ["Starter", "templates"]},
+            {"content": included, "pointKind": "statement", "quote": included,
+             "about_entities": ["Studio", "Starter", "templates"]},
+        ],
+        "events": [], "operators": [], "relations": [],
+        "chain_notes": [], "link_before_create": [],
+    }
+    from unittest.mock import create_autospec
+    from tortoise.sdk import TortoiseSDK
+
+    def assert_saved(graph):
+        objects = graph.ro_query("MATCH (o:Object) RETURN o.name, o.objectKind").result_set
+        assert sorted(map(tuple, objects)) == [
+            ("Starter", "product-strategy:product"),
+            ("Studio", "product-strategy:product"),
+            ("templates", "product-strategy:feature"),
+        ]
+        rows = graph.ro_query(
+            "MATCH (p:Point)-[:extractedFrom]->(s:Source) "
+            "RETURN p.content, s.url").result_set
+        assert sorted(map(tuple, rows)) == [(excluded, url), (included, url)]
+        edges = graph.ro_query(
+            "MATCH (a:Object)-[r]->(b:Object) "
+            "WHERE r.hasPart IS NOT NULL OR type(r) IN ['hasPart','contains'] "
+            "RETURN a.name, b.name").result_set
+        assert edges == [["Studio", "templates"]]
+
+    model = _fake_model(embed)()
+    model.complete = create_autospec(model.complete, side_effect=model.complete)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "plans.db"),
+                      event_log_path=str(tmp_path / "events.jsonl"))
+    try:
+        for status in ("extracted", "skipped_already_processed"):
+            result = sdk._ingest_document_text(
+                f"{excluded} {included}", title="Plans", source_url=url,
+                source_kind="website", point_model=model)
+            assert result["status"] == status, result
+            if status == "extracted":
+                calls = model.complete.call_count
+                assert calls > 0
+            assert model.complete.call_count == calls
+            assert_saved(sdk._get_proj().g)
+        report = sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert report.get("corrupt_lines") == 0, report
+        assert_saved(sdk._get_proj().g)
+        assert model.complete.call_count == calls
+    finally:
+        sdk.close()

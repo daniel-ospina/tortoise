@@ -1212,6 +1212,136 @@ class TestTheClosedChoiceReuse:
         assert stats["votes"] == {"a": 1, "b": 1, "c": 1}
 
 
+
+class TestProductFeatureEvidence:
+    """Exercise the resulting links, including the shared-item and reuse arms."""
+
+    @staticmethod
+    def batch(products, feature, claims):
+        return {
+            "entities": [{"name": p, "kind": "product-strategy:product"}
+                         for p in products] + [
+                {"name": feature, "kind": "product-strategy:feature"}],
+            "points": [{"content": text, "quote": text, "pointKind": "statement",
+                        "about_entities": [*names, feature]}
+                       for text, names in claims],
+            "events": [], "relations": [], "operators": [],
+        }
+
+    @pytest.mark.parametrize("product,feature", [
+        ("Lumen", "Calendar"), ("Starter", "templates")])
+    @pytest.mark.parametrize("shared", [False, True])
+    @pytest.mark.parametrize("wording,expected", [
+        ("{} includes {}.", True),
+        ("{} does not include {}.", False),
+        ("{1} are included in {0}.", True),
+        ("{1} are not included in {0}.", False),
+        ("{} and {} were mentioned.", False),
+        ("Does {} include {}?", False),
+    ])
+    def test_mentions_do_not_change_the_answer(
+            self, product, feature, shared, wording, expected):
+        text = wording.format(product, feature)
+        if feature == "Calendar":
+            text = text.replace("Calendar are", "Calendar is")
+        batch = self.batch([product], feature, [(text, [product] if shared else [])])
+        result = dispatch_connections(batch)
+        assert _edges(result) == ({(product, feature)} if expected else set())
+
+    @pytest.mark.parametrize("text,parents", [
+        ("Both Alpha and Beta do not include Calendar.", set()),
+        ("Both Alpha and Beta exclude Calendar.", set()),
+        ("Both Alpha and Beta use the same Calendar.", {"Alpha", "Beta"}),
+        ("Alpha includes Calendar, unlike Beta.", {"Alpha"}),
+        ("Alpha includes search but not Calendar. Beta excludes Calendar.", set()),
+        ("Alpha includes every feature except Calendar.", set()),
+        ("Alpha includes search without Calendar.", set()),
+        ("Alpha might ship Calendar. Beta does not ship Calendar.", set()),
+        ("Beta ships Calendar.", {"Beta"}),
+        ("Both Alpha and Beta include Calendar.", {"Alpha", "Beta"}),
+        ("Alpha includes search, Calendar costs extra.", set()),
+        ("Alpha includes search and charges extra for Calendar.", set()),
+        ("Alpha includes an alternative to Calendar.", set()),
+        ("Alpha ships Calendar separately.", set()),
+        ("Alpha excludes Calendar, but Beta includes Calendar.", {"Beta"}),
+        ("Alpha does not include Calendar, but Beta does.", {"Beta"}),
+        ("Alpha and Beta were compared. Both lack Calendar.", set()),
+    ])
+    def test_only_affirmed_products_bind_without_a_choice(self, text, parents):
+        products = ["Alpha", "Beta"]
+        batch = self.batch(products, "Calendar", [(text, products)])
+        decider = StubDecider({("part_of:Calendar", "any"): ["Alpha"]})
+        result = dispatch_connections(batch, decider=decider)
+        assert _edges(result) == {(p, "Calendar") for p in parents}
+        assert not decider.calls
+
+    @pytest.mark.parametrize("text,expected", [
+        ("Starter includes templates.", True),
+        ("Starter includes search and templates.", True),
+        ("Starter includes search, templates cost extra.", False),
+        ("Starter includes search, templates are excluded.", False),
+        ("Starter includes search and charges extra for templates.", False),
+        ("Starter includes an alternative to templates.", False),
+        ("Starter includes a replacement for templates.", False),
+        ("Starter includes search, templates sold separately.", False),
+        ("Starter includes search, templates are extra.", False),
+        ("Starter includes search, templates are separate.", False),
+        ("Starter includes search, templates are unavailable.", False),
+        ("Starter includes search but not templates.", False),
+        ("Starter does not include templates.", False),
+    ])
+    def test_model_and_dispatch_agree_on_pricing(self, text, expected):
+        batch = self.batch(["Starter"], "templates", [(text, ["Starter"])])
+        proposal = containment_proposal_grounding(
+            batch, src="Starter", dst="templates", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature")
+        assert proposal["applicable"]
+        assert proposal["grounded"] is expected
+        assert _edges(dispatch_connections(batch)) == (
+            {("Starter", "templates")} if expected else set())
+
+    def test_shared_use_does_not_spread_to_a_different_feature(self):
+        products = ["Alpha", "Beta"]
+        text = "Both Alpha and Beta use the same audit-log module. Alpha includes Calendar."
+        batch = self.batch(products, "Calendar", [(text, products)])
+        batch["entities"].append({"name": "audit-log", "kind": "product-strategy:feature"})
+        batch["points"][0]["about_entities"].append("audit-log")
+        assert _edges(dispatch_connections(batch)) == {
+            ("Alpha", "audit-log"), ("Beta", "audit-log"), ("Alpha", "Calendar")}
+
+    @pytest.mark.parametrize("all_named", [True, False])
+    def test_comparison_does_not_credit_the_most_mentioned_plan(self, all_named):
+        products = ["Basic", "Pro", "Pro Plus"]
+        batch = self.batch(products, "templates", [
+            ("Basic does not include templates.", ["Basic"]),
+            ("Pro Plus includes everything in Basic plus more projects, "
+             "twice the storage, additional boards, and templates.",
+             products if all_named else ["Basic"]),
+        ])
+        assert _edges(dispatch_connections(batch)) == {("Pro Plus", "templates")}
+
+        for name in products:
+            proposal = containment_proposal_grounding(
+                batch, src=name, dst="templates", predicate="hasPart",
+                src_kind="product-strategy:product", dst_kind="product-strategy:feature")
+            assert proposal["grounded"] is (name == "Pro Plus"), proposal
+
+    @pytest.mark.parametrize("feature,text,expected", [
+        ("Alpha's login", "Alpha's login is not included.", False),
+        ("audit-log", "Alpha rotates its audit-log credentials.", True),
+        ("audit-log", "Alpha has not rotated its audit-log credentials.", False),
+    ])
+    def test_scoped_feature_evidence(self, feature, text, expected):
+        batch = self.batch(["Alpha"], feature, [(text, ["Alpha"])])
+        assert _edges(dispatch_connections(batch)) == (
+            {("Alpha", feature)} if expected else set())
+
+    def test_only_unambiguous_indirect_reference_binds(self):
+        text = "Lumen is our product. The capability inside it is Calendar."
+        batch = self.batch(["Lumen"], "Calendar", [(text, ["Lumen"])])
+        assert _edges(dispatch_connections(batch)) == {("Lumen", "Calendar")}
+
+
 class TestCoMentionIsNotContainment:
     """`#14910` 2026-12-14 — a sole candidate is not evidence on its own.
 
@@ -1618,7 +1748,12 @@ class TestCoMentionIsNotContainment:
         assert not drops, drops
         orientation = reversed_edge[0].orientation
         assert orientation is not None, reversed_edge[0]
-        assert orientation["evidence"] == "declared-containment-reversed", orientation
+        assert orientation["evidence"] == "declared-pair", orientation
+        fallback, drops = plan_relation_edges(
+            [{"src": "card", "dst": "Sprint 14", "predicate": "hasPart"}], idx)
+        assert not drops
+        assert [(e.src_id, e.dst_id) for e in fallback] == [("id-s", "id-c")]
+        assert fallback[0].orientation["evidence"] == "declared-containment-reversed"
         assert reversed_edge[0].stated_predicate == "hasPart", reversed_edge[0]
         # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
         # re-predicated to its declared spelling too, not left as `contains`.
@@ -1902,9 +2037,8 @@ class TestCoMentionIsNotContainment:
         # A VALID non-`hasPart` semantics gloss does not exempt a containment
         # predicate: the structural writer still lands the `hasPart` edge, so
         # an ungrounded proposal must be refused (and a grounded one kept).
-        # The writer does NOT run `_containment_orientation` for that gloss, so
-        # a reversed proposal is NOT re-oriented: the gate must judge the stated
-        # direction the writer actually lands (Quickstart ⊃ Harbor).
+        # The product → feature hasPart declaration orients the pair even
+        # when a gloss skips the containment-specific fallback.
         for valid_sem in ("related", "dependsOn", "supports"):
             ungrounded = containment_proposal_grounding(
                 _text("Harbor and Quickstart were both mentioned."),
@@ -1913,26 +2047,26 @@ class TestCoMentionIsNotContainment:
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert ungrounded["applicable"] is True, (valid_sem, ungrounded)
             assert ungrounded["grounded"] is False, (valid_sem, ungrounded)
-            assert ungrounded["container"] == "Quickstart", (
+            assert ungrounded["container"] == "Harbor", (
                 valid_sem, ungrounded)
-            assert ungrounded["part"] == "Harbor", (valid_sem, ungrounded)
+            assert ungrounded["part"] == "Quickstart", (valid_sem, ungrounded)
             flipped = containment_proposal_grounding(
                 _text("Harbor contains Quickstart."),
                 src="Quickstart", dst="Harbor", predicate="hasPart",
                 src_kind="product-strategy:feature",
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert flipped["applicable"] is True, (valid_sem, flipped)
-            assert flipped["grounded"] is False, (valid_sem, flipped)
-            grounded = containment_proposal_grounding(
+            assert flipped["grounded"] is True, (valid_sem, flipped)
+            inverse = containment_proposal_grounding(
                 _text("Quickstart contains Harbor."),
                 src="Quickstart", dst="Harbor", predicate="hasPart",
                 src_kind="product-strategy:feature",
                 dst_kind="product-strategy:product", semantics=valid_sem)
-            assert grounded["applicable"] is True, (valid_sem, grounded)
-            assert grounded["grounded"] is True, (valid_sem, grounded)
-            assert grounded["container"] == "Quickstart", (
-                valid_sem, grounded)
-            assert grounded["part"] == "Harbor", (valid_sem, grounded)
+            assert inverse["applicable"] is True, (valid_sem, inverse)
+            assert inverse["grounded"] is False, (valid_sem, inverse)
+            assert inverse["container"] == "Harbor", (
+                valid_sem, inverse)
+            assert inverse["part"] == "Quickstart", (valid_sem, inverse)
         # The `#15642` exemption is scoped to `hasPart` + `semantics: access`;
         # another containment predicate keeps its containment meaning.
         contains_access = containment_proposal_grounding(

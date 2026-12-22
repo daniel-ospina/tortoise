@@ -1514,6 +1514,7 @@ def _crosses_relative(tokens: Sequence[str], a: int, b: int,
                 continue
             return True
         if (len(token) > 4 and token.endswith("ing")
+                and token != "everything"
                 and token not in _ING_CONTAINMENT
                 and token not in _POSSESSIVE_PART_HEADS):
             return True
@@ -1620,10 +1621,65 @@ def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
                for k in range(len(tail) - 1))
 
 
+def _feature_object(tokens: list[str], start: int, size: int) -> bool:
+    """A comparison, substitute or separate charge is not an included item."""
+    before = tokens[:start]
+    after = tokens[start + size:]
+    return not (
+        before[-2:] in (["alternative", "to"], ["replacement", "for"])
+        or before[-2:] == ["extra", "for"]
+        or after[:1] in (["cost"], ["costs"], ["separately"])
+        or after[:2] == ["sold", "separately"]
+        or (after[:1] in (["is"], ["are"]) and len(after) > 1
+            and after[1] in {"extra", "excluded", "separate", "unavailable"}))
+
+
+def _product_feature_cue(tokens: list[str], product: list[str],
+                         feature: list[str], products: list[list[str]]) -> str | None:
+    """Positive subject forms beyond contains/includes. Never pool reuse cues."""
+    if (not product or not feature or _trailing_conditional(tokens, 0)
+            or "separately" in tokens):
+        return None
+    # Require an actual description of the scoped feature, not just its name
+    # in the entity list ("Alpha's login is passwordless").
+    n = len(feature)
+    possessive = product[:-1] + [product[-1] + "'s"]
+    if (feature[:len(product)] == possessive and tokens[:n] == feature
+            and tokens[n:n + 1] == ["is"] and len(tokens) > n + 1
+            and tokens[n + 1] not in _CONTAINMENT_BLOCK_BEFORE):
+        return "possessive"
+    if tokens[:len(product)] == product:
+        rest = tokens[len(product):]
+        for verb in (["ships"], ["ships", "capability", "called"]):
+            if rest[:len(verb) + n] == verb + feature:
+                return "ships"
+        # Rotating a feature credential implies operational use. Mere
+        # mention of its key (or another product's key) is insufficient.
+        if (rest[:1] in (["rotates"], ["rotated"])
+                and rest[1:2] in (["the"], ["its"])
+                and rest[2:2 + n] == feature
+                and rest[2 + n:3 + n] in (["key"], ["credentials"])):
+            return "feature credential rotation"
+    # "Both Alpha and Beta use the same module." Both must be candidates
+    # and the subject and object must belong to this affirmative clause.
+    if tokens[:1] == ["both"]:
+        for other in products:
+            if other == product:
+                continue
+            for left, right in ((product, other), (other, product)):
+                subject = ["both"] + left + ["and"] + right
+                for verb in (["use", "the", "same"], ["include"]):
+                    prefix = subject + verb + feature
+                    if tokens[:len(prefix)] == prefix:
+                        return "shared use"
+    return None
+
+
 def _states_containment(embed_list: Mapping, part: Mapping,
                         part_name: object,
                         container_name: object, *,
-                        require_named_container: bool = False) -> str | None:
+                        require_named_container: bool = False,
+                        products: list[list[str]] | None = None) -> str | None:
     """The ANCHORED, DIRECTIONAL containment cue the document states.
 
     ``require_named_container`` makes the anaphor arm require the container to
@@ -1659,6 +1715,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
     container_tokens = _content_set(container_name)
     if not part_tokens or not container_tokens:
         return None
+    feature = _raw_token_seq(part_name)
+    product = _raw_token_seq(container_name)
+    check_feature = bool(products) or (
+        require_named_container and part.get("kind") == "product-strategy:feature")
     for item_index, item in _batch_items(embed_list):
         own_item = item_index in part_items
         _text = str(item.get("content") or "")
@@ -1682,6 +1742,17 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             sentence_tokens = _raw_token_seq(chunk)
             if not sentence_tokens:
                 continue
+            if products:
+                cue = _product_feature_cue(sentence_tokens, product, feature, products)
+                if cue:
+                    return cue
+            # Only a complete contrast can supply the missing verb object
+            # ("Basic doesn't include export, but Studio does").
+            if products and any(
+                    sentence_tokens == other + ["does", "not", "include"]
+                    + feature + ["but"] + product + ["does"]
+                    for other in products if other != product):
+                return "affirmative contrast"
             sentence_set = _token_set_with_possessives(sentence_tokens)
             # Presence is SENTENCE-wide so the anaphor/wrong-side guards can
             # see a container named in another clause ("Quickstart is part of
@@ -1695,12 +1766,25 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 ctoks = _raw_token_seq(clause)
                 if not ctoks:
                     continue
-                clause_spans.append((
-                    ctoks,
-                    _anchors_at(ctoks, container_tokens)
-                    if container_present else [],
-                    _anchors_at(ctoks, part_tokens) if part_present else [],
-                ))
+                if products:
+                    # A word shared with another plan is not a name. Match
+                    # complete phrases, including the distinction Pro / Pro Plus.
+                    cat = [i + len(product) - 1 for i in range(len(ctoks))
+                           if ctoks[i:i + len(product)] == product
+                           and not any(len(other) > len(product)
+                                       and ctoks[i:i + len(other)] == other
+                                       for other in products)]
+                else:
+                    cat = _anchors_at(ctoks, container_tokens) if container_present else []
+                if check_feature:
+                    # Model proposals and inferred links must both respect
+                    # exclusions, including those following a list of benefits.
+                    pat = [i for i in range(len(ctoks))
+                           if ctoks[i:i + len(feature)] == feature
+                           and _feature_object(ctoks, i, len(feature))]
+                else:
+                    pat = _anchors_at(ctoks, part_tokens) if part_present else []
+                clause_spans.append((ctoks, cat, pat))
             for tokens, container_at, part_at, index, token in (
                     (ctoks, cat, pat, i, tok)
                     for ctoks, cat, pat in clause_spans
@@ -1848,7 +1932,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         and tokens[index - 1] in {"it", "itself"}
                         and container_present)
                     part_after_at = [j for j in part_at
-                                     if 0 < j - index <= 8
+                                     if (0 < j - index <= 8 or (
+                                         check_feature and j > index and
+                                         tokens[index + 1:index + 3] == ["everything", "in"]
+                                         and "plus" in tokens[index + 3:j]))
                                      and not _contrast_between(tokens, index, j)
                                      and not _crosses_relative(
                                          tokens, index, j, part_tokens)]
@@ -2208,7 +2295,7 @@ def containment_proposal_grounding(
         if ((part_fold and part_fold in names)
                 or (part_tokens and part_tokens <= content_tokens)):
             part_items.append(item_index)
-    part_record = {"name": part, "items": sorted(part_items)}
+    part_record = {"name": part, "kind": part_kind, "items": sorted(part_items)}
     cue = _states_containment(embed_list, part_record, part, container,
                               require_named_container=True)
     grounded = cue is not None
@@ -2248,6 +2335,8 @@ def _dispatch_part_of(
 
     * **0 candidates** → nothing to connect (not a failure; the pack declares no
       container for this kind, or the document names none).
+    * **Product/feature with shared mentions** → only bind products
+      supported by affirmative wording, irrespective of mention counts.
     * **1 candidate** → ``band`` binds it ONLY when the batch carries
       document-context evidence (at least one shared item, or a containment
       statement in the part's own text). A single candidate that merely
@@ -2344,6 +2433,7 @@ def _dispatch_part_of(
             int(candidates[0]["shared_items"]) > 0
             or containment_cue is not None)
         choice: dict = {}
+        product_cues = {}
         if store_backed:
             offered = [str(c["name"])
                        for c in candidates[:MAX_CHOICE_CANDIDATES]]
@@ -2382,6 +2472,33 @@ def _dispatch_part_of(
                 stats["held"] += 1
                 continue
             chosen, band = [picked], "choice"
+        elif candidates[0]["shared_items"] and all(
+                c["container_kind"] == "product-strategy:product"
+                and c["part_kind"] == "product-strategy:feature"
+                for c in candidates):
+            # A pricing comparison can mention the excluded plan most often.
+            # Check each pair, including reuse, before any count or name-only
+            # choice can reintroduce a link the statement never made.
+            products = [_raw_token_seq(c["name"]) for c in candidates]
+            product_cues = {
+                c["name"]: _states_containment(
+                    embed_list, part, part["name"], c["name"],
+                    require_named_container=not single_candidate, products=products)
+                # References can omit a named plan in the affirmative line.
+                # Check its text too, without scanning every unrelated product.
+                for c in candidates
+                if c["shared_items"] or _content_set(c["name"]) <= claim_tokens}
+            chosen = [c for c in candidates if product_cues.get(c["name"])]
+            if not chosen:
+                stats["held"] += 1
+                out.append(Connection(
+                    family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                    predicate="", band="held", rung="band",
+                    evidence="shared mention without affirmative inclusion",
+                    candidates=candidates[:MAX_CHOICE_CANDIDATES]))
+                continue
+            reuse = len(chosen) > 1
+            band, rung = ("band_reuse" if reuse else "band"), "band"
         else:
             top = candidates[0]
             # ⛔ The REUSE statement outranks the tie: a document that says the part
@@ -2449,6 +2566,8 @@ def _dispatch_part_of(
                 chosen, band = [picked], "choice"
         for cand in chosen:
             container = str(cand["name"])
+            if product_cues:
+                containment_cue = product_cues[container]
             part_name = str(part["name"])
             store_id = str(cand.get("store_id") or "")
             if by_name.get(_fold(container)) is None and not store_id:
