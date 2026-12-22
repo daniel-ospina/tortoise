@@ -725,6 +725,20 @@ def hydrate_node_closure(proj: Any, *, org_id: str, graph_id: str, label: str,
         return RehydrateResult(False, reason="timeout")
 
     try:
+        from .cache_projection import RecordNode
+        from .record_vector import arm_is_explicit
+
+        if arm_is_explicit():
+            written_nodes = [
+                RecordNode(
+                    label=n.label,
+                    key=n.key,
+                    props={k: v for k, v in n.props.items() if k != "embedding"},
+                )
+                if "embedding" in n.props
+                else n
+                for n in written_nodes
+            ]
         plan = record_plan(written_nodes, filtered_relations)
         graph = getattr(proj, "g", None)
         if graph is None:

@@ -1233,3 +1233,75 @@ def test_tier_filter_python_defense_in_depth_refuses_record_only_rows():
         assert node_ids == {seed_key}, node_ids
     finally:
         sdk.close()
+
+
+def test_hydrate_omits_embedding_when_record_vector_leg_explicitly_armed(monkeypatch):
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_LEG", "1")
+    sdk = _fresh_sdk()
+    try:
+        vec = [0.25] * 384
+        subj_key, obj_key = "s-vec-13629", "o-vec-13629"
+        record = _FakeRecord(
+            rows={
+                ("Subject", subj_key): {
+                    "id": subj_key,
+                    "name": "Daniel",
+                    "embedding": vec,
+                    "props": {},
+                },
+                ("Object", obj_key): {
+                    "id": obj_key,
+                    "name": "Tortoise",
+                    "embedding": vec,
+                    "props": {},
+                },
+            },
+            relations=[_relation("Subject", subj_key, "Object", obj_key, "related")],
+        )
+        _install_record(monkeypatch, record)
+        res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Subject", key=subj_key)
+        assert res.hydrated is True
+        rows = sdk._get_proj().g._query(
+            "MATCH (n) WHERE n.id IN ['s-vec-13629', 'o-vec-13629'] "
+            "RETURN n.id, n.embedding"
+        ).result_set
+        by_id = {row[0]: row[1] for row in rows}
+        assert set(by_id) == {subj_key, obj_key}
+        assert by_id[subj_key] is None
+        assert by_id[obj_key] is None
+    finally:
+        sdk.close()
+
+
+def test_hydrate_preserves_embedding_when_record_vector_leg_not_explicit(monkeypatch):
+    monkeypatch.setenv("TORTOISE_RECORD_VECTOR_LEG", "0")
+    sdk = _fresh_sdk()
+    try:
+        vec = [0.25] * 384
+        subj_key = "s-vec-keep-13629"
+        record = _FakeRecord(
+            rows={
+                ("Subject", subj_key): {
+                    "id": subj_key,
+                    "name": "Daniel",
+                    "embedding": vec,
+                    "props": {},
+                },
+            },
+            relations=[],
+        )
+        _install_record(monkeypatch, record)
+        res = cache_rehydrate.hydrate_node_closure(
+            sdk._get_proj(), org_id="org1", graph_id="g1",
+            label="Subject", key=subj_key)
+        assert res.hydrated is True
+        rows = sdk._get_proj().g._query(
+            "MATCH (n:Subject {id: 's-vec-keep-13629'}) RETURN n.embedding"
+        ).result_set
+        assert len(rows) == 1
+        assert rows[0][0] is not None
+        assert len(rows[0][0]) == 384
+    finally:
+        sdk.close()
