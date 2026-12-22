@@ -214,6 +214,50 @@ describe('SpatialCanvas mobile touch gestures', () => {
     expect(parseTransform(world).k).toBeLessThan(1.4)
   })
 
+  test('a long drag still suppresses the trailing card click', () => {
+    vi.useFakeTimers()
+    try {
+      const { canvas, node, onNodeClick } = renderCanvas()
+      down(node, { id: 1, x: 200, y: 150, type: 'touch' })
+      move(canvas, { id: 1, x: 230, y: 160, type: 'touch' })
+      vi.advanceTimersByTime(700)
+      move(canvas, { id: 1, x: 240, y: 165, type: 'touch' })
+      up(canvas, { id: 1, x: 240, y: 165, type: 'touch' })
+      fireEvent.click(node)
+      expect(onNodeClick).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  test('pinch anchors on the canvas-local midpoint when the canvas is offset in the viewport', () => {
+    const { canvas, world } = renderCanvas()
+    canvas.getBoundingClientRect = () => ({
+      left: 100,
+      top: 50,
+      width: 900,
+      height: 520,
+      right: 1000,
+      bottom: 570,
+    })
+    const before = parseTransform(world)
+
+    // Fingers midpoint at client (250, 150) -> local (150, 100).
+    down(canvas, { id: 1, x: 200, y: 150, type: 'touch' })
+    down(canvas, { id: 2, x: 300, y: 150, type: 'touch' })
+    move(canvas, { id: 1, x: 150, y: 150, type: 'touch' })
+    move(canvas, { id: 2, x: 350, y: 150, type: 'touch' })
+
+    const after = parseTransform(world)
+    const ratio = after.k / before.k
+    expect(after.k).toBeCloseTo(before.k * 2, 5)
+    // The local anchor (150, 100) stays fixed: x' = 150 - (150 - x0) * ratio.
+    expect(after.x).toBe(Math.round(150 - (150 - before.x) * ratio))
+    expect(after.y).toBe(Math.round(100 - (100 - before.y) * ratio))
+    up(canvas, { id: 1, x: 150, y: 150, type: 'touch' })
+    up(canvas, { id: 2, x: 350, y: 150, type: 'touch' })
+  })
+
   test('pointercancel and lostpointercapture clean up gesture state', () => {
     const { canvas, world } = renderCanvas()
 

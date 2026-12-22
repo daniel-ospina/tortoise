@@ -105,14 +105,23 @@ export function SpatialCanvas({
     suppressClickRef.current = false
   }, [])
 
-  const armSuppressClick = useCallback(() => {
+  // Keep suppression armed for the whole gesture; a drag may last far longer
+  // than the post-release click window.
+  const holdSuppressClick = useCallback(() => {
     suppressClickRef.current = true
-    if (suppressTimerRef.current != null) clearTimeout(suppressTimerRef.current)
+    if (suppressTimerRef.current != null) {
+      clearTimeout(suppressTimerRef.current)
+      suppressTimerRef.current = null
+    }
+  }, [])
+
+  const armSuppressClick = useCallback(() => {
+    holdSuppressClick()
     suppressTimerRef.current = setTimeout(() => {
       suppressClickRef.current = false
       suppressTimerRef.current = null
     }, 600)
-  }, [])
+  }, [holdSuppressClick])
 
   const fitToView = useCallback(() => {
     cancelMomentum()
@@ -231,14 +240,21 @@ export function SpatialCanvas({
     }
   }
 
+  function canvasOrigin() {
+    const rect = vpRef.current?.getBoundingClientRect?.()
+    return { left: rect?.left || 0, top: rect?.top || 0 }
+  }
+
   function beginPinch(ids) {
     const a = pointersRef.current.get(ids[0])
     const b = pointersRef.current.get(ids[1])
     if (!a || !b) return
     const cur = viewRef.current
+    const { left, top } = canvasOrigin()
     pinchRef.current = {
       ids: [ids[0], ids[1]],
-      m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      // Anchor in canvas-local coordinates; view.x/y are relative to the canvas.
+      m0: { x: (a.x + b.x) / 2 - left, y: (a.y + b.y) / 2 - top },
       dist0: Math.max(1, Math.hypot(b.x - a.x, b.y - a.y)),
       k0: cur.k,
       x0: cur.x,
@@ -356,15 +372,16 @@ export function SpatialCanvas({
         return
       }
       const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y))
-      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+      const { left, top } = canvasOrigin()
+      const mid = { x: (a.x + b.x) / 2 - left, y: (a.y + b.y) / 2 - top }
       if (
         !pinch.moved
         && (Math.hypot(mid.x - pinch.m0.x, mid.y - pinch.m0.y) > 3
           || Math.abs(dist - pinch.dist0) > TOUCH_THRESHOLD_PX)
       ) {
         pinch.moved = true
-        armSuppressClick()
       }
+      if (pinch.moved) holdSuppressClick()
       const nextK = clamp(pinch.k0 * (dist / pinch.dist0), MIN_ZOOM, MAX_ZOOM)
       const ratio = nextK / pinch.k0
       userAdjustedRef.current = true
@@ -382,10 +399,10 @@ export function SpatialCanvas({
     const dy = ev.clientY - pan.sy
     if (!pan.moved && Math.hypot(dx, dy) > dragThreshold(pan.pointerType)) {
       pan.moved = true
-      armSuppressClick()
       capturePointer(ev.currentTarget, pan.id)
     }
     if (!pan.moved) return
+    holdSuppressClick()
 
     userAdjustedRef.current = true
     commitView({
@@ -425,8 +442,10 @@ export function SpatialCanvas({
         panRef.current = makePanFromPointer(id, pt, { moved: true, startedOnNode: true })
         return
       }
+      const pinchMoved = pinch.moved
       pinchRef.current = null
       resetGesture()
+      if (pinchMoved) armSuppressClick()
       return
     }
 
@@ -436,8 +455,11 @@ export function SpatialCanvas({
       setDragging(false)
       if (!pan.moved) {
         if (!pan.startedOnNode) onBackgroundClick?.(ev)
-      } else if (pan.pointerType === 'touch') {
-        if (nowMs() - pan.lastT < 120) startMomentum(pan.velX, pan.velY)
+      } else {
+        armSuppressClick()
+        if (pan.pointerType === 'touch') {
+          if (nowMs() - pan.lastT < 120) startMomentum(pan.velX, pan.velY)
+        }
       }
     }
   }
@@ -446,6 +468,7 @@ export function SpatialCanvas({
     if (!pointersRef.current.has(ev.pointerId)) return
     pointersRef.current.clear()
     cancelMomentum()
+    clearSuppressClick()
     resetGesture()
   }
 
@@ -464,6 +487,7 @@ export function SpatialCanvas({
 
   function handleClickCapture(ev) {
     if (!suppressClickRef.current) return
+    if (ev.target?.closest?.(CONTROL_SELECTOR)) return
     clearSuppressClick()
     ev.stopPropagation()
     ev.preventDefault()
