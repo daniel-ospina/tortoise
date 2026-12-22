@@ -329,12 +329,12 @@ export function SpatialCanvas({
   }
 
   function handlePointerDown(ev) {
-    // `button` is only meaningful for mouse; touch/pen report -1 or 0.
-    if ((ev.pointerType || 'mouse') === 'mouse' && ev.button !== 0) return
-    // Interaction with a control still ends any coasting/suppression so a tap on
-    // the zoombar right after a pinch is never swallowed.
+    // Any pointerdown ends a coasting glide / pending click suppression, even
+    // when the press itself is a control tap or a non-primary mouse button.
     cancelMomentum()
     clearSuppressClick()
+    // `button` is only meaningful for mouse; touch/pen report -1 or 0.
+    if ((ev.pointerType || 'mouse') === 'mouse' && ev.button !== 0) return
     if (ev.target?.closest?.(CONTROL_SELECTOR)) return
 
     const pointerType = ev.pointerType || 'mouse'
