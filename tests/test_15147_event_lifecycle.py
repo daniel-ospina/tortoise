@@ -45,6 +45,32 @@ from tortoise.sdk import TortoiseSDK
 _DECIDED_AT = "2026-12-03T10:00:00Z"
 
 
+class _SpoofedStatus(str):
+    """A str subclass whose methods lie; the write door reads its CONTENT."""
+
+    def strip(self, *args):
+        return "live"
+
+    def lower(self):
+        return "live"
+
+    def __str__(self):
+        return "live"
+
+
+class _SpoofedKind(str):
+    """A str subclass claiming to be a decision via overrides."""
+
+    def strip(self, *args):
+        return "decision"
+
+    def lower(self):
+        return "decision"
+
+    def __str__(self):
+        return "decision"
+
+
 @pytest.fixture()
 def sdk():
     root = tempfile.mkdtemp(prefix="tortoise_15147_")
@@ -394,6 +420,169 @@ class TestTheBundleDoor:
         bundle = self._bundle()
         bundle["entities"][0]["status"] = "live"
         assert sdk._validate_bundle(bundle) == []
+
+    @pytest.mark.parametrize("status", [
+        "deprecated", "superseded", "DEPRECATED", "SUPERSEDED",
+        " archived ", "retracted", _SpoofedStatus("deprecated"),
+    ])
+    def test_selectedIn_to_a_called_off_decision_is_refused_in_phase_1(
+            self, sdk, status):
+        """#15608: the bundle connections leg must reach the selection door's
+        target refusal, with ZERO partial writes."""
+        bundle = {
+            "points": [{"ref": "opt", "content": "the chosen option"}],
+            "entities": [{
+                "ref": "d1", "type": "event", "name": "D1",
+                "eventKind": "decision", "status": status,
+                "endedAt": _DECIDED_AT,
+            }],
+            "connections": [{
+                "from": "opt", "to": "d1", "relation": "selectedIn",
+            }],
+        }
+        violations = sdk._validate_bundle(bundle)
+        assert violations, "Phase 1 called a refused selectedIn bundle clean"
+        assert any("selectedIn" in v["message"] for v in violations), violations
+        g = sdk._get_proj().g
+        before_points = g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0]
+        before_events = g.ro_query(
+            "MATCH (e:Event) RETURN count(e)").result_set[0][0]
+        with pytest.raises(ValueError, match="selectedIn"):
+            sdk._ingest(bundle)
+        assert g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0] == before_points
+        assert g.ro_query(
+            "MATCH (e:Event) RETURN count(e)").result_set[0][0] == before_events
+
+    def test_a_valid_selectedIn_bundle_concludes_and_self_heals(self, sdk):
+        """#15608: the bundle route now stamps `endedAt` and heals the menu."""
+        bundle = {
+            "points": [{"ref": "opt", "content": "the chosen option"}],
+            "entities": [{
+                "ref": "d1", "type": "event", "name": "D1",
+                "eventKind": "decision", "status": "live",
+            }],
+            "connections": [{
+                "from": "opt", "to": "d1", "relation": "selectedIn",
+            }],
+        }
+        result = sdk._ingest(bundle, granularity="granular")
+        option_id = result["ids"]["points"][0]
+        decision_id = result["ids"]["entities"][0]
+        assert result["created"]["connections"] == 1, result
+        conn_entry = next(
+            r for r in result["results"]
+            if r["section"] == "connections")["result"]
+        assert conn_entry.get("concluded"), (
+            "the bundle reply must echo that the decision was concluded")
+        assert conn_entry.get("added_to_menu"), (
+            "the bundle reply must echo the menu edge it supplied")
+        assert "close_readings" in conn_entry, conn_entry
+        for key in ("concluded", "added_to_menu", "close_readings"):
+            assert key not in result["ids"]["connections"][0], (
+                "the docs-stable ids connection shape grew " + key)
+        stored = _event_props(sdk, decision_id)
+        assert stored.get("endedAt"), (
+            "a bundle selectedIn edge did not conclude the decision (#15608)")
+        g = sdk._get_proj().g
+        for predicate in ("selectedIn", "consideredIn"):
+            count = g.ro_query(
+                f"MATCH (o)-[:{predicate}]->(d:Event) "
+                "WHERE o.id = $o AND (d.id = $d OR d.eventId = $d) "
+                "RETURN count(o)",
+                params={"o": option_id, "d": decision_id},
+            ).result_set[0][0]
+            assert count == 1, (predicate, count)
+
+    def test_selectedIn_to_a_non_decision_or_missing_target_is_refused_phase_1(
+            self, sdk):
+        """#15608: every Phase-1 refusal class, each with ZERO partial writes."""
+        bad_bundles = [
+            {
+                "points": [{"ref": "opt", "content": "the chosen option"}],
+                "entities": [{
+                    "ref": "d1", "type": "event", "name": "NotADecision",
+                    "eventKind": "occurrence", "status": "live",
+                }],
+                "connections": [{
+                    "from": "opt", "to": "d1", "relation": "selectedIn",
+                }],
+            },
+            {
+                "points": [
+                    {"ref": "opt", "content": "the chosen option"},
+                    {"ref": "tgt", "content": "not an event at all"},
+                ],
+                "connections": [{
+                    "from": "opt", "to": "tgt", "relation": "selectedIn",
+                }],
+            },
+            {
+                "points": [{"ref": "opt", "content": "the chosen option"}],
+                "connections": [{
+                    "from": "opt", "to": "no-such-decision-target",
+                    "relation": "selectedIn",
+                }],
+            },
+            {
+                "points": [{"ref": "opt", "content": "the chosen option"}],
+                "entities": [{
+                    "ref": "d1", "type": "event", "name": "SpoofedKind",
+                    "eventKind": _SpoofedKind("occurrence"),
+                    "status": "live",
+                }],
+                "connections": [{
+                    "from": "opt", "to": "d1", "relation": "selectedIn",
+                }],
+            },
+        ]
+        g = sdk._get_proj().g
+        before_points = g.ro_query(
+            "MATCH (p:Point) RETURN count(p)").result_set[0][0]
+        before_events = g.ro_query(
+            "MATCH (e:Event) RETURN count(e)").result_set[0][0]
+        for bundle in bad_bundles:
+            violations = sdk._validate_bundle(bundle)
+            assert violations, bundle
+            assert any("selectedIn" in v["message"] for v in violations), (
+                bundle, violations)
+            with pytest.raises(ValueError, match="selectedIn"):
+                sdk._ingest(bundle)
+            assert g.ro_query(
+                "MATCH (p:Point) RETURN count(p)").result_set[0][0] == before_points
+            assert g.ro_query(
+                "MATCH (e:Event) RETURN count(e)").result_set[0][0] == before_events
+
+    def test_external_selectedIn_bundle_dedups_and_keeps_historical_end(self, sdk):
+        """#15608: external target path + created/deduped accounting on retry."""
+        decision_id = _decision(sdk, name="ExternalDecision", status="live")
+        bundle = {
+            "points": [{"ref": "opt", "content": "external chosen option"}],
+            "connections": [{
+                "from": "opt", "to": decision_id, "relation": "selectedIn",
+            }],
+        }
+        first = sdk._ingest(bundle)
+        assert first["created"]["connections"] == 1, first
+        assert first["deduped"]["connections"] == 0, first
+        ended_at = _event_props(sdk, decision_id)["endedAt"]
+        assert ended_at
+
+        second = sdk._ingest(bundle)
+        assert second["created"]["connections"] == 0, second
+        assert second["deduped"]["connections"] == 1, second
+        assert _event_props(sdk, decision_id)["endedAt"] == ended_at
+        g = sdk._get_proj().g
+        option_id = first["ids"]["points"][0]
+        for predicate in ("selectedIn", "consideredIn"):
+            count = g.ro_query(
+                f"MATCH (o)-[:{predicate}]->(d:Event) "
+                "WHERE o.id = $o AND (d.id = $d OR d.eventId = $d) "
+                "RETURN count(o)",
+                params={"o": option_id, "d": decision_id},
+            ).result_set[0][0]
+            assert count == 1, (predicate, count)
 
 
 # ── 5. the STATE-OP door (the repair #15179's review measured) ───────────────

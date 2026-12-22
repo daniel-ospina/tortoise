@@ -270,6 +270,115 @@ class TestTheRoleIsDerived:
         assert "added_to_menu" not in result, (
             "the reply claims a menu edge was supplied, but none was written")
 
+    def test_an_unresolvable_option_leaves_the_decision_OPEN(self, sdk):
+        """#15676: a selection naming nothing must not conclude the decision.
+
+        `create_edge` answers `created: False` (no raise) for an unresolvable
+        endpoint, and the door used to stamp `endedAt` BEFORE that write — so a
+        typo'd option id concluded the decision and derived every weighed option
+        as `rejected`.
+        """
+        from tortoise.decide_wiring import participation_roles
+
+        client, _journal = sdk
+        ids = _menu_world(client)
+
+        result = client.link_entities(
+            "selectedIn", "no-such-object-anywhere", ids["decision"])
+
+        assert result["created"] is False, result
+        for key in ("concluded", "added_to_menu", "close_readings"):
+            assert key not in result, (key, result)
+        row = client._get_proj().g.ro_query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "RETURN d.endedAt, d.status",
+            params={"d": ids["decision"]},
+        ).result_set[0]
+        assert not row[0], (
+            "the decision was stamped as concluded beside a selection edge that "
+            "never landed (#15676)")
+        derived = participation_roles(client, ids["decision"])
+        assert set(derived["roles"].values()) == {"considered"}, derived
+        assert derived["selected"] == []
+
+    def test_an_interrupted_selection_retry_converges_and_keeps_the_end(self,
+                                                                       sdk):
+        """#15676: an interrupted write leaves the decision OPEN, and a retry
+        concludes it cleanly while preserving a historical `endedAt`. """
+        from tortoise.decide_wiring import participation_roles
+
+        client, _journal = sdk
+        ids = _menu_world(client)
+        original = client._create_edge
+
+        def _interrupt(relation, from_id, to_id):
+            if relation == "selectedIn":
+                raise RuntimeError("interrupted just before selectedIn write")
+            return original(relation, from_id, to_id)
+
+        client._create_edge = _interrupt
+        try:
+            with pytest.raises(RuntimeError, match="interrupted"):
+                client.link_entities("selectedIn", ids["point"], ids["decision"])
+        finally:
+            client._create_edge = original
+
+        row = client._get_proj().g.ro_query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "RETURN d.endedAt", params={"d": ids["decision"]},
+        ).result_set[0]
+        assert not row[0], "an interrupted write left the decision concluded"
+        derived = participation_roles(client, ids["decision"])
+        assert set(derived["roles"].values()) == {"considered"}, derived
+
+        # Retry: the edge lands, the decision concludes, the menu is intact.
+        retried = client.link_entities(
+            "selectedIn", ids["point"], ids["decision"])
+        assert retried["created"] is True, retried
+        assert retried.get("concluded"), retried
+        decided_at = client._get_proj().g.ro_query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "RETURN d.endedAt", params={"d": ids["decision"]},
+        ).result_set[0][0]
+        assert decided_at, "the retry did not conclude the decision"
+        derived = participation_roles(client, ids["decision"])
+        assert derived["roles"][ids["point"]] == "selected", derived
+        assert derived["roles"][ids["object"]] == "rejected", derived
+
+        # A second retry is idempotent and keeps the original end time.
+        again = client.link_entities(
+            "selectedIn", ids["point"], ids["decision"])
+        assert again["created"] is True, again
+        assert "concluded" not in again, (
+            "an already-set historical endedAt was overwritten by a retry")
+        assert client._get_proj().g.ro_query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "RETURN d.endedAt", params={"d": ids["decision"]},
+        ).result_set[0][0] == decided_at
+
+    def test_a_selection_keeps_an_already_set_historical_end(self, sdk):
+        """#15676: `endedAt` already present is preserved, never re-stamped."""
+        from tortoise.decide_wiring import participation_roles
+
+        client, _journal = sdk
+        ids = _menu_world(client)
+        historical = "2026-11-01T00:00:00Z"
+        client.update_knowledge(ids["decision"], status="live",
+                                endedAt=historical)
+
+        result = client.link_entities(
+            "selectedIn", ids["point"], ids["decision"])
+
+        assert result["created"] is True, result
+        assert "concluded" not in result, result
+        stored = client._get_proj().g.ro_query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "RETURN d.endedAt", params={"d": ids["decision"]},
+        ).result_set[0][0]
+        assert stored == historical, stored
+        assert participation_roles(client, ids["decision"])["selected"] == [
+            ids["point"]]
+
     def test_a_SELECTION_with_no_menu_edge_is_still_REPORTED_by_the_read(self, sdk):
         """⛔ The read keeps its distinct state, so rule 2's "do not flatten" holds.
 
@@ -305,6 +414,37 @@ class TestTheRoleIsDerived:
         message = str(excinfo.value)
         assert "deprecated" in message, message
         assert "reopen" in message.lower(), message
+
+    @pytest.mark.parametrize("stored_status", [
+        " archived ", "DEPRECATED", "SUPERSEDED",
+    ])
+    def test_a_selection_on_a_legacy_spelling_is_refused(self, sdk,
+                                                          stored_status):
+        """#15608 review: the door's ending check normalizes stored spellings.
+
+        A legacy/case-variant stored status must read as ending at the direct
+        door too, not only in Phase 1's normalized comparison.
+        """
+        client, _journal = sdk
+        ids = _menu_world(client)
+        g = client._get_proj().g
+        g.query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "SET d.status = $s",
+            params={"d": ids["decision"], "s": stored_status})
+        with pytest.raises(ValueError) as excinfo:
+            client.link_entities("selectedIn", ids["point"], ids["decision"])
+        assert "cannot select" in str(excinfo.value), str(excinfo.value)
+        row = g.ro_query(
+            "MATCH (d:Event) WHERE d.id = $d OR d.eventId = $d "
+            "RETURN d.endedAt", params={"d": ids["decision"]},
+        ).result_set[0]
+        assert not row[0], "the refused selection still stamped endedAt"
+        assert g.ro_query(
+            "MATCH (o)-[:selectedIn]->(d:Event) "
+            "WHERE d.id = $d OR d.eventId = $d RETURN count(o)",
+            params={"d": ids["decision"]},
+        ).result_set[0][0] == 0
 
 
 class TestTheDecideWriterUsesTheMenu:

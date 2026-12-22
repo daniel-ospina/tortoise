@@ -192,11 +192,21 @@ def build_cypher(entity_type: str, *, narrow_kinds: bool) -> str:
         f"MATCH (n:{label}) WHERE {where} "
         + prelude
         + f"OPTIONAL MATCH (e:Event)-[:{family['about']}]->(n) "
-        "WITH n, successor_ids, collect(DISTINCT e.id) AS linked_events "
+        # Aggregate the about* leg BEFORE the menu leg so a record with N
+        # about-events and M decision links does not expand N*M intermediate
+        # rows (#15219).
+        "WITH n, successor_ids, collect(DISTINCT e.id) AS linked_about "
+        # A decision that weighed this record links to it through the menu /
+        # selection predicates (#15147), not through an about* edge, so those
+        # decision Events are collected too or they silently vanish from
+        # `linkedEvents` (#15219).
+        "OPTIONAL MATCH (n)-[:consideredIn|selectedIn]->(d:Event) "
+        "WITH n, successor_ids, linked_about, "
+        "collect(DISTINCT d.id) AS linked_decisions "
         "RETURN n.id, "
         f"n.{family['text']}, n.{family['kind']}, "
         "n.status, n.goalState, "
-        "successor_ids, linked_events, "
+        "successor_ids, linked_about + linked_decisions AS linked_events, "
         f"{_coalesce('n', _SUCCESSOR_PROPS)} AS named_successor, "
         "n.pipelineStageId, n.pipelineSlot, n.pipelineOutcome, "
         f"{_coalesce('n', _TIME_FIELDS)} AS ended_at, "
