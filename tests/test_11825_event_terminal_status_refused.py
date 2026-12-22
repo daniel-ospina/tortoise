@@ -39,8 +39,8 @@ lines carry the departure, on #15147 and on #13100:
 * **OVERRIDES:** *"a dated fact is corrected by a later fact, never by a status flip on
   an earlier one" — reversed only for SUPERSESSION* — the earlier decision event is
   written `superseded` (and `endedAt`, if it had not ended) so a replaced decision is
-  findable AS replaced; the payload and `startedAt` of a past event are still never
-  edited, and a revised decision is still a NEW event.
+  findable AS replaced. Editing an event's content or times is ordinary knowledge
+  correction and never changes its `status` (#15688).
 
 **WHAT THIS FILE NOW PINS — five axes, none of them a vocabulary re-statement:**
 

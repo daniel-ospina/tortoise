@@ -27,8 +27,9 @@ OPTIONS ARE ENTITIES, CRITERIA AND FINDINGS ARE CLAIMS (#15147, #14910):
     criteria attach to the OPTIONS as IMPL/NAND operators (never to the decision:
     ONTOLOGY §2, "the graph never says a decision was made because of these
     reasons"). Evidence proper is the `:Source` behind a claim, not a kind.
-  - the decision is an EVENT (`eventKind: decision`) recording the menu and, when
-    the caller supplies one, the outcome.
+  - the decision is an EVENT (`eventKind: decision`) recording the menu
+    (`consideredIn`) and, when the caller supplies one, the selection
+    (`selectedIn` edges — zero or more; #15195 retired the `outcome` field).
 
 Input format (JSON):
 {
@@ -43,12 +44,14 @@ Input format (JSON):
   "findings": {"finding:1": "Finding 1 desc", "finding:2": "Finding 2 desc"},
   "decision": {"startedAt": "2026-12-01T09:00:00Z",
                "endedAt": "2026-12-03T17:00:00Z",
-               "outcome": "opt:a",
-               "status": "live"},                     # REQUIRED once endedAt/outcome is
-                                                      # set (S3 door): concluded = "live",
+               "selected": "opt:a",                # option key/id, list, or "none"
+               "status": "live"},                     # REQUIRED once endedAt is set
+                                                      # (S3 door): concluded = "live",
                                                       # called off = "deprecated",
                                                       # replaced = "superseded"; omit the
-                                                      # pair to leave it open
+                                                      # pair to leave it open.
+                                                      # `outcome` is accepted as a legacy
+                                                      # alias; null/"none" = zero edges.
   "edges": [
     ["crit:1", "IMPL", "opt:a"],
     ["crit:1", "NAND", "opt:b"],
@@ -146,38 +149,17 @@ from tortoise.decide_wiring import (  # noqa: E402
     participation_roles,
     resolve_or_create_operator,
     select_damp_targets,
+    select_decision_option,
 )
 
 
-def _decision_event(sdk, ctx: str, props: dict) -> tuple[str, bool, object]:
-    """The decision Event for ``ctx`` — ONE per context, reused on a re-run.
-
-    Returns ``(id, created, stored_outcome)``. ``created`` is False on the reuse
-    path, and ``stored_outcome`` is then what the EXISTING record holds — not
-    what this call asked for. ⛔ The caller must print the stored one: measured
-    before this signature existed, a second run with ``outcome: opt:b`` printed
-    ``(outcome … [opt:b])`` while the graph still held ``[opt:a]`` — a false
-    report about the record on the script's most-invested idempotence path
-    (#15147 post-merge review P2-1), the same class as reporting the REQUESTED
-    lifecycle word for an option.
-
-    Events are not content-addressed (a ULID per write), so a blind
-    ``_create_event`` would append a second decision record on every re-run —
-    breaking the idempotence the rest of this script guarantees (#6671) and, worse,
-    making "what did we decide" return N near-identical answers. The context label
-    is the identity: it is the caller's own name for the deliberation.
-
-    ⚠️ A re-run does NOT rewrite the existing record. A decision is revised by
-    writing a NEW decision event — never by editing what the old one recorded
-    (the design note §1.1, "what survives from #13100"). So a second run with a
-    different ``outcome`` reuses the record it finds and its props are left
-    alone; name the new deliberation differently if it is a new decision.
-    """
+def _lookup_decision_event(sdk, ctx: str) -> str | None:
+    """Find the existing decision Event for ``ctx`` (by name), or ``None``."""
     try:
         events = sdk._get_events(eventKind="decision", limit=200) or []
         for ev in events:
             if ev.get("name") == ctx:
-                return ev["id"], False, ev.get("outcome")
+                return ev["id"]
         if len(events) >= 200:
             # ⛔ THE BOUNDED LOOKUP, SAID OUT LOUD (#15147 review P3-6a).
             # `_get_events` is `ORDER BY e.startedAt DESC LIMIT $lim`, so this
@@ -194,7 +176,35 @@ def _decision_event(sdk, ctx: str, props: dict) -> tuple[str, bool, object]:
                   "is not available at this head)")
     except Exception as e:  # a read failure must not lose the write
         print(f"  ⚠ decision lookup failed ({e}) — writing a new record")
-    return sdk._create_event(ctx, "decision", **props)["id"], True, props.get("outcome")
+    return None
+
+
+def _decision_event(sdk, ctx: str, props: dict, *, existing_id=None) -> tuple[str, bool]:
+    """The decision Event for ``ctx`` — ONE per context, reused on a re-run.
+
+    Returns ``(id, created)``. ``created`` is False on the reuse path; the
+    caller then reads the EXISTING record's selection from its ``selectedIn``
+    edges (``participation_roles``) — never from a stored ``outcome`` property,
+    which #15195 retired. ⛔ The caller must report the STORED selection:
+    reporting the requested one on a reused record is a false report about the
+    record on the script's most-invested idempotence path (#15147 post-merge
+    review P2-1).
+
+    Events are not content-addressed (a ULID per write), so a blind
+    ``_create_event`` would append a second decision record on every re-run —
+    breaking the idempotence the rest of this script guarantees (#6671) and, worse,
+    making "what did we decide" return N near-identical answers. The context label
+    is the identity: it is the caller's own name for the deliberation.
+
+    ⚠️ A re-run does NOT rewrite the existing record: this writer reuses the
+    decision Event it finds and leaves its props and selection edges alone, so
+    the same filing stays idempotent (#6671). A second run with a different
+    ``selected`` therefore keeps the stored selection; name the new deliberation
+    differently if it is a new decision.
+    """
+    if existing_id is not None:
+        return existing_id, False
+    return sdk._create_event(ctx, "decision", **props)["id"], True
 
 
 def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
@@ -215,6 +225,128 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     truth_edges = data.get("truth_edges", [])
     relevance_edges = data.get("relevance_edges", [])
     proj = sdk._get_proj()
+
+    def _entity_exists(eid: str) -> bool:
+        try:
+            if sdk._get_entity(eid):
+                return True
+        except Exception:
+            pass
+        lookup = getattr(sdk, "_lookup_nodes_in_record", None)
+        if callable(lookup):
+            try:
+                return bool(lookup(
+                    [eid], labels=("Point", "Subject", "Object", "Event")))
+            except Exception:
+                return False
+        return False
+
+    declared_option_id_by_key = {
+        key: str(spec["id"]) for key, spec in (options or {}).items()
+        if isinstance(spec, dict) and spec.get("id")}
+    for key, oid in declared_option_id_by_key.items():
+        if not _entity_exists(oid):
+            raise ValueError(
+                f"decision {ctx!r}: option {key!r} names {oid!r}, which does "
+                "not exist")
+    claim_keys = set((criteria or {}).keys()) | set((findings or {}).keys())
+    declared_claim_ids = {
+        str(spec["id"])
+        for spec in {**(criteria or {}), **(findings or {})}.values()
+        if isinstance(spec, dict) and spec.get("id")}
+    allowed_selection_tokens = (
+        set((options or {}).keys()) | set(declared_option_id_by_key.values()))
+
+    def _selection_tokens(raw) -> list[str]:
+        """Parse and validate `selected`/legacy `outcome` BEFORE any write."""
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            items = [raw]
+        elif isinstance(raw, (list, tuple)):
+            items = list(raw)
+        else:
+            raise ValueError(
+                f"decision {ctx!r}: `selected` must be an option key/id or a "
+                f"list of them (or 'none'), got {raw!r}")
+        tokens: list[str] = []
+        for item in items:
+            if item is None:
+                continue
+            token = str(item)
+            if token.strip().lower() == "none":
+                continue
+            if token in claim_keys or token in declared_claim_ids:
+                raise ValueError(
+                    f"decision {ctx!r}: `selected` names {token!r}, which is a "
+                    "criterion/finding, not an option")
+            if token not in allowed_selection_tokens:
+                raise ValueError(
+                    f"decision {ctx!r}: `selected` names {token!r}, which is "
+                    "not an option of this decision")
+            if token in (options or {}) and token not in declared_option_id_by_key:
+                _spec = options[token]
+                _text = (str(_spec.get("text") or _spec.get("name") or "")
+                         if isinstance(_spec, dict) else str(_spec))
+                if not _text:
+                    raise ValueError(
+                        f"decision {ctx!r}: `selected` option {token!r} has "
+                        "no text/name to create")
+            if token not in tokens:
+                tokens.append(token)
+        return tokens
+
+    decision_spec = data.get("decision")
+    selected_tokens = None
+    extra: dict = {}
+    if decision_spec is not False:
+        decision_spec = decision_spec or {}
+        started = decision_spec.get("startedAt") or data.get("startedAt")
+        if started:
+            extra["startedAt"] = started
+        if "endedAt" in decision_spec:
+            extra["endedAt"] = decision_spec["endedAt"]
+        if "status" in decision_spec:
+            extra["status"] = decision_spec["status"]
+        if "selected" in decision_spec:
+            selected_tokens = _selection_tokens(decision_spec.get("selected"))
+        elif "outcome" in decision_spec:
+            # Backward-compatible input alias: the retired field is no longer
+            # stored, only mapped to `selectedIn` edges.
+            selected_tokens = _selection_tokens(
+                decision_spec.get("outcome"))
+
+    def _validate_create():
+        """Refusals that must happen before a NEW decision is written."""
+        # The door's own predicate owns the state table and the
+        # deprecated-with-selection refusal.
+        from tortoise.live import refuse_event_lifecycle_state
+        refuse_event_lifecycle_state(
+            extra, door="graph-scripts/decide.py", event_kind="decision",
+            selected_count=len(selected_tokens or ()))
+        # The selectedIn door also refuses a selection on a superseded
+        # decision (sdk.link_entities); mirror it before the Event exists so a
+        # refused run leaves no record.
+        if (selected_tokens
+                and extra.get("status") in ("deprecated", "superseded")):
+            raise ValueError(
+                f"Refused: decision {ctx!r} is {extra['status']!r} — it was "
+                "called off or replaced, so it cannot select anything. "
+                "WHAT TO DO: leave it ended without a selection, or declare "
+                "status 'live' for a concluded decision.")
+
+    existing_decision_id = None
+    if decision_spec is not False:
+        existing_decision_id = _lookup_decision_event(sdk, ctx)
+        if existing_decision_id is None:
+            try:
+                _validate_create()
+            except Exception as e:
+                if isinstance(e, ValueError):
+                    print(f"  ✗ decision event {ctx}: {e}")
+                    raise
+                print(f"  ⚠ decision event {ctx}: {e}")
+                raise
 
     # Track all operator IDs for --context-free mode (a factor list must not
     # carry the same operator twice — EP would count one bridge as two).
@@ -337,36 +469,35 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
         try:
             for target_id in targets:
                 sdk._mitigate_operator(target_id, reason, strength)
-            extra = "" if len(targets) == 1 else f" on {len(targets)} operators"
+            mitigation_suffix = ("" if len(targets) == 1
+                                 else f" on {len(targets)} operators")
             # ONE line, the shape every other decide writer prints: the
             # mitigation detail belongs to the relevance tick, not to a second
             # line (the pre-#6671 script printed it inline, and
             # `tortoise/__main__.py::_cmd_decide` used to).
             named = ", ".join(str(t) for t in targets)
             print(f"  ⚖ relevance: {src} --{op_type}--> {tgt} "
-                  f"(mitigated {strength:.2f}{extra}: {reason})")
+                  f"(mitigated {strength:.2f}{mitigation_suffix}: {reason})")
             if len(targets) > 1:
                 print(f"     damped: {named}")
         except Exception as e:
             print(f"  ⚠ relevance {src} --{op_type}--> {tgt}: {e}")
 
-    # ── The decision is an EVENT: the process, its menu, and its outcome ──
+    # ── The decision is an EVENT: the process, its menu, and its selection ──
     #
     # A decision is a lifecycle-bearing Event (#15147 S2/S3 own the state model
-    # and refuse an illegal (endedAt, outcome, word) combination at the write
-    # door). This script writes the two things it can own: the MENU (which
-    # entities this decision weighed) and the OUTCOME when the caller supplies
-    # one. Two deliberate decisions, both stated rather than silent:
+    # and refuse an illegal (endedAt, word) combination at the write door). This
+    # script writes the three things it can own: the EVENT, the MENU (which
+    # entities this decision weighed) and the SELECTION when the caller supplies
+    # one. Selection is `(option)-[:selectedIn]->(decision)` edges (#15195
+    # retired the single-valued `outcome` field), written through
+    # `link_entities("selectedIn", …)` AFTER the event and menu exist.
     #
     #   ✅ `status` IS written when the caller declares one, and never invented.
-    #      #13100 / S7 used to refuse a `status` on an `:Event` (that is why an
-    #      earlier cut of this bullet said "writing nothing is the honest
-    #      shape"); #15147 S3 replaced that refusal with a five-row state model
-    #      (`live.py`'s `_EVENT_LIFECYCLE_STATE_REFUSAL`) that instead REFUSES
-    #      an `endedAt`/`outcome` pair with no word. So the omission this bullet
-    #      once prescribed is now the one shape the door rejects, and a caller
-    #      that declares no word is told so loudly rather than losing its record
-    #      (see the guard below).
+    #      #13100 / S7 refused a `status` on an `:Event`; #15147 S3 replaced that
+    #      refusal with the state model, which REFUSES an `endedAt` with no word.
+    #      No default is derived here: the door owns the rows, and guessing a
+    #      word would report a state the caller did not state.
     #
     # THE MENU IS `consideredIn` (#15147 S4) — one edge per weighed option, for
     # ANY of the four epistemic labels. ⛔ It used to be a hardcoded
@@ -375,92 +506,159 @@ def file_decision(sdk, data: dict, *, context_free: bool = False) -> dict:
     # label-typed rel that disagrees with `STRUCTURAL_REL_LABELS`, silently.
     #
     # ⛔ NO ROLE IS WRITTEN, and none needs to be (S4's owner decision,
-    # 2026-12-04). The earlier report was right that a role attribute cannot ride
-    # a structural edge (no property parameter, and the journal declines
-    # properties) — the resolution is that the role is DERIVED from this event's
-    # own `outcome` slot: selected = `outcome` names it, rejected = concluded and
-    # it did not, considered = no outcome yet. `decide_wiring.participation_roles`
-    # is the ONE derivation; see its docstring. ⛔ Not `participatesIn` (that is
-    # `Subject -> Event` / `schema:attendee`, minted by the event write path from
-    # the participant list).
+    # 2026-12-04). A role attribute cannot ride a structural edge (no property
+    # parameter, and the journal declines properties), so the role is DERIVED
+    # from the `consideredIn`/`selectedIn` edges plus `endedAt`: selected = a
+    # `selectedIn` edge names it, rejected = ended and not selected, considered =
+    # not ended and not selected. `decide_wiring.participation_roles` is the ONE
+    # derivation; see its docstring. ⛔ Not `participatesIn` (that is
+    # `Subject -> Event` / `schema:attendee`, minted by the event write path
+    # from the participant list).
     decision_id = None
-    decision_spec = data.get("decision")
+    created = False
+    requested_selection = None
     if decision_spec is not False:
-        decision_spec = decision_spec or {}
-        extra: dict = {}
-        started = decision_spec.get("startedAt") or data.get("startedAt")
-        if started:
-            extra["startedAt"] = started
-        if "endedAt" in decision_spec:
-            extra["endedAt"] = decision_spec["endedAt"]
-        # ⛔ THE LIFECYCLE WORD IS FORWARDED, never invented (#15147 S3's write door):
-        # a decision declaring `endedAt`/`outcome` is REFUSED unless the caller also
-        # names its row ('live' concluded, 'deprecated' called off, 'superseded'
-        # replaced). This writer used to drop the field, so a concluded decision could
-        # not be filed AT ALL — the door refused every one — while the caller's JSON
-        # said `status`. Measured on main's `test_decide.py` re-run arm: 0 records
-        # minted where 1 was expected. No default is derived here: the door owns the
-        # five rows, and guessing a word would report a state the caller did not state.
-        if "status" in decision_spec:
-            extra["status"] = decision_spec["status"]
-        elif "endedAt" in decision_spec or "outcome" in decision_spec:
-            # ⛔ A REFUSED DECISION MUST NOT BE A SILENT NO-OP (measured, #15147 cycle-5
-            # review). The write door refuses this shape, and the `except` below used
-            # to swallow the refusal: the run printed a ⚠, exited 0, and the caller's
-            # "what did we decide" answer was EMPTY — a false PASS on the one record
-            # this script exists to file. Fail loudly, before the write, naming the
-            # five rows the door documents.
-            raise ValueError(
-                f"decision {ctx!r} declares `endedAt`/`outcome` but no `status`: the "
-                "write door refuses that shape (#15147 S3). Declare the word — "
-                "concluded = 'live', called off = 'deprecated', replaced = "
-                "'superseded' — or omit the endedAt/outcome pair to leave the "
-                "decision open.")
-        if "outcome" in decision_spec:
-            raw_outcome = decision_spec["outcome"]
-            # The outcome slot holds an option id or the literal `none` — an
-            # absent slot means "not concluded", so `None` is not a spelling of
-            # it and is passed through as the caller wrote it.
-            extra["outcome"] = (
-                all_points.get(str(raw_outcome), str(raw_outcome))
-                if raw_outcome is not None else None)
         try:
-            decision_id, created, stored_outcome = _decision_event(sdk, ctx, extra)
-            requested = extra.get("outcome")
+            if selected_tokens is not None:
+                requested_selection = []
+                option_id_values = set(option_ids.values())
+                claim_ids = set(all_points.values()) - option_id_values
+                for token in selected_tokens:
+                    if token in option_ids:
+                        resolved = option_ids[token]
+                    elif token in declared_option_id_by_key:
+                        resolved = declared_option_id_by_key[token]
+                    elif (token in option_id_values
+                          or token in declared_option_id_by_key.values()):
+                        resolved = token
+                    elif token in claim_ids:
+                        raise ValueError(
+                            f"decision {ctx!r}: `selected` names {token!r}, "
+                            "which is a criterion/finding, not an option")
+                    else:
+                        raise ValueError(
+                            f"decision {ctx!r}: `selected` option {token!r} "
+                            "was not created")
+                    if resolved not in requested_selection:
+                        requested_selection.append(resolved)
+            decision_id, created = _decision_event(
+                sdk, ctx, extra, existing_id=existing_decision_id)
             if created:
-                print(f"  ✓ decision event {ctx} → {decision_id}"
-                      + (f" (outcome {requested})" if requested else ""))
-            elif requested is None or requested == stored_outcome:
-                # Reused and nothing contradicts the record: say the word that
-                # is actually stored, never the requested one.
-                print(f"  ✓ decision event {ctx} → {decision_id} (reused"
-                      + (f"; outcome {stored_outcome}" if stored_outcome else "")
-                      + ")")
+                print(f"  ✓ decision event {ctx} → {decision_id}")
             else:
-                # ⛔ THE REQUEST IS NOT THE RECORD (measured, #15147 post-merge
-                # review P2-1). A decision is revised by writing a NEW event,
-                # never by editing the old one, so this run's `outcome` did NOT
-                # apply and saying it did would be a false report.
-                print(f"  ⚠ decision event {ctx} → {decision_id} REUSED: the "
-                      f"record keeps outcome {stored_outcome!r}; this run's "
-                      f"requested outcome {requested!r} is NOT applied "
-                      "(revise a decision by writing a NEW event)")
+                stored_selection = sorted(
+                    participation_roles(sdk, decision_id)["selected"])
+                if (requested_selection is None
+                        or set(requested_selection) == set(stored_selection)):
+                    print(f"  ✓ decision event {ctx} → {decision_id} (reused"
+                          + (f"; selected {stored_selection}"
+                             if stored_selection else "") + ")")
+                else:
+                    # ⛔ THE REQUEST IS NOT THE RECORD. This run reuses the
+                    # existing decision and does not rewrite its selection, so
+                    # the requested selection did NOT apply and saying it did
+                    # would be a false report.
+                    print(f"  ⚠ decision event {ctx} → {decision_id} REUSED: "
+                          "the record keeps selected "
+                          f"{stored_selection!r}; this run's requested "
+                          f"selection {sorted(requested_selection)!r} is NOT "
+                          "applied (revise a decision by writing a NEW event)")
         except Exception as e:
+            # ⛔ EVERY VALIDATION REFUSAL ON THIS PATH IS A `ValueError` — keyed
+            # on the TYPE, never on message text. This `except` used to swallow
+            # a refusal: the run printed a ⚠, exited 0, and filed NOTHING — a
+            # false PASS on the one record this script exists to file.
+            # Non-`ValueError` failures (a connection that went away) keep the
+            # soft path: a lost write there is recoverable by re-running.
+            if isinstance(e, ValueError):
+                print(f"  ✗ decision event {ctx}: {e}")
+                raise
             print(f"  ⚠ decision event {ctx}: {e}")
             decision_id = None
+            created = False
+
+    def _rollback_new_decision():
+        """Undo a freshly created Event when its menu/selection writes fail."""
+        if not created or not decision_id:
+            return
+        try:
+            sdk.delete_knowledge(decision_id)
+        except Exception as e:
+            print(f"  ⚠ could not roll back new decision event {decision_id}: {e}")
 
     if decision_id:
+        menu_linked = 0
         for pid, oid in option_ids.items():
             try:
                 # `_create_edge` is idempotent (MERGE), so a re-run re-asserts
                 # the same menu without minting twins. The SOURCE is the option
                 # and the TARGET is the decision event — `(entity)-[:consideredIn]
                 # ->(:Event)` — so the menu is label-agnostic by construction.
-                sdk._create_edge("consideredIn", oid, decision_id)
+                res = sdk._create_edge("consideredIn", oid, decision_id)
+                if (not isinstance(res, dict)
+                        or res.get("created") is not True):
+                    raise ValueError(
+                        f"Refused: menu edge {ctx} → {pid} was NOT created")
+                menu_linked += 1
+            except ValueError as e:
+                print(f"  ✗ menu {ctx} → {pid}: {e}")
+                _rollback_new_decision()
+                raise
             except Exception as e:
                 print(f"  ⚠ menu {ctx} → {pid}: {e}")
+                _rollback_new_decision()
+                raise
         if option_ids:
-            print(f"  ✓ menu: {len(option_ids)} option(s) linked to the decision")
+            if menu_linked == len(option_ids):
+                print(f"  ✓ menu: {menu_linked} option(s) linked to the decision")
+            else:
+                print(f"  ⚠ menu: {menu_linked} of {len(option_ids)} option(s) "
+                      "linked to the decision")
+        # Selection edges come AFTER the event and menu; only a freshly created
+        # decision gets them. A reused record keeps its stored selection.
+        if created and requested_selection is not None:
+            if requested_selection:
+                written = 0
+                for sel_id in requested_selection:
+                    try:
+                        picked = select_decision_option(
+                            sdk, decision_id, sel_id)
+                        res = picked.get("selection_result")
+                        if (not isinstance(res, dict)
+                                or res.get("created") is not True):
+                            raise ValueError(
+                                f"Refused: selection {sel_id!r} was NOT written "
+                                f"to decision {decision_id!r} (the selectedIn "
+                                "edge was not confirmed created)")
+                    except ValueError as e:
+                        print(f"  ✗ selection {ctx} → {sel_id}: {e}")
+                        _rollback_new_decision()
+                        raise
+                    except Exception as e:
+                        print(f"  ⚠ selection {ctx} → {sel_id}: {e}")
+                        _rollback_new_decision()
+                        raise
+                    written += 1
+                    concluded = res.get("concluded")
+                    if isinstance(concluded, dict):
+                        print(f"  ✓ selection concluded the decision at "
+                              f"{concluded.get('endedAt')}"
+                              + (f" ({concluded.get('basis')})"
+                                 if concluded.get("basis") else ""))
+                    added = res.get("added_to_menu")
+                    if isinstance(added, dict):
+                        print("  ✓ selection also added the menu edge for "
+                              f"{sel_id}")
+                    close = res.get("close_readings")
+                    if (isinstance(close, dict)
+                            and close.get("written") is None
+                            and close.get("error")):
+                        print(f"  ⚠ close readings {ctx}: {close['error']}")
+                print(f"  ✓ selection: {written} option(s) selected on the "
+                      "decision")
+            else:
+                print("  ✓ selection: none (zero selectedIn edges)")
+        if option_ids:
             # The roles are a READ, not a write (S4): show what the record now
             # DERIVES, so "which did we reject" is answerable from the run it
             # was asked about. Reported only when it can be read; a failure here
@@ -629,8 +827,10 @@ def main():
     p.add_argument("--context", "-c", type=str, default=None,
                    help="Domain context for the decision (default: 'decide')")
     p.add_argument("--decision", type=str, default=None,
-                   help='JSON decision-event props, e.g. \'{"outcome":"opt:a"}\'; '
-                        '"false" suppresses the decision-event write')
+                   help='JSON decision-event props, e.g. '
+                        '\'{"selected":"opt:a","status":"live"}\'; '
+                        '"false" suppresses the decision-event write '
+                        '(legacy "outcome" accepted as the selection)')
     p.add_argument("--edges", type=str, default=None,
                    help='JSON list of [source, op_type, target] tuples')
     p.add_argument("--truth-edges", type=str, default=None,
