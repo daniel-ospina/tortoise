@@ -255,11 +255,12 @@ def selected_count(graph, decision_id: object) -> int:
 def concluded_decisions(graph, *, limit: int = 50) -> list[dict]:
     """Every decision that SELECTED something — note §8.5's read.
 
-    "We decided something." Returns R iff ``endedAt`` is set **and** R carries at
-    least one ``selectedIn`` edge. A record that ended without choosing — called
-    off (``deprecated``) or replaced before concluding (``superseded``) — is
-    EXCLUDED, and the predicate keys on the edges, never on the word, because the
-    word cannot tell a concluded decision from an open one (both read ``live``).
+    "We decided something." Under ``docs/ONTOLOGY.md`` §4.5's 3-axis model
+    (extent, record status, selection), returns R iff ``endedAt`` is set **and**
+    R carries at least one ``selectedIn`` edge. A record that ended without
+    choosing — a standing decision that chose none, called off (``deprecated``),
+    or replaced before selecting (``superseded``) — is EXCLUDED, and the
+    predicate keys on the edges, never on the word.
     """
     if not isinstance(limit, int) or limit <= 0:
         return []
@@ -276,9 +277,11 @@ def concluded_decisions(graph, *, limit: int = 50) -> list[dict]:
 def finished_decisions(graph, *, limit: int = 50) -> list[dict]:
     """Every decision whose deliberation ENDED, selection or not.
 
-    Strictly wider than :func:`concluded_decisions`: this is the read that can
-    still answer *"what was called off?"*. It exists so a caller needing the
-    ended-without-selection population does not have to invert the concluded
-    predicate by hand (an inversion of a rule is a second spelling of it).
+    The extent axis (``endedAt`` set) alone, independent of record status and
+    selection — strictly wider than :func:`concluded_decisions`: this is the
+    read that can still answer *"what was called off?"*. It exists so a caller
+    needing the ended-without-selection population does not have to invert the
+    concluded predicate by hand (an inversion of a rule is a second spelling of
+    it).
     """
     return _decision_rows(graph, _FINISHED, limit)
