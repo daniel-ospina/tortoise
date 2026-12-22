@@ -258,7 +258,7 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # registry control plane — `_make_sdk(namespace="registry")._get_registry()`
     # is the same construction the endpoint under test uses, and the behaviour
     # being pinned (a same-owner retry resolving to the org the abandoned first
-    # attempt already committed, via ``org_by_name``) is the seed→resolution
+    # attempt already committed, via ``owned_org_replay_by_name``) is the seed→resolution
     # coupling itself. A test_* rename would exercise a DIFFERENT graph than the
     # code resolves, which is the one thing these tests must not do. Same
     # prod-coupled class as test_agent_signup / test_cohort_cost_cap.

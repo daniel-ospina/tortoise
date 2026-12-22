@@ -2220,17 +2220,6 @@ class FakeControlPlane:
         # teams upsert on id (exactly one row)
         team_rows = self.tables.setdefault("organizations", [])
         team = next((t for t in team_rows if t.get("id") == org_id), None)
-        # #2789: unique-name parity (migration 0011 `uq_teams_name`). The real
-        # RPC upserts ON CONFLICT (id) ONLY, so a name held by a DIFFERENT team
-        # raises a unique violation → PostgREST 409. Without this the fake made
-        # a real production failure (stranding a paying customer) invisible to
-        # tests; both create lanes key on the "HTTP 409" marker.
-        if team is None and any(
-                t.get("name") == org_name and t.get("id") != org_id
-                for t in team_rows):
-            raise RuntimeError(
-                'HTTP 409: duplicate key value violates unique constraint '
-                '"uq_teams_name"')
         if team is None:
             team = {"id": org_id, "name": org_name, "tier": p.get("p_tier", "free"),
                     "graph_name": p.get("p_graph_name", f"org_{org_id}"),

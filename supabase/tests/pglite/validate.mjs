@@ -961,19 +961,22 @@ for (const suite of suites) {
   console.log('✓ #10025 §2b: the migration\'s stranded-org WARNING fires for the stranded shape and stays silent otherwise');
 }
 
-// ── 0011 duplicate-name guard (PR #874 review P1) ──
-// The unique index must reject a second org with the same name (registry
-// sdk.org_create parity — two orgs sharing org_{name} would share a
-// FalkorDB namespace).
+// ── #16821 / #2779: duplicate display names are allowed across orgs ──
+// The global name unique index is gone: display names are free text and the
+// physical namespace is org_{opaque_id}. Two orgs with distinct ids/namespaces
+// must both insert cleanly even when their display name is identical.
 try {
   await db.exec(`INSERT INTO public.organizations (id, name, graph_name)
-                 VALUES ('dup-a', 'dup-name', 'org_dup-name');`);
+                 VALUES ('dup-a', 'Personal', 'org_dup-a');`);
   await db.exec(`INSERT INTO public.organizations (id, name, graph_name)
-                 VALUES ('dup-b', 'dup-name', 'org_dup-name');`);
-  console.error('✗ 0011: duplicate org name NOT rejected');
-  process.exit(1);
-} catch (e) {
-  console.log('✓ 0011: duplicate org name rejected (unique index active)');
+                 VALUES ('dup-b', 'Personal', 'org_dup-b');`);
+  const dupRows = await db.query(`SELECT count(*)::int AS n FROM public.organizations
+                                  WHERE id IN ('dup-a', 'dup-b') AND name = 'Personal'`);
+  if (dupRows.rows[0].n !== 2) {
+    console.error(`✗ #16821: same display name did not insert twice (rows: ${dupRows.rows[0].n})`);
+    process.exit(1);
+  }
+  console.log('✓ #16821: two orgs with the same display name insert cleanly');
 } finally {
   await db.exec(`DELETE FROM public.organizations WHERE id IN ('dup-a', 'dup-b');`);
 }
@@ -1000,7 +1003,7 @@ console.log('spot checks:', JSON.stringify(checks.rows[0]));
 
 const r = checks.rows[0];
 if (!(r.provision_team === 1 && r.update_user_team === 0 && r.reveal_api_key === 1
-      && r.identity_anchor_index === 1 && r.orgs_name_unique === 1
+      && r.identity_anchor_index === 1 && r.orgs_name_unique === 0
       && r.leftover_test_orgs === 0
       && r.leftover_test_memberships === 0
       && r.signup_tokens_org_unique === 1 && r.recover_team_key === 1

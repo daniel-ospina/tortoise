@@ -143,8 +143,8 @@ test('#2789: the third action reaches the session-scoped paid-new-org checkout',
     'the success-return effect must read ?new_org=<id>')
   assert.match(flat, /const newOrgName = params\.get\('new_org_name'\)/,
     'the success-return effect must read ?new_org_name=<name>')
-  assert.match(flat, /\.find\(\(t\) => t && \(t\.org_id === newOrgId \|\| \(newOrgName && t\.org_name === newOrgName\) \|\| \(newOrgNamePrefix && !knownOrgIds\.has\(t\.org_id\) && String\(t\.org_name \|\| ''\)\.startsWith\(newOrgNamePrefix\)\)\)\)/,
-    'the poll must match the id, the intended name, OR the collision-disambiguated name ("<name> <id>") — the pre-minted id is not the real id on the registry (selfhost) lane, and a name collision makes the webhook rename the org')
+  assert.match(flat, /\.find\(\(t\) => t && \(t\.org_id === newOrgId \|\| \(newOrgName && !knownOrgIds\.has\(t\.org_id\) && t\.org_name === newOrgName\) \|\| \(newOrgNamePrefix && !knownOrgIds\.has\(t\.org_id\) && String\(t\.org_name \|\| ''\)\.startsWith\(newOrgNamePrefix\)\)\)\)/,
+    'the poll must match the id OR (excluding orgs known at checkout start) the intended name OR the collision-disambiguated name ("<name> <id>") — the pre-minted id is not the real id on the registry (selfhost) lane, and buying a second org with an existing name must not match the old org')
   // …and the prefix must be TRUNCATED like the server does, or a 56–64 char
   // name can never match (the disambiguated name is `name[:55] + " " + id[:8]`).
   // #16812: the slicing helper lives in wizardFlow.js and is code-point safe

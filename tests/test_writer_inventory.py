@@ -826,20 +826,34 @@ class TestCreateTeam:
         rows = [k for k in fake.tables["api_keys"] if k["org_id"] == tid]
         assert rows == [], "create_team must not mint a dead api_keys row"
 
-    def test_duplicate_name_409(self, user_client):
+    def test_duplicate_display_name_allowed_across_tenants(self, user_client):
+        """#16821: two tenants may name their org the same thing; each gets
+        its own opaque id and graph namespace."""
         tc, fake, _ = user_client
-        fake.seed("organizations", [{"id": "t-acme", "name": "acme"}])
-        r = tc.post("/v1/organizations", json={"name": "acme"})
-        assert r.status_code == 409
+        app.dependency_overrides[get_current_user] = lambda: {
+            "user_id": _USER2, "email": "other@example.com"}
+        try:
+            r1 = tc.post("/v1/organizations", json={"name": "acme"})
+            assert r1.status_code == 200, r1.text
+            app.dependency_overrides[get_current_user] = lambda: {
+                "user_id": _USER1, "email": "owner@example.com"}
+            r2 = tc.post("/v1/organizations", json={"name": "acme"})
+        finally:
+            app.dependency_overrides[get_current_user] = lambda: {
+                "user_id": _USER1, "email": "owner@example.com"}
+        assert r2.status_code == 200, r2.text
+        assert r1.json()["org_id"] != r2.json()["org_id"]
+        assert r1.json()["graph_name"] != r2.json()["graph_name"]
+        names = [o["name"] for o in fake.tables["organizations"]]
+        assert names.count("acme") == 2
 
-    def test_duplicate_name_race_maps_rpc_409(self, user_client):
-        """0011 unique-index guard (review P1, PR #874): a concurrent
-        duplicate name surfaces as a PostgREST 409 from provision_team →
-        HTTP 409, NOT a 500 (the pre-check is a friendly fast-path; the
-        index is authoritative)."""
+    def test_rpc_409_is_not_misattributed_as_a_duplicate_name(self, user_client):
+        """#16821: display names are non-unique, so an unexpected 409 from
+        provision_team must not be reported as 'Organization name already
+        exists' — it is a generic creation failure."""
         tc, fake, _ = user_client
 
-        class _UniqueViolation(FakeControlPlane):
+        class _Conflict(FakeControlPlane):
             def __init__(self, base):
                 self._base = base
 
@@ -847,8 +861,7 @@ class TestCreateTeam:
                 if fn == "provision_team":
                     raise RuntimeError(
                         "Supabase control-plane RPC failed (provision_team): "
-                        "HTTP 409 (duplicate key value violates unique "
-                        "constraint uq_teams_name)")
+                        "HTTP 409 (duplicate key value violates unique constraint)")
                 return self._base.rpc(fn, body)
 
             def query(self, table, **kw):
@@ -856,12 +869,13 @@ class TestCreateTeam:
 
         import tortoise.supabase_control as sc
         old = sc.get_control_plane
-        sc.get_control_plane = lambda: _UniqueViolation(fake)
+        sc.get_control_plane = lambda: _Conflict(fake)
         try:
             r = tc.post("/v1/organizations", json={"name": "acme"})
         finally:
             sc.get_control_plane = old
-        assert r.status_code == 409, r.text
+        assert r.status_code == 500, r.text
+        assert "already exists" not in r.text.lower()
 
     def test_rate_limit_counts_owner_rows_only(self, user_client):
         """#743(b) parity (review P2, PR #874): the team-create rate limit

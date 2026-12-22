@@ -85,10 +85,14 @@ class TestTeamCRUD:
         ).result_set[0][0]
         assert verify_api_key(result1["api_key"], stored_hash) is True
 
-    def test_team_create_rejects_duplicate_name(self, sdk):
-        sdk._org_create("unique-name")
-        with pytest.raises(ControlPlaneError, match="already exists"):
-            sdk._org_create("unique-name")
+    def test_team_create_allows_duplicate_display_names(self, sdk):
+        # #16821: display names are free text and non-unique across orgs; each
+        # org has its own opaque id and physical graph namespace.
+        first = sdk._org_create("same-name")
+        second = sdk._org_create("same-name")
+        assert first["id"] != second["id"]
+        assert first["graph_name"] != second["graph_name"]
+        assert first["name"] == second["name"] == "same-name"
 
     def test_team_create_rejects_empty_name(self, sdk):
         with pytest.raises(ControlPlaneError, match="must not be empty"):

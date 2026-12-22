@@ -204,11 +204,14 @@ class TestTeamCreation:
         hex_part = key[3:]
         assert re.match(r'^[0-9a-f]{32}$', hex_part), f"Key hex part: {hex_part}"
 
-    def test_team_create_duplicate_rejected(self, sdk):
-        """Creating the same team name twice raises ValueError."""
-        sdk._org_create("unique-team")
-        with pytest.raises(ValueError, match="already exists"):
-            sdk._org_create("unique-team")
+    def test_team_create_duplicate_name_allowed(self, sdk):
+        """#16821: the same display name creates two orgs with distinct ids
+        and namespaces."""
+        first = sdk._org_create("unique-team")
+        second = sdk._org_create("unique-team")
+        assert first["id"] != second["id"]
+        assert first["graph_name"] != second["graph_name"]
+        assert first["name"] == second["name"] == "unique-team"
 
     def test_team_create_different_namespaces_independent(self, sdk):
         """Same team name in different namespaces is allowed."""
@@ -232,14 +235,18 @@ class TestTeamCreation:
         assert result["graph_name"] == f"org_{result['id']}"
         assert "mygraph" not in result["graph_name"]
 
-    def test_team_create_rollback_on_graph_failure(self, sdk):
-        """If graph creation fails, registry entry is rolled back."""
-        # Create first team normally
-        sdk._org_create("rollback-test")
+    def test_team_create_rollback_on_graph_failure(self, sdk, monkeypatch):
+        """If graph creation fails, the registry Team node is rolled back."""
+        def _boom(*_a, **_kw):
+            raise RuntimeError("graph create failed")
 
-        # Try creating with same name — should fail
-        with pytest.raises(ValueError, match="already exists"):
+        monkeypatch.setattr(sdk, "_graph_create", _boom)
+        with pytest.raises(RuntimeError, match="graph create failed"):
             sdk._org_create("rollback-test")
+        reg = sdk._get_registry()
+        count = reg.query(
+            "MATCH (t:Team {name:'rollback-test'}) RETURN count(t)")
+        assert count.result_set[0][0] == 0
 
 
 # ── Dev Mode Tests ──────────────────────────────────────────────────────────

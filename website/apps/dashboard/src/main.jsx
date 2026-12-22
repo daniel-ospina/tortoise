@@ -4582,7 +4582,7 @@ function claimIntentInFlight() {
             // #16812: code-point-safe prefix (mirrors `_new_org_collision_name`).
             const newOrgNamePrefix = orgNameCollisionPrefix(newOrgName)
             const match = (list || []).find((t) => t && (t.org_id === newOrgId
-              || (newOrgName && t.org_name === newOrgName)
+              || (newOrgName && !knownOrgIds.has(t.org_id) && t.org_name === newOrgName)
               // #2789 review P2: the prefix arm is a HEURISTIC, so it must only
               // consider orgs that did not exist when the poll started —
               // otherwise buying "Beta" while owning "Beta Corp" (or re-buying

@@ -39405,7 +39405,7 @@ async def create_org(body: dict, user: dict = Depends(get_current_user)):  # noq
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from None
 
-    # #1954: the 429/409/402 gates + provision are read-then-write — the
+    # #1954: the 429/replay/402 gates + provision are read-then-write — the
     # whole check+provision runs under the per-user lock so a concurrent
     # burst from a 0-free-org account cannot all read count==0 and mint
     # multiple free orgs (the count+provision must be atomic).
@@ -39639,7 +39639,7 @@ def _eager_provision_org_graph(cp, org_id: str, name: str, user_id: str,
 
 
 async def _create_org_supabase_lane(cp, name: str, user: dict) -> dict:
-    """#1954: the Supabase create_org lane — 429 → 409 → 402 gates + the
+    """#1954: the Supabase create_org lane — 429 → replay → 402 gates + the
     atomic provision_org write. MUST be called holding the caller's
     _org_create_lock (the gates are read-then-write; the lock is what makes
     a concurrent burst mint exactly one org)."""
@@ -39650,8 +39650,7 @@ async def _create_org_supabase_lane(cp, name: str, user: dict) -> dict:
     from tortoise.supabase_control import (
         active_membership_org_ids,
         membership_count_since,
-        org_by_name,
-        owned_org_replay,
+        owned_org_replay_by_name,
         provision_org,
     )
 
@@ -39674,31 +39673,24 @@ async def _create_org_supabase_lane(cp, name: str, user: dict) -> dict:
     if recent >= 3:
         raise HTTPException(status_code=429,
                             detail="Too many organizations created — try again later")
-    # Duplicate-name 409 (registry org_create raises ControlPlaneError
-    # 'already exists'; the 0011 unique index is the atomic guard — the
-    # pre-check is the friendly fast-path, the RPC 409 is authoritative).
-    # #7677: the wait-bound refusal advertises a retry, and the abandoned-but-
-    # running handler may ALREADY have committed this row — so a retry by the
-    # SAME owner resolves to the org that first attempt created instead of a
-    # 409 for the caller's own organization. Every other duplicate (different
-    # owner, non-owner member, non-active membership, soft-deleted org,
-    # pending_payment org) still 409s — see ``owned_org_replay``.
-    _dup_org = await _cp_offload(lambda: org_by_name(cp, name),
-                                 op="org_by_name", pool="org")
-    if _dup_org:
-        _replay = await _cp_offload(
-            lambda: owned_org_replay(cp, _dup_org["id"], user["user_id"]),
-            op="owned_org_replay", pool="org")
-        if _replay is None:
-            raise HTTPException(status_code=409, detail="Organization name already exists")
+    # #7677/#16821: display names are non-unique across tenants. The only
+    # idempotent-create replay is an org the caller actively owns, live, real,
+    # and named ``name`` — the abandoned-but-running handler may have committed
+    # the caller's own create after the wait-bound 504, and the retry resolves
+    # to it (200). Any other same-named org (another tenant's, a non-owner
+    # membership, soft-deleted, pending_payment) is NOT a replay and NOT a 409:
+    # it falls through to the allowance gate so the caller can create their own.
+    _replay = await _cp_offload(
+        lambda: owned_org_replay_by_name(cp, user["user_id"], name),
+        op="owned_org_replay_by_name", pool="org")
+    if _replay is not None:
         return {**_replay, "name": name}
     # #1877/#2789: per-person entitlement — one FREE ORGANIZATION, counted by
     # OWNERSHIP (role='owner'), not membership. Any active owned org without an
     # active paid subscription blocks creating another (the new org would
     # start Free → 2 free orgs). A collaborator on someone else's free org
-    # still passes. Order pinned: 429 → 409 → 402 (a free-capped user creating
-    # a duplicate name gets 409, not 402). STRUCTURED detail (#2789): the
-    # dashboard renders the three-option dialog from `code`.
+    # still passes. Order pinned: 429 → replay → 402. STRUCTURED detail
+    # (#2789): the dashboard renders the three-option dialog from `code`.
     # #2810: the check is the ONE shared chokepoint — never an inline copy.
     await _assert_free_org_allowance(user["user_id"], pool="org")
 
@@ -39884,27 +39876,21 @@ async def _create_org_supabase_lane(cp, name: str, user: dict) -> dict:
         if blocking_org_id is not None:
             raise HTTPException(status_code=402,  # noqa: B904
                                 detail=_one_free_org_detail(blocking_org_id))
-        # 0011 unique index: a concurrent duplicate name surfaces as
-        # PostgREST 409 → 409 (the ControlPlaneError mapping below is for
-        # the registry path).
-        if "HTTP 409" in str(e):
-            raise HTTPException(status_code=409,  # noqa: B904
-                                detail="Organization name already exists")
+        # #16821: display names are non-unique, so a rejected provision is not
+        # attributable to a duplicate name — surface the generic failure.
         raise HTTPException(status_code=500, detail="Organization creation failed")  # noqa: B904
     return {"org_id": org_id, "graph_name": graph_name,
             "tier": "free", "name": name}
 
 
 async def _create_org_registry_lane(sdk, name: str, user: dict) -> dict:
-    """#1954: the registry (selfhost) create_org lane — 429 → 409 → 402
+    """#1954: the registry (selfhost) create_org lane — 429 → replay → 402
     gates + sdk.org_create. MUST be called holding the caller's
     _org_create_lock. NOTE (documented): the registry lane may run
     MULTI-PROCESS (selfhost uvicorn workers) — the in-process lock narrows
     the window there but is not bulletproof; DB-level enforcement is the
     multi-process backstop (issue #1954 target, follow-up)."""
     from datetime import datetime, timedelta
-
-    from tortoise.exceptions import ControlPlaneError
 
     reg = sdk._get_registry()
     # Per-user org-creation rate limit (abuse posture) — not a tier block.
@@ -39920,52 +39906,39 @@ async def _create_org_registry_lane(sdk, name: str, user: dict) -> dict:
         raise HTTPException(status_code=429,
                             detail="Too many organizations created — try again later")
 
-    # #1877 ordering parity: the registry 409 currently surfaces only from
-    # org_create's exception handler — add a dup-name pre-check BEFORE the
-    # 402 so a free-capped user creating a duplicate name gets 409, not 402
-    # (pinned 429 → 409 → 402).
-    # #7677: the registry twin of the Supabase replay — the wait-bound retry
-    # by the SAME owner resolves to the org the abandoned first attempt
-    # created. Exactly one Team + an ACTIVE owner membership + a live,
-    # real org (``deleted_at`` unset and not ``pending_payment`` — parity
-    # with the Supabase lane's explicit guards); every other duplicate
-    # (different owner, non-owner or non-active membership, soft-deleted or
-    # pending_payment org) 409s.
-    dup_rows = reg.query(
-        "MATCH (t:Team {name:$name}) "
+    # #7677/#16821: the registry twin of the Supabase replay — only an org the
+    # caller actively owns, live, real, and named ``name`` resolves as the
+    # abandoned create's replay. Every other same-named org (another tenant's,
+    # non-owner or inactive membership, soft-deleted, pending_payment) is not a
+    # replay and not a 409; it falls through to the allowance gate.
+    replay_rows = reg.query(
+        "MATCH (m:Membership {user_id:$uid, role:'owner', status:'active'}) "
+        "WHERE m.org_id <> '' "
+        "MATCH (t:Team {id:m.org_id}) "
+        "WHERE t.name = $name "
         "RETURN t.id, t.graph_name, t.tier, t.deleted_at, "
-        "t.subscription_status",
-        params={"name": name},
+        "t.subscription_status, m.created_at "
+        "ORDER BY m.created_at",
+        params={"uid": user["user_id"], "name": name},
     ).result_set
-    if dup_rows:
-        _replay = None
-        if len(dup_rows) == 1:
-            (_dup_id, _dup_graph, _dup_tier, _dup_deleted,
-             _dup_sub) = dup_rows[0]
-            # #2789: a pending_payment org is not a real org (no graph, hidden
-            # from every surface) and the create lane never mints it — the
-            # same exclusion `_owned_free_org_ids` states. NULL-safe in Python
-            # (a Team with no subscription_status is NOT pending_payment), so
-            # a never-deleted legacy Team still replays.
-            _is_pending = _dup_sub is not None and _dup_sub == "pending_payment"
-            if _dup_deleted is None and not _is_pending:
-                _is_owner = reg.query(
-                    "MATCH (m:Membership {org_id:$oid, user_id:$uid}) "
-                    "WHERE m.status = 'active' AND m.role = 'owner' "
-                    "RETURN count(m) > 0",
-                    params={"oid": _dup_id, "uid": user["user_id"]},
-                ).result_set[0][0]
-                if _is_owner:
-                    _replay = {
-                        "org_id": _dup_id,
-                        # #16812: never derive a fallback namespace from user
-                        # display text; the opaque id is the namespace source.
-                        "graph_name": _dup_graph or f"org_{_dup_id}",
-                        "tier": _dup_tier or "free",
-                    }
-        if _replay is None:
-            raise HTTPException(status_code=409, detail="Organization name already exists")
-        return {**_replay, "name": name}
+    eligible: list[tuple[tuple[str, str], dict]] = []
+    for (_dup_id, _dup_graph, _dup_tier, _dup_deleted,
+         _dup_sub, _created) in replay_rows:
+        if _dup_deleted is not None:
+            continue
+        if _dup_sub == "pending_payment":
+            continue
+        eligible.append((
+            (str(_created or ""), str(_dup_id or "")),
+            {"org_id": _dup_id,
+             # #16812: never derive a fallback namespace from user display
+             # text; the opaque id is the namespace source.
+             "graph_name": _dup_graph or f"org_{_dup_id}",
+             "tier": _dup_tier or "free"},
+        ))
+    if eligible:
+        eligible.sort(key=lambda item: item[0])
+        return {**eligible[0][1], "name": name}
     # #1877/#2789: per-person entitlement — one FREE ORGANIZATION, counted by
     # OWNERSHIP (registry tier='free' proxy; selfhost has no subscription
     # model). STRUCTURED detail (#2789) — parity with the supabase lane.
@@ -39979,9 +39952,7 @@ async def _create_org_registry_lane(sdk, name: str, user: dict) -> dict:
         # never returned — a dead credential counted against max_api_keys.
         result = sdk._org_create(name, mint_key=False,
                                  owner_user_id=user["user_id"])
-    except Exception as e:
-        if isinstance(e, ControlPlaneError) and "already exists" in str(e):
-            raise HTTPException(status_code=409, detail="Organization name already exists")  # noqa: B904
+    except Exception:
         raise HTTPException(status_code=500, detail="Organization creation failed")  # noqa: B904
 
     # #1877 second-model P1: the owner Membership is created INSIDE
@@ -56092,7 +56063,7 @@ async def create_onboarding_org(body: dict,
     # mint a second org through the onboarding lane; paid users pass through
     # (the count helper excludes paid orgs) — the sanctioned org-B door
     # survives for subscribers. Order pinned: marker-409 (anti-re-entry) →
-    # count-402 → dup-name → mint, all under the per-user lock. The lane
+    # count-402 → mint, all under the per-user lock. The lane
     # re-checks the marker (belt) but never the count (single source: here).
     async with _org_create_lock(owner_user_id):
         onboarding_state = await _get_onboarding_state_off_loop(
@@ -56183,13 +56154,6 @@ async def _create_onboarding_org_lane(org: dict, name: str,
             if blocking_org_id is not None:
                 raise HTTPException(status_code=402,  # noqa: B904
                                     detail=_one_free_org_detail(blocking_org_id))
-            # 0011 unique index: a duplicate org name surfaces as a
-            # PostgREST 409 → 409 (registry sdk.org_create raises
-            # ControlPlaneError → 400; 409 is the closer contract — review
-            # P1, PR #874).
-            if "HTTP 409" in str(e):
-                raise HTTPException(status_code=409,  # noqa: B904
-                                    detail="Organization name already exists")
             ref = _error_ref()
             _logger.error(
                 "onboarding team create failed (control plane): org=%s ref=%s "
@@ -56223,24 +56187,9 @@ async def _create_onboarding_org_lane(org: dict, name: str,
         result = await _run_off_loop(
             _ONBOARDING_WRITE_EXECUTOR, _create_registry_sub_org)
     except Exception as e:
-        # The SAME duplicate-name contract as the Supabase lane above (409 is
-        # the closer status — the sibling registry route keeps a dedicated arm
-        # for exactly this). `ControlPlaneError` is OUR OWN type: every message
-        # it carries is built from our own strings (the duplicate name, the
-        # name-shape rules, `_membership_create`'s role / not-found / capacity
-        # text), never from a foreign exception's — which is exactly why the
-        # invite-accept arms elsewhere relay it. Here only the duplicate name is
-        # a reason the USER can act on; the rest report a registry fault they
-        # cannot, so those stay on the genericising path below with the `err_`
-        # reference rather than being promoted to a confidently-wrong 409.
-        # (`name` is validated against the same pattern before this lane is
-        # called, and the detail below is a constant string anyway, so nothing
-        # user- or server-supplied rides it.)
-        from tortoise.exceptions import ControlPlaneError
-
-        if isinstance(e, ControlPlaneError) and "already exists" in str(e):
-            raise HTTPException(status_code=409,
-                                detail="Organization name already exists") from e
+        # #16821: display names are non-unique, so a control-plane failure here
+        # is a registry fault (not a duplicate-name collision) — genericise it
+        # with the `err_` reference and keep the fault's own text server-side.
         ref = _error_ref()
         _logger.error(
             "onboarding team create failed (registry lane): org=%s ref=%s "
@@ -65278,17 +65227,14 @@ def _new_org_org_id() -> str:
 
 
 def _new_org_collision_name(org_name: str, org_id: str) -> str:
-    """#2789: the disambiguating name for a collision that happened AFTER
-    checkout — the pre-check cannot see the future (someone else took the name
-    between payment intent and webhook).
+    """#2789/#16821: defensive disambiguating name for a residual unique
+    conflict at webhook provisioning (display-name duplicates no longer
+    collide — #16821).
 
     #16812: ``org_name`` is validated by the shared free-text display-name
     rule in BOTH lanes (<= 64 Unicode code points, no control chars). The
     suffix is a space plus 8 id chars, and Python str slicing is by code point
-    so a non-BMP name never splits a surrogate. 8 id chars (32 bits) of
-    entropy keeps a *second* collision vanishingly unlikely; if one did happen
-    the raise surfaces as a 500 + ops log rather than silently stranding
-    money."""
+    so a non-BMP name never splits a surrogate."""
     suffix = str(org_id or "")[:8]
     return f"{org_name[: 63 - len(suffix)].rstrip()} {suffix}"
 
@@ -65303,8 +65249,8 @@ def _new_org_success_url(new_org_id: str, org_name: str = "") -> str:
 
     ``new_org_name`` is carried because the pre-minted id is NOT always the
     org's real id: on the registry (selfhost) lane ``org_create`` mints its
-    own, so the client matches the id OR the intended name (the name is the
-    one column the webhook only changes on a collision).
+    own, so the client matches the id OR the intended name (the returning tab
+    also excludes orgs that existed before the checkout).
     """
     base = os.environ.get("BILLING_SUCCESS_URL", _billing_default_success_url())
     sep = "&" if "?" in base else "?"
@@ -65316,13 +65262,12 @@ def _new_org_success_url(new_org_id: str, org_name: str = "") -> str:
 
 
 def _billing_checkout_new_org_sync(user: dict, name: str, price_id: str) -> dict:
-    """#2789 sync body: validate, pre-check the unique name, start Checkout.
+    """#2789 sync body: resolve the paid tier and start Checkout.
 
-    Order matters: the name is globally unique (0011) and the pre-check is the
-    ONLY place a collision can be caught before money moves — a collision at
-    webhook-provision time would leave a paying customer with no org. (The
-    webhook still has a deterministic disambiguating fallback for the
-    checkout→payment race the pre-check cannot see.)
+    #16821: display names are non-unique across organizations (and a tenant may
+    # buy a second org with the same display name as an existing one), so there
+    # is no global name pre-check. The webhook still carries a defensive
+    # collision fallback for any residual unique conflict at provision time.
 
     The entitlement is deliberately NOT consulted: the rules table says a user
     at the free cap may PURCHASE a second org ("requests a paid org → allowed"),
@@ -65334,11 +65279,6 @@ def _billing_checkout_new_org_sync(user: dict, name: str, price_id: str) -> dict
         PriceCatalog,
         StripeClient,
     )
-    from tortoise.supabase_control import (
-        get_control_plane,
-        is_supabase_enabled,
-        org_by_name,
-    )
     try:
         tier = PriceCatalog().tier_for_price(price_id)
     except BillingConfigError as e:
@@ -65349,15 +65289,6 @@ def _billing_checkout_new_org_sync(user: dict, name: str, price_id: str) -> dict
         raise HTTPException(
             status_code=400,
             detail=with_limit_contact("A paid plan is required to purchase a new organization"))
-    if is_supabase_enabled():
-        if org_by_name(get_control_plane(), name):
-            raise HTTPException(status_code=409, detail="Organization name already exists")
-    else:
-        _dup = _make_sdk(namespace="registry")._get_registry().query(
-            "MATCH (t:Team {name:$name}) RETURN count(t)", params={"name": name},
-        ).result_set[0][0]
-        if _dup:
-            raise HTTPException(status_code=409, detail="Organization name already exists")
 
     new_org_id = _new_org_org_id()
     try:
@@ -65688,11 +65619,9 @@ def _provision_new_org_from_checkout(sdk, org_id: str, meta: dict) -> str:
             except Exception as e:
                 if "HTTP 409" not in str(e):
                     raise
-                # A name taken between checkout and payment — the pre-check at
-                # checkout time cannot see the future. Deterministic suffix ⇒
-                # replay-safe; the org stays fully functional and ops gets a
-                # warning (the stale TeamMeta display name is accepted — the
-                # org row is the authority).
+                # #16821: duplicate display names no longer collide; keep a
+                # deterministic fallback for any residual unique conflict at
+                # provision time (replay-safe; the org row stays the authority).
                 params["p_org_name"] = _new_org_collision_name(org_name, org_id)
                 _logger.warning(
                     "webhook: org name %r was taken; provisioning as %r (team %s)",
