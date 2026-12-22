@@ -837,3 +837,74 @@ test('deleting a space discloses organization-wide impact and invalidates stale 
   expect(screen.queryByText(/Deleted docs content/)).toBeNull()
   expect(screen.queryByText('Scope enforced')).toBeNull()
 })
+
+test.each(['completed', 'delayed'])('deleting a space invalidates %s TestQuery results even when config refresh returns 503', async timing => {
+  let finishQuery
+  const delayedQuery = new Promise(resolve => { finishQuery = resolve })
+  let failRefresh = false
+  const spaces = [
+    ...config.spaces,
+    { scope_id: 'news', name: 'News', preset: 'org_open', is_public_queryable: true, item_count: 3 },
+  ]
+  const endpoints = [{ ...endpoint, allowed_scope_ids: ['docs', 'news'] }]
+  await mount((route, body, method) => {
+    if (route === 'config' && failRefresh) return Promise.reject(Object.assign(new Error('503'), { status: 503 }))
+    if (route === 'public-endpoints/product/test') {
+      return timing === 'completed'
+        ? Promise.resolve({ results: [{ text: 'Deleted docs content' }], count: 1, scope_enforced: true })
+        : delayedQuery
+    }
+    if (method === 'DELETE' && route.startsWith('spaces/docs')) {
+      failRefresh = true
+      return null
+    }
+    return undefined
+  }, {}, () => ({ ...config, spaces, public_endpoints: endpoints }))
+
+  change('Test Public Query', 'secret docs')
+  click('Run')
+  if (timing === 'completed') await screen.findByText(/Deleted docs content/)
+
+  click('Delete Public docs')
+  click('Confirm delete')
+  await screen.findByText('Public docs removed.')
+
+  if (timing === 'delayed') {
+    await act(async () => { finishQuery({ results: [{ text: 'Deleted docs content' }], count: 1, scope_enforced: true }) })
+  }
+  expect(screen.queryByText(/Deleted docs content/)).toBeNull()
+  expect(screen.queryByText('Scope enforced')).toBeNull()
+})
+
+test.each(['completed', 'delayed'])('revoking an endpoint invalidates %s TestQuery results even when config refresh returns 503', async timing => {
+  let finishQuery
+  const delayedQuery = new Promise(resolve => { finishQuery = resolve })
+  let failRefresh = false
+  await mount((route, body, method) => {
+    if (route === 'config' && failRefresh) return Promise.reject(Object.assign(new Error('503'), { status: 503 }))
+    if (route === 'public-endpoints/product/test') {
+      return timing === 'completed'
+        ? Promise.resolve({ results: [{ text: 'Revoked endpoint content' }], count: 1, scope_enforced: true })
+        : delayedQuery
+    }
+    if (method === 'DELETE' && route.startsWith(`public-endpoints/${endpoint.key_id}`)) {
+      failRefresh = true
+      return null
+    }
+    return undefined
+  }, {}, () => ({ ...config, public_endpoints: [endpoint] }))
+
+  change('Test Public Query', 'secret docs')
+  click('Run')
+  if (timing === 'completed') await screen.findByText(/Revoked endpoint content/)
+
+  click('Revoke product')
+  click('Confirm revoke')
+  await screen.findByText('product removed.')
+
+  if (timing === 'delayed') {
+    await act(async () => { finishQuery({ results: [{ text: 'Revoked endpoint content' }], count: 1, scope_enforced: true }) })
+  }
+  expect(screen.queryByText(/Revoked endpoint content/)).toBeNull()
+  expect(screen.queryByText('Scope enforced')).toBeNull()
+})

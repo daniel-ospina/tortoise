@@ -418,7 +418,7 @@ function TestQuery({ api, orgId, slug }) {
   </>
 }
 
-function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued }) {
+function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued, onEndpointRevoked }) {
   const safe = spaces.filter(isPublicPublishable)
   const active = endpoints.filter(ep => !ep.revoked_at)
   const [selected, setSelected] = useState([])
@@ -456,6 +456,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
         </div>
         <Remove name={ep.public_slug} path={`public-endpoints/${encodeURIComponent(ep.key_id)}`} mutate={mutate}
           onRemoved={() => {
+            onEndpointRevoked?.(ep.key_id)
             if (issued && ((issued.key_id && issued.key_id === ep.key_id) || issued.slug === ep.public_slug)) {
               setIssued(null)
             }
@@ -546,9 +547,11 @@ function GraphPermissions({
   const { data: config, error: failure, loading } = request
   const [lastConfig, setLastConfig] = useState(config)
   const [removedSpaceIds, setRemovedSpaceIds] = useState(() => new Set())
+  const [revokedEndpointKeyIds, setRevokedEndpointKeyIds] = useState(() => new Set())
   if (config !== lastConfig) {
     setLastConfig(config)
     if (removedSpaceIds.size) setRemovedSpaceIds(new Set())
+    if (revokedEndpointKeyIds.size) setRevokedEndpointKeyIds(new Set())
   }
   const wrongOrg = isWrongOrg(orgId, config)
   const reportUntagged = useEffectEvent(count => recordUntagged(graphId, count))
@@ -618,6 +621,17 @@ function GraphPermissions({
 
   const spaces = (config?.spaces ?? []).filter(s => !removedSpaceIds.has(s.scope_id))
   const markSpaceDeleted = scopeId => setRemovedSpaceIds(prev => new Set(prev).add(scopeId))
+  const markEndpointRevoked = keyId => setRevokedEndpointKeyIds(prev => new Set(prev).add(keyId))
+  const visibleEndpoints = (config?.public_endpoints ?? [])
+    .filter(ep => !revokedEndpointKeyIds.has(ep.key_id))
+    .reduce((acc, ep) => {
+      if (!removedSpaceIds.size) { acc.push(ep); return acc }
+      const original = ep.allowed_scope_ids || []
+      const remaining = original.filter(id => !removedSpaceIds.has(id))
+      if (original.length > 0 && remaining.length === 0 && !ep.revoked_at) return acc
+      acc.push(remaining.length === original.length ? ep : { ...ep, allowed_scope_ids: remaining })
+      return acc
+    }, [])
   return <section className="settings-home permissions" aria-labelledby="permissions-heading">
     <h3 id="permissions-heading">Permissions</h3>
     <ReadStatus {...request} />
@@ -657,7 +671,8 @@ function GraphPermissions({
             <Spaces spaces={spaces} graphName={graphName} mutate={mutate} setIssued={setIssued} onSpaceDeleted={markSpaceDeleted} />
             <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
             <Grants spaces={spaces} grants={config.grants ?? []} members={members} mutate={mutate} />
-            <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }} endpoints={config.public_endpoints ?? []} />
+            <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }}
+              endpoints={visibleEndpoints} onEndpointRevoked={markEndpointRevoked} />
           </fieldset>
           <fieldset disabled={busy || !!failure} className="perm-controls">
             <Disclosure title={`Quarantine · ${config.pending_quarantine_count} pending writes`}>
