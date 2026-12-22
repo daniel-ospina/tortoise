@@ -541,3 +541,164 @@ def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, t
         assert product_props[0][0] == "product-strategy:product"
     finally:
         sdk.close()
+
+
+def _model_with(entities: list[dict], points: list[dict] | None = None):
+    class _Model:
+        document_mode = True
+        provider = "mock"
+        last_prompt_tokens = 0
+        last_completion_tokens = 0
+
+        def complete(self, *, system, user, max_tokens=None):
+            self.last_prompt_tokens = max(1, (len(system) + len(user)) // 4)
+            self.last_completion_tokens = 1
+            return json.dumps({
+                "entities": entities,
+                "events": [],
+                "points": points or [],
+                "operators": [],
+                "relations": [],
+                "chain_notes": [],
+                "link_before_create": [],
+            })
+
+    return _Model
+
+
+def test_owner_boundary_keeps_host_team_with_role_and_drops_customers(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    model = _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A workspace product"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team member"},
+        {"name": "Bob Smith", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer quote author"},
+        {"name": "Globex", "kind": "core:organization",
+         "lifecycle": "created", "note": "A named customer"},
+    ])
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", model)
+    homepage = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <nav><a href="/team">Team</a></nav>
+    <p>Acme Tools helps operations teams fix Slow handoffs.</p>
+    <p>"Great tool." &mdash; Bob Smith, Head of Ops at Globex</p>
+    </body></html>"""
+    team = b"""<!doctype html><html><head><title>Team - Acme Tools</title></head><body>
+    <p>Jane Doe, Head of Product</p>
+    </body></html>"""
+    routes = {
+        ("example.com", "/"): (200, {"content-type": "text/html"}, homepage),
+        ("example.com", "/team"): (200, {"content-type": "text/html"}, team),
+    }
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "boundary.db"),
+        event_log_path=str(tmp_path / "boundary.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=2,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert "Jane Doe" in people
+        assert "Bob Smith" not in people
+        orgs = [
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['organization', 'core:organization'] "
+                "RETURN s.name"
+            ).result_set
+        ]
+        assert "Globex" not in orgs
+        assert len(orgs) == 1
+        member = g.ro_query(
+            "MATCH (p:Subject {name: 'Jane Doe'})-[:memberOf]->(o:Subject) "
+            "RETURN o.subjectKind"
+        ).result_set
+        assert [row[0] for row in member] == ["organization"]
+        roles = g.ro_query(
+            "MATCH (p:Subject {name: 'Jane Doe'})-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+            "RETURN r.name"
+        ).result_set
+        assert [row[0] for row in roles] == ["Head of Product"]
+    finally:
+        sdk.close()
+
+
+def test_canonical_product_prefers_extracted_product_and_prunes_orphans(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    model = _model_with(
+        [
+            {"name": "Acme Tools", "kind": "product-strategy:product",
+             "lifecycle": "created", "note": "Product"},
+            {"name": "Beta Addon", "kind": "product-strategy:product",
+             "lifecycle": "created", "note": "Pricing tier noise"},
+        ],
+        points=[],
+    )
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", model)
+    html = b"""<!doctype html><html><head><title>Home - Acme</title></head><body>
+    <p>Acme Tools helps operations teams fix Slow handoffs.</p></body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "product.db"),
+        event_log_path=str(tmp_path / "product.jsonl"),
+    )
+    try:
+        result = seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes),
+        )
+        g = sdk._get_proj().g
+        names = [
+            row[0]
+            for row in g.ro_query(
+                "MATCH (n:Object {objectKind: 'product-strategy:product'}) RETURN n.name"
+            ).result_set
+        ]
+        assert names == ["Acme Tools"]
+        assert result["proposals"]["product"]["name"] == "Acme Tools"
+        assert result["anchors"]["organization"]["name"] == "Acme"
+    finally:
+        sdk.close()
+
+
+def test_email_match_never_adopts_a_person_with_a_different_user_id(tmp_path):
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "ident-email.db"),
+        event_log_path=str(tmp_path / "ident-email.jsonl"),
+    )
+    try:
+        other = sdk.create_entity(
+            "subject", "Jean Other", subjectKind="naturalPerson",
+            user_id="user-other", email="jean@example.com",
+        )["node"]
+        anchors = seed._ensure_identity_anchors(
+            sdk,
+            homepage_url="https://example.com/",
+            homepage_title="Acme",
+            org_id="org-1",
+            user_name="Jean Attempt",
+            person_email="jean@example.com",
+            snapshot=seed._graph_snapshot(sdk),
+        )
+        assert anchors["person"] is not None
+        assert anchors["person"]["id"] != other["id"]
+        g = sdk._get_proj().g
+        linked = g.ro_query(
+            "MATCH (p:Subject {id: $pid})-[:memberOf]->(:Subject) RETURN count(*)",
+            params={"pid": other["id"]},
+        ).result_set
+        assert int(linked[0][0]) == 0
+    finally:
+        sdk.close()

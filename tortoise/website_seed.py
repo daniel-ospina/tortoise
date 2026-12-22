@@ -542,6 +542,115 @@ _AUTO_EXCLUDED_ENTITY_TOKENS = frozenset({
     "account", "market", "persona", "audience", "icp",
 })
 
+# Owner decision (#17067, 22 Dec): initial website onboarding includes people
+# with host-team evidence (linking a stated role) but never auto-extracts
+# customers, named customer organizations, or testimonial authors.
+_TEAM_PAGE_SEGMENTS = frozenset({
+    "team", "our-team", "about", "about-us", "company", "leadership",
+    "people", "founders", "management", "who-we-are", "our-story", "story",
+})
+_GENERIC_TITLE_WORDS = frozenset({
+    "home", "welcome", "index", "homepage", "untitled", "page",
+})
+_CUSTOMER_CONTEXT_RE = re.compile(
+    r"\b(customer|client|testimonial|review|case[\s-]+study|partner[\s-]+story)\b",
+    re.IGNORECASE,
+)
+_ROLE_TITLE_RE = re.compile(
+    r"\b(?:co[\s-]?founder|founder|ceo|cto|coo|cfo|cpo|cmo|"
+    r"chief\s+[a-z][a-z ]{1,30}?\s+officer|"
+    r"(?:head|director|vp|vice\s+president|lead)\s+of\s+[a-z][a-z &/-]{1,30}|"
+    r"(?:vice\s+president|vp)\s+[a-z][a-z &/-]{1,30}|"
+    r"(?:senior\s+|staff\s+|lead\s+)?(?:product|engineering|design|marketing|"
+    r"sales|operations|growth|people|finance|legal)\s+(?:manager|lead|director))\b",
+    re.IGNORECASE,
+)
+
+
+def _name_key(text: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+
+
+def _is_team_page(url: str) -> bool:
+    try:
+        path = urlsplit(url).path or "/"
+    except ValueError:
+        return False
+    segments = [seg for seg in re.split(r"/+", path.lower()) if seg]
+    return any(
+        seg in _TEAM_PAGE_SEGMENTS
+        or any(part in _TEAM_PAGE_SEGMENTS for part in re.split(r"[-_]", seg))
+        for seg in segments
+    )
+
+
+def _host_tokens(*values: str | None) -> set[str]:
+    ignored = {"the", "and", "www", "com", "net", "org", "inc", "llc", "ltd", "co"}
+    tokens: set[str] = set()
+    for value in values:
+        for tok in re.split(r"[^a-z0-9]+", str(value or "").lower()):
+            if len(tok) >= 3 and tok not in ignored:
+                tokens.add(tok)
+    return tokens
+
+
+def _role_and_affiliation(
+    line: str, person_name: str, host_tokens: set[str]
+) -> tuple[str, bool]:
+    """Return (stated role, customer_context) for one line naming a person."""
+    low = line.lower()
+    pos = low.find(person_name.lower())
+    if pos < 0:
+        return "", False
+    before = line[:pos].rstrip()
+    after = line[pos + len(person_name):].strip(" \t,|:;\u2013\u2014-")
+    customer = bool(_CUSTOMER_CONTEXT_RE.search(line))
+    # A byline dash right before the name is a testimonial attribution.
+    if before.endswith(("\u2014", "\u2013", "-")) and not before.strip("\u2014\u2013- \t"):
+        customer = True
+    role = ""
+    if after:
+        candidate = re.split(r"[.;|(]|\s+(?:at|@)\s+", after, maxsplit=1)[0]
+        candidate = candidate.strip(" \t,\u2013\u2014-")
+        if candidate and len(candidate.split()) <= 6 and _ROLE_TITLE_RE.search(candidate):
+            role = candidate[:80]
+    aff = re.search(r"\bat\s+([A-Za-z0-9][\w.&'\- ]{1,40})", after)
+    if aff:
+        company = _name_key(aff.group(1))
+        if company and not any(
+            tok and (tok in company or company in tok) for tok in host_tokens
+        ):
+            customer = True
+    if not role:
+        match = _ROLE_TITLE_RE.search(line)
+        if match and match.start() < pos:
+            role = match.group(0).strip()[:80]
+    return role, customer
+
+
+def _host_team_evidence(
+    page_entries: list[dict[str, Any]], person_name: str, host_tokens: set[str]
+) -> tuple[bool, str, str]:
+    """Find independent host-team evidence: returns (found, role, page_url)."""
+    name = str(person_name or "").strip()
+    if not name:
+        return False, "", ""
+    pattern = re.compile(r"\b" + re.escape(name) + r"\b", re.IGNORECASE)
+    for entry in page_entries:
+        text = str(entry.get("text") or "")
+        if not pattern.search(text):
+            continue
+        page_url = str(entry.get("page_url") or "")
+        team_page = _is_team_page(page_url)
+        for line in text.splitlines():
+            if not pattern.search(line):
+                continue
+            role, customer = _role_and_affiliation(line, name, host_tokens)
+            if customer:
+                continue
+            if team_page or role:
+                return True, role, page_url
+    return False, "", ""
 
 def classify_entity_bucket(kind: str | None) -> str:
     """Map an entity kind to a calm Spine preview bucket using exact tokens."""
@@ -591,6 +700,34 @@ def _read_rows(sdk: Any, cypher: str, params: dict[str, Any] | None = None) -> l
     )
 
 
+def _graph_snapshot(sdk: Any) -> dict[str, Any]:
+    """One read of entities and point ids for anchor and pruning lookups."""
+    try:
+        rows = _read_rows(
+            sdk,
+            "MATCH (n) WHERE n:Object OR n:Subject OR n:Point "
+            "RETURN labels(n), coalesce(n.id, n.eventId), properties(n)",
+        )
+    except Exception:
+        return {"ok": False, "entities": {}, "points": set()}
+    entities: dict[str, tuple[list[str], dict[str, Any]]] = {}
+    points: set[str] = set()
+    for labels, eid, props in rows:
+        if not eid:
+            continue
+        labels = [str(label) for label in (labels or ())]
+        if "Point" in labels:
+            points.add(str(eid))
+        else:
+            entities[str(eid)] = (labels, dict(props or {}))
+    return {"ok": True, "entities": entities, "points": points}
+
+
+def _seed_snapshot(sdk: Any) -> dict[str, Any] | None:
+    snapshot = _graph_snapshot(sdk)
+    return snapshot if snapshot.get("ok") else None
+
+
 def _site_origin(url: str) -> str:
     try:
         parts = urlsplit(url)
@@ -628,23 +765,31 @@ def _clean_site_title(title: str | None, hostname: str) -> str:
     text = re.sub(r"\s+", " ", str(title or "")).strip()
     if not text:
         return hostname
-    for sep in (" | ", " — ", " - "):
-        if sep in text:
-            head = text.split(sep, 1)[0].strip()
-            if len(head) >= 2:
-                text = head
-                break
+    parts = re.split(r"\s+[|\u2014\u2013-]\s+", text)
+    if len(parts) > 1:
+        host_label = _name_key((hostname or "").split(".")[0])
+        chosen = ""
+        if host_label:
+            for part in parts:
+                if host_label in _name_key(part):
+                    chosen = part.strip()
+                    break
+        if not chosen:
+            for part in parts:
+                if part.strip() and part.strip().lower() not in _GENERIC_TITLE_WORDS:
+                    chosen = part.strip()
+                    break
+        if chosen and len(chosen) >= 2:
+            text = chosen
     return text[:200]
 
 
-def _subject_rows(sdk: Any) -> list[tuple[str, dict[str, Any]]]:
-    rows = _read_rows(
-        sdk,
-        "MATCH (s:Subject) RETURN coalesce(s.id, s.eventId), properties(s)",
-    )
+def _subject_rows(
+    snapshot: dict[str, Any] | None,
+) -> list[tuple[str, dict[str, Any]]]:
     out: list[tuple[str, dict[str, Any]]] = []
-    for eid, props in rows:
-        if eid:
+    for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
+        if "Subject" in labels:
             out.append((str(eid), dict(props or {})))
     return out
 
@@ -695,16 +840,18 @@ def _ensure_identity_anchors(
     user_name: str | None = None,
     user_id: str | None = None,
     person_email: str | None = None,
+    snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Seed/reuse the deterministic Organization, person, and website anchors."""
     hostname = _site_hostname(homepage_url)
-    subjects = _subject_rows(sdk)
+    subjects = _subject_rows(snapshot)
 
     orgs = [
         (eid, props)
         for eid, props in subjects
         if _normalize_kind_token(props.get("subjectKind") or props.get("kind"))
         == "organization"
+        and (props.get("org_id") or props.get("websiteSeedAnchor"))
     ]
     if org_id:
         matching = [pair for pair in orgs if pair[1].get("org_id") == org_id]
@@ -723,6 +870,7 @@ def _ensure_identity_anchors(
         props: dict[str, Any] = {}
         if org_id:
             props["org_id"] = org_id
+        props["websiteSeedAnchor"] = "organization"
         safe_name = _free_entity_name(
             sdk, name, suffix="Organization", layer="Subject"
         )
@@ -738,6 +886,11 @@ def _ensure_identity_anchors(
         for eid, props in subjects
         if _normalize_kind_token(props.get("subjectKind") or props.get("kind"))
         == "naturalperson"
+        and (
+            props.get("user_id")
+            or props.get("email")
+            or props.get("websiteSeedAnchor")
+        )
     ]
     actor_id = None
     try:
@@ -776,6 +929,7 @@ def _ensure_identity_anchors(
             props["user_id"] = user_id
         if person_email:
             props["email"] = person_email
+        props["websiteSeedAnchor"] = "naturalPerson"
         safe_name = _free_entity_name(
             sdk, str(user_name).strip(), suffix="Person", layer="Subject"
         )
@@ -825,16 +979,13 @@ def _ensure_website_channel(
     org_id: str,
     source_urls: list[str],
     warnings: list[str],
+    snapshot: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     origin = _site_origin(homepage_url) or homepage_url
     hostname = _site_hostname(homepage_url)
-    rows = _read_rows(
-        sdk,
-        "MATCH (o:Object) RETURN coalesce(o.id, o.eventId), properties(o)",
-    )
     existing = None
-    for eid, props in rows:
-        if not eid:
+    for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
+        if "Object" not in labels:
             continue
         props = dict(props or {})
         kind = str(props.get("objectKind") or "")
@@ -940,8 +1091,29 @@ def _propose_value_proposition(
     return {"text": best[:240], "quote": best}
 
 
-def _canonical_product_name(site_title: str, homepage_url: str) -> str:
-    return _clean_site_title(site_title, _site_hostname(homepage_url)) or homepage_url
+def _canonical_product_name(
+    site_title: str,
+    homepage_url: str,
+    products_found: list[tuple[str, str]] | None = None,
+) -> str:
+    brand = _clean_site_title(site_title, _site_hostname(homepage_url)) or homepage_url
+    if not products_found:
+        return brand
+    brand_key = _name_key(brand)
+    host_key = _name_key(_site_hostname(homepage_url).split(".")[0])
+    counts: dict[str, list[Any]] = {}
+    for _eid, name in products_found:
+        key = _name_key(name)
+        if not key:
+            continue
+        entry = counts.setdefault(key, [0, name])
+        entry[0] += 1
+    if not counts:
+        return brand
+    for key, (_count, name) in counts.items():
+        if key in (brand_key, host_key) or brand_key in key or key in brand_key:
+            return name
+    return max(counts.values(), key=lambda item: item[0])[1]
 
 
 def _delete_entity_quietly(sdk: Any, entity_id: str) -> None:
@@ -950,19 +1122,77 @@ def _delete_entity_quietly(sdk: Any, entity_id: str) -> None:
 
 
 def _entity_kind_snapshot(sdk: Any) -> dict[str, dict[str, Any]] | None:
+    snapshot = _seed_snapshot(sdk)
+    if snapshot is None:
+        return None
+    return {
+        eid: dict(props or {})
+        for eid, (_labels, props) in (snapshot.get("entities") or {}).items()
+    }
+
+
+def _delete_new_points_about(
+    sdk: Any, entity_ids: set[str], point_ids: set[str]
+) -> None:
+    if not entity_ids or not point_ids:
+        return
     try:
         rows = _read_rows(
             sdk,
-            "MATCH (n) WHERE (n:Object OR n:Subject) "
-            "RETURN coalesce(n.id, n.eventId), properties(n)",
+            "MATCH (p:Point)-[:aboutObject|aboutSubject]->(n) "
+            "WHERE coalesce(p.id, p.eventId) IN $pids "
+            "AND coalesce(n.id, n.eventId) IN $nids "
+            "RETURN DISTINCT coalesce(p.id, p.eventId)",
+            {"pids": sorted(point_ids), "nids": sorted(entity_ids)},
         )
     except Exception:
-        return None
-    found: dict[str, dict[str, Any]] = {}
-    for eid, props in rows:
-        if eid:
-            found[str(eid)] = dict(props or {})
-    return found
+        return
+    for row in rows:
+        if row and row[0]:
+            _delete_entity_quietly(sdk, str(row[0]))
+
+
+def _link_team_member(
+    sdk: Any, *, person_id: str, org_id: str, role: str, page_url: str
+) -> None:
+    if not person_id:
+        return
+    if org_id:
+        try:
+            existing = _read_rows(
+                sdk,
+                "MATCH (p:Subject)-[r:memberOf]->(o:Subject) "
+                "WHERE coalesce(p.id, p.eventId) = $pid "
+                "AND coalesce(o.id, o.eventId) = $oid RETURN count(r)",
+                {"pid": person_id, "oid": org_id},
+            )
+            if not (existing and int(existing[0][0] or 0) > 0):
+                sdk.link_entities("memberOf", person_id, org_id)
+        except Exception:
+            pass
+    role = str(role or "").strip()
+    if not role:
+        return
+    try:
+        existing_roles = _read_rows(
+            sdk,
+            "MATCH (p:Subject)-[:holdsRole]->(r:Subject) "
+            "WHERE coalesce(p.id, p.eventId) = $pid RETURN r.name",
+            {"pid": person_id},
+        )
+    except Exception:
+        existing_roles = []
+    held = {str(row[0] or "").strip().lower() for row in existing_roles if row}
+    if role.lower() in held:
+        return
+    with suppress(Exception):
+        sdk.create_entity(
+            "subject",
+            role,
+            subjectKind="role",
+            roleHolder=person_id,
+            source={"url": page_url, "sourceKind": "website"},
+        )
 
 
 def _restore_overwritten_kinds(
@@ -1045,13 +1275,10 @@ def _ensure_value_proposition_proposal(
     product_id: str,
     origin: str,
     allow_new_proposal: bool = True,
+    snapshot: dict[str, Any] | None = None,
 ) -> dict[str, str] | None:
-    rows = _read_rows(
-        sdk,
-        "MATCH (o:Object) RETURN coalesce(o.id, o.eventId), properties(o)",
-    )
-    for eid, props in rows:
-        if not eid:
+    for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
+        if "Object" not in labels:
             continue
         props = dict(props or {})
         if str(props.get("objectKind") or "").lower() != VALUE_PROPOSITION_KIND.lower():
@@ -1343,6 +1570,7 @@ def ingest_crawled_pages(
     written_pages = 0
     admit = _admitter(visibility)
     page_entries: list[dict[str, Any]] = []
+    before_snapshot = _seed_snapshot(sdk)
     preexisting_snapshot = _entity_kind_snapshot(sdk)
     preexisting_entity_ids = (
         set(preexisting_snapshot) if preexisting_snapshot is not None else None
@@ -1409,8 +1637,8 @@ def ingest_crawled_pages(
                 "Saved a page from your website, but could not map all of its details yet."
             )
         # Durable provenance: read ONLY entities linked to THIS page's :Source
-        # via the journaled ingest_knowledge pipeline (zero whole-graph scans,
-        # zero unjournaled direct graph edges, zero race with other sessions).
+        # via the journaled ingest_knowledge pipeline (zero unjournaled direct
+        # graph edges, zero race with other sessions).
         try:
             rows = _entity_rows_for_source(sdk, source_url)
         except Exception:
@@ -1435,6 +1663,30 @@ def ingest_crawled_pages(
         with suppress(Exception):
             entry["rows"] = _entity_rows_for_source(sdk, entry["source_url"])
 
+    snapshot = _seed_snapshot(sdk) or {
+        "ok": False,
+        "entities": {},
+        "points": set(),
+    }
+    new_point_ids: set[str] = set()
+    if before_snapshot is not None and snapshot.get("ok"):
+        new_entities = {
+            eid: pair
+            for eid, pair in snapshot["entities"].items()
+            if eid not in before_snapshot["entities"]
+        }
+        new_point_ids = set(snapshot.get("points") or ()) - set(
+            before_snapshot.get("points") or ()
+        )
+        if new_entities:
+            attached = {
+                eid for entry in page_entries for eid in (entry.get("rows") or {})
+            }
+            orphan_rows = {
+                eid: pair for eid, pair in new_entities.items() if eid not in attached
+            }
+            if orphan_rows and page_entries:
+                page_entries[-1].setdefault("rows", {}).update(orphan_rows)
     primary_entry = next(
         (
             entry
@@ -1457,22 +1709,30 @@ def ingest_crawled_pages(
         user_name=user_name,
         user_id=user_id,
         person_email=person_email,
+        snapshot=snapshot,
     )
     org_info = anchors["organization"]
+    org_anchor_id = str(org_info.get("id") or "")
+    person_anchor_id = str((anchors.get("person") or {}).get("id") or "")
     website_info = _ensure_website_channel(
         sdk,
         homepage_url=primary_url,
         site_title=primary_title,
-        org_id=str(org_info.get("id") or ""),
+        org_id=org_anchor_id,
         source_urls=[str(entry["source_url"]) for entry in page_entries],
         warnings=warnings,
+        snapshot=snapshot,
     )
     anchors["website"] = website_info
     site_title = str(website_info.get("site_title") or primary_title or "")
-    product_name = _canonical_product_name(site_title, primary_url)
+    host_tokens = _host_tokens(
+        org_info.get("name"), site_title, _site_hostname(primary_url), primary_title
+    )
 
     entity_rows: list[tuple[str, list[str], dict[str, Any], str]] = []
     products_found: list[tuple[str, str]] = []
+    excluded_new_ids: set[str] = set()
+    team_members: dict[str, dict[str, str]] = {}
     for entry in page_entries:
         for eid, (labels, props) in (entry.get("rows") or {}).items():
             if not eid:
@@ -1483,18 +1743,41 @@ def ingest_crawled_pages(
                 or (labels[0] if labels else "")
             )
             token = _normalize_kind_token(kind)
+            is_new = (
+                preexisting_entity_ids is not None
+                and str(eid) not in preexisting_entity_ids
+            )
             if token in _AUTO_EXCLUDED_ENTITY_TOKENS:
-                if (
-                    preexisting_entity_ids is not None
-                    and str(eid) not in preexisting_entity_ids
-                ):
+                if is_new:
                     _delete_entity_quietly(sdk, str(eid))
+                    excluded_new_ids.add(str(eid))
                 continue
             if token == "valueproposition":
-                is_new = preexisting_entity_ids is not None and str(eid) not in preexisting_entity_ids
                 if is_new and str(props.get("proposedBy") or "") != "website_seed":
                     _delete_entity_quietly(sdk, str(eid))
+                    excluded_new_ids.add(str(eid))
                 continue
+            if token == "organization" and str(eid) != org_anchor_id:
+                # Named customer/partner organizations are not auto-extracted.
+                if is_new:
+                    _delete_entity_quietly(sdk, str(eid))
+                    excluded_new_ids.add(str(eid))
+                continue
+            if token == "naturalperson" and str(eid) != person_anchor_id:
+                name = _entity_name(props, str(eid))
+                found, role, role_page_url = _host_team_evidence(
+                    page_entries, name, host_tokens
+                )
+                if not found:
+                    # Customer titles and testimonial authors are not host team.
+                    if is_new:
+                        _delete_entity_quietly(sdk, str(eid))
+                        excluded_new_ids.add(str(eid))
+                    continue
+                team_members[str(eid)] = {
+                    "role": role,
+                    "page_url": role_page_url or str(entry["page_url"]),
+                }
             if str(eid) == str(website_info.get("id") or ""):
                 continue
             if token == "product":
@@ -1503,14 +1786,26 @@ def ingest_crawled_pages(
                 (str(eid), list(labels or ()), dict(props or {}), str(entry["source_url"]))
             )
 
+    if excluded_new_ids and new_point_ids:
+        _delete_new_points_about(sdk, excluded_new_ids, new_point_ids)
+
+    product_name = _canonical_product_name(site_title, primary_url, products_found)
     canonical_product_id = _ensure_canonical_product(
         sdk,
         homepage_url=primary_url,
         product_name=product_name,
-        org_id=str(org_info.get("id") or ""),
+        org_id=org_anchor_id,
         products_found=products_found,
         preexisting_ids=preexisting_entity_ids,
     )
+    for pid, info in team_members.items():
+        _link_team_member(
+            sdk,
+            person_id=pid,
+            org_id=org_anchor_id,
+            role=str(info.get("role") or ""),
+            page_url=str(info.get("page_url") or primary_url),
+        )
     if not any(eid == canonical_product_id for eid, *_ in entity_rows):
         entity_rows.insert(
             0,
@@ -1539,6 +1834,7 @@ def ingest_crawled_pages(
         product_id=canonical_product_id,
         origin=origin,
         allow_new_proposal=allow_new_proposal,
+        snapshot=snapshot,
     )
     vp_id = str((value_proposition or {}).get("id") or "")
 
