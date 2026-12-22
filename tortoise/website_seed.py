@@ -805,9 +805,11 @@ def _sdk_org_id(sdk: Any) -> str | None:
             tail = graph_name[len(prefix):].strip()
             if not tail:
                 return None
-            # Per-graph namespaces are <prefix><org_id>_<graph_id>. Prefer
-            # the existing anchor match in _ensure_identity_anchors when the
-            # split is ambiguous.
+            # Per-graph namespaces are <prefix><org_id>_<graph_id>; graph ids
+            # minted by provisioning carry the ``g_<hex>`` shape, so split that
+            # suffix first and fall back to the last underscore segment.
+            if "_g_" in tail:
+                return tail.split("_g_", 1)[0]
             return tail.rsplit("_", 1)[0] if "_" in tail else tail
     return None
 

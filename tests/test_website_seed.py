@@ -842,7 +842,7 @@ def test_per_graph_org_name_reuses_onboarding_org_anchor(monkeypatch, tmp_path):
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "pergraph.db"),
         event_log_path=str(tmp_path / "pergraph.jsonl"),
-        graph_name="org_acme_g1",
+        graph_name="org_acme_g_0123456789abcdef",
     )
     try:
         org = sdk.create_entity(
