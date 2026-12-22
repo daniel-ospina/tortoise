@@ -572,3 +572,46 @@ def test_byte_batch_distinguishes_hosted_selfhost_id_from_selfhost_transport(mon
     rpc.assert_called_once()
     assert rpc.call_args.args[1] == "selfhost"
     assert rpc.call_args.args[-2:] == (34, 2)
+
+
+def test_byte_batch_cannot_block_gated_embed_for_hosted_selfhost_id(monkeypatch):
+    import threading
+
+    from tortoise import embed_metering
+
+    _fake_plane(monkeypatch, id="selfhost")
+    entered, release, expired = (threading.Event() for _ in range(3))
+    embeddings = []
+
+    def slow_rpc(*args):
+        entered.set()
+        if not release.wait(5):
+            expired.set()
+
+    def bill_embed(org, *args, **kwargs):
+        embeddings.append((org, kwargs["calls"]))
+
+    monkeypatch.setattr(sc, "metering_increment_postgres_bytes", slow_rpc)
+    monkeypatch.setattr(metering, "_record_embedding_usage_locked", bill_embed)
+    monkeypatch.setattr(metering, "record_write_ops", lambda *a, **kw: None)
+    monkeypatch.setattr(mcp_server, "_enforce_quota", lambda *a, **kw: None)
+
+    def first():
+        metering.record_postgres_bytes_written("selfhost", n_bytes=11, n_records=1)
+        return {"ok": True}
+
+    def second():
+        embed_metering.note_encode(texts=1, chars=5, wall_ms=1)
+        return {"ok": True}
+
+    try:
+        assert _run_choices(monkeypatch, first, org="selfhost") == {"ok": True}
+        assert entered.wait(2)
+        gated = mcp_server._quota_gated(second)
+        assert _run_choices(monkeypatch, gated, org="selfhost") == {"ok": True}
+        assert not expired.is_set()
+        assert not embeddings
+    finally:
+        release.set()
+        monitoring.control_plane_worker("metering").drain(timeout=10)
+    assert embeddings == [("selfhost", 1)]

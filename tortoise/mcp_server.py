@@ -4348,9 +4348,13 @@ def _mcp_post_write_offload_active(org_id: str | None) -> bool:
     callers (and unit tests) keep the historical inline order.
     """
     try:
-        from tortoise.mcp_auth import SELFHOST_ORG_ID, _transport_mode
-        return bool(org_id) and org_id != SELFHOST_ORG_ID \
-            and _transport_mode.get() == "http"
+        from tortoise.mcp_auth import _transport_mode
+        from tortoise.transport import _selfhost_transport
+
+        # A hosted org can have the raw id "selfhost" (#16900). Byte and
+        # embedding increments take the same lock, so defer both together.
+        return bool(org_id) and _transport_mode.get() == "http" \
+            and not _selfhost_transport.get()
     except Exception:  # noqa: BLE001, RUF100 — measurement must never fail a write
         return False
 
@@ -16112,12 +16116,9 @@ def _install_mcp_write_lane_bulkhead() -> None:
                 # `_INTERACTIVE_WRITE_EXECUTOR`.
                 tok = _INTERACTIVE_WRITE_LANE.set(True)
                 try:
-                    # A hosted org can have the raw id "selfhost" (#16700).
                     from tortoise.metering import batch_postgres_bytes
-                    from tortoise.transport import _selfhost_transport
 
-                    hosted = (_transport_mode.get() == "http" and _current_org_id.get()
-                              and not _selfhost_transport.get())
+                    hosted = _mcp_post_write_offload_active(_current_org_id.get())
                     with batch_postgres_bytes() if hosted else contextlib.nullcontext():
                         return _validate_input(type_adapter, arguments, strict=strict)
                 finally:
