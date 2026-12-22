@@ -1382,3 +1382,57 @@ def test_concurrent_entity_adopted_by_extraction_is_not_pruned(monkeypatch, tmp_
         ).result_set[0][0]) == 1
     finally:
         sdk.close()
+
+
+def test_homepage_team_section_heading_includes_listed_people(monkeypatch, tmp_path):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with([
+        {"name": "Acme Tools", "kind": "product-strategy:product",
+         "lifecycle": "created", "note": "A product"},
+        {"name": "Jane Doe", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team section CEO"},
+        {"name": "Sam Lee", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Team section CTO"},
+        {"name": "Gina Cole", "kind": "core:naturalPerson",
+         "lifecycle": "created", "note": "Customer quote author"},
+    ]))
+    html = b"""<!doctype html><html><head><title>Acme Tools</title></head><body>
+    <p>Acme Tools helps operations teams fix Slow handoffs.</p>
+    <h2>Our team</h2>
+    <ul>
+      <li>Jane Doe, CEO</li>
+      <li>Sam Lee, CTO</li>
+    </ul>
+    <p>"Great tool." &mdash; Gina Cole, Head of Ops at Globex</p>
+    </body></html>"""
+    routes = {("example.com", "/"): (200, {"content-type": "text/html"}, html)}
+    sdk = TortoiseSDK(
+        db_path=str(tmp_path / "teamsection.db"),
+        event_log_path=str(tmp_path / "teamsection.jsonl"),
+    )
+    try:
+        seed.seed_website_spine(
+            sdk=sdk, url="https://example.com/", max_pages=1,
+            resolver=_resolver_for(), transport=_transport(routes), org_name="Acme",
+        )
+        g = sdk._get_proj().g
+        people = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (s:Subject) "
+                "WHERE s.subjectKind IN ['naturalPerson', 'core:naturalPerson'] "
+                "RETURN s.name"
+            ).result_set
+        }
+        assert {"Jane Doe", "Sam Lee"} <= people
+        assert "Gina Cole" not in people
+        roles = {
+            row[0]
+            for row in g.ro_query(
+                "MATCH (p:Subject)-[:holdsRole]->(r:Subject {subjectKind: 'role'}) "
+                "RETURN r.name"
+            ).result_set
+        }
+        assert {"CEO", "CTO"} <= roles
+    finally:
+        sdk.close()

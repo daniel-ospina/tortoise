@@ -764,6 +764,12 @@ def _host_team_evidence(
             stripped = line.strip()
             if not pattern.search(line):
                 if stripped:
+                    if _TEAM_CUE_RE.search(stripped):
+                        # A team section heading establishes team context for
+                        # the cards that follow it.
+                        established = True
+                    elif _CUSTOMER_CONTEXT_RE.search(stripped):
+                        established = False
                     previous = stripped
                 continue
             role, quoted, external, host_affiliation = _line_evidence(
@@ -798,7 +804,7 @@ def _host_team_evidence(
                 established = True
             if role and (established or cue or host_affiliation):
                 return True, role, page_url
-            if cue and not best[0]:
+            if (cue or established) and not best[0]:
                 best = (True, "", page_url)
     return best
 
