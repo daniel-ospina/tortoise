@@ -84,7 +84,7 @@ export const WIZARD_STEPS = Object.freeze([
     // that sentence verbatim inside one viewport.
     // #14907 wave 3 (DECISION 12): the head line of the success screen — the
     // page's ONE sentence, directly above the prompt it asks the user to copy.
-    sub: 'Try giving this prompt to your agent',
+    sub: 'What would you like to do first?',
   },
 ])
 
@@ -154,7 +154,7 @@ export function wizardStageLabel(step, { hasOrg = false, paused = false, connect
 export function wizardStepSub(step, { hasOrg = false, connected = false, buildFork = false } = {}) {
   if (step === 0 && hasOrg) return null
   // #14907 wave 3: step 4 renders its lede in BOTH connection states now — it is
-  // the success screen's one line ("Try giving this prompt to your agent"), not a
+  // the success screen's one line ("What would you like to do first?"), not a
   // report about the connection, so there is nothing left for `connected` to
   // suppress. The build fork still suppresses it: its body says "Keep calling the
   // SDK from your app", and this line names an agent it does not have.

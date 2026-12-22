@@ -372,8 +372,7 @@ test('#3725: the done-step lede is suppressed on the BUILD fork (its body says k
   // the build fork WITHOUT a connection is suppressed (the body carries the state).
   assert.equal(wizardStepSub(4, { connected: false, buildFork: true }), null)
   // ⛔ #14907 wave 3: the SELF fork's not-connected arm is NOT suppressed any
-  // more. The lede is the success screen's one line ("Try giving this prompt to
-  // your agent") — it reports nothing about the connection, so there is nothing
+  // more. The lede is the success screen's one line ("What would you like to do first?") — it reports nothing about the connection, so there is nothing
   // for `connected` to withhold. Suppressing it here would have left the success
   // screen with a heading and no sentence.
   assert.equal(wizardStepSub(4, { connected: false, buildFork: false }), WIZARD_STEPS[4].sub)

@@ -44,9 +44,7 @@ describe('WebsiteSeedStep', () => {
     )
 
     fireEvent.change(screen.getByLabelText(/Website URL/i), { target: { value: 'acme.com' } })
-    fireEvent.change(screen.getByLabelText(/Docs or pricing URL/i), {
-      target: { value: 'acme.com/pricing' },
-    })
+    expect(screen.getAllByRole('textbox')).toHaveLength(1)
     fireEvent.click(screen.getByRole('button', { name: /Map my website/i }))
 
     expect(screen.getByText(/Reading your website/i)).toBeTruthy()
@@ -56,7 +54,7 @@ describe('WebsiteSeedStep', () => {
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body)).toEqual({
       url: 'https://acme.com',
-      extra_urls: ['https://acme.com/pricing'],
+      extra_urls: [],
       max_pages: 5,
     })
 

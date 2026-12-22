@@ -1,0 +1,43 @@
+.org-loading {
+  text-align: center;
+  background: radial-gradient(ellipse closest-side at 50% 38%, #0f2937, transparent);
+}
+
+.org-loading svg {
+  display: block;
+  width: min(100%, 510px);
+  margin: 0 auto 1rem;
+}
+
+.org-loading h1 {
+  font: 400 clamp(1.5rem, 5vw, 2rem)/1.2 var(--serif, Georgia, serif);
+  margin-bottom: .5rem;
+}
+
+/* The completed illustration is the default. Mounting starts the animation
+   and unmounting ends it with the request, even mid-stroke. */
+@media (prefers-reduced-motion: no-preference) {
+  .org-loading .org-spark {
+    animation: org-gather 1.15s cubic-bezier(.22, .68, .18, 1) var(--delay) backwards;
+  }
+
+  .org-loading .org-mesh { animation: org-appear 1.2s .32s backwards; }
+  .org-loading .org-ink { animation: org-appear 1.3s .56s backwards; }
+  .org-loading .org-trace {
+    stroke-dasharray: 1;
+    animation: org-draw 1.35s ease-out .56s backwards;
+  }
+
+  .org-loading .org-halo {
+    animation: org-glow 1.6s ease-in-out var(--delay) infinite alternate;
+  }
+}
+
+@keyframes org-gather {
+  from { transform: translate(var(--dx), var(--dy)); opacity: .45; }
+  to { transform: translate(0, 0); opacity: 1; }
+}
+
+@keyframes org-appear { from { opacity: 0; } }
+@keyframes org-draw { from { stroke-dashoffset: 1; } }
+@keyframes org-glow { from { opacity: .38; } to { opacity: 1; } }

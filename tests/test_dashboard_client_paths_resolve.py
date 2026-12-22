@@ -181,11 +181,8 @@ TRAILING_HOLE_SITES = {
     # a path the live route table already serves (the shape assertion above
     # proves the route resolves; this pin only asks a human to confirm the extra
     # CALLER is intended, and it is: one decision, one request).
-    # #16989 re-measured this key: the website-seed card's "Open Business Spine" CTA
-    # adds one PATCH here (and two more were already un-counted main drift). The
-    # route itself is live and unchanged — the shape assertion above passed, so the
-    # client still resolves against the runtime table.
-    ("api", "/v1/onboarding/state", "PATCH"): 10,
+    # #1976: opening the map in a new tab after Data sources no longer repeats its PATCH.
+    ("api", "/v1/onboarding/state", "PATCH"): 9,
     ("api", "/v1/onboarding/state/checkpoint", "POST"): 1,
     ("api", "/v1/sessions", "DELETE"): 1,
     ("api", "/v1/sessions", "GET"): 2,

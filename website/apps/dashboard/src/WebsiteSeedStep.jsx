@@ -10,8 +10,7 @@ import {
 
 const MAX_VISIBLE_PREVIEW_CHIPS = 8
 
-// #16989: optional onboarding card. Skipping hides the card and leaves the
-// existing wizard (Data sources + Continue) untouched.
+// Offer a website import from an empty map, including when onboarding skipped it.
 export function WebsiteSeedStep({
   orgId = '',
   graphId = null,
@@ -26,9 +25,7 @@ export function WebsiteSeedStep({
 } = {}) {
   const titleId = useId()
   const urlId = useId()
-  const extraId = useId()
   const [url, setUrl] = useState('')
-  const [extraUrl, setExtraUrl] = useState('')
   const [status, setStatus] = useState('idle')
   const [error, setError] = useState('')
   const [preview, setPreview] = useState(null)
@@ -42,7 +39,7 @@ export function WebsiteSeedStep({
   if (skipped) return null
 
   async function submit() {
-    const validation = validateWebsiteSeedInput({ url, extraUrl })
+    const validation = validateWebsiteSeedInput({ url })
     if (validation) {
       setError(validation)
       setStatus('error')
@@ -56,7 +53,6 @@ export function WebsiteSeedStep({
     try {
       const result = await seedWebsite({
         url,
-        extraUrl,
         maxPages,
         orgId,
         graphId,
@@ -92,8 +88,7 @@ export function WebsiteSeedStep({
     >
       <h2 id={titleId}>Start from your website</h2>
       <p className="dim website-seed-lead">
-        We can read your public website and map your first products, customer
-        segments, pain points, and features. This is optional.
+        Tortoise can read your public website to start mapping your products and features.
       </p>
       {status === 'done' && preview ? (
         <div className="website-seed-preview">
@@ -166,17 +161,6 @@ export function WebsiteSeedStep({
               placeholder="https://example.com"
               value={url}
               onChange={(event) => setUrl(event.target.value)}
-              disabled={status === 'loading'}
-            />
-            <label htmlFor={extraId}>Docs or pricing URL (optional)</label>
-            <input
-              id={extraId}
-              className="website-seed-input"
-              type="text"
-              inputMode="url"
-              placeholder="https://example.com/pricing"
-              value={extraUrl}
-              onChange={(event) => setExtraUrl(event.target.value)}
               disabled={status === 'loading'}
             />
           </div>

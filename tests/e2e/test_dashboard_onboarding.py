@@ -1,7 +1,7 @@
 """#1997 (W1) onboarding wizard e2e (RUN_DASHBOARD_E2E opt-in, two-origin harness).
 
-Journey coverage: the 4 HUMAN wizard steps (org-create →
-fork card → connect-consent → done), the fork checkpoint (self + build;
+Journey coverage: the 5 HUMAN wizard steps (org-create →
+fork card → connect-consent → data sources → done), the fork checkpoint (self + build;
 the build pick records NO catalog-presented step — #3913), the connect step's
 key affordances, and the re-entry card.
 The done step exits WITHOUT patching onboarding_complete (accept-and-drop).
@@ -764,6 +764,86 @@ def _expect_left_wizard(page: Page) -> None:
     page.wait_for_timeout(400)  # bounded: one settle tick after the mount
 
 
+@pytest.mark.parametrize("website", ["", "acme.example"], ids=["skip", "background"])
+def test_new_organization_website_and_first_action(page: Page, website: str) -> None:
+    """A website import runs alongside setup and follows the map into a new tab."""
+    _seed_cookie(page, "u-first-org")
+    context = page.context
+    _wire(page, role="owner", onboarding_projection=GRID_PROJECTION, target=context)
+    org = {"org_id": "team_o", "org_name": "Acme", "role": "owner"}
+    memberships = []
+    imports = []
+    finished = False
+    spine_orgs = []
+
+    def provision(route):
+        # A concurrent invite appears first in the membership list, both
+        # during setup and when the new map tab selects its organization.
+        memberships.append({**org, "org_id": "team_other", "org_name": "Other"})
+        memberships.append(org)
+        route.fulfill(status=201, json={**org, "graph_name": "org_team_o"})
+
+    def seed(route):
+        req = route.request
+        if req.method == "POST":
+            imports.append((_query_org_id(req.url), req.post_data_json))
+            route.fulfill(status=202, json={"job_id": "job-acme", "status": "started"})
+        else:
+            route.fulfill(json={"job_id": "job-acme", "status": "completed" if finished else "started"})
+
+    def spine(route):
+        spine_orgs.append(_query_org_id(route.request.url))
+        items = [{"id": "acme-app", "name": "Acme App", "kind_label": "Product"}] if finished else []
+        route.fulfill(json={
+            "items": items, "total_count": len(items), "capabilities": {"can_write": True},
+            "columns": [{"id": "products_features", "label": "Products & Features", "items": items}],
+        })
+
+    context.route("**/api/v1/organizations", lambda route: route.fulfill(json=memberships))
+    context.route("**/api/provision", provision)
+    context.route("**/api/v1/onboarding/seed-website**", seed)
+    context.route("**/api/v1/sense-making/**", lambda route: route.fulfill(json={}))
+    context.route("**/api/v1/sense-making/spine**", spine)
+    _goto_local_dashboard(page)
+    page.get_by_label("Organization name", exact=True).fill("Acme")
+    page.get_by_label("Website (optional)").fill(website)
+    expect(page.get_by_label(re.compile("pricing", re.I))).to_have_count(0)
+    page.get_by_role("button", name="Create Organization").click()
+    expect(page.get_by_role("button", name="For my internal setup")).to_be_visible(timeout=10_000)
+    if website:
+        _wait_until(lambda: bool(imports), page=page, message="website submitted before connecting")
+        assert imports[0][0] == org["org_id"]
+        assert imports[0][1]["url"] == "https://acme.example"
+        assert not imports[0][1].get("extra_urls")
+    page.get_by_role("button", name="For my internal setup").click()
+    page.get_by_role("button", name="Claude", exact=True).click()
+    page.get_by_role("button", name="Claude Code").click()
+    _advance_connect_to_data_sources(page)
+    expect(page.locator(".website-seed")).to_have_count(0)
+    _skip_data_sources_to_done(page)
+    expect(page.get_by_role("link", name="See the map of my business")).to_have_attribute(
+        "href", "/#/map/spine?org=team_o",
+    )
+    with context.expect_page() as opened:
+        page.get_by_role("link", name="See the map of my business").click()
+    business_map = opened.value
+    try:
+        expect(business_map.locator(".sm-spine-layout")).to_be_visible(timeout=15_000)
+        expect(page.get_by_role("button", name="Make a decision")).to_be_visible()
+        expect(business_map.get_by_text("Your map grows", exact=False)).to_be_visible()
+        if website:
+            expect(business_map.get_by_text("Reading your website", exact=False)).to_be_visible()
+            expect(business_map.get_by_label("Website URL")).to_have_count(0)
+            finished = True
+            expect(business_map.locator('[data-spine-id="acme-app"]')).to_be_visible(timeout=10_000)
+        else:
+            expect(business_map.get_by_label("Website URL")).to_be_visible()
+        assert set(spine_orgs) == {org["org_id"]}
+        assert len(imports) == (1 if website else 0)
+    finally:
+        business_map.close()
+
+
 def test_first_timer_wizard_human_steps(page: Page) -> None:
     """#1997 (W1) + #2323 (Option B): a returning-style session (team
     exists, empty graph) walks the NEW 5 HUMAN steps (epic plan P1, #3513
@@ -841,15 +921,16 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     # STEP 4: done — NO `harness-connected` write and NO onboarding_complete
     # PATCH (the node's gate owns completion; accept-and-drop).
     # ⛔ #14907 WAVE 3 (DECISION 12): the last page is a SUCCESS SCREEN. Its
-    # heading is one string in every connection state ("Finish connecting in
-    # Claude Code" and both observation phrases are gone), and its body is the
-    # owner's prompt plus ONE control. This walk reaches it with nothing
+    # heading is one string in every connection state. This walk reaches it with nothing
     # connected and must read the same page — that is the point of the change:
     # the connection is reported on the HARNESS step now, not here.
     expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
     expect(page.locator(".welcome-lede")).to_have_text(
-        "Try giving this prompt to your agent", timeout=10_000)
+        "What would you like to do first?", timeout=10_000)
     done = page.locator("div.done")
+    expect(done.locator(".wizard-prompt-text")).to_have_count(0)
+    expect(done.get_by_role("link", name="See the map of my business")).to_be_visible()
+    done.get_by_role("button", name="Make a decision").click()
     # the owner's prompt, VERBATIM, in the block the copy button copies
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "Let's use Tortoise Decide skill to determine what we should prioritize over the next two weeks.",
@@ -857,23 +938,22 @@ def test_first_timer_wizard_human_steps(page: Page) -> None:
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "Store the relevant business context, evidence and decision rationale in Tortoise "
         "so we can build on them in future sessions.")
-    # #15763 (amending #14907 DECISION 12): 4 starter prompt chips since #16018
-    # (Product / Engineering / Founder / Seed) + 1 Copy button
-    # plus the 1-line persistent-memory payoff note (no em dashes).
+    # Picking a question changes only the starter prompt. The repository
+    # import is a separate action, not a fourth decision or a persona.
     expect(done.get_by_role("button", name="Copy the prompt")).to_be_visible(timeout=5_000)
-    expect(done.get_by_role("button", name="Product: Prioritize next 2 weeks")).to_have_attribute("aria-pressed", "true")
-    expect(done.get_by_role("button", name="Engineering: Build vs. buy")).to_be_visible(timeout=5_000)
-    expect(done.get_by_role("button", name="Founder: Validate next assumption")).to_be_visible(timeout=5_000)
-    expect(done.get_by_role("button", name="Seed: Import repo docs and decisions")).to_be_visible(timeout=5_000)
-    assert done.get_by_role("button").count() == 5, \
-        "#16018: the last page carries the 4 starter-prompt chips + 1 copy control"
-    done.get_by_role("button", name="Engineering: Build vs. buy").click()
+    priority = done.get_by_role("button", name="What should we prioritize in the next two weeks?")
+    expect(priority).to_have_attribute("aria-pressed", "true")
+    done.get_by_role("button", name="Which assumption should we test next?").click()
+    expect(done.locator(".wizard-prompt-text")).to_contain_text("which assumption about our product")
+    done.get_by_role("button", name="Import repository docs and decisions").click()
+    expect(done.locator(".wizard-prompt-text")).to_contain_text("tortoise_ingest_knowledge")
+    done.get_by_role("button", name="Should we build or buy?").click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "build a capability in-house or adopt an existing tool", timeout=5_000)
     assert done.locator(".wizard-prompt-text").evaluate(
         "el => el.scrollHeight <= el.clientHeight + 1"
     ), "#15970: Step 5 Engineering prompt must render unclipped without vertical scroll"
-    done.get_by_role("button", name="Product: Prioritize next 2 weeks").click()
+    priority.click()
     expect(done.locator(".wizard-prompt-text")).to_contain_text(
         "what we should prioritize over the next two weeks", timeout=5_000)
     assert done.locator(".wizard-prompt-text").evaluate(
@@ -1030,10 +1110,10 @@ def test_data_sources_grid_renders_in_order_and_continue_reaches_done(page: Page
     # one page that is not about data sources (owner-rejected). Assert its absence
     # at both grains: the text and the gating flag.
     expect(page.locator("div.done")).not_to_contain_text("GitHub was not connected", timeout=5_000)
-    # …and the page is the success screen: the one line is the HEADER lede (the
-    # page's title + sentence), the body is the prompt block.
+    # Step 5 opens on the choice, with prompts behind Make a decision.
     expect(page.locator(".welcome-lede")).to_have_text(
-        "Try giving this prompt to your agent", timeout=5_000)
+        "What would you like to do first?", timeout=5_000)
+    page.get_by_role("button", name="Make a decision").click()
     expect(page.locator("div.done")).to_contain_text("Decide skill", timeout=5_000)
 
 
@@ -1605,6 +1685,7 @@ def test_owner_connect_step_mints_never_expiring_key_in_flow(page: Page) -> None
                   "We haven't seen", "Finish connecting"):
         assert claim not in done_text, \
             f"#14907 wave 3 deleted this claim from the last page: {claim!r}"
+    page.get_by_role("button", name="Make a decision").click()
     expect(page.locator("div.done")).to_contain_text("Copy the prompt", timeout=5_000)
     assert not any(c.get("step") == "harness-connected" for c in cap["checkpoint"]), \
         f"#3428: the connect step's advance must NOT write the harness-connected checkpoint: {cap['checkpoint']}"
@@ -2318,6 +2399,7 @@ def test_member_without_key_reaches_keyless_claude_connectors(
         re.compile(r"We haven't seen .+ call Tortoise yet"))
     assert not any(c.get("step") == "harness-connected" for c in cap["checkpoint"]), \
         f"#2937/#3428: a key-less advance must NOT write the checkpoint: {cap['checkpoint']}"
+    page.get_by_role("button", name="Make a decision").click()
     expect(page.locator("div.done").get_by_role(
         "button", name="Copy the prompt")).to_be_visible(timeout=10_000)
 
@@ -2810,8 +2892,9 @@ def test_done_page_is_one_success_screen_across_every_capture_projection(page: P
         _advance_to_done(page)
         expect(page.locator(".welcome-title")).to_have_text("You're all set", timeout=10_000)
         expect(page.locator(".welcome-lede")).to_have_text(
-            "Try giving this prompt to your agent", timeout=5_000)
+            "What would you like to do first?", timeout=5_000)
         done = page.locator("div.done")
+        done.get_by_role("button", name="Make a decision").click()
         expect(done).to_contain_text("Copy the prompt", timeout=5_000)
         text = done.inner_text()
         for claim in ("your agent's sessions", "No sessions yet", "Connected",
@@ -2902,6 +2985,7 @@ def test_done_page_names_no_harness_and_offers_no_remedy(page: Page) -> None:
     _walk_to_fork(page)
     page.get_by_role("button", name="Not sure yet — decide later").click()
     expect(page.locator("div.done")).to_be_visible(timeout=10_000)
+    page.get_by_role("button", name="Make a decision").click()
     text = page.locator("div.done").inner_text()
     for gone in ("Claude", "Cursor", "ask an owner or admin", "Settings → Setup guide",
                  "We haven't seen", "running it creates a fresh key"):

@@ -1279,7 +1279,6 @@ test('DE2E-2 copy sweep: org-create dialog + wizard copy say Organization', () =
   // a capital O (`'your Organization'`) and therefore cannot satisfy this pin.
   assert.ok(readyCopyOrgFallbacks(SRC_AST).includes('your organization'),
     'the live welcome ready copy falls back to the user\'s Organization — a `||` in another card cannot satisfy this')
-  assert.ok(src.includes('Creating your Organization and API key'), 'provisioning copy')
   assert.ok(src.includes('Your Organization and API key are live'), 're-entry + first-data cards')
 })
 

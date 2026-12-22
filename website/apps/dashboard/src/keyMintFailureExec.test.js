@@ -941,6 +941,8 @@ function welcomeCreateOrgEnv({ provisioned }) {
     revealablePlaintext,
     wizardOrgBusy: false,
     wizardOrgName: 'Org',
+    wizardWebsite: '',
+    setWizardWebsite: () => {},
     orgNameError: () => '',
     teams: [],
     sessionRef: { current: { user: { id: 'u1' } } },
@@ -999,8 +1001,12 @@ function wizardProvisionEnv({ body, ok = true, status = 201 } = {}) {
     setWelcomeProvisioning: () => {},
     setWelcomeProvisionError: () => {},
     // handleWizardCreateOrg deps
+    orgIdRef: { current: null },
+    setCurrentOrgId: (id) => { calls.orgId = id },
     wizardOrgBusy: false,
     wizardOrgName: 'Org',
+    wizardWebsite: '',
+    setWizardWebsite: () => {},
     orgNameError: () => '',
     teams: [],
     sessionRef: { current: { user: { id: 'u1' } } },
@@ -1012,7 +1018,7 @@ function wizardProvisionEnv({ body, ok = true, status = 201 } = {}) {
     setWelcomeTeamReady: (v) => calls.teamReady.push(v),
     setWizardStep: (v) => calls.step.push(v),
     setWizardOrgBusy: () => {},
-    loadTeams: async () => {},
+    loadTeams: async () => { calls.orgAtRefresh = deps.orgIdRef.current },
     refreshTeam: async () => ({ org_id: 'o-1' }),
     teamRefreshSeqRef: { current: 0 },
     loadAlerts: () => {},
@@ -1029,6 +1035,8 @@ test('#8225: a 201 carrying org_name with a falsy api_key advances the wizard (n
   for (const bad of ['', null, undefined, 0, false, 42, {}, [], '   ', '\u200b']) {
     const env = wizardProvisionEnv({ body: { org_id: 'o-1', org_name: 'Org', api_key: bad, graph_name: 'g' } })
     await env.handleWizardCreateOrg()
+    assert.equal(env.calls.orgId, 'o-1')
+    assert.equal(env.calls.orgAtRefresh, 'o-1')
     assert.deepEqual(env.calls.welcomeKey, [''],
       `api_key=${JSON.stringify(bad)} must resolve welcomeKey to ''`)
     assert.deepEqual(env.calls.step, [1],

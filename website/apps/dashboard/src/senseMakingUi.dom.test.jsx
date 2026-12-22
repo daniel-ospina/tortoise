@@ -1291,6 +1291,10 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     fireEvent.click(screen.getByRole('button', { name: /^Close$/i }))
     await waitFor(() => expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull())
     expect(window.location.hash).not.toContain('drawer=supersession')
+    // The map stays bound to its organization across in-map navigation and copy link.
+    expect(window.location.hash).toContain('org=org-w3a')
+    fireEvent.click(screen.getByRole('button', { name: /Copy link/i }))
+    expect(onNavigateHash.mock.calls.at(-1)[0]).toContain('org=org-w3a')
 
     // 3. Clicking a Spine card to inspect/trace does NOT trigger a /v1/sense-making/spine refetch
     const prodBtn = container.querySelector('[data-spine-id="prod-1"]')

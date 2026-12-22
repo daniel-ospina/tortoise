@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapSearchBar } from './MapSearchBar.jsx'
+import { useOnboardingWebsite } from './onboardingWebsite.js'
 import { WebsiteSeedStep } from './WebsiteSeedStep.jsx'
 import {
   BusinessSpineView,
@@ -125,11 +126,21 @@ export function MapView({
   graphsStatus = 'ok',
   onRetryGraphs = null,
   initialRoute = null,
-  refreshNonce = 0,
   fetchImpl = null,
   onNavigateHash = null,
   onOpenDataSources = null,
 }) {
+  // A map opened from setup carries its org in the URL; keep that binding on
+  // every in-map navigation so reload/share/sign-in cannot substitute another org.
+  const boundOrgIdRef = useRef(
+    typeof initialRoute?.orgId === 'string' && initialRoute.orgId.trim()
+      ? initialRoute.orgId.trim()
+      : null,
+  )
+  const orgIdForHash = (kind) => {
+    if (boundOrgIdRef.current) return boundOrgIdRef.current
+    return normalizeMapKind(kind) === 'spine' ? orgId : null
+  }
   const orderedGraphs = useMemo(() => {
     const sorted = selectorGraphs(graphs)
     return sorted.slice().sort((a, b) => {
@@ -239,14 +250,6 @@ export function MapView({
   const explicitGoalsViewRef = useRef(initialNormKind === 'goals')
   const lastSyncedHashRef = useRef(null)
   const lastRequestedKeyRef = useRef(null)
-  const prevRefreshNonceRef = useRef(refreshNonce)
-  useEffect(() => {
-    if (refreshNonce !== prevRefreshNonceRef.current) {
-      prevRefreshNonceRef.current = refreshNonce
-      lastRequestedKeyRef.current = null
-      setReloadNonce((n) => n + 1)
-    }
-  }, [refreshNonce])
   const blueprintFetchKeyRef = useRef(null)
   const focusOptionsFetchKeyRef = useRef(null)
 
@@ -276,6 +279,18 @@ export function MapView({
     () => orderedGraphs.find((g) => g.graph_id === resolvedGraphId) || null,
     [orderedGraphs, resolvedGraphId],
   )
+  const websiteStatus = useOnboardingWebsite(
+    mode === 'spine' && (resolvedGraphId === 'default' || isDefaultGraphRow(activeGraphObj)) ? orgId : '',
+  )
+  const previousWebsiteStatus = useRef(websiteStatus)
+  useEffect(() => {
+    // A map opened before the import finished may already have read an empty spine.
+    if (previousWebsiteStatus.current === 'loading' && websiteStatus === 'done') {
+      lastRequestedKeyRef.current = null
+      setReloadNonce((n) => n + 1)
+    }
+    previousWebsiteStatus.current = websiteStatus
+  }, [websiteStatus])
   const activeGraphName = activeGraphObj
     ? graphLabel(activeGraphObj)
     : (resolvedGraphId === 'default' ? 'Default graph' : resolvedGraphId)
@@ -328,6 +343,7 @@ export function MapView({
       kind: initialKind,
       id: initialId,
       graphId: initialGraphId,
+      orgId: orgIdForHash(initialKind),
       ...nextQuery,
     })
     if (lastSyncedHashRef.current === routeHash) {
@@ -1022,10 +1038,11 @@ export function MapView({
       id: nextId,
       graphId: nextGraph,
       ...q,
+      orgId: orgIdForHash(nextKind),
     })
     lastSyncedHashRef.current = nextHash
     onNavigateHash(nextHash)
-  }, [onNavigateHash, resolvedGraphId, routeQuery])
+  }, [onNavigateHash, resolvedGraphId, routeQuery, orgId])
 
   function clearGraphView() {
     autoSelectedTargetRef.current = null
@@ -1554,6 +1571,7 @@ export function MapView({
       id: activeId,
       graphId: resolvedGraphId,
       ...routeQuery,
+      orgId: orgIdForHash(activeKind),
     })
     if (typeof onNavigateHash === 'function') onNavigateHash(hash)
     const fullUrl =
@@ -2753,6 +2771,7 @@ export function MapView({
       {mode === 'spine' && (spineData || !isLoadingCanvas) && !unavailableError && (
         <BusinessSpineView
           spineData={spineData}
+          websiteStatus={websiteStatus}
           driftByEntityId={driftByEntityId}
           selectedId={selectedSpineId}
           focusSupersession={routeQuery.drawer === 'supersession'}

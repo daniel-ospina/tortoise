@@ -136,6 +136,7 @@ export function BusinessSpineView({
   filters = {},
   hasActiveFilters = false,
   emptyStateCta = null,
+  websiteStatus = 'idle',
   externalInspector = null,
   onFilterChange = null,
   onSelectCard = null,
@@ -300,12 +301,25 @@ export function BusinessSpineView({
           </div>
         )}
 
+        <p className="sm-dim">
+          Your map grows as you add products, features and customer needs through your agent and connected tools.
+        </p>
+        {websiteStatus === 'loading' && (
+          <div className="sm-card sm-loading-card" role="status">
+            <span className="sm-spinner" aria-hidden="true" />
+            Reading your website. This map will update automatically.
+          </div>
+        )}
+        {websiteStatus === 'error' && (
+          <p className="sm-dim" role="status">We couldn’t confirm the website import. You can keep using the map.</p>
+        )}
         {loading && !spineData ? (
           <div className="sm-card sm-loading-card" role="status">
             <span className="sm-spinner" aria-hidden="true" />
             <span>Loading Business Spine…</span>
           </div>
-        ) : totalCount === 0 ? (
+        ) : websiteStatus === 'loading' && totalCount === 0 && !hasActiveFilters ? null
+          : totalCount === 0 ? (
           <div className="sm-card" role="region" aria-label="Empty Business Spine">
             {hasActiveFilters || !emptyStateCta ? (
               <>
@@ -324,7 +338,7 @@ export function BusinessSpineView({
               <>
                 <h3 className="sm-card-title">Build your Business Spine</h3>
                 <p className="sm-dim">
-                  Map your products, customer segments, pain points, and features from your public website, or add them later from your connected tools.
+                  Your public website can help Tortoise find your products and features.
                 </p>
                 <div className="website-seed-inline-wrap">{emptyStateCta}</div>
               </>
