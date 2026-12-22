@@ -157,8 +157,6 @@
     banner.id = "consent-banner";
     banner.setAttribute("role", "dialog");
     banner.setAttribute("aria-label", "Cookie and analytics consent");
-    banner.setAttribute("aria-modal", "true");
-    banner.setAttribute("tabindex", "-1"); // manual focus target only; never auto-focused (#17079)
     banner.innerHTML =
       '<div class="consent-banner-inner">' +
       '<p class="consent-banner-text">We use cookies and analytics to understand how the product is used ' +

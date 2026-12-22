@@ -70,6 +70,7 @@ if APP_BASE_URL.startswith("https://") and os.environ.get("ALLOW_PROD") != "1":
                 allow_module_level=True)
 
 SIGNUP_URL = APP_BASE_URL.rstrip("/") + "/signup"
+AUTH_URL = APP_BASE_URL.rstrip("/") + "/auth"
 
 # Browser-level network log noise from deliberately-failed requests (429 / 5xx)
 # — not page JS errors; the zero-console-errors assertions filter it.
@@ -387,6 +388,9 @@ def test_auth_page_polish_and_footer_toggle(page: Page) -> None:
 
     page.evaluate("localStorage.setItem('tortoise_last_auth_method', 'google')")
     page.reload(wait_until="domcontentloaded")
+    expect(page.locator("#toggle-signup")).to_have_attribute("aria-selected", "true")
+
+    page.goto(AUTH_URL, wait_until="domcontentloaded", timeout=30_000)
     expect(page.locator("#toggle-signin")).to_have_attribute("aria-selected", "true")
     expect(page.locator("#label-google .last-used")).to_have_text("Last used")
     expect(page.locator("#auth-mode-prompt-text")).to_have_text("Don't have an account?")

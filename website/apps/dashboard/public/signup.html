@@ -1328,9 +1328,12 @@
     } catch (e) { initLastUsed = ""; }
     var initHasLastUsed = (initLastUsed === "github" || initLastUsed === "google"
       || initLastUsed === "apikey" || initLastUsed === "email");
+    var initIsAuthPath = (window.location.pathname === "/auth"
+      || window.location.pathname === "/auth/");
     var initHasAuthError = !!(window.__OAUTH_ERROR || initParams.get("error")
       || initParams.get("error_code"));
-    if (!initHasAuthError && (initMode === "login" || (!initMode && initHasLastUsed))) {
+    if (!initHasAuthError && (initMode === "login"
+      || (initIsAuthPath && !initMode && initHasLastUsed))) {
       setAuthMode(false);
     }
 
