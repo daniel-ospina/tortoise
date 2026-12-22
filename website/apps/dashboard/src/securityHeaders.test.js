@@ -2130,6 +2130,14 @@ test('every file that emits or serves HTML is in the guarded site list', () => {
       '`mime` comes from the cover image format (png/jpeg/webp), never html',
     ],
     [
+      'website/functions/blog/api/images.ts',
+      'two non-literal Content-Type sites, neither returning HTML: `rawContentType` is on ' +
+        'an INTERNAL `Response` built only to drive `.formData()` (never returned), and ' +
+        '`sniffed.mime` is sent only to outbound Supabase Storage after magic-byte sniffing ' +
+        'restricts it to `image/png`, `image/jpeg`, or `image/webp`; every returned response ' +
+        'is JSON or an empty 204 OPTIONS preflight',
+    ],
+    [
       'website/functions/contact/submit.ts',
       'the non-literal Content-Type is on an INTERNAL `Response` built only to drive ' +
         '`.formData()` for a form body (`application/x-www-form-urlencoded` or ' +
