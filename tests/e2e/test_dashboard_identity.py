@@ -633,9 +633,17 @@ def test_billing_team_context(page: Page):
     _seed(page)
     teams = [
         {"org_id": "team_a", "org_name": "Alpha", "tier": "free",
-         "subscription_status": None, "write_ops_used": 0, "write_ops_limit": 10000},
+         "subscription_status": None, "write_ops_used": 0, "write_ops_limit": 10000,
+         "ingest_tokens_used": 0, "ingest_tokens_limit": 500000,
+         "ingest_tokens_period": "starter",
+         "postgres_storage_bytes_used": None, "max_postgres_storage_bytes": 250000000,
+         "graph_storage_mb_used": None, "max_graph_storage_mb": 0},
         {"org_id": "team_b", "org_name": "Bravo", "tier": "pro",
-         "subscription_status": "active", "write_ops_used": 100, "write_ops_limit": 50000},
+         "subscription_status": "active", "write_ops_used": 100, "write_ops_limit": 50000,
+         "ingest_tokens_used": 1200000, "ingest_tokens_limit": 3500000,
+         "ingest_tokens_period": "2026-12",
+         "postgres_storage_bytes_used": None, "max_postgres_storage_bytes": 1250000000,
+         "graph_storage_mb_used": None, "max_graph_storage_mb": 100},
     ]
     team_reads: list = []
     _wire(page, inv=_inventory(login_methods=1), teams=teams, team_reads=team_reads)
@@ -655,7 +663,7 @@ def test_billing_team_context(page: Page):
     assert "team_b" in team_reads
     expect(page.get_by_role("heading", name="Billing — Bravo")).to_be_visible()
     expect(page.get_by_text("Builder plan")).to_be_visible()
-    expect(page.get_by_text("100", exact=True)).to_be_visible()  # write_ops_used re-hydrated
+    expect(page.get_by_text("1.2M / 3.5M · 2026-12")).to_be_visible()  # ingest usage re-hydrated
 
 
 def test_billing_team_context_single_team(page: Page):
