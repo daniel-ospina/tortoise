@@ -206,7 +206,8 @@ def _stub_record(monkeypatch, *, count: int, rows: list[tuple],
     # that disagrees with itself is a trap for the next assertion, not a guard.
     monkeypatch.setattr(
         record_vector, "_folded_candidate_terminal_keys",
-        lambda conn, cur_, scope, entity_type, candidate_ids, excluded: set(),
+        lambda conn, cur_, scope, entity_type, candidate_ids, excluded,
+        **_kw: set(),
         raising=True)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://localhost/record")
     monkeypatch.delenv("TORTOISE_RECORD_JOURNAL", raising=False)
