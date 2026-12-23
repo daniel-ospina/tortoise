@@ -1804,6 +1804,253 @@ def test_the_playwright_action_arm_reds_on_a_no_op_lock_wait() -> None:
     assert _playwright_action_offenders({})
 
 
+def _write_exec(path: Path, body: str) -> Path:
+    path.write_text(body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def _playwright_action_run() -> str:
+    doc = _composite_action_docs()[PLAYWRIGHT_ACTION.removeprefix("./")]
+    return str(doc["runs"]["steps"][0]["run"])
+
+
+def _cypher_diff_psql_step_run() -> str:
+    doc = _load(REPO_ROOT / ".github" / "workflows" / "cypher-diff.yml")
+    steps = doc["jobs"]["differential"]["steps"]
+    for step in steps:
+        if "install postgresql-client" in str(step.get("name") or ""):
+            return str(step["run"])
+    raise AssertionError("cypher-diff.yml is missing the install postgresql-client step")
+
+
+def test_playwright_action_skips_sudo_when_lock_timeout_prebaked_and_no_new_privs(
+    tmp_path: Path,
+) -> None:
+    """Sandboxed (#15267) runners must not invoke sudo when config is pre-baked (#16452)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sudo_marker = tmp_path / "sudo-called"
+    log_file = tmp_path / "calls.log"
+    status_file = tmp_path / "proc-status"
+    status_file.write_text("Name:\tbash\nNoNewPrivs:\t1\n", encoding="utf-8")
+
+    _write_exec(
+        bin_dir / "sudo",
+        f"#!/usr/bin/env bash\necho called > {sudo_marker}\nexit 99\n",
+    )
+    _write_exec(
+        bin_dir / "apt-config",
+        '#!/usr/bin/env bash\nprintf \'DPkg::Lock::Timeout "600";\\n\'\n',
+    )
+    _write_exec(
+        bin_dir / "ldd",
+        "#!/usr/bin/env bash\necho '\tlibc.so.6 => /lib/x86_64-linux-gnu/libc.so.6'\n",
+    )
+    _write_exec(
+        bin_dir / "python",
+        f"""#!/usr/bin/env bash
+if [ "$1" = "-m" ] && [ "$2" = "playwright" ]; then
+  echo "pw:$*" >> {log_file}
+  exit 0
+fi
+if [ "$1" = "-" ]; then
+  cat >/dev/null
+  echo "verify" >> {log_file}
+  exit 0
+fi
+exit 2
+""",
+    )
+
+    script = _playwright_action_run().replace("/proc/self/status", str(status_file))
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "BROWSER": "chromium",
+        "LOCK_TIMEOUT": "600",
+    }
+    res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert not sudo_marker.exists(), "sudo must not run when lock timeout is pre-baked"
+    calls = log_file.read_text(encoding="utf-8").splitlines()
+    assert calls == ["pw:-m playwright install chromium", "verify"]
+
+
+def test_playwright_action_fails_closed_on_missing_shared_libs_under_no_new_privs(
+    tmp_path: Path,
+) -> None:
+    """The NoNewPrivs=1 path must fail loudly if ldd reports a missing library."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    sudo_marker = tmp_path / "sudo-called"
+    status_file = tmp_path / "proc-status"
+    status_file.write_text("Name:\tbash\nNoNewPrivs:\t1\n", encoding="utf-8")
+
+    # Stub playwright module so the action's real Python verification snippet executes.
+    site_dir = tmp_path / "site"
+    pw_dir = site_dir / "playwright"
+    pw_dir.mkdir(parents=True)
+    (pw_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pw_dir / "sync_api.py").write_text(
+        """
+class _Launcher:
+    executable_path = "/fake/chrome"
+    def launch(self):
+        raise AssertionError("launch must not run when ldd finds missing libs")
+
+class _P:
+    chromium = _Launcher()
+
+class sync_playwright:
+    def __enter__(self):
+        return _P()
+    def __exit__(self, *_a):
+        return False
+""",
+        encoding="utf-8",
+    )
+    _write_exec(
+        bin_dir / "sudo",
+        f"#!/usr/bin/env bash\necho called > {sudo_marker}\nexit 99\n",
+    )
+    _write_exec(
+        bin_dir / "apt-config",
+        '#!/usr/bin/env bash\nprintf \'DPkg::Lock::Timeout "600";\\n\'\n',
+    )
+    _write_exec(
+        bin_dir / "ldd",
+        "#!/usr/bin/env bash\necho '\tlibnss3.so => not found'\n",
+    )
+    _write_exec(
+        bin_dir / "python",
+        """#!/usr/bin/env bash
+if [ "$1" = "-m" ] && [ "$2" = "playwright" ]; then
+  exit 0
+fi
+exec python3 "$@"
+""",
+    )
+
+    script = _playwright_action_run().replace("/proc/self/status", str(status_file))
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "PYTHONPATH": str(site_dir),
+        "BROWSER": "chromium",
+        "LOCK_TIMEOUT": "600",
+    }
+    res = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert not sudo_marker.exists()
+    assert "libnss3.so => not found" in (res.stdout + res.stderr)
+
+
+def test_cypher_diff_psql_step_skips_sudo_when_usable_and_fails_cleanly_under_nnp(
+    tmp_path: Path,
+) -> None:
+    """cypher-diff skips sudo apt-get if psql works, and fails clearly under NoNewPrivs=1."""
+    step_script = _cypher_diff_psql_step_run()
+
+    # Case 1: usable psql on PATH -> sudo is never called.
+    bin_ok = tmp_path / "bin_ok"
+    bin_ok.mkdir()
+    sudo_ok = tmp_path / "sudo_ok"
+    gh_path_ok = tmp_path / "gh_path_ok"
+    gh_path_ok.write_text("", encoding="utf-8")
+    status_nnp = tmp_path / "status_nnp"
+    status_nnp.write_text("NoNewPrivs:\t1\n", encoding="utf-8")
+    _write_exec(
+        bin_ok / "sudo",
+        f"#!/usr/bin/env bash\necho called > {sudo_ok}\nexit 99\n",
+    )
+    _write_exec(
+        bin_ok / "psql",
+        "#!/usr/bin/env bash\necho 'psql (PostgreSQL) 16.15'\n",
+    )
+    res_ok = subprocess.run(
+        ["bash", "-c", step_script.replace("/proc/self/status", str(status_nnp))],
+        env={"PATH": f"{bin_ok}:/usr/bin:/bin", "GITHUB_PATH": str(gh_path_ok)},
+        capture_output=True,
+        text=True,
+    )
+    assert res_ok.returncode == 0, res_ok.stdout + res_ok.stderr
+    assert not sudo_ok.exists(), "sudo apt-get must not run when psql already works"
+    assert str(bin_ok) in gh_path_ok.read_text(encoding="utf-8")
+
+    # Case 2: broken psql + NoNewPrivs=1 -> fails cleanly without calling sudo.
+    bin_bad = tmp_path / "bin_bad"
+    bin_bad.mkdir()
+    sudo_bad = tmp_path / "sudo_bad"
+    gh_path_bad = tmp_path / "gh_path_bad"
+    gh_path_bad.write_text("", encoding="utf-8")
+    _write_exec(
+        bin_bad / "sudo",
+        f"#!/usr/bin/env bash\necho called > {sudo_bad}\nexit 99\n",
+    )
+    _write_exec(
+        bin_bad / "psql",
+        "#!/usr/bin/env bash\necho 'You must install a client' >&2\nexit 1\n",
+    )
+    # Hide any host /usr/lib/postgresql/*/bin so the test is hermetic.
+    hermetic_script = (
+        step_script.replace("/proc/self/status", str(status_nnp)).replace(
+            "/usr/lib/postgresql", str(tmp_path / "no-pg-dir")
+        )
+    )
+    res_nnp = subprocess.run(
+        ["bash", "-c", hermetic_script],
+        env={"PATH": f"{bin_bad}:/usr/bin:/bin", "GITHUB_PATH": str(gh_path_bad)},
+        capture_output=True,
+        text=True,
+    )
+    assert res_nnp.returncode == 1, res_nnp.stdout + res_nnp.stderr
+    assert not sudo_bad.exists(), "sudo must not run under NoNewPrivs=1"
+    assert "NoNewPrivs=1" in (res_nnp.stdout + res_nnp.stderr)
+
+    # Case 3: broken psql + NoNewPrivs=0 -> falls back to sudo apt-get.
+    status_open = tmp_path / "status_open"
+    status_open.write_text("NoNewPrivs:\t0\n", encoding="utf-8")
+    apt_log = tmp_path / "apt.log"
+    bin_fb = tmp_path / "bin_fb"
+    bin_fb.mkdir()
+    gh_path_fb = tmp_path / "gh_path_fb"
+    gh_path_fb.write_text("", encoding="utf-8")
+    _write_exec(
+        bin_fb / "psql",
+        "#!/usr/bin/env bash\necho 'broken wrapper' >&2\nexit 1\n",
+    )
+    _write_exec(
+        bin_fb / "sudo",
+        f"""#!/usr/bin/env bash
+echo "$*" >> {apt_log}
+case "$*" in
+  *" install "*)
+    cat > {bin_fb}/psql <<'EOF'
+#!/usr/bin/env bash
+echo 'psql (PostgreSQL) 16.15'
+EOF
+    chmod +x {bin_fb}/psql
+    ;;
+esac
+exit 0
+""",
+    )
+    fb_script = (
+        step_script.replace("/proc/self/status", str(status_open)).replace(
+            "/usr/lib/postgresql", str(tmp_path / "no-pg-dir")
+        )
+    )
+    res_fb = subprocess.run(
+        ["bash", "-c", fb_script],
+        env={"PATH": f"{bin_fb}:/usr/bin:/bin", "GITHUB_PATH": str(gh_path_fb)},
+        capture_output=True,
+        text=True,
+    )
+    assert res_fb.returncode == 0, res_fb.stdout + res_fb.stderr
+    logged = apt_log.read_text(encoding="utf-8")
+    assert "apt-get -o DPkg::Lock::Timeout=120 update -qq" in logged
+    assert "apt-get -o DPkg::Lock::Timeout=120 install -y -qq postgresql-client postgresql-client-common" in logged
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # The pip wedge (#14407) — the SAME defect class as the npm one above, on the
 # Python side of the same pool runner.
