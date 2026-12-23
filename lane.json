@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kprfix-rebase-17136-1798004919-p2264064-5c00476a",
+  "_sha": "a87b532ad09ccccd84c020791b70ea24ef97674c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rebase-17136.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/7879-scoped-pg-record-reads"
+    },
+    {
+      "kind": "sha",
+      "value": "742cc2639f8dfca057c8f423f377eb973419fb6e"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/rebase-17136"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 79,
+  "ended_at": 1798004998,
+  "exit_code": 0,
+  "heartbeat_at": 1798004998,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-rebase-17136-1798004919-p2264064-5c00476a",
+  "lease_until": 1798007998,
+  "pid": 2264064,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798004919,
+  "state": "DONE",
+  "tag": "rebase-17136",
+  "worktree": "/home/cmux/tortoise/.worktrees/rebase-17136"
+}
