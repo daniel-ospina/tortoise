@@ -229,6 +229,22 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert DSN not in st.stdout and DSN not in st.stderr, st.stdout
     assert "<REDACTED>" in st.stdout, st.stdout
 
+    # `_cron_word` escapes an embedded `'` in the interpreter path as `'\''`;
+    # the mask must cover that shape too (it is rendered, then read back).
+    sb2 = _sandbox(tmp_path / "quoted", uname="Linux")
+    quoted_dir = tmp_path / "quoted" / "O'Brien"
+    quoted_dir.mkdir(parents=True)
+    _write_stub(quoted_dir, "py-ok", "#!/usr/bin/env bash\nexit 0\n")
+    sb2["env"]["PYTHON_BIN"] = str(quoted_dir / "py-ok")
+    res3 = _run(sb2)
+    assert res3.returncode == 0, (res3.stdout, res3.stderr)
+    assert DSN not in res3.stdout and DSN not in res3.stderr, res3.stdout
+    st2 = _run(sb2, "--status")
+    assert st2.returncode == 0, (st2.stdout, st2.stderr)
+    assert " -m tortoise record-reconcile " in st2.stdout, st2.stdout
+    assert DSN not in st2.stdout and DSN not in st2.stderr, st2.stdout
+    assert "<REDACTED>" in st2.stdout, st2.stdout
+
 
 def test_darwin_reinstall_is_idempotent_and_uninstall_removes_the_plist(tmp_path):
     """A byte-identical re-render skips the reload; ``--uninstall`` bootouts
@@ -457,7 +473,15 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
         f'exec "{sys.executable}" "$@"\n',
     )
     sb4["env"]["PYTHON_BIN"] = str(real)
-    for bad_dsn, needle in (("   ", "blank"), ("not-a-dsn", "postgresql://")):
+    for bad_dsn, needle in (
+        ("   ", "blank"),
+        ("not-a-dsn", "postgresql://"),
+        # `record_dsn` strips its argument, so a raw value with surrounding
+        # whitespace/newlines must be refused by the probe itself (it would
+        # otherwise install a multi-line crontab entry).
+        ("  " + DSN, "whitespace"),
+        ("\n" + DSN, "whitespace"),
+    ):
         sb4["env"]["RECORD_RECONCILE_RECORD_DSN"] = bad_dsn
         res4 = _install(sb4, tmp_path / "bad-dsn" / "agents")
         assert res4.returncode == 2 and needle in res4.stderr, (

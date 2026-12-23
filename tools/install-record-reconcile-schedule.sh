@@ -201,10 +201,23 @@ _cron_word() {
 
 # Mask the record DSN inside a rendered/read-back cron line: the line carries
 # `TORTOISE_RECORD_DSN=...`, and `--status` reads it back from the crontab —
-# the header promises the secret is never printed. The greedy span swallows the
-# quoted value up to the interpreter that follows it.
+# the header promises the secret is never printed. Mask from the assignment to
+# the fixed verb token, not to the interpreter word: `_cron_word` escapes an
+# embedded `'` and a regex anchored on the quoted word then fails to mask.
 _redact_cron_dsn() {
-    sed "s/TORTOISE_RECORD_DSN=.*' '\([^']*\)' -m tortoise record-reconcile/TORTOISE_RECORD_DSN='<REDACTED>' '\1' -m tortoise record-reconcile/"
+    awk '
+        {
+            start = index($0, "TORTOISE_RECORD_DSN=")
+            verb = index($0, " -m tortoise record-reconcile")
+            if (verb > 0 && start > 0) {
+                print substr($0, 1, start - 1) "TORTOISE_RECORD_DSN=\047<REDACTED>\047" substr($0, verb)
+            } else if (verb > 0) {
+                # A DSN split across lines by a legacy value carrying a newline
+                print "<REDACTED>" substr($0, verb)
+            } else {
+                print
+            }
+        }'
 }
 
 # ── the login account's home (launchctl acts on gui/<uid>, not $HOME) ──────
@@ -310,8 +323,11 @@ install_preflight() {
 import sys
 from tortoise.record_writer import record_dsn
 try:
-    if record_dsn(sys.stdin.read()) is None:
+    raw = sys.stdin.read()
+    if record_dsn(raw) is None:
         raise ValueError("the record DSN is blank")
+    if raw != raw.strip():
+        raise ValueError("the record DSN has leading or trailing whitespace")
 except Exception as exc:
     print(exc, file=sys.stderr)
     raise SystemExit(1)
