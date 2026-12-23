@@ -110,23 +110,24 @@ why, and ``Reading.available`` is already ``False`` for it.
 THE TWO MEASUREMENT-SHAPE GAPS THIS INHERITS, AND WHAT IS DONE ABOUT EACH
 ═══════════════════════════════════════════════════════════════════════════
 
-1. **``create_event`` cannot set ``:Source`` — the provenance needs a SECOND
-   write.** (measurement plan §3 row 1, 🟡, #11081 wave 5.) ``#7860``'s D10 makes
-   a source mandatory for a machine reading, so this writer takes the second
-   write: ``link_entities("references", <source url>, <reading id>,
-   entity_label="Event")``, the door ``link_source_to_entity`` is reached
-   through — no new surface, and no parallel provenance mechanism.
-   ⛔ **AND THE WRITE IS VERIFIED, not assumed.** That door is a ``MATCH … MERGE``
-   that creates nothing when an endpoint does not resolve, and it answers
-   ``None`` — so the only way to know a reading HAS its mandatory source is to
-   ask the graph. Each reading is probed after the write, and a reading without
-   the edge is named in ``provenance_unlinked`` on the reply.
-   ✅ **The edge is LIVE *AND* REPLAY-PRESERVED (#16631).** The reading's
+1. **``create_event`` cannot set ``:Source`` — the provenance rides the reading's
+   own record.** (measurement plan §3 row 1, 🟡, #11081 wave 5.) ``#7860``'s D10
+   makes a source mandatory for a machine reading. The reading's
    ``EventRecorded`` payload carries ``sourceUrl=source_url``, so
-   ``_upsert_event`` -> ``_materialize_connector_source`` re-mints the
-   ``(Source)-[:references]->(Event)`` edge on ``rebuild_all`` exactly as it
-   exists live — the second-write ``link_source_to_entity`` call alone was
-   live-only and vanished on journal rebuild. The reading event, its ``about*``
+   ``_upsert_event`` -> ``_materialize_connector_source`` mints the
+   ``(Source)-[:references]->(Event)`` edge on the live fold AND on
+   ``rebuild_all`` (#16631) — one write, live and replay identical.
+   ⛔ **A separate ``link_entities("references", …)`` call per reading was
+   removed (#16700):** it took the journal-less ``link_source_to_entity`` door,
+   which MERGEd the same Source node and the same edge the payload carrier
+   already had (measured: identical node properties, one edge), at 12 graph
+   statements per reading in the one door a decision conclusion waits on.
+   ⛔ **AND THE EDGE IS VERIFIED, not assumed.** The fold's materialization is
+   gated (an unwritable url, a declined carrier) and nothing re-issues the write
+   for an option that already has its reading, so the written readings are
+   probed in ONE lookup after the loop (``_provenance_linked_many``), and a
+   reading without the edge is named in ``provenance_unlinked`` on the reply.
+   The reading event, its ``about*``
    edges, and its ``Source`` link all replay (``rebuild_all`` parity pinned in
    ``tests/test_16631_readings_and_ephemeral_cache.py``), and ``decisionId``
    remains a durable property on the reading as well.
@@ -372,30 +373,37 @@ def _menu_option_ids(sdk, decision_id: str) -> list[str]:
     return sorted(participation_roles(sdk, decision_id)["roles"])
 
 
-def _provenance_linked(sdk, reading_id: str, source_url: str) -> bool:
-    """Does the reading actually carry its ``:Source``?
+def _provenance_linked_many(sdk, reading_ids: list[str],
+                            source_url: str) -> set[str]:
+    """The readings among ``reading_ids`` that carry their ``:Source`` link.
 
-    ⛔ ASKED, NOT ASSUMED. ``link_source_to_entity`` is a ``MATCH … MERGE`` that
-    answers ``None`` and creates nothing when an endpoint does not resolve, so
-    its return value cannot report a miss and D10's mandatory source would
-    otherwise be indistinguishable from an absent one. ``:Source {url}`` is
-    index-keyed, so this is one lookup per reading.
+    ⛔ ASKED, NOT ASSUMED. The fold's carrier (``_materialize_connector_source``)
+    can decline, and nothing re-issues the write for a reading that already
+    exists — so the only way to know a reading HAS its mandatory source is to ask
+    the graph. ``:Source {url}`` is index-keyed and both identity spellings are
+    matched, so ONE lookup answers for the whole call (#16700).
     """
+    ids = [r for r in reading_ids if isinstance(r, str) and r]
+    if not ids:
+        return set()
     rows = sdk._get_proj().g.ro_query(
         "MATCH (s:Source {url: $u})-[:references]->(e:Event) "
-        "WHERE e.id = $r OR e.eventId = $r RETURN count(s)",
-        params={"u": source_url, "r": reading_id},
+        "WHERE e.id IN $rs OR e.eventId IN $rs "
+        "RETURN e.id, e.eventId",
+        params={"u": source_url, "rs": ids},
     ).result_set
-    try:
-        return bool(rows and int(rows[0][0] or 0))
-    except (TypeError, ValueError):
-        return False
+    found: set[str] = set()
+    for row in rows or []:
+        for value in tuple(row)[:2]:
+            if isinstance(value, str) and value:
+                found.add(value)
+    return found
 
 
 def _about_linked(sdk, reading_id: str, option_id: str) -> bool:
     """Is the reading actually addressed FROM its option?
 
-    ⛔ ASKED, NOT ASSUMED, for the same reason as ``_provenance_linked`` above:
+    ⛔ ASKED, NOT ASSUMED, for the same reason as ``_provenance_linked_many`` above:
     every writer of this edge can no-op without raising (the create door's four
     carriers on an unresolvable handle, ``create_about_edge`` on an endpoint it
     cannot resolve), and nothing re-issues the write for an option that is already
@@ -576,9 +584,11 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
     if visibility is not None:
         existing = {k: v for k, v in existing.items() if _admitted_option(k)}
     recorded_unlinked: list[str] = _unlinked_options(sdk, existing)
+    _existing_ids = [rid for rid in existing.values() if rid]
+    _existing_linked = _provenance_linked_many(sdk, _existing_ids, source_url)
     recorded_provenance: list[str] = sorted(
-        reading_id for reading_id in existing.values()
-        if reading_id and not _provenance_linked(sdk, reading_id, source_url))
+        reading_id for reading_id in _existing_ids
+        if reading_id not in _existing_linked)
 
     if recorded:
         # ⛔ COVERAGE, not cardinality: every option the decision WEIGHED must
@@ -622,99 +632,25 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
     written: list[dict] = []
     unlinked: list[str] = list(recorded_unlinked)
     provenance_unlinked: list[str] = list(recorded_provenance)
-    if pending:
-        # The rel -> target-label map the about-seam scopes a resolution with,
-        # imported where it is used: `projection.edges` is the write layer and
-        # this module sits under it.
-        from .projection.edges import STRUCTURAL_REL_LABELS
-
-    for row in pending:
-        option_id = row["option_id"]
-        value = row.get("confidence")
-        node_basis = (row.get("basis") or {}).get("node")
-        props: dict[str, Any] = {
-            "decisionId": resolved,
-            "optionId": option_id,
-            "readingBasisNode": node_basis,
-        }
-        # ⛔ The basis, one property per field, from the scenario's own dict.
-        # `None` is SKIPPED rather than written: Cypher cannot store a null, and a
-        # property that is present-but-empty would claim the run reported it.
-        basis = ranking.get("basis") or {}
-        for prop, key in _BASIS_FIELDS:
-            if basis.get(key) is not None:
-                props[prop] = basis[key]
-        if value is not None:
-            props["value"] = value
-            props["unit"] = CONFIDENCE_UNIT
-        # ⛔ No `rank` and no `role` are stored, and that is a decision rather
-        # than an omission: both are DERIVED (`_rank_options` re-derives the
-        # ordering from the values, and `participation_roles` derives the role
-        # from the menu/selection edges — #15147 S4's `OVERRIDES`). A stored copy
-        # would be a cache that can only ever disagree with its inputs.
-        rel = _about_rel(labels_by_id.get(option_id) or [])
-        about: dict[str, Any] = (
-            {rel: option_id} if rel in _CREATE_EVENT_ABOUT_RELS else {})
-        if rel is None:
-            # The reading is still written — the NUMBER exists and dropping it
-            # would lose a measured fact — but the link that would make it
-            # addressable from the option is reported instead of written as an
-            # edge that lands nowhere (#3586's handle arm).
-            unlinked.append(option_id)
-        # #16631: pass `sourceUrl=source_url` on the EventRecorded payload so
-        # `_upsert_event` -> `_materialize_connector_source` wires
-        # `(Source {url: decision:<id>})-[:references]->(Event)` both live AND
-        # across `rebuild_all` (the second-write `link_entities("references")`
-        # alone was live-only and vanished on journal rebuild).
-        event = sdk._create_event(
-            _reading_name(resolved, option_id),
-            READING_EVENT_KIND,
-            startedAt=ended_at,
-            sourceUrl=source_url,
-            **about,
-            **props,
+    from .sdk import _composite_write_scope
+    with _composite_write_scope():
+        _write_pending(
+            pending, sdk=sdk, resolved=resolved, ended_at=ended_at,
+            ranking=ranking, source_url=source_url,
+            labels_by_id=labels_by_id, proj=proj, written=written,
+            unlinked=unlinked,
         )
-        reading_id = event.get("eventId") or event.get("id")
-        needs_mint = (rel is not None
-                      and rel not in _CREATE_EVENT_ABOUT_RELS
-                      and bool(reading_id))
-        # ⛔ THE DOOR DOES NOT POP THIS CARRIER (`_CREATE_EVENT_ABOUT_RELS`), so
-        # passing it as a prop would be a SILENT DROP — no edge, no property, no
-        # error — and `unlinked` would claim a link the graph does not hold. Wire
-        # it through the structural mint instead: it emits the record carrier
-        # (`about*` is in `RECORD_CARRIED_STRUCTURAL_RELS`), and its boolean is
-        # HONEST about a miss (unlike the `MATCH … MERGE` provenance door), so the
-        # miss is reported rather than assumed away. The target label comes from
-        # the rel (`STRUCTURAL_REL_LABELS`), the same scope the about-seam passes:
-        # without it the target resolves through a label-agnostic union and a
-        # same-spelling node of another label could win the edge.
-        if needs_mint and not proj.create_about_edge(
-                reading_id, option_id, rel,
-                target_label=STRUCTURAL_REL_LABELS[rel]):
+
+    # GAP 1 (see the module docstring): the payload carrier cannot report its
+    # own miss, so the readings this call wrote are VERIFIED in one lookup.
+    _written_ids = [row["reading_id"] for row in written if row.get("reading_id")]
+    _written_linked = _provenance_linked_many(sdk, _written_ids, source_url)
+    for _rid in _written_ids:
+        if _rid not in _written_linked:
             _logger.warning(
-                "close reading %s for decision %s has NO %s link to its "
-                "option %s", reading_id, resolved, rel, option_id)
-            unlinked.append(option_id)
-        # GAP 1 (see the module docstring): `:Source` needs this second write,
-        # and the write cannot report its own miss — so it is VERIFIED.
-        if reading_id:
-            sdk.link_entities("references", source_url, reading_id,
-                              entity_label="Event")
-            if not _provenance_linked(sdk, reading_id, source_url):
-                _logger.warning(
-                    "close reading %s for decision %s has NO :Source link",
-                    reading_id, resolved)
-                provenance_unlinked.append(reading_id)
-        written.append({
-            "reading_id": reading_id,
-            "option_id": option_id,
-            "value": value,
-            "unit": props.get("unit"),
-            "basis": {"kind": basis.get("kind"), "node": node_basis,
-                      "ep_version": basis.get("ep_version")},
-            "about": rel,
-            "source_url": source_url,
-        })
+                "close reading %s for decision %s has NO :Source link",
+                _rid, resolved)
+            provenance_unlinked.append(_rid)
 
     return {"decision_id": resolved, "as_of": ended_at, "written": written,
             "skipped": sorted(recorded),
@@ -732,6 +668,104 @@ def close_readings(sdk, decision_id: str, *, if_absent: bool = True,
             "provenance_unlinked": sorted(provenance_unlinked),
             "source_url": source_url,
             "reason": None if written else "already recorded"}
+
+
+
+def _write_pending(pending: list[dict], *, sdk, resolved: str,
+                   ended_at: str, ranking: dict, source_url: str,
+                   labels_by_id: dict, proj: Any, written: list[dict],
+                   unlinked: list[str]) -> None:
+    """Write one reading per pending option — the selection door's sub-writes.
+
+    ⛔ Runs inside the SDK's COMPOSITE-WRITE scope (#16804, #16700): these
+    readings are internal sub-writes of the `selectedIn` door (it surfaces
+    counts and ids, never a per-write advisory), so the 400-row connection
+    scan and the relation-pair graph reads each reading would otherwise pay
+    are skipped.
+    """
+    if pending:
+        # The rel -> target-label map the about-seam scopes a resolution with,
+        # imported where it is used: `projection.edges` is the write layer and
+        # this module sits under it.
+        from .projection.edges import STRUCTURAL_REL_LABELS
+
+        for row in pending:
+            option_id = row["option_id"]
+            value = row.get("confidence")
+            node_basis = (row.get("basis") or {}).get("node")
+            props: dict[str, Any] = {
+                "decisionId": resolved,
+                "optionId": option_id,
+                "readingBasisNode": node_basis,
+            }
+            # ⛔ The basis, one property per field, from the scenario's own dict.
+            # `None` is SKIPPED rather than written: Cypher cannot store a null, and a
+            # property that is present-but-empty would claim the run reported it.
+            basis = ranking.get("basis") or {}
+            for prop, key in _BASIS_FIELDS:
+                if basis.get(key) is not None:
+                    props[prop] = basis[key]
+            if value is not None:
+                props["value"] = value
+                props["unit"] = CONFIDENCE_UNIT
+            # ⛔ No `rank` and no `role` are stored, and that is a decision rather
+            # than an omission: both are DERIVED (`_rank_options` re-derives the
+            # ordering from the values, and `participation_roles` derives the role
+            # from the menu/selection edges — #15147 S4's `OVERRIDES`). A stored copy
+            # would be a cache that can only ever disagree with its inputs.
+            rel = _about_rel(labels_by_id.get(option_id) or [])
+            about: dict[str, Any] = (
+                {rel: option_id} if rel in _CREATE_EVENT_ABOUT_RELS else {})
+            if rel is None:
+                # The reading is still written — the NUMBER exists and dropping it
+                # would lose a measured fact — but the link that would make it
+                # addressable from the option is reported instead of written as an
+                # edge that lands nowhere (#3586's handle arm).
+                unlinked.append(option_id)
+            # #16631: `sourceUrl=source_url` on the EventRecorded payload is the ONE
+            # writer of `(Source {url: decision:<id>})-[:references]->(Event)` — the
+            # fold's `_materialize_connector_source` wires it live AND on
+            # `rebuild_all`. Verified after the loop, never re-written (#16700).
+            event = sdk._create_event(
+                _reading_name(resolved, option_id),
+                READING_EVENT_KIND,
+                startedAt=ended_at,
+                sourceUrl=source_url,
+                **about,
+                **props,
+            )
+            reading_id = event.get("eventId") or event.get("id")
+            needs_mint = (rel is not None
+                          and rel not in _CREATE_EVENT_ABOUT_RELS
+                          and bool(reading_id))
+            # ⛔ THE DOOR DOES NOT POP THIS CARRIER (`_CREATE_EVENT_ABOUT_RELS`), so
+            # passing it as a prop would be a SILENT DROP — no edge, no property, no
+            # error — and `unlinked` would claim a link the graph does not hold. Wire
+            # it through the structural mint instead: it emits the record carrier
+            # (`about*` is in `RECORD_CARRIED_STRUCTURAL_RELS`), and its boolean is
+            # HONEST about a miss (unlike the `MATCH … MERGE` provenance door), so the
+            # miss is reported rather than assumed away. The target label comes from
+            # the rel (`STRUCTURAL_REL_LABELS`), the same scope the about-seam passes:
+            # without it the target resolves through a label-agnostic union and a
+            # same-spelling node of another label could win the edge.
+            if needs_mint and not proj.create_about_edge(
+                    reading_id, option_id, rel,
+                    target_label=STRUCTURAL_REL_LABELS[rel]):
+                _logger.warning(
+                    "close reading %s for decision %s has NO %s link to its "
+                    "option %s", reading_id, resolved, rel, option_id)
+                unlinked.append(option_id)
+            written.append({
+                "reading_id": reading_id,
+                "option_id": option_id,
+                "value": value,
+                "unit": props.get("unit"),
+                "basis": {"kind": basis.get("kind"), "node": node_basis,
+                          "ep_version": basis.get("ep_version")},
+                "about": rel,
+                "source_url": source_url,
+            })
+
 
 
 def stored_close_readings(sdk, decision_id: str) -> list[dict]:

@@ -729,3 +729,77 @@ def test_close_refuses_a_decision_that_has_not_ended(sdk):
     decision_id = open_decision.get("eventId") or open_decision["id"]
     with pytest.raises(ValueError, match="has not ended"):
         decision_readings.close_readings(sdk, decision_id)
+
+
+def test_a_close_reading_carries_its_source_edge_without_a_second_write(sdk):
+    """#16700 — the reading's ``:Source`` edge is the RECORD's, not a second write.
+
+    The reading's ``EventRecorded`` payload carries ``sourceUrl``, and the fold
+    materializes ``(Source)-[:references]->(Event)`` from it (#16631). The extra
+    ``link_entities("references", …)`` per reading re-wrote the same node and edge
+    at 12 graph statements apiece inside the one door a decision conclusion waits
+    on, so it is gone; the gap report is still earned by ONE verification lookup.
+    """
+    filed = sdk.write_question(["JSON", "YAML", "TOML"], ["JSON is everywhere"], 0)
+    decision_id = filed["decision_id"]
+    source_url = f"{decision_readings.SOURCE_URL_PREFIX}{decision_id}"
+
+    linked = _graph(sdk).ro_query(
+        "MATCH (s:Source {url: $u})-[:references]->(e:Event) "
+        "WHERE e.eventKind = $k RETURN count(e)",
+        params={"u": source_url,
+                "k": decision_readings.READING_EVENT_KIND}).result_set
+    assert linked[0][0] == 3, "every close reading carries its :Source edge"
+
+    # One verification lookup answers for the whole close, and it reports no gap.
+    seen: list[int] = []
+    real_many = decision_readings._provenance_linked_many
+
+    def spy_many(sdk_, ids, url):
+        seen.append(len(ids))
+        return real_many(sdk_, ids, url)
+
+    import pytest as _pytest
+
+    with _pytest.MonkeyPatch.context() as mp:
+        mp.setattr(decision_readings, "_provenance_linked_many", spy_many)
+        again = decision_readings.close_readings(sdk, decision_id, if_absent=True)
+    assert again["provenance_unlinked"] == []
+    assert again["reason"] == "already recorded"
+    assert seen == [3], "one lookup answers for the three recorded readings"
+
+
+def test_close_reading_sub_writes_skip_the_connection_advisory(sdk):
+    """#16700 — the fan-out's sub-writes pay no 400-row connection advisory scan.
+
+    The readings are internal sub-writes of the ``selectedIn`` door (it surfaces
+    counts and ids, never a per-write advisory), so they run inside the SDK's
+    composite-write scope (#16804) — the public door's own write keeps its scan.
+    """
+    from tortoise import sdk as sdk_mod
+
+    filed = sdk.write_question(["JSON", "YAML"], ["JSON is everywhere"], 0)
+    decision_id = filed["decision_id"]
+    reads: list[dict] = []
+    real_report = sdk._connection_report
+
+    def spy_report(*a, **kw):
+        report = real_report(*a, **kw)
+        reads.append(report["stored"]["checked"])
+        return report
+
+    sdk._connection_report = spy_report
+    try:
+        decision_readings.close_readings(sdk, decision_id, if_absent=False)
+        assert reads, "the sub-writes still build their advisory envelope"
+        assert all(
+            r["rows_scanned"] == 0 and "composite write" in str(r.get("reason"))
+            for r in reads), "the internal sub-writes must skip the 400-row scan"
+        reads.clear()
+        sdk.create_entity("point", "a public door write keeps its advisory scan",
+                          pointKind="statement")
+        assert any(r["rows_scanned"] > 0 for r in reads), (
+            "the scope must not leak onto a caller's own write")
+    finally:
+        sdk._connection_report = real_report
+    assert sdk_mod._composite_write_active() is False
