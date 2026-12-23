@@ -1381,3 +1381,45 @@ def test_commit_session_runs_off_capture_and_default_executors(
                 ex.shutdown(wait=True)
 
     asyncio.run(_run())
+
+
+def test_interactive_lane_timeout_counts_the_mcp_wait_bound_breach():
+    """#16804: an 8s interactive-lane timeout is a real MCP wait-bound breach.
+
+    The lane bound fires before the 10s transport bound, so the transport seam
+    never saw the request. Before this test the abandoned outcome was recorded
+    (``wait_bound_outcomes.by_tool``) while ``wait_bound_breaches.by_surface.mcp``
+    stayed 0 — a health report that under-counted the refusals operators saw.
+    """
+    tool = "tortoise_write_question"
+    breaches_before = monitoring.wait_bound_breach_counts()
+    outcomes_before = monitoring.wait_bound_outcome_counts()
+
+    pending: concurrent.futures.Future = concurrent.futures.Future()
+    salvaged, value = mcp_server._salvage_or_track_write_timeout(pending, tool)
+    assert salvaged is False and value is None
+
+    breaches_mid = monitoring.wait_bound_breach_counts()
+    assert (breaches_mid["by_surface"]["mcp"]
+            - breaches_before["by_surface"]["mcp"] == 1), (
+        "the interactive-lane timeout must count as an MCP wait-bound breach")
+    outcomes_mid = monitoring.wait_bound_outcome_counts()
+    assert (outcomes_mid["by_tool"].get(tool, {}).get("landed", 0)
+            - outcomes_before["by_tool"].get(tool, {}).get("landed", 0) == 0), (
+        "the outcome is recorded only when the abandoned future settles")
+
+    pending.set_result({"decision_id": "d-16804"})
+    outcomes_after = monitoring.wait_bound_outcome_counts()
+    assert (outcomes_after["by_tool"][tool]["landed"]
+            - outcomes_before["by_tool"].get(tool, {}).get("landed", 0) == 1)
+    assert (monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+            - breaches_before["by_surface"]["mcp"] == 1), (
+        "settling the abandoned write must not count a second breach")
+
+    # A write that finished at the boundary is salvaged, not a breach.
+    done: concurrent.futures.Future = concurrent.futures.Future()
+    done.set_result({"decision_id": "d-done"})
+    salvaged, value = mcp_server._salvage_or_track_write_timeout(done, tool)
+    assert salvaged is True and value == {"decision_id": "d-done"}
+    assert (monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+            - breaches_mid["by_surface"]["mcp"] == 0)

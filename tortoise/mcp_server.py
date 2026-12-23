@@ -16224,13 +16224,36 @@ _MCP_INTERACTIVE_READ_TOOLS: frozenset[str] = frozenset({
 })
 
 
+def _record_mcp_lane_wait_breach() -> None:
+    """Count one interactive-lane wait-bound breach on the MCP surface (#16804).
+
+    The interactive write/read lane's 8s bound fires BEFORE the 10s transport
+    bound, so its refusal returns a tool result and never reaches the transport
+    seam that owns `wait_bound_breaches`. The abandoned-outcome channel already
+    records this population (`wait_bound_outcomes.by_tool`), which left `/health`
+    reading `wait_bound_breaches.by_surface.mcp: 0` over real MCP wait-bound
+    refusals. Claim the per-request count through the shared state so the lane
+    and the transport seam cannot both count one request.
+    """
+    try:
+        if not _claim_wait_bound_count():
+            return
+        monitoring.record_wait_bound_breach(
+            monitoring.WAIT_BOUND_SURFACE_MCP)
+    except Exception:  # measurement must never break a refusal
+        _log.debug("interactive MCP lane wait-bound count failed", exc_info=True)
+
+
 def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str) -> tuple[bool, Any]:
     """Salvage a write that finished at the boundary, or track its outcome (#16154)."""
-    if in_flight is not None and in_flight.done() and not in_flight.cancelled():
+    if in_flight is not None and in_flight.done():
+        if in_flight.cancelled():
+            return False, None
         exc_done = in_flight.exception()
         if exc_done is None:
             return True, in_flight.result()
         raise exc_done from exc_done.__cause__
+    _record_mcp_lane_wait_breach()
     if in_flight is not None and not in_flight.done():
         def _record_outcome(fut: Any) -> None:
             try:
@@ -16431,6 +16454,7 @@ def _install_mcp_write_lane_bulkhead() -> None:
                     timeout=read_bound,
                 )
             except _mon.ControlPlaneOffloadError as exc:
+                _record_mcp_lane_wait_breach()
                 _log.warning(
                     "MCP read lane refusal/timeout for %s: %s",
                     self.name, exc,
