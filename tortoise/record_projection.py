@@ -6279,13 +6279,16 @@ def _untyped_endpoint_resolution(
     """Resolve a LEGACY untyped edge endpoint WITHOUT guessing on an id collision.
 
     Old ``DirectEdgeCreated`` descriptors named only ``src``/``tgt`` (the SDK
-    emits explicit ``source_label``/``target_label`` since #16228). The graph
-    rebuild resolves those ids by sweeping ``EPISTEMIC_LABELS``; the record must
-    recover the SAME node when exactly one label holds the id, and must NOT file
-    a colliding id under whichever table happens to be probed first. The
+    emits explicit ``source_label``/``target_label`` since #16228). When exactly
+    one epistemic table holds the id the record recovers that node. The
     aggregate's ``HAVING count(*) = 1`` makes a missing OR ambiguous endpoint
-    produce ZERO rows — the fold's absent verdict, never a cross-type
-    mis-attachment.
+    produce ZERO rows — never a cross-type mis-attachment.
+
+    ⛔ A colliding id is a DELIBERATE divergence from the journal fold: the
+    fold sweeps ``EPISTEMIC_LABELS`` and takes the first match (``Point``), so
+    the live graph still has that edge while the record writes no row for it.
+    That is the point — the record must not silently guess the table a reused
+    id belongs to (#16228); the warning in ``replay`` names the refusal.
     """
     selects: list[str] = []
     params: list[Any] = []
@@ -6552,9 +6555,10 @@ def _entity_unlink_statement(
 
     #16552 review P2 — the record-route half of the retraction: ``EntityLinked``
     normally UPSERTs, but an ``op="unlink"`` record must DELETE the row (and
-    must not re-insert it). Endpoints are resolved through
-    ``_endpoint_resolution`` exactly like the upsert, so an absent endpoint is a
-    constrained no-op (the fold's ``absent`` verdict) rather than a phantom key.
+    must not re-insert it). Endpoints resolve exactly like the upsert — the
+    declared table for an explicit label, the guarded one-table match for a
+    legacy untyped id — so an absent or ambiguous endpoint is a constrained
+    no-op rather than a phantom or wrong-type key.
     """
     rel_type, src_label, src, tgt_label, tgt, idx = _relation_coordinates(
         RelationUpsert(), payload)

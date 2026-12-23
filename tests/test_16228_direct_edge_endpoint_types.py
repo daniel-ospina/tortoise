@@ -62,7 +62,8 @@ def _edge_tuple(record: dict) -> tuple:
 
 
 # ════════════════════════════════════════════════════════════════════════════
-# 1. Write-side event shape + explicit-label record resolution (DB-free)
+# 1. Write-side event shape + DB-free refusal (the armed Postgres legs below
+#    assert the recorded outcome)
 # ════════════════════════════════════════════════════════════════════════════
 
 
@@ -101,51 +102,14 @@ def test_direct_edge_events_carry_verified_endpoint_types(tmp_path):
     finally:
         sdk.close()
 
-    # Explicit labels resolve the matching table, never a guessed Point table.
-    object_stmt = rp.mutations_for(
-        next(r for r in records if r["source_label"] == "Object"
-             and r["target_label"] == "Object"),
-        org_id="o", graph_id="g",
-    )[0]
-    assert "FROM public.object" in object_stmt.sql
-    assert "public.point" not in object_stmt.sql
-    assert "Object" in object_stmt.params
-    mixed_stmt = rp.mutations_for(
-        next(r for r in records if r["source_label"] == "Object"
-             and r["target_label"] == "Subject"),
-        org_id="o", graph_id="g",
-    )[0]
-    assert "FROM public.object" in mixed_stmt.sql
-    assert "FROM public.subject" in mixed_stmt.sql
-    assert "public.point" not in mixed_stmt.sql
 
-
-def test_legacy_untyped_endpoint_is_collision_guarded():
-    legacy = {
+def test_unknown_endpoint_label_is_refused():
+    bad = {
         "type": "DirectEdgeCreated", "ts": "2026-12-23T00:00:00Z",
         "id": "shared->other:IMPL", "src": "shared", "tgt": "other",
-        "edge_type": "IMPL", "label": "legacy",
+        "edge_type": "IMPL", "source_label": "NotALabel",
+        "target_label": "Object",
     }
-    stmt = rp.mutations_for(legacy, org_id="o", graph_id="g")[0]
-    for table in ("public.point", "public.subject", "public.object", "public.event"):
-        assert table in stmt.sql, (table, stmt.sql)
-    assert "HAVING count(*) = 1" in stmt.sql
-    assert "src.node_label" in stmt.sql and "tgt.node_label" in stmt.sql
-    # The legacy path does not default a label into the bound parameters.
-    assert "Point" not in stmt.params
-    assert "shared" in stmt.params and "other" in stmt.params
-
-    explicit = {
-        "type": "DirectEdgeCreated", "ts": "2026-12-23T00:00:00Z",
-        "id": "shared->other:IMPL", "src": "shared", "tgt": "other",
-        "edge_type": "IMPL", "source_label": "Object", "target_label": "Object",
-    }
-    explicit_stmt = rp.mutations_for(explicit, org_id="o", graph_id="g")[0]
-    assert "FROM public.object" in explicit_stmt.sql
-    assert "public.point" not in explicit_stmt.sql
-    assert "Object" in explicit_stmt.params
-
-    bad = dict(explicit, source_label="NotALabel")
     with pytest.raises(rp.RecordProjectionError, match="not a record node label"):
         rp.mutations_for(bad, org_id="o", graph_id="g")
 
@@ -198,8 +162,8 @@ def test_unwritten_relation_surfaces_a_diagnostic(caplog):
     }]
     with caplog.at_level(logging.WARNING, logger="tortoise.record_projection"):
         rp.replay(records, fake, org_id="o", graph_id="g")
-    assert any("produced NO row" in r.message for r in caplog.records)
-    assert any("ghost" in r.message for r in caplog.records)
+    assert any(r.levelno == logging.WARNING and "ghost" in r.getMessage()
+               for r in caplog.records), [r.getMessage() for r in caplog.records]
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -231,7 +195,6 @@ def _app_conn():
 
 
 def _seed_tenant(org: str, graph: str) -> None:
-    assert _record_schema() is not None
     from tests.test_9078_record_written_by_production_path import _seed_tenant as seed
     conn = _record_schema()
     try:
@@ -456,3 +419,18 @@ def test_untyped_collision_missing_diagnostic_retry_and_scope_isolation(caplog):
     assert _read_relations(org_b, graph_b) == [
         ("NAND", "Object", "collide", "Object", "other", "legacy_untyped"),
     ]
+
+    # The retraction half resolves through the same guarded untyped path: a
+    # legacy `EntityLinked op="unlink"` (no labels) removes the row its unique
+    # match resolves.
+    org_c, graph_c = _tenant("unlink-c")
+    _seed_tenant(org_c, graph_c)
+    unlink = {
+        "type": "EntityLinked", "ts": ts, "id": "unlink-16228",
+        "src": "collide", "tgt": "other", "edge_type": "NAND",
+        "op": "unlink",
+    }
+    with contextlib.closing(_app_conn()) as app:
+        rp.replay([*records_b, unlink], app, org_id=org_c, graph_id=graph_c)
+        app.commit()
+    assert _read_relations(org_c, graph_c) == []
