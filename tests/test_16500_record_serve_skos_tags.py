@@ -318,20 +318,23 @@ class _FakePgCur:
 
         for tbl in ("point", "object", "subject", "event", "source", "session"):
             if f"FROM public.{tbl} " in sql or sql.endswith(f"FROM public.{tbl}"):
-                if "node_key = ANY(%s)" in sql:
-                    wanted = set(params[2])
-                    self._rows = [
-                        dict(r) for r in store.tables[tbl] if r["node_key"] in wanted
-                    ]
-                    self.description = None
-                    return
-                if "name = ANY(%s) OR id = ANY(%s)" in sql:
+                if "name = ANY(%s)" in sql and (
+                        "node_key = ANY(%s)" in sql or "id = ANY(%s)" in sql):
                     wanted_names = set(params[2])
                     wanted_ids = set(params[3])
                     self._rows = [
                         dict(r)
                         for r in store.tables[tbl]
-                        if r.get("name") in wanted_names or r.get("id") in wanted_ids
+                        if (r.get("name") in wanted_names
+                            or r.get("node_key") in wanted_ids
+                            or r.get("id") in wanted_ids)
+                    ]
+                    self.description = None
+                    return
+                if "node_key = ANY(%s)" in sql:
+                    wanted = set(params[2])
+                    self._rows = [
+                        dict(r) for r in store.tables[tbl] if r["node_key"] in wanted
                     ]
                     self.description = None
                     return

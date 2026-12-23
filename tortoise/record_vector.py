@@ -2148,7 +2148,8 @@ def _folded_candidate_terminal_keys(
         fold_nodes = carrier_population_nodes(
             cur, org_id=scope.org_id, graph_id=scope.graph_id,
             label=label, nodes=nodes, events=events,
-            max_array_keys=_FOLDED_TERMINAL_KEY_BUDGET)
+            max_array_keys=_FOLDED_TERMINAL_KEY_BUDGET,
+            drop_vector_payloads=True)
         if fold_nodes is None:
             logging.getLogger(LOG_NAME).info(
                 "the record's `%s` fold carrier population would bind over "

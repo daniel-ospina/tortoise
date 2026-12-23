@@ -2307,7 +2307,8 @@ class _FilteringFakeCursor(_FakeCursor):
         if "FROM public.object" not in sql:
             return
         params = params or ()
-        if "name = ANY(%s)" in sql and "id = ANY(%s)" in sql \
+        if "name = ANY(%s)" in sql and (
+                "node_key = ANY(%s)" in sql or "id = ANY(%s)" in sql) \
                 and len(params) > 3:
             wanted_names = set(params[2] or [])
             wanted_ids = set(params[3] or [])

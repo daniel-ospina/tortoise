@@ -1292,10 +1292,10 @@ def test_candidate_postfold_folds_id_pinned_event_on_the_carrier_population(monk
             self._last = sql
 
         def fetchall(self):
+            if "name = ANY(%s)" in self._last and "node_key = ANY(%s)" in self._last:
+                return list(population)
             if "t.node_key = ANY(%s)" in self._last:
                 return [manual]
-            if "name = ANY(%s) OR id = ANY(%s)" in self._last:
-                return list(population)
             return []
 
         def close(self):
@@ -1317,8 +1317,12 @@ def test_candidate_postfold_folds_id_pinned_event_on_the_carrier_population(monk
     assert terminal == set(), (
         "the candidate window folded an id-pinned event onto the same-named "
         f"manual carrier: {terminal}")
-    assert any("name = ANY(%s) OR id = ANY(%s)" in sql for sql in statements), (
-        "the fold never consulted the #16224 carrier population")
+    pop_sqls = [sql for sql in statements
+                if "t.name = ANY(%s) OR t.node_key = ANY(%s)" in sql]
+    assert pop_sqls, (
+        "the fold never consulted the #16224 carrier population via indexed node_key")
+    assert all("SELECT *" not in sql and "embedding" not in sql for sql in pop_sqls), (
+        f"carrier_population_nodes must omit vector payloads on dense leg: {pop_sqls}")
 
 
 def test_the_carrier_population_bind_is_bounded_by_the_budget(monkeypatch):
