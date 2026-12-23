@@ -2075,7 +2075,8 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
             with ep.bind_ep_point_writer("Capped claim", "s1"):
                 cap1 = b_sdk.create_entity(
-                    "point", "Capped claim", key="claim-r23-cap", dedup=True, extractedFrom="session:cap-alpha",
+                    "point", "Capped claim", key="claim-r23-cap", dedup=True,
+                    extractedFrom="session:cap-alpha", embedding=[0.2, 0.3, 0.4],
                 )
             with ep.bind_ep_point_writer("Capped claim", "s1"):
                 cap2 = b_sdk.create_entity(
@@ -2098,6 +2099,17 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             assert cap_noop["node"].get("extractedFromAll") == [
                 "session:cap-alpha", "session:cap-beta", "session:cap-gamma",
             ]
+            log_text = b_log.read_text()
+            assert "session:cap-beta" in log_text and "session:cap-gamma" in log_text
+            cap_fold_rows = [
+                json.loads(line)["point"]
+                for line in log_text.splitlines()
+                if line.strip() and json.loads(line).get("type") == "PointAdded"
+                and json.loads(line).get("point", {}).get("id") == cap_id
+                and json.loads(line).get("point", {}).get("evidence_fold") is True
+            ]
+            assert len(cap_fold_rows) == 2
+            assert all(row.get("embedding_preserved") is True for row in cap_fold_rows)
             for resp in (cap1, cap2, cap3_capped, cap_noop):
                 assert "evidence_fold" not in resp["node"]
                 assert "embedding_preserved" not in resp["node"]
@@ -2105,8 +2117,6 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
                 "MATCH (n:Point {id: $id}) RETURN n.id",
                 params={"id": cap_id},
             ).result_set == []
-            log_text = b_log.read_text()
-            assert "session:cap-beta" in log_text and "session:cap-gamma" in log_text
         cap_repaired = b_sdk._ingest(
             {"points": [{"kind": "statement", "key": "claim-r23-cap", "content": "Capped claim"}]},
             granularity="granular",
@@ -2125,8 +2135,11 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
     finally:
         b_sdk.close()
 
-    # R23-2 + R24-2: Fresh isolated SDK/journal — failed tag projection before CREATE marks skipped write
-    # (starting from unmarked False) so retry dedups cleanly with one journaled ID and one item_written.
+    # R23-2 + R24-2 + R25-1: Fresh isolated SDK/journal — failed tag projection before CREATE marks skipped write
+    # (starting from unmarked False), journals EntityTagged for the original Concept ID, and retry restores
+    # the exact journaled Concept ID with one journaled Point ID, one EntityTagged, and one item_written.
+    from tortoise import record_projection
+
     tag_dir = tmp_path / "r23_skos_fresh"
     tag_dir.mkdir()
     tag_log = tag_dir / "tag.jsonl"
@@ -2157,13 +2170,47 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         assert tag_retry["deduped"]["points"] == 1
         assert tag_retry["ids"]["points"] == tag_first_ids
         assert [e for e in tag_events if e["event"] == "item_written"] == []
+        tag_journal_rows = [
+            json.loads(line) for line in tag_log.read_text().splitlines() if line.strip()
+        ]
         journal_tag_ids = {
-            json.loads(line)["point"]["id"]
-            for line in tag_log.read_text().splitlines()
-            if line.strip() and json.loads(line).get("type") == "PointAdded"
-            and json.loads(line).get("point", {}).get("key") == "retry-tag-r23"
+            row["point"]["id"]
+            for row in tag_journal_rows
+            if row.get("type") == "PointAdded" and row.get("point", {}).get("key") == "retry-tag-r23"
         }
         assert journal_tag_ids == set(tag_first_ids)
+        concept_cids = [
+            row["id"]
+            for row in tag_journal_rows
+            if row.get("type") == "ConceptCreated"
+            and (row.get("slug") == "fresh-tag-r23" or row.get("pref_label") == "fresh-tag-r23")
+        ]
+        assert len(concept_cids) == 1
+        journal_cid = concept_cids[0]
+        entity_tagged_rows = [
+            row
+            for row in tag_journal_rows
+            if row.get("type") == "EntityTagged"
+            and row.get("entity_label") == "Point"
+            and row.get("entity_id") == tag_first_ids[0]
+        ]
+        assert len(entity_tagged_rows) == 1
+        assert entity_tagged_rows[0]["concept_id"] == journal_cid
+        graph_cids = [
+            r[0] for r in tag_proj.g.query(
+                "MATCH (p:Point {id: $id})-[:TAGGED]->(c:Concept) RETURN c.id",
+                params={"id": tag_first_ids[0]},
+            ).result_set
+        ]
+        assert graph_cids == [journal_cid]
+        plan = record_projection.replay_plan(tag_journal_rows, org_id="org_r25", graph_id="g_r25")
+        tagged_plan_stmts = [
+            st for st in plan
+            if "INSERT INTO public.relation" in st.sql and "'TAGGED'" in st.sql
+        ]
+        assert len(tagged_plan_stmts) == 1
+        assert tag_first_ids[0] in tagged_plan_stmts[0].params
+        assert journal_cid in tagged_plan_stmts[0].params
     finally:
         tag_sdk.close()
 

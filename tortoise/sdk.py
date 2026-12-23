@@ -19000,6 +19000,190 @@ class TortoiseSDK:
             self._apply_skos_tag_events_to_graph(proj, committed_events)
         return committed_events, failed_cids
 
+    def _replay_record_skos_for_point(
+        self,
+        proj: FalkorProjection,
+        pid: str,
+        repair_pt: dict,
+    ) -> list[dict]:
+        """Replay committed SKOS schemes/concepts for a record-repaired Point before PointAdded.
+
+        Ensures ``proj.apply({"type": "PointAdded", ...})`` binds ``TAGGED`` edges to the
+        exact journaled/recorded ``Concept.id`` rather than minting a fallback deterministic ID,
+        and returns any active ``EntityTagged`` events for *pid* to apply after the Point exists.
+        """
+        from .ids import deterministic_scheme_id, normalize_tag_name
+
+        raw_tags = repair_pt.get("tags")
+        tag_norms: set[str] = set()
+        if isinstance(raw_tags, (list, tuple)):
+            for t in raw_tags:
+                if isinstance(t, (str, int, float, bool)):
+                    n = normalize_tag_name(t)
+                    if n:
+                        tag_norms.add(n)
+                    s = str(t).strip().lower()
+                    if s:
+                        tag_norms.add(s)
+
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            tag_events_pg: list[dict] = []
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT tgt_key FROM public.relation "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND rel_type = 'TAGGED' AND src_label = 'Point' "
+                    "AND src_key = %s AND tgt_label = 'Concept'",
+                    (org_id, graph_id, pid),
+                )
+                tagged_cids = [r[0] for r in cur.fetchall() if r and isinstance(r[0], str)]
+                needed_cids_pg: set[str] = set(tagged_cids)
+                if tag_norms:
+                    norm_list = sorted(tag_norms)
+                    cur.execute(
+                        "SELECT node_key FROM public.concept "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND (slug = ANY(%s) OR lower(pref_label) = ANY(%s))",
+                        (org_id, graph_id, norm_list, norm_list),
+                    )
+                    for r in cur.fetchall():
+                        if r and isinstance(r[0], str):
+                            needed_cids_pg.add(r[0])
+                if needed_cids_pg:
+                    cid_list = sorted(needed_cids_pg)
+                    cur.execute(
+                        "SELECT node_key, scheme_id, slug, pref_label, alt_labels, status, origin, definition "
+                        "FROM public.concept "
+                        "WHERE org_id = %s AND graph_id = %s AND node_key = ANY(%s)",
+                        (org_id, graph_id, cid_list),
+                    )
+                    c_rows = cur.fetchall()
+                    sids_pg = sorted({r[1] for r in c_rows if r and isinstance(r[1], str) and r[1]})
+                    if sids_pg:
+                        cur.execute(
+                            "SELECT id, slug, role, governance_mode, title, description "
+                            "FROM public.concept_scheme "
+                            "WHERE org_id = %s AND graph_id = %s AND id = ANY(%s)",
+                            (org_id, graph_id, sids_pg),
+                        )
+                        for srow in cur.fetchall():
+                            proj.apply({
+                                "type": "ConceptSchemeUpserted",
+                                "id": srow[0],
+                                "slug": srow[1],
+                                "role": srow[2],
+                                "governance_mode": srow[3],
+                                "title": srow[4],
+                                "description": srow[5],
+                            })
+                    for crow in c_rows:
+                        proj.apply({
+                            "type": "ConceptCreated",
+                            "id": crow[0],
+                            "scheme_id": crow[1],
+                            "slug": crow[2],
+                            "pref_label": crow[3],
+                            "alt_labels": list(crow[4] or ()),
+                            "status": crow[5],
+                            "origin": crow[6],
+                            "definition": crow[7],
+                        })
+                for cid in tagged_cids:
+                    tag_events_pg.append({
+                        "type": "EntityTagged",
+                        "entity_label": "Point",
+                        "entity_id": pid,
+                        "concept_id": cid,
+                    })
+            return tag_events_pg
+
+        if getattr(self, "_event_log_path", None):
+            import json as _json
+
+            schemes: dict[str, dict] = {}
+            concept_events: dict[str, list[dict]] = {}
+            concept_links: list[dict] = []
+            concept_by_norm: dict[str, list[str]] = {}
+            tagged_events: dict[str, dict] = {}
+
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                et = ev.get("type")
+                if et == "ConceptSchemeUpserted":
+                    slug = ev.get("slug")
+                    sid = ev.get("id") or (
+                        deterministic_scheme_id(slug) if isinstance(slug, str) and slug.strip() else None
+                    )
+                    if isinstance(sid, str) and sid:
+                        schemes[sid] = ev
+                elif et in ("ConceptCreated", "ConceptUpdated", "ConceptSuperseded"):
+                    cid = ev.get("id") or ev.get("concept_id")
+                    if isinstance(cid, str) and cid:
+                        concept_events.setdefault(cid, []).append(ev)
+                        for fld in ("slug", "pref_label", "prefLabel"):
+                            val = ev.get(fld)
+                            if isinstance(val, str) and val.strip():
+                                for key in (normalize_tag_name(val), val.strip().lower()):
+                                    if key:
+                                        concept_by_norm.setdefault(key, []).append(cid)
+                        for fld in ("alt_labels", "altLabels"):
+                            alts = ev.get(fld)
+                            if isinstance(alts, (list, tuple)):
+                                for a in alts:
+                                    if isinstance(a, str) and a.strip():
+                                        for key in (normalize_tag_name(a), a.strip().lower()):
+                                            if key:
+                                                concept_by_norm.setdefault(key, []).append(cid)
+                elif et == "ConceptLinked":
+                    concept_links.append(ev)
+                elif et == "EntityTagged":
+                    if ev.get("entity_label") == "Point" and ev.get("entity_id") == pid:
+                        cid = ev.get("concept_id")
+                        if isinstance(cid, str) and cid:
+                            tagged_events[cid] = ev
+                elif et == "EntityUntagged":
+                    if ev.get("entity_label") == "Point" and ev.get("entity_id") == pid:
+                        cid = ev.get("concept_id")
+                        if isinstance(cid, str) and cid:
+                            tagged_events.pop(cid, None)
+
+            needed_cids: set[str] = set(tagged_events.keys())
+            for norm in tag_norms:
+                for cid in concept_by_norm.get(norm, ()):
+                    needed_cids.add(cid)
+
+            if needed_cids:
+                needed_sids: set[str] = set()
+                for cid in needed_cids:
+                    for ev in concept_events.get(cid, ()):
+                        sid = ev.get("scheme_id") or ev.get("schemeId")
+                        if isinstance(sid, str) and sid:
+                            needed_sids.add(sid)
+                for sid in sorted(needed_sids):
+                    sev = schemes.get(sid)
+                    if sev is not None:
+                        proj.apply(sev)
+                for cid in sorted(needed_cids):
+                    for ev in concept_events.get(cid, ()):
+                        proj.apply(ev)
+                for ev in concept_links:
+                    src_id = ev.get("src_id") or ev.get("srcId")
+                    tgt_id = ev.get("tgt_id") or ev.get("tgtId")
+                    if src_id in needed_cids or tgt_id in needed_cids:
+                        proj.apply(ev)
+            return list(tagged_events.values())
+        return []
+
     def _emit_entity_tag_edge_events(
         self,
         entity_label: str,
@@ -26165,7 +26349,12 @@ class TortoiseSDK:
                 _repair_pt = dict(_repaired_snapshot or {})
                 _repair_pt.setdefault("id", pid)
                 with _replay_write_scope():
+                    _replayed_tag_events = self._replay_record_skos_for_point(
+                        proj, pid, _repair_pt,
+                    )
                     proj.apply({"type": "PointAdded", "point": _repair_pt})
+                    for _et_ev in _replayed_tag_events:
+                        proj.apply(_et_ev)
             if props.get("extractedFrom"):
                 _ef = props["extractedFrom"]
                 _supplied = (
@@ -26194,6 +26383,7 @@ class TortoiseSDK:
                         self._fold_source_evidence(pid, _present, _missing)
         else:
             _point_created_in_graph = False
+            _tag_edges_emitted = False
             try:
                 if (isinstance(props.get("kindConceptId") or _pt_kcid, str)
                         or props.get("extractedFrom")):
@@ -26259,6 +26449,7 @@ class TortoiseSDK:
                             pid,
                             _cp_sync_state.get("res") or {},
                         )
+                        _tag_edges_emitted = True
                     # P1-1: Ontology v2.1 — link Point → Source via extractedFrom
                     if props.get("extractedFrom"):
                         self._graph_write_with_retry(
@@ -26267,8 +26458,23 @@ class TortoiseSDK:
                             what="create_point extractedFrom edges",
                         )
             except Exception:
-                if _record_committed is True and not _point_created_in_graph:
-                    self._mark_cache_skipped_write()
+                if _record_committed is True:
+                    if not _tag_edges_emitted and isinstance(_cp_tags_for_sync, (list, tuple)) and _cp_tags_for_sync:
+                        try:
+                            _cp_failed_sync = self._plan_entity_tag_sync(
+                                _cp_tags_for_sync,
+                                concept_map=_cp_concept_map,
+                                prior_cids=(),
+                            )
+                            self._emit_entity_tag_edge_events("Point", pid, _cp_failed_sync)
+                        except Exception:
+                            _logger.debug(
+                                "create_point: failed to journal EntityTagged on fold failure for %s",
+                                pid,
+                                exc_info=True,
+                            )
+                    if not _point_created_in_graph:
+                        self._mark_cache_skipped_write()
                 raise
                     # Inheritance gate dirty-mark: a freshly-sourced point is always
                     # inherit-eligible on the next EP run (no interval wait, #398).
