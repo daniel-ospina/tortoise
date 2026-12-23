@@ -79,7 +79,7 @@ def _full_bundle():
         ],
         "connections": [
             {"ref": "c1", "from": "p1", "to": "p2", "operator": "IMPL"},
-            {"ref": "c2", "from": "s1", "to": "p1", "relation": "authoredBy"},
+            {"ref": "c2", "from": "p1", "to": "s1", "relation": "authoredBy"},
             {"ref": "c3", "from": "p1", "to": "src1", "relation": "extractedFrom"},
         ],
     }
@@ -209,7 +209,10 @@ def test_audit_post_supersede_boundary(sdk):
     editorial = sdk._create_point("claim", "Editorial replacement.")["id"]
     # a direct edge incident to the superseded point, stamped with the batch
     sdk._create_direct_edge("IMPL", original, other, batch_id=bid)
-    sdk._supersede_point(original, editorial)
+    # The bundle's `extractedFrom` grounds `original`, so the 3-band supersession
+    # gate would park the unverified challenge as contested instead of settling;
+    # this test asserts the audit boundary after a settled supersede, not the band.
+    sdk._supersede_point(original, editorial, _bypass_probabilistic_gate=True)
     audit = sdk._list_batch(bid)
     audit_ids = {p["id"] for p in audit["points"]}
     assert original in audit_ids, "the superseded original keeps its batch"

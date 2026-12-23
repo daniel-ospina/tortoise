@@ -151,23 +151,28 @@ def _instrument(monkeypatch, *, refuse: bool, owner) -> LaneProbe:
     return LaneProbe(owner).install(monkeypatch, refuse=refuse)
 
 
+#: The stewardship predicates whose declared endpoint pair is `<layer> -> Subject`
+#: (kind_pair_binding #11656): they need a real Subject target, not a Point.
+_SUBJECT_TARGET_PREDICATES = frozenset({"ownedBy", "managedBy", "authoredBy"})
+
+
 def _endpoints(sdk) -> dict:
     """The walk's fixtures: two Points for the generic verb, two MORE Points
     for the typed wrappers (the generic loop mints `(p1)-[:ownedBy]->(p2)`, so
     reusing those ids for `create_owned_by` would close a real ownership cycle
-    and raise), and a document-bearing `:Source` (`aboutDocument`'s legal
-    target, ONTOLOGY §4.4)."""
+    and raise), a Subject for the stewardship targets, and a document-bearing
+    `:Source` (`aboutDocument`'s legal target, ONTOLOGY §4.4)."""
     first = sdk._create_point("statement", "edge-lane source 9195")
     second = sdk._create_point("statement", "edge-lane target 9195")
     third = sdk._create_point("statement", "edge-lane wrapper entity 9195")
-    fourth = sdk._create_point("statement", "edge-lane wrapper subject 9195")
+    owner = sdk._create_subject("edge-lane owner 9195", "organization")
     sdk.register_source(DOC_URL, "web", documentKind="page")
 
     def _id(p):
         return p["id"] if isinstance(p, dict) else p
 
     return {"source": _id(first), "target": _id(second),
-            "entity": _id(third), "subject": _id(fourth),
+            "entity": _id(third), "subject": _id(owner),
             "doc": DOC_URL}
 
 
@@ -179,8 +184,12 @@ def _walk_the_edge_lane(proj, endpoints) -> None:
     rather than quietly leaving the walk's coverage.
     """
     for predicate in sorted(_VALID_EDGE_PREDICATES):
-        target = endpoints["doc"] if predicate == "aboutDocument" \
-            else endpoints["target"]
+        if predicate == "aboutDocument":
+            target = endpoints["doc"]
+        elif predicate in _SUBJECT_TARGET_PREDICATES:
+            target = endpoints["subject"]
+        else:
+            target = endpoints["target"]
         proj.create_edge(endpoints["source"], target, predicate)
     for about_type in sorted(_VALID_ABOUT_EDGE_PREDICATES):
         target = endpoints["doc"] if about_type == "aboutDocument" \
@@ -304,7 +313,7 @@ def test_a_read_on_this_path_is_not_declared(sdk_with_journal, monkeypatch, mint
 
     probe = _instrument(monkeypatch, refuse=False, owner=proj)
     if mint == "create_edge":
-        proj.create_edge(endpoints["source"], endpoints["target"], "ownedBy")
+        proj.create_edge(endpoints["source"], endpoints["subject"], "ownedBy")
     else:
         assert proj.create_about_edge(
             endpoints["source"], endpoints["target"], "aboutObject") is True

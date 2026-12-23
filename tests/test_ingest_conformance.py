@@ -95,7 +95,7 @@ def _bundle():
         ],
         "connections": [
             {"ref": "c1", "from": "p1", "to": "p2", "operator": "IMPL"},
-            {"ref": "c2", "from": "s1", "to": "p1", "relation": "authoredBy"},
+            {"ref": "c2", "from": "p1", "to": "s1", "relation": "authoredBy"},
             {"ref": "c3", "from": "p1", "to": "src1",
              "relation": "extractedFrom"},
         ],

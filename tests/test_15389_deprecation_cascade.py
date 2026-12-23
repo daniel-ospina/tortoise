@@ -47,15 +47,17 @@ class Lane:
     def point(self, text, **props):
         return self.sdk._create_point("statement", text, **props)["id"]
 
-    def object(self, name, kind="product"):
+    def object(self, name, kind="component"):
         return self.sdk.create_entity(
             "object", name, objectKind=f"product-strategy:{kind}")["node"]["id"]
 
+    # `product-strategy:component` is the declared self-kind `hasPart` pair
+    # (#11656 endpoint-kind gate); the cascade is kind-agnostic structure.
     def product(self, name="acme memory"):
-        return self.object(name, "product")
+        return self.object(name, "component")
 
     def feature(self, name):
-        return self.object(name, "feature")
+        return self.object(name, "component")
 
     def api(self, name):
         return self.object(name, "api")
@@ -196,9 +198,9 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     # ── 2. the preview NAMES the exact tree, with a reason per row ────────
     receipt = preview["receipt"]
     assert "WOULD DEPRECATE" in receipt
-    assert "product:acme memory" in receipt
-    assert "feature:vector recall" in receipt
-    assert "feature:hybrid ranking" in receipt
+    assert "component:acme memory" in receipt
+    assert "component:vector recall" in receipt
+    assert "component:hybrid ranking" in receipt
     assert preview["would_end"][0]["reason"] == "you asked"
     assert _ids(preview["would_end"]) == [acme, *features]
     assert all(row["reason"].startswith("all 1 of its wholes")
@@ -265,7 +267,7 @@ def test_the_preview_writes_nothing_and_the_confirmed_call_performs_exactly_it(l
     assert lane.operators() == []                     # both sets priced nothing left
     assert applied["receipt"] == (
         "ended 3 · 5 couplings removed · 1 mitigation lost · "
-        "deprecating product:acme memory")
+        "deprecating component:acme memory")
 
 
 def test_a_member_arm_removes_only_that_members_pairs_and_the_source_arm_the_whole_set(lane):
@@ -323,7 +325,7 @@ def test_a_source_arms_membership_count_is_the_set_that_still_renders(lane):
     acme = lane.product()
     live = lane.point("Primitive")
     draft = lane.sdk.create_entity(
-        "object", "Mem0 draft", objectKind="product-strategy:product",
+        "object", "Mem0 draft", objectKind="product-strategy:component",
         status="draft")["node"]["id"]
     ended = lane.point("Mem0")
     set_id = lane.set_write(operation="add", word="competesWith", source=acme,
@@ -372,8 +374,8 @@ def test_a_source_arm_names_both_counts_when_a_member_ends_as_a_part(lane):
     surviving count and the ending count are different numbers, so swapping them
     must be caught — and `browse` after the apply must agree with the survivor."""
     root = lane.product("R")
-    part = lane.object("S", "product")        # R's own part → THIS call ends it
-    rivals = [lane.object("T", "product"), lane.object("U", "product")]
+    part = lane.object("S")                    # R's own part → THIS call ends it
+    rivals = [lane.object("T"), lane.object("U")]
     lane.link(root, part)
     set_id = lane.set_write(operation="add", word="competesWith", source=root,
                             members=[part, *rivals])["set_id"]
@@ -406,8 +408,8 @@ def test_a_source_arm_does_not_call_the_root_a_part_below(lane):
     defect class as the count it replaced.
     """
     root = lane.product("R")
-    part = lane.object("F", "feature")
-    other = lane.object("O", "product")
+    part = lane.object("F")
+    other = lane.object("O")
     lane.link(root, part)
     set_id = lane.set_write(operation="add", word="mutuallyExclusive",
                             source=part, members=[root, other])["set_id"]
@@ -505,7 +507,7 @@ def test_a_part_with_another_live_whole_survives_and_is_listed_with_why(lane):
     assert _ids(preview["would_end"]) == [acme]
     spared = {row["id"]: row for row in preview["would_not"]}
     assert endpoint in spared
-    assert "still used by product:beta memory" in spared[endpoint]["reason"]
+    assert "still used by component:beta memory" in spared[endpoint]["reason"]
     assert "WOULD NOT DEPRECATE" in preview["receipt"]
 
     applied = lane.apply(acme, confirmation=preview["confirmation"])
@@ -537,13 +539,13 @@ def test_a_part_held_up_by_a_live_whole_is_spared_for_that_reason_even_under_a_b
     lane.link(beta, deep)                     # a second, LIVE whole above `deep`
 
     unbounded = {row["id"]: row["reason"] for row in lane.preview(acme)["would_not"]}
-    assert unbounded[deep] == "still used by product:beta memory (live)"
+    assert unbounded[deep] == "still used by component:beta memory (live)"
 
     bounded = lane.preview(acme, max_depth=1)
 
     spared = {row["id"]: row["reason"] for row in bounded["would_not"]}
     assert _ids(bounded["would_end"]) == [acme, middle]
-    assert spared[deep] == "still used by product:beta memory (live)"
+    assert spared[deep] == "still used by component:beta memory (live)"
     assert "deeper than the cascade bound" not in spared[deep]
     # nothing was cut by the bound, so nothing invites a retry that cannot help.
     # ⛔ This is the whole assertion for that claim: the truncation DISCLOSURE is
@@ -652,8 +654,8 @@ def test_an_ended_part_whose_parts_are_held_up_is_not_reported_as_bound_cut(lane
     # of a PART BELOW it, and a relation that does not exist would be a false claim
     # in the surface a human confirms.
     assert reasons[mid] == "already ended; a part below it is still used by " \
-        "product:gamma (live)"
-    assert reasons[mid] != "still used by product:gamma (live)"
+        "component:gamma (live)"
+    assert reasons[mid] != "still used by component:gamma (live)"
     assert "the walk stopped at the depth bound" not in cut["receipt"]
     assert cut["bounded"] is False
 
@@ -925,7 +927,7 @@ def test_an_ended_spines_live_pick_names_only_a_whole_the_bound_did_not_cut(lane
     reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
     assert reasons[wholesaler] == "deeper than the cascade bound (max_depth=1)"
     assert reasons[mid] == (
-        "already ended; a part below it is still used by product:gamma (live)"), (
+        "already ended; a part below it is still used by component:gamma (live)"), (
         reasons[mid])
     _no_live_reason_names_a_bound_cut(cut)
 
@@ -1064,7 +1066,7 @@ def test_a_reconsidered_spare_row_that_is_not_bound_cut_keeps_its_live_holder(la
 
     ⛔ WHAT THIS TEST DOES *NOT* DISCRIMINATE (measured): zeroing `reconsider` leaves
     this receipt BYTE-IDENTICAL — the round-1 spared row already says `still used by
-    feature:w (live)`, which is also the correct answer — so no assertion here
+    component:w (live)`, which is also the correct answer — so no assertion here
     depends on the row having been reconsidered. The removal of `reconsider` is
     caught by its sibling `test_a_spare_row_from_an_earlier_round_is_rejudged_
     against_the_last_cut_set`; this one pins the other half, that a reconsidered part
@@ -1082,10 +1084,10 @@ def test_a_reconsidered_spare_row_that_is_not_bound_cut_keeps_its_live_holder(la
     cut = lane.preview(r, max_depth=1)
 
     reasons = {row["id"]: row["reason"] for row in cut["would_not"]}
-    assert reasons[p] == "still used by feature:w (live)", (
+    assert reasons[p] == "still used by component:w (live)", (
         f"P was reconsidered and nothing cut it, so it keeps its live holder: "
         f"{reasons[p]!r}")
-    assert reasons[w] == "still used by product:gamma (live)", reasons[w]
+    assert reasons[w] == "still used by component:gamma (live)", reasons[w]
     assert cut["bounded"] is False
     # ⛔ no `_no_live_reason_names_a_bound_cut(cut)` here, deliberately: with
     # `bounded is False` no row can start with “deeper than the cascade bound”, so
@@ -1230,11 +1232,11 @@ def test_the_argument_listing_does_not_depend_on_something_being_spared(lane):
 
     assert preview["would_not"] == []
     assert [(entry["entity"], entry["rendered"]) for entry in preview["arguments"]] == [
-        (acme, "product:acme memory")]
+        (acme, "component:acme memory")]
     assert [point["id"] for entry in preview["arguments"]
             for point in entry["points"]] == [claim]
     argued = next(row for row in preview["lines"] if "Point argues" in row)
-    assert "about product:acme memory" in argued
+    assert "about component:acme memory" in argued
 
     lane.apply(acme, confirmation=preview["confirmation"])
     assert lane.status(claim) == "live"        # reported, never ended
@@ -1366,15 +1368,15 @@ def test_an_interrupted_cascade_is_completed_by_the_next_run(lane):
     # write that will not happen.
     header = preview["receipt"].splitlines()[0]
     assert "already ended" in header
-    assert "product:acme memory" in header
-    assert "deprecating product:acme memory" not in preview["receipt"]
-    assert "feature:vector recall" in preview["receipt"]
+    assert "component:acme memory" in header
+    assert "deprecating component:acme memory" not in preview["receipt"]
+    assert "component:vector recall" in preview["receipt"]
 
     applied = lane.apply(acme, confirmation=preview["confirmation"])
 
     assert lane.status(feature) == "deprecated"
-    assert "deprecating product:acme memory" not in applied["receipt"]
-    assert "product:acme memory, which was already ended" in applied["receipt"]
+    assert "deprecating component:acme memory" not in applied["receipt"]
+    assert "component:acme memory, which was already ended" in applied["receipt"]
 
 
 def test_a_nothing_to_cascade_headline_does_not_claim_the_subtree_is_ended(lane):
@@ -1514,7 +1516,7 @@ def test_un_ending_does_not_cascade_and_the_verb_refuses_a_non_ending_word(lane)
     caller.
     """
     draft = lane.sdk.create_entity(
-        "object", "acme preview", objectKind="product-strategy:product",
+        "object", "acme preview", objectKind="product-strategy:component",
         status="draft")["node"]["id"]
     feature = lane.feature("vector recall")
     lane.set_write(operation="add", word="hasPart", source=draft, members=[feature])
@@ -1528,7 +1530,7 @@ def test_un_ending_does_not_cascade_and_the_verb_refuses_a_non_ending_word(lane)
 
     # a promotion of a WHOLE ends nothing below it
     fresh_whole = lane.sdk.create_entity(
-        "object", "acme two", objectKind="product-strategy:product",
+        "object", "acme two", objectKind="product-strategy:component",
         status="draft")["node"]["id"]
     child = lane.feature("hybrid ranking")
     lane.set_write(operation="add", word="hasPart", source=fresh_whole,

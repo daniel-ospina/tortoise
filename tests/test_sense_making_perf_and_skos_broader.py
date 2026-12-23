@@ -709,8 +709,8 @@ def test_filtered_and_nested_projections_are_scalar_indexed_and_unwind_arms_expl
         reading = sdk.create_entity(
             "event", "Filtered Reading", eventKind="measurement", status="live"
         )["node"]["id"]
-        sdk.link_entities("addresses", goal, product, direction="->")
-        sdk.link_entities("addresses", goal, segment, direction="->")
+        sdk.link_entities("addresses", product, goal, direction="->")
+        sdk.link_entities("targets", product, segment)
         sdk.link_entities("ownedBy", goal, owner)
         sdk.link_entities("addresses", epic, goal, direction="->")
         sdk.link_entities("hasPart", epic, task)
@@ -803,7 +803,7 @@ def test_skos_scalar_map_consumer_includes_pack_declared_values(sdk_factory) -> 
     sdk = sdk_factory()
     try:
         parent = sdk.create_entity(
-            "object", "SKOS Parent Goal", objectKind="core:goal", goalState="active"
+            "object", "SKOS Parent Project", objectKind="core:Project"
         )["node"]["id"]
         child = sdk.create_entity(
             "object", "SKOS Scalar Child", objectKind="core:WorkItem", status="live"
