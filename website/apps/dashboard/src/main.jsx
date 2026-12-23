@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute } from './workspaceRoute.js'
 import { MapView } from './MapView.jsx'
+import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
 // product.html's `labels` map is pinned by tests/test_website_static.py.
@@ -670,7 +671,7 @@ function SettingsTab(props) {
     // had (every per-graph affordance lived on the Graphs tab); the home needs
     // it for the graph selector. `packs` bundles the summary read + handlers so
     // the home renders ONE state and the App stays the single owner of it.
-    graphs, packs,
+    graphs, packs, permissions,
   } = props
   const settingsReposCount = displayedReposCount({
     reposLoaded: reposCount != null,
@@ -1176,6 +1177,7 @@ function SettingsTab(props) {
           </>
         )}
       </section>
+      {permissions && <PermissionsPanel key={permissions.orgId} graphs={graphs} {...permissions} />}
     </section>
   )
 }
@@ -1948,6 +1950,12 @@ function claimIntentInFlight() {
   // reader and it resolves the ACTIVE team's record, so a retained refusal can
   // never render under another team's header.
   const [rotateOutcomes, setRotateOutcomes] = React.useState({})
+  // #17112: the one-time read-only public-API key is shown once and must
+  // survive a Settings tab switch — SettingsTab unmounts when the tab changes,
+  // and a click must not destroy a one-time secret (#2392). Kept per
+  // organization so a create in one organization never overwrites another
+  // organization's undismissed key (#4429).
+  const [publicApiKeysByOrg, setPublicApiKeysByOrg] = React.useState({})
   // key-create modal state
   const [keyModalOpen, setKeyModalOpen] = React.useState(false)
   const [keyModalBusy, setKeyModalBusy] = React.useState(false)
@@ -3882,6 +3890,7 @@ function claimIntentInFlight() {
       if (coded && typeof coded.org_id === 'string') err.orgId = coded.org_id
       throw err
     }
+    if (res.status === 204) return null
     return res.json()
   }
 
@@ -6709,6 +6718,7 @@ function claimIntentInFlight() {
     resetKeysLoadUnresolved()
     setSessions([])
     setNewKey(null)
+    setPublicApiKeysByOrg({}) // #17112: one-time public-API keys are per-session
     setNewKeyExpiresAt(null) // #2426: expiry echo rides the show-once card
     // #4330 (review cycle 2, P2): the dialog's cap notice is per-session data.
     setKeyModalCapNotice('')
@@ -12547,6 +12557,8 @@ function claimIntentInFlight() {
     )
   }
 
+  const permissionsOrgId = currentOrgId || team?.org_id || team?.id
+
   return (
     <div className="app">
       {banner && (
@@ -13389,6 +13401,15 @@ function claimIntentInFlight() {
             // #2728: the Configured-packs home (home 5). `graphs` is the prop
             // this tab never carried — the graph selector needs it.
             graphs={graphs}
+            permissions={isOwnerAdmin ? {
+              api, orgId: permissionsOrgId,
+              members: membersStatus === 'ok' ? members : [],
+              onBilling: () => goTab('billing'),
+              graphsStatus,
+              onRetryGraphs: () => loadGraphs(currentOrgId),
+              issued: permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null,
+              setIssued: next => setPublicApiKeysByOrg(prev => withIssuedKey(prev, permissionsOrgId, next)),
+            } : null}
             packs={{
               graphId: packsHomeGraphId,
               // 'idle' has not started yet; render it as loading so the home

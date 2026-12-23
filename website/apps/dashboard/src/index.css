@@ -2156,3 +2156,68 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
   .first-actions small { padding-top: 2px; }
 }
 .done .decide-prompt-chip { min-height: 44px; border-radius: 9px; text-align: left; padding: 10px 12px; font-size: 14px; white-space: normal; }
+
+/* Settings → Permissions */
+.settings-home.permissions, .permissions .perm-controls, .permissions .card,
+.permissions .perm-key, .permissions .perm-endpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.permissions { font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.permissions .card { max-width: none; }
+.permissions fieldset { border: 0; min-width: 0; }
+.permissions .perm-line, .permissions .perm-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  align-items: center;
+}
+.permissions .perm-row { padding: 10px 0; border-bottom: 1px solid var(--border); }
+.permissions .perm-row > div:first-child { flex: 1 1 260px; min-width: 0; }
+.permissions .perm-line { align-items: end; }
+.permissions label, .permissions legend { color: var(--text-dim); font-size: 13px; }
+.permissions label { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
+.permissions .perm-line > label { flex: 1 1 155px; }
+.permissions .perm-line .perm-check, .permissions .perm-line h4 {
+  flex: 0 1 auto;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 36px;
+  color: var(--text);
+}
+.permissions input:not([type="checkbox"]), .permissions select {
+  min-width: 0;
+  width: 100%;
+  height: 36px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 6px 10px;
+  font: inherit;
+}
+.permissions input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+.permissions .perm-safe { color: var(--green); }
+.permissions .perm-warning { color: var(--amber); }
+.permissions summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.permissions details[open] > * + * { margin-top: 10px; }
+.permissions pre {
+  background: var(--bg);
+  padding: 12px;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  font: 13px/1.5 var(--mono);
+  max-height: 20rem;
+  overflow: auto;
+}
+.permissions .perm-key { border: 1px solid var(--accent); border-radius: 10px; padding: 16px; }
+.permissions .perm-feedback {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 12px;
+  background: var(--surface-hover);
+  border-radius: 6px;
+}
+.permissions .perm-feedback .error { margin: 0; }
