@@ -584,29 +584,42 @@ def _poll_seed_job(client, job_id, *, timeout_s=10.0):
 
 
 def test_endpoint_rejects_invalid_blocked_and_unreachable_urls(seed_client, monkeypatch):
+    from contextvars import ContextVar
+
     client, org_state = seed_client
+
+    # TestClient propagates the caller's context to the request. The app's
+    # independent health and retention tasks can also open SDKs concurrently.
+    in_request = ContextVar("website_request", default=False)
+
+    def post_invalid(payload):
+        token = in_request.set(True)
+        try:
+            return client.post("/v1/onboarding/seed-website", json=payload)
+        finally:
+            in_request.reset(token)
 
     sdk_opened = []
     orig_init = ha.TortoiseSDK.__init__
 
     def _spy_init(self, *args, **kwargs):
-        sdk_opened.append(True)
+        if in_request.get():
+            sdk_opened.append(True)
         return orig_init(self, *args, **kwargs)
 
     monkeypatch.setattr(ha.TortoiseSDK, "__init__", _spy_init)
 
-    invalid = client.post("/v1/onboarding/seed-website", json={"url": "file:///etc/passwd"})
+    invalid = post_invalid({"url": "file:///etc/passwd"})
     assert invalid.status_code == 422
     assert invalid.json()["code"] == "invalid_url"
     assert invalid.json()["error"]
 
-    blocked = client.post("/v1/onboarding/seed-website", json={"url": "http://127.0.0.1/"})
+    blocked = post_invalid({"url": "http://127.0.0.1/"})
     assert blocked.status_code == 422
     assert blocked.json()["code"] == "blocked_url"
 
-    blocked_extra = client.post(
-        "/v1/onboarding/seed-website",
-        json={"url": "https://example.com/", "extra_urls": ["http://127.0.0.1/admin"]},
+    blocked_extra = post_invalid(
+        {"url": "https://example.com/", "extra_urls": ["http://127.0.0.1/admin"]},
     )
     assert blocked_extra.status_code == 422
     assert blocked_extra.json()["code"] == "blocked_url"
@@ -685,6 +698,79 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     _org_state["org"] = {**_base_org(), "org_id": "team-other-999"}
     cross_org = client.get(started["status_url"])
     assert cross_org.status_code == 404
+
+def test_seed_job_checks_owners_across_pages_after_redirect(seed_client, monkeypatch, caplog):
+    client, _ = seed_client
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    site = "https://www.atlas.example.com/"
+    pages = [
+        (seed.CrawledPageRef(site), seed.ParsedPage("Atlas", "Atlas makes Quill. Atlas makes Ink.", ())),
+        (seed.CrawledPageRef(site + "news"), seed.ParsedPage("Atlas", "Rain makes Quill.", ())),
+    ]
+    monkeypatch.setattr(seed_routes, "crawl_website_pages", lambda **kw: (pages, []))
+
+    class Model(_SeedMockModel):
+        def complete(self, *, system, user, max_tokens=None):
+            if "ENTITY RESOLUTION" in system:
+                return json.dumps({"resolutions": [], "new": ["Quill"]})
+            partner = "Rain makes Quill." in user
+            owner = "Rain" if partner else "Atlas"
+            doc = json.loads(super().complete(system=system, user=user))
+            doc["entities"], doc["points"] = [], []
+            for name in (["Quill"] if partner else ["Quill", "Ink"]):
+                claim = f"{owner} makes {name}."
+                doc["entities"].append({
+                    "name": name, "kind": "product-strategy:product", "lifecycle": "created",
+                    "site_role": "external" if partner else "product",
+                    "site_quote": claim, "site_owner": owner,
+                })
+                doc["points"].append({"content": claim, "pointKind": "statement",
+                                      "about_entities": [name], "quote": claim})
+            return json.dumps(doc)
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", Model)
+    saved = []
+    drafts = []
+    open_sdk = seed_routes._data_sdk_for_route
+
+    async def observe(*args, **kwargs):
+        sdk = await open_sdk(*args, **kwargs)
+        close = sdk.close
+
+        def read_then_close():
+            try:
+                saved.extend(sdk._get_proj().g.ro_query(
+                    "MATCH (p:Object {objectKind:'product-strategy:product'})-[:ownedBy]->(o) "
+                    "RETURN p.name, o.name"
+                ).result_set)
+                drafts.extend(sdk._get_proj().g.ro_query(
+                    "MATCH (p:Object)-[:realises]->(v:Object {proposedBy:'website_seed'}) "
+                    "RETURN p.id, v.id, v.quote, v.sourceUrl"
+                ).result_set)
+            finally:
+                close()
+
+        monkeypatch.setattr(sdk, "close", read_then_close)
+        return sdk
+
+    monkeypatch.setattr(seed_routes, "_data_sdk_for_route", observe)
+    started = client.post("/v1/onboarding/seed-website",
+                          json={"url": "https://atlas.example.com/", "max_pages": 2})
+    assert started.status_code == 202, started.text
+    done = _poll_seed_job(client, started.json()["job_id"], timeout_s=60)
+    assert done.status_code == 200, done.text
+    result = done.json()["result"]
+    assert len(result["seeded_pages"]) == 2
+    assert saved == [["Ink", "Atlas"]]
+    product = result["proposals"]["product"]
+    draft = result["proposals"]["value_proposition"]
+    assert product["name"] == "Ink"
+    assert draft["quote"] == "Atlas makes Ink."
+    assert draft["source_url"] == site
+    assert drafts == [[product["id"], draft["id"], draft["quote"], site]]
+    assert "Conflicting product ownership" in caplog.text
+    assert not any("Conflicting product ownership" in w for w in result["warnings"])
+
 
 def test_preview_visibility_filter_recomputes_counts_for_filtered_poller():
     result = {
@@ -916,7 +1002,8 @@ def test_endpoint_poll_visibility_filters_from_full_entity_buckets(
     visibility filter counts hidden entities past the 25-item preview cap."""
     client, _org_state = seed_client
     monkeypatch.setattr(
-        seed_routes, "crawl_website_pages", lambda **_kw: ([("page", "parsed")], [])
+        seed_routes, "crawl_website_pages",
+        lambda **_kw: ([(seed.CrawledPageRef("https://example.com/"), "parsed")], [])
     )
     total = seed.MAX_PREVIEW_ENTITIES + 5
     entity_ids = [f"ent-{i:03d}" for i in range(total)]
@@ -1158,6 +1245,21 @@ def test_conflicting_seed_request_is_refused_not_aliased(seed_client, monkeypatc
 def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, monkeypatch):
     """Explicit zero/exhausted token allowance stores the Source cleanly instead of 402."""
     client, _org_state = seed_client
+    saved = []
+    ingest = seed_routes.ingest_crawled_pages
+
+    def read_back(sdk, *args, **kwargs):
+        result = ingest(sdk, *args, **kwargs)
+        read = sdk._get_proj().g.ro_query
+        saved.append((
+            read("MATCH (s:Source {url: 'https://example.com/'}) "
+                 "RETURN s.needs_extraction").result_set,
+            read("MATCH (p:Object {objectKind: 'product-strategy:product'}) "
+                 "RETURN p.name").result_set,
+        ))
+        return result
+
+    monkeypatch.setattr(seed_routes, "ingest_crawled_pages", read_back)
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
     monkeypatch.setenv(
@@ -1184,8 +1286,14 @@ def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, mo
     result = done.json()["result"]
     assert len(result["seeded_pages"]) == 1
     assert result["seeded_pages"][0]["url"] == "https://example.com/"
-    assert result["counts"]["total_entities"] == 1
-    assert result["counts"]["products"] == 1
+    # The page is stored for later extraction. A site title alone cannot
+    # establish a product or supply an editable product suggestion.
+    assert saved == [([[True]], [])]
+    assert result["seeded_pages"][0]["source_id"]
+    assert result["counts"]["total_entities"] == 0
+    assert result["counts"]["products"] == 0
+    assert result["entities"] == []
+    assert result["proposals"]["product"] is None
     assert any("could not map all of its details yet" in w for w in result["warnings"])
 
 

@@ -29726,6 +29726,7 @@ class TortoiseSDK:
         # edge, and the two consumers below (the claim attachment and the merge
         # union) must ask the graph's answer, not the payload's guess.
         _landed_layers: dict[str, set[str]] = {}
+        site_product_names: dict[str, str] = {}
         for e in payload.get("entities", []) or []:
             name = str(e.get("name", "")).strip()
             if not name:
@@ -29758,8 +29759,19 @@ class TortoiseSDK:
                            if _aliases_for_name else {}),
                         is_episodic=False)
                 else:
+                    write_name = name
+                    site_props = {}
+                    if (document_source and (master or {}).get("website_seed")
+                            and _ekind in {"product", "product-strategy:product"}):
+                        from .website_seed import _site_origin, _site_product_write_name
+
+                        write_name = _site_product_write_name(self, name, document_source)
+                        if write_name != name:
+                            site_product_names[_fold(name)] = write_name
+                            site_props = {"websiteProductName": name,
+                                          "siteOrigin": _site_origin(document_source)}
                     _written = self.create_entity(
-                        "object", name,
+                        "object", write_name, **site_props,
                         **({"objectKind": _ekind} if _ekind is not None else {}),
                         **({"aliases": _aliases_for_name}
                            if _aliases_for_name else {}),
@@ -30201,6 +30213,8 @@ class TortoiseSDK:
                             # arbitrary node; (b) a NULL/absent `id` yielded
                             # `[None]` and no edge at all.
                             _n = name.strip()
+                            if site_product_names:
+                                _n = site_product_names.get(_fold(_n), _n)
                             if _n in subject_entity_names:
                                 # #1370: the binder owns the gated
                                 # aboutSubject edge; the topic channel must
@@ -31077,6 +31091,7 @@ class TortoiseSDK:
             # Ids this extraction MINTED (not adopted pre-existing holders),
             # so callers can scope cleanup to the ingest's own new nodes.
             "entity_ids": sorted(minted_entity_ids),
+            **({"site_roles": out["site_roles"]} if out.get("site_roles") else {}),
             "budget_exhausted": bool(budget and budget.exhausted),
             "budget_unmeasured": bool(budget and budget.unmeasured),
         }
@@ -88896,6 +88911,7 @@ class TortoiseSDK:
         piece_chars: int | None = None,
         token_budget: int | None = None,
         on_usage=None,
+        website_seed: bool = False,
     ) -> dict:
         """Ingest one raw text or Markdown document through extractor_v2 (#15761, #16034).
 
@@ -89203,6 +89219,8 @@ class TortoiseSDK:
 
             from tortoise.extractor_v2 import build_master_list
             master = build_master_list(self)
+            if website_seed and resolved_kind == "website":
+                master = {**master, "website_seed": True}
             doc_session_id = f"doc:{doc_hash[:16]}"
             extracted, meta = self._extract_session_v2(
                 [{"role": "user", "content": scrubbed_text}],
@@ -89312,6 +89330,7 @@ class TortoiseSDK:
                 "extract_mode": "document",
                 "entities_written": int(meta.get("entities_written") or 0),
                 "entity_ids": list(meta.get("entity_ids") or ()),
+                **({"site_roles": meta["site_roles"]} if website_seed and meta.get("site_roles") else {}),
                 "operator_ids": operator_ids,
                 # #16034 review P2-2: structured budget outcome so a caller
                 # (e.g. the hosted docs job) can tell a METERING fault

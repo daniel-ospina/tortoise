@@ -30,6 +30,7 @@ from .sense_making_routes import (
 from .website_seed import (
     DEFAULT_MAX_PAGES,
     OnboardingSeedError,
+    _ProductOwnership,
     crawl_website_pages,
     filter_preview_for_visibility,
     ingest_crawled_pages,
@@ -231,12 +232,16 @@ async def _run_seed_job(
         pages, crawl_warnings = await ha._run_off_loop(
             ha._WEBSITE_SEED_EXECUTOR, _crawl
         )
+        # The first page is the fetched homepage, including any redirects.
+        # Secondary pages must never supply their own site identity.
+        homepage_url = pages[0][0].url if pages else url
         limits = await ha._resolve_org_limits_off_loop(org_id)
         effective_limits = _effective_seed_limits(org_id, limits)
         sdk = await _data_sdk_for_route(scoped_org, op=_OP)
         page_results: list[dict[str, Any]] = []
         warnings: list[str] = list(crawl_warnings)
         dirty_roots: list[str] = []
+        ownership = _ProductOwnership()
         try:
             for page in pages:
                 await ha._check_org_limit_off_loop(
@@ -261,6 +266,8 @@ async def _run_seed_job(
                     return ingest_crawled_pages(
                         sdk,
                         [page],
+                        homepage_url=homepage_url,
+                        ownership=ownership,
                         initial_warnings=[],
                         visibility=visibility,
                         token_budget=remaining,
@@ -294,6 +301,9 @@ async def _run_seed_job(
                         "Saved a page from your website, but could not measure extraction usage yet."
                     )
                     break
+            await ha._run_off_loop(
+                ha._WEBSITE_SEED_EXECUTOR, ownership.apply, sdk, warnings, page_results, visibility
+            )
             dirty_roots = list(getattr(sdk, "_dirty_roots", ()) or ())
         finally:
             dirty_roots = list(getattr(sdk, "_dirty_roots", ()) or dirty_roots)

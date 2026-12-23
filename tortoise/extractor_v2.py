@@ -3390,6 +3390,23 @@ def render_s2_prompt(master: dict | None = None, *,
     contract = _prompt_contract(core_only=core_only)
     if extract_mode == "document":
         contract = contract.replace("SOURCE TRANSCRIPT", "DOCUMENT EXCERPT")
+        if master.get("website_seed"):
+            contract += """
+Website context: distinguish what the site operator offers from how it is sold.
+For each product candidate in entities[] give site_role (product, plan, billing,
+feature, bundle, external, former, or unknown) and site_quote (a verbatim excerpt
+naming the item and establishing its role). Only current products of the operator
+are product. For product also copy site_owner, the exact subject or possessive
+in site_quote referring to the operator (company name or first-person pronoun).
+Set site_voice=true only for a first-person pronoun, false for a named owner.
+If the excerpt only gives names and prices, use unknown and null for site_owner.
+Two products can be sold together. Put pricing tiers and billing options in points[],
+never in entities[] or relations[]. A commercial tier is neither a feature nor
+a project plan. Set each price point's about_entities to the actual product when
+it is identified, otherwise leave it empty. Include the
+product, plan, currency, billing interval and applicable conditions as stated.
+Do not create a product for a pricing option or assign it to an unrelated product.
+"""
     chains = "" if core_only else _render_chains(master)
     # The pack-namespace list is DYNAMIC — derived from the INSTALLED packs
     # (master["pack_kinds"] keys), never hardcoded (epistemic-team is not
@@ -24512,6 +24529,8 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
     # "(N pieces mapped)" when some of them failed, which `failed_chunks` (the
     # S1 unit) cannot express.
     result["stats"]["extract_mode"] = extract_mode
+    if arm.get("site_roles"):
+        result["site_roles"] = arm["site_roles"]
     result["stats"]["document_pieces"] = document_pieces
     result["stats"]["document_pieces_failed"] = document_pieces_failed
     result["stats"]["edus"] = len(edus)  # #2335 WI-1b: EDU(turn) count
@@ -27057,6 +27076,66 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
     }
 
 
+def _collect_site_roles(piece: dict, text: str, roles: dict[str, list[tuple[str, str, str]]]) -> None:
+    """Consume website annotations before repeated mentions are folded.
+
+    The mapper identifies the speaker. Require separate source spans for that
+    speaker and the product, even when the product name contains the brand.
+    """
+    from .website_seed import _site_mentions
+
+    producers: dict[str, set[str]] = {}
+    for link in _piece_items(piece.get("relations")):
+        if isinstance(link, dict) and link.get("predicate") == "produces":
+            maker = _fold_piece_name(link.get("src"))
+            if maker:
+                producers.setdefault(_fold_piece_name(link.get("dst")), set()).add(maker)
+    for row in _piece_items(piece.get("entities")):
+        if not isinstance(row, dict):
+            continue
+        role = row.pop("site_role", None)
+        quote = row.pop("site_quote", None)
+        owner = row.pop("site_owner", None)
+        first_person = row.pop("site_voice", False) is True
+        name = _fold_piece_name(row.get("name"))
+        kind = str(row.get("kind")).casefold().split(":")[-1]
+        if not name:
+            continue
+        if (not isinstance(quote, str) or quote not in text
+                or not _site_mentions(name, quote)
+                or not isinstance(role, str)
+                or role not in {"product", "plan", "billing", "feature",
+                                "bundle", "external", "former"}):
+            role = "unknown"
+        if kind in {"feature", "plan"} and role in {"plan", "billing"}:
+            # A commercial tier is neither a capability nor a project plan.
+            # Use normal admission for untyped items. Keep the price points.
+            row["kind"] = "core:other"
+        if kind not in {"product", "unclassified"} and role not in {"plan", "billing"}:
+            continue
+        if role == "product":
+            # A company can name a product after itself. In that case only
+            # remove one occurrence so a separate owner mention can remain.
+            count = 1 if _fold_piece_name(owner) == name else 0
+            context = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", " ",
+                             _fold_piece_name(quote), count=count)
+            if (not isinstance(owner, str) or not owner.strip()
+                    or _mention_span(context, _fold_piece_name(owner)) is None):
+                role = "unknown"
+        # A named producer can contradict a first-person reading. It cannot
+        # establish ownership on its own.
+        subjects = producers.get(name, set()).copy()
+        if owner and not first_person:
+            subjects.add(_fold_piece_name(owner))
+        if role == "product" and len(subjects) > 1:
+            role = "conflict"
+        subject = next(iter(subjects), "") if role == "product" else ""
+        speech = quote if first_person and role == "product" else ""
+        # Only the site adapter can compare named and first-person claims
+        # with the operator, including speaker checks against the source HTML.
+        roles.setdefault(name, []).append((role, subject, speech))
+
+
 def _document_arm(model, edus, *, master, session_date, piece_chars,
                   classify_later, vet_enabled, vet_arbiter, llm_stats,
                   recovery_stats, errors, error_census,
@@ -27095,6 +27174,7 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     else:
         pieces = _split_document_pieces(full_text, max_tokens=piece_tokens)
     piece_embeds: list[dict] = []
+    site_roles: dict[str, list[tuple[str, str, str]]] = {}
     pieces_raised = 0
     pieces_failed = 0
     for index, piece_text in enumerate(pieces, 1):
@@ -27113,6 +27193,8 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
                 # `execute_embed` resolves the turn against the real `edus`.
                 stats=stage_stats, core_only=classify_later,
                 extract_mode="document"))
+            if (master or {}).get("website_seed"):
+                _collect_site_roles(piece_embeds[-1], piece_text, site_roles)
         except Exception as e:  # per-piece failure is non-fatal, like a chunk
             from tortoise.document_budget import DocumentBudgetStopped
             if isinstance(e, DocumentBudgetStopped):
@@ -27170,6 +27252,7 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
 
     return {
         "story": full_text,
+        "site_roles": site_roles,
         "embed_list": embed_list,
         "batch": batch,
         "vet_stats": vet_s2_stats,
