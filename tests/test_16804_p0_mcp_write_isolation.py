@@ -1381,3 +1381,222 @@ def test_commit_session_runs_off_capture_and_default_executors(
                 ex.shutdown(wait=True)
 
     asyncio.run(_run())
+
+
+def test_interactive_lane_timeout_counts_the_mcp_wait_bound_breach():
+    """#16804: an 8s interactive-lane timeout is a real MCP wait-bound breach.
+
+    The lane bound fires before the 10s transport bound, so the transport seam
+    never saw the request. Before this test the abandoned outcome was recorded
+    (``wait_bound_outcomes.by_tool``) while ``wait_bound_breaches.by_surface.mcp``
+    stayed 0 — a health report that under-counted the refusals operators saw.
+    """
+    tool = "tortoise_write_question"
+    breaches_before = monitoring.wait_bound_breach_counts()
+    outcomes_before = monitoring.wait_bound_outcome_counts()
+
+    pending: concurrent.futures.Future = concurrent.futures.Future()
+    salvaged, value = mcp_server._salvage_or_track_write_timeout(pending, tool)
+    assert salvaged is False and value is None
+
+    breaches_mid = monitoring.wait_bound_breach_counts()
+    assert (breaches_mid["by_surface"]["mcp"]
+            - breaches_before["by_surface"]["mcp"] == 1), (
+        "the interactive-lane timeout must count as an MCP wait-bound breach")
+    outcomes_mid = monitoring.wait_bound_outcome_counts()
+    assert (outcomes_mid["by_tool"].get(tool, {}).get("landed", 0)
+            - outcomes_before["by_tool"].get(tool, {}).get("landed", 0) == 0), (
+        "the outcome is recorded only when the abandoned future settles")
+
+    pending.set_result({"decision_id": "d-16804"})
+    outcomes_after = monitoring.wait_bound_outcome_counts()
+    assert (outcomes_after["by_tool"][tool]["landed"]
+            - outcomes_before["by_tool"].get(tool, {}).get("landed", 0) == 1)
+    assert (monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+            - breaches_before["by_surface"]["mcp"] == 1), (
+        "settling the abandoned write must not count a second breach")
+
+    # A write that finished at the boundary is salvaged, not a breach.
+    done: concurrent.futures.Future = concurrent.futures.Future()
+    done.set_result({"decision_id": "d-done"})
+    salvaged, value = mcp_server._salvage_or_track_write_timeout(done, tool)
+    assert salvaged is True and value == {"decision_id": "d-done"}
+    assert (monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+            - breaches_mid["by_surface"]["mcp"] == 0)
+
+    # A backlog-full refusal is saturation, not a wait-bound expiry: no count.
+    before_refusal = monitoring.wait_bound_breach_counts()
+    refused_pending: concurrent.futures.Future = concurrent.futures.Future()
+    salvaged, value = mcp_server._salvage_or_track_write_timeout(
+        refused_pending, tool, bound_expired=False)
+    assert salvaged is False and value is None
+    assert (monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+            - before_refusal["by_surface"]["mcp"] == 0), (
+        "an immediate backlog refusal is not a wait-bound breach")
+
+
+def test_read_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
+    """#16804: the read lane counts a wait-bound expiry, not a backlog refusal."""
+    provider = getattr(mcp_server.mcp, "_local_provider", None)
+    components = getattr(provider, "_components", {})
+    read_tool = next(
+        comp for comp in components.values()
+        if getattr(comp, "name", None) == "tortoise_check_connection"
+    )
+
+    async def _drive(exc):
+        async def _raise(*a, **kw):
+            raise exc
+
+        monkeypatch.setattr(monitoring, "run_control_plane_call", _raise)
+        tok_mode = mcp_auth._transport_mode.set("http")
+        tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 5.0)
+        try:
+            return await read_tool.run({})
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
+            mcp_auth._transport_mode.reset(tok_mode)
+
+    before = monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "read lane backlog full", refused=True, bound_expired=False)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before, (
+        "a backlog refusal must not count as a wait-bound breach")
+
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "read lane bound expired", bound_expired=True)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before + 1
+
+
+def test_write_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
+    """#16804: the write lane counts a wait-bound expiry, not a backlog refusal."""
+    provider = getattr(mcp_server.mcp, "_local_provider", None)
+    components = getattr(provider, "_components", {})
+    write_tool = next(
+        comp for comp in components.values()
+        if getattr(comp, "name", None) == "tortoise_write_question"
+    )
+
+    async def _drive(exc):
+        async def _raise(*a, **kw):
+            raise exc
+
+        monkeypatch.setattr(monitoring, "run_control_plane_call", _raise)
+        tok_mode = mcp_auth._transport_mode.set("http")
+        tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 5.0)
+        try:
+            return await write_tool.run({})
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
+            mcp_auth._transport_mode.reset(tok_mode)
+
+    before = monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "write lane backlog full", refused=True, bound_expired=False)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before, (
+        "a backlog refusal must not count as a wait-bound breach")
+
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "write lane bound expired", bound_expired=True)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before + 1
+
+
+def test_write_question_batches_operator_subwrites_and_preserves_rebuild_parity(
+        tmp_path, monkeypatch):
+    """#16804: a 3-option/3-evidence write_question pays one operator probe,
+    one closed-set mechanism scan and one dirty/message pass, not three, and
+    the journal still rebuilds the same graph."""
+    from tortoise import record_writer as rw_mod
+
+    journal = tmp_path / "write_question.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "write_question.db"),
+                      event_log_path=str(journal))
+    try:
+        sdk.create_entity("point", "warmup statement", pointKind="statement")
+        proj = sdk._get_proj()
+        g = proj.g
+        graph_cls = type(g)
+        orig_query = graph_cls.query
+        orig_ro_query = graph_cls.ro_query
+        statements: list[str] = []
+
+        def _wrap_query(orig):
+            def _spy(self, cypher, *args, **kwargs):
+                if self is g:
+                    statements.append(str(cypher))
+                return orig(self, cypher, *args, **kwargs)
+            return _spy
+
+        monkeypatch.setattr(graph_cls, "query", _wrap_query(orig_query))
+        monkeypatch.setattr(graph_cls, "ro_query", _wrap_query(orig_ro_query))
+
+        record_txs: list[str] = []
+        orig_write_live = rw_mod.write_live_record
+
+        def _spy_record(record, **kwargs):
+            record_txs.append(str(record.get("type")))
+            return orig_write_live(record, **kwargs)
+
+        monkeypatch.setattr(rw_mod, "write_live_record", _spy_record)
+
+        journal_before = len(journal.read_text().splitlines())
+        evidence_texts = ["evidence one", "evidence two", "evidence three"]
+        result = sdk.write_question(
+            ["Alpha", "Beta", "Gamma"],
+            [{"option_index": 0, "text": evidence_texts[0]},
+             {"option_index": 1, "text": evidence_texts[1]},
+             {"option_index": 2, "text": evidence_texts[2]}],
+            None,
+        )
+        assert result["decision_id"]
+        assert len(result["option_ids"]) == 3
+        assert len(result["evidence_ids"]) == 3
+        new_journal = journal.read_text().splitlines()[journal_before:]
+        assert len(statements) <= 125, (
+            f"write_question issued {len(statements)} graph statements for "
+            "3 options + 3 evidence; operator probes, conflict scans and "
+            "dirty/invalidation passes were not batched")
+        assert "EdgeMessageChanged" not in record_txs, (
+            f"write_question emitted a no-op EdgeMessageChanged record on "
+            f"bare edges: {record_txs}")
+        assert len(record_txs) <= 16, (
+            f"write_question paid {len(record_txs)} record transactions "
+            f"({record_txs}); the composite must not regress to the "
+            "per-operator shape")
+        assert len(new_journal) <= 16, (
+            f"write_question emitted {len(new_journal)} journal rows for "
+            "3 options + 3 evidence; the composite must not regress")
+
+        menu_edges = g.ro_query(
+            "MATCH (o:Object)-[r:consideredIn]->(e:Event) "
+            "WHERE e.id = $d RETURN count(r)",
+            params={"d": result["decision_id"]}).result_set[0][0]
+        assert menu_edges == 3
+        operators = g.ro_query(
+            "MATCH (p:Point {is_operator: true}) RETURN count(p)"
+        ).result_set[0][0]
+        assert operators == 3
+        evidence_points = g.ro_query(
+            "MATCH (p:Point) WHERE p.pointKind = 'statement' "
+            "AND p.content IN $texts RETURN count(p)",
+            params={"texts": evidence_texts}).result_set[0][0]
+        assert evidence_points == 3
+
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert g.ro_query("MATCH (o:Object) RETURN count(o)"
+                          ).result_set[0][0] == 3
+        assert g.ro_query("MATCH (e:Event) RETURN count(e)"
+                          ).result_set[0][0] == 1
+        assert g.ro_query(
+            "MATCH (o:Object)-[r:consideredIn]->(e:Event) "
+            "WHERE e.id = $d RETURN count(r)",
+            params={"d": result["decision_id"]}).result_set[0][0] == 3
+        assert g.ro_query(
+            "MATCH (p:Point {is_operator: true}) RETURN count(p)"
+        ).result_set[0][0] == 3
+        assert g.ro_query(
+            "MATCH (p:Point) WHERE p.pointKind = 'statement' "
+            "AND p.content IN $texts RETURN count(p)",
+            params={"texts": evidence_texts}).result_set[0][0] == 3
+    finally:
+        sdk.close()
