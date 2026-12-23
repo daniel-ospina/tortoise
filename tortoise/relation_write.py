@@ -299,12 +299,14 @@ _CARRIABLE_MECHANISMS = _DIRECT_MECHANISMS + _OPERATOR_MECHANISMS
 
 #: Structural predicates whose Canonical Ontology v3.50 §8 ruling
 #: (`D3.3b-A`, #16956) requires minting a mitigable `coherence` operator
-#: rather than a bare structural edge (`serves`). `hasPart` and `dependsOn`
-#: stay on the structural arm on the bare narrative path (matching
-#: `plan_hierarchy_edges` and `sdk.link_entities` without `operator=True`),
-#: while non-structural `coherence` pack verbs (`gatedBy`, `blocks`,
-#: `decomposesInto`, `partOfSprint`, `constrainedBy`, `boundedBy`, …)
-#: reach the operator arm below.
+#: rather than a bare structural edge (`serves`). Default bare `hasPart` and
+#: `dependsOn` stay on the structural arm until follow-up issue #17125 migrates
+#: the existing bare-edge Cypher readers (`deprecation_cascade.py`,
+#: `planning_cycles.py`, `probabilistic_supersession.py`), `plan_hierarchy_edges`,
+#: and `#14936` Owner Decision 1 membership assertions (`link_entities` with
+#: `operator=True` already mints `coherence` operators for both). Non-structural
+#: `coherence` pack verbs (`gatedBy`, `blocks`, `decomposesInto`, `partOfSprint`,
+#: `constrainedBy`, `boundedBy`, …) reach the operator arm below.
 _OPERATOR_FIRST_PREDICATES = frozenset({"serves"})
 
 #: ⛔ THE DIRECTION FALLBACK FOR A STATED RELATION WHOSE MEANING DECLARES NONE.

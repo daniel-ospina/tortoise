@@ -695,15 +695,19 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
             class _Cur:
                 def __init__(self):
                     self._tenant = None
+                    self._verified = False
                     self._last_row = None
 
                 def execute(self, sql, params=None):
                     if sql == TENANT_GUC_SQL:
                         self._tenant = params[0] if params else None
+                        self._verified = False
                         self._last_row = None
                     elif sql == TENANT_SCOPE_SQL:
+                        self._verified = self._tenant == expected_org
                         self._last_row = (self._tenant, False)
                     elif sql == TENANT_SCOPE_VERIFY_SQL:
+                        self._verified = self._tenant == expected_org
                         self._last_row = (self._tenant,)
                     else:
                         self._last_row = None
@@ -712,7 +716,7 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
                     return self._last_row
 
                 def fetchall(self):
-                    return rows if self._tenant == expected_org else []
+                    return rows if (self._tenant == expected_org and self._verified) else []
 
                 def close(self):
                     return None
@@ -1196,3 +1200,26 @@ def test_scalar_abuse_weight_and_serves_label_consistency(sdk_factory):
         assert "dependsOn" not in inv["legal_ids"], inv["legal_ids"]
     finally:
         sdk.close()
+
+
+def test_template_manifest_and_census_coherence_alignment():
+    """Codex R10-F3 & R10-F4: template omits transacts; census marks serves operator/mediated."""
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    template = (root / "packs" / "_template" / "manifest.yaml").read_text(encoding="utf-8")
+    omit_block = template.split("omit for epistemically neutral structural relations", 1)[1].split("#   - semantics:", 1)[0]
+    assert "transacts" not in omit_block, omit_block
+
+    census = json.loads((root / "docs" / "evidence" / "11083" / "pack-relation-census.json").read_text(encoding="utf-8"))
+    serves_rows = [
+        row
+        for pack_data in census["packs"].values()
+        for row in pack_data.get("relations", [])
+        if row.get("predicate") == "serves"
+    ]
+    assert serves_rows, "expected serves rows in pack-relation-census.json"
+    for row in serves_rows:
+        assert row["write_path"] == "operator", row
+        assert row["written"] == "mediated", row

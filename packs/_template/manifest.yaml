@@ -192,7 +192,7 @@ ontology:
   #                      (downside-only dependency, minted as a mitigable operator);
   #                      omit for epistemically neutral structural relations
   #                      (realises, ownedBy, managedBy, authoredBy, participatesIn,
-  #                      related, transacts, access)
+  #                      related, access)
   #   - semantics:       optional core Layer-2 meaning (hasPart, addresses, supports,
   #                      mutuallySupportive, mutuallyExclusive, refutes, causes, produces,
   #                      dependsOn, transacts, related, ownedBy, managedBy, authoredBy,

@@ -1546,13 +1546,14 @@ async def post_relations_link(
     pred = canonical_predicate(raw_pred) or raw_pred
     if pred.strip().lower() in ("impl", "nand"):
         pred = pred.strip().upper()
-    elif pred not in ("IMPL", "NAND", "coherence", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
+    elif pred not in ("IMPL", "NAND", "coherence", "serves", "supports", "refutes", "mutuallySupportive", "mutuallyExclusive"):
         pred = {
             "SUPPORTS": "supports",
             "REFUTES": "refutes",
             "MUTUALLYSUPPORTIVE": "mutuallySupportive",
             "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
             "COHERENCE": "coherence",
+            "SERVES": "serves",
         }.get(raw_pred.upper(), pred)
     refusal = bare_edge_refusal(pred)
     if refusal is not None:
@@ -1591,7 +1592,16 @@ async def post_relations_link(
     plan_mechs = tuple(plan.get("mechanisms") or ()) if plan else ()
     plan_meanings = tuple(plan.get("meanings") or ()) if plan else ()
     plan_meaning = plan_meanings[0] if plan_meanings else None
-    is_structural = pred in STRUCTURAL_WRITE_PREDICATES or "structural" in plan_paths
+    _base_structural = pred in STRUCTURAL_WRITE_PREDICATES or "structural" in plan_paths
+    is_pack_coherence_op = (
+        not _base_structural
+        and bool(plan_mechs and plan_mechs[0] == "coherence")
+    )
+    is_structural = _base_structural and pred != "serves"
+    is_always_operator = (
+        pred in ("coherence", "serves", "mutuallySupportive", "mutuallyExclusive", "supports", "refutes")
+        or is_pack_coherence_op
+    )
     declared_direction = _declared_direction_for(pred)
     if req.direction is not None and declared_direction and req.direction != declared_direction:
         raise HTTPException(
@@ -1616,7 +1626,7 @@ async def post_relations_link(
         declared_resolved_direction = resolved_direction
 
     if req.label and not (is_structural and not req.operator):
-        if pred == "coherence":
+        if pred in ("coherence", "serves"):
             expected_mech = "coherence"
         elif pred in ("supports", "mutuallySupportive"):
             expected_mech = "IMPL"
@@ -1637,6 +1647,7 @@ async def post_relations_link(
             "impl": "IMPL",
             "nand": "NAND",
             "coherence": "coherence",
+            "serves": "coherence",
         }.get(str(req.label).strip().lower())
         if expected_mech and label_mech and label_mech != expected_mech:
             raise HTTPException(
@@ -1647,9 +1658,7 @@ async def post_relations_link(
     # Never accept parameters the selected writer cannot record. These predicates
     # are always operator-mediated, so an explicit operator=False is refused
     # rather than silently overruled by the writer.
-    if req.operator is False and pred in (
-        "coherence", "mutuallySupportive", "mutuallyExclusive", "supports", "refutes"
-    ):
+    if req.operator is False and is_always_operator:
         raise HTTPException(
             status_code=422,
             detail=f"Relation {pred!r} is operator-mediated; operator=False is not supported.",
@@ -1662,9 +1671,16 @@ async def post_relations_link(
                 "operator=True is not supported."
             ),
         )
-    if pred == "coherence":
+    if pred in ("coherence", "serves") or is_pack_coherence_op:
         if req.confidence is not None or req.weight is not None:
             raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
+        if pred == "serves" and req.label is not None:
+            _norm_label = str(req.label).strip()
+            if _norm_label and _norm_label.lower() != "serves":
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Relation 'serves' requires label 'serves' (or omitted), got {req.label!r}.",
+                )
     elif is_structural and not req.operator:
         if req.label is not None or req.confidence is not None or req.weight is not None:
             raise HTTPException(
@@ -1755,6 +1771,12 @@ async def post_relations_link(
                     "coherence", from_id, [to_id], label=req.label, direction=resolved_direction
                 )
                 op_id = res.get("id")
+            elif pred == "serves":
+                res = _link_with_visibility(
+                    sdk, visibility, "serves", from_id, to_id,
+                    label="serves", direction=resolved_direction,
+                )
+                op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
             elif is_structural and not req.operator:
                 structural_kwargs: dict[str, Any] = {"direction": None}
                 if pred == "references":
@@ -1786,7 +1808,7 @@ async def post_relations_link(
                         raise ValueError(
                             f"references link from {from_id!r} to {to_id!r} did not land"
                         )
-                op_id = None
+                op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
             elif pred in ("mutuallySupportive", "mutuallyExclusive"):
                 res = _link_with_visibility(sdk, visibility, 
                     pred, from_id, to_id, operator=True, label=req.label or pred, direction="<->"
@@ -1808,7 +1830,17 @@ async def post_relations_link(
                     op_mech = "NAND"
                 elif pred in ("IMPL", "supports", "addresses", "measuredBy", "hasTarget"):
                     op_mech = "IMPL"
-                if op_mech == "coherence":
+                if is_pack_coherence_op:
+                    pack_op_kwargs: dict[str, Any] = {
+                        "operator": True,
+                        "direction": resolved_direction,
+                    }
+                    if req.label is not None:
+                        pack_op_kwargs["label"] = req.label
+                    res = _link_with_visibility(
+                        sdk, visibility, pred, from_id, to_id, **pack_op_kwargs
+                    )
+                elif op_mech == "coherence":
                     res = sdk._create_operator(
                         "coherence", from_id, [to_id], label=req.label, direction=resolved_direction
                     )
@@ -1821,7 +1853,7 @@ async def post_relations_link(
                         label=None if pred in ("IMPL", "NAND") and not req.label else (req.label or pred),
                         direction=resolved_direction,
                     )
-                op_id = res.get("id")
+                op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
             else:
                 extra: dict[str, Any] = {}
                 if req.confidence is not None:
