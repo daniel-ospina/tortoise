@@ -234,65 +234,68 @@ def test_a_self_edge_is_never_journaled_and_says_so(edge_sdk, caplog):
 
 
 def test_the_addressable_label_set_is_the_folds_own():
-    """Restated, not guessed: pass-2b sweeps `EPISTEMIC_LABELS` on `p.id`."""
-    assert frozenset(EPISTEMIC_LABELS) == RECORD_ADDRESSABLE_EDGE_LABELS
+    """Restated, not guessed: pass-2b sweeps the epistemic labels + Source on `p.id`."""
+    assert frozenset((*EPISTEMIC_LABELS, "Source")) == RECORD_ADDRESSABLE_EDGE_LABELS
 
 
-def test_a_source_endpoint_is_declined_and_reported(edge_sdk):
-    """`references` from a `:Source` is written to the graph and NOT journaled.
+def test_a_source_endpoint_is_journaled_and_restored(edge_sdk, tmp_path):
+    """`references` from a `:Source` is written AND journaled with its endpoint ids.
 
-    The fold cannot address a `:Source` here (it is not in `EPISTEMIC_LABELS`,
-    which the pass-2b sweep probes), so journaling it would give the RECORD an
-    edge the JOURNAL rebuild can never re-create. The write still happens —
-    the decline is a disclosure,
-    not a refusal — and it is reported through the package's ONE skip reporter
-    (`projection._log_identity_skip`), which also RECORDS it, so a run boundary
-    can count what a rebuild will not restore.
+    Pass-2b now sweeps `:Source` by its canonical `id` (the same identity the
+    record's `source.node_key` holds), so the descriptor is addressable on both
+    rebuild routes instead of being declined per write.
     """
     from tortoise.projection.nonfolded import collect_identity_skips
 
     sdk, journal = edge_sdk
     ids = _world(sdk, source=True)
+    src_row = sdk._get_proj().g.query(
+        "MATCH (s:Source {url:$u}) RETURN s.id",
+        params={"u": "https://class4.test/src"},
+    ).result_set
+    source_id = src_row[0][0]
     with collect_identity_skips() as skips:
         assert sdk._create_edge(
-            "references", "https://class4.test/src",
+            "references", source_id,
             ids["object"])["created"] is True
 
-    assert _direct_edges(journal) == [], "a Source endpoint must not be journaled"
-    reported = [s for s in skips if "structural edge" in s.what]
-    assert reported, (
-        "the mint declined a `:Source` endpoint in SILENCE — a live-only edge "
-        "with no carrier and no signal is indistinguishable at runtime from a "
-        "deliberate skip")
-    assert all(s.drops_record for s in reported), (
-        "a declined endpoint means NO record for an edge that IS in the live "
-        "graph, so the skip must be counted as a dropped RECORD")
-    assert any("id (record endpoint)" in s.label for s in reported), [
-        (s.what, s.label) for s in reported]
-    # the LIVE edge exists — the graph is not the thing being refused
+    recs = [r for r in _direct_edges(journal) if r["edge_type"] == "references"]
+    assert len(recs) == 1, recs
+    assert (recs[0]["source_label"], recs[0]["target_label"]) == ("Source", "Object")
+    assert recs[0]["src"] == source_id
+    assert not [s for s in skips if "structural edge" in s.what]
     rows = sdk._get_proj().g.query(
-        "MATCH (:Source {url:$u})-[:references]->(:Object {id:$o}) RETURN count(*)",
-        params={"u": "https://class4.test/src", "o": ids["object"]},
+        "MATCH (:Source {id:$s})-[:references]->(:Object {id:$o}) RETURN count(*)",
+        params={"s": source_id, "o": ids["object"]},
     ).result_set
     assert rows[0][0] == 1
+    sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+    restored = sdk._get_proj().g.query(
+        "MATCH (:Source {id:$s})-[:references]->(:Object {id:$o}) RETURN count(*)",
+        params={"s": source_id, "o": ids["object"]},
+    ).result_set
+    assert restored[0][0] == 1, "the Source-ended edge vanished on rebuild"
 
 
 def test_every_declined_write_is_counted_not_just_logged(edge_sdk):
     """A decline is COUNTED per write, so a recovery can report what it lost.
 
-    `logger.warning` alone is readable only by a human reading a stream; "how
-    many edges will a rebuild not restore" is a question a run boundary must be
-    able to answer, and `record_identity_skip` is the register that answers it.
-    Two declined writes on the same relation therefore register twice — a
-    once-per-relation dedupe would silently undercount the loss.
+    The remaining unaddressable shape is a legacy `:Source` carrying only `url`
+    (no canonical `id`). Two declined writes on the same relation register twice
+    — a once-per-relation dedupe would silently undercount the loss.
     """
     from tortoise.projection.nonfolded import collect_identity_skips
 
     sdk, _journal = edge_sdk
-    ids = _world(sdk, source=True)
+    ids = _world(sdk)
+    sdk._get_proj().g.query(
+        "CREATE (s:Source {url:'https://legacy-only.test/src'})"
+    )
     with collect_identity_skips() as skips:
-        sdk._create_edge("references", "https://class4.test/src", ids["object"])
-        sdk._create_edge("references", "https://class4.test/src", ids["p2"])
+        sdk._create_edge(
+            "references", "https://legacy-only.test/src", ids["object"])
+        sdk._create_edge(
+            "references", "https://legacy-only.test/src", ids["p2"])
     reported = [s for s in skips if "structural edge" in s.what]
     assert len(reported) == 2, [s.what for s in reported]
 
@@ -407,39 +410,39 @@ def test_every_carried_predicate_actually_journals(edge_sdk):
     }
 
 
-def test_an_aboutDocument_at_a_source_target_is_declined_per_write_not_per_rel(
-        edge_sdk):
-    """`aboutDocument` IS a carried predicate; its CANONICAL WRITE is declined.
+def test_an_aboutDocument_at_a_source_target_is_journaled_and_restored(
+        edge_sdk, tmp_path):
+    """`aboutDocument`'s CANONICAL `(Point)->(document :Source)` write is carried.
 
-    The two answers are different questions and this leg pins both, because the
-    inverse of one of them was once written down here (a cycle-4 review found it):
-
-    * the PREDICATE is carried — `structural_edge_record_carrier` answers
-      `"record"`, and `aboutDocument` is in `RECORD_CARRIED_STRUCTURAL_RELS`,
-      because the mint journals it between epistemic endpoints (the next leg);
-    * the canonical WRITE (`(Point)-[:aboutDocument]->(a document :Source)`) is
-      declined, because the pass-2b sweep addresses `EPISTEMIC_LABELS` on `p.id`
-      and a `:Source` is outside that set — so it is declined PER WRITE,
-      reported, and made addressable only by a FOLD change (`#9834`), not by a
-      producer one.
+    The producer journals the descriptor with `target_label="Source"` and the
+    Source's canonical `id`; pass-2b resolves it by that id, and the record
+    resolves `public.source.node_key` (which is also `id`).
     """
     from tortoise.projection.nonfolded import collect_identity_skips
 
     sdk, journal = edge_sdk
     ids = _world(sdk, source=True)
     doc = sdk._create_document("class4-doc", documentKind="page")
-    doc_id = doc.get("url") or doc.get("id")
+    doc_id = doc.get("id") or doc.get("url")
     with collect_identity_skips() as skips:
         assert sdk._get_proj().create_about_edge(
             ids["p1"], doc_id, "aboutDocument") is True
 
-    assert [r["edge_type"] for r in _direct_edges(journal)
-            if r["edge_type"] == "aboutDocument"] == []
-    assert [s for s in skips if "structural edge" in s.what], (
-        "the declined `aboutDocument` write was not reported")
-    # The PREDICATE is carried (the producer exists); this WRITE was declined.
+    recs = [r for r in _direct_edges(journal)
+            if r["edge_type"] == "aboutDocument"]
+    assert len(recs) == 1, recs
+    assert (recs[0]["source_label"], recs[0]["target_label"]) == ("Point", "Source")
+    assert recs[0]["tgt"] == doc_id
+    assert not [s for s in skips if "structural edge" in s.what]
     assert structural_edge_record_carrier("aboutDocument") == "record"
     assert "aboutDocument" in RECORD_CARRIED_STRUCTURAL_RELS
+    sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+    restored = sdk._get_proj().g.query(
+        "MATCH (:Point {id:$p})-[:aboutDocument]->(:Source {id:$d}) "
+        "RETURN count(*)",
+        params={"p": ids["p1"], "d": doc_id},
+    ).result_set
+    assert restored[0][0] == 1, "aboutDocument Source edge lost on rebuild"
 
 
 def test_an_aboutSource_between_epistemic_endpoints_IS_journaled(edge_sdk):

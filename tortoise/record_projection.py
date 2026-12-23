@@ -7476,12 +7476,10 @@ def _nested_node_carrier(record: Mapping[str, Any],
 #:     `tag` table, so the record holds no `(Tag, key)` identity for
 #:     `relation.tgt_key`'s composite FK to point at — a schema decision, not a
 #:     projection one;
-#:   * a `:Source`-anchored `references` (`link_source_to_entity`): the replay
-#:     fold addresses endpoints by sweeping `EPISTEMIC_LABELS` on `p.id`, and a
-#:     `:Source` is not an epistemic label and is outside it. The lane therefore DECLINES to
-#:     journal such a write and WARNs once, with the reason, rather than filing a
-#:     record the journal route cannot replay (`projection/edges.py`,
-#:     `RECORD_ADDRESSABLE_EDGE_LABELS`).
+#:   * a `:Source` endpoint (`aboutDocument`, `:Source`-anchored `references`):
+#:     now carried — pass-2b sweeps `:Source` by its canonical `id` alongside
+#:     `EPISTEMIC_LABELS` (`projection/edges.py`, `RECORD_ADDRESSABLE_EDGE_LABELS`).
+#:     A legacy id-less `:Source` is still declined and reported per write.
 #:   * `about*` when no `EntityLinked` record exists is now carried by the bare
 #:     `create_about_edge` mint, on the same `DirectEdgeCreated` route.
 #:   * ⚠️ **THE `idx` RESIDUAL (#9844), measured, not inferred.** A
@@ -7640,13 +7638,12 @@ def _envelope_relation_statements(
 #:     census agrees with the journal's for both halves. Its endpoints resolve
 #:     across FOUR labels (:Point/:Subject/:Object/:Event, #7902), which is why
 #:     that family builds its own row statement (labels as subselect columns);
-#:   * `aboutEntities` → `about*` — NOT carried here: `_create_about_edges`
-#:     resolves a NAME through a Subject→Object→Event→Source→Point cascade
-#:     against the LIVE graph, so the record would have to re-run that cascade
-#:     over its own tables to pick a label, and the `EntityLinked` record (#3664)
-#:     already carries the edge whenever the capture resolved it. The stored-vs-
-#:     derived ruling for `about*` is KEEP (owner, 2026-09-23), which is about
-#:     the STORE, not about inventing a second resolver here;
+#:   * `aboutEntities` → `about*` — the PointAdded snapshot itself is not
+#:     resolved here (`_create_about_edges` runs a live name cascade); live
+#:     Point creation now mints those edges through `create_about_edge`, whose
+#:     `DirectEdgeCreated` carrier projects them. `EntityLinked` (#3664) carries
+#:     capture-resolved edges. The stored-vs-derived ruling for `about*` is KEEP
+#:     (owner, 2026-09-23);
 #:   * `tags` → `TAGGED` — NOT carried here: the target is a `:Tag` node, and
 #:     `NODE_TABLES` has no `tag` table, so the record holds no `(Tag, key)`
 #:     identity for `relation.tgt_key`'s composite FK to point at. That family

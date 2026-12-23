@@ -21953,7 +21953,7 @@ class FalkorProjection(
                 labels: dict[str, str] = {}
                 kinds: dict[str, str | None] = {}
                 _kind_expr = kind_coalesce_cypher("p")
-                for _label in EPISTEMIC_LABELS:
+                for _label in (*EPISTEMIC_LABELS, "Source"):
                     rows = self.g.query(
                         f"MATCH (p:{_label}) WHERE p.id IN $ids "
                         f"RETURN p.id, {_kind_expr}",
