@@ -149,15 +149,22 @@ def test_a_lagging_write_does_not_fire_the_lost_alarm(monkeypatch):
 
 def test_a_broken_alert_path_cannot_mask_or_break_the_lost_write_count(
         monkeypatch):
-    def _boom():
+    called = []
+
+    def _boom(reason, cause=None):
+        called.append((reason, cause))
         raise RuntimeError("alert channel down")
 
-    monkeypatch.setattr(oa, "alert_store", _boom)
+    # Stub the seam the new suppress guards — the alert reporter itself, not
+    # the store (which alert_operator already catches internally).
+    monkeypatch.setattr(oa, "alert_record_writes_lost", _boom)
     before = monitoring.record_write_failure_counts().get("write_failed", 0)
 
     monitoring.record_record_write_failure(
         "write_failed", lost=True, cause="AdminShutdown/57P01")
 
+    assert called == [("write_failed", "AdminShutdown/57P01")], (
+        "the lost-write alarm seam was never reached")
     after = monitoring.record_write_failure_counts().get("write_failed", 0)
     assert after == before + 1, (
         "an alert-channel failure masked the lost-write refusal count")
@@ -203,7 +210,7 @@ def test_the_lost_alarm_payload_is_bounded_and_carries_no_row_or_tenant_content(
     assert "graph-15094-secret" not in body
 
 
-def test_the_reporter_clamps_an_unbounded_cause(monkeypatch):
+def test_the_reporter_emits_a_bounded_closed_detail(monkeypatch):
     _storage, channels, _build = _wire(monkeypatch)
     oa.alert_record_writes_lost("write_failed", "X" * 500)
     assert oa.join_operator_alerts(timeout=5.0) == 0
@@ -212,3 +219,16 @@ def test_the_reporter_clamps_an_unbounded_cause(monkeypatch):
     detail = _filed_detail(body)
     assert 0 < len(detail["cause"]) <= 96
     assert detail["reason"] == "write_failed"
+
+    # The cause-less shape is the common one (circuit_open, no_tenant,
+    # malformed_dsn, journal_collision all state no cause): no invented key.
+    oa.reset_operator_alert_state_for_tests()
+    _storage2, channels2, _build2 = _wire(monkeypatch)
+    oa.alert_record_writes_lost("R" * 500)
+    assert oa.join_operator_alerts(timeout=5.0) == 0
+    assert len(channels2.issues) == 1
+    _title2, body2 = next(iter(channels2.issues.values()))
+    detail2 = _filed_detail(body2)
+    assert set(detail2) == {"reason"}, (
+        f"a cause-less lost write must not invent a cause: {detail2}")
+    assert 0 < len(detail2["reason"]) <= 64
