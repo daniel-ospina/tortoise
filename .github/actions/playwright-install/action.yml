@@ -39,6 +39,12 @@ description: >-
 
   (b) The bounded 3-attempt retry below is therefore the mechanism that covers a
   contended LISTS lock — it is not a belt-and-braces extra around (a).
+
+  SANDBOXED RUNNERS (tortoise#15267 Part B, tortoise#16452): self-hosted runners
+  with `NoNewPrivileges=yes` cannot invoke `sudo`. When `apt-config dump` already
+  loads `DPkg::Lock::Timeout`, `sudo tee` is skipped. When `NoNewPrivs=1`, the
+  action installs the pinned browser without `--with-deps`, verifies the
+  pre-baked OS libraries with `ldd`, and runs a headless launch smoke test.
 inputs:
   browser:
     description: Playwright browser name (chromium, firefox, webkit).
@@ -62,13 +68,13 @@ runs:
       run: |
         set -euo pipefail
         conf=/etc/apt/apt.conf.d/99-ci-dpkg-lock-timeout
-        printf 'DPkg::Lock::Timeout "%s";\n' "$LOCK_TIMEOUT" | sudo tee "$conf" >/dev/null
-        # ASSERT against APT'S OWN CONFIGURATION SPACE, never against the file this
-        # shell wrote three lines above: a `grep "$conf"` can only fail if `tee`
-        # failed, and `set -euo pipefail` already fails the step on that — it never
-        # observes whether apt READ the fragment, so it cannot catch the outcome it
-        # was written for (a fragment apt skips reports a green step with the wait
-        # not in effect). `apt-config dump` prints the configuration space apt itself
+        no_new_privs=0
+        if [ -r /proc/self/status ]; then
+          no_new_privs="$(awk '/^NoNewPrivs:/ { print $2 }' /proc/self/status)"
+          no_new_privs="${no_new_privs:-0}"
+        fi
+        # ASSERT against APT'S OWN CONFIGURATION SPACE, never against a file this
+        # shell wrote: `apt-config dump` prints the configuration space apt itself
         # loaded (apt-config(8): "just show the contents of the configuration space"),
         # which includes everything read from Dir::Etc::Parts — so a fragment apt
         # skipped (unreadable, unparseable, a pruned Dir::Etc) is ABSENT here.
@@ -81,10 +87,54 @@ runs:
         #     and `pipefail` would read that as a failure — a FALSE red on a correct
         #     config.
         apt_conf="$(apt-config dump)"
-        grep -qi "DPkg::Lock::Timeout \"$LOCK_TIMEOUT\"" <<<"$apt_conf" || {
-          echo "::error::apt did not load DPkg::Lock::Timeout \"$LOCK_TIMEOUT\" from $conf — apt will NOT wait for the lock"
-          exit 1
-        }
+        if grep -qi "DPkg::Lock::Timeout \"$LOCK_TIMEOUT\"" <<<"$apt_conf"; then
+          echo "apt already loads DPkg::Lock::Timeout \"$LOCK_TIMEOUT\" — skipping sudo tee"
+        elif [ "$no_new_privs" = "1" ]; then
+          echo "::warning::NoNewPrivs=1 (sandboxed runner, #15267) and DPkg::Lock::Timeout \"$LOCK_TIMEOUT\" is not pre-baked; skipping sudo tee and apt-get --with-deps"
+        else
+          printf 'DPkg::Lock::Timeout "%s";\n' "$LOCK_TIMEOUT" | sudo tee "$conf" >/dev/null
+          apt_conf="$(apt-config dump)"
+          grep -qi "DPkg::Lock::Timeout \"$LOCK_TIMEOUT\"" <<<"$apt_conf" || {
+            echo "::error::apt did not load DPkg::Lock::Timeout \"$LOCK_TIMEOUT\" from $conf — apt will NOT wait for the lock"
+            exit 1
+          }
+        fi
+        if [ "$no_new_privs" = "1" ]; then
+          echo "NoNewPrivs=1 — installing $BROWSER without --with-deps and verifying pre-baked OS libraries"
+          python -m playwright install "$BROWSER"
+          python - <<'PY'
+        import os
+        import subprocess
+        import sys
+        from playwright.sync_api import sync_playwright
+
+        browser_name = os.environ["BROWSER"]
+        with sync_playwright() as p:
+            launcher = getattr(p, browser_name)
+            exe = launcher.executable_path
+            ldd = subprocess.run(["ldd", exe], capture_output=True, text=True, check=False)
+            if ldd.returncode != 0:
+                print(
+                    f"::error::ldd failed on {exe} (rc={ldd.returncode}): {ldd.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            missing = [
+                line.strip() for line in ldd.stdout.splitlines() if "=> not found" in line
+            ]
+            if missing:
+                print(
+                    f"::error::missing pre-baked shared libraries for {browser_name} ({exe}) "
+                    "on NoNewPrivs=1 runner: " + "; ".join(missing),
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            browser = launcher.launch()
+            browser.close()
+        print(f"verified {browser_name} launch and shared libraries at {exe}")
+        PY
+          exit 0
+        fi
         # Bounded retry — the only thing here that covers a contended LISTS lock
         # (see (b) in the description: the apt.conf fragment does not reach that
         # path, #10337). Same three-attempt shape (and backoff) as the wrangler
