@@ -18868,220 +18868,289 @@ class TortoiseSDK:
             conn_factory=conn_factory,
         )
 
-    def _lookup_record_topic_concepts(
-        self, tags: list,
-    ) -> tuple[dict[str, Any], set[str], set[str], dict[str, Any]]:
-        """Resolve existing topic Concepts, occupied slugs, and inactive/superseded state from the record.
+    @staticmethod
+    def _normalize_skos_event_for_record(ev: dict) -> tuple[dict | None, str | None]:
+        """Normalize a raw journal SKOS event to match ``record_projection`` rules.
 
-        Returns ``(reusable_by_norm, occupied_slugs, inactive_ids, survivor_by_id)`` where:
-        - ``reusable_by_norm`` maps normalized tag/slug/prefLabel/altLabel -> live/draft
-          ``ConceptRecord`` (following ``superseded_by`` / ``merged_into`` chains),
-        - ``occupied_slugs`` holds every slug occupied in ``cs_core:topics`` across ALL
-          statuses (including ``deprecated``, ``superseded``, and unrecoverable-ID records),
-        - ``inactive_ids`` holds IDs whose authoritative record status is not live/draft and
-          that have no live/draft survivor (so stale cache hits never target them),
-        - ``survivor_by_id`` maps recorded concept IDs -> their resolved live/draft survivor.
+        Shared by ``_overlay_record_skos_into_cache`` (tag resolution) and
+        ``_replay_record_skos_for_point`` (point repair) so both paths agree on:
+        - deterministic ID derivation for ``core``/``pack`` concepts lacking explicit ``id``,
+        - ``pref_label`` defaulting to ``slug``,
+        - ``alt_labels`` and ``absorbed_alt_labels`` accepting either string or list,
+        - ``merged_into`` / ``mergedInto`` aliases for ``superseded_by``.
+
+        Returns ``(normalized_event_or_None, occupied_topic_slug_or_None)``.
         """
-        from .concept_cache import (
-            DEFAULT_TOPIC_SCHEME_ID,
-            DEFAULT_TOPIC_SCHEME_SLUG,
-            ConceptRecord,
-        )
-        from .ids import deterministic_concept_id, normalize_tag_name
+        from .concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+        from .ids import deterministic_concept_id, deterministic_scheme_id
 
-        wanted_norms = {
-            n for t in tags
-            if (n := normalize_tag_name(t))
-        }
-        if not wanted_norms:
-            return {}, set(), set(), {}
+        def _norm_str_list(raw: Any) -> list[str]:
+            if isinstance(raw, str):
+                s = raw.strip()
+                return [s] if s else []
+            if isinstance(raw, (list, tuple)):
+                return [str(a).strip() for a in raw if isinstance(a, str) and a.strip()]
+            return []
 
-        def _build_result(
-            by_id: dict[str, dict[str, Any]],
-            extra_occupied: set[str],
-        ) -> tuple[dict[str, ConceptRecord], set[str], set[str], dict[str, ConceptRecord]]:
-            occupied: set[str] = set(extra_occupied)
-            for rec in by_id.values():
-                s = rec.get("slug")
-                if isinstance(s, str) and s:
-                    occupied.add(s)
+        et = ev.get("type")
+        if et == "ConceptSchemeUpserted":
+            slug = ev.get("slug")
+            sid = ev.get("id") or (
+                deterministic_scheme_id(slug) if isinstance(slug, str) and slug.strip() else None
+            )
+            if not (isinstance(sid, str) and sid and isinstance(slug, str) and slug.strip()):
+                return None, None
+            out = dict(ev)
+            out["id"] = sid
+            out["slug"] = slug
+            out["role"] = ev.get("role") or "topic"
+            out["governance_mode"] = ev.get("governance_mode") or ev.get("governanceMode") or "open"
+            out["title"] = ev.get("title") or slug
+            return out, None
 
-            survivor_by_id: dict[str, ConceptRecord] = {}
-            inactive_ids: set[str] = set()
-            for cid, rec in by_id.items():
-                cur_rec = rec
-                seen_sup = {cid}
-                for _ in range(10):
-                    sup_id = cur_rec.get("superseded_by")
-                    if cur_rec.get("status") != "superseded" or not sup_id or sup_id in seen_sup:
-                        break
-                    nxt_rec = by_id.get(sup_id)
-                    if nxt_rec is None:
-                        break
-                    seen_sup.add(sup_id)
-                    cur_rec = nxt_rec
-                if (cur_rec.get("status") or "live") not in ("live", "draft"):
-                    inactive_ids.add(cid)
-                    continue
-                _final_slug = cur_rec.get("slug") or ""
-                _final_pref = cur_rec.get("pref_label") or _final_slug
-                if not (cur_rec.get("id") and cur_rec.get("scheme_id") and _final_slug and _final_pref):
-                    continue
-                survivor_by_id[cid] = ConceptRecord(
-                    id=cur_rec["id"],
-                    scheme_id=cur_rec["scheme_id"],
-                    scheme_role="topic",
-                    slug=_final_slug,
-                    pref_label=_final_pref,
-                    alt_labels=tuple(a for a in (cur_rec.get("alt_labels") or ()) if isinstance(a, str)),
-                    definition=cur_rec.get("definition"),
-                    status=cur_rec.get("status") or "live",
-                    origin=cur_rec.get("origin") or "runtime",
-                    superseded_by=cur_rec.get("superseded_by"),
-                    scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
-                )
+        if et == "ConceptCreated":
+            sid = ev.get("scheme_id") or ev.get("schemeId")
+            slug = ev.get("slug") or ""
+            occ_slug = (
+                slug if (sid == DEFAULT_TOPIC_SCHEME_ID and isinstance(slug, str) and slug) else None
+            )
+            if not (isinstance(sid, str) and sid.strip() and isinstance(slug, str) and slug.strip()):
+                return None, occ_slug
+            origin = ev.get("origin") or "runtime"
+            scheme_slug = ev.get("scheme_slug") or ev.get("schemeSlug") or (
+                DEFAULT_TOPIC_SCHEME_SLUG if sid == DEFAULT_TOPIC_SCHEME_ID else ""
+            )
+            cid = ev.get("id") or ev.get("concept_id")
+            if not cid and origin in ("core", "pack") and isinstance(scheme_slug, str) and scheme_slug.strip():
+                cid = deterministic_concept_id(scheme_slug, slug)
+            if not (isinstance(cid, str) and cid.strip()):
+                return None, occ_slug
+            out = dict(ev)
+            out["id"] = cid
+            out["scheme_id"] = sid
+            if scheme_slug:
+                out["scheme_slug"] = scheme_slug
+            out["slug"] = slug
+            out["pref_label"] = ev.get("pref_label") or ev.get("prefLabel") or slug
+            out["alt_labels"] = _norm_str_list(ev.get("alt_labels", ev.get("altLabels", [])))
+            out["status"] = ev.get("status") or "live"
+            out["origin"] = origin
+            sup_by = (
+                ev.get("superseded_by")
+                or ev.get("supersededBy")
+                or ev.get("merged_into")
+                or ev.get("mergedInto")
+            )
+            if isinstance(sup_by, str) and sup_by.strip():
+                out["superseded_by"] = sup_by
+            return out, occ_slug
 
-            _rank = {"live": 0, "draft": 1, "superseded": 2}
-            candidates: list[tuple[int, int, str, str, str]] = []
-            for cid, rec in by_id.items():
-                st = rec.get("status") or "live"
-                if st not in _rank or cid not in survivor_by_id:
-                    continue
-                slug_val = rec.get("slug") or ""
-                pref_norm = normalize_tag_name(rec.get("pref_label") or slug_val)
-                if slug_val in wanted_norms:
-                    candidates.append((0, _rank[st], cid, slug_val, cid))
-                if pref_norm and pref_norm in wanted_norms:
-                    candidates.append((1, _rank[st], cid, pref_norm, cid))
-                for alt in rec.get("alt_labels") or ():
-                    if isinstance(alt, str) and alt.strip():
-                        alt_norm = normalize_tag_name(alt)
-                        if alt_norm and alt_norm in wanted_norms:
-                            candidates.append((2, _rank[st], cid, alt_norm, cid))
-            candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-            found: dict[str, ConceptRecord] = {}
-            for _mrank, _srank, _cid, match_norm, rec_id in candidates:
-                found.setdefault(match_norm, survivor_by_id[rec_id])
-            return found, occupied, inactive_ids, survivor_by_id
+        if et == "ConceptUpdated":
+            cid = ev.get("id") or ev.get("concept_id")
+            if not (isinstance(cid, str) and cid.strip()):
+                return None, None
+            out = dict(ev)
+            out["id"] = cid
+            if "pref_label" in ev or "prefLabel" in ev:
+                val = ev.get("pref_label") if "pref_label" in ev else ev.get("prefLabel")
+                if isinstance(val, str) and val.strip():
+                    out["pref_label"] = val
+            if "alt_labels" in ev or "altLabels" in ev:
+                raw_alts = ev.get("alt_labels") if "alt_labels" in ev else ev.get("altLabels")
+                out["alt_labels"] = _norm_str_list(raw_alts)
+            return out, None
+
+        if et == "ConceptSuperseded":
+            cid = ev.get("id") or ev.get("concept_id")
+            if not (isinstance(cid, str) and cid.strip()):
+                return None, None
+            out = dict(ev)
+            out["id"] = cid
+            merged_into = ev.get("merged_into") or ev.get("mergedInto")
+            sup_by = ev.get("superseded_by") or ev.get("supersededBy") or merged_into
+            if isinstance(sup_by, str) and sup_by.strip():
+                out["superseded_by"] = sup_by
+            has_merge_fields = (
+                merged_into is not None
+                or "absorbed_alt_labels" in ev
+                or "absorbedAltLabels" in ev
+            )
+            out["_has_merge_fields"] = has_merge_fields
+            raw_abs = ev.get("absorbed_alt_labels", ev.get("absorbedAltLabels", []))
+            out["_absorbed_alt_labels"] = _norm_str_list(raw_abs)
+            return out, None
+
+        if et == "ConceptLinked":
+            return dict(ev), None
+
+        return None, None
+
+    def _overlay_record_skos_into_cache(
+        self,
+        base_cache: Any,
+        *,
+        already_served_from_pg: bool = False,
+    ) -> tuple[Any, set[str]]:
+        """Overlay authoritative SKOS record state (Postgres or JSONL) onto a private ConceptCache copy.
+
+        Returns ``(overlaid_cache_or_None, extra_occupied_topic_slugs)``.
+        Returns ``(None, set())`` when the cache is already synchronized with truth.
+        """
+        from .concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG, SkosError
 
         pg_scope = self._pg_record_scope()
-        if pg_scope is not None:
+        if not already_served_from_pg and pg_scope is not None:
             org_id, graph_id = pg_scope
-            by_id_pg: dict[str, dict[str, Any]] = {}
+            cache = base_cache.for_resolution()
             with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT id, slug, role, governance_mode, title, description "
+                    "FROM public.concept_scheme "
+                    "WHERE org_id = %s AND graph_id = %s",
+                    (org_id, graph_id),
+                )
+                for srow in cur.fetchall():
+                    if srow and srow[0] and srow[1]:
+                        cache.upsert_scheme(
+                            scheme_id=srow[0],
+                            slug=srow[1],
+                            role=srow[2] or "topic",
+                            governance_mode=srow[3] or "open",
+                            title=srow[4] or srow[1],
+                            description=srow[5],
+                        )
                 cur.execute(
                     "SELECT node_key, scheme_id, slug, pref_label, alt_labels, "
                     "status, origin, definition, superseded_by "
                     "FROM public.concept "
-                    "WHERE org_id = %s AND graph_id = %s AND scheme_id = %s",
-                    (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID),
+                    "WHERE org_id = %s AND graph_id = %s",
+                    (org_id, graph_id),
                 )
-                for row in cur.fetchall():
-                    cid, sid, slug, pref, alts, status, origin, defn, sup_by = row
-                    if isinstance(cid, str) and cid:
-                        _slug = slug or ""
-                        by_id_pg[cid] = {
-                            "id": cid,
-                            "scheme_id": sid or DEFAULT_TOPIC_SCHEME_ID,
-                            "slug": _slug,
-                            "pref_label": pref or _slug,
-                            "alt_labels": list(alts or ()),
-                            "definition": defn,
-                            "status": status or "live",
-                            "origin": origin or "runtime",
-                            "superseded_by": sup_by,
-                        }
-            return _build_result(by_id_pg, set())
+                for crow in cur.fetchall():
+                    if not (crow and crow[0] and crow[1] and crow[2]):
+                        continue
+                    cid, sid, slug, pref, alts, status, origin, defn, sup_by = crow
+                    if sid == DEFAULT_TOPIC_SCHEME_ID and cache.get_scheme(sid) is None:
+                        cache.ensure_default_topic_scheme()
+                    if cache.get_scheme(sid) is None:
+                        continue
+                    cache.upsert_concept(
+                        concept_id=cid,
+                        scheme_id=sid,
+                        slug=slug,
+                        pref_label=pref or slug,
+                        alt_labels=list(alts or ()),
+                        definition=defn,
+                        status=status or "live",
+                        origin=origin or "runtime",
+                        superseded_by=sup_by,
+                    )
+            return cache, set()
 
         if getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes():
             import json as _json
 
-            by_id: dict[str, dict[str, Any]] = {}
+            cache = base_cache.for_resolution()
             extra_occupied: set[str] = set()
             for raw_bytes in self._iter_journal_lines():
                 raw_b = raw_bytes.strip()
                 if not raw_b:
                     continue
                 try:
-                    ev = _json.loads(raw_b)
+                    raw_ev = _json.loads(raw_b)
                 except Exception:  # noqa: BLE001, RUF100
                     continue
-                if not isinstance(ev, dict):
+                if not isinstance(raw_ev, dict):
                     continue
-                et = ev.get("type")
-                if et == "ConceptCreated":
-                    sid = ev.get("scheme_id") or ev.get("schemeId")
-                    if sid != DEFAULT_TOPIC_SCHEME_ID:
-                        continue
-                    _slug = ev.get("slug") or ""
-                    if isinstance(_slug, str) and _slug:
-                        extra_occupied.add(_slug)
-                    _origin = ev.get("origin") or "runtime"
-                    _scheme_slug = (
-                        ev.get("scheme_slug") or ev.get("schemeSlug") or DEFAULT_TOPIC_SCHEME_SLUG
+                norm_ev, occ_slug = self._normalize_skos_event_for_record(raw_ev)
+                if occ_slug:
+                    extra_occupied.add(occ_slug)
+                if norm_ev is None:
+                    continue
+                et = norm_ev.get("type")
+                if et == "ConceptSchemeUpserted":
+                    cache.upsert_scheme(
+                        scheme_id=norm_ev["id"],
+                        slug=norm_ev["slug"],
+                        role=norm_ev["role"],
+                        governance_mode=norm_ev["governance_mode"],
+                        title=norm_ev["title"],
+                        description=norm_ev.get("description"),
                     )
-                    cid = ev.get("id") or ev.get("concept_id")
-                    if (
-                        not cid
-                        and _origin in ("core", "pack")
-                        and isinstance(_slug, str) and _slug.strip()
-                        and isinstance(_scheme_slug, str) and _scheme_slug.strip()
-                    ):
-                        cid = deterministic_concept_id(_scheme_slug, _slug)
-                    if isinstance(cid, str) and cid:
-                        _pref = ev.get("pref_label") or ev.get("prefLabel") or _slug
-                        raw_alts = ev.get("alt_labels", ev.get("altLabels", []))
-                        if isinstance(raw_alts, str):
-                            _alts = [raw_alts.strip()] if raw_alts.strip() else []
-                        elif isinstance(raw_alts, (list, tuple)):
-                            _alts = [str(a).strip() for a in raw_alts if isinstance(a, str) and a.strip()]
-                        else:
-                            _alts = []
-                        by_id[cid] = {
-                            "id": cid,
-                            "scheme_id": sid,
-                            "slug": _slug,
-                            "pref_label": _pref,
-                            "alt_labels": _alts,
-                            "definition": ev.get("definition"),
-                            "status": ev.get("status") or "live",
-                            "origin": _origin,
-                            "superseded_by": (
-                                ev.get("superseded_by")
-                                or ev.get("supersededBy")
-                                or ev.get("merged_into")
-                                or ev.get("mergedInto")
-                            ),
-                        }
+                elif et == "ConceptCreated":
+                    sid = norm_ev["scheme_id"]
+                    if sid == DEFAULT_TOPIC_SCHEME_ID and cache.get_scheme(sid) is None:
+                        cache.ensure_default_topic_scheme()
+                    if cache.get_scheme(sid) is None:
+                        continue
+                    cache.upsert_concept(
+                        concept_id=norm_ev["id"],
+                        scheme_id=sid,
+                        scheme_slug=norm_ev.get("scheme_slug") or (
+                            DEFAULT_TOPIC_SCHEME_SLUG if sid == DEFAULT_TOPIC_SCHEME_ID else None
+                        ),
+                        slug=norm_ev["slug"],
+                        pref_label=norm_ev["pref_label"],
+                        alt_labels=norm_ev["alt_labels"],
+                        definition=norm_ev.get("definition"),
+                        scope_note=norm_ev.get("scope_note") or norm_ev.get("scopeNote"),
+                        status=norm_ev["status"],
+                        origin=norm_ev["origin"],
+                        pack_id=norm_ev.get("pack_id") or norm_ev.get("packId"),
+                        behavior=norm_ev.get("behavior"),
+                        superseded_by=norm_ev.get("superseded_by"),
+                    )
                 elif et == "ConceptUpdated":
-                    cid = ev.get("id") or ev.get("concept_id")
-                    if isinstance(cid, str) and cid in by_id:
-                        rec = by_id[cid]
-                        for src_k, dst_k in (
-                            ("slug", "slug"),
-                            ("pref_label", "pref_label"),
-                            ("prefLabel", "pref_label"),
-                            ("alt_labels", "alt_labels"),
-                            ("altLabels", "alt_labels"),
-                            ("definition", "definition"),
-                            ("status", "status"),
-                            ("origin", "origin"),
-                        ):
-                            if ev.get(src_k) is not None:
-                                rec[dst_k] = ev[src_k]
+                    cid = norm_ev["id"]
+                    if cache.get_concept(cid) is not None:
+                        upd_kw: dict[str, Any] = {}
+                        if "pref_label" in norm_ev:
+                            upd_kw["pref_label"] = norm_ev["pref_label"]
+                        if "alt_labels" in norm_ev:
+                            upd_kw["alt_labels"] = norm_ev["alt_labels"]
+                        if "definition" in norm_ev:
+                            upd_kw["definition"] = norm_ev["definition"]
+                        if "scope_note" in norm_ev or "scopeNote" in norm_ev:
+                            upd_kw["scope_note"] = norm_ev.get("scope_note", norm_ev.get("scopeNote"))
+                        if "status" in norm_ev and isinstance(norm_ev["status"], str):
+                            upd_kw["status"] = norm_ev["status"]
+                        if "behavior" in norm_ev and isinstance(norm_ev["behavior"], dict):
+                            upd_kw["behavior"] = norm_ev["behavior"]
+                        if upd_kw:
+                            with contextlib.suppress(SkosError):
+                                cache.update_concept(cid, **upd_kw)
                 elif et == "ConceptSuperseded":
-                    cid = ev.get("id") or ev.get("concept_id")
-                    if isinstance(cid, str) and cid in by_id:
-                        by_id[cid]["status"] = "superseded"
-                        by_id[cid]["superseded_by"] = (
-                            ev.get("superseded_by")
-                            or ev.get("supersededBy")
-                            or ev.get("merged_into")
-                            or ev.get("mergedInto")
-                            or by_id[cid].get("superseded_by")
-                        )
-            return _build_result(by_id, extra_occupied)
-        return {}, set(), set(), {}
+                    cid = norm_ev["id"]
+                    sup_by = norm_ev.get("superseded_by")
+                    if cache.get_concept(cid) is not None:
+                        cache.supersede_concept(cid, superseded_by=sup_by)
+                    if (
+                        norm_ev.get("_has_merge_fields")
+                        and isinstance(sup_by, str)
+                        and sup_by
+                        and sup_by != cid
+                        and norm_ev.get("_absorbed_alt_labels")
+                    ):
+                        tgt = cache.get_concept(sup_by)
+                        if tgt is not None:
+                            merged_alts = list(tgt.alt_labels)
+                            seen_alts = set(merged_alts)
+                            for al in norm_ev["_absorbed_alt_labels"]:
+                                if al not in seen_alts:
+                                    seen_alts.add(al)
+                                    merged_alts.append(al)
+                            with contextlib.suppress(SkosError):
+                                cache.update_concept(sup_by, alt_labels=merged_alts)
+                elif et == "ConceptLinked":
+                    src_id = norm_ev.get("src_id") or norm_ev.get("srcId")
+                    tgt_id = norm_ev.get("tgt_id") or norm_ev.get("tgtId")
+                    rel_type = norm_ev.get("rel_type") or norm_ev.get("relType")
+                    if src_id and tgt_id and rel_type:
+                        with contextlib.suppress(SkosError):
+                            cache.link_concepts(src_id, tgt_id, rel_type)
+            return cache, extra_occupied
+
+        return None, set()
 
     def _resolve_tags_for_sync(
         self,
@@ -19101,104 +19170,78 @@ class TortoiseSDK:
             return {}, []
         from dataclasses import replace as _dc_replace
 
-        from .concept_cache import (
-            DEFAULT_TOPIC_SCHEME_ID,
-            DEFAULT_TOPIC_SCHEME_SLUG,
-            ConceptRecord,
-        )
-        from .ids import concept_id_for_origin, normalize_tag_name
-
-        def _alloc_free_slug(base_slug: str, concept_id: str, occ: set[str]) -> str:
-            cand = f"{base_slug}-{concept_id[-6:]}"
-            n = 2
-            while cand in occ:
-                cand = f"{base_slug}-{concept_id[-6:]}-{n}"
-                n += 1
-            return cand
+        from .concept_cache import DEFAULT_TOPIC_SCHEME_ID
 
         resolver = self._get_concept_resolver(proj)
-        has_record_authority = (
-            self._pg_record_scope() is not None or self._has_unprojected_jsonl_writes()
+        # When Postgres or JSONL holds unprojected SKOS mutations, resolve against a private
+        # ConceptCache overlaid with the authoritative record so governance rules (locked /
+        # governed / open), alias changes, supersessions, and occupied slugs stay exact.
+        overlaid_cache, extra_occupied = self._overlay_record_skos_into_cache(
+            resolver.cache,
+            already_served_from_pg=not getattr(resolver, "_shared_snapshot", True),
         )
-        record_topics: dict[str, Any] = {}
-        occupied_slugs: set[str] = set()
-        inactive_ids: set[str] = set()
-        survivor_by_id: dict[str, Any] = {}
-        if has_record_authority:
-            record_topics, occupied_slugs, inactive_ids, survivor_by_id = (
-                self._lookup_record_topic_concepts(primitive_tags)
-            )
+        if overlaid_cache is not None:
+            resolver.cache = overlaid_cache
+            resolver._shared_snapshot = False
+
+        occupied_slugs: set[str] = set(extra_occupied)
+        if overlaid_cache is not None:
+            for rec in overlaid_cache._concepts.values():
+                if rec.scheme_id == DEFAULT_TOPIC_SCHEME_ID and rec.slug:
+                    occupied_slugs.add(rec.slug)
+
         concept_map: dict = {}
         skos_events: list[dict] = []
         for tag in primitive_tags:
             display = str(tag).strip()
-            norm = normalize_tag_name(tag)
-            if has_record_authority and norm and norm in record_topics:
-                rec = record_topics[norm]
-                concept_map[tag] = rec
-                concept_map[display] = rec
-                continue
+            # Multi-hop & locked-scheme supersession follow: if no live concept matches
+            # directly, follow a superseded match to its live survivor before governance refusal.
+            if (
+                not resolver.cache.resolve_by_label(
+                    display,
+                    scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+                    include_draft=False,
+                    include_superseded=False,
+                )
+            ):
+                sup_matches = resolver.cache.resolve_by_label(
+                    display,
+                    scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+                    include_draft=False,
+                    include_superseded=True,
+                )
+                if sup_matches:
+                    survivor = resolver.cache.follow_superseded(sup_matches[0].id)
+                    if survivor is not None:
+                        concept_map[tag] = survivor
+                        concept_map[display] = survivor
+                        continue
             res = resolver.resolve_or_create_topic(tag, allow_llm=allow_llm)
             concept = res.concept
             events = [dict(ev) for ev in res.events]
-            if has_record_authority:
-                if concept.id in survivor_by_id and survivor_by_id[concept.id].id != concept.id:
-                    concept = survivor_by_id[concept.id]
-                    events = []
-                elif concept.id in inactive_ids:
-                    new_cid = concept_id_for_origin("runtime", DEFAULT_TOPIC_SCHEME_SLUG, norm)
-                    free_slug = (
-                        _alloc_free_slug(norm, new_cid, occupied_slugs)
-                        if norm in occupied_slugs
-                        else norm
-                    )
-                    concept = ConceptRecord(
-                        id=new_cid,
-                        scheme_id=DEFAULT_TOPIC_SCHEME_ID,
-                        scheme_role="topic",
-                        slug=free_slug,
-                        pref_label=display,
-                        status="live",
-                        origin="runtime",
-                        scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
-                    )
-                    events = [{
-                        "type": "ConceptCreated",
-                        "id": new_cid,
-                        "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
-                        "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
-                        "slug": free_slug,
-                        "pref_label": display,
-                        "alt_labels": [],
-                        "status": "live",
-                        "origin": "runtime",
-                    }]
-                    resolver.cache.invalidate()
-                elif occupied_slugs and any(
-                    ev.get("type") == "ConceptCreated"
-                    and ev.get("id") == concept.id
-                    and ev.get("slug") in occupied_slugs
-                    for ev in events
-                ):
-                    candidate = _alloc_free_slug(concept.slug, concept.id, occupied_slugs)
-                    concept = _dc_replace(concept, slug=candidate)
-                    for ev in events:
-                        if ev.get("type") == "ConceptCreated" and ev.get("id") == concept.id:
-                            ev["slug"] = candidate
-                    resolver.cache.invalidate()
+            if extra_occupied and any(
+                ev.get("type") == "ConceptCreated"
+                and ev.get("id") == concept.id
+                and ev.get("slug") in occupied_slugs
+                for ev in events
+            ):
+                base_slug = concept.slug
+                cand = f"{base_slug}-{concept.id[-6:]}"
+                n = 2
+                while cand in occupied_slugs:
+                    cand = f"{base_slug}-{concept.id[-6:]}-{n}"
+                    n += 1
+                concept = _dc_replace(concept, slug=cand)
+                for ev in events:
+                    if ev.get("type") == "ConceptCreated" and ev.get("id") == concept.id:
+                        ev["slug"] = cand
+                resolver.cache._concepts[concept.id] = concept
+                resolver.cache._concepts_by_scheme_slug[(concept.scheme_id, cand)] = concept.id
             if concept.slug:
                 occupied_slugs.add(concept.slug)
             concept_map[tag] = concept
             concept_map[display] = concept
             skos_events.extend(events)
-            for idx_k in (
-                norm,
-                concept.slug,
-                normalize_tag_name(concept.pref_label),
-                *(normalize_tag_name(a) for a in (concept.alt_labels or ()) if isinstance(a, str)),
-            ):
-                if idx_k:
-                    record_topics.setdefault(idx_k, concept)
         return concept_map, skos_events
 
     def _apply_skos_tag_events_to_graph(
@@ -19319,7 +19362,7 @@ class TortoiseSDK:
         exact journaled/recorded ``Concept.id`` rather than minting a fallback deterministic ID,
         and returns any active ``EntityTagged`` events for *pid* to apply after the Point exists.
         """
-        from .ids import deterministic_scheme_id, normalize_tag_name
+        from .ids import normalize_tag_name
 
         raw_tags = repair_pt.get("tags")
         tag_norms: set[str] = set()
@@ -19427,30 +19470,28 @@ class TortoiseSDK:
                     continue
                 et = ev.get("type")
                 if et == "ConceptSchemeUpserted":
-                    slug = ev.get("slug")
-                    sid = ev.get("id") or (
-                        deterministic_scheme_id(slug) if isinstance(slug, str) and slug.strip() else None
-                    )
-                    if isinstance(sid, str) and sid:
-                        schemes[sid] = ev
+                    norm_ev, _ = self._normalize_skos_event_for_record(ev)
+                    if norm_ev is not None:
+                        schemes[norm_ev["id"]] = norm_ev
                 elif et in ("ConceptCreated", "ConceptUpdated", "ConceptSuperseded"):
-                    cid = ev.get("id") or ev.get("concept_id")
-                    if isinstance(cid, str) and cid:
-                        concept_events.setdefault(cid, []).append(ev)
-                        for fld in ("slug", "pref_label", "prefLabel"):
-                            val = ev.get(fld)
+                    norm_ev, _ = self._normalize_skos_event_for_record(ev)
+                    if norm_ev is not None:
+                        cid = norm_ev["id"]
+                        replay_ev = {
+                            k: v for k, v in norm_ev.items() if not k.startswith("_")
+                        }
+                        concept_events.setdefault(cid, []).append(replay_ev)
+                        for fld in ("slug", "pref_label"):
+                            val = norm_ev.get(fld)
                             if isinstance(val, str) and val.strip():
                                 for key in (normalize_tag_name(val), val.strip().lower()):
                                     if key:
                                         concept_by_norm.setdefault(key, []).append(cid)
-                        for fld in ("alt_labels", "altLabels"):
-                            alts = ev.get(fld)
-                            if isinstance(alts, (list, tuple)):
-                                for a in alts:
-                                    if isinstance(a, str) and a.strip():
-                                        for key in (normalize_tag_name(a), a.strip().lower()):
-                                            if key:
-                                                concept_by_norm.setdefault(key, []).append(cid)
+                        for a in norm_ev.get("alt_labels") or ():
+                            if isinstance(a, str) and a.strip():
+                                for key in (normalize_tag_name(a), a.strip().lower()):
+                                    if key:
+                                        concept_by_norm.setdefault(key, []).append(cid)
                 elif et == "ConceptLinked":
                     concept_links.append(ev)
                 elif et == "EntityTagged":

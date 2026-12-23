@@ -2658,8 +2658,122 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
                 assert len(pt_cids) == 1 and pt_cids[0] != forbidden_cid
                 new_cc = [r for r in r29_rows if r.get("type") == "ConceptCreated" and r.get("id") == pt_cids[0]]
                 assert len(new_cc) == 1 and new_cc[0]["slug"] != "shared-a"
+            if r29_name == "pack_derived_id":
+                # R30-5: First uncapped retry immediately materializes the pack concept & TAGGED edge.
+                r29_sdk._ingest(
+                    {"points": [{"kind": "statement", "key": f"k_{r29_name}", "content": f"Claim {r29_name}", "tags": req_tags}]},
+                    granularity="granular",
+                )
+                repaired_cids = [
+                    r[0] for r in r29_proj.g.query(
+                        "MATCH (p:Point {id: $id})-[:TAGGED]->(c:Concept) RETURN c.id",
+                        params={"id": r29_pid},
+                    ).result_set
+                ]
+                assert repaired_cids == [pack_expected_id]
         finally:
             r29_sdk.close()
+
+    # R30-1 (governance locked/governed with stale cache + unprojected deprecation),
+    # R30-2 (string alt_labels on ConceptUpdated + absorbed_alt_labels on ConceptSuperseded),
+    # R30-3 (removed alias with warm cache), R30-4 (mixed-case slug),
+    # + warm-cache label reassignment to another live concept.
+    from tortoise.concept_cache import GovernanceError
+
+    for gov_mode in ("locked", "governed"):
+        g_dir = tmp_path / f"r30_gov_{gov_mode}"
+        g_dir.mkdir()
+        g_log = g_dir / f"{gov_mode}.jsonl"
+        g_sdk = http.TortoiseSDK(db_path=str(g_dir / "g.db"), event_log_path=str(g_log))
+        try:
+            g_proj = g_sdk._get_proj()
+            g_sdk._ensure_type_schemes_seeded()
+            gov_seed = [
+                {**base_scheme_ev, "governance_mode": gov_mode},
+                {"type": "ConceptCreated", "id": "cpt_ga", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "topic-a", "pref_label": "topic-a", "status": "live", "origin": "runtime"},
+            ]
+            gov_unproj = [{"type": "ConceptUpdated", "id": "cpt_ga", "status": "deprecated"}]
+            with g_log.open("a", encoding="utf-8") as fh:
+                for ev in gov_seed + gov_unproj:
+                    fh.write(json.dumps(ev) + "\n")
+            with _replay_write_scope():
+                for ev in gov_seed:
+                    g_proj.apply(ev)
+            g_sdk._get_concept_resolver(g_proj)
+            g_sdk._mark_cache_skipped_write()
+            ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
+            with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+                if gov_mode == "locked":
+                    with pytest.raises(GovernanceError):
+                        g_sdk._ingest(
+                            {"points": [{"kind": "statement", "key": "k_locked", "content": "Locked claim", "tags": ["topic-a"]}]},
+                            granularity="granular",
+                        )
+                else:
+                    g_res = g_sdk._ingest(
+                        {"points": [{"kind": "statement", "key": "k_gov", "content": "Gov claim", "tags": ["topic-a"]}]},
+                        granularity="granular",
+                    )
+                    g_rows = [json.loads(ln) for ln in g_log.read_text().splitlines() if ln.strip()]
+                    g_et = _assert_unique_concept_slugs(g_rows)
+                    g_cids = [r["concept_id"] for r in g_et if r.get("entity_id") == g_res["ids"]["points"][0]]
+                    assert len(g_cids) == 1 and g_cids[0] != "cpt_ga"
+                    new_draft = [r for r in g_rows if r.get("type") == "ConceptCreated" and r.get("id") == g_cids[0]]
+                    assert len(new_draft) == 1 and new_draft[0]["status"] == "draft" and new_draft[0]["slug"] != "topic-a"
+        finally:
+            g_sdk.close()
+
+    # R30-2/3/4 + warm-cache label reassignment in a single clean SDK.
+    r30_dir = tmp_path / "r30_skos_parity"
+    r30_dir.mkdir()
+    r30_log = r30_dir / "r30.jsonl"
+    r30_sdk = http.TortoiseSDK(db_path=str(r30_dir / "r30.db"), event_log_path=str(r30_log))
+    try:
+        r30_proj = r30_sdk._get_proj()
+        r30_sdk._ensure_type_schemes_seeded()
+        r30_graph_seed = [
+            base_scheme_ev,
+            {"type": "ConceptCreated", "id": "cpt_rm", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "rm-a", "pref_label": "rm-a", "alt_labels": ["Old Alias"], "status": "live", "origin": "runtime"},
+            {"type": "ConceptCreated", "id": "cpt_re1", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "re-1", "pref_label": "Moved Name", "status": "live", "origin": "runtime"},
+        ]
+        r30_unproj = [
+            {"type": "ConceptCreated", "id": "cpt_str", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "str-a", "pref_label": "str-a", "status": "live", "origin": "runtime"},
+            {"type": "ConceptUpdated", "id": "cpt_str", "alt_labels": "Shared Alias"},
+            {"type": "ConceptCreated", "id": "cpt_m1", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "m-1", "pref_label": "m-1", "status": "live", "origin": "runtime"},
+            {"type": "ConceptCreated", "id": "cpt_m2", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "m-2", "pref_label": "m-2", "status": "live", "origin": "runtime"},
+            {"type": "ConceptSuperseded", "id": "cpt_m1", "merged_into": "cpt_m2", "absorbed_alt_labels": ["Unique Extra"]},
+            {"type": "ConceptUpdated", "id": "cpt_rm", "alt_labels": []},
+            {"type": "ConceptCreated", "id": "cpt_mix", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "TOPIC-A", "pref_label": "Topic A", "status": "live", "origin": "runtime"},
+            {"type": "ConceptUpdated", "id": "cpt_re1", "pref_label": "Old Name"},
+            {"type": "ConceptCreated", "id": "cpt_re2", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "re-2", "pref_label": "Moved Name", "status": "live", "origin": "runtime"},
+        ]
+        with r30_log.open("a", encoding="utf-8") as fh:
+            for ev in r30_graph_seed + r30_unproj:
+                fh.write(json.dumps(ev) + "\n")
+        with _replay_write_scope():
+            for ev in r30_graph_seed:
+                r30_proj.apply(ev)
+        r30_sdk._get_concept_resolver(r30_proj)
+        r30_sdk._mark_cache_skipped_write()
+        ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
+        with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+            res_str = r30_sdk._ingest({"points": [{"kind": "statement", "key": "k_str", "content": "Str alias", "tags": ["Shared Alias"]}]}, granularity="granular")
+            res_chr = r30_sdk._ingest({"points": [{"kind": "statement", "key": "k_chr", "content": "Single char", "tags": ["s"]}]}, granularity="granular")
+            res_abs = r30_sdk._ingest({"points": [{"kind": "statement", "key": "k_abs", "content": "Absorbed", "tags": ["Unique Extra"]}]}, granularity="granular")
+            res_rm = r30_sdk._ingest({"points": [{"kind": "statement", "key": "k_rm", "content": "Removed", "tags": ["Old Alias"]}]}, granularity="granular")
+            res_mix = r30_sdk._ingest({"points": [{"kind": "statement", "key": "k_mix", "content": "Mixed", "tags": ["TOPIC-A"]}]}, granularity="granular")
+            res_re = r30_sdk._ingest({"points": [{"kind": "statement", "key": "k_re", "content": "Reassigned", "tags": ["Moved Name"]}]}, granularity="granular")
+        r30_rows = [json.loads(ln) for ln in r30_log.read_text().splitlines() if ln.strip()]
+        r30_et = _assert_unique_concept_slugs(r30_rows)
+        et_by_pt = {r["entity_id"]: r["concept_id"] for r in r30_et}
+        assert et_by_pt[res_str["ids"]["points"][0]] == "cpt_str"
+        assert et_by_pt[res_chr["ids"]["points"][0]] != "cpt_str"
+        assert et_by_pt[res_abs["ids"]["points"][0]] == "cpt_m2"
+        assert et_by_pt[res_rm["ids"]["points"][0]] != "cpt_rm"
+        assert et_by_pt[res_mix["ids"]["points"][0]] == "cpt_mix"
+        assert et_by_pt[res_re["ids"]["points"][0]] == "cpt_re2"
+    finally:
+        r30_sdk.close()
 
     # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
     t_dir = tmp_path / "r19_toctou"
