@@ -1441,22 +1441,15 @@ def source_change_notices(g, source_refs, current_versions: dict[str, str] | Non
 #     and `rebuild_all` restores each one (they used to report `edges: 0`), and
 #     the record's `relation` table gains one row each — the same family, one
 #     carrier, both routes.
-#   * **Carried per write, and one shape DECLINED** —
+#   * **Carried per write, including `:Source` endpoints** —
 #     `SOURCE_ENDPOINT_CANONICAL_RELS` (`aboutDocument`, `aboutSource`): the
-#     producer journals both when their endpoints are epistemic (measured), and
-#     declines their CANONICAL shape — a `:Source` endpoint, which the pass-2b
-#     sweep (`EPISTEMIC_LABELS` on `p.id`) cannot address — warning once. Making
-#     that shape addressable needs a FOLD change (a url-keyed Source branch), not
-#     a producer: `#9834`, declared in `04-projection.md` §3 and doc 08 §R5.
-#
-#     ⚠️ Per-WRITE caveats, not per-relation ones: a `references` whose SOURCE is
-#     a `:Source` (the `link_source_to_entity` shape) is declined the same way
-#     and REPORTED through `projection._log_identity_skip` (`drops_record=True`,
-#     which also RECORDS it so a run boundary can count what a rebuild will not
-#     restore); a SELF-EDGE is skipped (the fold's `E2E-11.6` no-self contract)
-#     and warned once per relation by `TortoiseSDK._record_structural_edge`.
-#     Before `#9553`, EVERY one of these was uncarried and silent; the point of
-#     the ledger is that the remaining gaps are named.
+#     producer journals both their epistemic-endpoint and canonical `:Source`
+#     shapes; pass-2b sweeps `:Source` by its canonical `id` alongside
+#     `EPISTEMIC_LABELS`. A legacy `:Source` with no `id` (or any endpoint whose
+#     node carries no `id`) is still DECLINED per write and REPORTED through
+#     `projection._log_identity_skip` (`drops_record=True`); a SELF-EDGE is
+#     skipped (the fold's `E2E-11.6` no-self contract) and warned once per
+#     relation.
 #
 # ⛔ WHAT THIS LANE DOES NOT COVER — stated, so a reader does not infer it from
 # a green suite. `_EdgeHandlers` holds OTHER edge-minting verbs; they are not
@@ -1540,16 +1533,13 @@ def structural_edge_carrier(rel: str) -> str | None:
 
 
 #: The node labels a `DirectEdgeCreated` descriptor's endpoints can address on
-#: REPLAY, restated from the fold rather than guessed: pass-2b's
-#: `DirectEdgeCreated` leg sweeps exactly `EPISTEMIC_LABELS` (`Point`, `Subject`,
-#: `Object`, `Event`) and probes `p.id IN $ids` (`projection/__init__.py`, "fold
-#: `DirectEdgeCreated`"). A `:Source` endpoint is therefore NOT addressable — it
-#: is url-keyed and outside the sweep — which is why the lane declines to journal
-#: a write whose endpoint resolves to one, instead of filing a record the
-#: journal-sourced rebuild cannot consume (a record RICHER than the graph, the
-#: one direction Interface A forbids).
+#: REPLAY: pass-2b's `DirectEdgeCreated` leg sweeps the four epistemic labels
+#: (`Point`, `Subject`, `Object`, `Event`) plus `Source`, probing `p.id IN $ids`
+#: (`projection/__init__.py`, "fold `DirectEdgeCreated`"). `:Source` carries its
+#: canonical `id` (#15702 slice 2), so an `aboutDocument`/`aboutSource` edge or a
+#: `:Source`-anchored `references` edge is addressable on both rebuild routes.
 RECORD_ADDRESSABLE_EDGE_LABELS = frozenset(
-    {"Point", "Subject", "Object", "Event"})
+    {"Point", "Subject", "Object", "Event", "Source"})
 
 #: The same four labels as an ORDERED tuple. `EPISTEMIC_LABELS`
 #: (`tortoise/live.py`) is the fold's sweep order — Point-first — and the two
@@ -1609,10 +1599,9 @@ RECORD_CARRIED_STRUCTURAL_RELS = frozenset({
 #:   * `create_about_edge` type-checks none, so `aboutDocument` between two
 #:     Points is journaled too (measured).
 #:
-#: So these two are carried exactly like every other predicate, and their
-#: CANONICAL shape (`(Point)-[:aboutDocument]->(a document :Source)`) is declined
-#: per write with the reason. Making that shape addressable is a FOLD change (a
-#: url-keyed `:Source` branch in pass-2b) — `#9834`.
+#: So these two are carried exactly like every other predicate, including their
+#: CANONICAL `:Source` shape (`(Point)-[:aboutDocument]->(a document :Source)`)
+#: now that pass-2b sweeps `:Source` by its canonical `id`.
 #:
 #: `TAGGED` is the ONE family with no carrier at all: no record `tag` table for
 #: `relation.tgt_key`'s composite FK, and `_sync_tags` reaches neither this lane
@@ -1638,8 +1627,8 @@ def structural_edge_record_carrier(rel: str) -> str | None:
     ``None`` — not a predicate this lane writes.
 
     ⚠️ Per RELATION, and the emission is per WRITE: a write whose endpoint is not
-    :data:`RECORD_ADDRESSABLE_EDGE_LABELS` (a `:Source`; a node whose value is not
-    its `id`) is DECLINED at the mint and reported through
+    :data:`RECORD_ADDRESSABLE_EDGE_LABELS` or carries no addressable `id` (a
+    legacy id-less `:Source`) is DECLINED at the mint and reported through
     `projection._log_identity_skip` (`absent_is_ordinary=False`,
     `drops_record=True`), which also RECORDS it. `"record"` therefore means
     "the producer carries this relation for the endpoints the record can
@@ -1792,11 +1781,12 @@ def _record_addressable(end: Mapping[str, Any]) -> bool:
     TWO conditions, both the fold's rather than this module's invention:
 
     * the LABEL is one pass-2b sweeps (:data:`RECORD_ADDRESSABLE_EDGE_LABELS`);
-    * the value the MERGE anchored on IS that node's `id` property — the fold's
-      `WHERE p.id IN $ids` probe, exact. An `Event` resolved through its
-      `eventId` branch is addressable only when the node really carries `id`
-      (`_upsert_event` sets both; an eventId-only legacy node does not), and a
-      `:Source` never is.
+    * the node really carries an `id` property — the fold's `WHERE p.id IN $ids`
+      probe, exact. An `Event` resolved through its `eventId` branch is
+      addressable only when the node really carries `id` (`_upsert_event` sets
+      both; an eventId-only legacy node does not). A `:Source` may be resolved
+      through its `url` branch while its canonical record identity is `id`; the
+      descriptor uses that `id` via :func:`_descriptor_endpoint_key`.
 
     Reading `id` back from the resolved PROPERTIES is deliberate: the invariant
     "Event.id == eventId" is what `_upsert_event` writes, not what every node in
@@ -1807,7 +1797,19 @@ def _record_addressable(end: Mapping[str, Any]) -> bool:
     if end.get("label") not in RECORD_ADDRESSABLE_EDGE_LABELS:
         return False
     props = end.get("properties") or {}
-    return props.get("id") is not None and props.get("id") == end.get("value")
+    ident = props.get("id")
+    if not isinstance(ident, str) or not ident:
+        return False
+    if end.get("label") == "Source":
+        return True
+    return ident == end.get("value")
+
+
+def _descriptor_endpoint_key(end: Mapping[str, Any]) -> Any:
+    """The key a `DirectEdgeCreated` descriptor carries for an endpoint."""
+    if end.get("label") == "Source":
+        return (end.get("properties") or {}).get("id") or end.get("value")
+    return end.get("value")
 
 
 def _structural_edge_write_scope():
@@ -1852,12 +1854,11 @@ class _EdgeHandlers:
         `docs/durability-posture.md`'s to state (`projection.replay_window_open`).
 
         ⛔ THE NEXT GATE IS THE FOLD'S OWN PROBE, not a guess. Pass-2b addresses a
-        `DirectEdgeCreated` endpoint by sweeping `EPISTEMIC_LABELS` for `p.id IN
-        $ids`; a `:Source` endpoint is outside that sweep, so journaling one would
-        write a record the JOURNAL rebuild cannot consume while the RECORD rebuild
-        can — the two routes disagreeing, which is the one thing this family is
-        supposed to make impossible. Such a write is DECLINED (no partial
-        descriptor) and REPORTED through the package's one skip reporter,
+        `DirectEdgeCreated` endpoint by sweeping `RECORD_ADDRESSABLE_EDGE_LABELS`
+        (the four epistemic labels plus `:Source`) for `p.id IN $ids`, and the
+        returned endpoint must actually carry an `id` property. Such a write is
+        DECLINED (no partial descriptor) and REPORTED through the package's one
+        skip reporter,
         `projection._log_identity_skip` (`absent_is_ordinary=False`,
         `drops_record=True`), rather than dropped in silence — the failure mode
         that let R5 sit. That seam also RECORDS the skip, so a run boundary can
@@ -1908,8 +1909,8 @@ class _EdgeHandlers:
                         # message states the refused SHAPE (absent / non-str /
                         # NUL-bearing), and the shape is only half the story
                         # here: this endpoint may be perfectly well-formed and
-                        # still unaddressable — a `:Source` is url-keyed and the
-                        # fold sweeps `EPISTEMIC_LABELS` on `p.id` only.
+                        # still unaddressable — e.g. a legacy `:Source` with no
+                        # `id`, which the fold's `p.id IN $ids` probe cannot find.
                         _log_identity_skip(
                             f"structural edge {rel!r} {end.get('label')} "
                             "endpoint",
@@ -1929,9 +1930,9 @@ class _EdgeHandlers:
                 else:
                     recorder({
                         "edge_type": rel,
-                        "src": s["value"],
+                        "src": _descriptor_endpoint_key(s),
                         "src_label": s["label"],
-                        "tgt": t["value"],
+                        "tgt": _descriptor_endpoint_key(t),
                         "tgt_label": t["label"],
                     })
 

@@ -17993,6 +17993,10 @@ class FalkorProjection(
         # non-None value. Keyed ``((kind, id), ordinal) -> {prop: seq}`` so a
         # creation that restated ONE of the four suppresses only that one
         # (the #2350 per-end rule, applied to the four-field group).
+        # #17189: promotions have three independent conditional source
+        # writes. Share the per-field chronology with capture revisions.
+        source_fields = frozenset({"extractedFrom", "extractedFromAll", "sourceVersionTransit"})
+        tracked_provenance = source_fields.union(_REVISION_PROVENANCE_PROPS)
         last_prov_write_by_source: dict[
             tuple[tuple[tuple[str, str], int], str], int] = {}
         # #4305: id-WIDE (cross-file) journal-owned derived markers for the
@@ -18075,6 +18079,11 @@ class FalkorProjection(
         pending_deleted: set[tuple[str, str]] = set()
         first_journal_point: dict[str, int] = {}
         journal_fold_ids: set[str] = set()
+        # A fold between a delete and the next real Add is hoisted onto
+        # the old node. Its values disappear at the recreate wipe, or at
+        # the pass-1b delete if there is no Add. A surviving promotion can
+        # carry those source writes into the new lifetime instead.
+        pending_fold_sources: dict[int, dict] = {}
         # A connector may replace a fallback with a permalink in pass 1b.
         # Identify the addresses it can touch, without creating any owners.
         from tortoise.source_identity import deterministic_source_id, normalize_source_url
@@ -18162,6 +18171,8 @@ class FalkorProjection(
                 _is_evidence_fold = record_is_evidence_fold(ev)
                 if _is_evidence_fold and event_source[seq] is not None:
                     journal_fold_ids.add(p["id"])
+                    if ("Point", p["id"]) in pending_deleted:
+                        pending_fold_sources[seq] = p
                 # (No second type test here: the enclosing block is already
                 # ``t in ("PointAdded", "OperatorAdded")``, so a re-test would
                 # be always-true and would read as if a third type could reach
@@ -18316,7 +18327,7 @@ class FalkorProjection(
                         "    n.embedding = NULL, n.content_hash = NULL, "
                         "    n.embedding_verbatim = NULL, "
                         "    n.sourceVersionTransit = NULL, "
-                        "    n.extractedFromAll = NULL, "
+                        "    n.extractedFrom = NULL, n.extractedFromAll = NULL, "
                         "    n.tags = NULL, "
                         # #15708: a re-created Point is a DIFFERENT incarnation,
                         # so the wording a user forced onto the old one must not
@@ -18397,11 +18408,9 @@ class FalkorProjection(
                     # test would wrongly count as a write).
                     if "mitigation_strength" in persisted_extras:
                         last_ms_write_by_source[key] = seq
-                    # #9350: the capture provenance fields are the same
-                    # open-set conditional-write class — the boundary is the
-                    # creation that actually WROTE each prop (the writer's own
-                    # reported key set), never a second copy of its condition.
-                    for _prov in _REVISION_PROVENANCE_PROPS:
+                    # Capture metadata and source refs both use the writer's
+                    # reported keys. An invalid carrier never counts as a write.
+                    for _prov in tracked_provenance:
                         if _prov in persisted_extras:
                             last_prov_write_by_source[(key, _prov)] = seq
                     # #2897: `tags` rides the same reported set (its own
@@ -18709,6 +18718,35 @@ class FalkorProjection(
                       else last_kind_id_by_source)
             return seq < last_raw_kind_by_source.get(key, -1), seq < writes.get(key, -1)
 
+        def later_source_writes(rid: str, seq: int) -> dict[str, int]:
+            # Both snapshots and state edits run after the hoisted Adds.
+            # A fold supersedes only fields it actually wrote in this file.
+            src = event_source[seq]
+            if src is None:
+                return {}
+            key = (("Point", rid), src)
+            return {field: write for field in source_fields
+                    if (write := last_prov_write_by_source.get((key, field), -1)) > seq}
+
+        def promotion_source_overrides(rid: str, seq: int) -> dict:
+            # A promotion can itself recreate a Point before a later Add,
+            # so only a subsequent hard delete ends its lifetime.
+            if _hard_delete_suppresses(hard_delete_seqs, rid, "Point", seq):
+                return dict.fromkeys(source_fields)
+            overrides = {}
+            for field, write in later_source_writes(rid, seq).items():
+                # None leaves an already installed value alone. A fold
+                # lost to deletion must supply its actual value, using
+                # its own intact refs to filter the version pairs.
+                fold = pending_fold_sources.get(write)
+                if fold is None:
+                    overrides[field] = None
+                elif field == "sourceVersionTransit":
+                    overrides[field] = _point_source_transit(fold)
+                else:
+                    overrides[field] = fold[field]
+            return overrides
+
         def replay_kind_fields(
             rid: str, seq: int, props: dict, inferred: object, *, state_patch: bool = False,
         ) -> tuple[dict, object, bool]:
@@ -18867,7 +18905,9 @@ class FalkorProjection(
                     _prom_props, inferred, skip_id = replay_kind_fields(
                         p["id"], seq, _prom_props, ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
-                        self._upsert_point_props(_prom_props, inferred=inferred, skip_kind_resolution=skip_id))
+                        self._upsert_point_props(
+                            _prom_props, inferred=inferred, skip_kind_resolution=skip_id,
+                            source_overrides=promotion_source_overrides(p["id"], seq)))
                     # #4305: id-wide journal-owned derived marks. #5004: the
                     # payload carrying the key is itself ownership, even when
                     # the fold refused to write it (wrong width, or an owned
@@ -18901,7 +18941,9 @@ class FalkorProjection(
                     op_p, inferred, skip_id = replay_kind_fields(
                         p["id"], seq, _promotion_point_with_operator(p), ev.get("_skos_inferred"))
                     wrote_embedding, wrote_content_hash, _prom_extras = (
-                        self._upsert_point_props(op_p, inferred=inferred, skip_kind_resolution=skip_id))
+                        self._upsert_point_props(
+                            op_p, inferred=inferred, skip_kind_resolution=skip_id,
+                            source_overrides=promotion_source_overrides(p["id"], seq)))
                     # #4305: id-wide journal-owned derived marks. #5004: the
                     # payload carrying the key is itself ownership, even when
                     # the fold refused to write it (wrong width, or an owned
@@ -19047,6 +19089,11 @@ class FalkorProjection(
                             rid, seq, ev["state"], ev.get("_skos_inferred"), state_patch=True)
                         if not patch and ev["state"]:
                             continue
+                        # Even a fully superseded source patch must reach
+                        # the target check. An edit after deletion is invalid.
+                        if not source_fields.isdisjoint(patch):
+                            for field in later_source_writes(rid, seq):
+                                patch.pop(field, None)
                         ev = {**ev, "state": patch}
                         if inferred is not None:
                             ev["_skos_inferred"] = inferred
@@ -19153,7 +19200,7 @@ class FalkorProjection(
                         # delete→recreate. It does NOT clear a stale value: the
                         # pass-1a recreate wipe above clears
                         # embedding/content_hash/embedding_verbatim/
-                        # sourceVersionTransit/extractedFromAll/tags/mentions/
+                        # sourceVersionTransit/extractedFrom/extractedFromAll/tags/mentions/
                         # eventId/source_session/source_harness/ingested_at, and
                         # every OTHER open-set prop a re-creation omits still
                         # survives from the dead incarnation (pre-existing,
@@ -20938,6 +20985,25 @@ class FalkorProjection(
                 self._replay_session_deleted_seq[_dsid] = max(
                     self._replay_session_deleted_seq.get(_dsid, -1), _dseq)
         operator_created_seq: dict[str, int] = {}
+        # #9833: Point ids with pinned DirectEdgeCreated about* descriptors.
+        # Pass-2 snapshot replay must not re-run the name cascade for those
+        # Points — the descriptor already pins rel/target, and re-resolving
+        # against the final graph can contradict it (live != rebuild).
+        pinned_about_by_point: dict[str, list[tuple[str, str, str]]] = {}
+        for _dseq, _dev in direct_edge_created_events:
+            _drel = _dev.get("edge_type")
+            _dsrc = _dev.get("src")
+            if (not isinstance(_drel, str) or not _drel.startswith("about")
+                    or not isinstance(_dsrc, str)):
+                continue
+            _dsl = _dev.get("source_label") or _dev.get("src_label")
+            if _dsl not in (None, "Point"):
+                continue
+            _dtl = _dev.get("target_label") or _dev.get("tgt_label")
+            _dtgt = _dev.get("tgt")
+            pinned_about_by_point.setdefault(_dsrc, []).append(
+                (_drel, _dtl if isinstance(_dtl, str) else "",
+                 _dtgt if isinstance(_dtgt, str) else ""))
         for seq, raw_ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
             # record whose edges are being re-derived now.
@@ -20994,10 +21060,17 @@ class FalkorProjection(
                 # same lane pass 1a does — otherwise the half a `PointAdded`
                 # payload reaches here would still ride the replay permit.
                 with _fold_lane_for_event(seq, event_source):
+                    # A superseded Point keeps the legacy snapshot-fallback
+                    # behaviour: pass-2b's structural delete-leg cleans the
+                    # old-side resurrection for new journals, while a pre-fix
+                    # journal (no repoint descriptor) still shows it.
                     self._upsert_point_edges(
                         p, contains_session=raw_contains_session,
                         deferred_refs=deferred_refs.get(seq),
-                        sync_tags=False)
+                        sync_tags=False,
+                        pinned_about=(
+                            None if p["id"] in supersede_last
+                            else pinned_about_by_point.get(p["id"])))
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*
@@ -21953,7 +22026,7 @@ class FalkorProjection(
                 labels: dict[str, str] = {}
                 kinds: dict[str, str | None] = {}
                 _kind_expr = kind_coalesce_cypher("p")
-                for _label in EPISTEMIC_LABELS:
+                for _label in (*EPISTEMIC_LABELS, "Source"):
                     rows = self.g.query(
                         f"MATCH (p:{_label}) WHERE p.id IN $ids "
                         f"RETURN p.id, {_kind_expr}",

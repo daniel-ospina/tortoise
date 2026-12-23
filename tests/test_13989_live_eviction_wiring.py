@@ -2845,9 +2845,11 @@ def test_cold_altitude_registry_load_does_not_starve_eviction(wiring, monkeypatc
         elapsed += 4.5  # longer than the whole 4 s pass budget
         return object()
 
-    monkeypatch.setattr(pe, "_altitude_registry_loaded", lambda: False)
+    monkeypatch.setattr(pe, "_loaded_altitude_registry", lambda: None)
     monkeypatch.setattr(pe, "_default_altitude_registry", _slow_cold_load)
-    monkeypatch.setattr(pe, "_warm_altitude_registry_async", lambda: None)
+    warm_calls: list[int] = []
+    monkeypatch.setattr(pe, "_warm_altitude_registry_async",
+                        lambda: warm_calls.append(1))
 
     moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
                            ORG, 70.0, 105.0)
@@ -2860,6 +2862,73 @@ def test_cold_altitude_registry_load_does_not_starve_eviction(wiring, monkeypatc
     assert elapsed < 4.0
     assert load_calls == [], (
         "a deadline-bounded rank synchronously loaded the cold registry")
+    assert warm_calls == [1], (
+        "a deadline-bounded rank on a cold registry never warmed it off-path")
+
+
+def test_altitude_registry_warm_runs_off_path_and_backs_off(monkeypatch):
+    """#16061: the cold-registry warm must run in the background, reset its
+    in-flight guard, and not respawn a persistently failing load every pass."""
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from tortoise import projection_eviction as pe
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        pe, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(pe, "_ALTITUDE_WARMING", False)
+    monkeypatch.setattr(pe, "_ALTITUDE_WARM_FAILED_AT", None)
+
+    loads: list[int] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def _failing_load():
+        loads.append(1)
+        started.set()
+        release.wait(5.0)
+        return None
+
+    monkeypatch.setattr(pe, "_default_altitude_registry", _failing_load)
+
+    pe._warm_altitude_registry_async()
+    assert started.wait(5.0), "the warm load never ran"
+    pe._warm_altitude_registry_async()  # in flight: must not spawn a second
+    assert loads == [1]
+    release.set()
+    for _ in range(500):
+        if not pe._ALTITUDE_WARMING:
+            break
+        time.sleep(0.01)
+    assert not pe._ALTITUDE_WARMING
+    assert pe._ALTITUDE_WARM_FAILED_AT == 0.0
+
+    # Inside the retry window the failed load is not respawned.
+    clock[0] = pe.ALTITUDE_WARM_RETRY_S / 2
+    pe._warm_altitude_registry_async()
+    assert loads == [1]
+
+    # Past the window it retries; a success clears the failure stamp.
+    clock[0] = pe.ALTITUDE_WARM_RETRY_S + 1.0
+    succeeded = threading.Event()
+
+    def _succeeding_load():
+        loads.append(1)
+        succeeded.set()
+        return object()
+
+    monkeypatch.setattr(pe, "_default_altitude_registry", _succeeding_load)
+    pe._warm_altitude_registry_async()
+    assert succeeded.wait(5.0), "the retry never ran"
+    for _ in range(500):
+        if not pe._ALTITUDE_WARMING:
+            break
+        time.sleep(0.01)
+    assert not pe._ALTITUDE_WARMING
+    assert pe._ALTITUDE_WARM_FAILED_AT is None
+    assert loads == [1, 1]
 
 
 def test_resident_scoring_respects_rank_deadline_and_still_evicts(
@@ -2890,8 +2959,7 @@ def test_resident_scoring_respects_rank_deadline_and_still_evicts(
                  + ["hot", "pinned", "missing"],
     }
     graph.kind_by_key = {key: ("decision",) for key in graph.nodes["Point"]}
-    monkeypatch.setattr(pe, "_altitude_registry_loaded", lambda: True)
-    monkeypatch.setattr(pe, "_default_altitude_registry", lambda: object())
+    monkeypatch.setattr(pe, "_loaded_altitude_registry", lambda: object())
 
     real_altitude = pe._altitude_for_kind
 
@@ -2901,6 +2969,50 @@ def test_resident_scoring_respects_rank_deadline_and_still_evicts(
         return real_altitude(raw_kind, registry, label=label)
 
     monkeypatch.setattr(pe, "_altitude_for_kind", _slow_altitude)
+
+    # The persisted cursor must not skip the unscored tail of a page whose
+    # scoring the rank deadline cut short.
+    scanned_graph = _FakeGraph(
+        {"Point": [f"cold{i:03d}" for i in range(40)]})
+    scanned_graph.kind_by_key = {
+        key: ("decision",) for key in scanned_graph.nodes["Point"]}
+    offsets: dict[str, int] = {}
+    pe.rank_from_usage_signal(
+        scanned_graph, _usage(("Point", "cold000")), tenant=ORG,
+        scan_limit=200, deadline=1.0, scan_deadline=100.0,
+        scan_offsets=offsets)
+    assert 0 < offsets.get("Point", 0) < 40, offsets
+
+    # A page fetched, then ZERO entries scored (the deadline expired during
+    # the scan): the cursor must stay at the page start, not skip past it.
+    elapsed = 0.0
+
+    def _spend_scan(_limit):
+        nonlocal elapsed
+        elapsed += 1.0
+
+    scanned_graph.scan_hook = _spend_scan
+    offsets = {}
+    pe.rank_from_usage_signal(
+        scanned_graph, _usage(("Point", "cold000")), tenant=ORG,
+        scan_limit=200, deadline=1.0, scan_deadline=100.0,
+        scan_offsets=offsets)
+    assert offsets.get("Point", 0) == 0, offsets
+
+    # An exhausted tail page wraps the cursor to 0; expiry during scoring must
+    # not pin it back into the tail.
+    wrap_graph = _FakeGraph({"Point": [f"tail{i:02d}" for i in range(5)]})
+    wrap_graph.kind_by_key = {
+        key: ("decision",) for key in wrap_graph.nodes["Point"]}
+    wrap_graph.scan_hook = _spend_scan
+    offsets = {"Point": 3}
+    elapsed = 0.0
+    pe.rank_from_usage_signal(
+        wrap_graph, _usage(("Point", "tail00")), tenant=ORG,
+        scan_limit=200, deadline=1.0, scan_deadline=100.0,
+        scan_offsets=offsets)
+    assert offsets.get("Point", 0) == 0, offsets
+    elapsed = 0.0
 
     moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
                            ORG, 70.0, 105.0)

@@ -518,6 +518,18 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # finance/gtm composable pack kinds. Contributes no COLUMN or table;
     # listed for the same registry closure.
     "20261219010000_record_skos_legacy_kind_map_16871.sql",
+    # Partial btree indexes on `(org_id, graph_id) WHERE embedding_vec IS NOT NULL`
+    # across all vector-bearing record tables so `record_vector._record_vector_count()`
+    # executes as an Index-Only Scan instead of timing out on a full-table Seq Scan
+    # (5,103 ms on live-v4 `public.point`). Contributes no COLUMN or table; listed
+    # for the registry closure pinned by `tests/test_9231_record_migrations_trigger.py`.
+    "20261223010000_record_vector_coverage_indexes.sql",
+    # Two-phase pairwise-AND + single-LATERAL `to_tsvector` redefinition of
+    # `record_lexical_search_point` and `record_lexical_search_object` so multi-term
+    # conversational queries stop scoring 56,000+ single-common-term rows (11.1 s
+    # QueryCanceled) while preserving all five #16614 security invariants and exact
+    # score/ORDER BY parity. Contributes no COLUMN or table; listed for closure.
+    "20261223020000_record_lexical_twophase_point_rpc.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -5091,6 +5103,23 @@ def _upsert_statement(
     # Registration also preserves the raw source kind. Only revisions
     # change it. Keep the matching inference too. A supplied concept
     # or a revised document genre remains independent.
+    # #16333: a `DocumentCreated` is a PARTIAL update in the graph fold — its
+    # fixed clause COALESCEs the stored value when the incoming field is NULL
+    # (and `contentHash` preserves on BOTH NULL and "", because the fold gates
+    # on `$ch IS NULL OR $ch = ''`). Without the same rule here a title re-emit
+    # that omits metadata erases it from `public.source` while the live graph
+    # and journal replay keep it. `""` still clears where the fold's coalesce
+    # lets it (summary/session_id/…) — only `content_hash` treats empty as
+    # absent. `about_entities`/`updated_at`/`version` are deliberately excluded:
+    # the fold writes them as edges/server-managed values, not as
+    # preserve-on-NULL properties.
+    _DOC_PRESERVE_ON_NULL = frozenset({
+        "title", "document_kind", "format", "topics", "summary",
+        "session_id", "source_path", "needs_extraction",
+        "document_knowledge_domain", "authored_by", "owned_by",
+        "managed_by", "governing_agreement", "domain", "created_at",
+    })
+
     def assignment(column: str) -> str:
         if column == "created_at" and node.table in ("object", "subject", "session"):
             # First creation time is first-wins on the live fold
@@ -5126,6 +5155,11 @@ def _upsert_statement(
                         "THEN source.stub_completion "
                         "WHEN EXCLUDED.stub_completion IS FALSE THEN FALSE "
                         "ELSE NULL END")
+            if document and column == "content_hash":
+                return ("content_hash = COALESCE(NULLIF(EXCLUDED.content_hash, ''), "
+                        "source.content_hash)")
+            if document and column in _DOC_PRESERVE_ON_NULL:
+                return f"{column} = COALESCE(EXCLUDED.{column}, source.{column})"
         return f"{column} = EXCLUDED.{column}"
 
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
@@ -6550,15 +6584,15 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: is validated against this map before it reaches SQL.
 #:
 #: ⛔ `Source` IS A MEMBER, addressed by its `id` (#15702 slice 2 / #15735).
-#: It is NOT an epistemic label and it is deliberately not in
-#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` — that set answers a DIFFERENT
-#: question (which labels pass-2b's `DirectEdgeCreated` sweep can probe by
-#: `id`) — but a `:Source` IS addressable on this route: `public.source.node_key`
-#: is its `id` (`chk_source_node_key_is_contract_key`), which is the property
-#: the graph's replay arm matches (a pre-#15735 descriptor carrying a `url`
-#: still resolves when that url IS the row's id). Reading the id sweep's
-#: boundary as this family's boundary is what made the earlier revision decline
-#: the descriptor and leave the row behind while live moved the edge.
+#: It is NOT an epistemic label, but it IS in
+#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` (#9833): pass-2b's
+#: `DirectEdgeCreated` sweep probes `(*EPISTEMIC_LABELS, "Source")` by `id`, and
+#: `public.source.node_key` is its `id` (`chk_source_node_key_is_contract_key`),
+#: which is the property the graph's replay arm matches (a pre-#15735 descriptor
+#: carrying a `url` still resolves when that url IS the row's id). Reading the
+#: old epistemic-only sweep boundary as this family's boundary is what made the
+#: earlier revision decline the descriptor and leave the row behind while live
+#: moved the edge.
 _ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset(
     {"aboutAction", "wasDerivedFrom"})
 _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {
@@ -7468,12 +7502,10 @@ def _nested_node_carrier(record: Mapping[str, Any],
 #:     `tag` table, so the record holds no `(Tag, key)` identity for
 #:     `relation.tgt_key`'s composite FK to point at — a schema decision, not a
 #:     projection one;
-#:   * a `:Source`-anchored `references` (`link_source_to_entity`): the replay
-#:     fold addresses endpoints by sweeping `EPISTEMIC_LABELS` on `p.id`, and a
-#:     `:Source` is not an epistemic label and is outside it. The lane therefore DECLINES to
-#:     journal such a write and WARNs once, with the reason, rather than filing a
-#:     record the journal route cannot replay (`projection/edges.py`,
-#:     `RECORD_ADDRESSABLE_EDGE_LABELS`).
+#:   * a `:Source` endpoint (`aboutDocument`, `:Source`-anchored `references`):
+#:     now carried — pass-2b sweeps `:Source` by its canonical `id` alongside
+#:     `EPISTEMIC_LABELS` (`projection/edges.py`, `RECORD_ADDRESSABLE_EDGE_LABELS`).
+#:     A legacy id-less `:Source` is still declined and reported per write.
 #:   * `about*` when no `EntityLinked` record exists is now carried by the bare
 #:     `create_about_edge` mint, on the same `DirectEdgeCreated` route.
 #:   * ⚠️ **THE `idx` RESIDUAL (#9844), measured, not inferred.** A
@@ -7632,13 +7664,12 @@ def _envelope_relation_statements(
 #:     census agrees with the journal's for both halves. Its endpoints resolve
 #:     across FOUR labels (:Point/:Subject/:Object/:Event, #7902), which is why
 #:     that family builds its own row statement (labels as subselect columns);
-#:   * `aboutEntities` → `about*` — NOT carried here: `_create_about_edges`
-#:     resolves a NAME through a Subject→Object→Event→Source→Point cascade
-#:     against the LIVE graph, so the record would have to re-run that cascade
-#:     over its own tables to pick a label, and the `EntityLinked` record (#3664)
-#:     already carries the edge whenever the capture resolved it. The stored-vs-
-#:     derived ruling for `about*` is KEEP (owner, 2026-09-23), which is about
-#:     the STORE, not about inventing a second resolver here;
+#:   * `aboutEntities` → `about*` — the PointAdded snapshot itself is not
+#:     resolved here (`_create_about_edges` runs a live name cascade); live
+#:     Point creation now mints those edges through `create_about_edge`, whose
+#:     `DirectEdgeCreated` carrier projects them. `EntityLinked` (#3664) carries
+#:     capture-resolved edges. The stored-vs-derived ruling for `about*` is KEEP
+#:     (owner, 2026-09-23);
 #:   * `tags` → `TAGGED` — NOT carried here: the target is a `:Tag` node, and
 #:     `NODE_TABLES` has no `tag` table, so the record holds no `(Tag, key)`
 #:     identity for `relation.tgt_key`'s composite FK to point at. That family

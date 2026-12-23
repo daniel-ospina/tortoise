@@ -3690,6 +3690,7 @@ class _EntityHandlers:
             from_prewipe_snapshot: bool = False,
             inferred: object = None,
             skip_kind_resolution: bool = False,
+            source_overrides: dict | None = None,
     ) -> tuple[bool, bool, frozenset]:
         """Write all Point node properties (no edges).
 
@@ -3727,8 +3728,11 @@ class _EntityHandlers:
         dropped). #5048's open-set boundary needs it for the same reason as the
         two flags above: whether a creation WROTE ``mitigation_strength`` is
         the writer's own outcome, and a second hand-spelled copy of the
-        writer's condition drifts from it. Every other caller ignores the
-        return.
+        writer's condition drifts from it. The report also includes the
+        explicit source fields written here. On promotion replay,
+        ``source_overrides`` suppresses a superseded field (None) or restores
+        a later fold lost to deletion. The original payload stays intact
+        so version validation always sees the snapshot's own refs.
         #8006: the declared flatten-list prop (``search_keys``) is normalized
         to its canonical GRAPH form at the top of this function, so the
         ``EventAPI``/extractor seam — which never passes through an SDK write
@@ -4070,8 +4074,16 @@ class _EntityHandlers:
         # ResponseError — which, mid-`rebuild_all`, leaves the graph WIPED. A
         # corrupt/foreign journal must contribute NO anchor, not abort the
         # recovery path.
+        source_overrides = source_overrides or {}
+        if source_overrides:
+            # Restore displaced evidence in this same node write, even if
+            # the promotion itself supplied no references.
+            restored = {key: value for key, value in source_overrides.items() if value is not None}
+            if restored:
+                set_clauses.append("n += $restored_sources")
+                params["restored_sources"] = restored
         _sv_transit = _point_source_transit(p)
-        if _sv_transit is not None:
+        if _sv_transit is not None and "sourceVersionTransit" not in source_overrides:
             set_clauses.append("n.sourceVersionTransit=$sv")
             params["sv"] = _sv_transit
         # A10 operator-scoped replay extension (cycle-22/23): the OperatorAdded
@@ -4198,10 +4210,11 @@ class _EntityHandlers:
         all_refs = p.get("extractedFromAll")
         _ef_clauses: list[str] = []
         _ef_params: dict = {"id": p["id"]}
-        if source_ref:
+        if source_ref and "extractedFrom" not in source_overrides:
             _ef_clauses.append("n.extractedFrom = $ref")
             _ef_params["ref"] = source_ref
-        if isinstance(all_refs, (list, tuple)) and all_refs:
+        if (isinstance(all_refs, (list, tuple)) and all_refs
+                and "extractedFromAll" not in source_overrides):
             _ef_clauses.append("n.extractedFromAll = $all")
             _ef_params["all"] = list(all_refs)
         if _ef_clauses:
@@ -4345,6 +4358,14 @@ class _EntityHandlers:
             extras["tags"] = tags_value
         # Replay needs the writes this snapshot supplied, independent of
         # any older values retained by MERGE or an explicit pin.
+        if "restored_sources" in params:
+            extras.update(params["restored_sources"])
+        if "sv" in params:
+            extras["sourceVersionTransit"] = params["sv"]
+        if "ref" in _ef_params:
+            extras["extractedFrom"] = _ef_params["ref"]
+        if "all" in _ef_params:
+            extras["extractedFromAll"] = _ef_params["all"]
         if params["pk"] is not None:
             extras["pointKind"] = params["pk"]
         if "kcid" in params:
@@ -4354,7 +4375,8 @@ class _EntityHandlers:
 
     def _upsert_point_edges(self, p: dict, contains_session: str | None = None, *,
                             deferred_refs: list | None = None,
-                            sync_tags: bool = True) -> None:
+                            sync_tags: bool = True,
+                            pinned_about: list[tuple[str, str, str]] | None = None) -> None:
         """Wire all Point edges (provenance + about + operator + session).
 
         Single source of truth for Point edge parity between apply() and
@@ -4413,11 +4435,33 @@ class _EntityHandlers:
         # draft of this comment cited three and missed two).
         if isinstance(contains_session, str) and contains_session:
             self._link_session(contains_session, p["id"])
-        # aboutEntities → per-type about edges (Ontology v2.1 Phase 1)
-        about = p.get("aboutEntities")
+        # aboutEntities → per-type about edges (Ontology v2.1 Phase 1).
+        # Keep the snake_case spelling for legacy journals (#9833). When pass-2b
+        # has pinned DirectEdgeCreated about-descriptors for this Point, replay
+        # must NOT re-run the name cascade against the final graph — that would
+        # contradict the pinned rel/target (live != rebuild). The only endpoint
+        # live minted without a creation record is the name-keyed Subject stub,
+        # so restore that from the snapshot mention when the descriptor names it.
+        about = p.get("aboutEntities") or p.get("about_entities")
         if about and isinstance(about, list):
-            for entity_name in about:
-                self._create_about_edges(p["id"], str(entity_name))
+            if pinned_about:
+                from .edges import _mint_subject_stub
+
+                about_names = {str(n) for n in about if isinstance(n, str)}
+                for _rel, _label, _tgt in pinned_about:
+                    if _label != "Subject" or not isinstance(_tgt, str):
+                        continue
+                    if _tgt not in about_names:
+                        continue
+                    exists = self.g.query(
+                        "MATCH (s:Subject {id:$id}) RETURN 1 LIMIT 1",
+                        params={"id": _tgt},
+                    ).result_set
+                    if not exists:
+                        _mint_subject_stub(self.g, _tgt)
+            else:
+                for entity_name in about:
+                    self._create_about_edges(p["id"], str(entity_name))
         # #2897 (OD-4 disposition #3856 — ADOPT): the `:Tag`/`TAGGED` half — a
         # SNAPSHOT-DERIVABLE edge of exactly the kind #2489 established for
         # `extractedFrom`/`about*`: the point property determines the edge, so

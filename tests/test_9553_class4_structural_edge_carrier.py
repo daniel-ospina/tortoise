@@ -240,26 +240,20 @@ def test_a_dedup_hit_still_emits(env):
 #     that tree, which is what keeps them from being assertions about nothing.
 
 
-def test_bound_a_source_endpoint_is_declined_not_restored(env):
-    """BOUND: a `:Source` endpoint is DECLINED at the mint — no record at all.
+def test_the_mint_carries_a_source_endpoint(env):
+    """FIXED (was `#9827`'s bound 2): a `:Source` endpoint is journaled/restored.
 
-    The fold addresses an endpoint by sweeping `EPISTEMIC_LABELS` on `p.id`, and
-    a `:Source` is url-keyed and outside that sweep. `#9827`'s door emitted the
-    record anyway and let the fold skip it; the mint DECLINES to write a record
-    the journal route cannot consume (a record richer than the graph is the one
-    direction Interface A forbids), and reports the decline through the
-    package's one skip reporter.
-
-    `aboutSource`/`aboutDocument` targets are `:Source` by definition, so their
-    CANONICAL shape can never be restored without widening the fold's sweep
-    (`#9834`), while the PREDICATES themselves are carried between epistemic
-    endpoints (pinned in `test_9553_class4_structural_edge_records.py`).
+    The fold now sweeps `:Source` by its canonical `id` alongside the four
+    epistemic labels, and the descriptor carries that `id` even when the mint
+    resolved the Source through its `url`.
     """
     from tortoise.projection.nonfolded import collect_identity_skips
 
     sdk, events = env
     team = sdk._create_subject("Team Atlas")
-    sdk.register_source("https://docs9553.example/page", "document")
+    source = sdk.register_source("https://docs9553.example/page", "document")
+    source_id = source.get("id") if isinstance(source, dict) else None
+    assert source_id, source
 
     with collect_identity_skips() as skips:
         assert sdk._create_edge(
@@ -270,27 +264,20 @@ def test_bound_a_source_endpoint_is_declined_not_restored(env):
     live = proj.g.query(
         "MATCH (s:Subject)-[r:references]->(t:Source) RETURN count(r)").result_set[0][0]
     assert live == 1, "the live write did not land — vacuous otherwise"
-    assert not [
+    [rec] = [
         e for e in _journal(events)
         if e.get("type") == "DirectEdgeCreated" and e.get("edge_type") == "references"
-    ], (
-        "a `DirectEdgeCreated` was emitted for a `:Source` endpoint — the fold "
-        "cannot address one, so that record is dropped at replay and the two "
-        "rebuild routes disagree")
-    reported = [s for s in skips if "structural edge" in s.what]
-    assert reported, (
-        "the mint declined a `:Source` endpoint in SILENCE — a live-only edge "
-        "with no carrier and no signal is indistinguishable at runtime from a "
-        "deliberate skip")
-    assert all(s.drops_record for s in reported)
+    ]
+    assert (rec["source_label"], rec["target_label"]) == ("Subject", "Source")
+    assert rec["tgt"] == source_id
+    assert not [s for s in skips if "structural edge" in s.what]
 
     proj.rebuild_all(str(events), confirm_destructive=True)
     rebuilt = proj.g.query(
         "MATCH (s:Subject)-[r:references]->(t:Source) RETURN count(r)").result_set[0][0]
-    assert rebuilt == 0, (
-        "the fold now restores a `:Source` endpoint — the decline's premise is "
-        "gone, so the claim in projection/edges.py and record_projection.py "
-        "must be widened (and this bound test updated with it)")
+    assert rebuilt == 1, (
+        "the fold did not restore a `:Source` endpoint — the record and journal "
+        "routes disagree")
 
 
 def test_the_mint_carries_the_node_property_lane(env):

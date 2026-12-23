@@ -555,6 +555,15 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # file would otherwise keep the retired dev:risk legacy kind map.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261219010000_record_skos_legacy_kind_map_16871.sql", None),
+    # Partial btree indexes for `record_vector._record_vector_count()` coverage
+    # checks (`CREATE INDEX IF NOT EXISTS`, re-apply safe, creates=None).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261223010000_record_vector_coverage_indexes.sql", None),
+    # Two-phase pairwise-AND + single-LATERAL `record_lexical_search_point` and
+    # `record_lexical_search_object` RPCs (`CREATE OR REPLACE FUNCTION` +
+    # `REVOKE`/`GRANT`, re-apply safe, creates=None).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261223020000_record_lexical_twophase_point_rpc.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
