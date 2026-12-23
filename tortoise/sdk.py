@@ -52489,6 +52489,7 @@ class TortoiseSDK:
             if not options:
                 raise ValueError("At least one option required")
             labels = list(options)
+        _validate_option_labels(labels)
         if choice is not None:
             if isinstance(choice, bool) or not isinstance(choice, int):
                 raise ValueError(
@@ -90697,6 +90698,23 @@ def _wire_choice_set_currency_hooks() -> None:
                     _name, _args, _verb, getattr(TortoiseSDK, _name)))
     TortoiseSDK.update_knowledge = _wrap_choice_set_restatus(
         TortoiseSDK.update_knowledge)
+
+
+def _validate_option_labels(labels: Any) -> None:
+    """Refuse malformed ``write_question`` option labels before any write.
+
+    Each option is an entity's name/label, so a non-string or blank entry cannot
+    become a valid option and used to raise a late ``TypeError`` (unhashable
+    dict) or mint partial nodes before failing. Validate the whole menu first.
+    """
+    for index, label in enumerate(labels):
+        if not isinstance(label, str) or not str.strip(str.__str__(label)):
+            got = ("empty string" if isinstance(label, str)
+                   else f"{type(label).__name__}: {label!r}")
+            raise ValueError(
+                f"options[{index}] must be a non-empty string label, got "
+                f"{got}. Pass options as a list of strings, e.g. "
+                '["JSON", "YAML"].')
 
 
 _wire_choice_set_currency_hooks()

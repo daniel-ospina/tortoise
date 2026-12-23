@@ -26,6 +26,7 @@ from tortoise import deletion as _deletion  # #9660 preview-then-confirm
 from tortoise import dotenv_file as _dotenv_file  # #12407 shared .env parser
 from tortoise.config import is_db_uri as _is_db_uri
 from tortoise.sdk import (TortoiseSDK, _type_text,
+                          _validate_option_labels,
                           _RESERVED_ACTOR_PROPS, SUPERSEDE_STRUCTURAL_RELS,
                           _supersede_window_end, _now_iso,
                           _drop_vector_props,  # #15429: the wire shape of a Point row
@@ -7085,6 +7086,11 @@ def tortoise_file_decision(options: Any, evidence: Any,
             return _SafeError({"error": f"file_decision {_name} exceed the cap "
                                         f"({_cap})",
                                "code": ERR_QUOTA})
+    if options:
+        try:
+            _validate_option_labels(options)
+        except ValueError as exc:
+            return _SafeError({"error": str(exc), "code": ERR_INVALID})
     # ⛔ `option_entities` is on the SAME AXIS as `options`: it opens the MENU
     # instead of the labels (one `consideredIn` edge plus one existence probe per
     # id, `sdk._file_decision`), and it arrived as a kwarg the two caps above never
