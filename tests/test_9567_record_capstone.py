@@ -276,6 +276,12 @@ def armed(tmp_path_factory):
         # The WRITER connects as the record's app role (NOBYPASSRLS); the
         # provisioning superuser above stays for seeding and assertions.
         mp.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(dsn))
+        # #16705: the suite's consent grant (`conftest._capture_consent_default_on`)
+        # is function-scoped and does not cover a module-scoped fixture's setup,
+        # so this capture must opt in itself; the product default stays OFF.
+        from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
+
+        mp.setenv(CAPTURE_OPT_IN_ENV, "1")
         # Hermetic extraction (#3695/#5477 class): the same deterministic,
         # zero-network extractor `test_9078` pins on its capture legs.
         mp.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
@@ -718,6 +724,11 @@ def traced(armed, tmp_path_factory):
     entries: list[Door] = []
     mp = pytest.MonkeyPatch()
     try:
+        # #16705: module-scoped setup runs before the suite's function-scoped
+        # consent grant, so this capture opts in explicitly (undone with `mp`).
+        from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
+
+        mp.setenv(CAPTURE_OPT_IN_ENV, "1")
         # A WARM-UP write before the instrument is installed: the graph's schema
         # DDL and its `ep-epoch` mirror are issued on FIRST use, so without this
         # they land inside the measured region and read as cache writes ahead of
