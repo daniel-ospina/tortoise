@@ -2235,6 +2235,9 @@ def containment_proposal_grounding(
 _MAX_FEATURE_PASSAGE_CHARS = 2048
 _PRODUCT_KINDS = {"product", "product-strategy:product"}
 _FEATURE_KINDS = {"feature", "product-strategy:feature"}
+_UNSPACED_SCRIPTS = {
+    "CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN",
+}
 
 
 def _is_product_choice(part: Mapping, candidates: Sequence[Mapping]) -> bool:
@@ -2245,6 +2248,38 @@ def _is_product_choice(part: Mapping, candidates: Sequence[Mapping]) -> bool:
         and _kind_key(c["container_kind"]) in _PRODUCT_KINDS
         and _kind_key(c["kind"]) in _PRODUCT_KINDS
         for c in candidates)
+
+
+def _feature_boundary(text: str, pos: int) -> bool:
+    """Allow adjacent unspaced text on either side of a quote."""
+    if pos == 0 or pos == len(text):
+        return True
+    # Never split a letter from its marks. After a mark, check the base
+    # letter so a decomposed accent cannot create a boundary inside a word.
+    right = text[pos]
+    if unicodedata.category(right).startswith("M"):
+        return False
+    while pos and unicodedata.category(text[pos - 1]).startswith("M"):
+        pos -= 1
+    if not pos:
+        return True
+    for ch in (text[pos - 1], right):
+        if not (ch.isalnum() or ch == "_"):
+            return True
+        if (ch.isalpha()
+                and unicodedata.name(ch, "").partition(" ")[0] in _UNSPACED_SCRIPTS):
+            return True
+    return False
+
+
+def _has_feature_quote(text: str, quote: str) -> bool:
+    start = text.find(quote)
+    while start != -1:
+        if (_feature_boundary(text, start)
+                and _feature_boundary(text, start + len(quote))):
+            return True
+        start = text.find(quote, start + 1)
+    return False
 
 
 def _feature_passage(embed_list: Mapping, part: Mapping,
@@ -2263,13 +2298,6 @@ def _feature_passage(embed_list: Mapping, part: Mapping,
         quotes.add(_fold(quote))
     if not quotes:
         return None
-    # Require Unicode word boundaries at alphanumeric ends. An "AI" quote
-    # must not pull in a private turn about someone being "paid".
-    patterns = {
-        q: re.compile((r"\b" if q[0].isalnum() else "") + re.escape(q)
-                      + (r"\b" if q[-1].isalnum() else ""))
-        for q in quotes
-    }
     unmatched = quotes.copy()
     passages: dict[str, None] = {}
     remaining = _MAX_FEATURE_PASSAGE_CHARS
@@ -2277,7 +2305,7 @@ def _feature_passage(embed_list: Mapping, part: Mapping,
         # Allow the same whitespace and case variation as quote anchoring,
         # but send the original turn, including line breaks and later terms.
         normalized = _fold(turn)
-        matches = {q for q, pattern in patterns.items() if pattern.search(normalized)}
+        matches = {q for q in quotes if _has_feature_quote(normalized, q)}
         if not matches or turn in passages:
             continue
         unmatched.difference_update(matches)

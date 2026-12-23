@@ -2365,7 +2365,7 @@ def test_unanchored_feature_terms_hold_the_whole_choice(terms):
 
 @pytest.mark.parametrize("private", [
     "Payroll paid Lee.", pytest.param("Paid" + " confidential" * 200, id="over-budget"),
-    "Aisle 2", "HawaiiAI", "éAI", "AI2",
+    "Aisle 2", "HawaiiAI", "éAI", "AI2", "AI_private", "e\u0301AI", "AI\u0301x",
 ])
 def test_short_anchor_does_not_forward_unrelated_turns(private):
     intro = "Lumen Core includes AI-powered Outage Alerts."
@@ -2590,3 +2590,25 @@ def test_source_json_cannot_change_the_budgeted_choice_format(monkeypatch, direc
     assert len(bodies) == 2
     assert bodies[-1]["response_format"] == {"type": "json_object"}
     assert budget.remaining == (9990 if fail else 9980)
+
+
+@pytest.mark.parametrize("quote,correction", [
+    ("故障提醒", "更正：故障提醒仅随 Lumen Field 提供。"),
+    ("通知", "訂正：通知は Lumen Field のみです。"),
+    ("เตือน", "แก้ไข：เตือนเฉพาะ Lumen Field"),
+    ("AI", "更正：现在AI仅随 Lumen Field 提供。"),
+])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_unspaced_correction_reaches_the_product_choice(quote, correction, reverse):
+    intro = f"Lumen Core includes {quote}."
+    calls = []
+
+    def choose(item, text, offered):
+        calls.append(text)
+        return "Lumen Field" if correction in text else "Lumen Core"
+
+    result = dispatch_connections(
+        _product_tie(quote, reverse=reverse), source_turns=[intro, correction], escalate=choose)
+    [question] = calls
+    assert json.dumps(intro + "\n" + correction, ensure_ascii=False) in question
+    assert _edges(result) == {("Lumen Field", "Outage Alerts")}
