@@ -40129,7 +40129,11 @@ async def _provision_graph(org: dict, name: str,
     rides back in the envelope under ``packs``. A refusal rolls the graph back
     and raises 422, so an invalid or unauthorised pack fails the CREATION and
     never leaves a half-created graph."""
-    sdk = _make_sdk(namespace="registry")
+    # The mint flow is `async` (creation-hook offload, #16814), so both SDK
+    # constructions here ride the graph pool: `_make_sdk` probes the anchor and
+    # may eagerly connect, blocking FalkorDB I/O on the loop (#4660).
+    sdk = await _graph_offload(
+        lambda: _make_sdk(namespace="registry"), op="provision_graph.sdk")
     graph = None
     minted = None
     applied_packs = None
@@ -40181,18 +40185,37 @@ async def _provision_graph(org: dict, name: str,
         # graph plus a follow-up call.
         if packs is not None:
             from tortoise.pack_state import set_graph_packs
-            try:
-                applied_packs = set_graph_packs(
-                    _make_sdk(graph_name=graph["namespace"]),
+            packs_namespace = graph["namespace"]
+
+            def _apply_graph_packs():
+                return set_graph_packs(
+                    _make_sdk(graph_name=packs_namespace),
                     packs=packs,
                     expected_revision=None,
                     updated_by=session_user_id or caller_key_id,
                 ).to_dict()
+
+            try:
+                applied_packs = await _graph_offload(
+                    _apply_graph_packs, op="provision_graph.set_packs")
             except ValueError as exc:
                 _rollback_graph(org["id"], graph)
                 graph = None  # rolled back — the except must not re-delete
                 raise HTTPException(status_code=422,
                                     detail=_pack_error_detail(exc)) from None
+            except HTTPException:
+                # An offload bound miss / pool refusal lands AFTER the graph
+                # insert — roll back so it cannot orphan the graph (D11).
+                _rollback_graph(org["id"], graph)
+                graph = None
+                raise
+            except asyncio.CancelledError:
+                # A client disconnect cancels the handler while this offload is
+                # in flight (WaitBoundMiddleware); the graph insert is already
+                # durable, so roll it back before propagating the cancellation.
+                _rollback_graph(org["id"], graph)
+                graph = None
+                raise
 
         # Post-insert re-count backstop (D3/E2E-11): the per-process lock
         # serializes count-then-insert within one worker, but a multi-worker
