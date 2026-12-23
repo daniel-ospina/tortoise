@@ -1347,6 +1347,38 @@ _DECLARATIONS: tuple[tuple[str, WriterClass], ...] = (
             stores=("Subject", "Object"),
         ),
     ),
+    # ── #14483 — the unclassified writers discovered after the #14220 declaration ──
+    # Named rather than allow-listed: each body is a non-writer or statement builder
+    # whose `embedding` reference is not a graph store (they hold no live graph vector).
+    (
+        "tortoise.memory_budget::estimate_chunk_bytes",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/memory_budget.py::estimate_chunk_bytes` — a byte ESTIMATOR, not a "
+            "writer: it reads an in-flight retain record's `embedding` field through "
+            "`_field(item, \"embedding\")` only to add its estimated size to a "
+            "`RetainMemoryBudget` total. Its body issues no store of any kind; the "
+            "instrument's match is the bare `embedding` name passed to `_field` and "
+            "`estimate_record_bytes`",
+            "#14186",
+            stores=NO_LIVE_VECTOR,  # pure size estimate; nothing is persisted
+        ),
+    ),
+    (
+        "tortoise.record_projection::skos_seed_statements",
+        WriterClass(
+            EXEMPT,
+            "`tortoise/record_projection.py::skos_seed_statements` BUILDS the batched "
+            "Postgres `Statement` list for a SKOS seed (`public.concept_scheme` / "
+            "`public.node_identity` / `public.concept` / `public.relation`): its body "
+            "executes nothing and issues no Cypher. The `embedding` it names is a COLUMN "
+            "of the `public.concept` INSERT carried verbatim from the caller's "
+            "`ConceptCreated` event payload (`_skos_concept_row`), never a graph "
+            "property and never derived by the embedding seam",
+            "#13722",
+            stores=NO_LIVE_VECTOR,  # returns Statements; the caller executes them
+        ),
+    ),
 )
 
 #: The register, frozen. `module::symbol` → :class:`WriterClass`; the same key the instrument uses.
