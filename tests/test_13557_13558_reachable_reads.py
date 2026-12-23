@@ -1039,9 +1039,10 @@ def test_a_LEGACY_outdated_row_is_in_the_ended_read_and_not_a_commitment(sdk):
     both populations, in one session.
 
     The write door REFUSES `outdated` now (#11824 S0), so the row is written RAW:
-    the population being modelled is the pre-S0 one, measured as present in the
-    canonical instance (`assembly.py`'s `_RECALL_OBJECT_EXCLUDED_STATUSES` keeps
-    the word for exactly this shape). Same precedent as
+    the population being modelled is the pre-S0 one, and #12855 dropped
+    `outdated` from `assembly._RECALL_OBJECT_EXCLUDED_STATUSES` once the stored
+    rows were rewritten, while this ended read still treats the word as ended via
+    `live._terminal_expression`. Same precedent as
     `tests/test_11926_derived_invalidation.py`.
     """
     from tortoise import pipeline

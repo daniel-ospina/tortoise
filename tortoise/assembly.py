@@ -1645,10 +1645,9 @@ from tortoise.commit_ops import OBJECT_TERMINAL_STATUSES  # noqa: E402
 #   (RED: test_resolver_docker_exact_and_both_halves).
 # * ``outdated`` must not enter the OBJECT-RESOLUTION predicate: it is the
 #   POINT vocabulary and the object read/search surface deliberately
-#   surfaces it (#2977 scope §1 D3). (This is about the resolver's set
-#   only — the successor-EXISTENCE probe lower in this file keeps its own,
-#   WIDER, deliberately-divergent view; see
-#   ``_RECALL_OBJECT_EXCLUDED_STATUSES``.)
+#   surfaces it (#2977 scope §1 D3). (The successor-EXISTENCE probe lower in
+#   this file now uses the canonical Object vocabulary too — #12855 dropped
+#   its former ``outdated`` member — so neither Object set carries it.)
 # * ``deprecated`` / ``archived`` Objects still resolve and render their own
 #   status verbatim (``STATE (x): deprecated`` — never "current", which is
 #   R17 P3-3's requirement, satisfied by the verbatim state read).
@@ -2159,17 +2158,17 @@ def docker_resolver_port(sdk) -> ResolverPort:
 
 # ══════════════════════════════════════════════════════════════════════════
 # #2165 Task 4 — typed walker + slice builder (R2/R3-8/R12, R17 P3-1/
-# P3-6; P3-3: TWO Object-status vocabularies now exist in this file and they
+# P3-6; P3-3: TWO Object-status vocabularies exist in this file and they
 # are NOT the same set — (a) the RESOLVE-time set
 # (``_RESOLVER_UNRESOLVABLE_OBJECT_STATUSES`` = {retracted}, a deliberate
 # NARROWING of the read-surface vocabulary
 # ``commit_ops.OBJECT_TERMINAL_STATUSES`` (#3301); the resolver's legs
 # apply it, see `docker_resolver_port`), and (b) the RENDER/probe-time set
 # (``_RECALL_OBJECT_EXCLUDED_STATUSES``, used only by
-# `_probe_visible_successors` — which still carries its ``outdated`` divergence:
-# #11824 S0 closed the WRITE path that could mint the word, but stored rows keep
-# it (no backfill, #11824 §1), so the drop waits for the stored-rows rewrite
-# (#12855) and is S4's acceptance, not S0's). Neither is EVER applied to a
+# `_probe_visible_successors` — now the canonical OBJECT_TERMINAL_STATUSES
+# after #12855 dropped its former ``outdated`` member once the write door
+# closed (#11824 S0) and the stored-rows rewrite measured zero legacy rows).
+# Neither is EVER applied to a
 # resolved subject's OWN state row (the superseded couch's state IS the
 # answer) nor to Points). One batched typed walk (never
 # row-level N+1, never blind BFS): state slice
@@ -4363,71 +4362,20 @@ def collect_class_slices(port, window: ClassWindow, *,
 # It is NOT ``search_engine``/``live``'s ``TERMINAL_EXCLUDED_STATUSES``, which
 # is the POINT vocabulary — #3302: the comment that used to sit here cited
 # that Point source for an Object set, sending a reader to the module that
-# does not own this vocabulary. Derived from the canonical set rather than
-# copied by value, because the by-value copy was the actual root: an Object
-# set that was a frozen snapshot of a source it did not reference drifts the
-# moment the canonical set moves.
+# does not own this vocabulary. The set is an ALIAS of the canonical set,
+# never a copy, because a frozen snapshot of a source it did not reference
+# drifts the moment the canonical set moves.
 #
-# ── #11824 S0: the member STAYS, and its reason has changed ────────────────
-# The paragraph below records why ``outdated`` was added: the generic write path
-# could put it on an :Object. #11824 S0 has now closed that path — every
-# knowledge kind's ``status`` is read through ONE door
-# (``tortoise/lifecycle_vocabulary.py``), which REFUSES ``outdated`` (it names
-# two different words without saying which) — so no in-tree writer can mint the
-# word any more.
-#
-# ⛔ IT IS STILL NOT DROPPED HERE, and the ordering is the reason. Rows that
-# ALREADY hold ``outdated`` keep it — there is no backfill (#11824 §1), and a
-# legacy graph, a raw Cypher producer, or a JSONL replay of either can still
-# carry one. Removing a value from a READER before the stored population is
-# rewritten is the inverted order this slice exists to avoid: it would flip a
-# legacy successor from recall-excluded (NAME-ONLY) to a verified link on graphs
-# that were never migrated. The drop belongs to the stored-rows rewrite
-# (#12855), whose ``assembly`` row is S4's acceptance test, NOT S0's — S0's own
-# acceptance is that the door validates and that NOTHING is dropped from any
-# filter in this slice.
-#
-# The one divergence is ``outdated``, and it was LOAD-BEARING — not dead. The
-# generic write path COULD put it on an :Object: ``create_entity("object", ...)``
-# spread caller props over its literal defaults, and ``_update_entity`` issued
-# an unvalidated ``SET n += $props``; ``status`` is not a server-managed prop,
-# so both were reachable from the MCP surface (``tortoise_create_entity`` /
-# ``tortoise_update_entity``). Dropping the member would flip such a successor
-# from recall-excluded (NAME-ONLY annotation) to a verified link. (That write
-# path is closed by #11824 S0; the STORED rows it produced are not — the door
-# maps ``archived``/``retracted`` to ``deprecated`` but REFUSES ``outdated``
-# outright, so nothing is rewritten at the door either.)
-#
-# RETIRING THE MEMBER IS SEQUENCED, NOT FORBIDDEN — do not read "load-bearing"
-# as "permanent". The owner's decision on #12855 (2026-11-16) is *rewrite the
-# stored rows once*: every :Object whose ``status`` is ``outdated`` (and any
-# stored ``retracted``) is rewritten to ``deprecated`` THROUGH THE SDK's
-# journaled update path (``tools/rewrite_object_status.py`` — preview by
-# default, ``--execute`` to write, idempotent, and it refuses a target with no
-# journal because a live-only write is reverted by the next ``rebuild_all``).
-# That tool is what makes the member dead weight on a graph. Of the two
-# preconditions for dropping it, ONE IS NOW MET: #11824 S0 landed the write
-# door (``tortoise/lifecycle_vocabulary.py``). The other is not — the rewrite
-# has NOT been executed against production, so the population that still needs
-# the member is UNMEASURED there, and dropping it first would flip any
-# surviving row to the verified link this comment documents. The tool's preview
-# IS that measurement; run it first. Once it reports 0 rows on the target, the
-# member is dropped and the pin below moves with it, in the same change.
-# ⚠️ ZERO IS NOT ALWAYS REACHABLE BY THE TOOL ALONE: a stored legacy `:Object`
-# that also carries `:Point` (or `:Subject`) is REFUSED by the tool — by design,
-# since that family's arm owns the write (#2498 / #11824 S0) — and reported by
-# id, so on such a target the preview reads `population: 1` with a fan-out row
-# and exits 1. That row is resolved BY HAND first (mint a successor, or correct
-# the label) and only then is the preview a `0 rows` measurement. The canonical
-# instance measures exactly this shape (2026-11-17: one row, a probe graph).
-#
-# The divergence is FROZEN by tests/test_assembly_pure.py, which asserts this
-# set equal to ``OBJECT_TERMINAL_STATUSES | {"outdated"}`` — a silent drop or
-# widening of the member cannot pass unnoticed. (The canonical set itself is
-# pinned by tests/test_object_search_visibility_3301.py; the #3317 pin beside
-# it guards the RESOLVER set and is not the oracle for this one.)
-_RECALL_OBJECT_EXCLUDED_STATUSES = frozenset(
-    OBJECT_TERMINAL_STATUSES | {"outdated"})
+# #12855 dropped the former ``outdated`` member: the owner's 2026-11-16
+# decision (*rewrite the stored rows once*) sequenced the drop after the
+# write door closed (#11824 S0, ``tortoise/lifecycle_vocabulary.py``) and the
+# journaled rewrite (``tools/rewrite_object_status.py``) measured 0 legacy
+# ``:Object`` rows on live-v4 (2026-12-23 preview). The alias is kept for
+# callers and the pin in tests/test_assembly_pure.py, and now carries exactly
+# ``OBJECT_TERMINAL_STATUSES`` (the canonical set itself is pinned by
+# tests/test_object_search_visibility_3301.py; the #3317 pin beside the test
+# guards the RESOLVER set and is not the oracle for this one).
+_RECALL_OBJECT_EXCLUDED_STATUSES = OBJECT_TERMINAL_STATUSES
 
 
 @dataclass(frozen=True)

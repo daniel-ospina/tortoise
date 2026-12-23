@@ -355,24 +355,17 @@ def _retirement(node: Any, *, goal: bool = False) -> str | None:
     if not isinstance(node, dict):
         return None
     status = node.get("status")
-    # ⛔ THE RECALL LANE'S OWN OBJECT VOCABULARY, NOT THE NARROWER FOLD (#11926
-    # review, P1). `commit_ops.OBJECT_TERMINAL_STATUSES` omits `outdated` — the
-    # legacy supersede/invalidate WORD — and the OBJECT family is SPLIT about it:
-    # the four retrieval legs and the recall view still SERVE an Object whose
-    # status is `outdated` (`search_engine._status_vocab_for`; cited by SHAPE, not
-    # by line — a stale pointer here read `commit_ops.py:1472` while the text lives
-    # ~1,100 lines below it, #12457 review cycle 9. The source states it:
-    # *"'outdated' IS visible — it is not in the
-    # object vocabulary, only in the POINT-terminal set"*), while the recall
-    # fold's own exclusion, ``assembly._RECALL_OBJECT_EXCLUDED_STATUSES``, is
-    # `OBJECT_TERMINAL_STATUSES | {"outdated"}` and is frozen by
-    # `tests/test_assembly_pure.py`.
-    #
-    # So this arm follows the RECALL lane, and the reason is STALENESS, not
-    # "every reader agrees": `outdated` is the legacy invalidate/stale word, and
-    # a state derived from an input carrying it is exactly the stale conclusion
-    # #11926 exists to retire (re-derivation mints a fresh claim, so nothing is
-    # lost). MEASURED red before this arm existed:
+    # `commit_ops.OBJECT_TERMINAL_STATUSES` omits `outdated` — the legacy
+    # supersede/invalidate WORD. The OBJECT family's read surfaces still SERVE
+    # an Object whose status is `outdated` (`search_engine._status_vocab_for`
+    # passes OBJECT_TERMINAL_STATUSES with `include_outdated_flag=False`), and
+    # #12855 dropped `outdated` from ``assembly._RECALL_OBJECT_EXCLUDED_STATUSES``
+    # too after the stored rows were rewritten, so this arm is now a deliberate
+    # divergence from every recall reader — kept because the reason is STALENESS,
+    # not "every reader agrees": `outdated` is the legacy invalidate/stale word,
+    # and a state derived from an input carrying it is exactly the stale
+    # conclusion #11926 exists to retire (re-derivation mints a fresh claim, so
+    # nothing is lost). MEASURED red before this arm existed:
     # `update_entity(<goal>, status='outdated')` was an accepted public write and
     # the verdict came back ``None`` — HEALTHY, not `goal-retired`.
     # ⚠️ #11824 S0 closed that WRITE (the word is refused at the door now), which

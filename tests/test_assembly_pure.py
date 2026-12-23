@@ -2329,21 +2329,21 @@ def test_resolver_excluded_statuses_stay_inside_the_recall_excluded_set():
 
     The two Object sets in this file are different by design (the resolver's
     is the Object-SEARCH boundary, ``{retracted}``;
-    ``_RECALL_OBJECT_EXCLUDED_STATUSES`` is the five-status successor-probe
-    view). Together these three assertions PIN the resolver set without
-    restating a literal: subset of the recall-excluded set (plus
-    ``retracted`` present) and each of the other four members explicitly
-    absent ⇒ exactly ``{retracted}``.
+    ``_RECALL_OBJECT_EXCLUDED_STATUSES`` is the canonical four-status
+    successor-probe view after #12855 dropped ``outdated``). Together these
+    three assertions PIN the resolver set without restating a literal: subset
+    of the recall-excluded set (plus ``retracted`` present) and each of the
+    other three members explicitly absent ⇒ exactly ``{retracted}``.
 
-    The subset direction alone is NOT the oracle for ``outdated`` — the recall
-    set CONTAINS it — so every status whose exclusion is a decision is named
+    The subset direction alone is NOT the oracle for ``outdated`` — it is in
+    neither set now — so every status whose exclusion is a decision is named
     here rather than left implied. Widening to ``superseded`` would also break
     the pinned current-state render (`test_resolver_docker_exact_and_both_halves`),
     but that is a docker-lane consequence; this pure pin is the fast one.
 
     #3302: the equality assertion at the end pins the RECALL set's own
     contents. The subset assertions above are about the RESOLVER set and are
-    blind to four of the recall set's five members (only ``retracted`` is
+    blind to three of the recall set's four members (only ``retracted`` is
     shared), so they cannot substitute for it.
     """
     from tortoise.assembly import (
@@ -2358,37 +2358,13 @@ def test_resolver_excluded_statuses_stay_inside_the_recall_excluded_set():
     assert "retracted" in _RESOLVER_UNRESOLVABLE_OBJECT_STATUSES
     for st in ("superseded", "deprecated", "archived", "outdated"):
         assert st not in _RESOLVER_UNRESOLVABLE_OBJECT_STATUSES
-    # #3302: the successor-probe set is EXACTLY the canonical OBJECT vocabulary
-    # plus its one load-bearing divergence. `outdated` is not a dead member here:
-    # a row can HOLD it (`create_entity`/`update_entity` could write it through
-    # the public MCP surface before #11824 S0, `status` is not server-managed, and
-    # stored rows are not backfilled), so an exact pin is required rather than a
-    # subset check.
-    #
-    # ⚠️ #11824 S0 CLOSED that write path (the word is now refused at the ONE
-    # lifecycle door, `tortoise/lifecycle_vocabulary.py`) and STILL LEFT THIS
-    # MEMBER IN PLACE, deliberately. The member covers STORED rows, not writers:
-    # a pre-S0 graph, a raw Cypher producer, or a JSONL replay can hold
-    # `status='outdated'`, there is no backfill (#11824 §1), and dropping the
-    # member would flip such a legacy successor from recall-excluded (NAME-ONLY)
-    # to a verified link. Removing a value from a reader before the stored
-    # population is rewritten is the inverted order this slice exists to avoid.
-    #
-    # ⛔ THIS PIN MOVES WITH THE MEMBER, AND THE MOVE IS SEQUENCED (owner
-    # decision on #12855, 2026-11-16: *rewrite the stored rows once*).
-    # `tools/rewrite_object_status.py` rewrites every stored `outdated` (and any
-    # stored `retracted`) Object status to `deprecated` through the SDK's
-    # journaled update path, and the member is dropped — with this assertion
-    # restated as the bare canonical set — once that has run on the target (its
-    # preview is the measurement: 0 rows, WHERE the target has no dual-labelled
-    # `:Point`/`:Object` row — such a row is refused by design and resolved by
-    # hand first, see `tortoise/assembly.py`). That is #12855's acceptance and S4's,
-    # not S0's; the write-door half of the precondition is already met by S0.
-    # Until the rewrite has run, asserting the WIDER set is what keeps a silent
-    # drop from shipping ahead of it — so the pin is UNCHANGED here, and it
-    # still fails if the member is dropped early.
+    # #3302 / #12855: the successor-probe set is now EXACTLY the canonical
+    # OBJECT vocabulary. #12855 dropped its former ``outdated`` member once the
+    # write door closed (#11824 S0) and the journaled stored-rows rewrite measured
+    # 0 legacy `:Object` rows on live-v4 (2026-12-23). `outdated` is NOT a legacy
+    # read word for Objects here any more; reintroducing it reds this pin.
     assert set(_RECALL_OBJECT_EXCLUDED_STATUSES) == \
-        set(OBJECT_TERMINAL_STATUSES) | {"outdated"}
+        set(OBJECT_TERMINAL_STATUSES)
 
 
 # ── #4061 R1/R2/R3: the exclusion is decided where it is applied ───────────

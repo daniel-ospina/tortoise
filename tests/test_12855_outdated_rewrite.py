@@ -1,10 +1,11 @@
 """#12855 — the stored-rows rewrite: dry-run counts, journaled durability, idempotence.
 
 The owner's decision on #12855 (2026-11-16) — *"Rewrite the stored rows once."* —
-authorises dropping `outdated` from `assembly._RECALL_OBJECT_EXCLUDED_STATUSES`,
-and the drop is safe only once no stored `:Object` carries the legacy word. This
-module measures the three properties that make
-`tools/rewrite_object_status.py` a MIGRATION rather than a tidying:
+authorised dropping `outdated` from `assembly._RECALL_OBJECT_EXCLUDED_STATUSES`;
+that drop has landed (`outdated` is no longer a member), and this module still
+measures the three properties that make
+`tools/rewrite_object_status.py` a MIGRATION rather than a tidying for any
+legacy graph that still holds the word:
 
     AC1  a PREVIEW reports the real population, split by word, and writes nothing
     AC2  the rewrite is JOURNALED — a `rebuild_all` on the scratch instance
@@ -281,9 +282,9 @@ def test_a_failed_run_leaves_a_marker_that_stops_the_zero_rows_conclusion(env):
     """A FAILED run must not hand the next preview a clean-looking "0 rows".
 
     The live write lands, the record does not, the run exits 1 — and the very
-    next preview would otherwise print the sentence that authorises dropping the
-    `assembly` member. The marker written BEFORE the first write is what makes
-    that impossible (and covers a SIGTERM, which writes nothing at all).
+    next preview would otherwise print the sentence certifying the rewrite is
+    done. The marker written BEFORE the first write is what makes that
+    impossible (and covers a SIGTERM, which writes nothing at all).
     """
     sdk, events = env
     oid = sdk._create_object("unrecorded", objectKind="test:widget")["id"]
@@ -494,7 +495,7 @@ def test_a_TORN_marker_write_keeps_the_previous_marker_intact(env, monkeypatch):
 
     `write_text` truncates first, so a kill in that window leaves an EMPTY file
     — which `_read_pending` reads as "no marker", and the next preview then
-    prints the sentence authorising the `assembly` drop. The write goes through a
+    prints the sentence certifying the rewrite is done. The write goes through a
     same-directory tmp + `os.replace`, so a torn write leaves the PREVIOUS
     complete set in place and reports failure.
 
@@ -1247,7 +1248,7 @@ def test_an_id_whose_row_was_DELETED_is_discharged_not_kept_forever(env):
 
 
 def test_a_truncated_read_cannot_print_the_zero_rows_conclusion():
-    """The `0 rows / dead weight` sentence is what authorises the SEQUENCED drop.
+    """The `0 rows / dead weight` sentence certifies the rewrite is done.
 
     It must never appear beside (or without) the truncation warning: a read that
     fell short is not a measurement of zero.
