@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-w1-12855-drop-legacy-status-1798036864-p4076038-045e56e1",
+  "_sha": "91e0198ed34c0a6626c81d8baff97238546d786a",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1-12855-drop-legacy-status.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/12855-drop-outdated-from-assembly"
+    },
+    {
+      "kind": "sha",
+      "value": "e8751143b2d295f12ff51e39c20a62748160cdc4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w1-12855-drop-legacy-status"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 571,
+  "ended_at": 1798037435,
+  "exit_code": 0,
+  "heartbeat_at": 1798037435,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w1-12855-drop-legacy-status-1798036864-p4076038-045e56e1",
+  "lease_until": 1798041635,
+  "pid": 4076038,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798036864,
+  "state": "DONE",
+  "tag": "w1-12855-drop-legacy-status",
+  "worktree": "/home/cmux/tortoise/.worktrees/w1-12855-drop-legacy-status"
+}
