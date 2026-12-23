@@ -157,8 +157,9 @@ RECORDED_OVERRIDES = {
         "that keeps it there."
     ),
     "source-map-js": (
-        "GHSA-68fv-2mgg-jv7q (source-map-js, fixed 1.2.2): all three apps "
-        "1.2.1 -> 1.2.2, so the floor is what keeps them above the fix."
+        "GHSA-68fv-2mgg-jv7q (source-map-js, fixed 1.2.2): blog-admin and "
+        "dashboard 1.2.1 -> 1.2.2, graph-viz 1.2.1 -> 1.3.0, so the floor is "
+        "what keeps them above the fix."
     ),
     "markdown-it": (
         "4 high advisories, the last fixed in 14.3.3 (GHSA-vfgh-jcmw-g37q, "
@@ -166,7 +167,7 @@ RECORDED_OVERRIDES = {
     ),
     "postcss-selector-parser": (
         "GHSA-rj75-hqrm-r3gf (postcss quadratic selector parsing, fixed 7.1.6). "
-        "Forced to a single hoisted 7.1.7, replacing tailwindcss's 6.1.4 and "
+        "Forced to a single hoisted 7.2.1, replacing tailwindcss's 6.1.4 and "
         "@tailwindcss/typography's exact 6.0.10 pin — which is what clears the "
         "moderates those two inherit from it (incl. `postcss-nested`). Verified "
         "by a real `tsc --noEmit && vite build` of blog-admin on this override; "
@@ -211,7 +212,7 @@ _SHALLOW_DEPTHS = (120, 400, 1500)
 # package -> app -> (pre-fix at PRE_FIX_REVISION, head in this tree's lock).
 # Tuples, and every copy at every depth: an override's job is usually to
 # collapse SEVERAL nested copies (`postcss-selector-parser` went from a hoisted
-# 6.0.10 plus two nested 6.1.4 copies to one 7.1.7).
+# 6.0.10 plus two nested 6.1.4 copies to one 7.2.1).
 RESOLUTIONS: dict[str, dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     "nanoid": {
         "apps/graph-viz": (("3.3.16",), ("3.3.20",)),
@@ -219,7 +220,7 @@ RESOLUTIONS: dict[str, dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
         "website/apps/dashboard": (("3.3.17",), ("3.3.20",)),
     },
     "source-map-js": {
-        "apps/graph-viz": (("1.2.1",), ("1.2.2",)),
+        "apps/graph-viz": (("1.2.1",), ("1.3.0",)),
         "website/apps/blog-admin": (("1.2.1",), ("1.2.2",)),
         "website/apps/dashboard": (("1.2.1",), ("1.2.2",)),
     },
@@ -227,7 +228,7 @@ RESOLUTIONS: dict[str, dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
         "website/apps/blog-admin": (("14.3.0",), ("14.3.3",)),
     },
     "postcss-selector-parser": {
-        "website/apps/blog-admin": (("6.0.10", "6.1.4", "6.1.4"), ("7.1.7",)),
+        "website/apps/blog-admin": (("6.0.10", "6.1.4", "6.1.4"), ("7.2.1",)),
     },
 }
 
