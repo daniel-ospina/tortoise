@@ -1907,25 +1907,18 @@ _FOCUS_PRODUCT_KIND_TIERS: dict[str, int] = {
 }
 
 
-#: Non-empty universe sentinel for the read-path hygiene check: whatever the
-#: declared code kind, a code symbol or bare noise label must never surface in a
-#: customer-facing filter option or Spine card.
-_SPINE_READ_HYGIENE_UNIVERSE: frozenset[str] = frozenset({"dev:code"})
-
-
-def _spine_label_is_code_or_noise(name: object, kind: object) -> bool:
+def _spine_label_is_code_or_noise(name: object) -> bool:
     """True when a label is a code-symbol / bare-noise shape (#17142).
 
     The admission guard (#16987) stops NEW code symbols from being minted into
-    Business Spine kinds; legacy rows minted before it still carry those kinds,
-    so read projections run the same single classifier over the label.
+    Business Spine kinds; legacy rows minted before it still carry them, so read
+    projections run the same single shape classifier over the LABEL — not through
+    the kind gate, because these filters also read kinds the admission guard
+    never classifies (`dev:software`, `core:product`, `marketing:audience`).
     """
-    from .spine_kind_hygiene import apply_spine_kind_hygiene
+    from .spine_kind_hygiene import is_code_or_noise_label
 
-    action, _kind, _reason = apply_spine_kind_hygiene(
-        name, kind, universe=_SPINE_READ_HYGIENE_UNIVERSE
-    )
-    return action != "keep"
+    return is_code_or_noise_label(name)
 
 
 def _focus_product_kind_tier(item: Mapping[str, Any]) -> int:
@@ -2034,7 +2027,7 @@ def focus_bar_options(
             )
             if node["is_terminal"] or (not include_drafts and node["is_draft"]):
                 continue
-            if _spine_label_is_code_or_noise(node["title"], node["kind"]):
+            if _spine_label_is_code_or_noise(node["title"]):
                 continue
             seen_prod.add(eid)
             product_entity_labels.add(str(node["title"]).strip().lower())
@@ -2051,6 +2044,7 @@ def focus_bar_options(
             clean_label = str(clabel).strip()
             if (
                 not clean_label
+                or _spine_label_is_code_or_noise(clean_label)
                 or clean_label.lower() in seen_tag_labels
                 or clean_label.lower() in product_entity_labels
                 or str(cid) in seen_prod
@@ -2073,7 +2067,7 @@ def focus_bar_options(
             )
             if node["is_terminal"] or (not include_drafts and node["is_draft"]):
                 continue
-            if _spine_label_is_code_or_noise(node["title"], node["kind"]):
+            if _spine_label_is_code_or_noise(node["title"]):
                 continue
             seen_seg.add(eid)
             segments.append({
@@ -2092,6 +2086,8 @@ def focus_bar_options(
                 continue
             node = _project_node(props, list(lbls or ["Subject"]), registry=registry)
             if node["is_terminal"] or (not include_drafts and node["is_draft"]):
+                continue
+            if _spine_label_is_code_or_noise(node["title"]):
                 continue
             seen_own.add(eid)
             owners.append({
@@ -8018,7 +8014,7 @@ def business_spine_projection(
             or raw_props.get("content")
             or eid
         ).strip()
-        if _spine_label_is_code_or_noise(name, raw_kind):
+        if _spine_label_is_code_or_noise(name):
             continue
         description = str(raw_props.get("description") or raw_props.get("content") or "").strip()
 

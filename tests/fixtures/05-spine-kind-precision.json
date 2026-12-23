@@ -1175,6 +1175,18 @@
       "why": "'getWorkCascade' is a multi-hump camel-case function identifier; it must not stay in Business Spine kinds."
     },
     {
+      "id": "K-93e",
+      "case": "code-symbol:camel-case-identifier",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": "HTTPRequestHandler",
+      "proposed_kind": "product-strategy:component",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "'HTTPRequestHandler' is a multi-word PascalCase identifier with an acronym run; it must not stay in Business Spine kinds."
+    },
+    {
       "id": "K-94",
       "case": "kind-echo:declared-spine-kind",
       "category": "kind_echo",

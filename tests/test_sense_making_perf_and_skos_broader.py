@@ -312,8 +312,9 @@ def test_spine_markets_segments_excludes_internal_actors_and_ranks_primary_kinds
 
 
 def test_focus_bar_and_spine_drop_code_symbol_labels(sdk_factory) -> None:
-    """#17142: legacy code symbols minted as product-strategy:component before
-    the admission hygiene guard must not surface in the Product filter or map."""
+    """#17142: legacy code symbols must not surface in the Product filter or map,
+    whatever kind they carry (the filter reads kinds the admission guard never
+    classifies, plus tag and owner options)."""
     sdk = sdk_factory()
     try:
         product = sdk.create_entity(
@@ -322,23 +323,56 @@ def test_focus_bar_and_spine_drop_code_symbol_labels(sdk_factory) -> None:
         area = sdk.create_entity(
             "object", "FalkorDB projection", objectKind="product-strategy:component"
         )["node"]["id"]
+        software = sdk.create_entity(
+            "object", "FalkorDB Graph Engine", objectKind="dev:software"
+        )["node"]["id"]
+        segment = sdk.create_entity(
+            "object", "Series A Technical Founders", objectKind="segment"
+        )["node"]["id"]
+        owner = sdk.create_entity(
+            "subject", "Platform Reliability", subjectKind="core:Team"
+        )["node"]["id"]
         leaks = [
             sdk.create_entity(
-                "object", name, objectKind="product-strategy:component"
+                "object", name, objectKind=kind
             )["node"]["id"]
-            for name in (
-                "_absorbed_point_result",
-                "BusinessModelMap",
-                "getWorkCascade",
-                "cut_commit_verdict()",
-                "entity_resolver.py",
+            for name, kind in (
+                ("_absorbed_point_result", "product-strategy:component"),
+                ("BusinessModelMap", "product-strategy:component"),
+                ("getWorkCascade", "product-strategy:component"),
+                ("cut_commit_verdict()", "product-strategy:component"),
+                ("entity_resolver.py", "dev:software"),
+                ("cut_commit_verdict()", "dev:software"),
+                ("_absorbed_point_result", "segment"),
             )
         ]
+        leak_owner = sdk.create_entity(
+            "subject", "entity_resolver.py", subjectKind="core:Team"
+        )["node"]["id"]
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (t:Tag {id:'tag_leak', name:'_absorbed_point_result'})"
+            "CREATE (k:Tag {id:'tag_real', name:'checkout'})"
+            "WITH t, k MATCH (a:Object {id:$aid}), (b:Object {id:$bid}) "
+            "MERGE (a)-[:TAGGED]->(t) MERGE (b)-[:TAGGED]->(k)",
+            params={"aid": product, "bid": area},
+        )
 
         opts = focus_bar_options(sdk)
         product_ids = {p["id"] for p in opts["products"]}
-        assert {product, area} <= product_ids
+        product_labels = {p["label"] for p in opts["products"]}
+        assert {product, area, software} <= product_ids
         assert not product_ids & set(leaks)
+        assert "_absorbed_point_result" not in product_labels
+        assert "checkout" in product_labels
+
+        segment_ids = {s["id"] for s in opts["segments"]}
+        assert segment in segment_ids
+        assert not segment_ids & set(leaks)
+
+        owner_ids = {o["id"] for o in opts["owners"]}
+        assert owner in owner_ids
+        assert leak_owner not in owner_ids
 
         spine = business_spine_projection(sdk, limit=50)
         spine_ids = {c["id"] for c in spine["items"]}

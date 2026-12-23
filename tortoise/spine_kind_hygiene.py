@@ -32,13 +32,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from itertools import pairwise
 from typing import Any
 
 __all__ = [
     "BUSINESS_SPINE_KINDS",
     "apply_spine_kind_hygiene",
     "is_business_spine_kind",
+    "is_code_or_noise_label",
 ]
 
 #: Business Spine kinds the extractor must not pollute with code symbols or
@@ -82,10 +82,14 @@ _DEV_CODE_KIND = "dev:code"
 _CODE_KIND_SPELLINGS = frozenset({_DEV_CODE_KIND, "code"})
 
 # ── code-symbol shapes ───────────────────────────────────────────────────────
-#: A single alphanumeric token with ≥2 lower→upper humps is a code identifier
-#: (`BusinessModelMap`, `assertAccountSurface`). One hump is NOT shape-decidable:
-#: genuine brand spellings (GitHub, YouTube, JavaScript, iPhone) share that shape.
+#: A single alphanumeric token with ≥2 word boundaries is a code identifier
+#: (`BusinessModelMap`, `assertAccountSurface`, `HTTPRequestHandler`). One
+#: boundary is NOT shape-decidable: genuine brand spellings (GitHub, YouTube,
+#: JavaScript, iPhone) share that shape.
 _CAMEL_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
+#: Word boundaries inside an identifier token: lower/digit→Upper, and an
+#: acronym run ending in a word (`HTTPRequestHandler` → HTTP|Request|Handler).
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _LEADING_UNDERSCORE = re.compile(r"^_[A-Za-z_][A-Za-z0-9_]*$")
 _CALL_EXPR = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\(\)$")
 _SNAKE_CASE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
@@ -219,12 +223,8 @@ def _is_domain_like(name: str) -> bool:
 def _code_symbol_reason(name: str) -> str | None:
     if _LEADING_UNDERSCORE.match(name):
         return "code_symbol_leading_underscore"
-    if _CAMEL_IDENTIFIER.match(name):
-        humps = sum(
-            1 for a, b in pairwise(name) if a.islower() and b.isupper()
-        )
-        if humps >= 2:
-            return "code_symbol_camel_case"
+    if _CAMEL_IDENTIFIER.match(name) and len(_CAMEL_BOUNDARY.findall(name)) >= 2:
+        return "code_symbol_camel_case"
     if _CALL_EXPR.match(name):
         return "code_symbol_call_expression"
     if _CODE_FILE_PATH.match(name):
@@ -241,6 +241,23 @@ def _code_symbol_reason(name: str) -> str | None:
         ):
             return "code_symbol_dotted_path"
     return None
+
+
+def is_code_or_noise_label(name: object) -> bool:
+    """True when a LABEL's shape is a code symbol or a bare-noise label (#17142).
+
+    Kind-independent on purpose: read projections filter customer-facing options
+    across kinds the admission guard never classifies (`dev:software`,
+    `core:product`, `marketing:audience`, bare `segment`), so they ask about the
+    label alone. Same single shape classifier as :func:`apply_spine_kind_hygiene`.
+    """
+    raw_name = str(name or "").strip()
+    if not raw_name:
+        return False
+    return (
+        _code_symbol_reason(raw_name) is not None
+        or _pending_drop_reason(raw_name) is not None
+    )
 
 
 def _pending_drop_reason(name: str) -> str | None:
