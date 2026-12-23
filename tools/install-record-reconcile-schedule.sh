@@ -351,14 +351,15 @@ install_preflight() {
     # A non-empty DSN is not a USABLE one: `record_dsn` (the module the verb
     # itself calls) refuses a non-Postgres scheme, whitespace, and a hostless
     # URI, so a bad value installs a job that exits 2 on every fire. Probe with
-    # the module that OWNS the rule; the value travels on stdin, never argv.
+    # the module that OWNS the rule; the value travels in the probe's own
+    # environment, never in argv.
     local dsn_probe
-    if ! dsn_probe="$(printf '%s' "$RECORD_DSN" | (
-            cd "$REPO" && "$PYTHON_BIN" -c '
-import sys
+    if ! dsn_probe="$(
+            cd "$REPO" && _RR_DSN_PROBE="$RECORD_DSN" "$PYTHON_BIN" -c '
+import os, sys
 from tortoise.record_writer import record_dsn
 try:
-    raw = sys.stdin.read()
+    raw = os.environ.get("_RR_DSN_PROBE", "")
     if record_dsn(raw) is None:
         raise ValueError("the record DSN is blank")
     if raw != raw.strip():
@@ -366,7 +367,8 @@ try:
 except Exception as exc:
     print(exc, file=sys.stderr)
     raise SystemExit(1)
-' ) 2>&1)"; then
+' 2>&1
+        )"; then
         echo "ERROR: refusing to install: the record DSN is not usable." >&2
         [ -n "$dsn_probe" ] && printf '%s\n' "$dsn_probe" | sed 's/^/       /' >&2
         return 2
@@ -620,8 +622,18 @@ status() {
         Linux)
             if { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -qF "$CRON_MARKER"; then
                 echo "installed  : cron entry present (this IS the job — read it, DSN masked):"
-                { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -F "$CRON_MARKER" -A1 \
-                    | _redact_cron_dsn
+                # Print the marker line and its schedule line, plus the next
+                # line when the schedule line's quotes are unbalanced (a legacy
+                # DSN carrying a newline splits it in two).
+                { $CRONTAB_CMD -l 2>/dev/null || true; } | awk -v m="$CRON_MARKER" '
+                    $0 == m { print; after = 1; next }
+                    after == 1 {
+                        print
+                        after = 0
+                        line = $0
+                        if (gsub(/\047/, "", line) % 2 == 1) after = 1
+                    }
+                ' | _redact_cron_dsn
             else
                 echo "installed  : NOT installed (no $CRON_MARKER in crontab)"
             fi

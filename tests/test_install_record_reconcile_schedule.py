@@ -263,6 +263,23 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert DSN not in st3.stdout and DSN not in st3.stderr, st3.stdout
     assert "<REDACTED>" in st3.stdout, st3.stdout
 
+    # A legacy install whose cron line carried a newline-bearing DSN splits
+    # across two crontab lines; `--status` must still show the job with the
+    # secret masked on BOTH lines (the first line carries no verb token).
+    sb4 = _sandbox(tmp_path / "legacy", uname="Linux")
+    sb4["crontab_store"].write_text(
+        f"{MARKER}\n"
+        f"0 * * * * cd '{sb4['repo']}' && PATH='/usr/bin:/bin' HOME='{sb4['home']}' "
+        f"TORTOISE_RECORD_DSN='{DSN}\n"
+        f"' '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
+        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb4['log']}' 2>&1\n",
+        encoding="utf-8",
+    )
+    st4 = _run(sb4, "--status")
+    assert st4.returncode == 0, (st4.stdout, st4.stderr)
+    assert DSN not in st4.stdout and DSN not in st4.stderr, st4.stdout
+    assert " -m tortoise record-reconcile " in st4.stdout, st4.stdout
+    assert "<REDACTED>" in st4.stdout, st4.stdout
 
 def test_darwin_reinstall_is_idempotent_and_uninstall_removes_the_plist(tmp_path):
     """A byte-identical re-render skips the reload; ``--uninstall`` bootouts
