@@ -258,18 +258,127 @@ def test_spine_balanced_buckets_scalar_projection_revenue_stream_and_priority(
         sdk.close()
 
 
-def test_spine_kind_priority_tie_break_on_live_projection(sdk_factory) -> None:
+def test_spine_markets_segments_excludes_internal_actors_and_ranks_primary_kinds_first(
+    sdk_factory,
+) -> None:
+    """#17142: internal roles/agents/teams/people are not market actors, and a
+    primary business kind surfaces ahead of another kind even when that other
+    entity out-scores it."""
     sdk = sdk_factory()
     try:
-        sdk.create_entity("object", "AAA Agent", objectKind="core:agent")
+        internal_ids = [
+            sdk.create_entity("object", "AAA Agent", objectKind="core:agent")["node"]["id"],
+            sdk.create_entity("object", "BBB Role", objectKind="core:role")["node"]["id"],
+            sdk.create_entity("object", "CCC Team", objectKind="core:team")["node"]["id"],
+            sdk.create_entity(
+                "object", "DDD Person", objectKind="core:naturalPerson"
+            )["node"]["id"],
+        ]
         market = sdk.create_entity(
             "object", "ZZZ Market", objectKind="product-strategy:market"
         )["node"]["id"]
+        org = sdk.create_entity(
+            "object", "AAA Organization", objectKind="core:organization"
+        )["node"]["id"]
+
+        # Give the org a much stronger grounding signal than the market.
+        goal = sdk.create_entity(
+            "object", "Org Goal", objectKind="core:goal"
+        )["node"]["id"]
+        decision = sdk.create_entity(
+            "event", "Org Decision", eventKind="decision"
+        )["node"]["id"]
+        sdk.link_entities("related", org, goal)
+        sdk.link_entities("related", org, decision)
+        proj = sdk._get_proj()
+        for i in range(3):
+            proj.g.query(
+                "MERGE (s:Source {id: $sid}) SET s.url = $url, "
+                "s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                "WITH s MATCH (n:Object {id: $nid}) MERGE (n)-[:references]->(s)",
+                params={"sid": f"src-org-{i}", "url": f"https://ex.test/{i}",
+                        "nid": org},
+            )
+
         res = business_spine_projection(sdk, limit=50)
         col = next(c for c in res["columns"] if c["id"] == "markets_segments")
         ids = [item["id"] for item in col["items"]]
-        assert market in ids
-        assert ids.index(market) == 0
+        assert market in ids and org in ids
+        assert not set(ids) & set(internal_ids)
+        # Primary business kind (market, priority 0) before organization (1).
+        assert ids.index(market) < ids.index(org)
+    finally:
+        sdk.close()
+
+
+def test_focus_bar_and_spine_drop_code_symbol_labels(sdk_factory) -> None:
+    """#17142: legacy code symbols must not surface in the Product filter or map,
+    whatever kind they carry (the filter reads kinds the admission guard never
+    classifies, plus tag and owner options)."""
+    sdk = sdk_factory()
+    try:
+        product = sdk.create_entity(
+            "object", "Real Product", objectKind="product-strategy:product"
+        )["node"]["id"]
+        area = sdk.create_entity(
+            "object", "FalkorDB projection", objectKind="product-strategy:component"
+        )["node"]["id"]
+        software = sdk.create_entity(
+            "object", "FalkorDB Graph Engine", objectKind="dev:software"
+        )["node"]["id"]
+        segment = sdk.create_entity(
+            "object", "Series A Technical Founders", objectKind="segment"
+        )["node"]["id"]
+        owner = sdk.create_entity(
+            "subject", "Platform Reliability", subjectKind="core:Team"
+        )["node"]["id"]
+        leaks = [
+            sdk.create_entity(
+                "object", name, objectKind=kind
+            )["node"]["id"]
+            for name, kind in (
+                ("_absorbed_point_result", "product-strategy:component"),
+                (":Source canonical id", "product-strategy:component"),
+                ("BusinessModelMap", "product-strategy:component"),
+                ("getWorkCascade", "product-strategy:component"),
+                ("cut_commit_verdict()", "product-strategy:component"),
+                ("entity_resolver.py", "dev:software"),
+                ("cut_commit_verdict()", "dev:software"),
+                ("_absorbed_point_result", "segment"),
+            )
+        ]
+        leak_owner = sdk.create_entity(
+            "subject", "entity_resolver.py", subjectKind="core:Team"
+        )["node"]["id"]
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (t:Tag {id:'tag_leak', name:'_absorbed_point_result'})"
+            "CREATE (k:Tag {id:'tag_real', name:'checkout'})"
+            "WITH t, k MATCH (a:Object {id:$aid}), (b:Object {id:$bid}) "
+            "MERGE (a)-[:TAGGED]->(t) MERGE (b)-[:TAGGED]->(k)",
+            params={"aid": product, "bid": area},
+        )
+
+        opts = focus_bar_options(sdk)
+        product_ids = {p["id"] for p in opts["products"]}
+        product_labels = {p["label"] for p in opts["products"]}
+        assert {product, area, software} <= product_ids
+        assert not product_ids & set(leaks)
+        assert "_absorbed_point_result" not in product_labels
+        assert "checkout" in product_labels
+
+        segment_ids = {s["id"] for s in opts["segments"]}
+        assert segment in segment_ids
+        assert not segment_ids & set(leaks)
+
+        owner_ids = {o["id"] for o in opts["owners"]}
+        assert owner in owner_ids
+        assert leak_owner not in owner_ids
+
+        spine = business_spine_projection(sdk, limit=50)
+        spine_ids = {c["id"] for c in spine["items"]}
+        assert area in spine_ids
+        assert not spine_ids & set(leaks)
     finally:
         sdk.close()
 
