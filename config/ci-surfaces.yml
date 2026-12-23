@@ -2498,6 +2498,11 @@ surfaces:
   # `tortoise/hosted_api.py`/`tortoise/mcp_server.py` (→ `api`) while the
   # counter family lives in `tortoise/monitoring.py` (→ `core`).
   - test_13173_wait_bound_outcomes.py
+  # #17072: hosted decisions-list timeout attribution, disconnect cleanup and
+  # the large-tenant ordering fixture. DUAL with `core`: the route/seam and
+  # outcome telemetry live in `tortoise/hosted_api.py` (→ `api`), while
+  # `sense_making.py` / `read_stages.py` fall through to `core`.
+  - test_17072_sense_making_decisions_timeout.py
   # #13173 step 2: optional write-surface idempotency keys on the MCP point/
   # link doors and the hosted + selfhost REST `POST /v1/points` route. Dual
   # `api` + `core`: the doors and REST handlers live in `tortoise/hosted_api.py`
@@ -4428,6 +4433,8 @@ surfaces:
   - test_16971_fts_bloat_compaction.py
   - test_16987_spine_kind_hygiene.py
   - test_16988_sense_making_projection_status.py
+  # #17072: DUAL with `api` (see the row beside test_13173_wait_bound_outcomes).
+  - test_17072_sense_making_decisions_timeout.py
   - test_16989_onboarding_website_seed.py
   - test_17013_ep_visibility_offload.py
   - test_17082_query_embed_budget.py
@@ -18352,6 +18359,11 @@ durations:
   # armed leg is `test-record-postgres`. No local seconds figure is written
   # here on purpose — `tools/ci_timing.py --refresh-durations` re-derives it.
   test_15103_update_knowledge_record_parity.py: 2.0
+  # #17072: flat DEFAULT_FAST_WEIGHT for a file this PR adds; dual-registered
+  # api + core. Hermetic embedded graph via tmp_path (no docker, no network,
+  # no model call). `tools/ci_timing.py --refresh-durations` replaces it from
+  # the first push-to-main junit sweep. No local seconds or case count quoted.
+  test_17072_sense_making_decisions_timeout.py: 2.0
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

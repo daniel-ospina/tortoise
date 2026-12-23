@@ -593,6 +593,7 @@ def _hold_mcp_dispatch_after_request(task, *, surface: str | None = None,
             outcome = _mcp_auth.abandoned_task_outcome(
                 t, result_is_failure=lambda r: _mcp_result_is_failure(
                     r, safe_failures))
+            error_class = _mcp_auth.abandoned_task_error_class(t)
             meta = _mcp_auth.wait_bound_outcome_meta(t)
             surface_name = (meta.get("surface")
                             or monitoring.WAIT_BOUND_SURFACE_MCP)
@@ -606,16 +607,20 @@ def _hold_mcp_dispatch_after_request(task, *, surface: str | None = None,
                     surface_name, outcome, tool=tool or route)
             except Exception:
                 _log.warning("mcp wait-bound outcome count failed", exc_info=True)
+            error_suffix = (f" error_class={error_class}"
+                            if error_class is not None else "")
             with contextlib.suppress(Exception):
                 _log.info(
                     "wait-bound abandoned dispatch outcome: surface=%s "
                     "outcome=%s tool=%s route=%s org_id=%s "
-                    "idempotency_fingerprint=%s",
-                    surface_name, outcome, tool, route, org, fp)
+                    "idempotency_fingerprint=%s%s",
+                    surface_name, outcome, tool, route, org, fp,
+                    error_suffix)
             try:
                 _emit_mcp_wait_bound_outcome_off_loop(
                     org, tool, outcome, idempotency_fingerprint=fp,
-                    route_path=route, method=meth)
+                    route_path=route, method=meth,
+                    error_class=error_class)
             except Exception:
                 _log.debug("mcp wait-bound outcome telemetry emit failed",
                            exc_info=True)
@@ -717,7 +722,8 @@ def _emit_mcp_wait_bound_outcome_off_loop(org_id: str, tool_name: str,
                                           outcome: str, *,
                                           idempotency_fingerprint: str = "",
                                           route_path: str = "/mcp",
-                                          method: str = "POST") -> None:
+                                          method: str = "POST",
+                                          error_class: str | None = None) -> None:
     """Schedule the shared abandoned-outcome writer OFF the event loop (#13173).
 
     Mirrors ``_emit_mcp_wait_bound_breach_off_loop``: the lazy import of
@@ -733,7 +739,7 @@ def _emit_mcp_wait_bound_outcome_off_loop(org_id: str, tool_name: str,
             from tortoise import hosted_api as _ha
             _ha._emit_wait_bound_outcome(
                 org_id, safe_route, method or "POST", outcome,
-                tool_name=safe_name or None,
+                tool_name=safe_name or None, error_class=error_class,
                 idempotency_fingerprint=idempotency_fingerprint)
         except Exception:
             _log.debug("mcp wait-bound outcome telemetry emit failed",
@@ -2170,6 +2176,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     from tortoise.read_stages import stage_view as _read_stage_view
     from tortoise.read_stages import stage_wire_view as _read_stage_wire_view
     stages_view = _read_stage_view()
+    if stages_view is not None and not stages_view.get("error_class"):
+        stages_view["error_class"] = "TimeoutError"
     wire_stages = _read_stage_wire_view()
     # #3834 F-2 / #9762: RE-READ the flag here, not only at entry. The entry
     # short-circuit only sees a refusal that already happened; a transport that
