@@ -16,6 +16,7 @@ from tortoise.ep_visibility import (
     _rebind_authenticated_ep_visibility,
     _request_ep_visibility_frame,
     _switch_graph_ep_visibility,
+    bind_request_ep_visibility,
     current_ep_visibility_scope,
     ep_visibility_scope,
     get_ep_visibility_resolver,
@@ -583,6 +584,40 @@ async def test_pre_resolved_bindings_preserve_16596_invariants():
                 {"surface": "http", "authenticated": True, "org_id": "org_ok"}
             )
             assert bound_nested == frozenset({"b"})
+
+        # Nested unrestricted bind_request_ep_visibility must NOT promote
+        # ambient restrictions into an explicit scope ceiling.
+        with (
+            _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()),
+            bind_request_ep_visibility({"surface": "http"}, pre_resolved=None),
+        ):
+            bound_after_unrestricted = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                pre_resolved=frozenset({"a"}),
+            )
+            assert bound_after_unrestricted == frozenset({"a"})
+        with _request_ep_visibility_frame(
+            {**pre_ctx, "surface": "mcp_http", "authenticated": True},
+            pre_resolved=frozenset({"a"}),
+        ), bind_request_ep_visibility(
+            {"surface": "mcp_http"}, pre_resolved=None
+        ), _switch_graph_ep_visibility(
+            {"graph_id": "graph_b", "graph_namespace": "ns_b"},
+            pre_resolved=frozenset({"b"}),
+        ) as switched_b:
+            assert switched_b == frozenset({"b"})
+
+        # Exiting ep_visibility_scope(None) after authentication narrowed the
+        # active frame must NEVER restore unrestricted pre-auth visibility.
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=None):
+            with ep_visibility_scope(None):
+                bound_closed = _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_closed"},
+                    pre_resolved=frozenset(),
+                )
+                assert bound_closed == frozenset()
+            assert current_ep_visibility_scope() == frozenset()
+            assert is_id_visible("secret", current_ep_visibility_scope()) is False
         assert current_ep_visibility_scope() is None
     finally:
         set_ep_visibility_resolver(prev)

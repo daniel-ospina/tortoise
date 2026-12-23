@@ -170,6 +170,7 @@ class _RequestVisibilityFrame:
     pre_auth_visible_ids: frozenset[str] | None
     request_context: Mapping[str, Any]
     authenticated_bound: bool = False
+    authenticated_visible_ids: frozenset[str] | None = None
 
 
 _REQUEST_VISIBILITY_FRAME: ContextVar[_RequestVisibilityFrame | None] = ContextVar(
@@ -525,7 +526,7 @@ def bind_request_ep_visibility(
     else:
         resolved = pre_resolved
     bound = _narrow_visibility(ambient, resolved)
-    with ep_visibility_scope(bound), _ep_write_scope(
+    with ep_visibility_scope(resolved), _ep_write_scope(
         _merge_request_context(_REQUEST_VISIBILITY_FRAME.get(), context) if _WRITE_HOOK else None
     ):
         yield bound
@@ -571,6 +572,7 @@ def _request_ep_visibility_frame(
                         pre_auth_visible_ids=bound,
                         request_context=base_meta,
                         authenticated_bound=initial_authed,
+                        authenticated_visible_ids=bound if initial_authed else None,
                     )
                 )
                 try:
@@ -671,21 +673,37 @@ def _rebind_authenticated_ep_visibility(
         _WRITE_CONTEXT.set(write_context)
     if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None and _WRITE_HOOK is None:
         return current_ep_visibility_scope()
-    bound = _resolve_authenticated_ep_visibility(
-        context, pre_resolved=pre_resolved
-    )
+    if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
+        resolved_val = None
+        bound = current_ep_visibility_scope()
+    else:
+        if pre_resolved is _UNSET:
+            effective_context = _merge_request_context(frame, context)
+            resolved_val = resolve_request_visible_ids(effective_context)
+        else:
+            resolved_val = pre_resolved
+        bound = _resolve_authenticated_ep_visibility(
+            context, pre_resolved=resolved_val
+        )
     _CURRENT_VISIBLE_IDS.set(bound)
     if frame is not None:
         updated_meta = {
             **frame.request_context,
             **_extract_request_metadata(context),
         }
+        prior_auth = (
+            frame.authenticated_visible_ids
+            if frame.authenticated_bound
+            else frame.outer_visible_ids
+        )
+        next_auth_visible = _narrow_visibility(prior_auth, resolved_val)
         _REQUEST_VISIBILITY_FRAME.set(
             _RequestVisibilityFrame(
                 outer_visible_ids=frame.outer_visible_ids,
                 pre_auth_visible_ids=frame.pre_auth_visible_ids,
                 request_context=updated_meta,
                 authenticated_bound=True,
+                authenticated_visible_ids=next_auth_visible,
             )
         )
     return bound
@@ -753,6 +771,7 @@ def _switch_graph_ep_visibility(
             pre_auth_visible_ids=effective,
             request_context=updated_meta,
             authenticated_bound=True,
+            authenticated_visible_ids=effective,
         )
     )
     try:
@@ -824,6 +843,14 @@ def ep_visibility_scope(visible_ids: Collection[str] | None):
     finally:
         _EXPLICIT_SCOPE_CEILING.reset(explicit_token)
         _CURRENT_VISIBLE_IDS.reset(token)
+        frame = _REQUEST_VISIBILITY_FRAME.get()
+        if frame is not None and frame.authenticated_bound:
+            _CURRENT_VISIBLE_IDS.set(
+                _narrow_visibility(
+                    _CURRENT_VISIBLE_IDS.get(),
+                    frame.authenticated_visible_ids,
+                )
+            )
 
 
 def resolve_visible_ids(
