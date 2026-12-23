@@ -602,7 +602,7 @@ class Door:
 _SCHEMA_DDL_WARMUP_RE = re.compile(
     r"^(?:"
     r"(?:CREATE|DROP)\s+(?:VECTOR\s+|FULLTEXT\s+)?(?:INDEX|CONSTRAINT)\b"
-    r"(?![^;]*\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE)\b)"
+    r"(?!.*\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE)\b)[^;]*$"
     r"|CALL\s+`?db\.idx\.[A-Za-z0-9_.]*\([^;]*\)\s*$"
     r"|MERGE\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*SET\s+\1\.v\s*=\s*true\s*$"
     r"|MATCH\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*DELETE\s+\2\s*$"
@@ -758,7 +758,7 @@ def _instrument(mp, entries: list[Door], *, measured_projection=None) -> dict:
                     "cache",
                     lane=_CACHE_WRITE_AUTHORIZED.get(),
                     in_fold=open_fold["type"],
-                    statement=" ".join(str(cypher).split())[:80],
+                    statement=" ".join(str(cypher).split()),
                 )
             )
         return orig_query(self, cypher, params=params, timeout=timeout)
@@ -1270,47 +1270,48 @@ def test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup():
     cache, orphans, warmup = _early_cache_population(entries)
     assert len(cache) == 1 and len(warmup) == 1 and orphans == []
 
-    entries.insert(
-        0,
-        Door(
-            "cache",
-            lane=None,
-            statement="CREATE (:X {id:'cache-only'})",
-        ),
+    # The real schema-ddl shapes the projection issues stay excluded, including
+    # the 94-char fulltext CALL (a stored statement must not be truncated).
+    production_shapes = (
+        "CREATE VECTOR INDEX FOR (p:Point) ON (p.embedding) "
+        "OPTIONS {dimension: 384, similarityFunction: 'cosine'}",
+        "CALL db.idx.fulltext.createNodeIndex("
+        "'Point', 'content', 'search_keys', 'quote', '_aliasText')",
+        "MERGE (m:Meta {key:$k}) SET m.v = true",
+        "MATCH (m:Meta {key:$k}) DELETE m",
+        "MATCH (n:Point {id:$id}) SET n.search_keys = $flat",
+        "MATCH (n:Point {id:$id}) SET n.quote = $flat",
     )
-    _cache, orphans, _warmup = _early_cache_population(entries)
-    assert [e.statement for _i, e in orphans] == ["CREATE (:X {id:'cache-only'})"]
+    for statement in production_shapes:
+        entries[0] = Door("cache", lane="schema-ddl", statement=statement)
+        _cache, orphans, warmup = _early_cache_population(entries)
+        assert len(warmup) == 1 and orphans == [], statement
 
-    # A schema lane does not bless a non-DDL write: the shape is checked too.
-    entries[0] = Door(
-        "cache",
-        lane="schema-ddl",
-        statement="CREATE (:X {id:'laundered-under-schema-lane'})",
-    )
-    _cache, orphans, _warmup = _early_cache_population(entries)
-    assert [e.statement for _i, e in orphans] == [
-        "CREATE (:X {id:'laundered-under-schema-lane'})"
-    ]
-
-    # A schema-lane META write keeps its own shape: the real `schema-ddl`
-    # watermark statements are excluded, but a compound statement that smuggles
-    # a data SET behind a Meta clause is not.
-    entries[0] = Door(
-        "cache",
-        lane="schema-ddl",
-        statement="MATCH (m:Meta {key:$k}) DELETE m",
-    )
-    _cache, orphans, warmup = _early_cache_population(entries)
-    assert len(warmup) == 2 and orphans == []
+    # A schema lane does not bless a data write: the shape is checked too, and
+    # a prefix or a semicolon cannot smuggle a write behind a schema clause.
     for statement in (
+        "CREATE (:X {id:'laundered-under-schema-lane'})",
         "MATCH (m:Meta {key:'x'}) MATCH (p:Point {id:$id}) SET p.quote = $flat",
         "MERGE (m:Meta {key:$k}) MATCH (p:Point {id:$id}) SET p.content = 'x'",
         "MERGE (m:Meta {key:$k}) SET m.v = true MATCH (p:Point) SET p.content = 'x'",
         "CREATE INDEX FOR (n:Point) ON (n.id) CREATE (:X {id:'behind-ddl'})",
+        "CREATE INDEX FOR (n:Point) ON (n.id); CREATE (:X {id:'x'})",
+        "CREATE INDEX FOR (n:Point) ON (n.id); "
+        "MATCH (p:Point) SET p.content = 'x'",
     ):
         entries[0] = Door("cache", lane="schema-ddl", statement=statement)
         _cache, orphans, _warmup = _early_cache_population(entries)
-        assert [e.statement for _i, e in orphans] == [statement]
+        assert [e.statement for _i, e in orphans] == [statement], statement
+
+    # A no-lane data write is an orphan even when a production schema shape maps
+    # it to warm-up: lane and shape are both required.
+    entries[0] = Door(
+        "cache",
+        lane=None,
+        statement="CREATE (:X {id:'cache-only'})",
+    )
+    _cache, orphans, _warmup = _early_cache_population(entries)
+    assert [e.statement for _i, e in orphans] == ["CREATE (:X {id:'cache-only'})"]
 
 
 def test_D3_the_instrument_attributes_only_the_measured_projection(tmp_path):
@@ -1335,8 +1336,15 @@ def test_D3_the_instrument_attributes_only_the_measured_projection(tmp_path):
             "a peer projection's writes were attributed to the measured trace: "
             f"{[(e.door, e.statement) for e in entries]}"
         )
-        measured.g.query("CREATE (m:MeasuredSdkProbe {id:'mine'})")
+        measured.g.query(
+            "CREATE (m:MeasuredSdkProbe {id:'mine', "
+            f"padding:'{'x' * 60}', tail:'KEEP_TAIL_11477'}})"
+        )
         own = [e.statement for e in entries if e.door == "cache"]
+        assert any("KEEP_TAIL_11477" in stmt for stmt in own), (
+            "the recorded statement was truncated before its tail marker: "
+            f"{[len(stmt) for stmt in own]}"
+        )
         assert any("MeasuredSdkProbe" in stmt for stmt in own), (
             "the measured projection's own write was not recorded — the scope "
             f"filter excluded the trace it was supposed to keep: {own}"

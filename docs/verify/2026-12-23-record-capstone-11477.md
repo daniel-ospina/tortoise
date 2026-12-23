@@ -7,7 +7,7 @@ No production path, ontology, SDK surface, or manifest was changed. The code cha
 | | |
 |---|---|
 | Issue | #11477 (carrier for #9567's residual items); Refs #7879 |
-| Code head measured | `6221e531b5e` (`test/11477-capstone-d3-d6-d7`) plus the following commit that adds a D6 counts `print(...)` and this doc; no measured leg changed its assertions |
+| Code head measured | `6221e531b5e` (`test/11477-capstone-d3-d6-d7`); later review commits `3bf40f44ced4` (D6 counts `print(...)` + this doc) and `a79eab1f0247` (tightened the schema-DDL shape matcher, extended the negative-control and instrument-tail assertions) did not re-run the Postgres suite; the DB-free D3 legs and `ruff` were re-run at `a79eab1f0247` |
 | Record | local throwaway Docker `pgvector/pgvector:pg16`, PostgreSQL 16.16, `127.0.0.1:39327`; databases `record` and `scratch`; repo record migrations applied by `_ensure_record_schema`; writer connected as `tortoise_record_app` |
 | Graph | SDK embedded graph (`TortoiseSDK(<tmp>/graph.db)`) |
 | Env for every command below | `TEST_RECORD_DB_URI=postgresql://record:record@127.0.0.1:39327/record`, `TEST_RECORD_SCRATCH_URI=postgresql://record:record@127.0.0.1:39327/scratch`, `TORTOISE_TEST_CARVE_OUT=1` |
@@ -38,13 +38,15 @@ without weakening the cache-only falsifier:
    `_ensure_indexes` burst is simply not attributed to the measured capture. Pinned by
    `test_D3_the_instrument_attributes_only_the_measured_projection`.
 2. **Schema-DDL warm-up attribution.** The early-cache floor (`_early_cache_population`) excludes a
-   cache statement only when **both** its declared lane is `schema-ddl` **and** its statement has an
-   exact schema-bootstrap shape (index/constraint DDL, `CALL db.idx.*`, the `:Meta` watermark
-   `MERGE`/`DELETE`, or the `_ensure_indexes` `search_keys`/`quote` flatten). A pre-record DATA
-   write — lane `None`, a non-DDL statement even under the schema lane, or a compound statement
-   that smuggles a data `SET` behind a schema clause — remains an orphan and reds the leg. Pinned by
-   `test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup`. The census prints
-   `cache-schema-ddl-warmup=…`.
+   cache statement only when **both** its declared lane is `schema-ddl` **and** its full normalized
+   statement (not truncated) matches an exact schema-bootstrap shape (index/constraint DDL,
+   `CALL db.idx.*`, the `:Meta` watermark `MERGE`/`DELETE`, or the `_ensure_indexes`
+   `search_keys`/`quote` flatten). A pre-record DATA write — lane `None`, a non-DDL statement even
+   under the schema lane, a compound or semicolon-separated statement that smuggles a data write
+   behind a schema clause, or a write past the 80th character — remains an orphan and reds the leg.
+   Pinned by `test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup` and the
+   tail-marker assertion in `test_D3_the_instrument_attributes_only_the_measured_projection`. The
+   census prints `cache-schema-ddl-warmup=…`.
 
 ### 1.1 Baseline D3 run
 
