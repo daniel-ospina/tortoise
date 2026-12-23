@@ -222,13 +222,14 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     # The install echo and `--status` (which reads the job back from the
     # crontab) must mask the record DSN the schedule line carries.
     assert DSN not in res.stdout and DSN not in res.stderr, res.stdout
+    assert "TORTOISE_RECORD_DSN='<REDACTED>'" in res.stdout, res.stdout
     assert DSN not in res2.stdout and DSN not in res2.stderr, res2.stdout
     st = _run(sb, "--status")
     assert st.returncode == 0, (st.stdout, st.stderr)
     assert " -m tortoise record-reconcile " in st.stdout, st.stdout
     assert "/usr/bin/true" in st.stdout, st.stdout
     assert DSN not in st.stdout and DSN not in st.stderr, st.stdout
-    assert "<REDACTED>" in st.stdout, st.stdout
+    assert "TORTOISE_RECORD_DSN='<REDACTED>'" in st.stdout, st.stdout
 
     # `_cron_word` escapes an embedded `'` in the interpreter path as `'\''`;
     # the mask must cover that shape too (it is rendered, then read back).
@@ -247,21 +248,34 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert DSN not in st2.stdout and DSN not in st2.stderr, st2.stdout
     assert "<REDACTED>" in st2.stdout, st2.stdout
 
-    # An operator-controlled path containing the scheduled verb token must not
-    # hide the assignment from the mask (or re-emit it).
-    sb3 = _sandbox(tmp_path / "tok", uname="Linux")
-    tok_repo = tmp_path / "tok" / "evil -m tortoise record-reconcile repo"
-    (tok_repo / "tortoise").mkdir(parents=True)
-    (tok_repo / "tortoise" / "__main__.py").write_text("# stub\n", encoding="utf-8")
-    (tok_repo / "tortoise" / "record_reconcile.py").write_text("# stub\n", encoding="utf-8")
-    sb3["env"]["TORTOISE_REPO"] = str(tok_repo)
-    res4 = _run(sb3)
-    assert res4.returncode == 0, (res4.stdout, res4.stderr)
-    assert DSN not in res4.stdout and DSN not in res4.stderr, res4.stdout
-    st3 = _run(sb3, "--status")
-    assert st3.returncode == 0, (st3.stdout, st3.stderr)
-    assert DSN not in st3.stdout and DSN not in st3.stderr, st3.stdout
-    assert "<REDACTED>" in st3.stdout, st3.stdout
+    # An operator-controlled value containing the assignment token must not
+    # hide the real assignment from the mask (or re-emit it) — whether the
+    # token sits before the DSN (REPO) or after it (--db / interpreter).
+    tok_cases = [
+        ("repo", "TORTOISE_REPO", lambda p: str(p / "evil -m tortoise record-reconcile repo")),
+        ("db", "RECORD_RECONCILE_DB", lambda p: "docker://h TORTOISE_RECORD_DSN='x'"),
+        ("py", "PYTHON_BIN", lambda p: str(p / "TORTOISE_RECORD_DSN='p'") + "/py"),
+    ]
+    for name, key, value in tok_cases:
+        sb3 = _sandbox(tmp_path / "tok" / name, uname="Linux")
+        base = tmp_path / "tok" / name
+        repo_dir = base / "evil -m tortoise record-reconcile repo"
+        if key == "TORTOISE_REPO":
+            (repo_dir / "tortoise").mkdir(parents=True)
+            (repo_dir / "tortoise" / "__main__.py").write_text("# stub\n", encoding="utf-8")
+            (repo_dir / "tortoise" / "record_reconcile.py").write_text("# stub\n", encoding="utf-8")
+        if key == "PYTHON_BIN":
+            py_dir = base / "TORTOISE_RECORD_DSN='p'"
+            py_dir.mkdir(parents=True)
+            _write_stub(py_dir, "py", "#!/usr/bin/env bash\nexit 0\n")
+        sb3["env"][key] = value(base)
+        res4 = _run(sb3)
+        assert res4.returncode == 0, (name, res4.stdout, res4.stderr)
+        assert DSN not in res4.stdout and DSN not in res4.stderr, (name, res4.stdout)
+        st3 = _run(sb3, "--status")
+        assert st3.returncode == 0, (name, st3.stdout, st3.stderr)
+        assert DSN not in st3.stdout and DSN not in st3.stderr, (name, st3.stdout)
+        assert "<REDACTED>" in st3.stdout, (name, st3.stdout)
 
     # A legacy install whose cron line carried a newline-bearing DSN splits
     # across two crontab lines; `--status` must still show the job with the
