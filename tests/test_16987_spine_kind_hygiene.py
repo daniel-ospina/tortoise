@@ -225,6 +225,8 @@ class TestSpineKindHygieneGuard:
             ("YouTube", "product-strategy:product"),
             ("JavaScript", "product-strategy:component"),
             ("iPhone", "product-strategy:product"),
+            ("GoogleAnalytics", "product-strategy:component"),
+            ("v2Onboarding", "product-strategy:feature"),
         ],
     )
     def test_genuine_business_entities_kept_with_100_percent_recall(self, name, kind):

@@ -1511,12 +1511,7 @@ GROUNDING_STAGES: tuple[str, ...] = (
 # Source pseudo-count weights for untiered operational sources (tiered T0-T4
 # sources flow through `source_credibility.aggregate_prior` directly).
 _GROUNDING_UNTIERED_SOURCE_PC = 1.0   # matches T3 baseline evidence
-# A distinct agentSession is a legitimate independent corroborating source (#17142):
-# intra-session repetition is already collapsed to ONE source by canonical dedup,
-# so this weight governs cross-session corroboration only. 0.6 keeps a single
-# session below the emerging threshold (0.205) while multi-session corroboration
-# with cross-spine links can still reach established.
-_GROUNDING_SESSION_SOURCE_PC = 0.6
+_GROUNDING_SESSION_SOURCE_PC = 0.25   # ephemeral chat/agentSession transcript
 _GROUNDING_SOURCE_HALF_SAT = 2.0
 _GROUNDING_DIVERSITY_HALF_SAT = 2.5
 _GROUNDING_SOURCE_WEIGHT = 0.60
