@@ -602,10 +602,11 @@ class Door:
 _SCHEMA_DDL_WARMUP_RE = re.compile(
     r"^(?:"
     r"(?:CREATE|DROP)\s+(?:VECTOR\s+|FULLTEXT\s+)?(?:INDEX|CONSTRAINT)\b"
-    r"|CALL\s+`?db\.idx\.[A-Za-z0-9_.]*"
-    r"|MERGE\s*\(\s*[A-Za-z_]\w*\s*:\s*Meta\b"
-    r"|MATCH\s*\([^)]*:\s*Meta\b.*\bSET\b"
-    r"|MATCH\s*\([^)]*:\s*Point\b.*\bSET\s+[A-Za-z_]\w*\.(?:search_keys|quote)\s*="
+    r"(?![^;]*\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE)\b)"
+    r"|CALL\s+`?db\.idx\.[A-Za-z0-9_.]*\([^;]*\)\s*$"
+    r"|MERGE\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*SET\s+\1\.v\s*=\s*true\s*$"
+    r"|MATCH\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*DELETE\s+\2\s*$"
+    r"|MATCH\s*\(\s*([A-Za-z_]\w*)\s*:\s*Point\s*\{[^}]*\}\)\s*SET\s+\3\.(?:search_keys|quote)\s*=\s*\$[A-Za-z_]\w*\s*$"
     r")",
     re.I | re.S,
 )
@@ -1290,6 +1291,26 @@ def test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup():
     assert [e.statement for _i, e in orphans] == [
         "CREATE (:X {id:'laundered-under-schema-lane'})"
     ]
+
+    # A schema-lane META write keeps its own shape: the real `schema-ddl`
+    # watermark statements are excluded, but a compound statement that smuggles
+    # a data SET behind a Meta clause is not.
+    entries[0] = Door(
+        "cache",
+        lane="schema-ddl",
+        statement="MATCH (m:Meta {key:$k}) DELETE m",
+    )
+    _cache, orphans, warmup = _early_cache_population(entries)
+    assert len(warmup) == 2 and orphans == []
+    for statement in (
+        "MATCH (m:Meta {key:'x'}) MATCH (p:Point {id:$id}) SET p.quote = $flat",
+        "MERGE (m:Meta {key:$k}) MATCH (p:Point {id:$id}) SET p.content = 'x'",
+        "MERGE (m:Meta {key:$k}) SET m.v = true MATCH (p:Point) SET p.content = 'x'",
+        "CREATE INDEX FOR (n:Point) ON (n.id) CREATE (:X {id:'behind-ddl'})",
+    ):
+        entries[0] = Door("cache", lane="schema-ddl", statement=statement)
+        _cache, orphans, _warmup = _early_cache_population(entries)
+        assert [e.statement for _i, e in orphans] == [statement]
 
 
 def test_D3_the_instrument_attributes_only_the_measured_projection(tmp_path):

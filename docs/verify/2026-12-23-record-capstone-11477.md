@@ -7,7 +7,7 @@ No production path, ontology, SDK surface, or manifest was changed. The code cha
 | | |
 |---|---|
 | Issue | #11477 (carrier for #9567's residual items); Refs #7879 |
-| Code head measured | `6221e531b5e` (`test/11477-capstone-d3-d6-d7`) plus the test-print commit that follows it for this doc; the test bodies are unchanged by that print |
+| Code head measured | `6221e531b5e` (`test/11477-capstone-d3-d6-d7`) plus the following commit that adds a D6 counts `print(...)` and this doc; no measured leg changed its assertions |
 | Record | local throwaway Docker `pgvector/pgvector:pg16`, PostgreSQL 16.16, `127.0.0.1:39327`; databases `record` and `scratch`; repo record migrations applied by `_ensure_record_schema`; writer connected as `tortoise_record_app` |
 | Graph | SDK embedded graph (`TortoiseSDK(<tmp>/graph.db)`) |
 | Env for every command below | `TEST_RECORD_DB_URI=postgresql://record:record@127.0.0.1:39327/record`, `TEST_RECORD_SCRATCH_URI=postgresql://record:record@127.0.0.1:39327/scratch`, `TORTOISE_TEST_CARVE_OUT=1` |
@@ -38,10 +38,11 @@ without weakening the cache-only falsifier:
    `_ensure_indexes` burst is simply not attributed to the measured capture. Pinned by
    `test_D3_the_instrument_attributes_only_the_measured_projection`.
 2. **Schema-DDL warm-up attribution.** The early-cache floor (`_early_cache_population`) excludes a
-   cache statement only when **both** its declared lane is `schema-ddl` **and** its statement has a
-   schema-bootstrap shape (index/constraint DDL, `CALL db.idx.*`, `:Meta` watermark, or the
-   `_ensure_indexes` `search_keys`/`quote` flatten). A pre-record DATA write — lane `None`, or a
-   non-DDL statement even under the schema lane — remains an orphan and reds the leg. Pinned by
+   cache statement only when **both** its declared lane is `schema-ddl` **and** its statement has an
+   exact schema-bootstrap shape (index/constraint DDL, `CALL db.idx.*`, the `:Meta` watermark
+   `MERGE`/`DELETE`, or the `_ensure_indexes` `search_keys`/`quote` flatten). A pre-record DATA
+   write — lane `None`, a non-DDL statement even under the schema lane, or a compound statement
+   that smuggles a data `SET` behind a schema clause — remains an orphan and reds the leg. Pinned by
    `test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup`. The census prints
    `cache-schema-ddl-warmup=…`.
 
@@ -103,9 +104,9 @@ against the tenant's own `public.relation` counts captured **before** the fixtur
 | structural | `ownedBy`, `hasPart`, `dependsOn`, `wasDerivedFrom` |
 | `references` | `references` |
 
-The fixture captures a session, registers a source, creates two subject/object/event endpoints
-(plus a third point for the NAND pair), and emits every named family through the production SDK
-doors with the record armed. Measured same-run counts:
+The fixture captures a session, registers a source, creates three points plus one subject, one
+object and one event (the third point is the NAND pair's source), and emits every named family
+through the production SDK doors with the record armed. Measured same-run counts:
 
 ```console
 $ … pytest tests/test_9567_record_capstone.py -q -k test_D6_all_four -s -p no:randomly
