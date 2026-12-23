@@ -245,7 +245,7 @@ class TestLinkEntitiesAnswersTheTwoDoorsItAbsorbs:
         A per-target loop would create N separate operators — a different graph, not a
         smaller one. So the assertion is on the writer: ONE call, carrying the LIST.
 
-        ⛔ `hasPart` is a MEANING (`SEMANTICS_MECHANISMS` -> `IMPL`), so the mechanism
+        ⛔ `hasPart` is a MEANING (`SEMANTICS_MECHANISMS` -> `coherence`), so the mechanism
         travels as `op_type` and the meaning as `semantics=` (#11609 P7 review, P1).
         """
         _sdk, calls = served("_create_operator", {"operator": 1})

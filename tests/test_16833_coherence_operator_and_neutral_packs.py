@@ -457,7 +457,7 @@ def test_apply_relation_edges_operator_idempotence_and_jsonl_reuse(sdk_factory, 
                     "label": "serves",
                     "direction": "->",
                     "status": "live",
-                    "operator": {"inputs": [a, b]},
+                    "operator": {"op_type": "coherence", "inputs": [a, b]},
                 },
             }) + "\n",
             encoding="utf-8",
@@ -652,7 +652,7 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
                     "label": "serves",
                     "direction": "->",
                     "status": "live",
-                    "operator": {"inputs": [prov, cons]},
+                    "operator": {"op_type": "coherence", "inputs": [prov, cons]},
                 },
             }) + "\n"
             + json.dumps({"type": "PointInvalidated", "id": first_op_id}) + "\n",
@@ -845,7 +845,7 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
             "label": "serves",
             "direction": "->",
             "status": "live",
-            "operator": {"inputs": [prov, cons]},
+            "operator": {"op_type": "coherence", "inputs": [prov, cons]},
         }
         for reemit_pt in (dict(base_pt), {**base_pt, "outdated": None}):
             ev_log.write_text(
@@ -974,7 +974,7 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
             "label": "serves",
             "direction": "->",
             "status": "live",
-            "operator": {"inputs": [j_prov, j_cons]},
+            "operator": {"op_type": "coherence", "inputs": [j_prov, j_cons]},
         }
         for clear_ev in (
             {"type": "PointRevised", "id": partial_id, "op_type": None},
@@ -1223,3 +1223,183 @@ def test_template_manifest_and_census_coherence_alignment():
     for row in serves_rows:
         assert row["write_path"] == "operator", row
         assert row["written"] == "mediated", row
+
+
+def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, tmp_path, monkeypatch):
+    """Codex R11-F1, R11-F2 & R11-F3: pinned serves direction, canonical operator descriptor, capture operator_ids."""
+    import json
+    from unittest.mock import patch
+
+    from tortoise import mcp_server as ms
+    from tortoise.relation_write import apply_relation_edges
+
+    # R11-F1: serves pins direction='->' across SDK and MCP operator dispatch
+    sdk = sdk_factory()
+    try:
+        prov = sdk._create_object("Dir Prov", "product-strategy:component")["id"]
+        cons = sdk._create_object("Dir Cons", "product-strategy:component")["id"]
+        for bad_dir in ("<-", "<->", "-", "bidirectional"):
+            with pytest.raises(ValueError, match="pins direction to '->'"):
+                sdk.link_entities("serves", prov, cons, direction=bad_dir)
+        for bad_dir in ("<-", "<->", "-"):
+            with pytest.raises(ValueError, match="pins direction to '->'"):
+                sdk._create_operator("coherence", prov, [cons], semantics="serves", direction=bad_dir)
+        with patch.object(ms, "_get_org_sdk", return_value=sdk):
+            for bad_dir in ("<-", "<->", "-"):
+                list_res = ms.tortoise_link_entities("serves", prov, [cons], direction=bad_dir)
+                assert isinstance(list_res, dict) and "error" in list_res, (bad_dir, list_res)
+                op_res = ms.tortoise_link_entities("serves", prov, cons, operator=True, direction=bad_dir)
+                assert isinstance(op_res, dict) and "error" in op_res, (bad_dir, op_res)
+
+        ok_res = sdk.link_entities("serves", prov, cons, direction="unidirectional")
+        assert (
+            ok_res.get("is_operator") is True
+            and ok_res.get("direction") == "->"
+            and ok_res.get("direction_basis") == "explicit"
+        ), ok_res
+    finally:
+        sdk.close()
+
+    # R11-F2: canonical _operator_descriptor rules on JSONL deduplication
+    ev_log = tmp_path / "r11_descriptor.jsonl"
+    rec_sdk = TortoiseSDK(db_path=str(tmp_path / "r11_desc.db"), event_log_path=str(ev_log))
+    try:
+        a = rec_sdk._create_object("Desc A", "product-strategy:component")["id"]
+        b = rec_sdk._create_object("Desc B", "product-strategy:component")["id"]
+        idx = {
+            "Desc A": [(a, "product-strategy:component")],
+            "Desc B": [(b, "product-strategy:component")],
+        }
+        monkeypatch.setattr(rec_sdk, "_has_unprojected_jsonl_writes", lambda: True)
+
+        # Flat PointPromoted must NOT synthesize edges or fake written=1
+        ev_log.write_text(
+            json.dumps({
+                "type": "PointPromoted",
+                "point": {
+                    "id": "op-flat-pt-promo",
+                    "is_operator": True,
+                    "op_type": "coherence",
+                    "label": "serves",
+                    "direction": "->",
+                    "status": "live",
+                    "inputs": [a, b],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+        assert rec_sdk._find_live_binary_operator(
+            "coherence", a, b, label="serves", direction="->", semantics="serves"
+        ) is None
+        receipt_new = apply_relation_edges(
+            rec_sdk, [{"src": "Desc A", "dst": "Desc B", "predicate": "serves"}], idx
+        )
+        assert receipt_new["written"] == 1
+        assert receipt_new["edges"][0]["operator_id"] != "op-flat-pt-promo"
+        assert receipt_new["edges"][0]["created"] is True
+
+        # Retry reusing real live operator reports created=False (R11-F3)
+        receipt_reuse = apply_relation_edges(
+            rec_sdk, [{"src": "Desc A", "dst": "Desc B", "predicate": "serves"}], idx
+        )
+        assert receipt_reuse["edges"][0]["operator_id"] == receipt_new["edges"][0]["operator_id"]
+        assert receipt_reuse["edges"][0]["created"] is False
+
+        # Empty cache tests for incomplete OperatorAdded and OperatorPromoted(operator=None) vs flat OperatorPromoted
+        a2 = rec_sdk._create_object("Desc A2", "product-strategy:component")["id"]
+        b2 = rec_sdk._create_object("Desc B2", "product-strategy:component")["id"]
+        ev_log.write_text(
+            json.dumps({
+                "type": "OperatorAdded",
+                "point": {
+                    "id": "op-missing-desc-type",
+                    "is_operator": True,
+                    "op_type": "coherence",
+                    "label": "serves",
+                    "direction": "->",
+                    "status": "live",
+                    "operator": {"inputs": [a2, b2]},
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+        assert rec_sdk._find_live_binary_operator(
+            "coherence", a2, b2, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        ev_log.write_text(
+            json.dumps({
+                "type": "OperatorPromoted",
+                "point": {
+                    "id": "op-promo-null-key",
+                    "is_operator": True,
+                    "op_type": "coherence",
+                    "label": "serves",
+                    "direction": "->",
+                    "status": "live",
+                    "operator": None,
+                    "inputs": [a2, b2],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+        assert rec_sdk._find_live_binary_operator(
+            "coherence", a2, b2, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        ev_log.write_text(
+            json.dumps({
+                "type": "OperatorPromoted",
+                "point": {
+                    "id": "op-promo-flat-synth",
+                    "is_operator": True,
+                    "op_type": "coherence",
+                    "label": "serves",
+                    "direction": "->",
+                    "status": "live",
+                    "inputs": [a2, b2],
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+        assert rec_sdk._find_live_binary_operator(
+            "coherence", a2, b2, label="serves", direction="->", semantics="serves"
+        ) == "op-promo-flat-synth"
+    finally:
+        rec_sdk.close()
+
+    # R11-F3: capture assembly appends newly minted serves operator_id once and ignores reused operators
+    cap_sdk = sdk_factory()
+    try:
+        cap_out = {
+            "payload": {
+                "entities": [
+                    {"name": "Cap Prov", "kind": "product-strategy:component"},
+                    {"name": "Cap Cons", "kind": "product-strategy:component"},
+                ],
+                "points": [],
+                "events": [],
+                "operators": [],
+            },
+            "relations": [{"src": "Cap Prov", "dst": "Cap Cons", "predicate": "serves"}],
+            "errors": [],
+            "warnings": [],
+            "stats": {},
+        }
+        conv = [{"role": "user", "content": "Cap Prov serves Cap Cons"}]
+        with patch("tortoise.extractor_v2.extract_session_v2", return_value=cap_out):
+            _pts1, meta1 = cap_sdk._extract_session_v2(
+                conv, "sess-r11-1", "2026-12-23T00:00:00Z", model_override=object()
+            )
+            _pts2, meta2 = cap_sdk._extract_session_v2(
+                conv, "sess-r11-2", "2026-12-23T00:01:00Z", model_override=object()
+            )
+        rw1 = meta1["relation_write"]["edges"][0]
+        assert rw1["created"] is True
+        assert rw1["operator_id"] in meta1["operator_ids"], meta1
+        rw2 = meta2["relation_write"]["edges"][0]
+        assert rw2["operator_id"] == rw1["operator_id"]
+        assert rw2["created"] is False
+        assert meta2["operator_ids"] == [], meta2
+    finally:
+        cap_sdk.close()

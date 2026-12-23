@@ -29963,6 +29963,19 @@ class TortoiseSDK:
                 relation_write = apply_relation_edges(
                     self, out.get("relations") or [], entity_index,
                     warn=warnings.append)
+                for _rw_edge in (relation_write.get("edges") or []):
+                    if (
+                        isinstance(_rw_edge, dict)
+                        and _rw_edge.get("write_path") == "operator"
+                        and _rw_edge.get("created") is True
+                    ):
+                        _rw_op_id = _rw_edge.get("operator_id")
+                        if (
+                            isinstance(_rw_op_id, str)
+                            and _rw_op_id
+                            and _rw_op_id not in operator_ids
+                        ):
+                            operator_ids.append(_rw_op_id)
             except Exception as exc:  # pragma: no cover - defensive outer bound
                 _logger.warning("relation write leg failed: %s", exc,
                                 exc_info=True)
@@ -31135,6 +31148,18 @@ class TortoiseSDK:
                     f"from the relation' — or use a structural relation if a "
                     f"plain edge is what you actually want."
                 )
+            if meaning == "serves" and direction is not None:
+                _serves_dir = (
+                    canonical_direction(direction)
+                    if direction in ACCEPTED_DIRECTION_VALUES
+                    else None
+                )
+                if _serves_dir != "->":
+                    raise ValueError(
+                        f"link_entities: relation {rel!r} pins direction to '->' "
+                        f"(provider -> consumer, ONTOLOGY §8), got direction={direction!r}. "
+                        "Drop `direction` or pass `direction='->'`."
+                    )
 
             return _dispatch(
                 "create_operator",
@@ -38370,6 +38395,19 @@ class TortoiseSDK:
                         "drop canonical 'serves' identity and defeat inverse-relation "
                         "suppression (dependsOn). Drop `label` or pass `label='serves'`."
                     )
+            if direction is not None and direction != "bidirectional":
+                _serves_dir = (
+                    canonical_direction(direction)
+                    if direction in ACCEPTED_DIRECTION_VALUES
+                    else None
+                )
+                if _serves_dir != "->":
+                    raise ValueError(
+                        f"create_operator: semantics='serves' pins direction to '->' "
+                        f"(provider -> consumer, ONTOLOGY §8), got direction={direction!r}. "
+                        "Drop `direction` or pass `direction='->'`."
+                    )
+                direction = "->"
             label = "serves"
         # #1934 (epic #1891 slice 3): relation-level write validation —
         # warn-not-block (governance D1/D2). An undeclared domain label is
@@ -48534,7 +48572,8 @@ class TortoiseSDK:
     ) -> str | None:
         """Return the lowest-id non-terminal binary operator matching this exact write.
 
-        Checks FalkorDB first, then Postgres record-only rows, then unprojected
+        Checks Postgres first when a Postgres record scope is armed
+        (authoritative), otherwise FalkorDB reconciled against unprojected
         JSONL truth-store writes so repeated ``apply_relation_edges`` calls on
         ``RELATION_OPERATOR`` reuse the same operator instead of minting a fresh
         ULID on every retry. Terminal operators (including legacy
@@ -48655,6 +48694,11 @@ class TortoiseSDK:
         import json as _json
 
         from .projection import _writable_id
+        from .record_projection import (
+            _OPERATOR_REL_TYPES,
+            _operator_descriptor,
+            _writable_epistemic_id,
+        )
 
         point_state: dict[str, dict[str, Any]] = {}
         live_cached: set[str] = set(cached_ids)
@@ -48686,14 +48730,26 @@ class TortoiseSDK:
                     for k in _op_fields:
                         if pt.get(k) is not None:
                             cur[k] = pt[k]
-                    op_meta = pt.get("operator")
-                    raw_inputs = (
-                        op_meta.get("inputs")
-                        if isinstance(op_meta, dict)
-                        else pt.get("inputs")
-                    )
-                    if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
-                        cur["inputs"] = [str(x) for x in raw_inputs]
+                    descriptor = _operator_descriptor(etype, pt)
+                    if descriptor is not None:
+                        try:
+                            desc_rel_type = _OPERATOR_REL_TYPES.get(descriptor.get("op_type"))
+                        except TypeError:
+                            desc_rel_type = None
+                        if desc_rel_type is not None:
+                            raw_inputs = descriptor.get("inputs")
+                            members = (
+                                list(enumerate(raw_inputs))
+                                if isinstance(raw_inputs, (list, tuple))
+                                else []
+                            )
+                            if members:
+                                slot_edges = cur.setdefault("rel_edges", {}).setdefault(
+                                    desc_rel_type, set()
+                                )
+                                for _idx, _src in members:
+                                    if isinstance(_src, str) and _writable_epistemic_id(_src):
+                                        slot_edges.add((_idx, _src))
                 elif etype == "OperatorPromoted":
                     # Match FalkorProjection.apply (projection/__init__.py:15243-15252):
                     # fall through to the envelope id when the snapshot lacks a
@@ -48758,7 +48814,7 @@ class TortoiseSDK:
                             if k in ev["state"]:
                                 cur[k] = ev["state"][k]
 
-        wanted_inputs = [str(source_id), str(target_id)]
+        wanted_edges = {(0, str(source_id)), (1, str(target_id))}
         live_matches: set[str] = set()
         for cid in live_cached:
             state = point_state.get(cid)
@@ -48779,18 +48835,19 @@ class TortoiseSDK:
                     state["label"] != label if label is not None else state["label"] is not None
                 ):
                     continue
-                if state.get("inputs") and state["inputs"] != wanted_inputs:
+                cached_edges = (state.get("rel_edges") or {}).get(edge_rel)
+                if cached_edges and not (cached_edges <= wanted_edges):
                     continue
             live_matches.add(cid)
 
         for pid, st in point_state.items():
             if pid in live_cached:
                 continue
-            if "is_operator" in st and not st["is_operator"]:
+            if st.get("is_operator") is not True:
                 continue
             if st.get("op_type") != op_type:
                 continue
-            if st.get("inputs") != wanted_inputs:
+            if (st.get("rel_edges") or {}).get(edge_rel) != wanted_edges:
                 continue
             if st.get("direction") not in allowed_dirs:
                 continue

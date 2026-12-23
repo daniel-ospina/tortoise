@@ -2266,6 +2266,7 @@ def apply_relation_edges(
         _folded_meaning_drops(drops, edge, why)
 
     for edge in plan:
+        op_created = False
         try:
             if (edge.qualifier is not None
                     and edge.predicate not in RELATION_QUALIFIER_REQUIRED):
@@ -2289,12 +2290,14 @@ def apply_relation_edges(
                 )
                 if existing_op_id:
                     result = {"id": existing_op_id, "created": False, "deduped": True}
+                    op_created = False
                 else:
                     result = sdk._create_operator(
                         edge.predicate, edge.src_id, [edge.dst_id],
                         label=edge.label,
                         direction=eff_dir,
                         semantics=edge.meaning)
+                    op_created = bool(isinstance(result, dict) and result.get("id"))
             elif edge.write_path == RELATION_DIRECT:
                 # ``direction`` is passed ONLY on this arm: ``link_entities``
                 # refuses a parameter the reached writer does not honour, and
@@ -2416,6 +2419,7 @@ def apply_relation_edges(
         }
         if edge.write_path == RELATION_OPERATOR and isinstance(result, dict):
             written_row["operator_id"] = result.get("id")
+            written_row["created"] = op_created
         written.append(written_row)
     by_path: dict[str, int] = {}
     for row in written:

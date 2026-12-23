@@ -3964,8 +3964,8 @@ class PackRegistry:
                             f"toKind, description)"
                         )
                 mechanism = tpl.get("mechanism")
-                # IMPL|NAND — the pair this check hardcodes and
-                # `relations[].mechanism` hardcodes. `MITIGATES` is RETIRED
+                # IMPL|NAND|coherence — the closed mechanism set this check and
+                # `relations[].mechanism` enforce. `MITIGATES` is RETIRED
                 # (ONTOLOGY v3.17, #4937, the F1 ruling on #2552) and
                 # `sdk.create_operator` refuses it, so accepting it here would
                 # advertise, on the author-facing template, an edge the engine

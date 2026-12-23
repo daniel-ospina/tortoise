@@ -1395,6 +1395,8 @@ def test_relation_link_serves_and_pack_coherence_operators(sense_making_client, 
         {"from_id": p1, "to_id": c1, "predicate": "serves", "operator": False},
         {"from_id": p1, "to_id": c1, "predicate": "serves", "label": "providesPlatform"},
         {"from_id": p1, "to_id": c1, "predicate": "serves", "confidence": 0.8},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": "<-"},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": "<->"},
         {"from_id": t1, "to_id": d1, "predicate": "gatedBy", "operator": False},
         {"from_id": t1, "to_id": d1, "predicate": "gatedBy", "confidence": 0.5},
     ):

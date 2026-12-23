@@ -1681,6 +1681,14 @@ async def post_relations_link(
                     status_code=422,
                     detail=f"Relation 'serves' requires label 'serves' (or omitted), got {req.label!r}.",
                 )
+        if pred == "serves" and req.direction is not None and resolved_direction not in ("->", "unidirectional"):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Relation 'serves' pins direction to '->' (provider -> consumer), "
+                    f"got {req.direction!r}."
+                ),
+            )
     elif is_structural and not req.operator:
         if req.label is not None or req.confidence is not None or req.weight is not None:
             raise HTTPException(
