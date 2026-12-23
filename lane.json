@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-12101-derive-8290-pivot.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/12101-derive-8290-census"
+    },
+    {
+      "kind": "sha",
+      "value": "cd8deb26b4c2acf076f6b0062172907f65c40e30"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-12101-derive-8290-pivot"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 445,
+  "ended_at": 1798000411,
+  "exit_code": 0,
+  "heartbeat_at": 1798000411,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-p1-impl-12101-derive-8290-pivot-1797999966-p1412903-9fe45917",
+  "lease_until": 1798004611,
+  "pid": 1412903,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797999966,
+  "state": "DONE",
+  "tag": "p1-impl-12101-derive-8290-pivot",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-12101-derive-8290-pivot"
+}
