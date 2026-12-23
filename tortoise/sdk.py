@@ -18868,13 +18868,15 @@ class TortoiseSDK:
             conn_factory=conn_factory,
         )
 
-    def _lookup_record_topic_concepts(self, tags: list) -> dict[str, Any]:
-        """Resolve existing topic Concepts in the authoritative record (Postgres or JSONL).
+    def _lookup_record_topic_concepts(self, tags: list) -> tuple[dict[str, Any], set[str]]:
+        """Resolve existing topic Concepts and occupied slugs in the authoritative record.
 
-        When the derived FalkorDB cache has skipped writes (e.g. under a graph_storage
-        cap or after a failed pre-CREATE projection), checking the authoritative record
-        before minting a new Concept avoids duplicating ``(org_id, graph_id, scheme_id, slug)``
-        and keeps PostgreSQL ``concept_org_id_graph_id_scheme_id_slug_key`` replay valid.
+        Returns ``(reusable_by_norm, occupied_slugs)`` where:
+        - ``reusable_by_norm`` maps normalized tag/slug -> live/draft ``ConceptRecord``
+          (following ``superseded_by`` / ``merged_into`` chains to a live/draft survivor),
+        - ``occupied_slugs`` holds every slug already occupied in ``cs_core:topics``
+          across ALL statuses (including ``deprecated`` and ``superseded``) so newly minted
+          replacements never collide with ``concept_org_id_graph_id_scheme_id_slug_key``.
         """
         from .concept_cache import (
             DEFAULT_TOPIC_SCHEME_ID,
@@ -18888,27 +18890,43 @@ class TortoiseSDK:
             if (n := normalize_tag_name(t))
         }
         if not wanted_norms:
-            return {}
+            return {}, set()
 
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
             found_pg: dict[str, ConceptRecord] = {}
+            occupied_pg: set[str] = set()
             with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT slug FROM public.concept "
+                    "WHERE org_id = %s AND graph_id = %s AND scheme_id = %s",
+                    (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID),
+                )
+                for srow in cur.fetchall():
+                    if srow and isinstance(srow[0], str) and srow[0]:
+                        occupied_pg.add(srow[0])
+                norm_list = sorted(wanted_norms)
                 cur.execute(
                     "SELECT node_key, scheme_id, slug, pref_label, alt_labels, "
                     "status, origin, definition, superseded_by "
                     "FROM public.concept "
                     "WHERE org_id = %s AND graph_id = %s "
-                    "AND scheme_id = %s AND slug = ANY(%s) "
+                    "AND scheme_id = %s "
+                    "AND (slug = ANY(%s) OR lower(pref_label) = ANY(%s)) "
                     "AND COALESCE(status, 'live') IN ('live', 'draft', 'superseded') "
-                    "ORDER BY CASE COALESCE(status, 'live') "
+                    "ORDER BY CASE WHEN slug = ANY(%s) THEN 0 ELSE 1 END, "
+                    "CASE COALESCE(status, 'live') "
                     "  WHEN 'live' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, node_key",
-                    (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID, sorted(wanted_norms)),
+                    (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID, norm_list, norm_list, norm_list),
                 )
                 for row in cur.fetchall():
                     cid, sid, slug, pref, alts, status, origin, defn, sup_by = row
-                    if not isinstance(slug, str) or slug in found_pg:
+                    match_keys = [
+                        k for k in (slug, normalize_tag_name(pref or slug or ""))
+                        if k and k in wanted_norms
+                    ]
+                    if not match_keys:
                         continue
                     cur_row = (cid, sid, slug, pref, alts, status, origin, defn, sup_by)
                     seen_sup = {cid}
@@ -18928,9 +18946,12 @@ class TortoiseSDK:
                             break
                         cur_row = nxt
                     r_cid, r_sid, r_slug, r_pref, r_alts, r_status, r_origin, r_defn, r_sup = cur_row
+                    r_pref = r_pref or r_slug
+                    if (r_status or "live") not in ("live", "draft"):
+                        continue
                     if not (r_cid and r_sid and r_slug and r_pref):
                         continue
-                    found_pg[slug] = ConceptRecord(
+                    crec = ConceptRecord(
                         id=r_cid,
                         scheme_id=r_sid,
                         scheme_role="topic",
@@ -18943,7 +18964,9 @@ class TortoiseSDK:
                         superseded_by=r_sup,
                         scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
                     )
-            return found_pg
+                    for mk in match_keys:
+                        found_pg.setdefault(mk, crec)
+            return found_pg, occupied_pg
 
         if getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes():
             import json as _json
@@ -18964,16 +18987,23 @@ class TortoiseSDK:
                     cid = ev.get("id") or ev.get("concept_id")
                     sid = ev.get("scheme_id") or ev.get("schemeId")
                     if isinstance(cid, str) and cid and sid == DEFAULT_TOPIC_SCHEME_ID:
+                        _slug = ev.get("slug") or ""
+                        _pref = ev.get("pref_label") or ev.get("prefLabel") or _slug
                         by_id[cid] = {
                             "id": cid,
                             "scheme_id": sid,
-                            "slug": ev.get("slug") or "",
-                            "pref_label": ev.get("pref_label") or ev.get("prefLabel") or "",
+                            "slug": _slug,
+                            "pref_label": _pref,
                             "alt_labels": list(ev.get("alt_labels") or ev.get("altLabels") or ()),
                             "definition": ev.get("definition"),
                             "status": ev.get("status") or "live",
                             "origin": ev.get("origin") or "runtime",
-                            "superseded_by": ev.get("superseded_by") or ev.get("supersededBy"),
+                            "superseded_by": (
+                                ev.get("superseded_by")
+                                or ev.get("supersededBy")
+                                or ev.get("merged_into")
+                                or ev.get("mergedInto")
+                            ),
                         }
                 elif et == "ConceptUpdated":
                     cid = ev.get("id") or ev.get("concept_id")
@@ -18995,18 +19025,34 @@ class TortoiseSDK:
                     cid = ev.get("id") or ev.get("concept_id")
                     if isinstance(cid, str) and cid in by_id:
                         by_id[cid]["status"] = "superseded"
-                        by_id[cid]["superseded_by"] = ev.get("superseded_by") or ev.get("supersededBy")
+                        by_id[cid]["superseded_by"] = (
+                            ev.get("superseded_by")
+                            or ev.get("supersededBy")
+                            or ev.get("merged_into")
+                            or ev.get("mergedInto")
+                            or by_id[cid].get("superseded_by")
+                        )
 
+            occupied_jsonl: set[str] = {
+                rec["slug"] for rec in by_id.values()
+                if isinstance(rec.get("slug"), str) and rec["slug"]
+            }
             _rank = {"live": 0, "draft": 1, "superseded": 2}
-            candidates = [
-                rec for rec in by_id.values()
-                if rec.get("slug") in wanted_norms and rec.get("status", "live") in _rank
-            ]
-            candidates.sort(key=lambda r: (_rank.get(r.get("status", "live"), 3), r["id"]))
+            candidates: list[tuple[int, int, str, str, dict[str, Any]]] = []
+            for rec in by_id.values():
+                st = rec.get("status", "live")
+                if st not in _rank:
+                    continue
+                slug_val = rec.get("slug") or ""
+                pref_norm = normalize_tag_name(rec.get("pref_label") or slug_val)
+                if slug_val in wanted_norms:
+                    candidates.append((0, _rank[st], rec["id"], slug_val, rec))
+                elif pref_norm and pref_norm in wanted_norms:
+                    candidates.append((1, _rank[st], rec["id"], pref_norm, rec))
+            candidates.sort(key=lambda item: (item[0], item[1], item[2]))
             found_jsonl: dict[str, ConceptRecord] = {}
-            for rec in candidates:
-                orig_slug = rec["slug"]
-                if orig_slug in found_jsonl:
+            for _mrank, _srank, _cid, match_norm, rec in candidates:
+                if match_norm in found_jsonl:
                     continue
                 cur_rec = rec
                 seen_sup = {cur_rec["id"]}
@@ -19019,14 +19065,18 @@ class TortoiseSDK:
                         break
                     seen_sup.add(sup_id)
                     cur_rec = nxt_rec
-                if not (cur_rec.get("id") and cur_rec.get("scheme_id") and cur_rec.get("slug") and cur_rec.get("pref_label")):
+                if cur_rec.get("status", "live") not in ("live", "draft"):
                     continue
-                found_jsonl[orig_slug] = ConceptRecord(
+                _final_slug = cur_rec.get("slug") or ""
+                _final_pref = cur_rec.get("pref_label") or _final_slug
+                if not (cur_rec.get("id") and cur_rec.get("scheme_id") and _final_slug and _final_pref):
+                    continue
+                found_jsonl[match_norm] = ConceptRecord(
                     id=cur_rec["id"],
                     scheme_id=cur_rec["scheme_id"],
                     scheme_role="topic",
-                    slug=cur_rec["slug"],
-                    pref_label=cur_rec["pref_label"],
+                    slug=_final_slug,
+                    pref_label=_final_pref,
                     alt_labels=tuple(a for a in (cur_rec.get("alt_labels") or ()) if isinstance(a, str)),
                     definition=cur_rec.get("definition"),
                     status=cur_rec.get("status") or "live",
@@ -19034,8 +19084,8 @@ class TortoiseSDK:
                     superseded_by=cur_rec.get("superseded_by"),
                     scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
                 )
-            return found_jsonl
-        return {}
+            return found_jsonl, occupied_jsonl
+        return {}, set()
 
     def _resolve_tags_for_sync(
         self,
@@ -19053,13 +19103,16 @@ class TortoiseSDK:
         ]
         if not primitive_tags:
             return {}, []
+        from dataclasses import replace as _dc_replace
+
         from .concept_cache import DEFAULT_TOPIC_SCHEME_ID
         from .ids import normalize_tag_name
 
         resolver = self._get_concept_resolver(proj)
         record_topics: dict[str, Any] = {}
+        occupied_slugs: set[str] = set()
         if self._pg_record_scope() is not None or self._has_unprojected_jsonl_writes():
-            record_topics = self._lookup_record_topic_concepts(primitive_tags)
+            record_topics, occupied_slugs = self._lookup_record_topic_concepts(primitive_tags)
         concept_map: dict = {}
         skos_events: list[dict] = []
         for tag in primitive_tags:
@@ -19079,11 +19132,32 @@ class TortoiseSDK:
                 concept_map[str(tag).strip()] = rec
                 continue
             res = resolver.resolve_or_create_topic(tag, allow_llm=allow_llm)
-            concept_map[tag] = res.concept
-            concept_map[str(tag).strip()] = res.concept
-            skos_events.extend(res.events)
+            concept = res.concept
+            events = [dict(ev) for ev in res.events]
+            if occupied_slugs and any(
+                ev.get("type") == "ConceptCreated"
+                and ev.get("id") == concept.id
+                and ev.get("slug") in occupied_slugs
+                for ev in events
+            ):
+                base_slug = concept.slug
+                candidate = f"{base_slug}-{concept.id[-6:]}"
+                suffix_n = 2
+                while candidate in occupied_slugs:
+                    candidate = f"{base_slug}-{concept.id[-6:]}-{suffix_n}"
+                    suffix_n += 1
+                concept = _dc_replace(concept, slug=candidate)
+                for ev in events:
+                    if ev.get("type") == "ConceptCreated" and ev.get("id") == concept.id:
+                        ev["slug"] = candidate
+                resolver.cache.invalidate()
+            if concept.slug:
+                occupied_slugs.add(concept.slug)
+            concept_map[tag] = concept
+            concept_map[str(tag).strip()] = concept
+            skos_events.extend(events)
             if norm:
-                record_topics.setdefault(norm, res.concept)
+                record_topics.setdefault(norm, concept)
         return concept_map, skos_events
 
     def _apply_skos_tag_events_to_graph(
@@ -25908,6 +25982,27 @@ class TortoiseSDK:
                 # holds. On the normal arm it returns the same snapshot this
                 # reply already carried, so nothing moves.
                 _revision_applied = {}
+                if (
+                    not _terminal_fold_refused
+                    and "tags" in props
+                    and isinstance(props["tags"], (list, tuple))
+                ):
+                    _existing_pt_tags = self._get_point(pid).get("tags")
+                    _incoming_tags = list(props["tags"])
+                    if _existing_pt_tags == _incoming_tags:
+                        _existing_tag_edges = proj.g.query(
+                            "MATCH (n:Point {id: $id})-[:TAGGED]->(c:Concept) RETURN count(c)",
+                            params={"id": pid},
+                        ).result_set
+                        _tag_edge_cnt = (
+                            int(_existing_tag_edges[0][0])
+                            if (_existing_tag_edges and _existing_tag_edges[0])
+                            else 0
+                        )
+                        if (not _incoming_tags and _tag_edge_cnt == 0) or (
+                            _incoming_tags and _tag_edge_cnt > 0
+                        ):
+                            props.pop("tags", None)
                 if (props and not _terminal_fold_refused) or _word_applied:
                     # Only touch the existing point when the caller passed
                     # other props (or an applied word) — a pure dedup hit (no

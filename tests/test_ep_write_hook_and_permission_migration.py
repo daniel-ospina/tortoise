@@ -2407,6 +2407,30 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
                 "MATCH (n:Point {id: $id}) RETURN n.tags", params={"id": pid_chk},
             ).result_set[0][0] == ["Shared Label"]
 
+        # R28-1: Second identical uncapped retry preserves each point's active Concept ID (no re-tagging churn).
+        monkeypatch.setattr(amb_proj, "apply", orig_apply)
+        et_before = [
+            json.loads(ln) for ln in amb_log.read_text().splitlines()
+            if ln.strip() and json.loads(ln).get("type") in ("EntityTagged", "EntityUntagged")
+        ]
+        for idx in (1, 2):
+            r28_retry = amb_sdk._ingest(
+                {"points": [{"kind": "statement", "key": f"amb-k{idx}", "content": f"Amb claim {idx}", "tags": ["Shared Label"]}]},
+                granularity="granular",
+            )
+            assert r28_retry["deduped"]["points"] == 1
+            assert r28_retry["ids"]["points"] == [f"pt_amb_{idx}"]
+        amb_pairs_after = {
+            (r[0], r[1])
+            for r in amb_proj.g.query("MATCH (n:Point)-[:TAGGED]->(c:Concept) RETURN n.id, c.id").result_set
+        }
+        assert amb_pairs_after == {("pt_amb_1", "cpt_amb_a"), ("pt_amb_2", "cpt_amb_b")}
+        et_after = [
+            json.loads(ln) for ln in amb_log.read_text().splitlines()
+            if ln.strip() and json.loads(ln).get("type") in ("EntityTagged", "EntityUntagged")
+        ]
+        assert len(et_after) == len(et_before)
+
         # Postgres arm of _replay_record_skos_for_point: when EntityTagged rows exist, skips label-inference SQL.
         pg_sqls: list[str] = []
 
@@ -2437,6 +2461,97 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         assert not any("lower(pref_label)" in s for s in pg_sqls)
     finally:
         amb_sdk.close()
+
+    # R28-2a, R28-2b, R28-3: Occupied slugs (missing pref_label, deprecated) never produce conflicting
+    # (scheme_id, slug) inserts in replay_plan, and merged_into resolves tags onto the surviving concept.
+    def _assert_unique_concept_slugs(rows: list[dict]) -> list[dict]:
+        plan = record_projection.replay_plan(rows, org_id="org_r28", graph_id="g_r28")
+        seen: set[tuple[str, str]] = set()
+        for st in plan:
+            if (
+                "INSERT INTO public.concept " in st.sql
+                and len(st.params) >= 6
+                and isinstance(st.params[4], str)
+                and isinstance(st.params[5], str)
+            ):
+                    pair = (st.params[4], st.params[5])
+                    assert pair not in seen, f"duplicate concept (scheme_id, slug): {pair}"
+                    seen.add(pair)
+        return [r for r in rows if r.get("type") == "EntityTagged"]
+
+    base_scheme_ev = {
+        "type": "ConceptSchemeUpserted",
+        "id": DEFAULT_TOPIC_SCHEME_ID,
+        "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+        "role": "topic",
+        "governance_mode": "open",
+        "title": "Topics",
+    }
+    for case_name, seed_evs, expected_target in (
+        (
+            "missing_pref_label",
+            [
+                base_scheme_ev,
+                {"type": "ConceptCreated", "id": "cpt_nolbl", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-a", "status": "live", "origin": "runtime"},
+            ],
+            "cpt_nolbl",
+        ),
+        (
+            "deprecated_slug",
+            [
+                base_scheme_ev,
+                {"type": "ConceptCreated", "id": "cpt_depr", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-a", "pref_label": "shared-a", "status": "live", "origin": "runtime"},
+                {"type": "ConceptUpdated", "id": "cpt_depr", "status": "deprecated"},
+            ],
+            "NEW",
+        ),
+        (
+            "merged_into_survivor",
+            [
+                base_scheme_ev,
+                {"type": "ConceptCreated", "id": "cpt_src", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-a", "pref_label": "shared-a", "status": "live", "origin": "runtime"},
+                {"type": "ConceptCreated", "id": "cpt_dst", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-b", "pref_label": "shared-b", "status": "live", "origin": "runtime"},
+                {"type": "ConceptSuperseded", "id": "cpt_src", "merged_into": "cpt_dst"},
+            ],
+            "cpt_dst",
+        ),
+    ):
+        c_dir = tmp_path / f"r28_{case_name}"
+        c_dir.mkdir()
+        c_log = c_dir / f"{case_name}.jsonl"
+        c_sdk = http.TortoiseSDK(db_path=str(c_dir / "c.db"), event_log_path=str(c_log))
+        try:
+            c_sdk._get_proj()
+            c_sdk._ensure_type_schemes_seeded()
+            with c_log.open("a", encoding="utf-8") as fh:
+                for ev in seed_evs:
+                    fh.write(json.dumps(ev) + "\n")
+            c_sdk._mark_cache_skipped_write()
+            ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
+            with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+                c_res = c_sdk._ingest(
+                    {"points": [{"kind": "statement", "key": f"k_{case_name}", "content": f"Claim {case_name}", "tags": ["shared-a"]}]},
+                    granularity="granular",
+                )
+            c_pid = c_res["ids"]["points"][0]
+            c_rows = [json.loads(ln) for ln in c_log.read_text().splitlines() if ln.strip()]
+            c_et = _assert_unique_concept_slugs(c_rows)
+            pt_et = [r["concept_id"] for r in c_et if r.get("entity_id") == c_pid]
+            if expected_target == "NEW":
+                assert len(pt_et) == 1 and pt_et[0] != "cpt_depr"
+                new_cc = [r for r in c_rows if r.get("type") == "ConceptCreated" and r.get("id") == pt_et[0]]
+                assert len(new_cc) == 1 and new_cc[0]["slug"] != "shared-a"
+            else:
+                assert pt_et == [expected_target]
+                extra_cc = [
+                    r for r in c_rows
+                    if r.get("type") == "ConceptCreated"
+                    and r.get("slug") == "shared-a"
+                    and r.get("id") not in {"cpt_nolbl", "cpt_src"}
+                ]
+                assert extra_cc == []
+        finally:
+            c_sdk.close()
 
     # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
     t_dir = tmp_path / "r19_toctou"
