@@ -1007,3 +1007,29 @@ test.each([
   expect(queryStale()).toBeNull()
   view.unmount()
 })
+
+test('changing rollout mode clears a stale public query preview', async () => {
+  let mode = 'enforce'
+  await mount((route, body, method) => {
+    if (route === 'public-endpoints/product/test') {
+      return { results: [{ text: 'Old scope result' }], count: 1, scope_enforced: true }
+    }
+    if (method === 'PUT' && route === 'config') {
+      mode = body.mode
+      return { ...config, mode }
+    }
+    return undefined
+  }, {}, () => ({ ...config, mode }))
+
+  change('Test Public Query', 'What is new?')
+  const card = within(screen.getByRole('group', { name: 'product' }))
+  fireEvent.click(card.getByRole('button', { name: 'Run' }))
+  await card.findByText('Scope enforced')
+  expect(screen.getByText(/Old scope result/)).toBeTruthy()
+
+  change('Rollout mode', 'shadow')
+  await act(async () => { click('Save settings') })
+  await screen.findByText('Settings saved.')
+  expect(screen.queryByText(/Old scope result/)).toBeNull()
+  expect(screen.queryByText('Scope enforced')).toBeNull()
+})

@@ -496,7 +496,7 @@ function TestQuery({ api, orgId, slug }) {
   </>
 }
 
-function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued, onEndpointRevoked }) {
+function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, issued, setIssued, onEndpointRevoked, version }) {
   const safe = spaces.filter(isPublicPublishable)
   const active = endpoints.filter(ep => !ep.revoked_at)
   const [selected, setSelected] = useState([])
@@ -540,7 +540,7 @@ function PublicApi({ api, orgId, endpoints, spaces, graphId, graphName, mutate, 
             }
           }} />
       </div>
-      <TestQuery key={`${ep.public_slug}:${(ep.allowed_scope_ids || []).join(',')}`} api={api} orgId={orgId} slug={ep.public_slug} />
+      <TestQuery key={`${ep.public_slug}:${(ep.allowed_scope_ids || []).join(',')}:${version}`} api={api} orgId={orgId} slug={ep.public_slug} />
     </div>)}
     {!safe.length ? <p className="dim">Create a Public API Safe space to publish an endpoint.</p> :
       <form onSubmit={create}>
@@ -751,7 +751,7 @@ function GraphPermissions({
             <Spaces spaces={spaces} graphName={graphName} mutate={mutate} setIssued={setIssued} onSpaceDeleted={markSpaceDeleted} />
             <Assignment {...{ api, orgId, spaces, graphId, graphName, version, mutate }} />
             <Grants spaces={spaces} grants={visibleGrants} members={members} mutate={mutate} onGrantRevoked={markGrantRevoked} />
-            <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued }}
+            <PublicApi {...{ api, orgId, graphId, graphName, spaces, mutate, issued, setIssued, version }}
               endpoints={visibleEndpoints} onEndpointRevoked={markEndpointRevoked} />
           </fieldset>
           <fieldset disabled={busy || !!failure} className="perm-controls">
