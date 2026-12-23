@@ -1,5 +1,5 @@
 /**
- * The consent bridge's FAILURE FACE — a page, not a JSON blob (#10884, #10865).
+ * The consent bridge's FAILURE FACE — a page, not a JSON blob (#10865, #10865).
  *
  * WHY THIS FILE EXISTS
  * --------------------
@@ -8,7 +8,7 @@
  * route used to answer `json({error, reason})`, so a visitor whose consent attempt could not be
  * carried saw `{"error":"unavailable","reason":"consent_store_unavailable"}` on a blank page — with
  * no sentence telling them what happened and no way forward. #10487's own title names the class
- * (*"both as raw JSON"*); #10884 covers the `503` store arms and #10865 arm B the `403` refusal, and
+ * (*"both as raw JSON"*); #10865 covers the `503` store arms and #10865 arm B the `403` refusal, and
  * they are ONE root: **the refusal states of the carriage were never given a user-facing face.**
  *
  * ⛔ "REFUSAL", not "hard failure": `start.ts` still returns JSON from TWO places — the `400`
@@ -47,7 +47,7 @@
  * WHAT IT DOES NOT DO
  * -------------------
  * It does not diagnose the fault. WHICH store call failed, and why, is not determinable from here
- * (#10884's own body records that it needs `wrangler pages deployment tail`), so this page says
+ * (#10865's own body records that it needs `wrangler pages deployment tail`), so this page says
  * "temporarily unavailable" and stops. It also does not soften the refusal: it renders the outcome
  * of a refusal that has ALREADY happened, one line above in `start.ts`.
  */

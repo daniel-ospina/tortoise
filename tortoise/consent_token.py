@@ -1248,21 +1248,31 @@ def mint_consent_token(*, user_id: str, email: str | None, bind: dict,
 # So the value carries a MAC only a holder of the signing key can produce, and the adopter treats a
 # key it cannot verify as ABSENT (mint fresh) rather than as fatal — the entry leg must still work.
 #
-# WHAT THIS DOES NOT BOUND, stated rather than implied: the MAC covers the RANDOM PART only, so an
-# AS-minted value is not bound to the flow it was minted for. A caller that reads a bounce for its
-# own authorize request can present that value on another flow and pre-claim it — the "first mover"
-# dead end, whose home is #10865 (open), not this lane. Binding `state`/`client_id` was considered
-# and left out deliberately: those bytes differ between the halves' readers (`start.ts` trims
-# `client_id` and not `state`; `redirect_uri` is forwarded raw), so a MAC over them would dead-end a
-# padded value SILENTLY — the #10487 class — which is a worse failure than the residual it closes.
-# What this DOES close is the stated defect: a key the client chose can no longer become a flow's key.
+# WHAT THE v2 MAC BINDS: the RANDOM PART and the flow it was minted for — `state`, `client_id`,
+# `redirect_uri` (#10865). RFC 9700 (OAuth 2.0 Security BCP) and RFC 9126 §2 require a flow
+# reference to be bound to its exact transaction, so an AS-minted key read from one flow's bounce
+# cannot be replayed onto another flow. The three fields are canonicalized identically in Python
+# and TypeScript (JS `String.prototype.trim` whitespace set, mirrored explicitly below) and
+# length-prefixed in BYTES, so padded values agree across the halves and delimiter collisions
+# (`state="a|b", client_id="c"` vs `state="a", client_id="b|c"`) cannot alias. The `v1` domain
+# covered the random part only; a `v1` key therefore fails v2 verification and is treated as
+# ABSENT (re-minted) on entry, the same safe fallback as any unverifiable key.
 
 #: Domain separation (§2.1's `aud` argument, one field along): the attempt key's MAC is computed over
-#: this prefix plus the random part, so a consent-token signature can never be replayed as an attempt
-#: key or the reverse even though both use the same key set and the same HMAC-SHA256. The `v1` is in
-#: the INPUT, not only in the comment: changing the covered bytes later is a new domain string, so an
-#: in-flight value minted under the old rule is refused rather than reinterpreted under the new one.
-ATTEMPT_KEY_DOMAIN = "attempt_key|v1|"
+#: this prefix plus the length-prefixed random part and flow fields, so a consent-token signature can
+#: never be replayed as an attempt key or the reverse even though both use the same key set and the
+#: same HMAC-SHA256. The `v2` is in the INPUT, not only in the comment: changing the covered bytes
+#: later is a new domain string, so an in-flight value minted under the old rule is refused rather
+#: than reinterpreted under the new one.
+ATTEMPT_KEY_DOMAIN = "attempt_key|v2|"
+#: The exact whitespace set JavaScript's `String.prototype.trim` removes (ECMAScript WhiteSpace +
+#: LineTerminator). Python's bare `str.strip()` differs at the edges (it includes U+001C–U+001F and
+#: U+0085 and excludes U+FEFF), so the set is written out to keep both halves byte-identical.
+_JS_TRIM_WHITESPACE = (
+    "\t\n\x0b\x0c\r \u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
 #: 32 CSPRNG bytes (43 base64url characters) — the same floor `newAttemptKey()` mints on the app
 #: half, and the entropy RFC 9126 §2 asks of a flow reference. Carried verbatim; never derived from
 #: anything a caller supplies (a key derived from the PUBLIC `state` would be forgeable, which is why
@@ -1273,7 +1283,19 @@ ATTEMPT_KEY_RANDOM_BYTES = 32
 ATTEMPT_KEY_SEPARATOR = "."
 
 
-def attempt_key_mac_input(random_part: str) -> bytes:
+def _canonical_attempt_field(value: str) -> str:
+    """Trim the JS-trim whitespace set — byte-identical to `consent-bridge.ts`'s `.trim()`."""
+    return value.strip(_JS_TRIM_WHITESPACE)
+
+
+def _attempt_key_length_prefixed(value: str) -> bytes:
+    raw = value.encode("utf-8")
+    return str(len(raw)).encode("ascii") + b":" + raw
+
+
+def attempt_key_mac_input(
+    random_part: str, *, state: str, client_id: str, redirect_uri: str,
+) -> bytes:
     """The EXACT bytes both halves MAC — Python signs, TypeScript verifies (`start.ts`).
 
     ⛔ THIS FUNCTION IS THE CROSS-HALF CONTRACT. A change here that is not mirrored in
@@ -1282,21 +1304,40 @@ def attempt_key_mac_input(random_part: str) -> bytes:
     replaced) — so the symptom would be the #10487 dead end, `403 flow_not_yours` after sign-in, with
     nothing anywhere naming a MAC. The cross-half test MACs the same value from both languages and
     compares, so a one-sided edit reds rather than waits.
+
+    Each field is length-prefixed in UTF-8 BYTES (decimal length, `:`, bytes). The prefix makes
+    the encoding unambiguous: no field value can absorb a following field or a delimiter.
     """
-    return (ATTEMPT_KEY_DOMAIN + random_part).encode("utf-8")
+    return (
+        ATTEMPT_KEY_DOMAIN.encode("ascii")
+        + _attempt_key_length_prefixed(random_part)
+        + _attempt_key_length_prefixed(_canonical_attempt_field(state))
+        + _attempt_key_length_prefixed(_canonical_attempt_field(client_id))
+        + _attempt_key_length_prefixed(_canonical_attempt_field(redirect_uri))
+    )
 
 
-def _attempt_key_mac(key: str, random_part: str) -> bytes:
-    return hmac.new(key.encode("utf-8"), attempt_key_mac_input(random_part),
-                    hashlib.sha256).digest()
+def _attempt_key_mac(
+    key: str, random_part: str, *, state: str, client_id: str, redirect_uri: str,
+) -> bytes:
+    return hmac.new(
+        key.encode("utf-8"),
+        attempt_key_mac_input(random_part, state=state, client_id=client_id,
+                              redirect_uri=redirect_uri),
+        hashlib.sha256,
+    ).digest()
 
 
-def mint_attempt_key(*, kid: str | None = None, random_part: str | None = None) -> str:
-    """Mint ``<kid>.<random>.<mac>`` with the CURRENT key (§9 step 4, #10794).
+def mint_attempt_key(
+    *, state: str, client_id: str, redirect_uri: str,
+    kid: str | None = None, random_part: str | None = None,
+) -> str:
+    """Mint ``<kid>.<random>.<mac>`` with the CURRENT key (§9 step 4, #10794 / #10865).
 
     Reference inverse of `verify_attempt_key`, and — like `mint_consent_token` — the Python half of
     a value the TypeScript half also mints (on the entry leg, when it is handed none). Both halves
-    must agree on the FORMAT and on the MAC input, which is what the cross-half test pins.
+    must agree on the FORMAT and on the MAC input, which is what the cross-half test pins. The MAC
+    binds the random part and the canonicalized `state`/`client_id`/`redirect_uri` of the flow.
 
     ``random_part`` is for tests only; it defaults to 32 CSPRNG bytes. Raises ``ValueError`` when
     this deployment has no usable key — the caller decides whether that is fatal (`consent_bounce_url`
@@ -1313,19 +1354,24 @@ def mint_attempt_key(*, kid: str | None = None, random_part: str | None = None) 
     if not key:
         raise ValueError(f"no usable {_SECRET_ENV}/{_KEYS_ENV} key, so no attempt key can be signed")
     random_part = random_part or _secrets.token_urlsafe(ATTEMPT_KEY_RANDOM_BYTES)
-    mac = _attempt_key_mac(key, random_part)
+    mac = _attempt_key_mac(key, random_part, state=state, client_id=client_id,
+                           redirect_uri=redirect_uri)
     return ATTEMPT_KEY_SEPARATOR.join((signing_kid, random_part, _b64url_encode(mac)))
 
 
-def verify_attempt_key(value: str) -> str | None:
-    """The random part when `value` is a key THIS deployment minted, else ``None``.
+def verify_attempt_key(
+    value: str, *, state: str, client_id: str, redirect_uri: str,
+) -> str | None:
+    """The random part when `value` is a key THIS deployment minted for THIS flow, else ``None``.
 
     ``None`` is the adopter's "absent" (the caller mints a fresh one), never a fatal — the entry leg
-    must still complete for a caller handed a key from a deployment that does not share this key set.
+    must still complete for a caller handed a key from a deployment that does not share this key set,
+    and for a key minted under the old `v1` domain (which covered only the random part).
 
     Accepted: any kid in the ACTIVE set (current + previous during a rotation window), which is what
     makes a rotation invisible to in-flight flows. Refused, all as ``None``: no key set, an unknown
-    kid, a malformed value, a MAC that does not match. ⛔ An unknown kid is never compared against a
+    kid, a malformed value, a MAC that does not match (including a v1 MAC or a key minted for a
+    different `state`/`client_id`/`redirect_uri`). ⛔ An unknown kid is never compared against a
     default key — that would make `kid` decorative and the rotation window never close.
     """
     if not isinstance(value, str):
@@ -1344,6 +1390,8 @@ def verify_attempt_key(value: str) -> str | None:
         presented = _b64url_decode(mac, "attempt key mac")
     except OAuthError:
         return None
-    if not hmac.compare_digest(_attempt_key_mac(key, random_part), presented):
+    expected = _attempt_key_mac(key, random_part, state=state, client_id=client_id,
+                                redirect_uri=redirect_uri)
+    if not hmac.compare_digest(expected, presented):
         return None
     return random_part

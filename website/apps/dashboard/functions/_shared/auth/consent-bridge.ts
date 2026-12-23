@@ -554,10 +554,18 @@ export async function consentKeyFingerprint(secret: string | undefined): Promise
     .slice(0, CONSENT_KEY_FINGERPRINT_HEX_CHARS);
 }
 
+/** The flow fields an attempt key's v2 MAC binds (#10865). */
+export interface AttemptKeyFlow {
+  state: string;
+  client_id: string;
+  redirect_uri: string;
+}
+
 /** The RANDOM PART of an attempt key: 32 CSPRNG bytes, base64url (§2.3, #10794).
  *
  * This is the entropy — not the whole key. Since #10794 a key is `<kid>.<random>.<mac>` and this
- * value is what the MAC covers, so it is the half a caller CANNOT choose and the half the AS's
+ * value is one of the bytes the MAC covers (with the flow's canonicalized state/client_id/
+ * redirect_uri since #10865), so it is the part a caller CANNOT choose and the part the AS's
  * `newAttemptKey()` mints on the bounce leg.
  */
 export function newAttemptKey(): string {
@@ -568,21 +576,47 @@ export function newAttemptKey(): string {
 
 /** Domain separation for the attempt key's MAC — mirrors `consent_token.py::ATTEMPT_KEY_DOMAIN`.
  *
- * ⛔ The `v1` is inside the MAC INPUT, not only in this comment: a later change to the covered
- * bytes is a NEW domain string, so an in-flight value minted under the old rule is refused rather
- * than reinterpreted under the new one. It also keeps a consent-token signature from being replayed
- * as an attempt key (and the reverse) even though both use the same key set and the same HMAC.
+ * ⛔ The `v2` is inside the MAC INPUT, not only in this comment: `v1` covered only the random part,
+ * so an old `v1` key fails v2 verification and is treated as absent/re-minted on entry (#10865).
+ * A later change to the covered bytes is a NEW domain string for the same reason. It also keeps a
+ * consent-token signature from being replayed as an attempt key (and the reverse) even though both
+ * use the same key set and the same HMAC.
  */
-export const ATTEMPT_KEY_DOMAIN = "attempt_key|v1|";
+export const ATTEMPT_KEY_DOMAIN = "attempt_key|v2|";
 
 /** `<kid>.<random>.<mac>` — the kid charset excludes `.`, so the parse is unambiguous by design. */
 export const ATTEMPT_KEY_SEPARATOR = ".";
 
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+
+/** Decimal UTF-8 byte length, `:`, then the bytes — unambiguous across field boundaries. */
+function lengthPrefixed(value: string): Uint8Array {
+  const bytes = utf8(value);
+  return concatBytes([utf8(`${bytes.length}:`), bytes]);
+}
+
+/** Canonicalize a flow field identically to Python's `_canonical_attempt_field` (JS trim set). */
+function canonicalAttemptField(value: string): string {
+  return value.trim();
+}
+
 /** The EXACT bytes both halves MAC. ⛔ Mirrors `consent_token.py::attempt_key_mac_input` BYTE FOR
  * BYTE: change one side alone and every AS-minted key silently fails here (an unverifiable key is
  * treated as absent and replaced, so the symptom is the #10487 dead end, not a MAC error). */
-export function attemptKeyMacInput(randomPart: string): Uint8Array {
-  return utf8(ATTEMPT_KEY_DOMAIN + randomPart);
+export function attemptKeyMacInput(randomPart: string, flow: AttemptKeyFlow): Uint8Array {
+  return concatBytes([
+    utf8(ATTEMPT_KEY_DOMAIN),
+    lengthPrefixed(randomPart),
+    lengthPrefixed(canonicalAttemptField(flow.state)),
+    lengthPrefixed(canonicalAttemptField(flow.client_id)),
+    lengthPrefixed(canonicalAttemptField(flow.redirect_uri)),
+  ]);
 }
 
 /** Import the HMAC key for the attempt-key MAC. One helper, both directions of the same primitive. */
@@ -614,14 +648,14 @@ function fromB64url(value: string): Uint8Array | null {
  * this function's twin performs on the next leg of the same flow (`/auth` → `start`), turning the
  * fix into the #10487 dead end. So both halves mint, with the same format and the same MAC input.
  */
-export async function mintAttemptKey(env: ConsentKeyEnv): Promise<string | null> {
+export async function mintAttemptKey(env: ConsentKeyEnv, flow: AttemptKeyFlow): Promise<string | null> {
   const set = consentKeySet(env);
   if (set === null) return null;
   const secret = set.keys.get(set.currentKid);
   if (!secret) return null;
   const randomPart = newAttemptKey();
   const mac = await crypto.subtle.sign("HMAC", await attemptKeyHmac(secret),
-                                       attemptKeyMacInput(randomPart));
+                                       attemptKeyMacInput(randomPart, flow));
   return [set.currentKid, randomPart, b64url(new Uint8Array(mac))].join(ATTEMPT_KEY_SEPARATOR);
 }
 
@@ -633,8 +667,8 @@ export async function mintAttemptKey(env: ConsentKeyEnv): Promise<string | null>
  * for every visitor — and `CONSENT_TOKEN_SECRET` is a `required` Pages binding, so that state is
  * meant to be impossible in production.
  */
-export async function mintedAttemptKey(env: ConsentKeyEnv): Promise<string> {
-  return (await mintAttemptKey(env)) ?? newAttemptKey();
+export async function mintedAttemptKey(env: ConsentKeyEnv, flow: AttemptKeyFlow): Promise<string> {
+  return (await mintAttemptKey(env, flow)) ?? newAttemptKey();
 }
 
 /**
@@ -647,11 +681,14 @@ export async function mintedAttemptKey(env: ConsentKeyEnv): Promise<string> {
  * client-chosen". So `null` here means "not provably ours", and the caller treats it as ABSENT.
  *
  * Accepted: any kid in the ACTIVE set — a rotation keeps in-flight flows alive. Refused, all as
- * `null`: no usable key set, an unknown kid, a malformed value, a MAC that does not match.
+ * `null`: no usable key set, an unknown kid, a malformed value, a MAC that does not match the
+ * canonicalized flow (`state`/`client_id`/`redirect_uri`, #10865), and a legacy `v1` key.
  * ⛔ An unknown kid is never compared against a default key: that would make `kid` decorative and
  * make the rotation window permanent.
  */
-export async function verifyAttemptKey(env: ConsentKeyEnv, presented: string): Promise<string | null> {
+export async function verifyAttemptKey(
+  env: ConsentKeyEnv, presented: string, flow: AttemptKeyFlow,
+): Promise<string | null> {
   if (!presented) return null;
   const parts = presented.split(ATTEMPT_KEY_SEPARATOR);
   if (parts.length !== 3) return null;
@@ -663,7 +700,7 @@ export async function verifyAttemptKey(env: ConsentKeyEnv, presented: string): P
   const macBytes = fromB64url(mac);
   if (macBytes === null) return null;
   const ok = await crypto.subtle.verify("HMAC", await attemptKeyHmac(secret), macBytes,
-                                        attemptKeyMacInput(randomPart));
+                                        attemptKeyMacInput(randomPart, flow));
   return ok ? randomPart : null;
 }
 

@@ -112,7 +112,7 @@ const HTML_SITES = [
   ['website/apps/dashboard/functions/welcome.ts', 1],
   ['website/apps/dashboard/functions/auth/confirm.ts', 1],
   ['website/apps/dashboard/functions/admin/[[path]].ts', 3],
-  // 2026-11-19 (#10884/#10865 arm B): the consent route's refusal page. ONE
+  // 2026-11-19 (#10865 arm B): the consent route's refusal page. ONE
   // construction site (`consentRefusalPage`), so one stamp — and arriving with no
   // stamp at all would have been a page whose URL carries a per-attempt key,
   // served with no policy. It is the fifth HTML producer in this list.
@@ -269,7 +269,7 @@ const POLICY_NAMES = new Set([...CSP_CONSTANTS, 'strictCspWithNonce'])
  * iterate and invite exactly the "unify them" edit that would relax a page holding
  * a credential.
  *
- * Its dashboard sibling is `consent-refusal.ts` (#10884/#10865 arm B): the consent
+ * Its dashboard sibling is `consent-refusal.ts` (#10865 arm B): the consent
  * route's failure page, reached by a URL carrying `attempt_key`, held to the same
  * no-outbound rule for the same reason.
  *
@@ -283,7 +283,7 @@ const POLICY_NAMES = new Set([...CSP_CONSTANTS, 'strictCspWithNonce'])
 const STRICT_LOCAL_POLICY = {
   'website/functions/_middleware.ts': 'STRAY_RETURN_CSP',
   // The SECOND credential-refusal surface, and the first under the dashboard project
-  // (#10884/#10865 arm B). `/api/consent/start`'s failure page is reached by a URL
+  // (#10865 arm B). `/api/consent/start`'s failure page is reached by a URL
   // carrying `attempt_key` and `state`, so the same rule applies for the same reason:
   // no outbound request at all, the analytics beacon included. It is declared locally
   // rather than in `_shared/security-headers.ts` for the reason stated above — the
