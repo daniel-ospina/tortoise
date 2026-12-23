@@ -226,6 +226,7 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     st = _run(sb, "--status")
     assert st.returncode == 0, (st.stdout, st.stderr)
     assert " -m tortoise record-reconcile " in st.stdout, st.stdout
+    assert "/usr/bin/true" in st.stdout, st.stdout
     assert DSN not in st.stdout and DSN not in st.stderr, st.stdout
     assert "<REDACTED>" in st.stdout, st.stdout
 
@@ -242,8 +243,25 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     st2 = _run(sb2, "--status")
     assert st2.returncode == 0, (st2.stdout, st2.stderr)
     assert " -m tortoise record-reconcile " in st2.stdout, st2.stdout
+    assert "py-ok" in st2.stdout, st2.stdout
     assert DSN not in st2.stdout and DSN not in st2.stderr, st2.stdout
     assert "<REDACTED>" in st2.stdout, st2.stdout
+
+    # An operator-controlled path containing the scheduled verb token must not
+    # hide the assignment from the mask (or re-emit it).
+    sb3 = _sandbox(tmp_path / "tok", uname="Linux")
+    tok_repo = tmp_path / "tok" / "evil -m tortoise record-reconcile repo"
+    (tok_repo / "tortoise").mkdir(parents=True)
+    (tok_repo / "tortoise" / "__main__.py").write_text("# stub\n", encoding="utf-8")
+    (tok_repo / "tortoise" / "record_reconcile.py").write_text("# stub\n", encoding="utf-8")
+    sb3["env"]["TORTOISE_REPO"] = str(tok_repo)
+    res4 = _run(sb3)
+    assert res4.returncode == 0, (res4.stdout, res4.stderr)
+    assert DSN not in res4.stdout and DSN not in res4.stderr, res4.stdout
+    st3 = _run(sb3, "--status")
+    assert st3.returncode == 0, (st3.stdout, st3.stderr)
+    assert DSN not in st3.stdout and DSN not in st3.stderr, st3.stdout
+    assert "<REDACTED>" in st3.stdout, st3.stdout
 
 
 def test_darwin_reinstall_is_idempotent_and_uninstall_removes_the_plist(tmp_path):
@@ -446,12 +464,13 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
     assert res3.returncode == 2 and "psycopg2" in res3.stderr, (res3.stdout, res3.stderr)
     assert not sb3["launchctl_log"].exists()
 
-    # A non-empty DSN of the wrong shape (no postgres scheme, whitespace, no
-    # host) installs a job that exits 2 on every fire — the same "job that can
-    # only fail" class as the probes above, so it is refused too. The probe is
-    # the installer's OWN python snippet, run by the test interpreter against a
-    # stub `tortoise.record_writer.record_dsn` that mirrors the real seam
-    # (None for a blank value, RecordWriteError for the wrong scheme).
+    # A non-empty DSN of the wrong shape (no postgres scheme, hostless,
+    # surrounding whitespace) installs a job that exits 2 on every fire — the
+    # same "job that can only fail" class as the probes above, so it is refused
+    # too. The probe is the installer's OWN python snippet, run by the test
+    # interpreter against a stub `tortoise.record_writer.record_dsn` that
+    # mirrors the real seam (None for a blank value, RecordWriteError for the
+    # wrong scheme / a hostless URI).
     sb4 = _sandbox(tmp_path / "bad-dsn")
     (sb4["repo"] / "tortoise" / "record_writer.py").write_text(
         "class RecordWriteError(Exception):\n"
@@ -462,6 +481,9 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
         "        return None\n"
         '    if not dsn.startswith(("postgresql://", "postgres://")):\n'
         "        raise RecordWriteError(\"must start with postgresql:// or postgres://\")\n"
+        '    host = dsn.split("://", 1)[1].split("/", 1)[0].rsplit("@", 1)[-1]\n'
+        "    if not host:\n"
+        "        raise RecordWriteError(\"names no host\")\n"
         "    return dsn\n",
         encoding="utf-8",
     )
@@ -476,6 +498,7 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
     for bad_dsn, needle in (
         ("   ", "blank"),
         ("not-a-dsn", "postgresql://"),
+        ("postgresql://u:p@/r", "no host"),
         # `record_dsn` strips its argument, so a raw value with surrounding
         # whitespace/newlines must be refused by the probe itself (it would
         # otherwise install a multi-line crontab entry).

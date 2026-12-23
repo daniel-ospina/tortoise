@@ -201,21 +201,56 @@ _cron_word() {
 
 # Mask the record DSN inside a rendered/read-back cron line: the line carries
 # `TORTOISE_RECORD_DSN=...`, and `--status` reads it back from the crontab —
-# the header promises the secret is never printed. Mask from the assignment to
-# the fixed verb token, not to the interpreter word: `_cron_word` escapes an
-# embedded `'` and a regex anchored on the quoted word then fails to mask.
+# the header promises the secret is never printed. Find the quoted DSN word by
+# its own shell escaping (`_cron_word` renders `'` as `'\''`) so the
+# interpreter word after it stays visible, and never anchor on a token that an
+# operator-controlled path could contain.
 _redact_cron_dsn() {
     awk '
+        function assign_pos(line,   from, p, pos, cand) {
+            from = 1; cand = 0
+            while ((p = index(substr(line, from), "TORTOISE_RECORD_DSN=")) > 0) {
+                pos = from + p - 1
+                if (pos == 1 || substr(line, pos - 1, 1) == " ") cand = pos
+                from = pos + 1
+            }
+            return cand
+        }
         {
-            start = index($0, "TORTOISE_RECORD_DSN=")
-            verb = index($0, " -m tortoise record-reconcile")
-            if (verb > 0 && start > 0) {
-                print substr($0, 1, start - 1) "TORTOISE_RECORD_DSN=\047<REDACTED>\047" substr($0, verb)
-            } else if (verb > 0) {
-                # A DSN split across lines by a legacy value carrying a newline
-                print "<REDACTED>" substr($0, verb)
+            s = assign_pos($0)
+            if (s > 0) {
+                i = s + length("TORTOISE_RECORD_DSN=")
+                n = length($0)
+                if (substr($0, i, 1) == "\047") {
+                    i++
+                    while (i <= n) {
+                        if (substr($0, i, 1) == "\047") {
+                            if (substr($0, i, 4) == "\047\\\047\047") { i += 4; continue }
+                            break
+                        }
+                        i++
+                    }
+                    if (i <= n) {
+                        print substr($0, 1, s - 1) "TORTOISE_RECORD_DSN=\047<REDACTED>\047" substr($0, i + 1)
+                    } else {
+                        print substr($0, 1, s - 1) "TORTOISE_RECORD_DSN=\047<REDACTED>\047"
+                    }
+                } else {
+                    sp = index(substr($0, i), " ")
+                    if (sp > 0) {
+                        print substr($0, 1, s - 1) "TORTOISE_RECORD_DSN=\047<REDACTED>\047" substr($0, i + sp - 1)
+                    } else {
+                        print substr($0, 1, s - 1) "TORTOISE_RECORD_DSN=\047<REDACTED>\047"
+                    }
+                }
             } else {
-                print
+                v = index($0, " -m tortoise record-reconcile")
+                if (v > 0 && index($0, "://") > 0) {
+                    # A DSN split across lines by a legacy value carrying a newline
+                    print "<REDACTED>" substr($0, v)
+                } else {
+                    print
+                }
             }
         }'
 }
