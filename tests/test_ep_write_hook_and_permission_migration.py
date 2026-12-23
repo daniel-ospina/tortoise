@@ -1928,6 +1928,7 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
     from tortoise.mining import ConversationMiner
 
     monkeypatch.setattr("tortoise.embeddings.encode_for_row", lambda *a, **kw: None)
+    monkeypatch.setattr("tortoise.embeddings.encode_batch_for_store", lambda texts, *a, **kw: [None for _ in texts])
     monkeypatch.setattr(http.TortoiseSDK, "_session_embedding", lambda *a, **kw: None)
     k_dir = tmp_path / "r19_key"
     k_dir.mkdir()
@@ -2066,6 +2067,74 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         }
         assert {"session:alpha", "session:beta"}.issubset(src_urls)
         assert "session:beta" in b_log.read_text()
+
+        # R23-1: Keyed retry while graph storage remains capped folds new evidence into the record
+        # without touching the graph, emits one item_written total, and repairs both edges later.
+        b_events.clear()
+        with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+            cap1 = b_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "claim-r23-cap", "content": "Capped claim", "extractedFrom": "session:cap-alpha"}]},
+                granularity="granular",
+            )
+            cap2 = b_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "claim-r23-cap", "content": "Capped claim", "extractedFrom": "session:cap-beta"}]},
+                granularity="granular",
+            )
+            assert cap1["ids"]["points"] == cap2["ids"]["points"]
+            assert cap2["created"]["points"] == 0
+            assert cap2["deduped"]["points"] == 1
+            assert orig_bg.query(
+                "MATCH (n:Point {id: $id}) RETURN n.id",
+                params={"id": cap1["ids"]["points"][0]},
+            ).result_set == []
+            assert "session:cap-beta" in b_log.read_text()
+        cap3 = b_sdk._ingest(
+            {"points": [{"kind": "statement", "key": "claim-r23-cap", "content": "Capped claim"}]},
+            granularity="granular",
+        )
+        assert cap3["ids"]["points"] == cap1["ids"]["points"]
+        assert cap3["created"]["points"] == 0
+        assert cap3["deduped"]["points"] == 1
+        assert [e["item_id"] for e in b_events if e["event"] == "item_written"] == cap1["ids"]["points"]
+        cap_urls = {
+            r[0] for r in orig_bg.query(
+                "MATCH (n:Point {id: $id})-[:extractedFrom]->(s:Source) RETURN s.url",
+                params={"id": cap1["ids"]["points"][0]},
+            ).result_set
+        }
+        assert {"session:cap-alpha", "session:cap-beta"}.issubset(cap_urls)
+
+        # R23-2: Failed tag projection before CREATE marks skipped write so retry dedups cleanly
+        # with one journaled ID and one item_written notification.
+        b_sdk._ensure_type_schemes_seeded()
+        b_events.clear()
+        orig_upsert_concept = b_proj._upsert_concept
+        monkeypatch.setattr(b_proj, "_upsert_concept", Mock(side_effect=RuntimeError("SKOS unavailable")))
+        with pytest.raises(RuntimeError, match="SKOS unavailable"):
+            b_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "retry-tag-r23", "content": "Tagged retry claim", "tags": ["fresh-tag-r23"]}]},
+            )
+        tag_first_ids = [e["item_id"] for e in b_events if e["event"] == "item_written"]
+        assert len(tag_first_ids) == 1
+        assert b_sdk._has_unprojected_jsonl_writes() is True
+
+        monkeypatch.setattr(b_proj, "_upsert_concept", orig_upsert_concept)
+        b_events.clear()
+        tag_retry = b_sdk._ingest(
+            {"points": [{"kind": "statement", "key": "retry-tag-r23", "content": "Tagged retry claim", "tags": ["fresh-tag-r23"]}]},
+            granularity="granular",
+        )
+        assert tag_retry["created"]["points"] == 0
+        assert tag_retry["deduped"]["points"] == 1
+        assert tag_retry["ids"]["points"] == tag_first_ids
+        assert [e for e in b_events if e["event"] == "item_written"] == []
+        journal_tag_ids = {
+            json.loads(line)["point"]["id"]
+            for line in b_log.read_text().splitlines()
+            if line.strip() and json.loads(line).get("type") == "PointAdded"
+            and json.loads(line).get("point", {}).get("key") == "retry-tag-r23"
+        }
+        assert journal_tag_ids == set(tag_first_ids)
     finally:
         b_sdk.close()
 

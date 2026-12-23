@@ -26107,6 +26107,43 @@ class TortoiseSDK:
                     prior_cids=(),
                 )
                 self._emit_entity_tag_edge_events("Point", pid, _cp_denied_sync)
+            if _repaired_from_record and props.get("extractedFrom"):
+                _ef = props["extractedFrom"]
+                _supplied = (
+                    [s for s in _ef if isinstance(s, str) and s.strip()]
+                    if isinstance(_ef, (list, tuple))
+                    else ([_ef] if isinstance(_ef, str) and _ef.strip() else [])
+                )
+                if _supplied:
+                    from .source_identity import normalize_source_url
+                    _snap = _repaired_snapshot or {}
+                    _snap_refs = list(_point_source_refs(_snap.get("extractedFromAll"))) + list(
+                        _point_source_refs(_snap.get("extractedFrom"))
+                    )
+                    _present: list[str] = []
+                    _present_norm: set[str] = set()
+                    for _ref in _snap_refs:
+                        if isinstance(_ref, str) and _ref.strip():
+                            _nk = normalize_source_url(_ref)
+                            if _nk not in _present_norm:
+                                _present_norm.add(_nk)
+                                _present.append(_ref)
+                    _missing: list[str] = []
+                    _missing_norm: set[str] = set()
+                    for _ref in _supplied:
+                        _nk = normalize_source_url(_ref)
+                        if _nk in _present_norm or _nk in _missing_norm:
+                            continue
+                        _missing_norm.add(_nk)
+                        _missing.append(_ref)
+                    if _missing:
+                        self._fold_source_evidence(
+                            pid,
+                            _present,
+                            _missing,
+                            existing_snapshot=_snap,
+                            fold_in_graph=False,
+                        )
             self._mark_cache_skipped_write()
             _logger.warning(
                 "create_point: the DERIVED cache DECLINED %s (#13829) — %s. "
@@ -26156,13 +26193,14 @@ class TortoiseSDK:
                     if _missing:
                         self._fold_source_evidence(pid, _present, _missing)
         else:
-            if (isinstance(props.get("kindConceptId") or _pt_kcid, str)
-                    or props.get("extractedFrom")):
-                self._ensure_type_schemes_seeded()
-            with _live_write_scope("create_point"):
-                if _cp_committed_skos:
-                    self._apply_skos_tag_events_to_graph(proj, _cp_committed_skos)
-                try:
+            _point_created_in_graph = False
+            try:
+                if (isinstance(props.get("kindConceptId") or _pt_kcid, str)
+                        or props.get("extractedFrom")):
+                    self._ensure_type_schemes_seeded()
+                with _live_write_scope("create_point"):
+                    if _cp_committed_skos:
+                        self._apply_skos_tag_events_to_graph(proj, _cp_committed_skos)
                     self._graph_write_with_retry(
                         lambda: proj.g.query(
                             "CREATE (n:Point {" + _create_fields.lstrip(", ") + "})",
@@ -26170,67 +26208,68 @@ class TortoiseSDK:
                         ),
                         what="create_point CREATE(:Point)",
                     )
-                except Exception:
-                    if _record_committed is True:
-                        self._mark_cache_skipped_write()
-                    raise
-                _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
-                if _pt_report is not None and pid:
-                    _pt_report(pid)
-                _eff_pt_kcid = props.get("kindConceptId") or _pt_kcid
-                if isinstance(_eff_pt_kcid, str) and _eff_pt_kcid.strip():
-                    if props.get("kindConceptId"):
+                    _point_created_in_graph = True
+                    _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                    if _pt_report is not None and pid:
+                        _pt_report(pid)
+                    _eff_pt_kcid = props.get("kindConceptId") or _pt_kcid
+                    if isinstance(_eff_pt_kcid, str) and _eff_pt_kcid.strip():
+                        if props.get("kindConceptId"):
+                            self._graph_write_with_retry(
+                                lambda: proj._apply_type_pins("Point", "id", pid, {"kind": _eff_pt_kcid}),
+                                what="create_point explicit kind",
+                            )
                         self._graph_write_with_retry(
-                            lambda: proj._apply_type_pins("Point", "id", pid, {"kind": _eff_pt_kcid}),
-                            what="create_point explicit kind",
+                            lambda: proj._link_entity_kind_concept(
+                                "Point", "id", pid, "HAS_KIND", _eff_pt_kcid,
+                            ),
+                            what="create_point HAS_KIND edge",
                         )
-                    self._graph_write_with_retry(
-                        lambda: proj._link_entity_kind_concept(
-                            "Point", "id", pid, "HAS_KIND", _eff_pt_kcid,
-                        ),
-                        what="create_point HAS_KIND edge",
-                    )
-                # No post-CREATE re-resolve: the `falkordb` Graph is STATELESS (it
-                # re-issues `GRAPH.QUERY <name>` per call), so a replaced-graph abort is
-                # a per-query race and `proj` is as valid after a retry as before it
-                # (#7405 review P1-2). `_sync_tags` / `_link_source` below reuse it.
-                # Tag handling: create :Tag nodes + TAGGED edges (#215, #485)
-                #
-                # #7209: the follow-up writes of a fresh create ride the SAME bounded
-                # retry as the CREATE above. Before this they were bare `proj.g.query`
-                # calls, so a rebuild's per-query abort landing here aborted the write
-                # AFTER the Point had already landed — leaving a half-materialized
-                # point (no TAGGED / no extractedFrom edges), which is a finding that
-                # provenance and tag reads cannot reach: the same "the map loses a
-                # finding" outcome by a narrower route. Every statement in these two
-                # helpers is a MERGE (plus a read-guarded canonicalUrl adopt, itself a
-                # documented no-op on re-run), so re-issuing one after an engine ABORT
-                # cannot duplicate anything — the abort means the statement did not
-                # land, exactly the contract `retryable_aborted_write` is built on.
-                if isinstance(_cp_tags_for_sync, (list, tuple)):
-                    _cp_sync_state: dict = {}
+                    # No post-CREATE re-resolve: the `falkordb` Graph is STATELESS (it
+                    # re-issues `GRAPH.QUERY <name>` per call), so a replaced-graph abort is
+                    # a per-query race and `proj` is as valid after a retry as before it
+                    # (#7405 review P1-2). `_sync_tags` / `_link_source` below reuse it.
+                    # Tag handling: create :Tag nodes + TAGGED edges (#215, #485)
+                    #
+                    # #7209: the follow-up writes of a fresh create ride the SAME bounded
+                    # retry as the CREATE above. Before this they were bare `proj.g.query`
+                    # calls, so a rebuild's per-query abort landing here aborted the write
+                    # AFTER the Point had already landed — leaving a half-materialized
+                    # point (no TAGGED / no extractedFrom edges), which is a finding that
+                    # provenance and tag reads cannot reach: the same "the map loses a
+                    # finding" outcome by a narrower route. Every statement in these two
+                    # helpers is a MERGE (plus a read-guarded canonicalUrl adopt, itself a
+                    # documented no-op on re-run), so re-issuing one after an engine ABORT
+                    # cannot duplicate anything — the abort means the statement did not
+                    # land, exactly the contract `retryable_aborted_write` is built on.
+                    if isinstance(_cp_tags_for_sync, (list, tuple)):
+                        _cp_sync_state: dict = {}
 
-                    def _cp_sync_tags() -> None:
-                        _cp_sync_state["res"] = self._sync_tags(
-                            proj, pid, _cp_tags_for_sync, concept_map=_cp_concept_map,
+                        def _cp_sync_tags() -> None:
+                            _cp_sync_state["res"] = self._sync_tags(
+                                proj, pid, _cp_tags_for_sync, concept_map=_cp_concept_map,
+                            )
+
+                        self._graph_write_with_retry(
+                            _cp_sync_tags,
+                            what="create_point TAGGED edges",
                         )
-
-                    self._graph_write_with_retry(
-                        _cp_sync_tags,
-                        what="create_point TAGGED edges",
-                    )
-                    self._emit_entity_tag_edge_events(
-                        "Point",
-                        pid,
-                        _cp_sync_state.get("res") or {},
-                    )
-                # P1-1: Ontology v2.1 — link Point → Source via extractedFrom
-                if props.get("extractedFrom"):
-                    self._graph_write_with_retry(
-                        lambda: proj._link_source(pid, props["extractedFrom"],
-                                                  source_versions=_source_versions),
-                        what="create_point extractedFrom edges",
-                    )
+                        self._emit_entity_tag_edge_events(
+                            "Point",
+                            pid,
+                            _cp_sync_state.get("res") or {},
+                        )
+                    # P1-1: Ontology v2.1 — link Point → Source via extractedFrom
+                    if props.get("extractedFrom"):
+                        self._graph_write_with_retry(
+                            lambda: proj._link_source(pid, props["extractedFrom"],
+                                                      source_versions=_source_versions),
+                            what="create_point extractedFrom edges",
+                        )
+            except Exception:
+                if _record_committed is True and not _point_created_in_graph:
+                    self._mark_cache_skipped_write()
+                raise
                     # Inheritance gate dirty-mark: a freshly-sourced point is always
                     # inherit-eligible on the next EP run (no interval wait, #398).
                     # #2952: a born point carries no `inherited_at` stamp, so the
@@ -58438,7 +58477,9 @@ class TortoiseSDK:
         return [r[0] for r in rows]
 
     def _fold_source_evidence(self, pid: str, present: list[str],
-                              missing: list[str]) -> dict:
+                              missing: list[str], *,
+                              existing_snapshot: dict | None = None,
+                              fold_in_graph: bool = True) -> dict:
         """The WRITE half of a dedup fold: add the incoming source refs to a
         Point that already exists, and journal it so the state is replayable.
 
@@ -58526,7 +58567,11 @@ class TortoiseSDK:
             resolve_source_versions,
         )
         proj = self._get_proj()
-        existing = self._get_point(pid)
+        existing = (
+            dict(existing_snapshot)
+            if existing_snapshot is not None
+            else self._get_point(pid)
+        )
         if not missing:
             # The caller already filtered the refs the Point holds. A record
             # emitted here would be a no-op in the graph and a permanent entry
@@ -58534,7 +58579,10 @@ class TortoiseSDK:
             # idempotent retry — refused by construction, not by the caller's
             # memory.
             return existing
-        from .source_identity import resolve_source_key
+        from .source_identity import normalize_source_url, resolve_source_key
+
+        def _key_of(ref: str) -> str:
+            return resolve_source_key(proj.g, ref) if fold_in_graph else normalize_source_url(ref)
         # ── ONE identity pass over the THREE spellings this function juggles.
         # `present` holds the edges' RESOLVED ``s.url``; `missing` holds the
         # caller's RAW refs; a carrier pair is keyed by the RAW ref by contract
@@ -58583,15 +58631,16 @@ class TortoiseSDK:
         _carried: dict[str, str] = {}
         for _ref in _prop_refs or []:
             if isinstance(_ref, str) and _ref:
-                _carried.setdefault(resolve_source_key(proj.g, _ref), _ref)
+                _carried.setdefault(_key_of(_ref), _ref)
         # RESOLVED s.url → the spelling the ref list uses. The EDGES stay
         # authoritative (#3263): every ref they hold is in the list, in the
         # edges' own (``ORDER BY s.url``) order, so it is byte-stable.
         _spelling: dict[str, str] = {}
         for _url in present:
-            _spelling.setdefault(_url, _carried.get(_url, _url))
+            _pk = _url if fold_in_graph else _key_of(_url)
+            _spelling.setdefault(_pk, _carried.get(_pk, _url))
         accumulated = list(_spelling.values())
-        _edge_urls = set(present)
+        _edge_urls = set(present) if fold_in_graph else {_key_of(_url) for _url in present}
         # A ref the node's PROPERTY names but no EDGE addresses is not evidence
         # (#3263: the edges are authoritative) — and rebuilding the list from
         # the edges alone therefore DELETED it, leaving only the INFO below as
@@ -58613,13 +58662,13 @@ class TortoiseSDK:
                     if key not in _edge_urls]
         _wired: list[str] = []
         for _ref in list(missing) + _adopted:
-            _key = resolve_source_key(proj.g, _ref)
+            _key = _key_of(_ref)
             if _key in _spelling:
                 continue
             _spelling[_key] = _ref
             accumulated.append(_ref)
             _wired.append(_ref)
-        versions = resolve_source_versions(proj.g, _wired)
+        versions = resolve_source_versions(proj.g, _wired) if fold_in_graph else {}
         # Keep the pairs the Point already carries for refs it still holds —
         # decided on the EDGE identity, which is the only authoritative
         # statement that the ref is still held (#3263) — and re-key each to the
@@ -58635,7 +58684,7 @@ class TortoiseSDK:
                 if (isinstance(pair, (list, tuple)) and len(pair) == 2
                         and isinstance(pair[0], str)
                         and isinstance(pair[1], str) and pair[1].strip()):
-                    _key = resolve_source_key(proj.g, pair[0])
+                    _key = _key_of(pair[0])
                     if _key in _edge_urls:
                         pairs.append([_spelling[_key], pair[1]])
         # Raw-vs-raw, and correctly so: `_seen` and `new_pairs` are both keyed
@@ -58748,6 +58797,14 @@ class TortoiseSDK:
             raise WriteNotLandedError(
                 pid, getattr(proj, "graph_name", None),
                 operation="create_point")
+
+        if not fold_in_graph:
+            _logger.info(
+                "create_point dedup hit on %s (cache-denied record-only fold): "
+                "journaled %d new extractedFrom ref(s) %r — one claim, %d sources (#7704)",
+                pid, len(_wired), _wired, len(accumulated),
+            )
+            return snapshot
 
         # The fold runs inside the live-write scope: the append above has
         # COMMITTED, so the ordering is journal-then-cache by construction.
