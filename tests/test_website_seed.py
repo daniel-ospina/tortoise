@@ -2360,9 +2360,11 @@ def test_ownership_evidence_stays_with_its_source(monkeypatch, tmp_path, case):
         sdk.close()
 
 
-@pytest.mark.parametrize("hosted", [True, False])
-@pytest.mark.parametrize("price_first", [True, False])
-def test_tier_overrides_only_a_price_mention(monkeypatch, tmp_path, hosted, price_first):
+@pytest.mark.parametrize(("hosted", "price_first", "interrupted"), [
+    (True, True, False), (True, False, False), (False, True, False), (False, False, False),
+    (True, True, True),
+])
+def test_tier_overrides_only_a_price_mention(monkeypatch, tmp_path, hosted, price_first, interrupted):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     home = "https://atlas.example.com/"
     price = "Quill costs $20 per month."
@@ -2389,21 +2391,39 @@ def test_tier_overrides_only_a_price_mention(monkeypatch, tmp_path, hosted, pric
     try:
         def check():
             read = sdk._get_proj().g.ro_query
-            assert read("MATCH (p:Object {objectKind:'product-strategy:product'}) RETURN p.name").result_set == []
+            # On a retry, even a retained prior record must cease to be a suggestion.
+            if interrupted:
+                assert read("MATCH (p:Object {name:'Quill'}) OPTIONAL MATCH (p)-[:ownedBy]->(o) "
+                            "RETURN coalesce(p.id, p.eventId), o.name").result_set == [[prior_id, None]]
+            else:
+                assert read("MATCH (p:Object {objectKind:'product-strategy:product'}) RETURN p.name").result_set == []
+            assert read("MATCH (p:Object {websiteSeedCanonical:true}) RETURN p.id").result_set == []
             assert read("MATCH (v:Object {proposedBy:'website_seed'}) RETURN v.id").result_set == []
             assert read("MATCH (p:Point)-[:extractedFrom]->(s:Source) WHERE p.quote=$price "
                         "RETURN p.content, s.url", params={"price": price}).result_set == [[price, home + "price"]]
 
+        if interrupted:
+            initial = seed.ingest_crawled_pages(sdk, [pages[0]], homepage_url=homepage,
+                                                ownership=seed._ProductOwnership())
+            prior_id = initial["proposals"]["product"]["id"]
+            assert prior_id
+            sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
         for _ in range(2):
             if hosted:
                 job = seed._ProductOwnership()
                 results = [seed.ingest_crawled_pages(sdk, [p], homepage_url=homepage, ownership=job)
                            for p in pages]
                 job.apply(sdk, [], results)
+                for page_result in results:
+                    assert page_result["counts"]["products"] == 0
+                    assert page_result["counts"]["total_entities"] == len(page_result["entities"])
                 result = seed.merge_page_results(results)
             else:
                 result = seed.ingest_crawled_pages(sdk, pages, homepage_url=homepage)
             assert result["counts"]["products"] == 0
+            assert all(row["name"] != "Quill" for row in result["entities"])
+            if interrupted:
+                assert prior_id not in {row["id"] for row in result["entities"]}
             assert result["proposals"]["product"] is None
             assert result["proposals"]["value_proposition"] is None
             check()
@@ -2413,8 +2433,8 @@ def test_tier_overrides_only_a_price_mention(monkeypatch, tmp_path, hosted, pric
         sdk.close()
 
 
-@pytest.mark.parametrize("interrupted", [True, False])
-def test_retry_recovers_only_unchanged_page_evidence(monkeypatch, tmp_path, interrupted):
+@pytest.mark.parametrize(("interrupted", "suffix"), [(True, ""), (False, ""), (False, "/?utm_source=mail")])
+def test_retry_recovers_only_unchanged_page_evidence(monkeypatch, tmp_path, interrupted, suffix):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     home = "https://atlas.example.com/"
     calls = []
@@ -2465,12 +2485,53 @@ def test_retry_recovers_only_unchanged_page_evidence(monkeypatch, tmp_path, inte
             assert calls == [claim]
         else:
             revised = page("", claim + " Our release is ready.")
-            crawl(revised, other)
+            crawl(revised, page("partner" + suffix, dispute))
             assert calls == [claim, dispute, claim]
             assert owners() == [[None]]
             # Replacing the opposing source must also retire its old veto.
             crawl(revised, page("partner", claim + " News."))
             assert calls == [claim, dispute, claim, claim]
         assert owners() == [["Atlas"]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("setup", [True, False])
+def test_website_context_is_private_to_setup(monkeypatch, tmp_path, setup):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    text = "We make Quill."
+    url = "https://atlas.example.com:443/"
+    requests = []
+    model = _model_with(
+        [{"name": "Quill", "kind": "product-strategy:product", "lifecycle": "created",
+          "site_role": "product", "site_quote": text, "site_owner": "We", "site_voice": True}],
+        [{"content": text, "quote": text, "pointKind": "statement", "about_entities": ["Quill"]}],
+    )
+
+    class RecordingModel(model):
+        def complete(self, *, system, user, max_tokens=None):
+            if "GRAPH MAPPER" in system:
+                requests.append(system + user)
+            return super().complete(system=system, user=user, max_tokens=max_tokens)
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", RecordingModel)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "private.db"), event_log_path=str(tmp_path / "private.jsonl"))
+    try:
+        if setup:
+            result = seed.ingest_crawled_pages(sdk, [
+                (seed.CrawledPageRef(url), seed.ParsedPage("Atlas", text, ()))
+            ], homepage_url="https://atlas.example.com/", org_name="Atlas")
+            assert result["proposals"]["product"]["name"] == "Quill"
+        else:
+            receipt = sdk.ingest_knowledge(text=text, source_url=url, source_kind="website")
+            assert receipt["status"] == "extracted"
+            assert "site_roles" not in receipt
+        assert requests
+        for request in requests:
+            assert ("site_role" in request) is setup
+            assert ("site_quote" in request) is setup
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (p:Object {name:'Quill'}) OPTIONAL MATCH (p)-[:ownedBy]->(o) RETURN o.name"
+        ).result_set == [["Atlas" if setup else None]]
     finally:
         sdk.close()

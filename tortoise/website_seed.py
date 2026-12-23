@@ -27,6 +27,7 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 from . import document_ingest as _document_ingest
 from .security import validate_public_url
+from .source_identity import normalize_source_url
 
 logger = logging.getLogger(__name__)
 
@@ -968,7 +969,7 @@ def _seed_snapshot(sdk: Any) -> dict[str, Any] | None:
 
 def _site_origin(url: str) -> str:
     try:
-        parts = urlsplit(url)
+        parts = urlsplit(normalize_source_url(url))
     except ValueError:
         return ""
     scheme = (parts.scheme or "").lower()
@@ -1902,6 +1903,7 @@ class _ProductOwnership:
         self.claims: dict[str, tuple[str, str]] = {}
         self.roles: dict[str, set[str]] = {}
         self.drafts: dict[str, str] = {}
+        self.retained: dict[str, str] = {}
         self.removed: set[str] = set()
         self.pending_vp: dict[str, Any] = {}
 
@@ -1946,8 +1948,10 @@ class _ProductOwnership:
         cache = self._saved_roles(stored)
         for entry in entries:
             url = entry["source_url"]
-            page = hashlib.sha256(url.encode()).hexdigest()
-            scope = [channel_id, org_id, operator, entry["page_url"], entry["text"], entry["quotes"]]
+            # The SDK skips identical content at the same canonical Source,
+            # including URLs that differ only by tracking or a trailing slash.
+            page = hashlib.sha256(normalize_source_url(url).encode()).hexdigest()
+            scope = [channel_id, org_id, operator, page, entry["text"], entry["quotes"]]
             fingerprint = hashlib.sha256(json.dumps(scope).encode()).hexdigest()
             resolved: dict[str, list[str]] = {}
             if entry["skipped"]:
@@ -1993,7 +1997,10 @@ class _ProductOwnership:
             if self.removed:
                 result["entities"] = [row for row in result["entities"] if row["id"] not in self.removed]
                 for eid in self.removed:
-                    result["_entity_buckets"].pop(eid, None)
+                    bucket = result["_entity_buckets"].pop(eid, None)
+                    if bucket:
+                        result["counts"][bucket] -= 1
+                        result["counts"]["total_entities"] -= 1
                 proposals = result["proposals"]
                 if (proposals.get("product") or {}).get("id") in self.removed:
                     proposals["product"] = None
@@ -2073,6 +2080,7 @@ def ingest_crawled_pages(
                     title=title,
                     source_url=page_url,
                     source_kind="website",
+                    website_seed=True,
                     token_budget=token_budget,
                     on_usage=on_usage,
                 )
@@ -2325,6 +2333,8 @@ def ingest_crawled_pages(
                         and "websiteSeedCanonical" in props
                         and _site_origin(str(props.get("sourceUrl") or "")) == origin
                     )
+                    if seeded and eid not in evidence.drafts:
+                        evidence.retained[eid] = key
                     roles = entry["site_roles"].get(key, ())
                     if (is_new or seeded) and (
                         "product" in roles or (
@@ -2358,6 +2368,17 @@ def ingest_crawled_pages(
             sdk.delete_knowledge(eid)
             evidence.removed.add(eid)
             snapshot["entities"].pop(eid, None)
+    # A retry can inherit a price-only suggestion from a prior page commit.
+    # Withdraw it from the preview without deleting the earlier record.
+    for eid, key in evidence.retained.items():
+        if key in excluded_names:
+            evidence.removed.add(eid)
+            props = snapshot["entities"].get(eid, (None, {}))[1]
+            if props.get("websiteSeedCanonical"):
+                sdk.update_knowledge(eid, websiteSeedCanonical=False)
+                props["websiteSeedCanonical"] = False
+        else:
+            evidence.removed.discard(eid)
 
     if excluded_new_ids:
         _delete_new_points_about(

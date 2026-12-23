@@ -88911,6 +88911,7 @@ class TortoiseSDK:
         piece_chars: int | None = None,
         token_budget: int | None = None,
         on_usage=None,
+        website_seed: bool = False,
     ) -> dict:
         """Ingest one raw text or Markdown document through extractor_v2 (#15761, #16034).
 
@@ -89218,7 +89219,7 @@ class TortoiseSDK:
 
             from tortoise.extractor_v2 import build_master_list
             master = build_master_list(self)
-            if resolved_kind == "website":
+            if website_seed and resolved_kind == "website":
                 master = {**master, "website_seed": True}
             doc_session_id = f"doc:{doc_hash[:16]}"
             extracted, meta = self._extract_session_v2(
@@ -89329,7 +89330,7 @@ class TortoiseSDK:
                 "extract_mode": "document",
                 "entities_written": int(meta.get("entities_written") or 0),
                 "entity_ids": list(meta.get("entity_ids") or ()),
-                **({"site_roles": meta["site_roles"]} if meta.get("site_roles") else {}),
+                **({"site_roles": meta["site_roles"]} if website_seed and meta.get("site_roles") else {}),
                 "operator_ids": operator_ids,
                 # #16034 review P2-2: structured budget outcome so a caller
                 # (e.g. the hosted docs job) can tell a METERING fault
