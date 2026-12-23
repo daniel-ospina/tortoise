@@ -6381,6 +6381,36 @@ assert_eq "$RC" 1 "160. a CORRUPT skip state also makes the skip run RED"
 assert_contains "$OUT" "UNREADABLE/CORRUPT" "160. corruption is named as corruption"
 assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. corrupt state is not reset to 0"
 
+# A finite-but-absurd counter (1e24) is CORRUPT, not a number to compare: jq's
+# floor check accepts a float and bash `[ -ge ]` would error and fail OPEN.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":1e24}'
+run_driver
+assert_eq "$RC" 1 "160. an out-of-range skip counter is CORRUPT and reds the run"
+assert_contains "$OUT" "UNREADABLE/CORRUPT" "160. the out-of-range counter is named corrupt, not compared"
+assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. an out-of-range counter is not rewritten"
+
+# A confirmed both-leg success whose state write FAILS still resolves on this
+# run's own leg evidence, but must not claim a counter reset that did not persist.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":6,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T06:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+export STUB_RIDE_ALONG_STATE_PUT_FAIL=1
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+run_driver
+assert_eq "$RC" 1 "160. a success whose state write fails reds the run"
+assert_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "160. the success still resolves on its own leg evidence"
+assert_not_contains "$(cat "$LOG")" "skip counter reset" "160. a failed state write must not claim the counter was reset"
+assert_not_contains "$(cat "$LOG")" "the skip counter was reset at" "160. the resolve comment must not claim a reset that did not persist"
+assert_contains "$OUT" "the counter was NOT reset" "160. the log says the counter was not reset"
+
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"

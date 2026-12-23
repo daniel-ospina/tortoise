@@ -1308,6 +1308,7 @@ ride_along_state_validate() { # body -> normalized JSON on stdout; rc 1 invalid
     elif ((.consecutive_skips // null) | type) != "number" then error("bad counter")
     elif (.consecutive_skips | floor) != .consecutive_skips then error("non-integer counter")
     elif .consecutive_skips < 0 then error("negative counter")
+    elif .consecutive_skips > 1000000 then error("counter out of range")
     else .
     end' 2>/dev/null
 }
@@ -1367,6 +1368,12 @@ ride_along_record_skip() { # <sweep_status_safe>
     return 0
   fi
   count="$(printf '%s' "$new" | jq -r '.consecutive_skips')"
+  case "$count" in
+    ''|*[!0-9]*)
+      fail "ride-along skip count '${count}' is not a whole number — refusing to compare a corrupt counter"
+      LOUD=1
+      return 0 ;;
+  esac
   if ! ride_along_state_write "$new"; then
     LOUD=1
   fi
@@ -1411,11 +1418,14 @@ ride_along_record_success() { # <purge_ok 0|1> <reconcile_ok 0|1>
     resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx)."
     return 0
   fi
-  if ! ride_along_state_write "$new"; then
+  if ride_along_state_write "$new"; then
+    log "ride-along confirmed — both legs executed and succeeded; skip counter reset; last confirmed run ${now}"
+    resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip counter was reset at ${now}."
+  else
     LOUD=1
+    log "ride-along confirmed — both legs executed and succeeded, but the skip state could NOT be persisted; the counter was NOT reset — resolving RIDE_ALONG_UNVERIFIED on this run's own leg evidence"
+    resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip state could not be persisted so its counter was not reset."
   fi
-  log "ride-along confirmed — both legs executed and succeeded; skip counter reset; last confirmed run ${now}"
-  resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip counter was reset at ${now}."
 }
 telegram() { # text
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] \
