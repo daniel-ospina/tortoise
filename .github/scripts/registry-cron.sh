@@ -1424,10 +1424,12 @@ ride_along_record_success() { # <purge_ok 0|1> <reconcile_ok 0|1>
       LOUD=1
       return 0
     fi
-    if ! ride_along_state_write "$new"; then
+    if ride_along_state_write "$new"; then
+      log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) — the run was not a skip so the skip streak is broken (counter reset); RIDE_ALONG_UNVERIFIED left unchanged (a partial/unconfirmed run is not erasure+revocation evidence)"
+    else
       LOUD=1
+      log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) — the run was not a skip so the skip streak should be broken, but the state could NOT be persisted (counter NOT reset); RIDE_ALONG_UNVERIFIED left unchanged"
     fi
-    log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) — the run was not a skip so the skip streak is broken (counter reset); RIDE_ALONG_UNVERIFIED left unchanged (a partial/unconfirmed run is not erasure+revocation evidence)"
     return 0
   fi
   if ! new="$(printf '%s' "$state" | jq -c --arg now "$now" '

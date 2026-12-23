@@ -6415,6 +6415,23 @@ assert_not_contains "$(cat "$LOG")" "skip counter reset" "160. a failed state wr
 assert_not_contains "$(cat "$LOG")" "the skip counter was reset at" "160. the resolve comment must not claim a reset that did not persist"
 assert_contains "$OUT" "the counter was NOT reset" "160. the log says the counter was not reset"
 
+# Same honesty on a partial leg failure: the non-skip run could not persist its
+# streak reset, so it must not claim the counter was reset either.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export STUB_RECONCILE_CODE=500
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":6,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T06:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+export STUB_RIDE_ALONG_STATE_PUT_FAIL=1
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+run_driver
+assert_eq "$RC" 1 "160. a partial failure whose streak reset write fails reds the run"
+assert_contains "$OUT" "the state could NOT be persisted (counter NOT reset)" "160. the partial branch says the counter was NOT reset"
+assert_not_contains "$OUT" "the skip streak is broken (counter reset)" "160. the partial branch must not claim a reset that did not persist"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "160. RIDE_ALONG_UNVERIFIED still stays open"
+
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
