@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kprfix-rev-17148-mutation-1798004132-p2082914-8530e7b8",
+  "_sha": "82a15b140c8184baa54a7b042a887a5e97a2501c",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rev-17148-mutation.log"
+    },
+    {
+      "kind": "sha",
+      "value": "8477ff36813e3d2e76a7d0fe6e91f738265ae478"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/rev-17148-mutation"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 237,
+  "ended_at": 1798004369,
+  "exit_code": 0,
+  "heartbeat_at": 1798004369,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-rev-17148-mutation-1798004132-p2082914-8530e7b8",
+  "lease_until": 1798007369,
+  "pid": 2082914,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798004132,
+  "state": "DONE",
+  "tag": "rev-17148-mutation",
+  "worktree": "/home/cmux/tortoise/.worktrees/rev-17148-mutation"
+}
