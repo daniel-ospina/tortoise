@@ -621,3 +621,174 @@ def test_mcp_serves_label_multitarget_suppression_and_neutral_candidates(sdk_fac
     finally:
         ms._transport_mode.reset(token)
         sdk.close()
+
+
+def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path, monkeypatch):
+    """Codex R2-F1: stale FalkorDB cache hits lose to pending JSONL mutations and authoritative Postgres."""
+    import contextlib
+    import json
+
+    ev_log = tmp_path / "stale_cache.jsonl"
+    sdk = TortoiseSDK(db_path=str(tmp_path / "stale_cache.db"), event_log_path=str(ev_log))
+    try:
+        prov = sdk._create_object("Stale Prov", "product-strategy:component")["id"]
+        cons = sdk._create_object("Stale Cons", "product-strategy:component")["id"]
+        idx = {
+            "Stale Prov": [(prov, "product-strategy:component")],
+            "Stale Cons": [(cons, "product-strategy:component")],
+        }
+        rel = {"src": "Stale Prov", "dst": "Stale Cons", "predicate": "serves"}
+        first = apply_relation_edges(sdk, [rel], idx)
+        first_op_id = first["edges"][0]["operator_id"]
+
+        # 1. Stale positive cache hit vs JSONL OperatorAdded + PointInvalidated
+        ev_log.write_text(
+            json.dumps({
+                "type": "OperatorAdded",
+                "point": {
+                    "id": first_op_id,
+                    "is_operator": True,
+                    "op_type": "coherence",
+                    "label": "serves",
+                    "direction": "->",
+                    "status": "live",
+                    "operator": {"inputs": [prov, cons]},
+                },
+            }) + "\n"
+            + json.dumps({"type": "PointInvalidated", "id": first_op_id}) + "\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: True)
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+        replaced = apply_relation_edges(sdk, [rel], idx)
+        assert replaced["written"] == 1
+        assert replaced["edges"][0]["operator_id"] != first_op_id
+
+        # 2. PointInvalidated ALONE (no OperatorAdded) invalidates the live cached operator
+        second_op_id = replaced["edges"][0]["operator_id"]
+        sdk._get_proj().g.query(
+            "MATCH (o:Point {id: $id}) SET o.outdated = true",
+            params={"id": first_op_id},
+        )
+        ev_log.write_text(
+            json.dumps({"type": "PointInvalidated", "id": second_op_id}) + "\n",
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        # 3. Postgres authoritative reuse (record-only live match) and stale-cache defeat
+        monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "g-1"))
+        monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: False)
+
+        def _fake_pg(rows):
+            class _Cur:
+                def execute(self, _sql, _params):
+                    return None
+
+                def fetchall(self):
+                    return rows
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            class _Conn:
+                def cursor(self):
+                    return _Cur()
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *_a):
+                    return False
+
+            return contextlib.nullcontext(_Conn())
+
+        monkeypatch.setattr(
+            sdk,
+            "_open_pg_record",
+            lambda: _fake_pg([
+                ("op-pg-live-1", "coherence", "->", "serves", "live", False, {}, 0, prov),
+                ("op-pg-live-1", "coherence", "->", "serves", "live", False, {}, 1, cons),
+            ]),
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) == "op-pg-live-1"
+
+        # Stale FalkorDB cache hit must NOT win when Postgres marks the row outdated=True or deleted
+        monkeypatch.setattr(
+            sdk,
+            "_open_pg_record",
+            lambda: _fake_pg([
+                (second_op_id, "coherence", "->", "serves", "live", True, {}, 0, prov),
+                (second_op_id, "coherence", "->", "serves", "live", True, {}, 1, cons),
+            ]),
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+        monkeypatch.setattr(sdk, "_open_pg_record", lambda: _fake_pg([]))
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+    finally:
+        sdk.close()
+
+
+def test_mixed_kind_star_neutral_related_and_mechanism_coexistence(sdk_factory):
+    """Codex R2-F2, R2-F3 & note: mixed-kind star, neutral related, and IMPL/coherence vs NAND/coherence."""
+    from tortoise.memory_consolidation import (
+        _load_graph_snapshot,
+        measure_spine_connectedness,
+    )
+    from tortoise.relation_candidates import legal_relation_candidates
+
+    # 1. Mixed-kind star: Point at slot 0, two Spine Objects at slots 1 & 2
+    s_mix = sdk_factory()
+    try:
+        pt = s_mix._create_point("statement", "Upstream gate claim", dedup=False)["id"]
+        b = s_mix.create_entity("object", "Mix B", objectKind="product")["node"]["id"]
+        c = s_mix.create_entity("object", "Mix C", objectKind="segment")["node"]["id"]
+        s_mix._create_operator("coherence", pt, [b, c], direction="->")
+        assert measure_spine_connectedness(s_mix)["spine_edge_count"] == 0
+        _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_mix, max_nodes=50)
+        assert (b, c) not in existing_pairs
+    finally:
+        s_mix.close()
+
+    # 2. Neutral `related` (both pack-declared core:risk -> core:goal and fallback core:Object)
+    #    plus IMPL+coherence coexistence vs NAND+coherence exclusion
+    s_cand = sdk_factory()
+    try:
+        risk = s_cand._create_object("Risk A", "core:risk")["id"]
+        goal = s_cand._create_object("Goal A", "core:goal")["id"]
+        risk_cands = {c["predicate"]: c for c in legal_relation_candidates(s_cand, risk, goal)["candidates"]}
+        assert risk_cands["related"]["mechanism"] is None
+        assert risk_cands["related"]["epistemic"] is False
+
+        o1 = s_cand._create_object("Obj 1", "core:Object")["id"]
+        o2 = s_cand._create_object("Obj 2", "core:Object")["id"]
+        obj_cands = {c["predicate"]: c for c in legal_relation_candidates(s_cand, o1, o2)["candidates"]}
+        assert obj_cands["related"]["mechanism"] is None
+        assert obj_cands["related"]["epistemic"] is False
+
+        comp_a = s_cand._create_object("Comp A", "product-strategy:component")["id"]
+        comp_b = s_cand._create_object("Comp B", "product-strategy:component")["id"]
+        s_cand._create_operator("IMPL", comp_a, [comp_b], direction="->")
+        impl_cands = legal_relation_candidates(s_cand, comp_a, comp_b)
+        assert "serves" in impl_cands["legal_ids"], impl_cands["legal_ids"]
+
+        comp_c = s_cand._create_object("Comp C", "product-strategy:component")["id"]
+        comp_d = s_cand._create_object("Comp D", "product-strategy:component")["id"]
+        s_cand._create_operator("NAND", comp_c, [comp_d], direction="->")
+        nand_cands = legal_relation_candidates(s_cand, comp_c, comp_d)
+        assert "serves" not in nand_cands["legal_ids"], nand_cands["legal_ids"]
+    finally:
+        s_cand.close()

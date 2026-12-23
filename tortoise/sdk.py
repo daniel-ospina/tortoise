@@ -48529,27 +48529,6 @@ class TortoiseSDK:
         if label is not None:
             params["label"] = label
 
-        proj = self._get_proj()
-        rows = proj.g.ro_query(
-            f"MATCH (src)-[:INPUT {{idx: 0}}]->(o:Point {{is_operator: true, op_type: $op}})-[r:{edge_rel}]->(dst) "
-            f"WHERE coalesce(src.id, src.eventId, src.url) = $src "
-            f"AND coalesce(dst.id, dst.eventId, dst.url) = $dst "
-            f"AND r.idx = 1 "
-            f"AND {_terminal_excluded('o.status')} "
-            f"AND o.direction IN $directions "
-            f"AND {label_clause} "
-            f"WITH o "
-            f"OPTIONAL MATCH (o)-[all_r:{edge_rel}]->() "
-            f"WITH o, count(all_r) AS n_edges "
-            f"WHERE n_edges = 2 "
-            f"RETURN o.id "
-            f"ORDER BY o.id "
-            f"LIMIT 1",
-            params=params,
-        ).result_set
-        if rows and rows[0] and rows[0][0]:
-            return str(rows[0][0])
-
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             import json as _json
@@ -48614,127 +48593,194 @@ class TortoiseSDK:
                     and sorted(_slots) == [(0, str(source_id)), (1, str(target_id))]
                 ):
                     return _oid
+            return None
 
-        if getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes():
-            import json as _json
+        proj = self._get_proj()
+        rows = proj.g.ro_query(
+            f"MATCH (src)-[:INPUT {{idx: 0}}]->(o:Point {{is_operator: true, op_type: $op}})-[r:{edge_rel}]->(dst) "
+            f"WHERE coalesce(src.id, src.eventId, src.url) = $src "
+            f"AND coalesce(dst.id, dst.eventId, dst.url) = $dst "
+            f"AND r.idx = 1 "
+            f"AND {_terminal_excluded('o.status')} "
+            f"AND o.direction IN $directions "
+            f"AND {label_clause} "
+            f"WITH o "
+            f"OPTIONAL MATCH (o)-[all_r:{edge_rel}]->() "
+            f"WITH o, count(all_r) AS n_edges "
+            f"WHERE n_edges = 2 "
+            f"RETURN o.id "
+            f"ORDER BY o.id",
+            params=params,
+        ).result_set
+        cached_ids = [str(r[0]) for r in rows if r and r[0]]
 
-            op_nodes: dict[str, dict[str, Any]] = {}
-            _create_tokens = (
-                b"OperatorAdded", b"OperatorPromoted", b"is_operator",
-                b"op_type", b"EntityMutated",
-            )
-            _mutate_tokens = (
-                b"PointRevised", b"OperatorAnnotated", b"PointRetracted",
-                b"PointSuperseded", b"PointInvalidated", b"PointsMerged",
-                b"EntityMutated", b"PointPromoted", b"PointAdded",
-            )
-            for raw_bytes in self._iter_journal_lines():
-                raw_b = raw_bytes.strip()
-                if not raw_b:
+        if not (getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes()):
+            return cached_ids[0] if cached_ids else None
+
+        import json as _json
+
+        op_nodes: dict[str, dict[str, Any]] = {}
+        mutated_ops: dict[str, dict[str, Any]] = {}
+        deleted_ids: set[str] = set()
+        _op_fields = ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot")
+        _create_tokens = (
+            b"OperatorAdded", b"OperatorPromoted", b"is_operator",
+            b"op_type", b"EntityMutated",
+        )
+        _mutate_tokens = (
+            b"PointRevised", b"OperatorAnnotated", b"PointRetracted",
+            b"PointSuperseded", b"PointInvalidated", b"PointsMerged",
+            b"EntityMutated", b"PointPromoted", b"PointAdded",
+        )
+        for raw_bytes in self._iter_journal_lines():
+            raw_b = raw_bytes.strip()
+            if not raw_b:
+                continue
+            if (not any(tok in raw_b for tok in _create_tokens)
+                    and ((not op_nodes and not cached_ids)
+                         or not any(tok in raw_b for tok in _mutate_tokens))):
+                continue
+            try:
+                ev = _json.loads(raw_b)
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
+                pt = ev.get("point")
+                pt_dict = pt if isinstance(pt, dict) else {}
+                pid = pt_dict.get("id") or ev.get("id")
+                if not isinstance(pid, str):
                     continue
-                if (not any(tok in raw_b for tok in _create_tokens)
-                        and (not op_nodes or not any(tok in raw_b for tok in _mutate_tokens))):
-                    continue
-                try:
-                    ev = _json.loads(raw_b)
-                except Exception:  # noqa: BLE001, RUF100
-                    continue
-                if not isinstance(ev, dict):
-                    continue
-                etype = ev.get("type")
-                if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
-                    pt = ev.get("point")
-                    pt_dict = pt if isinstance(pt, dict) else {}
-                    pid = pt_dict.get("id") or ev.get("id")
-                    if not isinstance(pid, str):
-                        continue
-                    is_op = bool(pt_dict.get("is_operator")) or (pt_dict.get("op_type") is not None)
-                    op_meta = pt_dict.get("operator")
-                    raw_inputs = (
-                        op_meta.get("inputs")
-                        if isinstance(op_meta, dict)
-                        else pt_dict.get("inputs")
-                    )
-                    if is_op:
-                        prev = op_nodes.get(pid)
-                        if prev is None:
-                            op_nodes[pid] = {
-                                "op_type": pt_dict.get("op_type"),
-                                "label": pt_dict.get("label"),
-                                "direction": pt_dict.get("direction"),
-                                "status": pt_dict.get("status"),
-                                "outdated": pt_dict.get("outdated"),
-                                "isClosed": pt_dict.get("isClosed"),
-                                "pipelineSlot": pt_dict.get("pipelineSlot"),
-                                "inputs": [str(x) for x in raw_inputs]
-                                if isinstance(raw_inputs, (list, tuple)) else [],
-                            }
-                        else:
-                            for k in ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot"):
-                                if k in pt_dict:
-                                    prev[k] = pt_dict[k]
-                            if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
-                                prev["inputs"] = [str(x) for x in raw_inputs]
-                    elif etype == "OperatorPromoted" and pid in op_nodes:
-                        for k in ("status", "outdated", "isClosed", "pipelineSlot"):
+                is_op = bool(pt_dict.get("is_operator")) or (pt_dict.get("op_type") is not None)
+                op_meta = pt_dict.get("operator")
+                raw_inputs = (
+                    op_meta.get("inputs")
+                    if isinstance(op_meta, dict)
+                    else pt_dict.get("inputs")
+                )
+                if is_op:
+                    deleted_ids.discard(pid)
+                    mutated_ops.pop(pid, None)
+                    prev = op_nodes.get(pid)
+                    if prev is None:
+                        op_nodes[pid] = {
+                            "op_type": pt_dict.get("op_type"),
+                            "label": pt_dict.get("label"),
+                            "direction": pt_dict.get("direction"),
+                            "status": pt_dict.get("status"),
+                            "outdated": pt_dict.get("outdated"),
+                            "isClosed": pt_dict.get("isClosed"),
+                            "pipelineSlot": pt_dict.get("pipelineSlot"),
+                            "inputs": [str(x) for x in raw_inputs]
+                            if isinstance(raw_inputs, (list, tuple)) else [],
+                        }
+                    else:
+                        for k in _op_fields:
                             if k in pt_dict:
-                                op_nodes[pid][k] = pt_dict[k]
-                        if "status" not in pt_dict:
-                            op_nodes[pid]["status"] = "live"
-                elif etype in ("PointRevised", "OperatorAnnotated"):
-                    pid = ev.get("id")
-                    if isinstance(pid, str) and pid in op_nodes:
-                        for k in ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot"):
-                            if k in ev:
-                                op_nodes[pid][k] = ev[k]
-                elif etype == "PointRetracted":
-                    pid = ev.get("id")
-                    if isinstance(pid, str) and pid in op_nodes:
-                        op_nodes[pid]["status"] = "retracted"
-                elif etype == "PointSuperseded":
-                    pid = ev.get("id")
-                    if isinstance(pid, str) and pid in op_nodes:
-                        op_nodes[pid]["status"] = "superseded"
-                        op_nodes[pid]["outdated"] = True
-                elif etype == "PointInvalidated":
-                    pid = ev.get("id")
-                    if isinstance(pid, str) and pid in op_nodes:
-                        op_nodes[pid]["outdated"] = True
-                elif etype == "PointsMerged":
-                    for mid in ev.get("merge_ids") or ():
-                        if isinstance(mid, str):
-                            op_nodes.pop(mid, None)
-                elif etype == "EntityMutated":
-                    nid = ev.get("id")
-                    if isinstance(nid, str):
-                        if ev.get("op") == "delete":
-                            op_nodes.pop(nid, None)
-                        elif nid in op_nodes and isinstance(ev.get("state"), dict):
-                            for k in ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot"):
-                                if k in ev["state"]:
-                                    op_nodes[nid][k] = ev["state"][k]
-            wanted_inputs = [str(source_id), str(target_id)]
-            for pid in sorted(op_nodes):
-                st = op_nodes[pid]
-                if st.get("op_type") != op_type:
-                    continue
-                if st.get("inputs") != wanted_inputs:
-                    continue
-                if st.get("direction") not in allowed_dirs:
-                    continue
-                st_label = st.get("label")
-                if label is not None and st_label != label:
-                    continue
-                if label is None and st_label is not None:
-                    continue
+                                prev[k] = pt_dict[k]
+                        if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
+                            prev["inputs"] = [str(x) for x in raw_inputs]
+                elif etype == "OperatorPromoted":
+                    patch = mutated_ops.setdefault(pid, {})
+                    for k in ("status", "outdated", "isClosed", "pipelineSlot"):
+                        if k in pt_dict:
+                            patch[k] = pt_dict[k]
+                    if "status" not in pt_dict:
+                        patch["status"] = "live"
+            elif etype in ("PointRevised", "OperatorAnnotated"):
+                pid = ev.get("id")
+                if isinstance(pid, str):
+                    patch = mutated_ops.setdefault(pid, {})
+                    for k in _op_fields:
+                        if k in ev:
+                            patch[k] = ev[k]
+            elif etype == "PointRetracted":
+                pid = ev.get("id")
+                if isinstance(pid, str):
+                    mutated_ops.setdefault(pid, {})["status"] = "retracted"
+            elif etype == "PointSuperseded":
+                pid = ev.get("id")
+                if isinstance(pid, str):
+                    patch = mutated_ops.setdefault(pid, {})
+                    patch["status"] = "superseded"
+                    patch["outdated"] = True
+            elif etype == "PointInvalidated":
+                pid = ev.get("id")
+                if isinstance(pid, str):
+                    mutated_ops.setdefault(pid, {})["outdated"] = True
+            elif etype == "PointsMerged":
+                for mid in ev.get("merge_ids") or ():
+                    if isinstance(mid, str):
+                        deleted_ids.add(mid)
+                        op_nodes.pop(mid, None)
+                        mutated_ops.pop(mid, None)
+            elif etype == "EntityMutated":
+                nid = ev.get("id")
+                if isinstance(nid, str):
+                    if ev.get("op") == "delete":
+                        deleted_ids.add(nid)
+                        op_nodes.pop(nid, None)
+                        mutated_ops.pop(nid, None)
+                    elif isinstance(ev.get("state"), dict):
+                        patch = mutated_ops.setdefault(nid, {})
+                        for k in _op_fields:
+                            if k in ev["state"]:
+                                patch[k] = ev["state"][k]
+
+        wanted_inputs = [str(source_id), str(target_id)]
+        live_matches: set[str] = set()
+        for cid in cached_ids:
+            if cid in deleted_ids:
+                continue
+            state: dict[str, Any] = {}
+            if cid in op_nodes:
+                state.update(op_nodes[cid])
+            if cid in mutated_ops:
+                state.update(mutated_ops[cid])
+            if state:
                 if is_terminal_status(
-                    st.get("status"), bool(st.get("outdated")),
-                    is_closed=st.get("isClosed"),
-                    stage_slot=st.get("pipelineSlot"),
+                    state.get("status"), bool(state.get("outdated")),
+                    is_closed=state.get("isClosed"),
+                    stage_slot=state.get("pipelineSlot"),
                 ):
                     continue
-                return pid
-        return None
+                if state.get("op_type") is not None and state["op_type"] != op_type:
+                    continue
+                if state.get("direction") is not None and state["direction"] not in allowed_dirs:
+                    continue
+                if "label" in state and (
+                    state["label"] != label if label is not None else state["label"] is not None
+                ):
+                    continue
+                if state.get("inputs") and state["inputs"] != wanted_inputs:
+                    continue
+            live_matches.add(cid)
+
+        for pid, base in op_nodes.items():
+            if pid in deleted_ids:
+                continue
+            st = {**base, **(mutated_ops.get(pid) or {})}
+            if st.get("op_type") != op_type:
+                continue
+            if st.get("inputs") != wanted_inputs:
+                continue
+            if st.get("direction") not in allowed_dirs:
+                continue
+            st_label = st.get("label")
+            if label is not None and st_label != label:
+                continue
+            if label is None and st_label is not None:
+                continue
+            if is_terminal_status(
+                st.get("status"), bool(st.get("outdated")),
+                is_closed=st.get("isClosed"),
+                stage_slot=st.get("pipelineSlot"),
+            ):
+                continue
+            live_matches.add(pid)
+        return min(live_matches) if live_matches else None
 
     def _apply_ingest_mitigation(self, operator_id: str, mitigation: dict,
                                  batch_id: str) -> str:

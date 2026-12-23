@@ -792,29 +792,41 @@ def legal_relation_candidates(
         )
 
     # 5. Neutral non-epistemic `related` fallback (always offered as clean escape hatch)
-    by_id["related"] = _candidate_entry(
+    by_id.setdefault(
         "related",
-        semantics="related",
-        mechanism="related",
-        write_path=RELATION_STRUCTURAL,
-        direction=None,
-        epistemic=False,
-        from_title=from_title,
-        to_title=to_title,
-        from_id=canonical_from,
-        to_id=canonical_to,
+        _candidate_entry(
+            "related",
+            semantics="related",
+            mechanism=None,
+            write_path=RELATION_STRUCTURAL,
+            direction=None,
+            epistemic=False,
+            from_title=from_title,
+            to_title=to_title,
+            from_id=canonical_from,
+            to_id=canonical_to,
+        ),
     )
 
     # 6. Enforce graph-state suppressions:
     #    - inverse `Y serves X` suppresses `X dependsOn Y` (in either orientation)
-    #    - closed 3-mechanism (`IMPL` / `NAND` / `coherence`) suppresses conflicting mechanisms
+    #    - closed 3-mechanism (`IMPL` / `NAND` / `coherence`) suppresses only
+    #      conflicting mechanisms (`_mechanisms_conflict`: IMPL+coherence may coexist)
+    from .sdk import _mechanisms_conflict
+
     filtered: list[dict[str, Any]] = []
     for cand in by_id.values():
         if cand["predicate"] == "dependsOn" and (
             (not cand["swapped_ends"] and serves_b_to_a) or (cand["swapped_ends"] and serves_a_to_b)
         ):
             continue
-        if existing_mech is not None and cand.get("epistemic") and cand.get("mechanism") != existing_mech:
+        cand_mech = cand.get("mechanism")
+        if (
+            existing_mech is not None
+            and cand.get("epistemic")
+            and isinstance(cand_mech, str)
+            and _mechanisms_conflict(existing_mech, cand_mech)
+        ):
             continue
         filtered.append(cand)
 
