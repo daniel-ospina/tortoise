@@ -474,8 +474,7 @@ def _folded_path_statement_sites() -> int:
     search_fn = functions["_folded_vector_search"]
     knn = 0
     for child in ast.walk(search_fn):
-        if not (isinstance(child, ast.For)
-                and "range(_FOLDED_CANDIDATE_MAX_ROUNDS)" in ast.unparse(child.iter)):
+        if not isinstance(child, ast.While):
             continue
         for inner in ast.walk(child):
             if not (isinstance(inner, ast.Call)
@@ -1205,21 +1204,6 @@ def test_candidate_postfold_expands_across_rounds_and_excludes_seen_ids(monkeypa
     assert "<> ALL(%s)" in knn_sqls[1][0]
     excluded_arg = next(p for p in knn_sqls[1][1] if isinstance(p, (list, tuple)))
     assert set(excluded_arg) == {f"o1_{i}" for i in range(32)}
-
-
-def test_candidate_postfold_exhausted_rounds_raises_declined(monkeypatch):
-    """Three full rounds of terminal candidates decline instead of silently truncating."""
-    b1 = [(f"t1_{i}", 0.01 * i, None) for i in range(32)]
-    b2 = [(f"t2_{i}", 1.0 + 0.01 * i, None) for i in range(40)]
-    b3 = [(f"t3_{i}", 2.0 + 0.01 * i, None) for i in range(80)]
-    all_terminal = {r[0] for b in (b1, b2, b3) for r in b}
-    _stub_candidate_db(
-        monkeypatch, batches=[b1, b2, b3], total_with_vec=1000,
-        fold_fn=lambda *_a, **_k: all_terminal)
-    with pytest.raises(record_vector.RecordVectorDeclined, match="exhausted 3 rounds"):
-        record_vector.vector_search(
-            record_vector._Scope(org_id="org", graph_id="g"),
-            "object", [0.1] * 8, 5, record_dsn="postgresql://localhost/record")
 
 
 def test_candidate_postfold_raises_shortfall_when_hnsw_stops_short(monkeypatch):

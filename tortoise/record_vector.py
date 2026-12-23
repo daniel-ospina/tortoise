@@ -1754,7 +1754,6 @@ _FOLDED_PREFETCH_EVENT_BUDGET = 50_000
 _FOLDED_CANDIDATE_MIN_WINDOW = 32
 _FOLDED_CANDIDATE_OVERFETCH = 4
 _FOLDED_CANDIDATE_MAX_WINDOW = 512
-_FOLDED_CANDIDATE_MAX_ROUNDS = 3
 
 
 #: The column names dropped from the fold's prefetch: the record's STORED payloads.
@@ -2036,8 +2035,8 @@ class _FoldedArmBudget:
     """Keeps the multi-round folded arm inside its share of the read (`#11691`).
 
     ``statement_timeout`` bounds ONE statement, and the candidate-scoped arm
-    issues several statements per round across up to
-    :data:`_FOLDED_CANDIDATE_MAX_ROUNDS` rounds. ``FOLD_ARM_DIVISOR`` fixes each
+    issues several statements per round across however many rounds the bind
+    budget allows. ``FOLD_ARM_DIVISOR`` fixes each
     statement's share; :meth:`guard` runs before every data statement and
     declines once the arm can no longer leave one full share — the graph
     branch's reserve — on the clock, so no number of rounds spends the reserve.
@@ -2207,8 +2206,8 @@ def _folded_vector_search(
 
     Fetches top-W HNSW candidates (with ``hnsw.iterative_scan`` enabled), folds
     lifecycle status ONLY for those candidates via
-    :func:`_folded_candidate_terminal_keys`, and expands W across up to
-    :data:`_FOLDED_CANDIDATE_MAX_ROUNDS` rounds (excluding prior candidates via
+    :func:`_folded_candidate_terminal_keys`, and expands W across rounds
+    (excluding prior candidates via
     ``t.{id_column} <> ALL(%s)``) until ``limit`` live rows survive or the
     vector-bearing corpus is exhausted. W is bounded by
     :data:`_FOLDED_CANDIDATE_MAX_WINDOW` but never below ``remaining``, so a
@@ -2259,18 +2258,9 @@ def _folded_vector_search(
     survivors: list[tuple[str, float, Any]] = []
     seen_ids: list[str] = []
     seen_set: set[str] = set()
-    terminal_ids: set[str] = set()
-    exhausted = False
-    for round_idx in range(_FOLDED_CANDIDATE_MAX_ROUNDS):
+    round_idx = 0
+    while len(survivors) < target_limit:
         remaining = target_limit - len(survivors)
-        if remaining <= 0:
-            break
-        mult = _FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
-        window = max(
-            remaining,
-            min(max(remaining * mult, _FOLDED_CANDIDATE_MIN_WINDOW),
-                _FOLDED_CANDIDATE_MAX_WINDOW),
-        )
         mult = _FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
         window = min(
             max(
@@ -2282,20 +2272,17 @@ def _folded_vector_search(
         )
         # The budget bounds the KEYS ONE STATEMENT BINDS: the kNN's exclusion
         # array (every id already seen) and this round's candidate fold (up to
-        # `window` ids, clamped above). Decline once either passes it; the
-        # seen-ids array is guarded here because round 1 starts with none.
-        if (len(terminal_ids) > _FOLDED_TERMINAL_KEY_BUDGET
-                or len(seen_ids) > _FOLDED_TERMINAL_KEY_BUDGET):
+        # `window` ids, clamped above). Decline once the exclusion array would
+        # pass it; the round-1 window is clamped above so it never can.
+        if len(seen_ids) > _FOLDED_TERMINAL_KEY_BUDGET:
             logging.getLogger(LOG_NAME).info(
                 "the record's fold bound %d `%s` keys — over the %d-key bind "
                 "budget, so this read declines to the graph branch (a bound, "
                 "not a degradation)",
-                max(len(terminal_ids), len(seen_ids)), entity_type,
-                _FOLDED_TERMINAL_KEY_BUDGET)
+                len(seen_ids), entity_type, _FOLDED_TERMINAL_KEY_BUDGET)
             raise RecordVectorDeclined(
-                f"the folded `{entity_type}` set holds "
-                f"{max(len(terminal_ids), len(seen_ids))} keys, over "
-                f"the {_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
+                f"the folded `{entity_type}` set holds {len(seen_ids)} keys, "
+                f"over the {_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
         round_where = list(base_where)
         round_key_params: list[Any] = []
         if seen_ids:
@@ -2310,6 +2297,7 @@ def _folded_vector_search(
         cur.execute(sql, params)
         batch = cur.fetchall()
         batch_entries = _parse_knn_rows(batch)
+        seen_before = len(seen_set)
         new_ids: list[str] = []
         for entry in batch_entries:
             if entry[0] not in seen_set:
@@ -2328,7 +2316,6 @@ def _folded_vector_search(
                 raise RecordVectorDeclined(
                     f"the `{entity_type}` fold prefetch is over its "
                     f"event budget ({_FOLDED_PREFETCH_EVENT_BUDGET} events)")
-            terminal_ids.update(terminal)
             for entry in batch_entries:
                 if entry[0] in terminal:
                     continue
@@ -2353,13 +2340,13 @@ def _folded_vector_search(
                     f"(window {window}, hnsw.iterative_scan="
                     f"{HNSW_ITERATIVE_SCAN}) — a SHORT answer, not a small "
                     "corpus")
-            exhausted = True
             break
-    if len(survivors) < target_limit and not exhausted:
-        raise RecordVectorDeclined(
-            f"the `{entity_type}` candidate post-fold exhausted "
-            f"{_FOLDED_CANDIDATE_MAX_ROUNDS} rounds ({len(seen_set)} "
-            f"candidates) with {len(survivors)}/{target_limit} live rows")
+        if len(seen_set) == seen_before:
+            raise RecordVectorDeclined(
+                f"the `{entity_type}` candidate post-fold made no progress "
+                f"({len(seen_set)} candidates, "
+                f"{len(survivors)}/{target_limit} live rows)")
+        round_idx += 1
     return survivors[:target_limit]
 
 
