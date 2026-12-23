@@ -174,8 +174,8 @@ both bypassable, which is worth recording because each looked complete:
 
 The delivered rule is that **the flow belongs to a browser, not to whoever knows the `state`**:
 the attempt key is 32 random bytes **plus a MAC over them and the flow's `state`/`client_id`/
-`redirect_uri` under the current consent key, with its `kid` carried in the value** (#10794,
-#10865), minted by the **AS on the `GET /oauth/authorize` bounce leg** (`consent_bounce_url`, and
+`redirect_uri` under the current consent key, with its `kid` carried in the value** (#10794, #10865),
+minted by the **AS on the `GET /oauth/authorize` bounce leg** (`consent_bounce_url`, and
 by `/api/consent/start` when it is handed none) and **ADOPTED** by `/api/consent/start` on the
 insert **only when that MAC verifies** (`start.ts::verifyAttemptKey`).
 
