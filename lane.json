@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w-9276-reconcile-schedule.log"
+    },
+    {
+      "kind": "branch",
+      "value": "feat/9276-record-reconcile-schedule"
+    },
+    {
+      "kind": "sha",
+      "value": "c561721c83cc2e71529334c7b7153a8bb49843cd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w-9276-reconcile-schedule"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 381,
+  "ended_at": 1798054711,
+  "exit_code": 0,
+  "heartbeat_at": 1798054711,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-w-9276-reconcile-schedule-1798054330-p873596-2f6e344f",
+  "lease_until": 1798058911,
+  "pid": 873596,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798054330,
+  "state": "DONE",
+  "tag": "w-9276-reconcile-schedule",
+  "worktree": "/home/cmux/tortoise/.worktrees/w-9276-reconcile-schedule"
+}
