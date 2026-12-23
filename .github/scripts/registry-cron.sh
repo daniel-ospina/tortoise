@@ -40,6 +40,9 @@
 #      cadence — wired by #2317). #4612: a failed leg is filed as a dedup'd
 #      PURGE_FAILED / RECONCILE_FAILED incident (and resolved by the leg's own
 #      success), so a persistent ride-along failure is no longer log-only.
+#      #11154: a persistently SKIPPED ride-along is escalation-tracked in a
+#      durable R2 counter and files RIDE_ALONG_UNVERIFIED once the streak
+#      reaches RIDE_ALONG_MAX_SKIP_RUNS (a single transient skip stays green).
 #   6. POST /driver/heartbeat
 #   7. self-heal: close an incident only on the evidence that proves it gone —
 #      APP_DOWN / resolved SWEEP_CONFIG_ERROR / SWEEP_OFF_STALE on a completed
@@ -335,7 +338,7 @@ kind_owner() { # kind -> the writer whose probes cover this kind's recovery (#31
     # shell FLAG of the same spelling (PURGE_FAILED/RECONCILE_FAILED, declared in
     # §4) are different layers: the flag drives the terminal exit, the kind drives
     # the issue. They are set together in one branch — never one without the other.
-    PURGE_FAILED|RECONCILE_FAILED)
+    PURGE_FAILED|RECONCILE_FAILED|RIDE_ALONG_UNVERIFIED)
       echo driver ;;
     # watcher: archive/stamp freshness + the driver heartbeat, read in-process.
     # #3147: R2_DOWN (the REACHABILITY tier) belongs here too — the watcher's
@@ -1271,6 +1274,184 @@ ride_along_request() { # <timeout_s> <curl args…>
   esac
   RIDE_SHAPE="$(leg_shape "$RIDE_RC" "$RIDE_BODY")"
   return 0
+}
+
+# ── #11154: durable ride-along skip tracking ────────────────────────────────
+# The sweep-status guard in §4 skips BOTH the purge (erasure) and reconcile
+# (revocation) ride-alongs on four statuses. A single transient skip is green
+# (#10234), but a persistent streak must not stay silent. The consecutive-skip
+# counter lives in ONE driver-owned R2 object beside the other `ops/` state
+# (never under `ops/alerts/`, which is the incident dedup namespace), and the
+# incident is filed only once the streak reaches RIDE_ALONG_MAX_SKIP_RUNS.
+# Every read/write failure is loud and NEVER treated as a zero counter.
+RIDE_ALONG_STATE_KEY="ops/ride-along-state.json"
+RIDE_ALONG_MAX_SKIP_RUNS="${RIDE_ALONG_MAX_SKIP_RUNS:-6}"
+case "$RIDE_ALONG_MAX_SKIP_RUNS" in
+  ''|*[!0-9]*)
+    log "WARNING: RIDE_ALONG_MAX_SKIP_RUNS='${RIDE_ALONG_MAX_SKIP_RUNS}' is not whole runs — using the 6 default"
+    RIDE_ALONG_MAX_SKIP_RUNS=6
+    ;;
+esac
+RIDE_ALONG_MAX_SKIP_RUNS="${RIDE_ALONG_MAX_SKIP_RUNS#"${RIDE_ALONG_MAX_SKIP_RUNS%%[!0]*}"}"
+RIDE_ALONG_MAX_SKIP_RUNS="${RIDE_ALONG_MAX_SKIP_RUNS:-0}"
+if [ "${#RIDE_ALONG_MAX_SKIP_RUNS}" -gt 3 ] \
+   || [ "$RIDE_ALONG_MAX_SKIP_RUNS" -lt 1 ] || [ "$RIDE_ALONG_MAX_SKIP_RUNS" -gt 168 ]; then
+  log "WARNING: RIDE_ALONG_MAX_SKIP_RUNS is outside 1-168 runs — using the 6 default"
+  RIDE_ALONG_MAX_SKIP_RUNS=6
+fi
+ride_along_state_default() {
+  printf '%s' '{"version":1,"consecutive_skips":0,"first_skipped_at":null,"last_skipped_at":null,"last_skip_status":null,"last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+}
+ride_along_state_validate() { # body -> normalized JSON on stdout; rc 1 invalid
+  printf '%s' "${1:-}" | jq -sce '
+    if length != 1 then error("not exactly one JSON value")
+    elif (.[0] | type) != "object" then error("not object")
+    elif ((.[0].consecutive_skips // null) | type) != "number" then error("bad counter")
+    elif ((.[0].consecutive_skips | floor) != .[0].consecutive_skips) then error("non-integer counter")
+    elif .[0].consecutive_skips < 0 then error("negative counter")
+    elif .[0].consecutive_skips > 1000000 then error("counter out of range")
+    else .[0]
+    end' 2>/dev/null
+}
+ride_along_state_read() { # -> normalized JSON; rc 0 ok, 1 ABSENT, 2 UNREADABLE
+  local raw rc=0 norm
+  raw="$(r2_get_state "$RIDE_ALONG_STATE_KEY")" || rc=$?
+  if [ "$rc" = "1" ]; then return 1; fi
+  if [ "$rc" != "0" ]; then
+    fail "ride-along state ${RIDE_ALONG_STATE_KEY} could NOT be read (R2 get-object failed) — the skip count is UNKNOWN, not zero"
+    return 2
+  fi
+  if ! norm="$(ride_along_state_validate "$raw")"; then
+    fail "ride-along state ${RIDE_ALONG_STATE_KEY} is UNREADABLE/CORRUPT (not a valid skip-state object) — refusing to treat the skip count as zero"
+    return 2
+  fi
+  printf '%s' "$norm"
+  return 0
+}
+ride_along_state_write() { # json -> 0 persisted, 1 failed (loud)
+  local json="$1" tmp out rc=0 cause
+  tmp="$(mktemp)"
+  printf '%s\n' "$json" > "$tmp"
+  if ! out="$(aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
+      --key "$RIDE_ALONG_STATE_KEY" --body "$tmp" 2>&1)"; then
+    rc=1
+  fi
+  rm -f "$tmp"
+  if [ "$rc" != "0" ]; then
+    cause="$(redact_truncate "${out:-}" 200)"
+    fail "ride-along state ${RIDE_ALONG_STATE_KEY} could NOT be written — the skip/success counter was not persisted (${cause:-no output})"
+    return 1
+  fi
+  return 0
+}
+ride_along_record_skip() { # <sweep_status_safe>
+  local status_safe="$1" raw rc=0 state now new count first last body
+  if [ "${AWS_CLI_MISSING:-0}" = "1" ]; then
+    log "ride-along SKIPPED (status=${status_safe}) — skip state UNKNOWN: the aws CLI is missing, so the consecutive-skip counter cannot be read or persisted (not treating it as 0); RIDE_ALONG_UNVERIFIED left unchanged"
+    return 0
+  fi
+  raw="$(ride_along_state_read)" || rc=$?
+  case "$rc" in
+    1) state="$(ride_along_state_default)" ;;
+    0) state="$raw" ;;
+    *)
+      LOUD=1
+      log "ride-along skip state UNREADABLE — cannot increment the skip counter (NOT counted as zero; RIDE_ALONG_UNVERIFIED left unchanged and this run is RED)"
+      return 0 ;;
+  esac
+  now="$(date -u +%FT%TZ)"
+  if ! new="$(printf '%s' "$state" | jq -c --arg now "$now" --arg st "$status_safe" '
+      .consecutive_skips = ((.consecutive_skips // 0) + 1)
+      | .first_skipped_at = (.first_skipped_at // $now)
+      | .last_skipped_at = $now
+      | .last_skip_status = $st' 2>/dev/null)"; then
+    fail "ride-along skip state could not be updated in memory"
+    LOUD=1
+    return 0
+  fi
+  count="$(printf '%s' "$new" | jq -r '.consecutive_skips')"
+  case "$count" in
+    ''|*[!0-9]*)
+      fail "ride-along skip count '${count}' is not a whole number — refusing to compare a corrupt counter"
+      LOUD=1
+      return 0 ;;
+  esac
+  if ! ride_along_state_write "$new"; then
+    LOUD=1
+  fi
+  log "ride-along SKIPPED (status=${status_safe}) — consecutive skipped runs: ${count} (threshold ${RIDE_ALONG_MAX_SKIP_RUNS})"
+  if [ "$count" -ge "$RIDE_ALONG_MAX_SKIP_RUNS" ]; then
+    first="$(redact_truncate "$(printf '%s' "$new" | jq -r '.first_skipped_at // "unknown"')" 64)"
+    last="$(redact_truncate "$(printf '%s' "$new" | jq -r '.last_confirmed_at // "never recorded"')" 64)"
+    body="the hourly purge (erasure) and reconcile (revocation) ride-alongs have been skipped for ${count} consecutive hourly run(s) — reason: erasure/revocation ride-alongs skipped. Sweep status on this run: ${status_safe}; the skip streak began at ${first}; latest skip at ${now}. Last confirmed both-legs success: ${last}. A green sweep run is NOT evidence that erasure or revocation ran. This incident stays open until both legs actually execute and succeed (purge HTTP 200 status=ok AND reconcile a completed 2xx); on that run the incident auto-resolves on the run's own leg evidence and the skip counter resets when the state object is readable and writable (with the aws CLI missing the close is deferred to a CLI-present run)."
+    log "ride-along skip threshold reached (${count} >= ${RIDE_ALONG_MAX_SKIP_RUNS}) — filing/deduping RIDE_ALONG_UNVERIFIED (job red)"
+    file_alert RIDE_ALONG_UNVERIFIED "[DR] RIDE_ALONG_UNVERIFIED — erasure/revocation ride-alongs skipped for ${count} runs" "$body" ""
+  fi
+}
+ride_along_record_success() { # <purge_ok 0|1> <reconcile_ok 0|1>
+  local purge_ok="$1" rec_ok="$2" raw rc=0 state now new both=0
+  [ "$purge_ok" = "1" ] && [ "$rec_ok" = "1" ] && both=1
+  if [ "${AWS_CLI_MISSING:-0}" = "1" ]; then
+    if [ "$both" = "1" ]; then
+      log "ride-along succeeded but its success state could NOT be persisted — the aws CLI is missing; skip counter NOT reset and RIDE_ALONG_UNVERIFIED left unchanged (the CLI-missing arm reds this run)"
+    else
+      log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) and the aws CLI is missing — the skip counter and RIDE_ALONG_UNVERIFIED are left unchanged (the CLI-missing arm reds this run)"
+    fi
+    return 0
+  fi
+  raw="$(ride_along_state_read)" || rc=$?
+  case "$rc" in
+    1) state="$(ride_along_state_default)" ;;
+    0) state="$raw" ;;
+    *)
+      LOUD=1
+      if [ "$both" = "1" ]; then
+        log "ride-along succeeded but its state is UNREADABLE — NOT resetting the counter to 0 over an unreadable state; resolving on this run's own leg evidence instead"
+        resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip state was unreadable so its counter was not rewritten."
+      else
+        log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) and its state is UNREADABLE — NOT resetting the skip counter over an unreadable state; RIDE_ALONG_UNVERIFIED left unchanged"
+      fi
+      return 0 ;;
+  esac
+  now="$(date -u +%FT%TZ)"
+  if [ "$both" != "1" ]; then
+    # The legs were NOT skipped on this run (the skip arm is the other branch),
+    # so the consecutive-SKIP streak is broken; the incident stays open because
+    # a partial run gathered no erasure+revocation evidence (#4612).
+    if ! new="$(printf '%s' "$state" | jq -c '
+        .consecutive_skips = 0
+        | .first_skipped_at = null' 2>/dev/null)"; then
+      fail "ride-along state could not be updated in memory"
+      LOUD=1
+      return 0
+    fi
+    if ride_along_state_write "$new"; then
+      log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) — the run was not a skip so the skip streak is broken (counter reset); RIDE_ALONG_UNVERIFIED left unchanged (a partial/unconfirmed run is not erasure+revocation evidence)"
+    else
+      LOUD=1
+      log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) — the run was not a skip so the skip streak should be broken, but the state could NOT be persisted (counter NOT reset); RIDE_ALONG_UNVERIFIED left unchanged"
+    fi
+    return 0
+  fi
+  if ! new="$(printf '%s' "$state" | jq -c --arg now "$now" '
+      .consecutive_skips = 0
+      | .first_skipped_at = null
+      | .last_confirmed_at = $now
+      | .last_confirmed_purge_at = $now
+      | .last_confirmed_reconcile_at = $now' 2>/dev/null)"; then
+    fail "ride-along state could not be updated in memory"
+    LOUD=1
+    resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx)."
+    return 0
+  fi
+  if ride_along_state_write "$new"; then
+    log "ride-along confirmed — both legs executed and succeeded; skip counter reset; last confirmed run ${now}"
+    resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip counter was reset at ${now}."
+  else
+    LOUD=1
+    log "ride-along confirmed — both legs executed and succeeded, but the skip state could NOT be persisted; the counter was NOT reset — resolving RIDE_ALONG_UNVERIFIED on this run's own leg evidence"
+    resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip state could not be persisted so its counter was not reset."
+  fi
 }
 telegram() { # text
   [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${TELEGRAM_CHAT_ID:-}" ] \
@@ -3444,6 +3625,8 @@ RECONCILE_FAILED=0
 # #10234 review P1: `transport_error` (the connection died mid-response) is the
 # same situation for this purpose — a reset connection says nothing about
 # whether the server stopped the sweep, so the locks may still be held.
+PURGE_LEG_OK=0
+RECONCILE_LEG_OK=0
 if [ "$RUN_STATUS" != "already_running" ] \
    && [ "$RUN_STATUS" != "driver_timeout" ] \
    && [ "$RUN_STATUS" != "transport_error" ] \
@@ -3484,6 +3667,7 @@ if [ "$RUN_STATUS" != "already_running" ] \
     # resolves — and the reason is logged, so an incident left open by a stuck
     # lock is auditable rather than silent.
     if [ "$PURGE_ST" = "ok" ]; then
+      PURGE_LEG_OK=1
       # The count is redact()ed here because the response body is app-controlled.
       resolve_global PURGE_FAILED "Resolved — the purge leg answered 200 status=ok (teams_purged=$(redact "$(printf '%s' "$PURGE_BODY" | jq -r '.teams_purged // 0' 2>/dev/null || echo 0)"))."
     else
@@ -3535,6 +3719,7 @@ if [ "$RUN_STATUS" != "already_running" ] \
   # incident. rc 0 + a body (shape=http) + 2xx is the strongest evidence available.
   if [ "$RECONCILE_RC" = "0" ] && [ "$RECONCILE_SHAPE" = "http" ] \
      && [ "$RECONCILE_CODE" -ge 200 ] 2>/dev/null && [ "$RECONCILE_CODE" -lt 300 ]; then
+    RECONCILE_LEG_OK=1
     log "reconcile ride-along OK ($RECONCILE_CODE took ${RECONCILE_ELAPSED}s)"
     resolve_global RECONCILE_FAILED "Resolved — the reconcile leg answered 2xx ($RECONCILE_CODE)."
   else
@@ -3550,6 +3735,9 @@ if [ "$RUN_STATUS" != "already_running" ] \
     file_alert RECONCILE_FAILED "[DR] RECONCILE_FAILED — the hourly reconcile did not complete" "$RECONCILE_ALERT_BODY" ""
     RECONCILE_FAILED=1
   fi
+  # #11154: reset the skip counter and auto-resolve RIDE_ALONG_UNVERIFIED ONLY
+  # when BOTH legs actually executed and succeeded (the #4612 evidence gate).
+  ride_along_record_success "$PURGE_LEG_OK" "$RECONCILE_LEG_OK"
 else
   # #5028: name the ACTUAL status. This branch covers FOUR distinct causes
   # (already_running, driver_timeout, empty_response, transport_error);
@@ -3559,6 +3747,10 @@ else
   # #4612: a skip gathers NO leg evidence, so it neither files nor resolves —
   # say so, so an incident left open across skipped runs is auditable.
   log "sweep skipped (status=$RUN_STATUS_SAFE) — skipping purge/reconcile ride-along; leaving PURGE_FAILED/RECONCILE_FAILED unchanged (no leg evidence was gathered)"
+  # #11154: a single transient skip stays green, but the skip is counted
+  # durably and escalates to RIDE_ALONG_UNVERIFIED once the streak reaches
+  # RIDE_ALONG_MAX_SKIP_RUNS. Never resolves on a skip.
+  ride_along_record_skip "$RUN_STATUS_SAFE"
 fi
 
 # ── 5. driver heartbeat (carries r2_ok so the R2_DOWN signal is auditable) ──
