@@ -198,6 +198,14 @@ KIND_POOL_STALE = "POOL_STALE"
 #: covered.
 KIND_PURGE_FAILED = "PURGE_FAILED"
 KIND_RECONCILE_FAILED = "RECONCILE_FAILED"
+#: #11154: the purge (erasure) and reconcile (revocation) ride-alongs have been
+#: SKIPPED for consecutive hourly runs (the sweep reported already_running /
+#: driver_timeout / empty_response / transport_error each time). A single green
+#: sweep with a fresh stamp is not evidence either leg ran; once the durable
+#: consecutive-skip counter reaches RIDE_ALONG_MAX_SKIP_RUNS the driver files
+#: this dedup'd incident and resolves it only when both legs execute and repeat
+#: #4612's own success evidence.
+KIND_RIDE_ALONG_UNVERIFIED = "RIDE_ALONG_UNVERIFIED"
 
 # Watcher-owned: archive/stamp freshness + the driver heartbeat, read in-process.
 KIND_STALE = "STALE"
@@ -341,6 +349,9 @@ SPECS: dict[str, KindSpec] = {
     KIND_RECONCILE_FAILED: _spec(
         WRITER_DRIVER, resolve_streak=DR_RECOVERY_STREAK,
         meaning="hourly reconcile ride-along incomplete"),
+    KIND_RIDE_ALONG_UNVERIFIED: _spec(
+        WRITER_DRIVER,
+        meaning="purge/reconcile ride-alongs skipped past the streak threshold"),
     # watcher: freshness + heartbeat, read in-process.
     KIND_STALE: _spec(
         WRITER_WATCHER, resolve_streak=DR_RECOVERY_STREAK,

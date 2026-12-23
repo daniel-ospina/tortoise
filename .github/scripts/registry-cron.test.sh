@@ -396,6 +396,12 @@ case "$op" in
     esac
     ;;
   put-object)
+    # #11154: a state-object-specific write failure (the ride-along skip
+    # counter must fail LOUD rather than silently reset on write error).
+    if [ "${STUB_RIDE_ALONG_STATE_PUT_FAIL:-0}" = "1" ] && [ "$(argval --key)" = "ops/ride-along-state.json" ]; then
+      echo "An error occurred (InternalError) when calling the PutObject operation" >&2
+      exit 1
+    fi
     # #3032 knobs: a client that rejects the conditional flag, a store that
     # fails the write outright, and an unrelated error that merely contains the
     # digits 412. All three are distinguished from the real 412 race.
@@ -414,6 +420,21 @@ case "$op" in
     [ "${STUB_412:-0}" = "1" ] && exit 1 || exit 0 ;;
   head-object)  [ "${STUB_HEAD_EXISTS:-${STUB_412:-0}}" = "1" ] && exit 0 || exit 1 ;;
   get-object)
+    # #11154: the durable ride-along skip state has its own knob so a case can
+    # seed BOTH an incident sentinel (STUB_GET_BODY) and the skip counter, and
+    # model an absent object as NoSuchKey (exit 254) or an unreadable one.
+    if [ "$(argval --key)" = "ops/ride-along-state.json" ]; then
+      if [ "${STUB_RIDE_ALONG_STATE_READ_FAIL:-0}" = "1" ]; then
+        echo "An error occurred (InternalError) when calling the GetObject operation: service unavailable" >&2
+        exit 1
+      fi
+      if [ "${STUB_RIDE_ALONG_STATE+x}" = "x" ]; then
+        printf '%s' "$STUB_RIDE_ALONG_STATE"
+        exit 0
+      fi
+      echo "An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist." >&2
+      exit 254
+    fi
     # STUB_INDEX_FAIL emulates a NON-404 failure reading the legacy-flat index
     # (a transient S3 error) so the driver must treat the pool as unmeasured.
     if [ "${STUB_INDEX_FAIL:-0}" = "1" ] && case "$(argval --key)" in *legacy-flat-index*) true ;; *) false ;; esac; then
@@ -533,7 +554,7 @@ case "$url" in
             esac
           fi
           items=""
-          for kind in SWEEP_CONFIG_ERROR SWEEP_OFF_STALE SWEEP_NO_COVERAGE WATCHER_DOWN APP_DOWN R2_DOWN R2_UNLISTABLE POOL_STALE STALE PURGE_FAILED RECONCILE_FAILED; do
+          for kind in SWEEP_CONFIG_ERROR SWEEP_OFF_STALE SWEEP_NO_COVERAGE WATCHER_DOWN APP_DOWN R2_DOWN R2_UNLISTABLE POOL_STALE STALE PURGE_FAILED RECONCILE_FAILED RIDE_ALONG_UNVERIFIED; do
             var="GH_ISSUE_$kind"
             val="${!var:-}"
             [ -n "$val" ] || continue
@@ -662,6 +683,9 @@ reset_case() {
         GH_ISSUE_WATCHER_DOWN GH_ISSUE_APP_DOWN GH_ISSUE_R2_DOWN GH_ISSUE_R2_UNLISTABLE GH_ISSUE_STALE \
         GH_ISSUE_POOL_STALE \
         GH_ISSUE_PURGE_FAILED GH_ISSUE_RECONCILE_FAILED \
+        GH_ISSUE_RIDE_ALONG_UNVERIFIED \
+        STUB_RIDE_ALONG_STATE STUB_RIDE_ALONG_STATE_READ_FAIL STUB_RIDE_ALONG_STATE_PUT_FAIL \
+        RIDE_ALONG_MAX_SKIP_RUNS \
         STUB_COMMENTS_JSON STUB_COMMENT_FAIL STUB_COMMENT_CODE \
         BACKUP_POOL_RESOLVE_STREAK BACKUP_WATCHER_STALE_MIN \
         ALERT_DEFERRED_WINDOW_MIN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID || true
@@ -6198,6 +6222,191 @@ assert_eq "$RC" 1 "144. a deaf alert path reds a deliberately-paused sweep"
 assert_filed "$(cat "$LOG")" "ALERTER_DOWN" \
   "144. the alert-path check is NOT gated on BACKUP_SWEEP_ENABLED (D5a)"
 
+
+# ── 156. #11154: ONE transient skip stays green, counts durably, files nothing ─
+# #10234's ruling is preserved: a sweep `driver_timeout` with a fresh completion
+# stamp is GREEN. The skip is still recorded in the durable R2 counter so a
+# persistent streak can escalate later.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+run_driver
+assert_eq "$RC" 0 "156. a single transient skip stays GREEN (#10234 invariant)"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "156. a single skip files no incident"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues .*RIDE_ALONG_UNVERIFIED" "156. no RIDE_ALONG_UNVERIFIED issue"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/" "156. a skip never resolves anything"
+assert_contains "$OUT" "sweep skipped (status=driver_timeout)" "156. the skip is still logged"
+assert_match "$OUT" "consecutive skipped runs: 1" "156. the skip counter is incremented and logged"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":1' \
+  "156. the durable R2 counter records consecutive_skips=1"
+assert_not_contains "$(cat "$LOG")" "RIDE_ALONG_UNVERIFIED" \
+  "156. below threshold nothing names RIDE_ALONG_UNVERIFIED in a filing"
+
+# ── 157. #11154: persistent skips file a dedup'd incident at the threshold ──
+# The sweep itself is GREEN on every run (fresh completion stamp), yet the
+# ride-alongs never execute. Below threshold stays green; at the threshold the
+# incident files/dedups naming the exact skip count and the last confirmed run.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":4,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T04:00:00Z","last_skip_status":"driver_timeout","last_confirmed_at":"2026-12-19T23:00:00Z","last_confirmed_purge_at":"2026-12-19T23:00:00Z","last_confirmed_reconcile_at":"2026-12-19T23:00:00Z"}'
+run_driver
+assert_eq "$RC" 0 "157. 5 consecutive skipped runs is still below the default 6 threshold"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":5' "157. the counter advances to 5"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "157. below threshold files nothing"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":5,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T04:00:00Z","last_skip_status":"driver_timeout","last_confirmed_at":"2026-12-19T23:00:00Z","last_confirmed_purge_at":"2026-12-19T23:00:00Z","last_confirmed_reconcile_at":"2026-12-19T23:00:00Z"}'
+run_driver
+assert_eq "$RC" 1 "157. the 6th consecutive skip files the incident and reds the run"
+assert_filed "$(cat "$LOG")" RIDE_ALONG_UNVERIFIED "157. a persistent green-sweep skip files RIDE_ALONG_UNVERIFIED"
+assert_contains "$(cat "$LOG")" "skipped for 6 consecutive hourly run(s)" "157. the incident body names the exact skip count (6)"
+assert_contains "$(cat "$LOG")" "erasure/revocation ride-alongs skipped" "157. the reason phrase is published"
+assert_contains "$(cat "$LOG")" "Last confirmed both-legs success: 2026-12-19T23:00:00Z" "157. the last confirmed run is published"
+assert_contains "$(cat "$LOG")" "A green sweep run is NOT evidence that erasure or revocation ran" "157. the body says a green sweep is not execution evidence"
+assert_not_contains "$(cat "$LOG")" "SWEEP_NO_COVERAGE" "157. the sweep arm itself stayed green (no SWEEP_NO_COVERAGE filed)"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":6' "157. the durable counter records 6"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/" "157. filing never auto-resolves the incident"
+
+# The threshold is configurable (and bound in the workflow for its only caller).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":1,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T01:00:00Z","last_skip_status":"driver_timeout","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+export RIDE_ALONG_MAX_SKIP_RUNS=2
+run_driver
+assert_eq "$RC" 1 "157. RIDE_ALONG_MAX_SKIP_RUNS=2 escalates on the 2nd skip"
+assert_filed "$(cat "$LOG")" RIDE_ALONG_UNVERIFIED "157. the configured threshold is honoured"
+assert_contains "$(cat "$LOG")" "skipped for 2 consecutive hourly run(s)" "157. the incident names the configured count"
+assert_file_match "$SCRIPT_DIR/../workflows/registry-backup-cron.yml" 'RIDE_ALONG_MAX_SKIP_RUNS: \$\{\{ vars\.RIDE_ALONG_MAX_SKIP_RUNS \}\}' \
+  "157. the threshold knob is bound in the workflow env (reachable from its only caller)"
+
+# ── 158. #11154: a confirmed both-leg success resets the counter + resolves ──
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":6,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T06:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+run_driver
+assert_eq "$RC" 0 "158. a confirmed both-leg success stays green"
+assert_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "158. both legs succeeding resolves the open RIDE_ALONG_UNVERIFIED incident"
+assert_match "$(cat "$LOG")" "AWS delete-object key=ops/alerts/RIDE_ALONG_UNVERIFIED/_.json" "158. delete-to-resolve drops its dedup sentinel"
+assert_match "$(cat "$LOG")" 'AWS put-object key=ops/ride-along-state.json' "158. the state object is rewritten on confirmed success"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":0' "158. the skip counter resets to 0 on confirmed success"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"last_confirmed_at":"20[0-9][0-9]-' "158. the last confirmed success timestamp is persisted"
+assert_match "$OUT" "ride-along confirmed — both legs executed and succeeded" "158. the confirmation is logged"
+
+# ── 159. #11154: a skip or a PARTIAL leg failure never resolves/resets ──────
+# A skip gathers no leg evidence; a run where only one leg succeeds is NOT
+# erasure+revocation evidence (#4612 semantics). Neither may reset the counter
+# or close RIDE_ALONG_UNVERIFIED.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"already_running"}'
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":1,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T01:00:00Z","last_skip_status":"already_running","last_confirmed_at":"2026-12-19T23:00:00Z","last_confirmed_purge_at":"2026-12-19T23:00:00Z","last_confirmed_reconcile_at":"2026-12-19T23:00:00Z"}'
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+run_driver
+assert_eq "$RC" 0 "159. a held-lock skip stays green below threshold"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "159. a skip must not resolve RIDE_ALONG_UNVERIFIED"
+assert_not_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":0' "159. a skip must not reset the counter to 0"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":2' "159. a skip increments the counter instead"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export STUB_RECONCILE_CODE=500
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":6,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T06:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+run_driver
+assert_eq "$RC" 1 "159. a partial leg failure is still RED (RECONCILE_FAILED)"
+assert_filed "$(cat "$LOG")" RECONCILE_FAILED "159. the failing leg files its own incident"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "159. a partial failure must NOT resolve RIDE_ALONG_UNVERIFIED"
+assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "159. a partial failure must not reset/overwrite the skip state"
+assert_contains "$OUT" "leaving the skip counter and RIDE_ALONG_UNVERIFIED unchanged" "159. the partial run says why it left them unchanged"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export STUB_PURGE_BODY='{"status":"already_running","purged":[]}'
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":6,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T06:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+run_driver
+assert_eq "$RC" 0 "159. purge queued behind a held lock is not a failure"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "159. purge already_running is NOT erasure evidence — RIDE_ALONG_UNVERIFIED stays open"
+assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "159. purge already_running must not reset the skip state"
+
+# ── 160. #11154: unreadable/corrupt/unwritable state fails HONESTLY ─────────
+# Never silently treat a read error as skips == 0: the run is RED, no fabricated
+# counter is written, and no threshold incident is invented from an unknown count.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE_READ_FAIL=1
+run_driver
+assert_eq "$RC" 1 "160. an unreadable skip state makes the skip run RED"
+assert_contains "$OUT" "ride-along skip state UNREADABLE" "160. the unreadable state is named loudly"
+assert_contains "$OUT" "NOT counted as zero" "160. it is explicitly not treated as zero skips"
+assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. an unreadable state is never overwritten with a fabricated counter"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "160. no incident is invented from an unknown count"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/" "160. no incident is resolved on an unreadable state"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE='not valid json'
+run_driver
+assert_eq "$RC" 1 "160. a CORRUPT skip state also makes the skip run RED"
+assert_contains "$OUT" "UNREADABLE/CORRUPT" "160. corruption is named as corruption"
+assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. corrupt state is not reset to 0"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE_PUT_FAIL=1
+run_driver
+assert_eq "$RC" 1 "160. an unwritable skip state makes the run RED"
+assert_contains "$OUT" "could NOT be written" "160. the state write failure is named loudly"
+assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "160. a write failure below threshold invents no incident"
+
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"already_running"}'
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+set +e
+NOAWSSKIPOUT="$(PATH="$FIX/noaws" "$DRIVER" 2>&1)"
+NOAWSSKIPRC=$?
+set -e
+assert_eq "$NOAWSSKIPRC" 1 "160. a skip with the aws CLI missing stays RED (no fabricated state)"
+assert_contains "$NOAWSSKIPOUT" "skip state UNKNOWN: the aws CLI is missing" "160. the missing CLI leaves the skip state honestly UNKNOWN"
+assert_not_contains "$NOAWSSKIPOUT" "consecutive skipped runs: 1" "160. it never invents a counter it could not persist"
+assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. no state write is attempted without the CLI"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "160. it never resolves RIDE_ALONG_UNVERIFIED without R2 evidence"
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"

@@ -80,6 +80,11 @@ jobs:
       # expands to the empty string, which the script's `:-1500` default
       # handles, so leaving it unset keeps the derived value.
       SWEEP_TIMEOUT_S: ${{ vars.SWEEP_TIMEOUT_S }}
+      # #11154: bind the ride-along skip escalation threshold, or the knob is
+      # unreachable from its only caller (the same lesson as the bindings above).
+      # An unset variable expands to the empty string, which the script's
+      # `${RIDE_ALONG_MAX_SKIP_RUNS:-6}` default handles.
+      RIDE_ALONG_MAX_SKIP_RUNS: ${{ vars.RIDE_ALONG_MAX_SKIP_RUNS }}
       # #14981 review P2: bind the watcher-staleness bound, or the knob the runbook
       # documents is unreachable from its only caller — the SAME lesson as the two
       # bindings above (#3146, #10234) and not learnable a third time for free. An
