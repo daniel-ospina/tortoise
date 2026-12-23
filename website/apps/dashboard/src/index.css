@@ -61,10 +61,10 @@ header nav button.active { color: var(--accent); background: rgba(6,182,212,0.1)
   header.dash-header { display: grid; grid-template-areas: "logo cluster" "nav nav"; align-items: center; row-gap: 8px; padding: 10px 0; margin-bottom: 18px; }
   header.dash-header .logo { grid-area: logo; }
   header.dash-header .header-cluster { grid-area: cluster; justify-self: end; margin-left: 0; max-width: 70vw; }
-  /* #17143: the nav scrolls horizontally on narrow viewports — fade its right
-     edge so a clipped item reads as scrollable rather than cut off. */
-  header.dash-header nav {
-    grid-area: nav; flex: none; min-width: 0; width: 100%;
+  header.dash-header nav { grid-area: nav; flex: none; min-width: 0; width: 100%; }
+  /* #17143: fade the right edge only while the nav actually overflows and is
+     not already scrolled to its end, so the last tab never sits under the fade. */
+  header.dash-header nav.nav-fade-right {
     -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
     mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
   }

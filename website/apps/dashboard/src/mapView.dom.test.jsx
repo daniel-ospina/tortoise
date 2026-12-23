@@ -1641,7 +1641,7 @@ describe('MapView', () => {
         is_empty: true,
       })),
     ]
-    render(<BusinessModelMap viewType="blueprint" blueprint={{ total_entities: 0, kinds, edges: [] }} includeEmpty />)
+    const { container } = render(<BusinessModelMap viewType="blueprint" blueprint={{ total_entities: 0, kinds, edges: [] }} includeEmpty />)
     expect(screen.getByRole('article', { name: 'API' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'DORA Metric' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Issue · Dev' })).toBeTruthy()
@@ -1649,6 +1649,8 @@ describe('MapView', () => {
     const articles = screen.getAllByRole('article')
     expect(articles.length).toBe(51)
     expect(articles.every((el) => el.className.includes('sm-node-compact'))).toBe(true)
+    const cardHeader = window.getComputedStyle(container.querySelector('.sm-node-compact .sm-node-top'))
+    expect(cardHeader.flexDirection).toBe('column')
   })
 
   test('#17143: narrow viewport lays out the compact Data Model as two top-aligned columns', () => {
