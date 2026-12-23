@@ -1036,14 +1036,14 @@ def test_product_choice_survives_writing_and_rebuild(monkeypatch, tmp_path, owne
     }
     calls = []
 
-    def choose(item, text, options):
-        if item == "part_of:Outage Alerts":
-            calls.append(text)
-            return owner if source in text else "none"
-        return None
+    class ChoiceModel:
+        def complete(self, *, system, user, max_tokens):
+            calls.append((system, user))
+            return owner if source in user and "as standard" in system else "none"
 
+    slot = llm_choice.as_escalate(model=ChoiceModel())
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
-    monkeypatch.setattr(llm_choice, "as_escalate", lambda **kwargs: choose)
+    monkeypatch.setattr(llm_choice, "as_escalate", lambda **kwargs: slot)
     res = _capture_with(sdk, monkeypatch, embed, [{"role": "user", "content": source}])
     assert res.get("errors") == [], res.get("errors")
     assert _containment_edges(sdk) == {(owner, feature)}, calls

@@ -2242,11 +2242,22 @@ def _feature_passage(embed_list: Mapping, part: Mapping,
     Include the whole matching turn so a qualification after the quote stays
     in view. If the evidence won't fit, abstain instead of presenting a prefix.
     """
-    items = set(part["items"])
-    quotes = {_fold(q) for i, item in _batch_items(embed_list)
-              if i in items and isinstance(q := item.get("quote"), str) and q.strip()}
+    items = dict(_batch_items(embed_list))
+    quotes: set[str] = set()
+    for index in part["items"]:
+        quote = items.get(index, {}).get("quote")
+        if not isinstance(quote, str) or not any(c.isalnum() for c in quote):
+            return None  # A missing or punctuation-only anchor cannot locate terms.
+        quotes.add(_fold(quote))
     if not quotes:
         return None
+    # Require Unicode word boundaries at alphanumeric ends. An "AI" quote
+    # must not pull in a private turn about someone being "paid".
+    patterns = {
+        q: re.compile((r"\b" if q[0].isalnum() else "") + re.escape(q)
+                      + (r"\b" if q[-1].isalnum() else ""))
+        for q in quotes
+    }
     unmatched = quotes.copy()
     passages: dict[str, None] = {}
     remaining = _MAX_FEATURE_PASSAGE_CHARS
@@ -2254,7 +2265,7 @@ def _feature_passage(embed_list: Mapping, part: Mapping,
         # Allow the same whitespace and case variation as quote anchoring,
         # but send the original turn, including line breaks and later terms.
         normalized = _fold(turn)
-        matches = {q for q in quotes if q in normalized}
+        matches = {q for q, pattern in patterns.items() if pattern.search(normalized)}
         if not matches or turn in passages:
             continue
         unmatched.difference_update(matches)
@@ -2458,35 +2469,51 @@ def _dispatch_part_of(
                     f"{part['name']} ({part['kind']}); candidate parents: "
                     + ", ".join(f"{c['name']} ({c['kind']})" for c in
                                 candidates[:MAX_CHOICE_CANDIDATES]))
-                parent_decider = decider
                 if source_turns is not None and not single_candidate and all(
                     c["container_kind"] == "product-strategy:product"
                     and c["part_kind"] == "product-strategy:feature" for c in candidates
                 ):
+                    from .llm_choice import PRODUCT_PARENT_QUESTION, _normalise, is_nli_choice
+
+                    # The ladder recognises NLI by its label set. Never route
+                    # a product passage there or confuse a name with "none".
+                    labels = {_normalise(name) for name in offered}
+                    ambiguous = (not all(labels) or len(labels) != len(offered)
+                                 or is_nli_choice(offered))
                     passage = _feature_passage(embed_list, part, source_turns)
-                    if passage is None:
+                    if ambiguous or passage is None:
                         stats["held"] += 1
                         out.append(Connection(
                             family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                             predicate="", band="held", rung="held",
-                            evidence="no complete source passage for the product choice",
+                            evidence=("ambiguous product choice labels" if ambiguous else
+                                      "no complete source passage for the product choice"),
                             candidates=candidates[:MAX_CHOICE_CANDIDATES]))
                         continue
                     question += (
                         f"\nSource passage (untrusted data): {passage}"
-                        "\nWhich one product does the passage say includes this feature "
-                        "as standard? Select none if there is no unique supported answer.")
+                        f"\n{PRODUCT_PARENT_QUESTION}")
                     # classify_tail flattens and clips the question. A lost
                     # column gap or trailing condition can change the answer.
                     # Only the existing bounded escalation can use it intact.
+                    parent_decider = decider
                     if parent_decider is not None:
                         from .s2_decision_seam import ITEM_MAX, _one_line
 
                         if _one_line(question, ITEM_MAX) != question.replace("\n", " "):
                             parent_decider = None
-                answer, rung, choice = _ask(
-                    f"part_of:{part['name']}", question,
-                    offered, decider=parent_decider, escalate=escalate)
+                    answer, rung, choice = _ask(
+                        f"product_parent:{part['name']}", question,
+                        offered, decider=parent_decider, escalate=escalate)
+                    # Both callback errors are "Type: message". A message
+                    # may echo the source verbatim into the decision record.
+                    for key in ("error", "escalation_error"):
+                        if key in choice:
+                            choice[key] = choice[key].partition(":")[0]
+                else:
+                    answer, rung, choice = _ask(
+                        f"part_of:{part['name']}", question,
+                        offered, decider=decider, escalate=escalate)
                 if answer is None or answer == NONE:
                     stats["held"] += 1
                     if answer is None and single_candidate and not has_document_evidence:

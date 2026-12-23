@@ -1708,6 +1708,7 @@ def classify_tail(
     items: Sequence[tuple[str, str, Sequence[str]]],
     *,
     descriptions: Mapping[str, str] | None = None,
+    _dispatch_questions: Mapping[str, str] | None = None,
     transport: Callable[[dict], Any] | None = None,
     batch_size: int = BATCH_MAX,
     timeout: float = TIMEOUT,
@@ -1768,11 +1769,12 @@ def classify_tail(
     def _classify_state_questions(chunk: Sequence[tuple[str, str, Sequence[str]]]):
         state: list[dict] = []
         questions: dict = {}
-        for pos, (_iid, text, offered) in enumerate(chunk):
+        for pos, (iid, text, offered) in enumerate(chunk):
             state.append({"id": f"c{pos}", "text": _one_line(text, ITEM_MAX)})
+            question = (_dispatch_questions or {}).get(iid, _CLASSIFY_QUESTION)
             questions[f"kind_c{pos}"] = {
                 "type": "choice",
-                "instructions": _framed(_CLASSIFY_QUESTION, f"c{pos}"),
+                "instructions": _framed(question, f"c{pos}"),
                 "criteria": {kind: desc.get(kind) or kind for kind in offered},
             }
         return state, questions
@@ -2082,7 +2084,7 @@ def dispatch_decider(
 
     Routes 4-way NLI triage items (``llm_choice.is_nli_choice(offered)``) to
     :func:`nli_choose` (relation prompt + criteria) and all other dispatch
-    choices (``part_of``, ``declared``, ``impl``) to :func:`classify_tail`.
+    choices (``part_of``, ``product_parent``, ``declared``, ``impl``) to :func:`classify_tail`.
 
     Attributes read by :func:`connection_dispatch._ask`:
     * ``confirms_on_write = False`` — every mutating NLI label proposed here MUST
@@ -2094,10 +2096,11 @@ def dispatch_decider(
     def decide(
         items: list[tuple[str, str, Sequence[str]]],
     ) -> tuple[dict[str, str], dict]:
-        from .llm_choice import is_nli_choice
+        from .llm_choice import PRODUCT_PARENT_QUESTION, is_nli_choice
 
         nli_rows: list[tuple[str, str, list[str]]] = []
         other_rows: list[tuple[str, str, list[str]]] = []
+        questions: dict[str, str] = {}
         # ⛔ Materialise `offered` ONCE per item so a generator iterable is never
         # exhausted before the chosen leg reads it.
         for iid, text, offered in items:
@@ -2106,6 +2109,10 @@ def dispatch_decider(
                 nli_rows.append((iid, text, labels))
             else:
                 other_rows.append((iid, text, labels))
+                # Only Stage 3 assigns shape prefixes. Ordinary classifier
+                # IDs (including names) must never select trusted instructions.
+                if iid.startswith("product_parent:"):
+                    questions[iid] = "For element id={ref}: " + PRODUCT_PARENT_QUESTION
 
         if nli_rows and not other_rows:
             return nli_choose(
@@ -2114,6 +2121,7 @@ def dispatch_decider(
         if other_rows and not nli_rows:
             return classify_tail(
                 other_rows, descriptions=descriptions, transport=transport,
+                _dispatch_questions=questions,
                 batch_size=batch_size, timeout=timeout, provider=provider)
         if not nli_rows and not other_rows:
             return classify_tail(
@@ -2125,6 +2133,7 @@ def dispatch_decider(
             batch_size=batch_size, timeout=timeout, provider=provider)
         other_assign, other_stats = classify_tail(
             other_rows, descriptions=descriptions, transport=transport,
+            _dispatch_questions=questions,
             batch_size=batch_size, timeout=timeout, provider=provider)
         try:
             spec_model = resolve_provider(provider).model
