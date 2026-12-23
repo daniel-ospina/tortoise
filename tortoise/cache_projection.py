@@ -251,6 +251,9 @@ from .stored_form import STORED_VECTOR_PROPS, VERBATIM_MARKER, is_verbatim
 #: `read_record_view` / `record_serve.read_node` both do `SELECT *` — so EVERY
 #: record row read would raise on the first row after the migration applied.
 _GENERATED_COLUMNS = _rp.GENERATED_COLUMNS
+# The record's own type-evidence markers for TEXT columns that can hold a
+# JSON-encoded list (#16311). They describe the row, never a node property.
+_RECORD_MARKER_PROPS = _rp._POINT_JSON_ARRAY_MARKER_PROPS
 
 # #16197: a running reader can see the expanded rows before its packaged
 # placement table knows these IDs. Only Source has a genre, so every entry below
@@ -3124,10 +3127,11 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
         # would let a forbidden AMBIGUOUS column walk through the tail while the
         # column door stayed shut — a deny that stops denying without reddening.
         # Both spellings, derived from the same table the column door reads.
-        tail_denied = forbidden | SKOS_PRIVATE_PROPS | skip | {
+        tail_denied = (forbidden | SKOS_PRIVATE_PROPS | _RECORD_MARKER_PROPS
+                       | skip | {
             spelled for column in forbidden
             for spelled in placement_spellings().get(table, {}).get(column, ())
-        }
+        })
         out.update({k: v for k, v in dict(tail).items()
                     if k not in tail_denied})
         if table == "point":
@@ -3209,6 +3213,9 @@ def _props_from_row(table: str, row: Mapping[str, Any], *,
                     value = _rp._point_bound(value, tail.get(prop))
                 elif table == "point" and column in _rp._POINT_ADDRESSES:
                     value = _rp._point_address(value)
+                elif table == "point" and column in _rp._POINT_JSON_ARRAY_MARKERS:
+                    value = _rp._point_json_array(
+                        value, tail.get(_rp._POINT_JSON_ARRAY_MARKERS[column]))
                 out[prop] = _scalar(value)
             continue
         if column in placed:
@@ -5207,7 +5214,8 @@ def node_statement(node: RecordNode) -> Statement:
     key_prop = KEY_PROPERTY[node.label]
     # MERGE owns the key. A direct view can carry a stale copy in its
     # property map, which would leave subsequent edge matches without a node.
-    props = {k: v for k, v in node.props.items() if k not in SKOS_PRIVATE_PROPS}
+    props = {k: v for k, v in node.props.items()
+             if k not in SKOS_PRIVATE_PROPS and k not in _RECORD_MARKER_PROPS}
     if key_prop in props:
         props[key_prop] = node.key
     verbatim = is_verbatim(props)
@@ -5288,7 +5296,9 @@ def relation_statement(rel: RecordRelation) -> Statement:
     tgt_kp = KEY_PROPERTY[rel.tgt_label]
     # Direct RecordView inputs bypass the row mapper. The MERGE index
     # belongs to the relationship identity and must survive SET unchanged.
-    props = {k: v for k, v in rel.props.items() if k != "idx" and k not in SKOS_PRIVATE_PROPS}
+    props = {k: v for k, v in rel.props.items()
+             if k != "idx" and k not in SKOS_PRIVATE_PROPS
+             and k not in _RECORD_MARKER_PROPS}
     dropped: dict[str, str] = dict(rel.dropped_vectors)
     for prop in sorted(relation_vector_declined_properties()):
         if props.pop(prop, None) is None:

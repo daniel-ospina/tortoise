@@ -4501,6 +4501,29 @@ def _point_address(value: Any) -> Any:
 # that evidence remain text.
 _POINT_BOUNDS = {"valid_from": "validFrom", "valid_to": "validTo", "expired_at": "expiredAt"}
 
+# #16311: the Point TEXT columns whose values may be a JSON-serialized LIST
+# (`extractedFrom` is `str | list[str]`, `sourceVersionTransit` is a list of
+# pairs). The type evidence rides beside the column in the `props` jsonb tail,
+# so the reader decodes ONLY what this writer encoded: a literal source name
+# shaped like JSON stays a string, and legacy unmarked rows stay text.
+_POINT_JSON_ARRAY_MARKERS = {
+    "extracted_from": "_recordJsonList_extractedFrom",
+    "source_version_transit": "_recordJsonList_sourceVersionTransit",
+}
+_POINT_JSON_ARRAY_MARKER_PROPS = frozenset(_POINT_JSON_ARRAY_MARKERS.values())
+
+
+def _point_json_array(value: Any, evidence: Any) -> Any:
+    """Decode a JSON-encoded LIST only when the writer marked the column."""
+    if evidence is True and isinstance(value, str):
+        try:
+            decoded = json.loads(value)
+        except (TypeError, ValueError):
+            return value
+        if isinstance(decoded, list):
+            return decoded
+    return value
+
 
 def _point_bound(value: Any, original: Any) -> Any:
     """Restore the input type only when the authoritative column agrees."""
@@ -4522,6 +4545,8 @@ def _merged_props(table: str, base: str, columns: Mapping, tail: Mapping) -> str
     if table != "point":
         return base
     stale = [prop for column, prop in _POINT_BOUNDS.items() if column in columns and prop not in tail]
+    stale.extend(marker for column, marker in _POINT_JSON_ARRAY_MARKERS.items()
+                 if column in columns and marker not in tail)
     # PointInvalidated/Superseded and PointRevised spell these differently.
     for name in ("validFromPrecision", "validToPrecision"):
         if name in tail:
@@ -4581,6 +4606,10 @@ def _split_properties(
     `literals`) and none of them is a flatten column.
     """
     if table == "point":
+        # A payload may never forge the list-type evidence; the writer owns it.
+        if any(k in props for k in _POINT_JSON_ARRAY_MARKER_PROPS):
+            props = {k: v for k, v in props.items()
+                     if k not in _POINT_JSON_ARRAY_MARKER_PROPS}
         # #13207 — the baseline triple is ONE value, so it is decided BEFORE the
         # per-key loop. Splitting it per key would write a lone `baseline_alpha`
         # beside a dropped `baseline_source` and violate
@@ -4646,6 +4675,10 @@ def _split_properties(
                 # A blank derived form contributes no column — see `_OMIT`.
                 continue
             col_values[column] = resolved
+            if table == "point":
+                marker = _POINT_JSON_ARRAY_MARKERS.get(column)
+                if marker is not None and isinstance(resolved, (list, tuple)):
+                    tail[marker] = True
         elif prop in refused_here or column in refused_here:
             # DERIVED/VOLATILE — the carve-out. Dropping is the correct
             # mutation; storing it would make a recomputed value authority.
