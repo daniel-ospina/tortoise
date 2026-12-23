@@ -4675,10 +4675,6 @@ def _split_properties(
                 # A blank derived form contributes no column — see `_OMIT`.
                 continue
             col_values[column] = resolved
-            if table == "point":
-                marker = _POINT_JSON_ARRAY_MARKERS.get(column)
-                if marker is not None and isinstance(resolved, (list, tuple)):
-                    tail[marker] = True
         elif prop in refused_here or column in refused_here:
             # DERIVED/VOLATILE — the carve-out. Dropping is the correct
             # mutation; storing it would make a recomputed value authority.
@@ -4690,6 +4686,12 @@ def _split_properties(
             number = col_values.get(column)
             if isinstance(number, int) or (isinstance(number, float) and math.isfinite(number)):
                 tail[name] = number
+        # Decide the list type from the column's FINAL value: two spellings of
+        # the same column collapse to one, and the marker must describe what
+        # that column actually holds.
+        for column, marker in _POINT_JSON_ARRAY_MARKERS.items():
+            if isinstance(col_values.get(column), (list, tuple)):
+                tail[marker] = True
     return col_values, tail
 
 

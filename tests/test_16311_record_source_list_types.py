@@ -136,6 +136,14 @@ def test_record_read_preserves_types_and_keeps_literals_unparsed():
                for props in (n.props for n in nodes.values())
                for marker in rp._POINT_JSON_ARRAY_MARKER_PROPS)
 
+    # Both spellings of the column collapse to one value: the marker describes
+    # the value the column ends up holding, not an earlier spelling.
+    dup = _point_node_from_record(
+        _point_record("p_dup", extractedFrom=[A], extracted_from=LITERAL_JSON))
+    assert dup.props["extractedFrom"] == LITERAL_JSON
+    assert isinstance(dup.props["extractedFrom"], str)
+    assert not (set(dup.props) & rp._POINT_JSON_ARRAY_MARKER_PROPS)
+
 
 def test_malformed_transit_pair_stays_a_list_and_existing_validation_rejects_it():
     from tortoise.projection.entities import _valid_transit_pairs
@@ -187,7 +195,16 @@ def test_postgres_record_round_trip_and_restore_preserve_types(_live_record_db, 
         for scope in (scope1, scope2, scope_bad):
             _live_record_db["seed"](admin, scope)
 
-    records1 = _scope_records()
+    records1 = [
+        *_scope_records(),
+        # A later scalar revision must drop that column's list marker only, so
+        # a JSON-shaped literal stays text and the untouched list column keeps
+        # decoding as a list.
+        _point_record("p_rev", extractedFrom=[A, B],
+                      sourceVersionTransit=[[A, "h1"], [B, "h2"]]),
+        {"type": "PointRevised", "ts": "2026-12-23T00:00:02Z", "id": "p_rev",
+         "extractedFrom": LITERAL_JSON},
+    ]
     records2 = [
         _source_record(B, B, content_hash="h-second"),
         _point_record("p_two", extractedFrom=B,
@@ -225,6 +242,10 @@ def test_postgres_record_round_trip_and_restore_preserve_types(_live_record_db, 
         assert "sourceVersionTransit" not in points1["p_four"]
         assert points1["p_literal"]["extractedFrom"] == LITERAL_JSON
         assert isinstance(points1["p_literal"]["extractedFrom"], str)
+        assert points1["p_rev"]["extractedFrom"] == LITERAL_JSON
+        assert isinstance(points1["p_rev"]["extractedFrom"], str)
+        assert points1["p_rev"]["sourceVersionTransit"] == [
+            [A, "h1"], [B, "h2"]]
         assert all(
             not (set(props) & rp._POINT_JSON_ARRAY_MARKER_PROPS)
             for props in points1.values()
