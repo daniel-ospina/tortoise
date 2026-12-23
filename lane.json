@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-14453-env-truthy.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14453-env-truthy-ownership"
+    },
+    {
+      "kind": "sha",
+      "value": "8477ff36813e3d2e76a7d0fe6e91f738265ae478"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-14453-env-truthy"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 362,
+  "ended_at": 1798003043,
+  "exit_code": 0,
+  "heartbeat_at": 1798003043,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-p1-impl-14453-env-truthy-1798002681-p2713416-fab2c58b",
+  "lease_until": 1798007243,
+  "pid": 2713416,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798002681,
+  "state": "DONE",
+  "tag": "p1-impl-14453-env-truthy",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-14453-env-truthy"
+}
