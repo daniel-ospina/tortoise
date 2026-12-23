@@ -11,7 +11,8 @@ time.
 This file pins both entity types across the live graph, ``public.object`` /
 ``public.subject``, journal replay and scoped table restore, plus the
 single-mention controls, legacy NULL adoption, metadata updates and tenant
-isolation.
+isolation.  The DB-free seam also pins the shared upsert plan for session
+rows, which coalesce ``created_at`` the same way.
 """
 from __future__ import annotations
 

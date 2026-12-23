@@ -5248,6 +5248,7 @@ jobs:
             tests/test_16154_empty_issue_lookup.py \
             tests/test_15103_update_knowledge_record_parity.py \
             tests/test_16304_record_repeat_preserves_content.py \
+            tests/test_16310_record_repeat_preserves_created_at.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
             tests/test_16614_lexical_rls_rpc.py \
