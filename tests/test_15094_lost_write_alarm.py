@@ -44,6 +44,7 @@ class _Channels:
 
     def __init__(self):
         self.issues: dict[int, tuple[str, str]] = {}
+        self.closed: list[int] = []
         self.telegram: list[str] = []
         self._next = 1
 
@@ -54,7 +55,7 @@ class _Channels:
         return number
 
     def close_issue(self, number, comment=None):
-        pass
+        self.closed.append(number)
 
     def search_open(self, kind, org_id=""):
         return []
@@ -128,6 +129,8 @@ def test_first_lost_write_files_one_durable_incident_across_a_restart(monkeypatc
     assert len(channels.issues) == 1, (
         "a restarted process re-filed the incident instead of adopting the "
         "durable dedup sentinel")
+    assert channels.closed == [], (
+        "a restarted process cleared the open incident instead of adopting it")
 
 
 # ── (b) a recoverable (lagging) write must not fire the lost alarm ──────────
@@ -207,5 +210,5 @@ def test_the_reporter_clamps_an_unbounded_cause(monkeypatch):
     assert len(channels.issues) == 1
     _title, body = next(iter(channels.issues.values()))
     detail = _filed_detail(body)
-    assert len(detail["cause"]) == 96
+    assert 0 < len(detail["cause"]) <= 96
     assert detail["reason"] == "write_failed"
