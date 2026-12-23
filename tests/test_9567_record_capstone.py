@@ -1642,6 +1642,17 @@ def test_D6_all_four_R5_edge_families_and_references_land_in_the_record(
     predicates and reds.
     """
     assert edge_families.receipt.get("ok") is True, edge_families.receipt
+    print(
+        "\n#9567 D6 edge-family record relation counts (before -> after): "
+        + "; ".join(
+            f"{family}: "
+            + ", ".join(
+                f"{p} {edge_families.before.get(p, 0)}->{edge_families.after.get(p, 0)}"
+                for p in predicates
+            )
+            for family, predicates in _EDGE_FAMILY_PREDICATES.items()
+        )
+    )
     for family, predicates in _EDGE_FAMILY_PREDICATES.items():
         missing = [
             predicate
