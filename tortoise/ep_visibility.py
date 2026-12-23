@@ -129,6 +129,16 @@ _CURRENT_VISIBLE_IDS: ContextVar[frozenset[str] | None] = ContextVar(
     default=None,
 )
 
+# Tracks the intersection of active explicit ``ep_visibility_scope`` (and
+# nested ``bind_request_ep_visibility``) ceilings independently of the
+# pre-auth fail-closed ``frozenset()`` bound at request frame entry. This
+# prevents an explicit inner restriction entered before authentication from
+# being conflated with the pre-auth binding when both narrow to ``frozenset()``.
+_EXPLICIT_SCOPE_CEILING: ContextVar[frozenset[str] | None] = ContextVar(
+    "tortoise_ep_explicit_scope_ceiling",
+    default=None,
+)
+
 _REQUEST_METADATA_KEYS: frozenset[str] = frozenset({
     "surface",
     "path",
@@ -537,38 +547,56 @@ def _request_ep_visibility_frame(
     boundary for downstream post-auth binding.
     """
     outer = current_ep_visibility_scope()
+    outer_frame = _REQUEST_VISIBILITY_FRAME.get()
     base_meta = _extract_request_metadata(initial_context)
     initial_authed = bool(initial_context and initial_context.get("authenticated"))
     if initial_context is not None:
-        with bind_request_ep_visibility(
-            initial_context, pre_resolved=pre_resolved
-        ) as bound:
-            frame_token = _REQUEST_VISIBILITY_FRAME.set(
-                _RequestVisibilityFrame(
-                    outer_visible_ids=outer,
-                    pre_auth_visible_ids=bound,
-                    request_context=base_meta,
-                    authenticated_bound=initial_authed,
+        if pre_resolved is _UNSET:
+            effective_context = _merge_request_context(outer_frame, initial_context)
+            resolved = resolve_request_visible_ids(effective_context)
+        else:
+            resolved = pre_resolved
+        bound = _narrow_visibility(outer, resolved)
+        write_ctx = (
+            _merge_request_context(outer_frame, initial_context)
+            if _WRITE_HOOK
+            else None
+        )
+        vis_token = _CURRENT_VISIBLE_IDS.set(bound)
+        try:
+            with _ep_write_scope(write_ctx):
+                frame_token = _REQUEST_VISIBILITY_FRAME.set(
+                    _RequestVisibilityFrame(
+                        outer_visible_ids=outer,
+                        pre_auth_visible_ids=bound,
+                        request_context=base_meta,
+                        authenticated_bound=initial_authed,
+                    )
                 )
-            )
-            try:
-                yield bound
-            finally:
-                _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+                try:
+                    yield bound
+                finally:
+                    _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+        finally:
+            _CURRENT_VISIBLE_IDS.reset(vis_token)
     else:
-        with ep_visibility_scope(outer), _ep_write_scope(None):
-            frame_token = _REQUEST_VISIBILITY_FRAME.set(
-                _RequestVisibilityFrame(
-                    outer_visible_ids=outer,
-                    pre_auth_visible_ids=outer,
-                    request_context=base_meta,
-                    authenticated_bound=False,
+        vis_token = _CURRENT_VISIBLE_IDS.set(outer)
+        try:
+            with _ep_write_scope(None):
+                frame_token = _REQUEST_VISIBILITY_FRAME.set(
+                    _RequestVisibilityFrame(
+                        outer_visible_ids=outer,
+                        pre_auth_visible_ids=outer,
+                        request_context=base_meta,
+                        authenticated_bound=False,
+                    )
                 )
-            )
-            try:
-                yield outer
-            finally:
-                _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+                try:
+                    yield outer
+                finally:
+                    _REQUEST_VISIBILITY_FRAME.reset(frame_token)
+        finally:
+            _CURRENT_VISIBLE_IDS.reset(vis_token)
 
 
 def _resolve_authenticated_ep_visibility(
@@ -583,11 +611,12 @@ def _resolve_authenticated_ep_visibility(
     - Inherits request-level metadata (``surface``, ``path``, ``method``,
       ``headers``, ``state``) captured on the frame whenever omitted from
       *context*.
-    - On the first authenticated transition from a pre-auth frame (when no
-      inner scope narrowed the pre-auth binding), narrows against the
-      pre-request outer scope so a fail-closed resolver that saw
-      ``org_id=None`` pre-auth can grant the authenticated caller's set
-      without ever widening an explicit outer :func:`ep_visibility_scope`.
+    - On the first authenticated transition from a pre-auth frame, narrows
+      against both the pre-request outer scope and any active explicit inner
+      :func:`ep_visibility_scope` ceiling so a fail-closed resolver that saw
+      ``org_id=None`` pre-auth can grant the authenticated caller's set (or
+      ``None`` for an unfiltered caller) without ever widening an explicit
+      outer or inner :func:`ep_visibility_scope`.
     - Once an authenticated scope is bound in the frame (or outside any
       request frame), always intersects with ``current_ep_visibility_scope()``
       so re-binds are strictly monotonic and can never widen an already-bound
@@ -603,11 +632,13 @@ def _resolve_authenticated_ep_visibility(
     else:
         resolved = pre_resolved
     if frame is not None and not frame.authenticated_bound:
+        ceiling = _narrow_visibility(
+            frame.outer_visible_ids, _EXPLICIT_SCOPE_CEILING.get()
+        )
         if current == frame.pre_auth_visible_ids:
-            ceiling = frame.outer_visible_ids
             return _narrow_visibility(ceiling, resolved)
         return _narrow_visibility(
-            _narrow_visibility(frame.outer_visible_ids, current),
+            _narrow_visibility(ceiling, current),
             resolved,
         )
     return _narrow_visibility(current, resolved)
@@ -704,7 +735,9 @@ def _switch_graph_ep_visibility(
     else:
         resolved = pre_resolved
     if frame is not None:
-        ceiling = frame.outer_visible_ids
+        ceiling = _narrow_visibility(
+            frame.outer_visible_ids, _EXPLICIT_SCOPE_CEILING.get()
+        )
         updated_meta = {
             **frame.request_context,
             **_extract_request_metadata(context),
@@ -780,12 +813,16 @@ def ep_visibility_scope(visible_ids: Collection[str] | None):
     preserves the outer scope).
     """
     outer = _CURRENT_VISIBLE_IDS.get()
+    outer_explicit = _EXPLICIT_SCOPE_CEILING.get()
     bound = None if visible_ids is None else frozenset(visible_ids)
     effective = _narrow_visibility(outer, bound)
+    effective_explicit = _narrow_visibility(outer_explicit, bound)
     token = _CURRENT_VISIBLE_IDS.set(effective)
+    explicit_token = _EXPLICIT_SCOPE_CEILING.set(effective_explicit)
     try:
         yield
     finally:
+        _EXPLICIT_SCOPE_CEILING.reset(explicit_token)
         _CURRENT_VISIBLE_IDS.reset(token)
 
 
