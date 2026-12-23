@@ -262,5 +262,7 @@ def test_harness_arm_short_has_zero_split_calls_and_long_splits():
     assert sum(res_long["piece_turn_counts"]) == len(long_edus)
 
     incumbent = arm.plan_arm(long_edus, "incumbent", chunk_size=3)
-    assert incumbent["piece_turn_counts"] == [3, 3, 2]
+    # #16916: target acts as the max-turns guardrail and the min-turns
+    # guardrail absorbs the 2-turn tail into the previous chunk.
+    assert incumbent["piece_turn_counts"] == [3, 5]
     assert incumbent["outline_calls"] == 0
