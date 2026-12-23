@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-9841-runbook-dsn.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/9841-runbook-record-backup-dsn"
+    },
+    {
+      "kind": "sha",
+      "value": "156e540803dfdd37f4e52237284a91af5c5ebcf4"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-9841-runbook-dsn"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 185,
+  "ended_at": 1798003849,
+  "exit_code": 0,
+  "heartbeat_at": 1798003849,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-p1-impl-9841-runbook-dsn-1798003664-p2414615-82f581d7",
+  "lease_until": 1798006849,
+  "pid": 2414615,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798003664,
+  "state": "DONE",
+  "tag": "p1-impl-9841-runbook-dsn",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-9841-runbook-dsn"
+}
