@@ -3398,7 +3398,7 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # so a tools-only diff was filtered out BEFORE the "not matched -> core"
              # fallback: measured, `select(['tools/hosted_api_cite_census.py'])` ->
              # surfaces=[], full=False, and NEITHER pin selected — while a later edit
-             # to `CITE_RE` or `DEFAULT_PIVOT` is exactly what those pins hold. Missing
+             # to `CITE_RE` or the derived-pivot derivation is what those pins hold. Missing
              # the guard once already made this head red (#11576, P1), so the file that
              # must carry it is now the file that selects its guard. Same
              # #1349/#3332/#3616 silent-drop class and same remedy as

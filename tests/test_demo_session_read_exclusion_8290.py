@@ -666,18 +666,16 @@ def test_the_lifetime_baseline_excludes_the_sample_at_the_query(tmp_path):
 
 # ── the cite-count notes, MEASURED (a hand count has been wrong at this head) ─
 
-#: The pivot both notes are written around: the ONE production execution site of
-#: ``LIFETIME_MEMORY_QUERY``. Spelled here rather than imported — the NUMBER is
-#: the claim's subject, and importing the API module for it would pull the whole
-#: stack into a fast suite.
-_PIVOT = 37383
+#: The repo root — the pivot and the census are DERIVED from the tree, never
+#: pinned as a literal line (#12101): a hardcoded number rotted on every edit
+#: above the ``LIFETIME_MEMORY_QUERY`` site.
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 
-#: The one pattern that defines a "cite target" lives in
-#: ``tools/hosted_api_cite_census.py`` — ONE implementation, so the note's stated
-#: remedy and this pin cannot measure two different populations. It requires
-#: DIGITS (`[0-9]+`); the `*` form also matches a bare ``hosted_api.py:`` and
-#: ``sort -u`` then counts that empty run as one more target, which is how the
-#: count was briefly "re-measured" from 449 to 450.
+
+def _derived_pivot(repo: Path | None = None) -> int:
+    """The ONE production ``LIFETIME_MEMORY_QUERY`` execution site, derived."""
+    from tools.hosted_api_cite_census import derive_pivot
+    return derive_pivot(_REPO_ROOT if repo is None else repo)
 
 
 def _stated(pattern: str, src: str) -> int:
@@ -706,16 +704,21 @@ def test_the_hosted_api_cite_notes_state_one_measurement_and_the_pivot():
     command, ``uv run python tools/hosted_api_cite_census.py``, which is what both
     notes now point at. This pin covers what THIS change owns.
 
-    REDS IF: the two notes disagree about the number of distinct targets, the three
-    scorecard figures stop being arithmetic (below + above + the pivot target =
-    the total), or the pivot cite stops being the ``LIFETIME_MEMORY_QUERY`` site.
+    REDS IF: the two notes disagree about the number of distinct targets, or the
+    scorecard figures stop being arithmetic. The pivot is DERIVED from the ONE
+    ``LIFETIME_MEMORY_QUERY`` execution site (a missing or duplicated site fails
+    closed), and the note names the site by symbol rather than a rottable literal.
     """
     from tools.hosted_api_cite_census import (
-        DEFAULT_PIVOT,
         census,
         lifetime_query_sites,
         pivot_is_the_lifetime_site,
     )
+
+    pivot = _derived_pivot()
+    assert lifetime_query_sites(_REPO_ROOT) == [pivot], (
+        f"hosted_api.py must carry exactly one LIFETIME_MEMORY_QUERY execution "
+        f"site, found {lifetime_query_sites(_REPO_ROOT)}")
 
     scorecard = _src("tortoise/activation_scorecard.py")
     hosted = _src("tortoise/hosted_api.py")
@@ -730,92 +733,33 @@ def test_the_hosted_api_cite_notes_state_one_measurement_and_the_pivot():
         f"the two notes disagree about the target count: {distinct} vs "
         f"{hosted_distinct}")
 
+    data = census(pivot, repo=_REPO_ROOT)
+
     # ... and it is ARITHMETIC: every distinct target is below the pivot, above it,
-    # or the pivot itself. A hand-edit of any one figure breaks this without any
-    # tree-wide scan, so an unrelated PR cannot fail it.
-    assert below + above + 1 == distinct, (
-        f"the figures are not arithmetic: below={below} + above={above} + the "
-        f"pivot target (1) != distinct={distinct} — one of the three was "
-        f"hand-edited; run `uv run python tools/hosted_api_cite_census.py`")
+    # or the pivot itself (measured `at_pivot`, normally 0 because the notes no
+    # longer cite the site's line). A hand-edit of any one figure breaks this
+    # without any tree-wide equality scan, so an unrelated PR cannot fail it.
+    assert below + above + data["at_pivot"] == distinct, (
+        f"the figures are not arithmetic: below={below} + above={above} + "
+        f"at_pivot={data['at_pivot']} != distinct={distinct} — one of the figures "
+        f"was hand-edited; run `uv run python tools/hosted_api_cite_census.py`")
 
-    # The pivot cite is not a bare number: it is the query's ONE production
-    # execution site. This is a real invariant an unrelated doc edit cannot break.
-    assert pivot_is_the_lifetime_site(_PIVOT), (
-        f"hosted_api.py:{_PIVOT} is no longer the LIFETIME_MEMORY_QUERY site — "
-        "re-derive the pivot and both notes' figures with "
-        "`uv run python tools/hosted_api_cite_census.py --pivot <line>`")
-
-    # ... and the TOOL's own fallback pivot agrees with it. No shipped path reads
-    # that constant (every one derives the site from the tree, and this test passes
-    # its own `_PIVOT`), which is exactly why its drift is invisible to every other
-    # check. The two wrongnesses start at different heads: `--pivot 23466` reports
-    # `site: False` from #11803 onward (the CALL moved to 23477 while the note still
-    # cited 23466), but its COUNT SPLIT only goes wrong once a re-derivation moves
-    # the notes and leaves the constant behind — at #11950's first commit
-    # `5d35cd58f6` the same invocation read `at the pivot 0` / `above 13` over a
-    # CORRECT tree (12 above / 1 at the pivot before it). Pinning it is the only
-    # thing that can red.
-    assert lifetime_query_sites()[0] == DEFAULT_PIVOT, (
-        f"the census tool's fallback pivot {DEFAULT_PIVOT} is not the site "
-        f"{lifetime_query_sites()} — nothing shipped reads it, but `census()` and "
-        "`pivot_is_the_lifetime_site()` default to it; re-derive it in the same "
-        "commit that moves the site. (The module docstring's `--pivot <line>` "
-        "EXAMPLE is a row of its own in `_NOTES` — see "
-        "`test_the_census_sees_and_restates_its_docstring_pivot_example` — so it is "
-        "NO LONGER a hand edit to remember.)")
-
-    # ... and the DOCSTRING's usage example — `_NOTES`' sixth pivot figure. The row
-    # keeps it maintainable, but a row alone only proves the MECHANISM against a
-    # throwaway copy: nothing on the REAL tree compared it to the site, so a hand edit
-    # would red only the nightly `--check` and leave this fast suite green. Every other
-    # spelling is pinned at PR time (scorecard's three via `_PIVOT_SPELLINGS`, `_PIVOT`
-    # via `pivot_is_the_lifetime_site`, `DEFAULT_PIVOT` above); this one is the last.
-    assert _stated(r"(?m)--pivot (\d+)$",
-                   _src("tools/hosted_api_cite_census.py")) == _PIVOT, (
-        f"the census module's `--pivot <line>` usage example no longer states the "
-        f"site {_PIVOT} — re-state it with "
-        "`uv run python tools/hosted_api_cite_census.py --refresh`")
+    # The derived site is the query's ONE production execution site. This is a
+    # real invariant an unrelated doc edit cannot break.
+    assert pivot_is_the_lifetime_site(pivot, repo=_REPO_ROOT), (
+        f"hosted_api.py:{pivot} is not the LIFETIME_MEMORY_QUERY site — "
+        f"derive_pivot() returned {pivot} over {lifetime_query_sites(_REPO_ROOT)}")
+    assert "LIFETIME_MEMORY_QUERY" in scorecard, (
+        "the scorecard note must reference the LIFETIME_MEMORY_QUERY symbol the "
+        "derived pivot names")
+    assert f"hosted_api.py:{pivot}" not in scorecard, (
+        "the scorecard note pins the pivot as a literal line — that is the "
+        "rot this test exists to catch (#12101); name the site by symbol")
 
     # the census command is the notes' stated remedy, so it must work and must not
     # collapse to nothing (that, and only that, about the population is pinned here)
-    data = census(_PIVOT)
     assert data["distinct_targets"] > 100 and data["above_pivot"] > 0, (
         f"the census collapsed: {data!r}")
-
-
-#: The scorecard note spells the pivot THREE times. Each spelling is a figure the
-#: census must be able to COMPARE and REWRITE — an uncaptured one is invisible to
-#: both verbs (see ``test_the_census_refresh_restates_every_pivot_spelling``).
-_PIVOT_SPELLINGS = (
-    ("the ``hosted_api.py:<pivot>`` cite",
-     r"PRODUCTION execution is ``hosted_api\.py:(\d+)``"),
-    ("the ``LARGER than <pivot>`` bound of the ABOVE range",
-     r"LARGER than (\d+)"),
-    ("the ``the remainder is <pivot> itself`` tail",
-     r"the remainder is (\d+) itself"),
-)
-
-
-def test_every_pivot_spelling_in_the_note_is_the_pivot_the_test_derives():
-    """All three prose spellings of the pivot must equal ``_PIVOT``.
-
-    Why this exists (review of #11576, P2): the scorecard note states the pivot at
-    three sites, and before this pin the fast suite re-derived ``_PIVOT`` from
-    ``hosted_api.py`` (``pivot_is_the_lifetime_site``) without ever comparing it to
-    the PROSE. The third spelling — the ``LARGER than <pivot>`` bound — was not
-    even captured by the census tool's own pattern table, so a hand-edit to that
-    number (or a pivot move that ``--refresh`` failed to restate) left every
-    assertion here green.
-
-    REDS IF: any of the three spellings disagrees with ``_PIVOT``.
-    """
-    scorecard = _src("tortoise/activation_scorecard.py")
-    for description, pattern in _PIVOT_SPELLINGS:
-        assert _stated(pattern, scorecard) == _PIVOT, (
-            f"{description} in tortoise/activation_scorecard.py does not state "
-            f"the pivot the test derives ({_PIVOT}) — the note says otherwise; "
-            f"re-state it with `uv run python tools/hosted_api_cite_census.py "
-            f"--refresh`")
 
 
 def _census_tmp_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -980,8 +924,8 @@ def test_the_census_check_verb_reds_on_a_stale_figure(tmp_path, monkeypatch):
     """
     from tools import hosted_api_cite_census as census_mod
 
+    measured = census_mod.census()
     repo = _census_tmp_repo(tmp_path, monkeypatch)
-    measured = census_mod.census(_PIVOT)
     scorecard = repo / census_mod._SCORECARD
     below_sentence = r"\*\*(\d+)\*\* have a number smaller"
 
@@ -1036,37 +980,78 @@ def test_the_census_check_verb_reds_on_a_stale_figure(tmp_path, monkeypatch):
         "that is the false green the nightly census-drift job exists to prevent")
 
 
-def test_the_census_refresh_restates_every_pivot_spelling(tmp_path, monkeypatch):
-    """A pivot MOVE must be restated at all three prose sites, not two.
+def test_the_derived_pivot_is_green_when_lines_move_above_the_site(
+        tmp_path, monkeypatch):
+    """A blank-line insertion above the site must not stale the census (#12101).
 
-    Why this exists (review of #11576, P2): ``--refresh`` is documented as
-    re-stating "every figure", and the ``LARGER than <pivot>`` bound was matched by
-    an UNCAPTURED digit run, so a pivot move left the note saying 24500 and 23128
-    at once while ``--check`` reported it clean. A pivot move is not exotic: the
-    pivot IS the ``LIFETIME_MEMORY_QUERY`` execution site, so any commit that adds
-    a line above it moves the pivot — the exact event both notes say `--refresh`
-    exists for.
-
-    REDS IF: any pivot spelling survives the refresh with its old value.
+    The pivot is DERIVED from ``hosted_api.py`` and the notes name the site by
+    symbol, so a tree whose notes are consistent stays consistent when the site
+    moves; a deleted or duplicated site fails closed, and a hand-edited note figure
+    is still caught.
     """
     from tools import hosted_api_cite_census as census_mod
 
     repo = _census_tmp_repo(tmp_path, monkeypatch)
-    moved = dict(census_mod.census(_PIVOT), pivot=_PIVOT + 1372, at_pivot=0)
+    # Give the throwaway tree a cite on each side of the site so `--refresh` has a
+    # measurable split to converge on (an empty side is a documented REFUSAL).
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "cites.md").write_text(
+        "below " + "hosted_api.py:" + "10" + "\nabove " + "hosted_api.py:"
+        + "99999999" + "\n", encoding="utf-8")
+    _track_all(repo)
+    # Bring the throwaway copy's notes to its own measured figures once, so the arm
+    # tests invariance rather than the real tree's absolute numbers.
+    assert census_mod.main(["--refresh"]) == 0, (
+        "the throwaway copy's notes must converge before the invariance arm runs")
+    assert census_mod.main(["--check"]) == 0, (
+        "baseline: a consistent tree must pass `--check`")
 
-    assert census_mod._sweep(moved, refresh=True) == 1, (
-        "a pivot move is stale work: the refresh pass must report it")
+    hosted = repo / "tortoise" / "hosted_api.py"
+    original = hosted.read_text(encoding="utf-8")
+    lines = original.splitlines(keepends=True)
+    site_idx = next(
+        i for i, line in enumerate(lines)
+        if census_mod._QUERY_SITE_RE.search(line.split("#", 1)[0]))
+    base_pivot = census_mod.derive_pivot(repo)
 
-    text = (repo / census_mod._SCORECARD).read_text(encoding="utf-8")
-    for description, pattern in _PIVOT_SPELLINGS:
-        assert _stated(pattern, text) == _PIVOT + 1372, (
-            f"`--refresh` left {description} stating the OLD pivot — this figure "
-            f"is outside the census's figure set, so `--check` would then call the "
-            f"self-contradictory note clean")
+    # arm 1: 10 blank lines inserted above the site -> the derived pivot moves, the
+    # notes' stated figures do not, and `--check` stays GREEN.
+    hosted.write_text(
+        "".join(lines[:site_idx] + ["\n"] * 10 + lines[site_idx:]),
+        encoding="utf-8")
+    assert census_mod.derive_pivot(repo) == base_pivot + 10, (
+        "the derived pivot did not follow the site after inserting blank lines")
+    assert census_mod.main(["--check"]) == 0, (
+        "10 blank lines above the LIFETIME_MEMORY_QUERY site staled the census — "
+        "the derived check must be invariant to a site move with no cite changes")
 
-    # and the next pass converges (a rewrite that cannot be re-matched is the
-    # corruption Finding 2 of the same review names).
-    assert census_mod._sweep(moved, refresh=True) == 0
+    # arm 2: DELETE the site -> fail closed (0 sites is never a guess).
+    hosted.write_text(
+        "".join(lines[:site_idx] + lines[site_idx + 1:]), encoding="utf-8")
+    assert census_mod.main(["--check"]) != 0, (
+        "deleting the LIFETIME_MEMORY_QUERY execution site must turn `--check` "
+        "RED instead of passing over a missing site")
+
+    # arm 3: DUPLICATE the site -> fail closed (2 sites is ambiguous).
+    hosted.write_text(
+        "".join([*lines[:site_idx + 1], lines[site_idx], *lines[site_idx + 1:]]),
+        encoding="utf-8")
+    assert census_mod.main(["--check"]) != 0, (
+        "duplicating the LIFETIME_MEMORY_QUERY execution site must turn `--check` "
+        "RED instead of picking one of two sites")
+
+    # arm 4: restore the tree, then break the note consistency -> RED.
+    hosted.write_text(original, encoding="utf-8")
+    assert census_mod.main(["--check"]) == 0
+    scorecard = repo / census_mod._SCORECARD
+    text = scorecard.read_text(encoding="utf-8")
+    below_pattern = r"\*\*(\d+)\*\* have a number smaller"
+    stated = _stated(below_pattern, text)
+    bogus = 999 if stated != 999 else 998
+    scorecard.write_text(
+        text.replace(f"**{stated}**", f"**{bogus}**", 1), encoding="utf-8")
+    assert census_mod.main(["--check"]) != 0, (
+        "a hand-edited note figure must still turn `--check` RED")
 
 
 def test_the_census_refuses_an_unmeasurable_figure_instead_of_writing_None(
@@ -1084,11 +1069,12 @@ def test_the_census_refuses_an_unmeasurable_figure_instead_of_writing_None(
     """
     from tools import hosted_api_cite_census as census_mod
 
+    measured = census_mod.census()
     repo = _census_tmp_repo(tmp_path, monkeypatch)
     scorecard = repo / census_mod._SCORECARD
     before = scorecard.read_text(encoding="utf-8")
 
-    empty_below = dict(census_mod.census(_PIVOT), below_pivot=0,
+    empty_below = dict(measured, below_pivot=0,
                        min_target=None, max_below=None)
     assert census_mod._sweep(empty_below, refresh=True) == 2, (
         "an unmeasurable figure must be a REFUSAL (2), not a rewrite")
@@ -1096,102 +1082,6 @@ def test_the_census_refuses_an_unmeasurable_figure_instead_of_writing_None(
     after = scorecard.read_text(encoding="utf-8")
     assert after == before, "`nothing was written` must be true: the file changed"
     assert "(None … None)" not in after, "`None` reached the note's prose"
-
-
-def test_the_census_sees_and_restates_its_own_fallback_pivot(tmp_path, monkeypatch):
-    """The census's own ``DEFAULT_PIVOT`` is a ROW, so a recurrence repairs itself.
-
-    Why this exists (#12755, third recurrence of the pivot-stale class): ``_NOTES``
-    named the two notes and the test's ``_PIVOT`` but not this tool, so a stale
-    ``DEFAULT_PIVOT`` was invisible to BOTH verbs — ``--check`` derived the site from
-    the tree correctly, compared every note to it, and still printed "every stated
-    figure is the measured one" with exit 0 over a fallback pointing at an old line.
-    Each recurrence therefore cost a hand edit, which is how the pin went stale three
-    times; the fix is the row, and this arm is what keeps the row honest.
-
-    REDS IF: a stale constant survives ``--check`` (exit 0 — the pre-row behaviour),
-    or ``--refresh`` leaves it stale, or the restated constant does not then read
-    green. Verified non-vacuous against the pre-row table: with the row removed,
-    ``_sweep(…)`` returns 0 on the degraded copy and the first assertion reds.
-    """
-    from tools import hosted_api_cite_census as census_mod
-
-    repo = _census_tmp_repo(tmp_path, monkeypatch)
-    measured = census_mod.census(_PIVOT)
-    own = repo / census_mod._CENSUS
-    pattern = r"(?m)^DEFAULT_PIVOT = (\d+)$"
-
-    shipped = _stated(pattern, own.read_text(encoding="utf-8"))
-    # DERIVED from the copy rather than written as a literal: the degradation tracks
-    # whatever THIS tree ships, so a restatement elsewhere cannot turn the arm into a
-    # silent no-op (the `**434**`-literal lesson from the BELOW arm above).
-    stale = shipped + 7
-    own.write_text(
-        own.read_text(encoding="utf-8").replace(
-            f"DEFAULT_PIVOT = {shipped}", f"DEFAULT_PIVOT = {stale}", 1),
-        encoding="utf-8")
-    assert _stated(pattern, own.read_text(encoding="utf-8")) == stale, (
-        "the degradation did not land on the constant's own line — the row would "
-        "then be read as stale for a reason other than the one this arm asserts")
-
-    assert census_mod._sweep(measured, refresh=False) == 1, (
-        "`--check` stayed green over a stale DEFAULT_PIVOT — the fallback is outside "
-        "the figure set, so a recurrence is invisible to the verb that exists to "
-        "catch it (#12755)")
-    assert census_mod._sweep(measured, refresh=True) == 1, (
-        "a stale constant is stale work: the refresh pass must report it, not 0")
-    assert _stated(pattern, own.read_text(encoding="utf-8")) == measured["pivot"], (
-        "`--refresh` left DEFAULT_PIVOT stating an old site — the restatement pass "
-        "and the row it reads have diverged")
-    assert census_mod._sweep(measured, refresh=False) == 0, (
-        "the constant now states the measured pivot and `--check` still calls it "
-        "stale — the verb is not reading the line it just wrote")
-
-
-def test_the_census_sees_and_restates_its_docstring_pivot_example(tmp_path, monkeypatch):
-    """The usage block's ``--pivot <line>`` example is a ROW, not a hand edit.
-
-    Why this exists (#13152 review, P2): the module docstring spells the pivot a SIXTH
-    time, and while it sat outside ``_NOTES`` the arm above recorded it as a RESIDUAL
-    to be remembered rather than closing it — a stale example left ``--check`` at exit
-    0 while the documented command printed
-    ``pivot is the LIFETIME_MEMORY_QUERY site: False`` over a correct tree. A row that
-    cannot red is dead weight, so this is the arm that keeps the row honest.
-
-    REDS IF: a stale example survives ``--check`` (exit 0 — the pre-row behaviour),
-    ``--refresh`` leaves it stale, or the restated example does not then read green.
-    """
-    from tools import hosted_api_cite_census as census_mod
-
-    repo = _census_tmp_repo(tmp_path, monkeypatch)
-    measured = census_mod.census(_PIVOT)
-    own = repo / census_mod._CENSUS
-    pattern = r"(?m)--pivot (\d+)$"
-
-    shipped = _stated(pattern, own.read_text(encoding="utf-8"))
-    # DERIVED from the copy, like the fallback arm: a restatement elsewhere must not
-    # turn this degradation into a silent no-op.
-    stale = shipped + 7
-    own.write_text(
-        own.read_text(encoding="utf-8").replace(
-            f"--pivot {shipped}", f"--pivot {stale}", 1),
-        encoding="utf-8")
-    assert _stated(pattern, own.read_text(encoding="utf-8")) == stale, (
-        "the degradation did not land on the docstring example — the row would then "
-        "be read as stale for a reason other than the one this arm asserts")
-
-    assert census_mod._sweep(measured, refresh=False) == 1, (
-        "`--check` stayed green over a stale `--pivot` example — the example is "
-        "outside the figure set, so a recurrence is invisible to the verb that "
-        "exists to catch it (#13152 review, P2)")
-    assert census_mod._sweep(measured, refresh=True) == 1, (
-        "a stale example is stale work: the refresh pass must report it, not 0")
-    assert _stated(pattern, own.read_text(encoding="utf-8")) == measured["pivot"], (
-        "`--refresh` left the docstring example stating an old site — the "
-        "restatement pass and the row it reads have diverged")
-    assert census_mod._sweep(measured, refresh=False) == 0, (
-        "the example now states the measured pivot and `--check` still calls it "
-        "stale — the verb is not reading the line it just wrote")
 
 
 def test_the_13094_evidence_figures_are_a_row_check_sees_and_refresh_restates(tmp_path, monkeypatch):
@@ -1216,8 +1106,8 @@ def test_the_13094_evidence_figures_are_a_row_check_sees_and_refresh_restates(tm
     """
     from tools import hosted_api_cite_census as census_mod
 
+    measured = census_mod.census()
     repo = _census_tmp_repo(tmp_path, monkeypatch)
-    measured = census_mod.census(_PIVOT)
     readme = repo / census_mod._EVIDENCE_13094
     pattern = (
         r"\(`(\d+)` distinct cite targets above the pivot from `(\d+)` in all, over "

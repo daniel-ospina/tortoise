@@ -10,9 +10,15 @@ census has one command:
 
     uv run python tools/hosted_api_cite_census.py            # human-readable
     uv run python tools/hosted_api_cite_census.py --json     # for a script
-    uv run python tools/hosted_api_cite_census.py --pivot 37383
+    uv run python tools/hosted_api_cite_census.py --pivot <line>
     uv run python tools/hosted_api_cite_census.py --check    # exit 1 when a note is stale
     uv run python tools/hosted_api_cite_census.py --refresh  # re-state every figure in place
+
+The pivot is DERIVED, never pinned (#12101): one pattern finds the
+`query(LIFETIME_MEMORY_QUERY)` execution site(s) in `tortoise/hosted_api.py`, and
+`derive_pivot()` fails closed unless there is exactly ONE. The notes name that
+site by symbol rather than by an absolute line, so inserting or removing lines
+above it moves the pivot with the code and leaves the stated figures untouched.
 
 ⛔ `--refresh`, never a hand-paste: copying four figures out of a printout into two
 prose notes by hand is the operation that produced the wrong count twice. One
@@ -114,58 +120,16 @@ REPO = Path(__file__).resolve().parent.parent
 CITE_RE = r"hosted_api\.py:[0-9]+"
 _CITE_CANDIDATE_RE = r"[[:alnum:]_.-]*hosted_api\.py:[0-9]+"
 
-#: The line the two notes are written around: the ONE production execution site of
-#: `LIFETIME_MEMORY_QUERY`. ⚠️ A FALLBACK, not the source: every shipped path
-#: derives the site from the tree (`lifetime_query_sites()[0]`) and the test
-#: passes its own `_PIVOT`, so this constant only ever has to agree with them —
-#: which is exactly why it must be re-derived whenever an edit above the site
-#: moves it (#10226 forward-merge moved it 23128 -> 23131; #11795 moved it
-#: 23131 -> 23466, where it had sat stale while the notes it is a fallback for
-#: had already been re-derived by hand; #11803 moved it 23466 -> 23477; #11977 moved
-#: it 23477 -> 23502 and re-derived neither this constant nor the notes, which is
-#: why the #11850 lane found the census red on main at `7e6baffc5d`; #12438's
-#: net +1 line moved it 24620 -> 24621, re-deriving none of the three; #12904 moved
-#: it 24686 -> 24692 and re-derived none of the three either, which #12897 then
-#: repaired by re-deriving all three; #12947 moved it 24692 -> 24731 (24728 after
-#: its forward merge of main, then +3 more comment lines in the same PR), and
-#: re-derived all of the three at each step). Two
-#: distinct wrongnesses, with distinct start points — do not merge them:
-#:   • `pivot_is_the_lifetime_site(<old pivot>)` goes FALSE the moment the CALL
-#:     moves, because the note still cites the old line (#11803, #11977);
-#:   • the COUNT SPLIT beside it (`above N`, `at the pivot 0`) only goes wrong
-#:     once a re-derivation moves the notes and leaves this constant behind —
-#:     measured at #11950's first commit `5d35cd58f6`, over a correct tree, where the
-#:     whole triple read `at the pivot 0` / `above 13` / `site: False` and nothing
-#:     reddened.
-#: Because no shipped path reads it, nothing could see that, so it is now PINNED:
-#: `tests/test_demo_session_read_exclusion_8290.py` asserts it equals the site —
-#: and that pin is what reds when a forward merge grows the module, which is the
-#: remedy this constant relies on rather than a hand sweep.
-#: #12947 moved it 24692 -> 24731, and a forward merge of main moved it
-#: 24731 -> 24762 (measured: `grep -n 'proj.g.query(LIFETIME_MEMORY_QUERY)'
-#: tortoise/hosted_api.py`), re-deriving the notes, the scorecard and this constant
-#: TOGETHER — the constant is the third of the three, and the pin reds when it lags.
-#: #13075, #13112 and #12914 then all edited `hosted_api.py` without re-deriving
-#: any of the three. The first two moved the site — 24762 -> 24789 (+27) and
-#: 24789 -> 24864 (+75), +102 together — and `--check` went red on `main`; #12914
-#: then replaced two comment lines above it 1-for-1 (net 0 lines, site unchanged)
-#: and re-derived nothing either, so the pin stayed red (tracked on #12755, third
-#: recurrence of the class). Re-derived here by `--refresh` for the two notes and
-#: the test's `_PIVOT`.
-#:
-#: ⛔ AND THIS CONSTANT NOW HAS A ROW OF ITS OWN (#12755, closing the class). While
-#: `_NOTES` named only the OTHER three sites, a recurrence could not be repaired by
-#: the verb that documents itself as re-stating "every figure": `--check` derived
-#: the site from the tree correctly and still printed `every stated figure is the
-#: measured one` with exit 0 over a stale constant here — so every occurrence cost
-#: a hand edit, which is how the pin went stale three times. It is a bare constant
-#: rather than prose; "not prose" was never the criterion, as `_PIVOT` (also a bare
-#: constant in a test file) has had a row all along. Measured, not asserted: with
-#: this constant moved off the site, `--check` now exits 1 naming this row, and
-#: `tests/test_demo_session_read_exclusion_8290.py`'s
-#: `test_the_census_sees_and_restates_its_own_fallback_pivot` reds on the pre-row
-#: table (it exited 0 there).
-DEFAULT_PIVOT = 37383
+#: The pivot is the ONE production execution site of `LIFETIME_MEMORY_QUERY`,
+#: DERIVED from `tortoise/hosted_api.py` on every call (#12101, owner ruling on
+#: #11850): there is no literal constant to rot when an edit above the site moves
+#: it. `lifetime_query_sites()` returns every line that EXECUTES the query, and
+#: `derive_pivot()` fails closed unless there is exactly one.
+_QUERY_SITE_RE = re.compile(r"\bquery\(\s*LIFETIME_MEMORY_QUERY\b")
+
+
+class PivotDerivationError(RuntimeError):
+    """`hosted_api.py` does not carry exactly one `LIFETIME_MEMORY_QUERY` site."""
 
 _SCORECARD = "tortoise/activation_scorecard.py"
 _HOSTED = "tortoise/hosted_api.py"
@@ -180,50 +144,25 @@ _EVIDENCE_13094 = "docs/evidence/13094-graphevent/README.md"
 #: because the hardcoded three-path dict it used to be made that promise false for
 #: any row naming a fourth file (a `KeyError` — a crash, not a check).
 _NOTES: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
-    ("scorecard PIVOT cite", _SCORECARD,
-     r"PRODUCTION execution is ``hosted_api\.py:(\d+)``", ("pivot",)),
     ("scorecard ABOVE count", _SCORECARD,
      r"\*\*(\d+)\*\* distinct cite", ("above_pivot",)),
-    # ⛔ The pivot is CAPTURED here, not matched as a bare digit run: this sentence
-    # is the note's second of three spellings of it, and an uncaptured one is a
-    # figure neither verb can see (#11576 review, P2 — `--check` greened a note
-    # that said 23131 and 24500 at once after a pivot move).
+    # The site is named by SYMBOL, not by an absolute line (#12101): the literal
+    # `hosted_api.py:<pivot>` cite, the `LARGER than <pivot>` bound and the
+    # `remainder is <pivot> itself` tail were removed together, so inserting a line
+    # above the site moves the derived pivot without staling any stated figure.
     ("scorecard ABOVE range", _SCORECARD,
-     r"LARGER than (\d+) \((\d+) … (\d+)\)", ("pivot", "above_min", "max_above")),
+     r"LARGER than the execution site \((\d+) … (\d+)\)",
+     ("above_min", "max_above")),
     ("scorecard BELOW count", _SCORECARD,
      r"\*\*(\d+)\*\* have a number smaller", ("below_pivot",)),
     ("scorecard BELOW range", _SCORECARD,
      r"number smaller than it \((\d+) … (\d+)\)", ("min_target", "max_below")),
     ("scorecard TOTAL count", _SCORECARD,
      r"\((\d+) distinct targets in all", ("distinct_targets",)),
-    ("scorecard pivot remainder", _SCORECARD,
-     r"the remainder is (\d+) itself", ("pivot",)),
     ("hosted_api CITING-FILE count", _HOSTED,
      r"from (\d+) tracked files", ("citing_files",)),
     ("hosted_api TOTAL count", _HOSTED,
      r"tracked files \((\d+) distinct", ("distinct_targets",)),
-    ("test contract pin _PIVOT", _TEST,
-     r"(?m)^_PIVOT = (\d+)$", ("pivot",)),
-    # ⛔ THE TOOL'S OWN FALLBACK (#12755, third recurrence): the other rows already
-    # covered their own figures, so while THIS constant had no row a stale one here
-    # was the one figure no verb could see — the notes said the measured site while
-    # the fallback said the old one, and `--check` exited 0 over it. The pattern is
-    # line-anchored so it cannot match the prose above or a `DEFAULT_PIVOT` reference
-    # in an expression; `--refresh` rewrites it in place like any other figure.
-    ("census DEFAULT_PIVOT", _CENSUS,
-     r"(?m)^DEFAULT_PIVOT = (\d+)$", ("pivot",)),
-    # ⛔ AND THE DOCSTRING'S OWN USAGE EXAMPLE (#13152 review, P2): the block above
-    # spells the pivot a SIXTH time as `--pivot <line>` — the scorecard's three, plus
-    # `_PIVOT`, plus `DEFAULT_PIVOT`, plus this — and while it sat outside this table
-    # the very defect the row above closes survived one screen higher: a stale example
-    # left `--check` at exit 0 while the documented command printed
-    # `pivot is the LIFETIME_MEMORY_QUERY site: False` over a correct tree. The test in
-    # `tests/test_demo_session_read_exclusion_8290.py` used to RECORD that residual and
-    # ask a future editor to "move it too"; the row is what removes the hand edit.
-    # Anchored to end-of-line so it cannot match `add_argument("--pivot", …)` or the
-    # `pass --pivot explicitly` message, neither of which carries a figure.
-    ("census --pivot example", _CENSUS,
-     r"(?m)--pivot (\d+)$", ("pivot",)),
     # ⛔ THE EVIDENCE BUNDLE'S OWN RESTATEMENT (#14428 review, P3):
     # `docs/evidence/13094-graphevent/README.md` states the SAME three figures to
     # justify the blocks it re-derived, and while that sentence sat outside this
@@ -248,26 +187,54 @@ def _note_paths() -> tuple[str, ...]:
     ⛔ One registry, never a second hand-kept list: a new row must need no other
     edit (the docstring above promises exactly that). The three-path dict this
     replaces answered `KeyError` — a crash, not a check — for any row naming a
-    fourth file, which is what adding the `DEFAULT_PIVOT` row found.
+    fourth file.
     """
     return tuple(dict.fromkeys(path for _label, path, _pattern, _keys in _NOTES))
 
 
-def lifetime_query_sites(repo: Path = REPO) -> list[int]:
-    """Every line of ``hosted_api.py`` that EXECUTES ``LIFETIME_MEMORY_QUERY``."""
-    lines = (repo / "tortoise" / "hosted_api.py").read_text(
+def lifetime_query_sites(repo: Path | None = None) -> list[int]:
+    """Every line of ``hosted_api.py`` that EXECUTES ``LIFETIME_MEMORY_QUERY``.
+
+    Matches the call expression (`query(LIFETIME_MEMORY_QUERY`, with or without
+    further arguments) on the code side of the line only, so a comment that merely
+    names the symbol is not counted as an execution site.
+    """
+    root = REPO if repo is None else repo
+    lines = (root / "tortoise" / "hosted_api.py").read_text(
         encoding="utf-8").splitlines()
     return [n for n, line in enumerate(lines, 1)
-            if "query(LIFETIME_MEMORY_QUERY)" in line]
+            if _QUERY_SITE_RE.search(line.split("#", 1)[0])]
 
 
-def census(pivot: int = DEFAULT_PIVOT, repo: Path = REPO) -> dict:
-    """The four figures the notes state, plus the pivot split.
+def derive_pivot(repo: Path | None = None) -> int:
+    """The ONE line that executes ``LIFETIME_MEMORY_QUERY``; fail closed otherwise."""
+    sites = lifetime_query_sites(repo)
+    if len(sites) != 1:
+        root = REPO if repo is None else repo
+        raise PivotDerivationError(
+            f"expected exactly ONE `query(LIFETIME_MEMORY_QUERY)` execution site "
+            f"in {root / 'tortoise' / 'hosted_api.py'}, found {len(sites)} {sites}")
+    return sites[0]
+
+
+def census(pivot: int | None = None, repo: Path | None = None) -> dict:
+    """The figures the notes state, plus the pivot split.
+
+    ``pivot`` defaults to the DERIVED ``LIFETIME_MEMORY_QUERY`` execution site; a
+    tree without exactly one site is a refusal, never a guess.
 
     ``git grep`` exits **1** when nothing matches — that is an EMPTY census, not a
     failure, and the fast test's collapse floor is what decides whether an empty
     one is acceptable. Only rc >= 2 is a real error.
     """
+    root = REPO if repo is None else repo
+    sites = lifetime_query_sites(root)
+    if len(sites) != 1:
+        raise PivotDerivationError(
+            f"expected exactly ONE `query(LIFETIME_MEMORY_QUERY)` execution site "
+            f"in {root / 'tortoise' / 'hosted_api.py'}, found {len(sites)} {sites}")
+    if pivot is None:
+        pivot = sites[0]
     # ONE `git grep` answers both questions: `-o` without `-h` prints
     # `path:matched-text`, and git puts the path first, so the FIRST colon
     # separates it from the token (no tracked path contains a colon — measured, and
@@ -295,11 +262,11 @@ def census(pivot: int = DEFAULT_PIVOT, repo: Path = REPO) -> dict:
     proc = subprocess.run(
         ["git", "-c", "grep.lineNumber=false", "-c", "grep.column=false",
          "grep", "-a", "-o", "-E", _CITE_CANDIDATE_RE],
-        cwd=str(repo), capture_output=True, text=True, check=False,
+        cwd=str(root), capture_output=True, text=True, check=False,
     )
     if proc.returncode > 1:
         raise SystemExit(
-            f"hosted_api_cite_census: `git grep` failed in {repo}: {proc.stderr!r}")
+            f"hosted_api_cite_census: `git grep` failed in {root}: {proc.stderr!r}")
 
     targets_seen: set[int] = set()
     citing_files: set[str] = set()
@@ -332,25 +299,22 @@ def census(pivot: int = DEFAULT_PIVOT, repo: Path = REPO) -> dict:
         "max_below": below[-1] if below else None,
         "above_min": above[0] if above else None,
         "max_above": above[-1] if above else None,
-        "lifetime_sites": lifetime_query_sites(repo),
+        "lifetime_sites": sites,
     }
 
 
-def pivot_is_the_lifetime_site(pivot: int = DEFAULT_PIVOT, repo: Path = REPO) -> bool:
+def pivot_is_the_lifetime_site(pivot: int | None = None,
+                               repo: Path | None = None) -> bool:
     """True when ``hosted_api.py:<pivot>`` EXECUTES ``LIFETIME_MEMORY_QUERY``.
 
     Exact line, and it must be a CALL. A ±N window is not good enough: a window
     that spans the ``from … import LIFETIME_MEMORY_QUERY`` line a few lines above
-    accepts the IMPORT as the execution site, so ``_PIVOT`` could be set to the
-    wrong line and the pin would stay green — measured, which is why the window is
-    gone (mutation attribution, agent-infra#3442: an assertion the mutant survives
-    is dead weight that reads as coverage).
+    accepts the IMPORT as the execution site, so a wrong pivot would stay green.
+    ``pivot`` defaults to the derived site.
     """
-    path = repo / "tortoise" / "hosted_api.py"
-    lines = path.read_text(encoding="utf-8").splitlines()
-    if not 1 <= pivot <= len(lines):
-        return False
-    return "query(LIFETIME_MEMORY_QUERY)" in lines[pivot - 1]
+    if pivot is None:
+        pivot = derive_pivot(repo)
+    return pivot in lifetime_query_sites(repo)
 
 
 def _stated(src: str, pattern: str) -> list[int] | None:
@@ -458,32 +422,36 @@ def main(argv: list[str] | None = None) -> int:
                       help="rewrite every stale figure in place (one pass, narrow)")
     args = ap.parse_args(argv)
 
-    sites = lifetime_query_sites()
-    if args.pivot is None and len(sites) != 1:
-        raise SystemExit(
-            f"hosted_api_cite_census: {len(sites)} "
-            f"`query(LIFETIME_MEMORY_QUERY)` sites in {_HOSTED} ({sites}) — the "
-            f"notes are written around exactly ONE; pass --pivot explicitly")
-    pivot = args.pivot if args.pivot is not None else sites[0]
+    try:
+        sites = lifetime_query_sites()
+        if len(sites) != 1:
+            raise PivotDerivationError(
+                f"expected exactly ONE `query(LIFETIME_MEMORY_QUERY)` execution "
+                f"site in {_HOSTED}, found {len(sites)} {sites}")
+        pivot = args.pivot if args.pivot is not None else sites[0]
 
-    if args.check or args.refresh:
-        # The notes' figures describe the DERIVED site, so re-derive on every pass
-        # and iterate to a fixpoint (bounded — 3 passes converge after a pivot move).
-        for _ in range(4):
-            sites = lifetime_query_sites()
-            if len(sites) != 1:
-                raise SystemExit(
-                    f"hosted_api_cite_census: {len(sites)} "
-                    f"`query(LIFETIME_MEMORY_QUERY)` sites in {_HOSTED} ({sites})")
-            rc = _sweep(census(sites[0]), refresh=args.refresh)
-            if rc != 1 or not args.refresh:
-                return rc
-            print("  ... re-measuring: a rewritten pivot cite is itself a cite target")
-        print("hosted_api_cite_census: the notes did not converge in 4 passes — a "
-              "rewrite is feeding a pattern it re-measures", file=sys.stderr)
-        return 1
+        if args.check or args.refresh:
+            # The notes' figures describe the DERIVED site, so re-derive on every
+            # pass and iterate to a fixpoint (bounded — 3 passes converge).
+            for _ in range(4):
+                sites = lifetime_query_sites()
+                if len(sites) != 1:
+                    raise PivotDerivationError(
+                        f"expected exactly ONE `query(LIFETIME_MEMORY_QUERY)` "
+                        f"execution site in {_HOSTED}, found {len(sites)} {sites}")
+                rc = _sweep(census(sites[0]), refresh=args.refresh)
+                if rc != 1 or not args.refresh:
+                    return rc
+                print("  ... re-measuring: a rewritten figure can move a cite target")
+            print("hosted_api_cite_census: the notes did not converge in 4 passes — a "
+                  "rewrite is feeding a pattern it re-measures", file=sys.stderr)
+            return 1
 
-    data = census(pivot)
+        data = census(pivot)
+    except PivotDerivationError as exc:
+        print(f"hosted_api_cite_census: {exc}", file=sys.stderr)
+        return 2
+
     data["pivot"] = pivot
     data["pivot_is_lifetime_site"] = pivot_is_the_lifetime_site(pivot)
 
@@ -504,6 +472,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  pivot is the LIFETIME_MEMORY_QUERY site: "
           f"{data['pivot_is_lifetime_site']}")
     return 0
+
+
+def __getattr__(name: str):
+    """``DEFAULT_PIVOT`` is DERIVED on access (#12101) — no literal to rot."""
+    if name == "DEFAULT_PIVOT":
+        return derive_pivot()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":

@@ -48,11 +48,12 @@ jobs:
     # distinct `hosted_api.py:<N>` cite targets there are, how many sit below the
     # pivot, and how many files cite it at all — and
     # `tools/hosted_api_cite_census.py --check` is the command that answers whether
-    # they are still true. ⛔ The cite-population FIGURES live in the two notes (plus the
-    # `_PIVOT` pin in the test arm), never in a comment: `--check`/`--refresh` read a capture-group table of the
+    # they are still true. ⛔ The cite-population FIGURES live in the two notes, never
+    # in a comment: `--check`/`--refresh` read a capture-group table of the
     # notes' sentences, so a figure restated here would be a number no verb can
     # verify and the next `--refresh` would leave it silently stale — the hand-paste
-    # class the tool exists to end.
+    # class the tool exists to end. The pivot itself is DERIVED from
+    # `hosted_api.py` (exactly one `LIFETIME_MEMORY_QUERY` execution site, #12101).
     #
     # It is wired HERE — nightly, on main, REPORT-ONLY — and deliberately NOT as a
     # per-PR check: the population belongs to EVERY tracked file, so a per-PR

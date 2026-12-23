@@ -358,37 +358,42 @@ FUNNEL_QUERY = (
 #
 # The prefix is INTERPOLATED from its one owner (``session_schema``), not bound
 # as a ``$`` parameter, and what that buys is LINE COST, stated at its real size:
-# the one PRODUCTION execution is ``hosted_api.py:37383`` (the two TEST sites are
+# the one PRODUCTION execution is the derived ``proj.g.query(LIFETIME_MEMORY_QUERY)``
+# site in ``tortoise/hosted_api.py`` (the two TEST sites are
 # ``tests/test_activation_scorecard.py`` — a stubbed ``_G``, through the hosted
 # route — and ``tests/test_demo_session_read_exclusion_8290.py``, which queries it
 # directly on a real embedded engine), and a ``params=…`` argument there does not
-# fit in 100 columns, so it wraps and pushes later lines down. Measured over every
+# fit in 100 columns, so it wraps and pushes later lines down. The site is named
+# by SYMBOL here, never by an absolute line number (#12101): a literal cite rotted
+# on every unrelated edit above the site, so the census derives the site from the
+# tree instead. Measured over every
 # ``hosted_api.py:<line>`` cite in the tracked tree: **15** distinct cite
-# targets have a line number LARGER than 37383 (37761 … 99999) and those are the
-# ones that shift; **518** have a number smaller than it (26 … 36679) and cannot
-# move. (534 distinct targets in all — the remainder is 37383 itself, which this
-# very comment names. NEVER re-take these by hand — that is how they went wrong
-# twice. `uv run python tools/hosted_api_cite_census.py --refresh` re-states every
-# figure in this note AND the list-helper's in one command whenever
-# ``hosted_api.py`` gains or loses a line above the pivot, and ``--check`` (run
-# nightly on main by `.github/workflows/main-health-nightly.yml`) reds when one is
-# stale. ⛔ These figures are NOT pinned by a tree-wide
-# test: that population belongs to every citing file (measured: ~1 commit in 30
-# adds a cite), so asserting it would red PRs that touch neither this note nor
-# ``hosted_api.py``. What the fast suite pins is what this change OWNS — the two
-# notes state one number, the three figures are arithmetic, and the pivot cite is
-# the query's production execution site. A "re-measurement" round flipped these to
-# 450/435 by counting with a `*` regex, so the census is a command, not a hand
-# count — and the command, not a per-PR assertion, is what carries the figures: a
-# per-PR `--check` would red PRs whose only remedy is prose in a module they never
-# opened, which is the false block this note's neighbour paragraph removed.)
+# targets have a line number LARGER than the execution site (37761 … 99999) and
+# those are the ones that shift; **518** have a number smaller than it (26 … 36679)
+# and cannot move. (533 distinct targets in all — every target is below or
+# above the derived site; this comment no longer cites the site's own line, so no
+# figure here moves when the site does. NEVER re-take these by hand — that is how
+# they went wrong twice. `uv run python tools/hosted_api_cite_census.py --refresh`
+# re-states every figure in this note AND the list-helper's in one command when a
+# cite appears or disappears, and ``--check`` (run nightly on main by
+# `.github/workflows/main-health-nightly.yml`) reds when one is stale. ⛔ These
+# figures are NOT pinned by a tree-wide test: that population belongs to every
+# citing file (measured: ~1 commit in 30 adds a cite), so asserting it would red
+# PRs that touch neither this note nor ``hosted_api.py``. What the fast suite pins
+# is what this change OWNS — the two notes state one number, the figures are
+# arithmetic, and the derived site is the query's ONE production execution site. A
+# "re-measurement" round flipped these to 450/435 by counting with a `*` regex, so
+# the census is a command, not a hand count — and the command, not a per-PR
+# assertion, is what carries the figures: a per-PR `--check` would red PRs whose
+# only remedy is prose in a module they never opened, which is the false block this
+# note's neighbour paragraph removed.)
 # ⛔ THE DROP FROM A PRE-SPLIT READING IS NOT A HAND-COUNT ERROR, AND MUST NOT BE
 # "CORRECTED" BACK. `docs/architecture/CYPHER-INVENTORY.md` is now a GENERATED,
 # untracked build artifact (`--render`'s output, #13098), and its Appendix A
 # carried **244** distinct targets of those the census counts — 150 above the pivot,
 # 93 below it and the pivot itself — of which **243** were cited NOWHERE ELSE (the
-# pivot is cited by these notes; nothing else in the appendix was cited in a second
-# place). Those 243 are exactly what the population lost: 150 above the pivot and
+# site line was cited by these notes at the time; nothing else in the appendix was
+# cited in a second place). Those 243 are exactly what the population lost: 150 above the pivot and
 # 93 below, which is why the citing-file count fell by one and nothing else moved.
 # So a reader who re-measures the old appendix gets 244/150/93 and a reader who
 # re-measures the tree gets the live triple the note above states: both are right,
