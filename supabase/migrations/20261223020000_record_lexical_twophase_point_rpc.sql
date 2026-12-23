@@ -32,10 +32,17 @@
 --      the first 6 valid terms, at most 15 pairs) and evaluate `to_tsvector`
 --      ONCE per surviving row via `CROSS JOIN LATERAL`. Measured on live-v4:
 --      64-343 ms (32x-170x faster) with 57-120 multi-term hits on 6/6 real
---      conversational prompts.
---    - Phase 2 (only if Phase 1 yields 0 rows): bounded single-term OR CTE
---      (`LIMIT 1500`) so rare single-term matches still succeed without ever
---      scoring 56,000+ rows.
+--      conversational prompts. When Phase 1 fills `p_limit` rows, Phase 2 is
+--      skipped completely.
+--    - Phase 2 (runs whenever Phase 1 returned `< p_limit` rows): fills the
+--      remaining `p_limit - v_rows` slots via single-term OR excluding Phase 1
+--      `node_key`s, inside a bounded `MATERIALIZED` CTE (`LIMIT 1500`). This
+--      preserves single-term rare matches (e.g. a domain noun paired with
+--      common words that matched a different doc in Phase 1) while capping
+--      worst-case common-term scans; on tenants with >1,500 single-term hits
+--      the 1,500-row cap is an intentional latency-bounded scan-order sample
+--      whose top `p_limit - v_rows` rows are deterministically ordered by
+--      `(score DESC, recency DESC, id DESC)`.
 --
 -- Metadata-only function replacement. No table locks, no scans, re-apply safe.
 -- ============================================================================
@@ -84,6 +91,8 @@ DECLARE
     v_j          integer;
     v_pair_term  tsquery;
     v_rows       integer   := 0;
+    v_seen_keys  text[]    := ARRAY[]::text[];
+    v_rec        record;
 BEGIN
     v_org_id := NULLIF(pg_catalog.current_setting('app.current_org_id', true), '');
     IF v_org_id IS NULL THEN
@@ -139,56 +148,65 @@ BEGIN
     END IF;
 
     -- Phase 1: exact + pairwise-AND GIN match with single LATERAL to_tsvector
-    RETURN QUERY
-    SELECT
-        t.node_key,
-        coalesce(t.id, t.node_key) AS hit_key,
-        CASE
-            WHEN v_or_q IS NOT NULL THEN
-                pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
-                + pg_catalog.ts_rank_cd(v.tsv, v_or_q)::double precision * 0.001::double precision
-            ELSE
-                pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
-        END AS hit_score
-    FROM public.point AS t
-    CROSS JOIN LATERAL (
-        SELECT to_tsvector('simple',
-            coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')
-            || ' ' || coalesce(t.quote, '')
-            || ' ' || coalesce(t.props->>'_aliasText', '')) AS tsv
-    ) AS v
-    WHERE t.org_id = v_org_id
-      AND t.graph_id = p_graph_id
-      AND to_tsvector('simple',
-              coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')
-              || ' ' || coalesce(t.quote, '')
-              || ' ' || coalesce(t.props->>'_aliasText', '')) @@ v_match_q
-      AND (p_excluded_statuses IS NULL OR coalesce(t.status, '') <> ALL(p_excluded_statuses))
-      AND (NOT coalesce(p_exclude_outdated, false) OR coalesce(t.outdated, false) IS NOT TRUE)
-      AND (
-          NOT coalesce(p_exclude_terminal_pos, false)
-          OR NOT (
-              coalesce(nullif(t.props -> 'isClosed', 'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb
-              OR coalesce(t.props ->> 'pipelineSlot', '') = 'terminal'
+    FOR v_rec IN
+        SELECT
+            t.node_key AS r_node_key,
+            coalesce(t.id, t.node_key) AS r_hit_key,
+            CASE
+                WHEN v_or_q IS NOT NULL THEN
+                    pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
+                    + pg_catalog.ts_rank_cd(v.tsv, v_or_q)::double precision * 0.001::double precision
+                ELSE
+                    pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
+            END AS r_score
+        FROM public.point AS t
+        CROSS JOIN LATERAL (
+            SELECT to_tsvector('simple',
+                coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')
+                || ' ' || coalesce(t.quote, '')
+                || ' ' || coalesce(t.props->>'_aliasText', '')) AS tsv
+        ) AS v
+        WHERE t.org_id = v_org_id
+          AND t.graph_id = p_graph_id
+          AND to_tsvector('simple',
+                  coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')
+                  || ' ' || coalesce(t.quote, '')
+                  || ' ' || coalesce(t.props->>'_aliasText', '')) @@ v_match_q
+          AND (p_excluded_statuses IS NULL OR coalesce(t.status, '') <> ALL(p_excluded_statuses))
+          AND (NOT coalesce(p_exclude_outdated, false) OR coalesce(t.outdated, false) IS NOT TRUE)
+          AND (
+              NOT coalesce(p_exclude_terminal_pos, false)
+              OR NOT (
+                  coalesce(nullif(t.props -> 'isClosed', 'null'::jsonb), 'false'::jsonb) <> 'false'::jsonb
+                  OR coalesce(t.props ->> 'pipelineSlot', '') = 'terminal'
+              )
           )
-      )
-      AND (
-          (p_kinds IS NULL AND p_kind_concept_ids IS NULL)
-          OR (p_kinds IS NOT NULL AND t.point_kind = ANY(p_kinds))
-          OR (p_kind_concept_ids IS NOT NULL AND t.kind_concept_id = ANY(p_kind_concept_ids))
-      )
-    ORDER BY
-        3 DESC,
-        CASE WHEN coalesce(t.updated_at, '') = '' THEN coalesce(t.created_at, '') ELSE t.updated_at END DESC,
-        coalesce(coalesce(t.id, t.node_key), '') DESC
-    LIMIT p_limit;
+          AND (
+              (p_kinds IS NULL AND p_kind_concept_ids IS NULL)
+              OR (p_kinds IS NOT NULL AND t.point_kind = ANY(p_kinds))
+              OR (p_kind_concept_ids IS NOT NULL AND t.kind_concept_id = ANY(p_kind_concept_ids))
+          )
+        ORDER BY
+            3 DESC,
+            CASE WHEN coalesce(t.updated_at, '') = '' THEN coalesce(t.created_at, '') ELSE t.updated_at END DESC,
+            coalesce(coalesce(t.id, t.node_key), '') DESC
+        LIMIT p_limit
+    LOOP
+        v_rows := v_rows + 1;
+        v_seen_keys := pg_catalog.array_append(v_seen_keys, v_rec.r_node_key);
+        node_key := v_rec.r_node_key;
+        hit_key := v_rec.r_hit_key;
+        score := v_rec.r_score;
+        RETURN NEXT;
+    END LOOP;
 
-    GET DIAGNOSTICS v_rows = ROW_COUNT;
-    IF v_rows > 0 OR v_or_q IS NULL OR v_n_valid < 2 THEN
+    IF v_rows >= p_limit OR v_or_q IS NULL OR v_n_valid < 2 THEN
         RETURN;
     END IF;
 
-    -- Phase 2: bounded single-term OR fallback when no row matched >= 2 terms
+    -- Phase 2: bounded single-term OR backfill for remaining (p_limit - v_rows)
+    -- slots so rare single-term matches survive even when Phase 1 found fewer
+    -- than p_limit pairwise matches.
     RETURN QUERY
     WITH cand AS MATERIALIZED (
         SELECT
@@ -207,6 +225,7 @@ BEGIN
                   coalesce(t.content, '') || ' ' || coalesce(t.search_keys, '')
                   || ' ' || coalesce(t.quote, '')
                   || ' ' || coalesce(t.props->>'_aliasText', '')) @@ v_or_q
+          AND (v_rows = 0 OR NOT (t.node_key = ANY(v_seen_keys)))
           AND (p_excluded_statuses IS NULL OR coalesce(t.status, '') <> ALL(p_excluded_statuses))
           AND (NOT coalesce(p_exclude_outdated, false) OR coalesce(t.outdated, false) IS NOT TRUE)
           AND (
@@ -241,11 +260,11 @@ BEGIN
         3 DESC,
         CASE WHEN coalesce(t.updated_at, '') = '' THEN coalesce(t.created_at, '') ELSE t.updated_at END DESC,
         coalesce(coalesce(t.id, t.node_key), '') DESC
-    LIMIT p_limit;
+    LIMIT (p_limit - v_rows);
 END $$;
 
 COMMENT ON FUNCTION public.record_lexical_search_point(text, text, text[], integer, text[], boolean, boolean, text[], text[]) IS
-    'Hardened SECURITY DEFINER two-phase lexical search over public.point (point_text_fts_15708). Pairwise-AND Phase 1 + bounded OR Phase 2 with single LATERAL to_tsvector; tenant scope strictly from app.current_org_id (fail-closed 42501); tortoise_record_app EXECUTE only (#16614).';
+    'Hardened SECURITY DEFINER two-phase lexical search over public.point (point_text_fts_15708). Pairwise-AND Phase 1 + bounded OR Phase 2 backfill when Phase 1 returns < p_limit, with single LATERAL to_tsvector; tenant scope strictly from app.current_org_id (fail-closed 42501); tortoise_record_app EXECUTE only (#16614).';
 
 REVOKE ALL ON FUNCTION public.record_lexical_search_point(text, text, text[], integer, text[], boolean, boolean, text[], text[])
     FROM PUBLIC, anon, authenticated;
@@ -286,6 +305,8 @@ DECLARE
     v_j          integer;
     v_pair_term  tsquery;
     v_rows       integer   := 0;
+    v_seen_keys  text[]    := ARRAY[]::text[];
+    v_rec        record;
 BEGIN
     v_org_id := NULLIF(pg_catalog.current_setting('app.current_org_id', true), '');
     IF v_org_id IS NULL THEN
@@ -341,54 +362,61 @@ BEGIN
     END IF;
 
     -- Phase 1: exact + pairwise-AND GIN match with single LATERAL to_tsvector
-    RETURN QUERY
-    SELECT
-        t.node_key,
-        coalesce(t.id, t.node_key) AS hit_key,
-        CASE
-            WHEN v_or_q IS NOT NULL THEN
-                pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
-                + pg_catalog.ts_rank_cd(v.tsv, v_or_q)::double precision * 0.001::double precision
-            ELSE
-                pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
-        END AS hit_score
-    FROM public.object AS t
-    CROSS JOIN LATERAL (
-        SELECT to_tsvector('simple',
-            coalesce(t.name, '') || ' ' || coalesce(t.title, '')
-            || ' ' || coalesce(t.canonical_name, '')
-            || ' ' || coalesce(t.props->>'_aliasText', '')) AS tsv
-    ) AS v
-    WHERE t.org_id = v_org_id
-      AND t.graph_id = p_graph_id
-      AND to_tsvector('simple',
-              coalesce(t.name, '') || ' ' || coalesce(t.title, '')
-              || ' ' || coalesce(t.canonical_name, '')
-              || ' ' || coalesce(t.props->>'_aliasText', '')) @@ v_match_q
-      AND (p_excluded_keys IS NULL OR coalesce(t.id, t.node_key) <> ALL(p_excluded_keys))
-      AND (
-          (p_kinds IS NULL AND p_kind_concept_ids IS NULL)
-          OR (p_kinds IS NOT NULL AND coalesce(t.object_kind, 'other') = ANY(p_kinds))
-          OR (p_kind_concept_ids IS NOT NULL AND t.kind_concept_id = ANY(p_kind_concept_ids))
-      )
-      AND (p_excluded_kinds IS NULL OR coalesce(t.object_kind, 'other') <> ALL(p_excluded_kinds))
-      AND (
-          p_excluded_kind_concept_ids IS NULL
-          OR t.kind_concept_id IS NULL
-          OR t.kind_concept_id <> ALL(p_excluded_kind_concept_ids)
-      )
-    ORDER BY
-        3 DESC,
-        coalesce(t.created_at, '') DESC,
-        coalesce(coalesce(t.id, t.node_key), '') DESC
-    LIMIT p_limit;
+    FOR v_rec IN
+        SELECT
+            t.node_key AS r_node_key,
+            coalesce(t.id, t.node_key) AS r_hit_key,
+            CASE
+                WHEN v_or_q IS NOT NULL THEN
+                    pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
+                    + pg_catalog.ts_rank_cd(v.tsv, v_or_q)::double precision * 0.001::double precision
+                ELSE
+                    pg_catalog.ts_rank_cd(v.tsv, v_exact_q)::double precision
+            END AS r_score
+        FROM public.object AS t
+        CROSS JOIN LATERAL (
+            SELECT to_tsvector('simple',
+                coalesce(t.name, '') || ' ' || coalesce(t.title, '')
+                || ' ' || coalesce(t.canonical_name, '')
+                || ' ' || coalesce(t.props->>'_aliasText', '')) AS tsv
+        ) AS v
+        WHERE t.org_id = v_org_id
+          AND t.graph_id = p_graph_id
+          AND to_tsvector('simple',
+                  coalesce(t.name, '') || ' ' || coalesce(t.title, '')
+                  || ' ' || coalesce(t.canonical_name, '')
+                  || ' ' || coalesce(t.props->>'_aliasText', '')) @@ v_match_q
+          AND (p_excluded_keys IS NULL OR coalesce(t.id, t.node_key) <> ALL(p_excluded_keys))
+          AND (
+              (p_kinds IS NULL AND p_kind_concept_ids IS NULL)
+              OR (p_kinds IS NOT NULL AND coalesce(t.object_kind, 'other') = ANY(p_kinds))
+              OR (p_kind_concept_ids IS NOT NULL AND t.kind_concept_id = ANY(p_kind_concept_ids))
+          )
+          AND (p_excluded_kinds IS NULL OR coalesce(t.object_kind, 'other') <> ALL(p_excluded_kinds))
+          AND (
+              p_excluded_kind_concept_ids IS NULL
+              OR t.kind_concept_id IS NULL
+              OR t.kind_concept_id <> ALL(p_excluded_kind_concept_ids)
+          )
+        ORDER BY
+            3 DESC,
+            coalesce(t.created_at, '') DESC,
+            coalesce(coalesce(t.id, t.node_key), '') DESC
+        LIMIT p_limit
+    LOOP
+        v_rows := v_rows + 1;
+        v_seen_keys := pg_catalog.array_append(v_seen_keys, v_rec.r_node_key);
+        node_key := v_rec.r_node_key;
+        hit_key := v_rec.r_hit_key;
+        score := v_rec.r_score;
+        RETURN NEXT;
+    END LOOP;
 
-    GET DIAGNOSTICS v_rows = ROW_COUNT;
-    IF v_rows > 0 OR v_or_q IS NULL OR v_n_valid < 2 THEN
+    IF v_rows >= p_limit OR v_or_q IS NULL OR v_n_valid < 2 THEN
         RETURN;
     END IF;
 
-    -- Phase 2: bounded single-term OR fallback when no row matched >= 2 terms
+    -- Phase 2: bounded single-term OR backfill for remaining (p_limit - v_rows) slots
     RETURN QUERY
     WITH cand AS MATERIALIZED (
         SELECT
@@ -406,6 +434,7 @@ BEGIN
                   coalesce(t.name, '') || ' ' || coalesce(t.title, '')
                   || ' ' || coalesce(t.canonical_name, '')
                   || ' ' || coalesce(t.props->>'_aliasText', '')) @@ v_or_q
+          AND (v_rows = 0 OR NOT (t.node_key = ANY(v_seen_keys)))
           AND (p_excluded_keys IS NULL OR coalesce(t.id, t.node_key) <> ALL(p_excluded_keys))
           AND (
               (p_kinds IS NULL AND p_kind_concept_ids IS NULL)
@@ -438,11 +467,11 @@ BEGIN
         3 DESC,
         coalesce(t.created_at, '') DESC,
         coalesce(coalesce(t.id, t.node_key), '') DESC
-    LIMIT p_limit;
+    LIMIT (p_limit - v_rows);
 END $$;
 
 COMMENT ON FUNCTION public.record_lexical_search_object(text, text, text[], integer, text[], text[], text[], text[], text[]) IS
-    'Hardened SECURITY DEFINER two-phase lexical search over public.object (object_text_fts_15708). Pairwise-AND Phase 1 + bounded OR Phase 2 with single LATERAL to_tsvector; tenant scope strictly from app.current_org_id (fail-closed 42501); tortoise_record_app EXECUTE only (#16614).';
+    'Hardened SECURITY DEFINER two-phase lexical search over public.object (object_text_fts_15708). Pairwise-AND Phase 1 + bounded OR Phase 2 backfill when Phase 1 returns < p_limit, with single LATERAL to_tsvector; tenant scope strictly from app.current_org_id (fail-closed 42501); tortoise_record_app EXECUTE only (#16614).';
 
 REVOKE ALL ON FUNCTION public.record_lexical_search_object(text, text, text[], integer, text[], text[], text[], text[], text[])
     FROM PUBLIC, anon, authenticated;

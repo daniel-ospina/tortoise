@@ -30,8 +30,10 @@ def test_vector_coverage_migration_registered_and_covers_all_served_tables() -> 
         (REPO_ROOT / "supabase" / "migrations" / COV_MIGRATION).read_text(encoding="utf-8")
     )
     norm = _norm_ws(sql)
-    # Transactional build (no CONCURRENTLY inside supabase db push)
+    # Transactional build (no CONCURRENTLY inside supabase db push) and
+    # explicit pgvector extension dependency for PGlite schema-drill skip.
     assert "concurrently" not in norm
+    assert "create extension if not exists vector" in norm
     for expected in (
         "idx_point_vector_coverage on public.point (org_id, graph_id) where embedding_vec is not null",
         "idx_point_operator_vector_coverage on public.point (org_id, graph_id) where embedding_vec is not null and (is_operator is true or op_type is not null)",
@@ -79,13 +81,17 @@ def test_twophase_lexical_rpc_migration_preserves_16614_invariants_and_parity() 
         assert "errcode = '42501'" in body_norm
         assert not re.search(r"\bexecute\b", body, re.I)
         assert "t.org_id = v_org_id" in body_norm
-        # Two-phase pairwise-AND + single-LATERAL + bounded Phase 2 fallback
+        # Two-phase pairwise-AND + single-LATERAL + bounded Phase 2 backfill
+        # whenever Phase 1 returns fewer than p_limit rows (never drops rare
+        # single-term matches when Phase 1 only finds a partial pair hit).
         assert "v_valid_qs[v_i] && v_valid_qs[v_j]" in body_norm
         assert "pg_catalog.numnode(v_term_q) > 0" in body_norm
         assert "cross join lateral" in body_norm
-        assert "get diagnostics v_rows = row_count" in body_norm
+        assert "if v_rows >= p_limit or v_or_q is null or v_n_valid < 2 then return" in body_norm
+        assert "not (t.node_key = any(v_seen_keys))" in body_norm
         assert "with cand as materialized" in body_norm
         assert "limit 1500" in body_norm
+        assert "limit (p_limit - v_rows)" in body_norm
 
         assert re.search(
             rf"REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.{fn_name}\s*\([^)]+\)\s*"
@@ -111,7 +117,10 @@ def test_twophase_lexical_rpc_migration_preserves_16614_invariants_and_parity() 
         direct_sql, _ = rl.text_statement(entity_type, scope, "dhow", 10)
         direct_order = direct_sql.split("ORDER BY", 1)[1].split("LIMIT", 1)[0]
         expected_tail = _norm_ws(direct_order).replace("score desc", "3 desc", 1)
-        rpc_tails = re.findall(r"order by (.*?) limit p_limit", body_by_name[fn_name])
+        rpc_tails = re.findall(
+            r"order by (.*?) limit (?:p_limit|\(p_limit - v_rows\))",
+            body_by_name[fn_name],
+        )
         assert len(rpc_tails) == 2, f"{fn_name}: expected Phase 1 + Phase 2 ORDER BY tails"
         for tail in rpc_tails:
             assert tail == expected_tail

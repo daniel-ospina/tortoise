@@ -26,6 +26,12 @@
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '60s';
 
+-- Declare the pgvector extension dependency explicitly (idempotent no-op on
+-- Postgres where 20261109000001 already enabled it, and signals the PGlite
+-- schema-drill harness to skip this vector-dependent migration like the
+-- earlier embedding_vec migrations).
+CREATE EXTENSION IF NOT EXISTS vector;
+
 CREATE INDEX IF NOT EXISTS idx_point_vector_coverage
     ON public.point (org_id, graph_id)
     WHERE embedding_vec IS NOT NULL;
