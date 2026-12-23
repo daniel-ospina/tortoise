@@ -21068,6 +21068,10 @@ class FalkorProjection(
                     # unsequenced (None → always re-point), silently
                     # disabling the guard for that class (review P2-1).
                     operator_created_seq.setdefault(p["id"], seq)
+                # A reused Point ID must not inherit the old turn's session.
+                if raw_contains_session is not None and _hard_delete_suppresses(
+                        hard_delete_seqs, p["id"], "Point", seq):
+                    raw_contains_session = None
                 # #9210: pass 2 is the OTHER write a synthetic event drives
                 # (the operator's IMPL/NAND edges and the provenance wiring are
                 # re-derived from the captured payload), so it declares the

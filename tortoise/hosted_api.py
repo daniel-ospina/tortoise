@@ -34739,6 +34739,7 @@ def _execute_commit_writes(
     partial until the write completes).
     """
     from tortoise.ids import content_hash
+    from tortoise.sdk import _current_actor_user_id
 
     proj = sdk._get_proj()
     now = datetime.now(UTC).isoformat()
@@ -34851,6 +34852,7 @@ def _execute_commit_writes(
         "     AS pending "
         "MERGE (s:Session {id:$sid}) "
         "SET s.is_episodic=true, s.created_at=coalesce(s.created_at, $now), "
+        "    s.actor_user_id=coalesce(s.actor_user_id, $uid), "
         "    s.value_nodes_created = coalesce(s.value_nodes_created, 0) + "
         "        (CASE WHEN pending THEN $created ELSE 0 END), "
         "    s.draft_count = coalesce(s.draft_count, 0) + "
@@ -34863,7 +34865,7 @@ def _execute_commit_writes(
         "         SET x.value_nodes_declared = $created)",
         params={"cid": payload.client_commit_id, "sid": session_id,
                 "now": now, "created": reconcile.net_new,
-                "drafts": drafts},
+                "drafts": drafts, "uid": _current_actor_user_id.get()},
     )
 
     # ── 2. Document transcript (D10, ONTOLOGY v3.15 §4.4: a document is a
@@ -38837,7 +38839,7 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    removed.
         ev_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "WHERE p.eventId IS NOT NULL "
+            "WHERE p.eventId IS NOT NULL AND coalesce(p.source_session, $sid) = $sid "
             "OPTIONAL MATCH (other:Session)-[:CONTAINS]->(p) WHERE other.id <> $sid "
             "WITH p, count(other) AS remaining WHERE remaining = 0 "
             "RETURN DISTINCT p.eventId",
@@ -38939,13 +38941,16 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
 
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
-            proj.g.query(
+            # A surviving point can reference a recaptured session's reused
+            # event ID. Only legacy events without an owner rely on provenance alone.
+            deleted_event_rows = proj.g.query(
                 "UNWIND $ids AS eid OPTIONAL MATCH (e:Event {eventId:eid}) "
-                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DETACH DELETE e, pin",
-                params={"ids": event_ids},
-            )
-            # #7951: journal each removed Event (fold keys on `eventId`).
-            for _eid in event_ids:
+                "WITH eid, e WHERE coalesce(e.sessionId, e.session_id, $sid) = $sid "
+                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) "
+                "DETACH DELETE e, pin RETURN DISTINCT eid",
+                params={"ids": event_ids, "sid": session_id},
+            ).result_set
+            for (_eid,) in deleted_event_rows:
                 sdk._journal_entity_mutation("Event", _eid, "delete")
 
         # 5) the agentSession Source stub (url = session:{id}) + the Session.

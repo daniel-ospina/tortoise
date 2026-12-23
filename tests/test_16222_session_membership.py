@@ -26,11 +26,11 @@ def _sdk(root, tag, *, journal=None):
                        _skip_embed_warmup=True)
 
 
-def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprint=False):
-    point = dict(content=FACT, pointKind="statement", confidence=0.8, c_cal=0.8,
-                 id="pt_local", quote=FACT, about_entities=[], reason="NEW",
+def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprint=False, fact=FACT):
+    point = dict(content=fact, pointKind="statement", confidence=0.8, c_cal=0.8,
+                 id=pid or "pt_local", quote=fact, about_entities=[], reason="NEW",
                  source_ref="session.md", status="live")
-    prior = dict(point_id=pid, reason="identical", overlap=1.0, content=FACT,
+    prior = dict(point_id=pid, reason="identical", overlap=1.0, content=fact,
                  session_ref=sid, about_entities=[])
     result = dict(payload=dict(entities=[], events=[], operators=[],
                                points=[point] if route == "new" else []),
@@ -39,7 +39,7 @@ def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprin
                   minted_kinds=[], supersessions=[], chain_notes=[], link_before_create=[],
                   story_arc="", errors=[], warnings=[], stats={}, search={})
     monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: result)
-    receipt = sdk._capture_session([{"role": "user", "content": FACT},
+    receipt = sdk._capture_session([{"role": "user", "content": fact},
                                     {"role": "assistant", "content": "Understood."}],
                                    session_id=sid, document_fingerprint=fingerprint or route == "fingerprint")
     assert receipt["ok"] is success, receipt
@@ -276,7 +276,8 @@ def test_partial_legacy_capture(tmp_path, monkeypatch):
         assert _listing(cold, "partial") == expected
 
 
-def test_scoped_postgres_journal_and_table_restore(tmp_path, monkeypatch):
+@pytest.mark.parametrize("prior_capture", [False, True])
+def test_scoped_postgres_journal_and_table_restore(tmp_path, monkeypatch, prior_capture):
     from tests.test_9078_record_written_by_production_path import (
         RECORD_DB_ENV,
         _app_role_dsn,
@@ -284,7 +285,9 @@ def test_scoped_postgres_journal_and_table_restore(tmp_path, monkeypatch):
         _new_tenant,
         _seed_tenant,
     )
+    from tests.test_commit_supersession_parity import SESSION_ID
     from tortoise import cache_projection, record_restore
+    from tortoise.sdk import _current_actor_user_id
 
     dsn = os.environ.get(RECORD_DB_ENV)
     if not dsn:
@@ -306,7 +309,20 @@ def test_scoped_postgres_journal_and_table_restore(tmp_path, monkeypatch):
             other = _listing(live, "second")
             assert other[0] == [(pid, FACT)]
             _capture(live, monkeypatch, "empty", "empty")
-            hosted, expected = _hosted(live)
+            token = _current_actor_user_id.set("alice")
+            try:
+                if prior_capture:
+                    _capture(live, monkeypatch, SESSION_ID, "empty")
+                    original = _metadata(live, SESSION_ID)
+                _current_actor_user_id.set("bob")
+                hosted, expected = _hosted(live)
+            finally:
+                _current_actor_user_id.reset(token)
+            if not prior_capture:
+                original = _metadata(live, hosted)
+            created, creator = original
+            assert created and creator == ("alice" if prior_capture else "bob")
+            assert _metadata(live, hosted) == original
             assert _members(live._get_proj(), hosted) == expected
             for labels in ({"source_label": "Session"}, {"target_label": "Point"},
                            {"source_label": "Session", "target_label": "Subject"},
@@ -347,6 +363,7 @@ def test_scoped_postgres_journal_and_table_restore(tmp_path, monkeypatch):
                             assert _listing(cold, "second") == other, mode
                         assert not _listing(cold, "empty")[0], mode
                         assert _members(cold._get_proj(), hosted) == expected, mode
+                        assert _metadata(cold, hosted) == original, mode
                         if not step and mode == "tables":
                             _delete(cold, "second", monkeypatch,
                                     {"org_id": tenant[0], "graph_id": tenant[1]})
@@ -371,7 +388,7 @@ def test_deleted_endpoints_cannot_donate_old_membership(tmp_path, engine):
     events = [
         recorded("stable", 0), recorded("new-session", 0),
         link("stable", "future"), point("future"),
-        point("old-claim"), point("replaced"), point("new-claim"),
+        point("old-claim"), dict(point("replaced"), contains_session="stable"), point("new-claim"),
         link("new-session", "old-claim"), link("stable", "replaced"),
         deleted, recorded("new-session", 1), link("new-session", "new-claim"), deleted,
         dict(type="EntityMutated", id="replaced", op="delete", label="Point"),
@@ -418,3 +435,58 @@ def _check_memberships(proj):
     assert _members(proj, "stable") == [("new-claim", "new-claim")]
     assert _members(proj, "new-session") == [
         ("new-claim", "new-claim"), ("replaced", "replaced")]
+
+
+def test_last_owner_delete_preserves_recaptured_event(tmp_path, monkeypatch):
+    replacement = "The planetarium sells evening tickets."
+    org = {"org_id": "isolated"}
+    with closing(_sdk(tmp_path, "live")) as live:
+        _capture(live, monkeypatch, "first", "new")
+        [(old, _)] = _listing(live, "first")[0]
+        old_event = live.get_entity(old)["eventId"]
+        _assert_capture_event(live, old, old_event)
+        _capture(live, monkeypatch, "second", "merge", old)
+        _delete(live, "first", monkeypatch, org)
+        _assert_event_removed(live, old_event)
+        _capture(live, monkeypatch, "first", "new", "pt_replacement", fact=replacement)
+        [(pid, text)] = _listing(live, "first")[0]
+        assert pid != old and text == replacement
+        event = live.get_entity(pid)["eventId"]
+        assert event == old_event
+        _assert_capture_event(live, pid, event)
+        _delete(live, "second", monkeypatch, org)
+        _assert_capture_event(live, pid, event)
+    with closing(_sdk(tmp_path, "cold")) as cold:
+        _restore(cold, tmp_path / "live")
+        _assert_capture_event(cold, pid, event)
+
+
+def _metadata(sdk, sid):
+    [row] = sdk._get_proj().g.query(
+        "MATCH (s:Session {id:$sid}) RETURN s.created_at, s.actor_user_id",
+        params={"sid": sid}).result_set
+    return tuple(row)
+
+
+def _assert_event_removed(sdk, event_id):
+    rows = sdk._get_proj().g.query(
+        "MATCH (e:Event {eventId:$eid}) RETURN e.eventId",
+        params={"eid": event_id}).result_set
+    assert not rows
+
+
+def test_legacy_unowned_event_deleted_with_its_session(tmp_path, monkeypatch):
+    with closing(_sdk(tmp_path, "legacy")) as live:
+        _capture(live, monkeypatch, "first", "new")
+        [(pid, _)] = _listing(live, "first")[0]
+        event = live.get_entity(pid)["eventId"]
+        # Model a legacy graph with only the source and point as ownership evidence.
+        live._get_proj().g.query(
+            "MATCH (e:Event {eventId:$eid}) REMOVE e.sessionId, e.session_id",
+            params={"eid": event})
+        _assert_capture_event(live, pid, event)
+        _delete(live, "first", monkeypatch, {"org_id": "isolated"})
+        _assert_event_removed(live, event)
+    with closing(_sdk(tmp_path, "restored")) as cold:
+        _restore(cold, tmp_path / "legacy")
+        _assert_event_removed(cold, event)

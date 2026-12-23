@@ -5121,6 +5121,9 @@ def _upsert_statement(
     })
 
     def assignment(column: str) -> str:
+        if node.table == "session" and column == "actor_user_id":
+            # A later commit can update a session without changing who created it.
+            return "actor_user_id = COALESCE(session.actor_user_id, EXCLUDED.actor_user_id)"
         if column == "created_at" and node.table in ("object", "subject", "session"):
             # First creation time is first-wins on the live fold
             # (`coalesce(existing, incoming)`); adopt only when a legacy/stub row lacks it.

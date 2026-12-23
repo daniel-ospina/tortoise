@@ -15,7 +15,7 @@
 | tortoise/sdk.py:29160,29535,30394,30605 | Route legacy creation, fingerprint, v2 accepted and NOOP membership through the same checked writer. Preserve the document guard. |
 | tortoise/hosted_api.py:35559 and tortoise/near_dup_merge.py:492 | Also persist the hosted session identity (raw node creation at tortoise/hosted_api.py:34846, SessionRecorded fold at tortoise/projection/entities.py:5027) before recording resolved hosted points. For merge use the surviving point. Preserve missing-endpoint counts. |
 | tortoise/session_link.py:439, tortoise/sdk.py:23500 and tortoise/projection/entities.py:4614 | Record a typed Session→Point CONTAINS triple and replay only that combination. Use a dedicated internal writer with MATCH and counted MERGE. Emit even on existing edges for retry. Check the durable result directly, since the about-edge emitter is best effort. False or exceptions must propagate to existing error reporting, with no successful membership count. Keep journal-less operation unchanged. |
-| tortoise/projection/entities.py:4660 and tortoise/projection/__init__.py:19550 | Fold membership in journal order at all replay entry points (also tortoise/backup.py:786 and tortoise/consistency.py:5923), keeping forward references for existing about links. No stale membership after an accepted delete then reuse. Compare incremental and full replay, avoiding suppression by refused stale deliveries. |
+| tortoise/projection/entities.py:4660 and `tortoise/projection/__init__.py:19550` | Fold membership in journal order at all replay entry points (also tortoise/backup.py:786 and tortoise/consistency.py:5923), keeping forward references for existing about links. No stale membership after an accepted delete then reuse. Compare incremental and full replay, avoiding suppression by refused stale deliveries. |
 | tortoise/record_projection.py:2268,6347 and tortoise/sdk.py:83203 | Refuse malformed membership labels and endpoints before the defaults at tortoise/record_projection.py:6144. Check existing typed upsert with real scoped rows, restore from tables and journal, compare to session detail. |
 | tortoise/hosted_api.py:38835,38853,38935 | Actual delete must retain points still contained in another session and avoid deleting that session's event. Keep removing the deleted session's own source, turns, event and unshared statements. |
 
@@ -28,6 +28,7 @@
 Round one identified the standalone hosted session prerequisite, refusal handling, wrong labels and shared deletion. Both fresh reviewers found no issues with the revised plan in round two.
 
 ### Review Scope Contract
+
 **Class:** code
 
 - R1 Missing or duplicated membership → compare actual statement IDs, text, turns and multiplicities across creation, reuse, merge, retry and cold and in-place recovery.
