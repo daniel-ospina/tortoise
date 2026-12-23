@@ -8609,6 +8609,73 @@ def _turn_row_statements(
 #: spent minutes in Postgres round trips at production latency.
 _TURN_ROW_BATCH_SIZE = 100
 _TURN_IDENTITY_BATCH_SIZE = 1000
+#: Cost bounds for `public.point` upserts (#17162): production's `public.point`
+#: maintains a 530 MB HNSW index on generated `embedding_vec`, a 118 MB GIN FTS
+#: index over `content`/`search_keys`/`quote`/`_aliasText`, and per-row SKOS
+#: triggers. A 100-row embedded or large-text batch exceeded the 5 s live write
+#: `statement_timeout` (`QueryCanceled/57014`), tripping the per-turn FalkorDB
+#: rescue fallback. Cap chunks carrying embeddings and total indexed text while
+#: keeping cheap vectorless batches at `_TURN_ROW_BATCH_SIZE`.
+_TURN_POINT_EMBEDDED_BATCH_SIZE = 15
+_TURN_POINT_TEXT_BATCH_MAX_CHARS = 32_000
+_TURN_POINT_TEXT_COLUMNS = ("content", "search_keys", "quote")
+
+
+def _turn_row_has_embedding(col_values: Mapping[str, Any]) -> bool:
+    emb = col_values.get("embedding")
+    if emb is None:
+        return False
+    if isinstance(emb, (list, tuple)):
+        return len(emb) > 0
+    if isinstance(emb, str):
+        return emb.strip() not in ("", "null", "[]")
+    return True
+
+
+def _turn_row_text_chars(
+    col_values: Mapping[str, Any], tail: Mapping[str, Any],
+) -> int:
+    total = 0
+    for col in _TURN_POINT_TEXT_COLUMNS:
+        val = col_values.get(col)
+        if val is not None:
+            total += len(val) if isinstance(val, str) else len(str(val))
+    alias = tail.get("_aliasText")
+    if alias is not None:
+        total += len(alias) if isinstance(alias, str) else len(str(alias))
+    return total
+
+
+def _iter_turn_row_chunks(
+    group: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
+) -> list[list[tuple[str, Mapping[str, Any], Mapping[str, Any]]]]:
+    chunks: list[list[tuple[str, Mapping[str, Any], Mapping[str, Any]]]] = []
+    chunk: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
+    embedded_in_chunk = 0
+    text_chars_in_chunk = 0
+    for item in group:
+        _key, col_values, tail = item
+        has_emb = _turn_row_has_embedding(col_values)
+        row_chars = _turn_row_text_chars(col_values, tail)
+        next_rows = len(chunk) + 1
+        next_emb = embedded_in_chunk + (1 if has_emb else 0)
+        next_chars = text_chars_in_chunk + row_chars
+        if chunk and (
+            next_rows > _TURN_ROW_BATCH_SIZE
+            or (next_emb > 0 and next_rows > _TURN_POINT_EMBEDDED_BATCH_SIZE)
+            or next_chars > _TURN_POINT_TEXT_BATCH_MAX_CHARS
+        ):
+            chunks.append(chunk)
+            chunk = []
+            embedded_in_chunk = 0
+            text_chars_in_chunk = 0
+        chunk.append(item)
+        if has_emb:
+            embedded_in_chunk += 1
+        text_chars_in_chunk += row_chars
+    if chunk:
+        chunks.append(chunk)
+    return chunks
 
 
 def _batch_identity_statement(
@@ -8646,8 +8713,7 @@ def _batch_turn_rows_statements(
             for c in col_names
         )
         updates += (", " if updates else "") + f"props = {tail_expr}"
-        for start in range(0, len(group), _TURN_ROW_BATCH_SIZE):
-            chunk = group[start:start + _TURN_ROW_BATCH_SIZE]
+        for chunk in _iter_turn_row_chunks(group):
             params: list[Any] = []
             param_columns: list[str] = []
             values_sql: list[str] = []

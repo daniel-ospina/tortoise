@@ -126,3 +126,69 @@ def test_record_write_publishes_substage_latency():
     stages = monitoring.write_stage_latency_snapshot()
     for stage in ("record_derive", "record_connect", "record_replay"):
         assert stage in stages, (stage, sorted(stages))
+
+
+def _row_count(statement: rp.Statement) -> int:
+    return statement.sql.count("), (") + 1
+
+
+def test_embedded_turns_cap_point_batch_size_for_hnsw_budget():
+    carrier = _carrier(100)
+    for turn in carrier["turns"]:
+        turn["embedding"] = [0.1, 0.2]
+    statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
+    point_inserts = [s for s in statements
+                     if s.sql.startswith("INSERT INTO public.point")]
+    relation_inserts = [s for s in statements
+                        if s.sql.startswith("INSERT INTO public.relation")]
+    assert len(point_inserts) == 7, [s.sql[:60] for s in point_inserts]
+    assert all(_row_count(s) <= rp._TURN_POINT_EMBEDDED_BATCH_SIZE
+               for s in point_inserts)
+    assert len(relation_inserts) == 1
+    point_params = " ".join(str(p) for st in point_inserts for p in st.params)
+    for i in range(100):
+        assert f"{_SESSION}_t{i}" in point_params
+
+
+def test_large_content_turns_cap_point_batch_by_text_budget():
+    for embedding in (None, [0.1, 0.2]):
+        carrier = _carrier(20)
+        for turn in carrier["turns"]:
+            turn["content"] = "x" * 5000
+            turn["embedding"] = embedding
+        statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
+        point_inserts = [s for s in statements
+                         if s.sql.startswith("INSERT INTO public.point")]
+        assert all(_row_count(s) <= 6 for s in point_inserts), (
+            embedding, [_row_count(s) for s in point_inserts])
+        assert sum(_row_count(s) for s in point_inserts) == 20
+        point_params = " ".join(str(p) for st in point_inserts for p in st.params)
+        for i in range(20):
+            assert f"{_SESSION}_t{i}" in point_params
+
+    # A single oversized turn still emits alone without looping or dropping.
+    oversized = _carrier(1)
+    oversized["turns"][0]["content"] = "y" * 50_000
+    statements = rp.replay_plan([oversized], org_id=_ORG, graph_id=_GRAPH)
+    point_inserts = [s for s in statements
+                     if s.sql.startswith("INSERT INTO public.point")]
+    assert len(point_inserts) == 1
+    assert _row_count(point_inserts[0]) == 1
+    assert f"{_SESSION}_t0" in str(point_inserts[0].params)
+
+
+def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
+    carrier = _carrier(50)
+    for i, turn in enumerate(carrier["turns"]):
+        turn["embedding"] = None if i < 30 else [0.1, 0.2]
+    statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
+    point_inserts = [s for s in statements
+                     if s.sql.startswith("INSERT INTO public.point")]
+    assert sum(_row_count(s) for s in point_inserts) == 50
+    for stmt in point_inserts:
+        if any(p == [0.1, 0.2] or p == "[0.1, 0.2]" for p in stmt.params):
+            assert _row_count(stmt) <= rp._TURN_POINT_EMBEDDED_BATCH_SIZE, (
+                _row_count(stmt), stmt.sql[:80])
+    point_params = " ".join(str(p) for st in point_inserts for p in st.params)
+    for i in range(50):
+        assert f"{_SESSION}_t{i}" in point_params
