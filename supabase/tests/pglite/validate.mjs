@@ -961,21 +961,44 @@ for (const suite of suites) {
   console.log('✓ #10025 §2b: the migration\'s stranded-org WARNING fires for the stranded shape and stays silent otherwise');
 }
 
-// ── 0011 duplicate-name guard (PR #874 review P1) ──
-// The unique index must reject a second org with the same name (registry
-// sdk.org_create parity — two orgs sharing org_{name} would share a
-// FalkorDB namespace).
+// ── #16821 / #2779: duplicate display names are allowed across orgs ──
+// The global name unique index is gone: display names are free text and the
+// physical namespace is org_{opaque_id}. Two orgs with distinct ids/namespaces
+// must both insert cleanly even when their display name is identical.
 try {
   await db.exec(`INSERT INTO public.organizations (id, name, graph_name)
-                 VALUES ('dup-a', 'dup-name', 'org_dup-name');`);
+                 VALUES ('dup-a', 'Personal', 'org_dup-a');`);
   await db.exec(`INSERT INTO public.organizations (id, name, graph_name)
-                 VALUES ('dup-b', 'dup-name', 'org_dup-name');`);
-  console.error('✗ 0011: duplicate org name NOT rejected');
-  process.exit(1);
-} catch (e) {
-  console.log('✓ 0011: duplicate org name rejected (unique index active)');
+                 VALUES ('dup-b', 'Personal', 'org_dup-b');`);
+  const dupRows = await db.query(`SELECT count(*)::int AS n FROM public.organizations
+                                  WHERE id IN ('dup-a', 'dup-b') AND name = 'Personal'`);
+  if (dupRows.rows[0].n !== 2) {
+    console.error(`✗ #16821: same display name did not insert twice (rows: ${dupRows.rows[0].n})`);
+    process.exit(1);
+  }
+  console.log('✓ #16821: two orgs with the same display name insert cleanly');
 } finally {
   await db.exec(`DELETE FROM public.organizations WHERE id IN ('dup-a', 'dup-b');`);
+}
+
+// ── #16821 / #2779: the replacement namespace guard rejects duplicate graph_name ──
+try {
+  await db.exec(`INSERT INTO public.organizations (id, name, graph_name)
+                 VALUES ('dup-g1', 'First', 'org_dup-shared');`);
+  let rejected = false;
+  try {
+    await db.exec(`INSERT INTO public.organizations (id, name, graph_name)
+                   VALUES ('dup-g2', 'Second', 'org_dup-shared');`);
+  } catch (e) {
+    rejected = true;
+  }
+  if (!rejected) {
+    console.error('✗ #16821: duplicate graph_name NOT rejected (uq_organizations_graph_name missing)');
+    process.exit(1);
+  }
+  console.log('✓ #16821: duplicate graph_name rejected (uq_organizations_graph_name active)');
+} finally {
+  await db.exec(`DELETE FROM public.organizations WHERE id IN ('dup-g1', 'dup-g2');`);
 }
 
 // ── Post-verification spot checks (independent of the test files) ──
@@ -987,6 +1010,8 @@ const checks = await db.query(`SELECT
      AND indexname='uq_member_identity_org') AS identity_anchor_index,
   (SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename='organizations'
      AND indexname='uq_organizations_name') AS orgs_name_unique,
+  (SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename='organizations'
+     AND indexname='uq_organizations_graph_name') AS orgs_graph_name_unique,
   (SELECT count(*) FROM public.organizations WHERE id LIKE '%-770' OR id LIKE '%-769' OR id LIKE 'dup-%' OR id LIKE '%-1709') AS leftover_test_orgs,
   (SELECT count(*) FROM public.org_memberships WHERE org_id LIKE '%-770' OR org_id LIKE '%-769' OR org_id LIKE '%-1709') AS leftover_test_memberships,
   (SELECT count(*) FROM pg_indexes WHERE schemaname='public' AND tablename='agent_signup_tokens'
@@ -1000,7 +1025,8 @@ console.log('spot checks:', JSON.stringify(checks.rows[0]));
 
 const r = checks.rows[0];
 if (!(r.provision_team === 1 && r.update_user_team === 0 && r.reveal_api_key === 1
-      && r.identity_anchor_index === 1 && r.orgs_name_unique === 1
+      && r.identity_anchor_index === 1 && r.orgs_name_unique === 0
+      && r.orgs_graph_name_unique === 1
       && r.leftover_test_orgs === 0
       && r.leftover_test_memberships === 0
       && r.signup_tokens_org_unique === 1 && r.recover_team_key === 1

@@ -1666,7 +1666,12 @@ function App() {
   const [sessionVersion, onAccountChange] = React.useReducer(version => version + 1, 0)
   // Only the initial load needs the fragment captured before OAuth cleanup.
   // A new account starts at the address the user is looking at now.
-  const initialHash = sessionVersion === 0 ? landingHash : window.location.hash
+  // Prefer the CURRENT hash when it has already advanced before mount (a
+  // hash navigation can land between bundle evaluation and the first render);
+  // fall back to landingHash only if OAuth cleanup has emptied it.
+  const initialHash = sessionVersion === 0
+    ? (window.location.hash || landingHash)
+    : window.location.hash
   return <Dashboard key={sessionVersion} initialHash={initialHash} onAccountChange={onAccountChange} />
 }
 
@@ -4582,7 +4587,7 @@ function claimIntentInFlight() {
             // #16812: code-point-safe prefix (mirrors `_new_org_collision_name`).
             const newOrgNamePrefix = orgNameCollisionPrefix(newOrgName)
             const match = (list || []).find((t) => t && (t.org_id === newOrgId
-              || (newOrgName && t.org_name === newOrgName)
+              || (newOrgName && !knownOrgIds.has(t.org_id) && t.org_name === newOrgName)
               // #2789 review P2: the prefix arm is a HEURISTIC, so it must only
               // consider orgs that did not exist when the poll started —
               // otherwise buying "Beta" while owning "Beta Corp" (or re-buying
@@ -6201,6 +6206,15 @@ function claimIntentInFlight() {
       const recheckSignOut = action === 'bounce' && read < nextRead
       if (changedAccount || recheckSignOut) {
         sessionTokenRef.current = null
+        // An account change remounts the dashboard. The setup overlay owns
+        // #/setup, so leave it for the tab the user opened setup from before
+        // remounting — otherwise the fresh mount would reopen the old
+        // account's setup overlay over the new account (#17117).
+        if (window.location.hash === SETUP_HASH) {
+          const ret = (window.history.state && typeof window.history.state.returnHash === 'string'
+            && window.history.state.returnHash) || '#/keys'
+          window.history.replaceState({}, '', ret)
+        }
         onAccountChange()
         return
       }
@@ -10256,7 +10270,9 @@ function claimIntentInFlight() {
       // The setup overlay owns no tab-sync consumer; clear the guard so the
       // first Back (or Safari's pushState popstate) is processed normally.
       programmaticTabChangeRef.current = false
-      window.history.pushState({ setup: true }, '', SETUP_HASH)
+      window.history.pushState(
+        { setup: true, returnHash: window.location.hash || '#/keys' },
+        '', SETUP_HASH)
     }
   }
 
