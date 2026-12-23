@@ -308,7 +308,7 @@ def test_spine_goal_filter_non_interference_hides_two_hop_via_restricted_interme
     """#16596 / perm-d7 non-interference: a Spine node reachable from a Goal ONLY
     through a hidden intermediate node MUST NOT be admitted when visibility excludes
     the intermediate node."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "w3a_goal_scope.db"), namespace="w3a_goal_scope")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3a_goal_scope.db"), namespace="test_w3a_goal_scope")
     try:
         goal_id = sdk.create_entity("object", "Expand Enterprise ARR", objectKind="core:goal")[
             "node"
@@ -416,7 +416,7 @@ def test_focus_bar_includes_marketing_audience_and_spine_places_it_in_markets(
 ) -> None:
     """Wave 3D: `marketing:audience` is a Focus Bar segment option and lands in
     the Markets & Segments column alongside customer segments."""
-    sdk = TortoiseSDK(db_path=str(tmp_path / "w3d_audience.db"), namespace="w3d_audience")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3d_audience.db"), namespace="test_w3d_audience")
     try:
         seg = sdk.create_entity(
             "object", "Enterprise", objectKind="product-strategy:customerSegment"

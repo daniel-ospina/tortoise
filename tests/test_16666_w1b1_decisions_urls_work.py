@@ -410,11 +410,11 @@ def test_hosted_routes_work_focus_options_and_decisions_split(tmp_path, monkeypa
 
     monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
     org = {
-        "org_id": "team-w1b1",
+        "org_id": "test_team_w1b1",
         "key_id": "k-w1b1",
         "tier": "pro",
         "graph_id": None,
-        "graph_namespace": "team-w1b1",
+        "graph_namespace": "test_team_w1b1",
         "scopes": ["graphs:read"],
         "legacy_full_access": False,
         "delegation_depth": None,
@@ -434,7 +434,7 @@ def test_hosted_routes_work_focus_options_and_decisions_split(tmp_path, monkeypa
     app.dependency_overrides[get_current_org_session_ungated] = _override_org
     client = TestClient(app)
 
-    seed = TortoiseSDK(db_path=db_file, namespace="team-w1b1")
+    seed = TortoiseSDK(db_path=db_file, namespace="test_team_w1b1")
     try:
         prod = seed.create_entity("object", "Checkout Product", objectKind="product-strategy:product")["node"]["id"]
         goal = seed.create_entity("object", "99.9% Uptime", objectKind="core:goal", goalState="active")["node"]["id"]

@@ -399,11 +399,11 @@ def sense_making_client(tmp_path, monkeypatch):
     monkeypatch.setattr(ha.TortoiseSDK, "__init__", _patched_init)
 
     org = {
-        "org_id": "team-w3b3-001",
+        "org_id": "test_team_w3b3_001",
         "key_id": "test-w3b3-key",
         "tier": "pro",
         "graph_id": None,
-        "graph_namespace": "team-w3b3-001",
+        "graph_namespace": "test_team_w3b3_001",
         "scopes": [],
         "legacy_full_access": True,
         "delegation_depth": None,
@@ -430,7 +430,7 @@ def sense_making_client(tmp_path, monkeypatch):
     client = TestClient(app)
 
     def _seed_sdk() -> TortoiseSDK:
-        return TortoiseSDK(db_path=db_file, namespace="team-w3b3-001")
+        return TortoiseSDK(db_path=db_file, namespace="test_team_w3b3_001")
 
     try:
         yield client, _seed_sdk
