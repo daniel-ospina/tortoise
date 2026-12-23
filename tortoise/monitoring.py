@@ -5955,9 +5955,11 @@ def _log_abandoned_outcome(op: str):
                 return
             exc = future.exception()
             if exc is not None:
+                # #17072: class name only — an exception message can carry a
+                # query fragment or tenant datum.
                 logger.error(
                     "control-plane call %r abandoned at the wait bound then "
-                    "FAILED: %r", op, exc)
+                    "FAILED: %s", op, type(exc).__name__)
     return _cb
 
 
@@ -6235,6 +6237,10 @@ async def run_control_plane_call(fn, *, op: str,
     except asyncio.CancelledError:
         # The AWAITING task was cancelled — neither success nor a pool failure.
         outcome = "cancelled"
+        # #17072: a running submission outlives the cancelled await; retrieve
+        # and attribute its eventual exception so it is not leaked.
+        if not future.done():
+            future.add_done_callback(_log_abandoned_outcome(op))
         raise
     finally:
         record_control_plane_offload(
@@ -6321,6 +6327,8 @@ async def reawait_control_plane_call(future, *, op: str, timeout: float,
             ) from exc
         except asyncio.CancelledError:
             outcome = "cancelled"
+            if not future.done():
+                future.add_done_callback(_log_abandoned_outcome(op))
             raise
         outcome = "completed"
         return result

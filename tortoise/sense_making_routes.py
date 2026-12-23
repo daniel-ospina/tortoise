@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,14 @@ from . import (
 from .demand import demand_tile_inventory
 from .exceptions import CalibrationError, UnaddressableClaimError
 from .pack_registry import bare_edge_refusal
+from .read_stages import (
+    STAGE_RESPONSE,
+    STAGE_SENSE_ACCESS,
+    STAGE_SENSE_QUERY,
+    STAGE_SENSE_SDK_ATTACH,
+)
+from .read_stages import mark as _mark_read_stage
+from .read_stages import note_exception as _note_read_exception
 from .relation_candidates import legal_relation_candidates, suggest_relation
 from .relation_guards import canonical_predicate, declared_write_plan
 from .relation_write import _declared_direction_for, _direction_for
@@ -135,68 +144,78 @@ async def _authorize_workspace_access(
     surface: str,
     *,
     graph_id: str | None = None,
+    stage: str | None = None,
 ) -> tuple[dict, dict[str, bool], ReadVisibilityPolicy | None]:
     """Unified hosted auth, scope, role, graph lock, and visibility resolver."""
     ha = _ha()
     required_scope = "graphs:write" if action == "write" else "graphs:read"
-    ha._require_scope(org, required_scope, surface)
+    try:
+        ha._require_scope(org, required_scope, surface)
+        if stage is not None:
+            # After _require_scope's dispatch note so pre_handler_parts stays
+            # intact, and before the rest of the access work so a slow graph
+            # lookup/visibility check is attributed to sense_access (#17072).
+            _mark_read_stage(stage)
 
-    role = org.get("membership_role")
-    role_allows_write = role is None or role in _DATA_WRITE_ROLES
-    scopes = list(org.get("scopes") or ())
-    scope_allows_write = (
-        bool(org.get("legacy_full_access"))
-        or (org.get("key_id") is None and bool(org.get("org_id")))
-        or "graphs:write" in scopes
-    )
-    can_write = bool(role_allows_write and scope_allows_write)
-
-    if action == "write" and not role_allows_write:
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error_code": "INSUFFICIENT_ROLE",
-                "message": "Read-only organization role cannot perform workspace writes.",
-                "role": role,
-            },
+        role = org.get("membership_role")
+        role_allows_write = role is None or role in _DATA_WRITE_ROLES
+        scopes = list(org.get("scopes") or ())
+        scope_allows_write = (
+            bool(org.get("legacy_full_access"))
+            or (org.get("key_id") is None and bool(org.get("org_id")))
+            or "graphs:write" in scopes
         )
-    if action == "write" and not scope_allows_write:
-        raise HTTPException(
-            status_code=403,
-            detail={"error_code": "INSUFFICIENT_SCOPE", "message": f"'{surface}' requires graphs:write"},
-        )
+        can_write = bool(role_allows_write and scope_allows_write)
 
-    req_gid = graph_id.strip() if isinstance(graph_id, str) and graph_id.strip() else None
-    bound_gid = org.get("graph_id")
-    if bound_gid:
-        if req_gid is not None and req_gid != bound_gid:
+        if action == "write" and not role_allows_write:
             raise HTTPException(
                 status_code=403,
                 detail={
-                    "error_code": "GRAPH_SCOPE_LOCKED",
-                    "message": f"Credential is bound to graph {bound_gid!r} and cannot access {req_gid!r}.",
+                    "error_code": "INSUFFICIENT_ROLE",
+                    "message": "Read-only organization role cannot perform workspace writes.",
+                    "role": role,
                 },
             )
-        scoped_org = dict(org)
-    else:
-        if req_gid in (None, "default"):
+        if action == "write" and not scope_allows_write:
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "INSUFFICIENT_SCOPE", "message": f"'{surface}' requires graphs:write"},
+            )
+
+        req_gid = graph_id.strip() if isinstance(graph_id, str) and graph_id.strip() else None
+        bound_gid = org.get("graph_id")
+        if bound_gid:
+            if req_gid is not None and req_gid != bound_gid:
+                raise HTTPException(
+                    status_code=403,
+                    detail={
+                        "error_code": "GRAPH_SCOPE_LOCKED",
+                        "message": f"Credential is bound to graph {bound_gid!r} and cannot access {req_gid!r}.",
+                    },
+                )
             scoped_org = dict(org)
         else:
-            resolved_ns = await ha._resolve_graph_data_namespace(org["org_id"], req_gid)
-            if not resolved_ns:
-                raise HTTPException(status_code=404, detail=f"Graph {req_gid!r} not found")
-            scoped_org = {**org, "graph_id": req_gid, "graph_namespace": resolved_ns}
+            if req_gid in (None, "default"):
+                scoped_org = dict(org)
+            else:
+                resolved_ns = await ha._resolve_graph_data_namespace(org["org_id"], req_gid)
+                if not resolved_ns:
+                    raise HTTPException(status_code=404, detail=f"Graph {req_gid!r} not found")
+                scoped_org = {**org, "graph_id": req_gid, "graph_namespace": resolved_ns}
 
-    visibility = _resolve_read_visibility(scoped_org)
-    return (
-        scoped_org,
-        {
-            "can_write": can_write,
-            "can_promote": can_write,
-            "can_writeback": False,
-        },
-        visibility,
-    )
+        visibility = _resolve_read_visibility(scoped_org)
+        return (
+            scoped_org,
+            {
+                "can_write": can_write,
+                "can_promote": can_write,
+                "can_writeback": False,
+            },
+            visibility,
+        )
+    except BaseException as exc:
+        _note_read_exception(exc)
+        raise
 
 
 def _http_error(exc: Exception) -> HTTPException:
@@ -714,17 +733,38 @@ async def _data_sdk_for_route(scoped_org: dict, *, op: str):
         raise
     except ha._ProjectionOpenError as exc:
         logger.exception("projection open failed for %s", op)
+        _note_read_exception(exc)
         raise ha._graph_unavailable(exc) from exc
 
 
 async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
     ha = _ha()
-    sdk = await _data_sdk_for_route(scoped_org, op=op)
-    started = False
+    # #17072: attribute the SDK attach vs the read work; the stages are shared
+    # by reference through the request's read_stages timeline.
+    _mark_read_stage(STAGE_SENSE_SDK_ATTACH)
+    try:
+        sdk = await _data_sdk_for_route(scoped_org, op=op)
+    except BaseException as exc:
+        _note_read_exception(exc)
+        raise
+    close_lock = threading.Lock()
+    state = {"claimed": False, "closed": False}
+
+    def _close_once():
+        with close_lock:
+            if state["closed"]:
+                return
+            state["closed"] = True
+        sdk.close()
 
     def _call_and_close():
-        nonlocal started
-        started = True
+        with close_lock:
+            # A cancellation/timeout that never claimed the worker closes the
+            # handle route-side; a raced worker must not run against it.
+            if state["closed"]:
+                return None
+            state["claimed"] = True
+        _mark_read_stage(STAGE_SENSE_QUERY)
         try:
             result = fn(sdk)
             status = _projection_status(sdk=sdk, org=scoped_org)
@@ -732,14 +772,36 @@ async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> 
                 result["projection_status"] = status
             return result
         finally:
-            sdk.close()
+            _close_once()
 
+    async def _close_before_claim():
+        try:
+            await asyncio.shield(asyncio.to_thread(_close_once))
+        except BaseException:
+            _close_once()
+
+    _mark_read_stage(STAGE_SENSE_QUERY)
     try:
-        return await ha._read_offload(_call_and_close, op=op)
+        result = await ha._read_offload(_call_and_close, op=op)
+    except asyncio.CancelledError as exc:
+        # Caller disconnect: close the SDK when the queued worker never
+        # claimed it; a running worker closes in its own finally.
+        _note_read_exception(exc)
+        with close_lock:
+            claimed = state["claimed"]
+        if not claimed:
+            await _close_before_claim()
+        raise
     except Exception as exc:
-        if not started:
-            await asyncio.to_thread(sdk.close)
+        _note_read_exception(exc)
+        with close_lock:
+            claimed = state["claimed"]
+        if not claimed:
+            await _close_before_claim()
         raise _http_error(exc) from exc
+    # Remaining route assembly/serialization is the shared terminal stage.
+    _mark_read_stage(STAGE_RESPONSE)
+    return result
 
 
 async def _run_write[T](
@@ -1211,7 +1273,8 @@ async def get_sense_making_decisions(
     org: dict = Depends(_session_org_dep),  # noqa: B008
 ):
     scoped_org, capabilities, visibility = await _authorize_workspace_access(
-        org, "read", "sense_making.decisions", graph_id=graph_id
+        org, "read", "sense_making.decisions", graph_id=graph_id,
+        stage=STAGE_SENSE_ACCESS,
     )
     res = await _run_read(
         scoped_org,

@@ -10940,6 +10940,7 @@ async def _send_wait_bound_refusal(send, scope, route_path: str,
 def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
                             latency_ms: int, *, tool_name: str | None = None,
                             stages: dict | None = None,
+                            error_class: str | None = None,
                             idempotency_fingerprint: str = "") -> None:
     """Fire-and-forget breach telemetry — OFF the request path.
 
@@ -10958,6 +10959,18 @@ def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
              "idempotency_fingerprint": idempotency_fingerprint}
     if tool_name is not None:
         props["tool_name"] = tool_name
+    resolved_error_class = _mcp_auth.bounded_error_class(error_class)
+    if resolved_error_class is None and isinstance(stages, dict):
+        from tortoise.read_stages import (
+            bounded_error_class as _bounded_read_error_class,
+        )
+        resolved_error_class = _bounded_read_error_class(
+            stages.get("error_class"))
+    if resolved_error_class is not None:
+        # #17072: the bounded exception CLASS only (never a message, path or
+        # tenant datum). The wait-bound timeout itself is TimeoutError; a
+        # route-recorded failure class wins when one was already observed.
+        props["error_class"] = resolved_error_class
     if stages:
         # #10893: the stage attribution, on the SAME row as the latency it
         # explains. Both keys are registered in `_ALLOWED_ANALYTICS_PROPS` —
@@ -11015,6 +11028,8 @@ def _emit_wait_bound_breach(org_id: str, route_path: str, method: str,
 
 def _emit_wait_bound_outcome(org_id: str, route_path: str, method: str,
                              outcome: str, *, tool_name: str | None = None,
+                             error_class: str | None = None,
+                             stages: dict | None = None,
                              idempotency_fingerprint: str = "") -> None:
     """Fire-and-forget terminal-outcome telemetry for an abandoned dispatch.
 
@@ -11024,11 +11039,33 @@ def _emit_wait_bound_outcome(org_id: str, route_path: str, method: str,
     by the same org, path/tool and server-computed idempotency fingerprint.
     Best-effort on the telemetry pool like its breach sibling; never blocks and
     never raises.
+
+    #17072: a failed outcome also carries the bounded exception CLASS
+    (``type(exc).__name__``, never a message) and the read stage/stage timings
+    at settlement, so a late failure is distinguishable from a late success
+    without tenant data.
     """
     props = {"path": route_path, "method": method, "status": outcome,
              "idempotency_fingerprint": idempotency_fingerprint}
     if tool_name is not None:
         props["tool_name"] = tool_name
+    resolved_error_class = _mcp_auth.bounded_error_class(error_class)
+    if resolved_error_class is None and isinstance(stages, dict):
+        from tortoise.read_stages import (
+            bounded_error_class as _bounded_read_error_class,
+        )
+        resolved_error_class = _bounded_read_error_class(
+            stages.get("error_class"))
+    if resolved_error_class is not None:
+        props["error_class"] = resolved_error_class
+    if isinstance(stages, dict):
+        from tortoise.read_stages import STAGE_SET as _STAGE_SET
+        started = stages.get("stage")
+        if started in _STAGE_SET:
+            props["read_stage"] = started
+        spent = stages.get("stages_ms")
+        if spent:
+            props["read_stages_ms"] = spent
 
     def _write_outcome() -> None:
         try:
@@ -11107,6 +11144,18 @@ def _track_wait_bound_request(task, *, surface: str | None = None,
 
         outcome = _mcp_auth.abandoned_task_outcome(
             t, result_is_failure=_abandoned_failed)
+        stages_obj = getattr(t, "_tortoise_wait_bound_stages", None)
+        stages_view = None
+        if stages_obj is not None:
+            with contextlib.suppress(Exception):
+                stages_view = stages_obj.snapshot()
+        error_class = _mcp_auth.abandoned_task_error_class(t)
+        if error_class is None and isinstance(stages_view, dict):
+            from tortoise.read_stages import (
+                bounded_error_class as _bounded_read_error_class,
+            )
+            error_class = _bounded_read_error_class(
+                stages_view.get("error_class"))
         meta = _mcp_auth.wait_bound_outcome_meta(t)
         surface_name = meta.get("surface") or _monitoring.WAIT_BOUND_SURFACE_REST
         # ⛔ The middleware's task on `/mcp` is the OUTER ASGI app task, not the
@@ -11129,14 +11178,17 @@ def _track_wait_bound_request(task, *, surface: str | None = None,
                 surface_name, outcome, tool=tool or route)
         except Exception:
             _logger.warning("wait-bound outcome count failed", exc_info=True)
+        error_suffix = (f" error_class={error_class}"
+                        if error_class is not None else "")
         with contextlib.suppress(Exception):
             _logger.info(
                 "wait-bound abandoned dispatch outcome: surface=%s outcome=%s "
-                "tool=%s route=%s org_id=%s idempotency_fingerprint=%s",
-                surface_name, outcome, tool, route, org, fp)
+                "tool=%s route=%s org_id=%s idempotency_fingerprint=%s%s",
+                surface_name, outcome, tool, route, org, fp, error_suffix)
         try:
             _emit_wait_bound_outcome(
                 org, route, meth, outcome, tool_name=tool or None,
+                error_class=error_class, stages=stages_view,
                 idempotency_fingerprint=fp)
         except Exception:
             _logger.debug("wait-bound outcome telemetry emit failed",
@@ -11687,6 +11739,10 @@ class WaitBoundMiddleware:
         # adds nothing to either.
         stages_view = (request_stages.snapshot()
                        if request_stages is not None else None)
+        if stages_view is not None and not stages_view.get("error_class"):
+            # The bound's own expiry exception class; a route-recorded failure
+            # class wins if one was already observed (#17072).
+            stages_view["error_class"] = "TimeoutError"
         wire_stages = (request_stages.wire_snapshot()
                        if request_stages is not None else None)
         # #16154: both diagnostic views are now preserved. Publish the final
@@ -11716,6 +11772,7 @@ class WaitBoundMiddleware:
         _emit_wait_bound_breach(
             org_id or "", safe_route_label, scope.get("method", ""),
             int((time.monotonic() - t0) * 1000), stages=stages_view,
+            error_class=(stages_view or {}).get("error_class"),
             tool_name=outcome_tool_name or None,
             idempotency_fingerprint=idem_fp)
         # A refused request is demand that reached the plane — it belongs in the
@@ -11746,6 +11803,7 @@ class WaitBoundMiddleware:
         # handler would never be drained. The send is then best-effort.
         with contextlib.suppress(Exception):
             task._tortoise_wait_bound_status_probe = outcome_status_probe
+            task._tortoise_wait_bound_stages = request_stages
         _mcp_auth.attach_wait_bound_outcome_meta(
             task, surface=surface, org_id=org_id or "",
             tool_name=outcome_tool_name, route_path=safe_route_label,
@@ -18793,6 +18851,8 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
             fn, op=op, pool=effective_pool, timeout=timeout,
             cancel_on_timeout=cancel_on_timeout)
     except ControlPlaneOffloadError as exc:
+        from tortoise.read_stages import note_exception as _note_stage_exception
+        _note_stage_exception(exc)
         if best_effort:
             logging.getLogger("tortoise.api").warning(
                 "control-plane offload %r failed (best-effort, swallowed): %s",
@@ -19510,6 +19570,10 @@ async def _read_offload(fn, *, op: str, unavailable=None, timeout=None):
             return await run_control_plane_call(
                 submitted, op=op, pool="read", timeout=bound)
         except ControlPlaneOffloadError as exc:
+            from tortoise.read_stages import (
+                note_exception as _note_stage_exception,
+            )
+            _note_stage_exception(exc)
             # The refusal factory sees the error so it can name a REFUSED lane
             # and a RUNNING bound miss differently (#10602 review P2).
             refuse = (_graph_unavailable if unavailable is None
@@ -56323,6 +56387,10 @@ _ALLOWED_ANALYTICS_PROPS = {
     # closed vocabulary (``read_stages.PRE_HANDLER_PARTS``), validated at the
     # emit site; the PII filter tests top-level keys only, so it passes whole.
     "read_pre_handler_parts",
+    # #17072: the bounded exception CLASS (type(exc).__name__) of a failed read
+    # on a wait-bound breach or abandoned outcome. Validated against a class-name
+    # allow-list at the emit sites; never an exception message or tenant datum.
+    "error_class",
     # #3675: the result-bearing half of the SAME row. Without it the
     # ``mcp_tool_call`` series cannot tell a ``tortoise_search`` that returned
     # 8 points from one that returned nothing — both are ``status: "ok"`` —
