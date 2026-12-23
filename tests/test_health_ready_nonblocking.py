@@ -175,6 +175,10 @@ _ORG_MINT_LOCK_RESIDUAL = frozenset({
 OFFLOAD_BOUNDARY_CALLEES = frozenset({
     "_cp_offload", "_oauth_offload", "_graph_offload",
     "run_control_plane_call", "run_on_daemon_worker", "to_thread",
+    # #10602 / #16804: the dedicated READ / WRITE lanes. Both run the callable
+    # on a worker via `run_control_plane_call(fn, pool=...)`, so a call handed
+    # to either is OFF the loop and must not enter the on-loop census.
+    "_read_offload", "_write_offload",
 })
 
 
