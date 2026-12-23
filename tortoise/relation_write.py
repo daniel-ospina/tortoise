@@ -79,18 +79,22 @@ path that re-introduced narrative prose into FalkorDB is the regression
 
 IDEMPOTENCE
 -----------
-Both writers are ``MERGE``-based (``create_edge``'s own docstring states the
-edge is the merge target; ``create_direct_edge`` is a bare-pattern MERGE with
-attribute SET), so re-finalising the same batch writes the same EDGE rather
-than a duplicate. ⚠️ The JOURNAL is not idempotent and is not meant to be: each
-write appends one record descriptor, exactly as every other structural write in
-the repo does — idempotence here is about the edge.
+Both bare-edge writers are ``MERGE``-based (``create_edge``'s own docstring
+states the edge is the merge target; ``create_direct_edge`` is a bare-pattern
+MERGE with attribute SET), and the operator arm probes for an existing
+equivalent live binary operator (``sdk._find_live_binary_operator``) before
+calling ``_create_operator``, so re-finalising the same batch reuses the same
+edge or operator rather than minting a duplicate. ⚠️ The JOURNAL is not
+idempotent and is not meant to be: each write appends one record descriptor,
+exactly as every other structural write in the repo does — idempotence here is
+about the graph edge/operator.
 
-The plan half of that key is per writer, and the two are NOT the same key: the
-structural writer dedups on ``(predicate, src, dst)`` and the direct writer on
-``(mechanism, src, dst)`` — the stated verb is deliberately not in the second,
-which is why a second meaning over one pair is a recorded FOLD (see
-``RelationEdge.folded``) rather than a second edge.
+The plan half of that key is per writer, and the three are NOT the same key:
+the structural writer dedups on ``(predicate, src, dst)``, the direct writer
+on ``(mechanism, src, dst)`` — the stated verb is deliberately not in the
+second, which is why a second meaning over one pair is a recorded FOLD (see
+``RelationEdge.folded``) rather than a second edge — and the operator writer
+dedups on ``(mechanism, label, src, dst)`` (with equivalent direction).
 
 DIRECTION IS CONSUMED, NOT DEFAULTED
 ------------------------------------
@@ -2268,11 +2272,27 @@ def apply_relation_edges(
                     f"({', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}) — "
                     f"refusing rather than guessing which field it qualifies")
             if edge.write_path == RELATION_OPERATOR:
-                result = sdk._create_operator(
-                    edge.predicate, edge.src_id, [edge.dst_id],
-                    label=edge.label,
-                    direction=edge.direction or "->",
-                    semantics=edge.meaning)
+                eff_dir = edge.direction or "->"
+                existing_op_id = (
+                    sdk._find_live_binary_operator(
+                        edge.predicate,
+                        edge.src_id,
+                        edge.dst_id,
+                        label=edge.label,
+                        direction=eff_dir,
+                        semantics=edge.meaning,
+                    )
+                    if hasattr(sdk, "_find_live_binary_operator")
+                    else None
+                )
+                if existing_op_id:
+                    result = {"id": existing_op_id, "created": False, "deduped": True}
+                else:
+                    result = sdk._create_operator(
+                        edge.predicate, edge.src_id, [edge.dst_id],
+                        label=edge.label,
+                        direction=eff_dir,
+                        semantics=edge.meaning)
             elif edge.write_path == RELATION_DIRECT:
                 # ``direction`` is passed ONLY on this arm: ``link_entities``
                 # refuses a parameter the reached writer does not honour, and

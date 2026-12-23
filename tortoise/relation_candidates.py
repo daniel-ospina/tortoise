@@ -293,8 +293,9 @@ def _existing_pair_state(
     )
     if not serves_b_to_a:
         _sb_ops = g.ro_query(
-            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL {idx: 1}]->(dst) "
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL]->(dst) "
             "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
             "AND coalesce(op.direction, '->') <> '-' "
             "AND coalesce(dst.id, dst.eventId, dst.url) = $aid "
@@ -318,8 +319,9 @@ def _existing_pair_state(
     )
     if not serves_a_to_b:
         _sa_ops = g.ro_query(
-            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL {idx: 1}]->(dst) "
+            "MATCH (src)-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[r:IMPL]->(dst) "
             "WHERE (op.label = 'serves' OR op.semantics = 'serves') "
+            "AND r.idx > 0 "
             f"AND {_terminal_excluded('op.status')} "
             "AND coalesce(op.direction, '->') <> '-' "
             "AND coalesce(src.id, src.eventId, src.url) = $aid "
@@ -598,7 +600,8 @@ def legal_relation_candidates(
 
         swapped = matched_reverse and not matched_forward
         sem = (plan.get("meanings") or [meta.get("semantics") or pred])[0]
-        mech = (plan.get("mechanisms") or [meta.get("mechanism") or "IMPL"])[0]
+        _plan_mechs = plan.get("mechanisms") or []
+        mech = _plan_mechs[0] if _plan_mechs else meta.get("mechanism")
         paths = plan.get("paths") or meta.get("write_paths") or []
         if pred == "serves" and mech == "coherence":
             wpath = "operator"

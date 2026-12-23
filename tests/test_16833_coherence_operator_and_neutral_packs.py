@@ -399,3 +399,225 @@ def test_pack_validator_and_list_relations_neutral_and_coherence(tmp_path, caplo
     with caplog.at_level(logging.WARNING, logger="tortoise.pack_registry"):
         assert declared_mechanisms(label="realises", registry=reg) == []
     assert "NoneType" not in caplog.text, caplog.text
+
+
+def test_apply_relation_edges_operator_idempotence_and_jsonl_reuse(sdk_factory, tmp_path, monkeypatch):
+    """Codex F1: re-finalising serves/gatedBy reuses the live operator; outdated is replaced; JSONL record-only is reused."""
+    import json
+
+    sdk = sdk_factory()
+    try:
+        prov = sdk._create_object("Idem Prov", "product-strategy:component")["id"]
+        cons = sdk._create_object("Idem Cons", "product-strategy:component")["id"]
+        tranche = sdk._create_object("Idem Tranche", "venture:tranche")["id"]
+        cond = sdk._create_object("Idem Cond", "venture:condition")["id"]
+        idx = {
+            "Idem Prov": [(prov, "product-strategy:component")],
+            "Idem Cons": [(cons, "product-strategy:component")],
+            "Idem Tranche": [(tranche, "venture:tranche")],
+            "Idem Cond": [(cond, "venture:condition")],
+        }
+        rels = [
+            {"src": "Idem Prov", "dst": "Idem Cons", "predicate": "serves"},
+            {"src": "Idem Tranche", "dst": "Idem Cond", "predicate": "gatedBy"},
+        ]
+        first = apply_relation_edges(sdk, rels, idx)
+        second = apply_relation_edges(sdk, rels, idx)
+        assert first["written"] == 2 and second["written"] == 2, (first, second)
+        first_ids = {r["label"]: r["operator_id"] for r in first["edges"]}
+        second_ids = {r["label"]: r["operator_id"] for r in second["edges"]}
+        assert first_ids == second_ids, (first_ids, second_ids)
+        assert len(_op_row(sdk, prov, cons)) == 1
+        assert len(_op_row(sdk, tranche, cond)) == 1
+
+        # Legacy outdated=true operator must NOT be reused.
+        sdk._get_proj().g.query(
+            "MATCH (o:Point {id: $id}) SET o.outdated = true",
+            params={"id": first_ids["serves"]},
+        )
+        third = apply_relation_edges(sdk, [rels[0]], idx)
+        assert third["written"] == 1
+        assert third["edges"][0]["operator_id"] != first_ids["serves"]
+    finally:
+        sdk.close()
+
+    # JSONL record-only reuse + PointInvalidated exclusion.
+    ev_log = tmp_path / "record_only_ops.jsonl"
+    rec_sdk = TortoiseSDK(db_path=str(tmp_path / "rec.db"), event_log_path=str(ev_log))
+    try:
+        a = rec_sdk._create_object("Rec A", "product-strategy:component")["id"]
+        b = rec_sdk._create_object("Rec B", "product-strategy:component")["id"]
+        ev_log.write_text(
+            json.dumps({
+                "type": "OperatorAdded",
+                "point": {
+                    "id": "op-jsonl-serves-1",
+                    "is_operator": True,
+                    "op_type": "coherence",
+                    "label": "serves",
+                    "direction": "->",
+                    "status": "live",
+                    "operator": {"inputs": [a, b]},
+                },
+            }) + "\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(rec_sdk, "_has_unprojected_jsonl_writes", lambda: True)
+        assert rec_sdk._find_live_binary_operator(
+            "coherence", a, b, label="serves", direction="->", semantics="serves"
+        ) == "op-jsonl-serves-1"
+
+        with ev_log.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "PointInvalidated", "id": "op-jsonl-serves-1"}) + "\n")
+        assert rec_sdk._find_live_binary_operator(
+            "coherence", a, b, label="serves", direction="->", semantics="serves"
+        ) is None
+    finally:
+        rec_sdk.close()
+
+
+def test_memory_consolidation_operator_star_clique_and_outdated(sdk_factory):
+    """Codex F2 & F7: stars do not invent sibling edges; mutual coherence keeps clique; outdated=true drops bridge."""
+    from tortoise.memory_consolidation import (
+        _load_graph_snapshot,
+        measure_spine_connectedness,
+    )
+
+    # 1. One-way coherence star A -> [B, C] => 2 edges, never (B, C)
+    s_star = sdk_factory()
+    try:
+        a = s_star.create_entity("object", "Star A", objectKind="product")["node"]["id"]
+        b = s_star.create_entity("object", "Star B", objectKind="segment")["node"]["id"]
+        c = s_star.create_entity("object", "Star C", objectKind="segment")["node"]["id"]
+        s_star._create_operator("coherence", a, [b, c], label="serves", direction="->")
+        assert measure_spine_connectedness(s_star)["spine_edge_count"] == 2
+        _objs, _claims, existing_pairs, neighbors = _load_graph_snapshot(s_star, max_nodes=50)
+        assert (a, b) in existing_pairs and (a, c) in existing_pairs
+        assert (b, c) not in existing_pairs and c not in neighbors[b]
+    finally:
+        s_star.close()
+
+    # 2. Mutual coherence <-> over [A, B, C] => clique (3 edges)
+    s_mut = sdk_factory()
+    try:
+        a = s_mut.create_entity("object", "Mut A", objectKind="product")["node"]["id"]
+        b = s_mut.create_entity("object", "Mut B", objectKind="product")["node"]["id"]
+        c = s_mut.create_entity("object", "Mut C", objectKind="product")["node"]["id"]
+        s_mut._create_operator("coherence", a, [b, c], direction="<->")
+        assert measure_spine_connectedness(s_mut)["spine_edge_count"] == 3
+        _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_mut, max_nodes=50)
+        assert (b, c) in existing_pairs
+    finally:
+        s_mut.close()
+
+    # 3. IMPL over [A, B, C] stays a star (2 edges)
+    s_impl = sdk_factory()
+    try:
+        a = s_impl.create_entity("object", "Impl A", objectKind="product")["node"]["id"]
+        b = s_impl.create_entity("object", "Impl B", objectKind="segment")["node"]["id"]
+        c = s_impl.create_entity("object", "Impl C", objectKind="segment")["node"]["id"]
+        s_impl._create_operator("IMPL", a, [b, c], direction="<->")
+        assert measure_spine_connectedness(s_impl)["spine_edge_count"] == 2
+        _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_impl, max_nodes=50)
+        assert (b, c) not in existing_pairs
+    finally:
+        s_impl.close()
+
+    # 4. Legacy outdated=true with status='live' excludes the operator bridge
+    s_out = sdk_factory()
+    try:
+        a = s_out.create_entity("object", "Out A", objectKind="product")["node"]["id"]
+        b = s_out.create_entity("object", "Out B", objectKind="segment")["node"]["id"]
+        op_id = s_out._create_operator("coherence", a, [b], label="serves", direction="->")["id"]
+        assert measure_spine_connectedness(s_out)["spine_edge_count"] == 1
+        s_out._get_proj().g.query(
+            "MATCH (o:Point {id: $id}) SET o.outdated = true, o.status = 'live'",
+            params={"id": op_id},
+        )
+        assert measure_spine_connectedness(s_out)["spine_edge_count"] == 0
+        _objs, _claims, existing_pairs, _neighbors = _load_graph_snapshot(s_out, max_nodes=50)
+        assert (a, b) not in existing_pairs
+    finally:
+        s_out.close()
+
+
+def test_link_entities_pack_verbs_honor_explicit_operator_flags(sdk_factory):
+    """Codex F3: pack verbs route before generic operator=True and refuse contradictory operator=False."""
+    sdk = sdk_factory()
+    try:
+        epic = sdk._create_object("Flag Epic", "dev:epic")["id"]
+        issue = sdk._create_object("Flag Issue", "dev:issue")["id"]
+        tranche = sdk._create_object("Flag Tranche", "venture:tranche")["id"]
+        cond = sdk._create_object("Flag Cond", "venture:condition")["id"]
+        pr = sdk._create_object("Flag PR", "dev:pullRequest")["id"]
+        bug = sdk._create_object("Flag Bug", "dev:bug")["id"]
+
+        dec = sdk.link_entities("decomposesInto", epic, issue, operator=True)
+        assert dec["relation_write"]["mechanism"] == "coherence"
+        assert dec["relation_write"]["path"] == "create_operator"
+        assert _op_row(sdk, epic, issue)[0][1:3] == ["coherence", "decomposesInto"]
+
+        gated = sdk.link_entities("gatedBy", tranche, cond, operator=True)
+        assert gated["relation_write"]["mechanism"] == "coherence"
+        assert gated["relation_write"]["path"] == "create_operator"
+        assert _op_row(sdk, tranche, cond)[0][1:3] == ["coherence", "gatedBy"]
+
+        with pytest.raises(ValueError, match="coherence"):
+            sdk.link_entities("decomposesInto", epic, issue, operator=False)
+        with pytest.raises(ValueError, match="coherence"):
+            sdk.link_entities("gatedBy", tranche, cond, operator=False)
+
+        fixed = sdk.link_entities("fixes", pr, bug, operator=True)
+        assert fixed["relation_write"]["mechanism"] == "IMPL"
+        assert fixed["relation_write"]["path"] == "create_operator"
+        rows = sdk._get_proj().g.query(
+            "MATCH (a {id: $s})-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[:IMPL {idx: 1}]->(b {id: $d}) "
+            "RETURN op.op_type, op.label",
+            params={"s": pr, "d": bug},
+        ).result_set
+        assert rows == [["IMPL", "fixes"]], rows
+    finally:
+        sdk.close()
+
+
+def test_mcp_serves_label_multitarget_suppression_and_neutral_candidates(sdk_factory, monkeypatch):
+    """Codex F4, F5, F6: MCP list-target serves keeps label and suppresses dependsOn on all targets; neutral candidates keep mechanism=None."""
+    from tortoise.relation_candidates import legal_relation_candidates
+
+    sdk = sdk_factory()
+    token = ms._transport_mode.set("stdio")
+    monkeypatch.setattr(ms, "_is_dev_mode", lambda: True)
+    monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
+    try:
+        prov = sdk._create_object("Cand Prov", "product-strategy:component")["id"]
+        cons1 = sdk._create_object("Cand Cons 1", "product-strategy:component")["id"]
+        cons2 = sdk._create_object("Cand Cons 2", "product-strategy:component")["id"]
+
+        out = ms.tortoise_link_entities("serves", prov, [cons1, cons2])
+        assert isinstance(out, dict) and out.get("id"), out
+        stored = sdk._get_proj().g.query(
+            "MATCH (op:Point {id: $id}) RETURN op.op_type, op.label, op.direction",
+            params={"id": out["id"]},
+        ).result_set
+        assert stored == [["coherence", "serves", "->"]], stored
+
+        for cons in (cons1, cons2):
+            cands = legal_relation_candidates(sdk, cons, prov)
+            assert "dependsOn" not in cands["legal_ids"], (cons, cands["legal_ids"])
+
+        feat = sdk._create_object("Cand Feat", "product-strategy:feature")["id"]
+        cap = sdk._create_object("Cand Cap", "product-strategy:capability")["id"]
+        feat_cands = {c["predicate"]: c for c in legal_relation_candidates(sdk, feat, cap)["candidates"]}
+        assert "realises" in feat_cands
+        assert feat_cands["realises"]["mechanism"] is None
+        assert feat_cands["realises"]["epistemic"] is False
+
+        goal = sdk._create_object("Cand Goal", "core:goal")["id"]
+        person = sdk.create_entity("subject", "Cand Person", subjectKind="core:naturalPerson")["node"]["id"]
+        goal_cands = {c["predicate"]: c for c in legal_relation_candidates(sdk, goal, person)["candidates"]}
+        assert "ownedBy" in goal_cands
+        assert goal_cands["ownedBy"]["mechanism"] is None
+        assert goal_cands["ownedBy"]["epistemic"] is False
+    finally:
+        ms._transport_mode.reset(token)
+        sdk.close()

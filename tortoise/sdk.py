@@ -31131,27 +31131,6 @@ class TortoiseSDK:
                 f"pack_registry.SEMANTICS_MECHANISMS. Use {hint}."
             )
 
-        if operator is True:
-            from tortoise.pack_registry import SEMANTICS_MECHANISMS
-
-            _meaning_by_fold = {k.lower(): k for k in SEMANTICS_MECHANISMS}
-            _op_meaning = _meaning_by_fold.get(rel.lower())
-            if _op_meaning is not None:
-                return _dispatch(
-                    "create_operator",
-                    lambda: self._create_operator(
-                        SEMANTICS_MECHANISMS[_op_meaning], from_id, [to_id],
-                        label=label or _op_meaning,
-                        direction=direction or "bidirectional",
-                        promote_source=promote_source, semantics=_op_meaning))
-            _op_type = upper if upper in ("IMPL", "NAND") else rel
-            return _dispatch(
-                "create_operator",
-                lambda: self._create_operator(
-                    _op_type, from_id, [to_id], label=label,
-                    direction=direction or "bidirectional",
-                    promote_source=promote_source))
-
         # ── #15144 / #14263 / §9: the pack-DECLARED domain verb ─────────────
         # Reached only when the verb is declared but the plain-edge writer CANNOT
         # write it (`structural` is not one of its declared paths), so every
@@ -31160,10 +31139,20 @@ class TortoiseSDK:
         _plan = self._declared_verb_plan(rel, from_id=from_id, to_id=to_id)
         if _plan is not None:
             _verb = _plan["predicate"]
+            _door = _plan["door"]
+            if _door == "create_operator" and operator is False:
+                raise ValueError(
+                    f"link_entities: relation {rel!r} ({_verb!r}) declares "
+                    f"mechanism {_plan['mechanism']!r}, which requires a "
+                    "carrying operator — `operator=False` is refused. Drop "
+                    "`operator` or pass `operator=True`."
+                )
+            if _door == "create_direct_edge" and operator is True:
+                _door = "create_operator"
             _echo: dict = {"relation_write": {
                 "predicate": _verb,
                 "mechanism": _plan["mechanism"],
-                "path": _plan["door"],
+                "path": _door,
                 "semantics": _plan.get("semantics"),
                 "basis": "pack declaration (packs/*/manifest.yaml relations)",
                 "declaredFor": [
@@ -31188,7 +31177,7 @@ class TortoiseSDK:
                     f"two different words are two different edges. Resubmit "
                     f"with the verb as `relation` and no `label`, or with "
                     f"`label={_verb!r}`.")
-            if _plan["door"] == "create_operator":
+            if _door == "create_operator":
                 _res = _dispatch(
                     "create_operator",
                     lambda: self._create_operator(
@@ -31206,6 +31195,27 @@ class TortoiseSDK:
             if isinstance(_res, dict):
                 return {**_res, **_echo}
             return _res
+
+        if operator is True:
+            from tortoise.pack_registry import SEMANTICS_MECHANISMS
+
+            _meaning_by_fold = {k.lower(): k for k in SEMANTICS_MECHANISMS}
+            _op_meaning = _meaning_by_fold.get(rel.lower())
+            if _op_meaning is not None:
+                return _dispatch(
+                    "create_operator",
+                    lambda: self._create_operator(
+                        SEMANTICS_MECHANISMS[_op_meaning], from_id, [to_id],
+                        label=label or _op_meaning,
+                        direction=direction or "bidirectional",
+                        promote_source=promote_source, semantics=_op_meaning))
+            _op_type = upper if upper in ("IMPL", "NAND") else rel
+            return _dispatch(
+                "create_operator",
+                lambda: self._create_operator(
+                    _op_type, from_id, [to_id], label=label,
+                    direction=direction or "bidirectional",
+                    promote_source=promote_source))
 
         # ── #15195: the decision SELECTION ──────────────────────────
         # `selectedIn` is the selection counterpart of the `consideredIn` menu.
@@ -38324,6 +38334,8 @@ class TortoiseSDK:
                 f"op_type must be 'IMPL', 'NAND', 'coherence', or a part/whole "
                 f"type, got {op_type!r}"
             )
+        if not label and isinstance(semantics, str) and semantics.strip().lower() == "serves":
+            label = "serves"
         # #1934 (epic #1891 slice 3): relation-level write validation —
         # warn-not-block (governance D1/D2). An undeclared domain label is
         # warned (structured) and the write proceeds; the violations event
@@ -48473,6 +48485,255 @@ class TortoiseSDK:
         if len(prows) > 1:
             return {"kind": "decline",
                     "candidates": [r[0] for r in prows]}
+        return None
+
+    def _find_live_binary_operator(
+        self,
+        op_type: str,
+        source_id: str,
+        target_id: str,
+        *,
+        label: str | None = None,
+        direction: str | None = None,
+        semantics: str | None = None,
+    ) -> str | None:
+        """Return the lowest-id non-terminal binary operator matching this exact write.
+
+        Checks FalkorDB first, then Postgres record-only rows, then unprojected
+        JSONL truth-store writes so repeated ``apply_relation_edges`` calls on
+        ``RELATION_OPERATOR`` reuse the same operator instead of minting a fresh
+        ULID on every retry. Terminal operators (including legacy
+        ``outdated=true``) are never reused.
+        """
+        from tortoise.ep import MECHANISM_REL_TYPES as _MECHANISM_REL_TYPES
+        from tortoise.live import _terminal_excluded
+
+        if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
+            op_type = "coherence"
+        if not label and isinstance(semantics, str) and semantics.strip().lower() == "serves":
+            label = "serves"
+        _canon = self._canonical_relation_spelling(label)
+        if _canon:
+            label = _canon
+
+        edge_rel = _MECHANISM_REL_TYPES.get(op_type, "hasPart")
+        canonical_dir = self._canonical_direction(op_type, direction)
+        allowed_dirs = set(direction_spellings(canonical_dir))
+        label_clause = "o.label = $label" if label is not None else "o.label IS NULL"
+        params: dict[str, Any] = {
+            "op": op_type,
+            "src": str(source_id),
+            "dst": str(target_id),
+            "directions": sorted(allowed_dirs),
+        }
+        if label is not None:
+            params["label"] = label
+
+        proj = self._get_proj()
+        rows = proj.g.ro_query(
+            f"MATCH (src)-[:INPUT {{idx: 0}}]->(o:Point {{is_operator: true, op_type: $op}})-[r:{edge_rel}]->(dst) "
+            f"WHERE coalesce(src.id, src.eventId, src.url) = $src "
+            f"AND coalesce(dst.id, dst.eventId, dst.url) = $dst "
+            f"AND r.idx = 1 "
+            f"AND {_terminal_excluded('o.status')} "
+            f"AND o.direction IN $directions "
+            f"AND {label_clause} "
+            f"WITH o "
+            f"OPTIONAL MATCH (o)-[all_r:{edge_rel}]->() "
+            f"WITH o, count(all_r) AS n_edges "
+            f"WHERE n_edges = 2 "
+            f"RETURN o.id "
+            f"ORDER BY o.id "
+            f"LIMIT 1",
+            params=params,
+        ).result_set
+        if rows and rows[0] and rows[0][0]:
+            return str(rows[0][0])
+
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            import json as _json
+
+            org_id, graph_id = pg_scope
+            pg_candidates: dict[str, tuple[str | None, str | None, str | None, list[tuple[int | None, str]]]] = {}
+            with self._open_pg_record() as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT p.node_key, p.op_type, p.direction, p.label, "
+                    "p.status, p.outdated, p.props, r_all.idx, r_all.tgt_key "
+                    "FROM public.point p "
+                    "JOIN public.relation r0 "
+                    "  ON r0.org_id = p.org_id AND r0.graph_id = p.graph_id "
+                    " AND r0.src_label = 'Point' AND r0.src_key = p.node_key "
+                    " AND r0.rel_type = %s AND r0.idx = 0 AND r0.tgt_key = %s "
+                    "JOIN public.relation r1 "
+                    "  ON r1.org_id = p.org_id AND r1.graph_id = p.graph_id "
+                    " AND r1.src_label = 'Point' AND r1.src_key = p.node_key "
+                    " AND r1.rel_type = %s AND r1.idx = 1 AND r1.tgt_key = %s "
+                    "JOIN public.relation r_all "
+                    "  ON r_all.org_id = p.org_id AND r_all.graph_id = p.graph_id "
+                    " AND r_all.src_label = 'Point' AND r_all.src_key = p.node_key "
+                    " AND r_all.rel_type = %s "
+                    "WHERE p.org_id = %s AND p.graph_id = %s "
+                    "  AND p.is_operator = TRUE AND p.op_type = %s",
+                    (
+                        edge_rel, str(source_id),
+                        edge_rel, str(target_id),
+                        edge_rel, org_id, graph_id, op_type,
+                    ),
+                )
+                for _oid, _otype, _odir, _olabel, _st, _outd, _props, _idx, _tgt in cur.fetchall():
+                    if isinstance(_props, dict):
+                        props_dict = _props
+                    elif isinstance(_props, str) and _props:
+                        try:
+                            _parsed = _json.loads(_props)
+                            props_dict = _parsed if isinstance(_parsed, dict) else {}
+                        except Exception:  # noqa: BLE001, RUF100
+                            props_dict = {}
+                    else:
+                        props_dict = {}
+                    if is_terminal_status(
+                        _st, bool(_outd),
+                        is_closed=props_dict.get("isClosed"),
+                        stage_slot=props_dict.get("pipelineSlot"),
+                    ):
+                        continue
+                    rec = pg_candidates.setdefault(str(_oid), (_otype, _odir, _olabel, []))
+                    rec[3].append((_idx, str(_tgt)))
+            for _oid in sorted(pg_candidates):
+                _otype, _odir, _olabel, _slots = pg_candidates[_oid]
+                if _otype != op_type or _odir not in allowed_dirs:
+                    continue
+                if label is not None and _olabel != label:
+                    continue
+                if label is None and _olabel is not None:
+                    continue
+                if (
+                    len(_slots) == 2
+                    and all(k is not None for k, _ in _slots)
+                    and sorted(_slots) == [(0, str(source_id)), (1, str(target_id))]
+                ):
+                    return _oid
+
+        if getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes():
+            import json as _json
+
+            op_nodes: dict[str, dict[str, Any]] = {}
+            _create_tokens = (
+                b"OperatorAdded", b"OperatorPromoted", b"is_operator",
+                b"op_type", b"EntityMutated",
+            )
+            _mutate_tokens = (
+                b"PointRevised", b"OperatorAnnotated", b"PointRetracted",
+                b"PointSuperseded", b"PointInvalidated", b"PointsMerged",
+                b"EntityMutated", b"PointPromoted", b"PointAdded",
+            )
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                if (not any(tok in raw_b for tok in _create_tokens)
+                        and (not op_nodes or not any(tok in raw_b for tok in _mutate_tokens))):
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                etype = ev.get("type")
+                if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
+                    pt = ev.get("point")
+                    pt_dict = pt if isinstance(pt, dict) else {}
+                    pid = pt_dict.get("id") or ev.get("id")
+                    if not isinstance(pid, str):
+                        continue
+                    is_op = bool(pt_dict.get("is_operator")) or (pt_dict.get("op_type") is not None)
+                    op_meta = pt_dict.get("operator")
+                    raw_inputs = (
+                        op_meta.get("inputs")
+                        if isinstance(op_meta, dict)
+                        else pt_dict.get("inputs")
+                    )
+                    if is_op:
+                        prev = op_nodes.get(pid)
+                        if prev is None:
+                            op_nodes[pid] = {
+                                "op_type": pt_dict.get("op_type"),
+                                "label": pt_dict.get("label"),
+                                "direction": pt_dict.get("direction"),
+                                "status": pt_dict.get("status"),
+                                "outdated": pt_dict.get("outdated"),
+                                "isClosed": pt_dict.get("isClosed"),
+                                "pipelineSlot": pt_dict.get("pipelineSlot"),
+                                "inputs": [str(x) for x in raw_inputs]
+                                if isinstance(raw_inputs, (list, tuple)) else [],
+                            }
+                        else:
+                            for k in ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot"):
+                                if k in pt_dict:
+                                    prev[k] = pt_dict[k]
+                            if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
+                                prev["inputs"] = [str(x) for x in raw_inputs]
+                    elif etype == "OperatorPromoted" and pid in op_nodes:
+                        for k in ("status", "outdated", "isClosed", "pipelineSlot"):
+                            if k in pt_dict:
+                                op_nodes[pid][k] = pt_dict[k]
+                        if "status" not in pt_dict:
+                            op_nodes[pid]["status"] = "live"
+                elif etype in ("PointRevised", "OperatorAnnotated"):
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        for k in ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot"):
+                            if k in ev:
+                                op_nodes[pid][k] = ev[k]
+                elif etype == "PointRetracted":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        op_nodes[pid]["status"] = "retracted"
+                elif etype == "PointSuperseded":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        op_nodes[pid]["status"] = "superseded"
+                        op_nodes[pid]["outdated"] = True
+                elif etype == "PointInvalidated":
+                    pid = ev.get("id")
+                    if isinstance(pid, str) and pid in op_nodes:
+                        op_nodes[pid]["outdated"] = True
+                elif etype == "PointsMerged":
+                    for mid in ev.get("merge_ids") or ():
+                        if isinstance(mid, str):
+                            op_nodes.pop(mid, None)
+                elif etype == "EntityMutated":
+                    nid = ev.get("id")
+                    if isinstance(nid, str):
+                        if ev.get("op") == "delete":
+                            op_nodes.pop(nid, None)
+                        elif nid in op_nodes and isinstance(ev.get("state"), dict):
+                            for k in ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot"):
+                                if k in ev["state"]:
+                                    op_nodes[nid][k] = ev["state"][k]
+            wanted_inputs = [str(source_id), str(target_id)]
+            for pid in sorted(op_nodes):
+                st = op_nodes[pid]
+                if st.get("op_type") != op_type:
+                    continue
+                if st.get("inputs") != wanted_inputs:
+                    continue
+                if st.get("direction") not in allowed_dirs:
+                    continue
+                st_label = st.get("label")
+                if label is not None and st_label != label:
+                    continue
+                if label is None and st_label is not None:
+                    continue
+                if is_terminal_status(
+                    st.get("status"), bool(st.get("outdated")),
+                    is_closed=st.get("isClosed"),
+                    stage_slot=st.get("pipelineSlot"),
+                ):
+                    continue
+                return pid
         return None
 
     def _apply_ingest_mitigation(self, operator_id: str, mitigation: dict,
