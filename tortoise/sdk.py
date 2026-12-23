@@ -26137,7 +26137,7 @@ class TortoiseSDK:
                         _missing_norm.add(_nk)
                         _missing.append(_ref)
                     if _missing:
-                        self._fold_source_evidence(
+                        _repaired_snapshot = self._fold_source_evidence(
                             pid,
                             _present,
                             _missing,
@@ -26364,11 +26364,14 @@ class TortoiseSDK:
         # `search_keys` alias, which only ever reaches the CACHE (#8933): a
         # replay re-derives it from `content`, and the cache row this arm would
         # have read does not exist to hold it either.
-        _snapshot = (
-            dict(_repaired_snapshot) if (_cache_denial is not None and _repaired_from_record and _repaired_snapshot is not None)
-            else dict(_intended) if _cache_denial is not None
-            else self._get_point(pid)
-        )
+        if _cache_denial is not None and _repaired_from_record and _repaired_snapshot is not None:
+            _snapshot = dict(_repaired_snapshot)
+            _snapshot.pop(EVIDENCE_FOLD_KEY, None)
+            _snapshot.pop("embedding_preserved", None)
+        elif _cache_denial is not None:
+            _snapshot = dict(_intended)
+        else:
+            _snapshot = self._get_point(pid)
         if not _snapshot:
             from .exceptions import WriteNotLandedError
             raise WriteNotLandedError(pid, getattr(proj, "graph_name", None),

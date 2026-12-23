@@ -2068,75 +2068,104 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         assert {"session:alpha", "session:beta"}.issubset(src_urls)
         assert "session:beta" in b_log.read_text()
 
-        # R23-1: Keyed retry while graph storage remains capped folds new evidence into the record
-        # without touching the graph, emits one item_written total, and repairs both edges later.
+        # R23-1 + R24-1: Keyed retries while graph storage remains capped fold new evidence into the record
+        # without touching the graph, return the latest committed extractedFromAll without journal-only flags
+        # (including on subsequent no-op retries), emit one item_written total, and repair all edges later.
         b_events.clear()
         with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
-            cap1 = b_sdk._ingest(
-                {"points": [{"kind": "statement", "key": "claim-r23-cap", "content": "Capped claim", "extractedFrom": "session:cap-alpha"}]},
-                granularity="granular",
-            )
-            cap2 = b_sdk._ingest(
-                {"points": [{"kind": "statement", "key": "claim-r23-cap", "content": "Capped claim", "extractedFrom": "session:cap-beta"}]},
-                granularity="granular",
-            )
-            assert cap1["ids"]["points"] == cap2["ids"]["points"]
-            assert cap2["created"]["points"] == 0
-            assert cap2["deduped"]["points"] == 1
+            with ep.bind_ep_point_writer("Capped claim", "s1"):
+                cap1 = b_sdk.create_entity(
+                    "point", "Capped claim", key="claim-r23-cap", dedup=True, extractedFrom="session:cap-alpha",
+                )
+            with ep.bind_ep_point_writer("Capped claim", "s1"):
+                cap2 = b_sdk.create_entity(
+                    "point", "Capped claim", key="claim-r23-cap", dedup=True, extractedFrom="session:cap-beta",
+                )
+            with ep.bind_ep_point_writer("Capped claim", "s1"):
+                cap3_capped = b_sdk.create_entity(
+                    "point", "Capped claim", key="claim-r23-cap", dedup=True, extractedFrom="session:cap-gamma",
+                )
+            with ep.bind_ep_point_writer("Capped claim", "s1"):
+                cap_noop = b_sdk.create_entity(
+                    "point", "Capped claim", key="claim-r23-cap", dedup=True, extractedFrom="session:cap-beta",
+                )
+            cap_id = cap1["node"]["id"]
+            assert cap2["node"]["id"] == cap_id and cap3_capped["node"]["id"] == cap_id and cap_noop["node"]["id"] == cap_id
+            assert cap2["node"].get("extractedFromAll") == ["session:cap-alpha", "session:cap-beta"]
+            assert cap3_capped["node"].get("extractedFromAll") == [
+                "session:cap-alpha", "session:cap-beta", "session:cap-gamma",
+            ]
+            assert cap_noop["node"].get("extractedFromAll") == [
+                "session:cap-alpha", "session:cap-beta", "session:cap-gamma",
+            ]
+            for resp in (cap1, cap2, cap3_capped, cap_noop):
+                assert "evidence_fold" not in resp["node"]
+                assert "embedding_preserved" not in resp["node"]
             assert orig_bg.query(
                 "MATCH (n:Point {id: $id}) RETURN n.id",
-                params={"id": cap1["ids"]["points"][0]},
+                params={"id": cap_id},
             ).result_set == []
-            assert "session:cap-beta" in b_log.read_text()
-        cap3 = b_sdk._ingest(
+            log_text = b_log.read_text()
+            assert "session:cap-beta" in log_text and "session:cap-gamma" in log_text
+        cap_repaired = b_sdk._ingest(
             {"points": [{"kind": "statement", "key": "claim-r23-cap", "content": "Capped claim"}]},
             granularity="granular",
         )
-        assert cap3["ids"]["points"] == cap1["ids"]["points"]
-        assert cap3["created"]["points"] == 0
-        assert cap3["deduped"]["points"] == 1
-        assert [e["item_id"] for e in b_events if e["event"] == "item_written"] == cap1["ids"]["points"]
+        assert cap_repaired["ids"]["points"] == [cap_id]
+        assert cap_repaired["created"]["points"] == 0
+        assert cap_repaired["deduped"]["points"] == 1
+        assert [e["item_id"] for e in b_events if e["event"] == "item_written"] == [cap_id]
         cap_urls = {
             r[0] for r in orig_bg.query(
                 "MATCH (n:Point {id: $id})-[:extractedFrom]->(s:Source) RETURN s.url",
-                params={"id": cap1["ids"]["points"][0]},
+                params={"id": cap_id},
             ).result_set
         }
-        assert {"session:cap-alpha", "session:cap-beta"}.issubset(cap_urls)
+        assert {"session:cap-alpha", "session:cap-beta", "session:cap-gamma"}.issubset(cap_urls)
+    finally:
+        b_sdk.close()
 
-        # R23-2: Failed tag projection before CREATE marks skipped write so retry dedups cleanly
-        # with one journaled ID and one item_written notification.
-        b_sdk._ensure_type_schemes_seeded()
-        b_events.clear()
-        orig_upsert_concept = b_proj._upsert_concept
-        monkeypatch.setattr(b_proj, "_upsert_concept", Mock(side_effect=RuntimeError("SKOS unavailable")))
+    # R23-2 + R24-2: Fresh isolated SDK/journal — failed tag projection before CREATE marks skipped write
+    # (starting from unmarked False) so retry dedups cleanly with one journaled ID and one item_written.
+    tag_dir = tmp_path / "r23_skos_fresh"
+    tag_dir.mkdir()
+    tag_log = tag_dir / "tag.jsonl"
+    tag_sdk = http.TortoiseSDK(db_path=str(tag_dir / "tag.db"), event_log_path=str(tag_log))
+    try:
+        tag_proj = tag_sdk._get_proj()
+        tag_sdk._ensure_type_schemes_seeded()
+        assert tag_sdk._has_unprojected_jsonl_writes() is False
+        tag_events: list[dict] = []
+        ep.set_ep_write_hook(lambda e: (tag_events.append(e), {"action": "allow", "scope_id": "s1"})[1])
+        orig_upsert_concept = tag_proj._upsert_concept
+        monkeypatch.setattr(tag_proj, "_upsert_concept", Mock(side_effect=RuntimeError("SKOS unavailable")))
         with pytest.raises(RuntimeError, match="SKOS unavailable"):
-            b_sdk._ingest(
+            tag_sdk._ingest(
                 {"points": [{"kind": "statement", "key": "retry-tag-r23", "content": "Tagged retry claim", "tags": ["fresh-tag-r23"]}]},
             )
-        tag_first_ids = [e["item_id"] for e in b_events if e["event"] == "item_written"]
+        tag_first_ids = [e["item_id"] for e in tag_events if e["event"] == "item_written"]
         assert len(tag_first_ids) == 1
-        assert b_sdk._has_unprojected_jsonl_writes() is True
+        assert tag_sdk._has_unprojected_jsonl_writes() is True
 
-        monkeypatch.setattr(b_proj, "_upsert_concept", orig_upsert_concept)
-        b_events.clear()
-        tag_retry = b_sdk._ingest(
+        monkeypatch.setattr(tag_proj, "_upsert_concept", orig_upsert_concept)
+        tag_events.clear()
+        tag_retry = tag_sdk._ingest(
             {"points": [{"kind": "statement", "key": "retry-tag-r23", "content": "Tagged retry claim", "tags": ["fresh-tag-r23"]}]},
             granularity="granular",
         )
         assert tag_retry["created"]["points"] == 0
         assert tag_retry["deduped"]["points"] == 1
         assert tag_retry["ids"]["points"] == tag_first_ids
-        assert [e for e in b_events if e["event"] == "item_written"] == []
+        assert [e for e in tag_events if e["event"] == "item_written"] == []
         journal_tag_ids = {
             json.loads(line)["point"]["id"]
-            for line in b_log.read_text().splitlines()
+            for line in tag_log.read_text().splitlines()
             if line.strip() and json.loads(line).get("type") == "PointAdded"
             and json.loads(line).get("point", {}).get("key") == "retry-tag-r23"
         }
         assert journal_tag_ids == set(tag_first_ids)
     finally:
-        b_sdk.close()
+        tag_sdk.close()
 
     # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
     t_dir = tmp_path / "r19_toctou"
