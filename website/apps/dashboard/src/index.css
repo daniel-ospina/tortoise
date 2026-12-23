@@ -61,7 +61,13 @@ header nav button.active { color: var(--accent); background: rgba(6,182,212,0.1)
   header.dash-header { display: grid; grid-template-areas: "logo cluster" "nav nav"; align-items: center; row-gap: 8px; padding: 10px 0; margin-bottom: 18px; }
   header.dash-header .logo { grid-area: logo; }
   header.dash-header .header-cluster { grid-area: cluster; justify-self: end; margin-left: 0; max-width: 70vw; }
-  header.dash-header nav { grid-area: nav; flex: none; min-width: 0; width: 100%; }
+  /* #17143: the nav scrolls horizontally on narrow viewports — fade its right
+     edge so a clipped item reads as scrollable rather than cut off. */
+  header.dash-header nav {
+    grid-area: nav; flex: none; min-width: 0; width: 100%;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  }
   header.dash-header nav button { padding: 5px 9px; font-size: 13px; }
   /* #2332 (review P1): the tier-badge pills (Upgrade / Manage subscription /
      flagged / Team tier) are direct header children after the cluster —
@@ -1610,8 +1616,18 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
      exist when the cap was chosen. Let the cluster own its row and give the
      Organization NAME a smaller cap (it already ellipsizes, so nothing is lost
      but characters). */
-  header.dash-header { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; }
-  header.dash-header .header-cluster { max-width: 100%; min-width: 0; gap: 8px; }
+  /* #17143: keep the header to two rows — logo + cluster, then nav + tier
+     badge — instead of letting Upgrade wrap onto a third row. */
+  header.dash-header {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "logo cluster cluster" "nav nav badge";
+    column-gap: 10px;
+  }
+  header.dash-header .logo { grid-area: logo; }
+  header.dash-header .header-cluster { grid-area: cluster; max-width: 100%; min-width: 0; gap: 8px; }
+  header.dash-header nav { grid-area: nav; width: 100%; }
+  header.dash-header > .tier-badge { grid-column: 3; grid-row: 2; justify-self: end; }
+  header.dash-header > .tier-badge + .tier-badge { grid-column: 1 / -1; grid-row: 3; justify-self: start; }
   .header-cluster .account-name { max-width: 72px; }
 }
 /* #16381: at or below 380px (including 320px narrow mobile), .logo + gap +
@@ -1622,11 +1638,13 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
    overflowing, while preserving the <=920px (#2332) and 390px (#14686) layout. */
 @media (max-width: 380px) {
   header.dash-header {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: "logo" "cluster" "nav";
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "logo logo" "cluster cluster" "nav badge";
     row-gap: 8px;
   }
+  header.dash-header .logo { grid-area: logo; }
   header.dash-header .header-cluster {
+    grid-area: cluster;
     justify-self: end;
     justify-content: flex-end;
     flex-wrap: wrap;
@@ -1635,6 +1653,9 @@ tr.graph-delete-arm td { background: rgba(248, 113, 113, 0.06); }
     max-width: 100%;
     gap: 6px 8px;
   }
+  header.dash-header nav { grid-area: nav; width: 100%; }
+  header.dash-header > .tier-badge { grid-column: 2; grid-row: 3; justify-self: end; }
+  header.dash-header > .tier-badge + .tier-badge { grid-column: 1 / -1; grid-row: 4; justify-self: start; }
 }
 .notif-panel-head h2 { font-size: 13px; margin: 0; font-weight: 600; }
 .notif-panel-head {

@@ -41,52 +41,82 @@ function displayConceptLabel(label) {
 }
 
 const GRID_CARD_W = 160
-const GRID_CARD_H = 74
+const GRID_CARD_H = 82
 const GRID_GAP = 14
 const GRID_PAD = 24
+const NARROW_LAYOUT_WIDTH = 640
+const GRID_NARROW_CARD_W = 144
+const GRID_NARROW_GAP = 10
+const GRID_NARROW_PAD = 12
+const NARROW_MIN_INITIAL_ZOOM = 0.8
 
 // The unpopulated reference map has no edges, so the generic blueprint layout
 // packs its cards into a tall 4-column tower and the canvas clamps to 35% zoom
 // (clipped). Pick the column count that best fits the 1280×800 canvas room
-// instead, keeping every card legible in a horizontal grid.
-function layoutCompactBlueprintGrid(kinds) {
+// instead, keeping every card legible in a horizontal grid. On narrow viewports
+// two columns fit the phone width at a readable zoom and top-align naturally.
+function layoutCompactBlueprintGrid(kinds, containerWidth = 1180) {
   const n = kinds.length
-  let bestCols = Math.min(4, n)
-  let bestScore = Infinity
-  for (let cols = 4; cols <= Math.min(12, n); cols += 1) {
-    const rows = Math.ceil(n / cols)
-    const width = cols * GRID_CARD_W + (cols - 1) * GRID_GAP + GRID_PAD * 2
-    const height = rows * GRID_CARD_H + (rows - 1) * GRID_GAP + GRID_PAD * 2
-    const score = Math.max(width / 1180, height / 456)
-    if (score < bestScore) {
-      bestScore = score
-      bestCols = cols
+  const narrow = Number(containerWidth) <= NARROW_LAYOUT_WIDTH
+  const cardW = narrow ? GRID_NARROW_CARD_W : GRID_CARD_W
+  const gap = narrow ? GRID_NARROW_GAP : GRID_GAP
+  const pad = narrow ? GRID_NARROW_PAD : GRID_PAD
+  let bestCols = Math.min(narrow ? 2 : 4, n)
+  if (!narrow) {
+    let bestScore = Infinity
+    for (let cols = 4; cols <= Math.min(12, n); cols += 1) {
+      const rows = Math.ceil(n / cols)
+      const width = cols * cardW + (cols - 1) * gap + pad * 2
+      const height = rows * GRID_CARD_H + (rows - 1) * gap + pad * 2
+      const score = Math.max(width / 1180, height / 456)
+      if (score < bestScore) {
+        bestScore = score
+        bestCols = cols
+      }
     }
   }
+  bestCols = Math.max(1, bestCols)
   const rows = Math.ceil(n / bestCols)
-  const width = bestCols * GRID_CARD_W + (bestCols - 1) * GRID_GAP + GRID_PAD * 2
-  const height = rows * GRID_CARD_H + (rows - 1) * GRID_GAP + GRID_PAD * 2
+  const width = bestCols * cardW + (bestCols - 1) * gap + pad * 2
+  const height = rows * GRID_CARD_H + (rows - 1) * gap + pad * 2
   const nodes = kinds.map((k, i) => {
     const col = i % bestCols
     const row = Math.floor(i / bestCols)
-    const x = GRID_PAD + col * (GRID_CARD_W + GRID_GAP)
-    const y = GRID_PAD + row * (GRID_CARD_H + GRID_GAP)
+    const x = pad + col * (cardW + gap)
+    const y = pad + row * (GRID_CARD_H + gap)
     return {
       ...k,
       id: k.canonical_kind,
       title: k.kind_label || k.canonical_kind,
       isModelKind: true,
       compact: true,
-      w: GRID_CARD_W,
+      w: cardW,
       h: GRID_CARD_H,
       x,
       y,
-      cx: x + GRID_CARD_W / 2,
+      cx: x + cardW / 2,
       bottom: y + GRID_CARD_H,
       tier: row,
     }
   })
   return { nodes, stubs: [], mitigations: [], edges: [], width, height, focalIds: nodes.map((n) => n.id) }
+}
+
+function readViewportWidth() {
+  if (typeof window === 'undefined') return 1180
+  const width = Number(window.innerWidth)
+  return Number.isFinite(width) && width > 0 ? width : 1180
+}
+
+function useViewportWidth() {
+  const [width, setWidth] = useState(readViewportWidth)
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const onResize = () => setWidth(readViewportWidth())
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+  return width
 }
 
 function formatStructuredEntries(values) {
@@ -152,6 +182,8 @@ export function BusinessModelMap({
   const [confirmRetractId, setConfirmRetractId] = useState(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
+  const viewportWidth = useViewportWidth()
+  const narrowCompactBlueprint = viewType === 'blueprint' && viewportWidth <= NARROW_LAYOUT_WIDTH
 
   const focalEntityId = neighborhood?.entity?.id || null
   const activeKindSlug = instancesPayload?.kind?.canonical_kind || null
@@ -231,7 +263,7 @@ export function BusinessModelMap({
         visibleKinds.every((k) => k?.is_empty || Number(k?.count || 0) === 0))
       && blueprintEdges.length === 0
     if (isUnpopulatedReference && visibleKinds.length > 8 && visibleKinds.every((k) => k?.canonical_kind)) {
-      return layoutCompactBlueprintGrid(visibleKinds)
+      return layoutCompactBlueprintGrid(visibleKinds, viewportWidth)
     }
     return layoutModelBlueprint({
       kinds: visibleKinds,
@@ -249,6 +281,7 @@ export function BusinessModelMap({
     blueprint?.edges,
     blueprint?.total_entities,
     showFeedback,
+    viewportWidth,
   ])
 
   const layoutNodes = useMemo(() => layout?.nodes || [], [layout?.nodes])
@@ -1062,12 +1095,12 @@ export function BusinessModelMap({
       <div className={`sm-workspace ${inspectorOpen ? 'has-inspector' : ''}`}>
         <SpatialCanvas
           layout={layout}
-          focalKey={`${viewType}:${activeKindSlug || focalEntityId || 'blueprint'}:${familyFilter}:${showFeedback ? 1 : 0}:${includeEmpty ? 1 : 0}:${layoutNodes.length}`}
+          focalKey={`${viewType}:${activeKindSlug || focalEntityId || 'blueprint'}:${familyFilter}:${showFeedback ? 1 : 0}:${includeEmpty ? 1 : 0}:${layoutNodes.length}:${narrowCompactBlueprint ? 'narrow' : 'wide'}`}
           focusLineage={focusLineage}
           selectedEdgeId={inspectedEdge?.id || inspectedEdge?._key || null}
           pickMode={pickMode}
           canWrite={canWrite && viewType !== 'blueprint'}
-          minInitialZoom={viewType === 'blueprint' ? 0.35 : undefined}
+          minInitialZoom={viewType === 'blueprint' ? (narrowCompactBlueprint ? NARROW_MIN_INITIAL_ZOOM : 0.35) : undefined}
           onSelectEdge={handleEdgeSelect}
           onMitigateEdge={viewType !== 'blueprint' ? onMitigateEdge : null}
           onBackgroundClick={() => {
