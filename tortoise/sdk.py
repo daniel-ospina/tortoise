@@ -20493,7 +20493,7 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
             from . import record_serve
 
-            with self._open_pg_record() as conn:
+            with self._scoped_pg_record(org_id) as (conn, cur):
                 for nid in sorted(want or ()):
                     for label in labels:
                         props = record_serve.read_node(
@@ -20508,15 +20508,14 @@ class TortoiseSDK:
                             _url_keys = list(dict.fromkeys(
                                 k for k in (nid, normalize_source_url(nid))
                                 if isinstance(k, str) and k))
-                            with conn.cursor() as cur:
-                                cur.execute(
-                                    "SELECT node_key FROM public.source "
-                                    "WHERE org_id = %s AND graph_id = %s "
-                                    "AND (url = ANY(%s) "
-                                    "OR canonical_url = ANY(%s)) LIMIT 1",
-                                    (org_id, graph_id, _url_keys, _url_keys),
-                                )
-                                _srow = cur.fetchone()
+                            cur.execute(
+                                "SELECT node_key FROM public.source "
+                                "WHERE org_id = %s AND graph_id = %s "
+                                "AND (url = ANY(%s) "
+                                "OR canonical_url = ANY(%s)) LIMIT 1",
+                                (org_id, graph_id, _url_keys, _url_keys),
+                            )
+                            _srow = cur.fetchone()
                             if _srow and _srow[0]:
                                 props = record_serve.read_node(
                                     conn,
@@ -21013,7 +21012,7 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            with self._open_pg_record() as conn, conn.cursor() as cur:
+            with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
                     "SELECT 1 FROM public.relation "
                     "WHERE org_id = %s AND graph_id = %s "
@@ -22475,7 +22474,7 @@ class TortoiseSDK:
 
         rows: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
         bare: list[tuple[str, str, str]] = []
-        with self._open_pg_record() as conn, conn.cursor() as cur:
+        with self._scoped_pg_record(org_id) as (_conn, cur):
             cur.execute(
                 "SELECT DISTINCT r_all.src_key, p.op_type, p.direction, "
                 "p.status, p.outdated, p.props, r_all.tgt_key, r_all.idx "
@@ -22746,7 +22745,7 @@ class TortoiseSDK:
     ) -> bool:
         """Postgres truth-store bounded ``ownedBy`` reachability check (#16385)."""
         org_id, graph_id = pg_scope
-        with self._open_pg_record() as conn, conn.cursor() as cur:
+        with self._scoped_pg_record(org_id) as (_conn, cur):
             cur.execute(
                 "WITH RECURSIVE walk(node_key, depth, path) AS ("
                 "    SELECT r.tgt_key, 1, ARRAY[r.src_key, r.tgt_key] "
@@ -23201,7 +23200,7 @@ class TortoiseSDK:
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            with self._open_pg_record() as conn, conn.cursor() as cur:
+            with self._scoped_pg_record(org_id) as (_conn, cur):
                 if label == "Subject":
                     cur.execute(
                         "SELECT node_key, name, props FROM public.subject "

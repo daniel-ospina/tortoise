@@ -397,22 +397,21 @@ def test_lookup_entity_ids_by_name_in_record_targets_single_table():
                 ("obj-dead", "Acme Corp", {"status": "archived"}),
             ]
 
-    class _FakeConn:
-        def __enter__(self):
-            return self
+    scoped_orgs: list[str] = []
+    cur = _FakeCur()
 
-        def __exit__(self, *a):
-            return False
-
-        def cursor(self):
-            return _FakeCur()
+    @contextlib.contextmanager
+    def _fake_scoped(org_id):
+        scoped_orgs.append(org_id)
+        yield object(), cur
 
     sdk = object.__new__(TortoiseSDK)
     sdk._pg_record_scope = lambda: ("org-1", "g-1")
-    sdk._open_pg_record = lambda: contextlib.nullcontext(_FakeConn())
+    sdk._scoped_pg_record = _fake_scoped
 
     obj_ids = sdk._lookup_entity_ids_by_name_in_record("Object", "Acme Corp")
     assert obj_ids == ["obj-live"]
+    assert scoped_orgs == ["org-1"]
     assert len(executed) == 1
     obj_sql, obj_params = executed[0]
     assert "FROM public.object" in obj_sql
@@ -422,7 +421,9 @@ def test_lookup_entity_ids_by_name_in_record_targets_single_table():
     assert obj_params[0:2] == ("org-1", "g-1")
 
     executed.clear()
+    scoped_orgs.clear()
     sdk._lookup_entity_ids_by_name_in_record("Subject", "Alice")
+    assert scoped_orgs == ["org-1"]
     assert len(executed) == 1
     sub_sql, _ = executed[0]
     assert "FROM public.subject" in sub_sql

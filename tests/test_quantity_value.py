@@ -2156,6 +2156,7 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     # Mocked Postgres record scope: consulted even with no unprojected writes,
     # and a shared id resolves ALL labels (no early break) so update_knowledge
     # sees both the Point quantity and the measurement Event.
+    from tortoise import record_projection as rp
     from tortoise import record_serve
     from tortoise.source_identity import normalize_source_url
 
@@ -2183,7 +2184,8 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
     }
 
     class _FakeCursor:
-        def __init__(self):
+        def __init__(self, conn_ref):
+            self._conn = conn_ref
             self._sql = ""
             self._params = ()
             self._row = None
@@ -2198,7 +2200,16 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             self._sql = sql
             self._params = tuple(params or ())
             self._row = None
+            if sql == rp.TENANT_GUC_SQL:
+                self._conn.tenant_org_id = self._params[0] if self._params else None
+                return None
+            if sql == rp.TENANT_SCOPE_SQL:
+                self._row = (self._conn.tenant_org_id, False)
+                return None
             if "FROM public.source" not in sql:
+                return None
+            # RLS: an unscoped read of public.source returns ZERO rows.
+            if self._conn.tenant_org_id != "team-pg":
                 return None
             assert self._params[:2] == ("team-pg", "graph-pg"), self._params
             import re
@@ -2215,8 +2226,11 @@ def test_cache_fold_denial_value_guards_and_truth_store_fallback(q_env, tmp_path
             return self._row
 
     class _FakeConn:
+        def __init__(self):
+            self.tenant_org_id = None
+
         def cursor(self):
-            return _FakeCursor()
+            return _FakeCursor(self)
 
     @contextlib.contextmanager
     def _fake_open_record():
