@@ -47285,6 +47285,48 @@ class TortoiseSDK:
             existing_explicit_ids = {
                 r[0] for r in id_rows if r and isinstance(r[0], str)
             }
+        n_gen_slots = sum(1 for p in parsed_points if p["explicit_id"] is None)
+        known_taken_ids: set[str] = (
+            set(all_bundle_explicit_ids) | existing_explicit_ids
+        )
+        verified_gen_ids: list[str] = []
+        if n_gen_slots > 0:
+            for _round in range(128):
+                need = n_gen_slots - len(verified_gen_ids)
+                if need <= 0:
+                    break
+                cands: list[str] = []
+                cand_set: set[str] = set()
+                attempts = 0
+                max_attempts = max(64, need * 16)
+                while len(cands) < need and attempts < max_attempts:
+                    attempts += 1
+                    cid_cand = ulid()
+                    if cid_cand in known_taken_ids or cid_cand in cand_set:
+                        continue
+                    cands.append(cid_cand)
+                    cand_set.add(cid_cand)
+                if not cands:
+                    raise RuntimeError(
+                        "ingest: unable to allocate collision-free generated Point IDs"
+                    )
+                taken_rows = proj.g.ro_query(
+                    "MATCH (n:Point) WHERE n.id IN $ids RETURN DISTINCT n.id",
+                    params={"ids": cands},
+                ).result_set
+                taken_now = {
+                    r[0] for r in taken_rows if r and isinstance(r[0], str)
+                }
+                known_taken_ids.update(taken_now)
+                for cid_cand in cands:
+                    if cid_cand not in taken_now:
+                        verified_gen_ids.append(cid_cand)
+                        known_taken_ids.add(cid_cand)
+            if len(verified_gen_ids) < n_gen_slots:
+                raise RuntimeError(
+                    "ingest: unable to allocate collision-free generated Point IDs"
+                )
+        gen_cursor = 0
 
         primary_point_by_id: dict[str, tuple[int, str | None]] = {}
         terminal_point_ids: set[str] = set()
@@ -47458,7 +47500,7 @@ class TortoiseSDK:
                 raw_content if isinstance(raw_content, str) else None,
                 str(raw_status or "").strip().lower(),
                 aliases_list,
-                (0, str(raw_updated_at or "")),
+                (2, "") if raw_updated_at is None else (0, str(raw_updated_at)),
                 cand_id,
                 bool(raw_outdated),
             ]
@@ -47701,14 +47743,8 @@ class TortoiseSDK:
                     tokens_by_id.setdefault(explicit_id, []).append(token)
                     cand_id = explicit_id
                 else:
-                    mint_pid = ulid()
-                    while (
-                        mint_pid in all_bundle_explicit_ids
-                        or mint_pid in existing_explicit_ids
-                        or mint_pid in reserved_generated_ids
-                        or mint_pid in tokens_by_id
-                    ):
-                        mint_pid = ulid()
+                    mint_pid = verified_gen_ids[gen_cursor]
+                    gen_cursor += 1
                     reserved_generated_ids.add(mint_pid)
                     if _reserved_point_ids is not None:
                         _reserved_point_ids[idx] = mint_pid
@@ -47745,16 +47781,43 @@ class TortoiseSDK:
                 "deprecated",
                 "archived",
                 "retracted",
+                "outdated",
+            })
+            _entity_survivor_terminal_statuses = frozenset({
+                "superseded",
+                "deprecated",
+                "archived",
+                "retracted",
             })
 
-            def _is_entity_terminal(raw_st: Any, raw_outd: Any) -> bool:
-                if raw_outd:
+            def _is_entity_terminal(
+                raw_st: Any,
+                raw_outd: Any,
+                raw_is_closed: Any = None,
+                raw_pipeline_slot: Any = None,
+            ) -> bool:
+                if raw_outd is not None and raw_outd is not False:
+                    return True
+                if raw_is_closed is not None and raw_is_closed is not False:
+                    return True
+                if raw_pipeline_slot == "terminal":
                     return True
                 if not isinstance(raw_st, str):
                     return False
                 st_norm = raw_st.strip().lower()
                 st_norm = _LIFECYCLE_STATUS_SYNONYMS.get(st_norm, st_norm)
                 return st_norm in _entity_terminal_statuses
+
+            def _is_survivor_terminal(
+                raw_st: Any,
+                raw_is_closed: Any,
+                raw_pipeline_slot: Any,
+            ) -> bool:
+                if raw_is_closed is not None and raw_is_closed is not False:
+                    return True
+                if raw_pipeline_slot == "terminal":
+                    return True
+                return raw_st in _entity_survivor_terminal_statuses
 
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
@@ -47778,14 +47841,15 @@ class TortoiseSDK:
                     continue
                 relayed = _door_relayed_props(etype, props)
                 folded = normalize_entity_name(name)
-                raw_ecanon = relayed.get("canonical_name")
-                explicit_canon = (
-                    raw_ecanon
-                    if isinstance(raw_ecanon, str) and raw_ecanon
-                    else None
-                )
+                has_explicit_canon = "canonical_name" in relayed
+                write_cn = relayed["canonical_name"] if has_explicit_canon else folded
                 incoming_aliases = relayed.get("aliases")
-                is_terminal_mint = _is_entity_terminal(relayed.get("status"), False)
+                is_terminal_mint = _is_entity_terminal(
+                    relayed.get("status"),
+                    relayed.get("outdated"),
+                    relayed.get("isClosed"),
+                    relayed.get("pipelineSlot"),
+                )
                 sp_set = spellings_by_label.setdefault(ent_label, set())
                 sp_set.add(name)
                 if folded:
@@ -47797,7 +47861,7 @@ class TortoiseSDK:
                     "label": ent_label,
                     "name": name,
                     "folded": folded,
-                    "explicit_canon": explicit_canon,
+                    "write_cn": write_cn,
                     "incoming_aliases": incoming_aliases,
                     "is_terminal_mint": is_terminal_mint,
                 })
@@ -47810,11 +47874,16 @@ class TortoiseSDK:
                 "Object": {},
                 "Subject": {},
             }
-            ent_by_alias: dict[str, dict[str, set[tuple[str, str]]]] = {
+            ent_own_by_alias: dict[str, dict[str, set[tuple[str, str]]]] = {
                 "Object": {},
                 "Subject": {},
             }
-            ent_aliases: dict[tuple[str, str], list[str]] = {}
+            ent_carrier_by_alias: dict[str, dict[str, set[tuple[str, str]]]] = {
+                "Object": {},
+                "Subject": {},
+            }
+            ent_canon_value: dict[tuple[str, str], Any] = {}
+            ent_aliases: dict[tuple[str, str], Any] = {}
             ent_token_resolved: dict[tuple[str, str], tuple[str, str]] = {}
 
             for ent_label in ("Object", "Subject"):
@@ -47828,8 +47897,10 @@ class TortoiseSDK:
                         "WHERE (n.name IN $spellings "
                         "       OR n.canonical_name IN $spellings "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
-                        "  AND (n.status IS NULL OR NOT toLower(trim(toString(n.status))) IN ['superseded', 'deprecated', 'archived', 'retracted']) "
-                        "  AND (n.outdated IS NULL OR n.outdated = false) "
+                        "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
+                        "  AND coalesce(n.outdated, false) = false "
+                        "  AND coalesce(n.isClosed, false) = false "
+                        "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from",
                         params={"spellings": sp_list, "folded": fd_list},
                     ).result_set
@@ -47839,118 +47910,163 @@ class TortoiseSDK:
                         "WHERE (n.name IN $spellings "
                         "       OR n.canonical_name IN $spellings "
                         "       OR (typeof(n.aliases) = 'List' AND any(a IN n.aliases WHERE a IN $folded))) "
-                        "  AND (n.status IS NULL OR NOT toLower(trim(toString(n.status))) IN ['superseded', 'deprecated', 'archived', 'retracted']) "
-                        "  AND (n.outdated IS NULL OR n.outdated = false) "
+                        "  AND (n.status IS NULL OR (n.status <> 'archived' AND n.status <> 'deprecated' AND n.status <> 'outdated' AND n.status <> 'retracted' AND n.status <> 'superseded')) "
+                        "  AND coalesce(n.outdated, false) = false "
+                        "  AND coalesce(n.isClosed, false) = false "
+                        "  AND coalesce(n.pipelineSlot, '') <> 'terminal' "
                         "RETURN ID(n), n.id, n.name, n.canonical_name, n.aliases, n.resolved_from",
                         params={"spellings": sp_list, "folded": fd_list},
                     ).result_set
 
-                hop_nodes: dict[str, tuple[str | None, Any, Any, Any, Any, Any]] = {}
+                hop_nodes: dict[
+                    str, tuple[str | None, Any, Any, Any, Any, Any, Any, Any]
+                ] = {}
+                fetched_hop_ids: set[str] = set()
                 frontier = sorted({
                     str(r[5])
                     for r in raw_ent_rows
                     if isinstance(r[1], str)
                     and r[1]
-                    and isinstance(r[5], str)
                     and r[5]
-                    and r[5] != r[1]
+                    and str(r[5]) != r[1]
                 })
-                for _ in range(16):
-                    unfetched = [fid for fid in frontier if fid not in hop_nodes]
+                while frontier:
+                    unfetched = sorted({
+                        fid for fid in frontier if fid not in fetched_hop_ids
+                    })
                     if not unfetched:
                         break
+                    fetched_hop_ids.update(unfetched)
                     if ent_label == "Object":
                         hrows = proj.g.ro_query(
                             "MATCH (n:Object) WHERE n.id IN $ids "
                             "RETURN n.id, n.resolved_from, n.status, n.outdated, "
-                            "n.name, n.canonical_name, n.aliases",
+                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases",
                             params={"ids": unfetched},
                         ).result_set
                     else:
                         hrows = proj.g.ro_query(
                             "MATCH (n:Subject) WHERE n.id IN $ids "
                             "RETURN n.id, n.resolved_from, n.status, n.outdated, "
-                            "n.name, n.canonical_name, n.aliases",
+                            "n.isClosed, n.pipelineSlot, n.name, n.canonical_name, n.aliases",
                             params={"ids": unfetched},
                         ).result_set
                     next_frontier: list[str] = []
-                    for hid, href, hst, hout, hname, hcanon, haliases in hrows:
+                    for (
+                        hid,
+                        href,
+                        hst,
+                        hout,
+                        his_closed,
+                        hslot,
+                        hname,
+                        hcanon,
+                        haliases,
+                    ) in hrows:
                         if not (isinstance(hid, str) and hid):
                             continue
-                        nxt = href if isinstance(href, str) and href else None
-                        hop_nodes[hid] = (nxt, hst, hout, hname, hcanon, haliases)
-                        if nxt and nxt != hid and nxt not in hop_nodes:
+                        nxt = str(href) if href else None
+                        hop_nodes[hid] = (
+                            nxt,
+                            hst,
+                            hout,
+                            his_closed,
+                            hslot,
+                            hname,
+                            hcanon,
+                            haliases,
+                        )
+                        if nxt and nxt not in fetched_hop_ids:
                             next_frontier.append(nxt)
                     frontier = next_frontier
 
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
-                by_alias = ent_by_alias[ent_label]
+                own_by_alias = ent_own_by_alias[ent_label]
+                carrier_by_alias = ent_carrier_by_alias[ent_label]
 
                 for internal_nid, cid, cname, ccanon, caliases, cref in raw_ent_rows:
                     if cid is None:
                         tok = ("idless", f"{ent_label}:{int(internal_nid)}")
                         ent_token_resolved[tok] = tok
+                        ent_canon_value[tok] = ccanon
+                        ent_aliases[tok] = (
+                            list(caliases)
+                            if isinstance(caliases, (list, tuple))
+                            else caliases
+                        )
+                        if isinstance(cname, str) and cname:
+                            by_name.setdefault(cname, set()).add(tok)
+                        if isinstance(ccanon, str) and ccanon:
+                            by_canon.setdefault(ccanon, set()).add(tok)
+                        if isinstance(caliases, (list, tuple)):
+                            for _a in caliases:
+                                if isinstance(_a, str):
+                                    own_by_alias.setdefault(_a, set()).add(tok)
                     elif isinstance(cid, str) and cid:
                         survivor_id = cid
-                        if isinstance(cref, str) and cref and cref != cid:
-                            cur = cref
+                        if cref and str(cref) != cid:
+                            cur = cid
                             seen_hops: set[str] = {cid}
-                            dropped = False
-                            for _ in range(16):
-                                if cur in seen_hops:
-                                    break
+                            nxt_hop: str | None = str(cref)
+                            while nxt_hop and nxt_hop not in seen_hops:
+                                cur = nxt_hop
                                 seen_hops.add(cur)
                                 info = hop_nodes.get(cur)
                                 if info is None:
-                                    dropped = True
                                     break
-                                nxt, hst, hout, _hn, _hc, _ha = info
-                                if nxt and nxt != cur and nxt not in seen_hops:
-                                    cur = nxt
-                                    continue
-                                if _is_entity_terminal(hst, hout):
-                                    dropped = True
-                                else:
-                                    survivor_id = cur
-                                break
-                            if dropped:
+                                nxt_hop = info[0]
+                            info = hop_nodes.get(cur)
+                            if info is None:
                                 continue
+                            _nxt, hst, _hout, his_closed, hslot, _hn, _hc, _ha = info
+                            if _is_survivor_terminal(hst, his_closed, hslot):
+                                continue
+                            survivor_id = cur
                         tok = ("id", survivor_id)
                         ent_token_resolved[tok] = tok
-                        if survivor_id != cid and survivor_id in hop_nodes:
-                            _n, _hs, _ho, s_name, s_canon, s_aliases = hop_nodes[survivor_id]
+                        if survivor_id != cid:
+                            _n, _hs, _ho, _hcl, _hsl, s_name, s_canon, s_aliases = (
+                                hop_nodes[survivor_id]
+                            )
+                            ent_canon_value.setdefault(tok, s_canon)
                             if isinstance(s_name, str) and s_name:
                                 by_name.setdefault(s_name, set()).add(tok)
                             if isinstance(s_canon, str) and s_canon:
                                 by_canon.setdefault(s_canon, set()).add(tok)
-                            if isinstance(s_aliases, (list, tuple)):
-                                _existing_sa = list(ent_aliases.get(tok, ()))
-                                _seen_sa = set(_existing_sa)
-                                for _a in s_aliases:
+                            if tok not in ent_aliases:
+                                ent_aliases[tok] = (
+                                    list(s_aliases)
+                                    if isinstance(s_aliases, (list, tuple))
+                                    else s_aliases
+                                )
+                                if isinstance(s_aliases, (list, tuple)):
+                                    for _a in s_aliases:
+                                        if isinstance(_a, str):
+                                            own_by_alias.setdefault(_a, set()).add(tok)
+                            if isinstance(cname, str) and cname:
+                                by_name.setdefault(cname, set()).add(tok)
+                            if isinstance(ccanon, str) and ccanon:
+                                by_canon.setdefault(ccanon, set()).add(tok)
+                            if isinstance(caliases, (list, tuple)):
+                                for _a in caliases:
                                     if isinstance(_a, str):
-                                        if _a not in _seen_sa:
-                                            _existing_sa.append(_a)
-                                            _seen_sa.add(_a)
-                                        by_alias.setdefault(_a, set()).add(tok)
-                                ent_aliases[tok] = _existing_sa
-                    else:
-                        continue
-
-                    if isinstance(cname, str) and cname:
-                        by_name.setdefault(cname, set()).add(tok)
-                    if isinstance(ccanon, str) and ccanon:
-                        by_canon.setdefault(ccanon, set()).add(tok)
-                    if isinstance(caliases, (list, tuple)):
-                        _existing_ca = list(ent_aliases.get(tok, ()))
-                        _seen_ca = set(_existing_ca)
-                        for _a in caliases:
-                            if isinstance(_a, str):
-                                if _a not in _seen_ca:
-                                    _existing_ca.append(_a)
-                                    _seen_ca.add(_a)
-                                by_alias.setdefault(_a, set()).add(tok)
-                        ent_aliases[tok] = _existing_ca
+                                        carrier_by_alias.setdefault(_a, set()).add(tok)
+                        else:
+                            ent_canon_value[tok] = ccanon
+                            ent_aliases[tok] = (
+                                list(caliases)
+                                if isinstance(caliases, (list, tuple))
+                                else caliases
+                            )
+                            if isinstance(cname, str) and cname:
+                                by_name.setdefault(cname, set()).add(tok)
+                            if isinstance(ccanon, str) and ccanon:
+                                by_canon.setdefault(ccanon, set()).add(tok)
+                            if isinstance(caliases, (list, tuple)):
+                                for _a in caliases:
+                                    if isinstance(_a, str):
+                                        own_by_alias.setdefault(_a, set()).add(tok)
 
             for pe in parsed_entities:
                 ent_idx = pe["idx"]
@@ -47958,12 +48074,13 @@ class TortoiseSDK:
                 ent_label = pe["label"]
                 name = pe["name"]
                 folded = pe["folded"]
-                explicit_canon = pe["explicit_canon"]
+                write_cn = pe["write_cn"]
                 incoming_aliases = pe["incoming_aliases"]
                 is_terminal_mint = pe["is_terminal_mint"]
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
-                by_alias = ent_by_alias[ent_label]
+                own_by_alias = ent_own_by_alias[ent_label]
+                carrier_by_alias = ent_carrier_by_alias[ent_label]
 
                 holders: set[tuple[str, str]] = set()
                 holders.update(by_name.get(name, ()))
@@ -47971,37 +48088,52 @@ class TortoiseSDK:
                     holders.update(by_name.get(folded, ()))
                     holders.update(by_canon.get(name, ()))
                     holders.update(by_canon.get(folded, ()))
-                    holders.update(by_alias.get(folded, ()))
+                    holders.update(own_by_alias.get(folded, ()))
+                    holders.update(carrier_by_alias.get(folded, ()))
 
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
-                    if hit_tok[0] == "idless":
+                    if ent_token_resolved[hit_tok][0] == "idless":
                         adopted_tok = ("entity_mint", f"{ent_label}:{ent_idx}")
                         ent_token_resolved[hit_tok] = adopted_tok
-                        if folded:
-                            by_canon.setdefault(folded, set()).add(hit_tok)
-                    if explicit_canon:
-                        by_canon.setdefault(explicit_canon, set()).add(hit_tok)
+                        if ent_canon_value.get(hit_tok) is None:
+                            ent_canon_value[hit_tok] = folded
+                            if isinstance(folded, str) and folded:
+                                by_canon.setdefault(folded, set()).add(hit_tok)
+                    if ent_canon_value.get(hit_tok) is None and write_cn is not None:
+                        ent_canon_value[hit_tok] = write_cn
+                        if isinstance(write_cn, str) and write_cn:
+                            by_canon.setdefault(write_cn, set()).add(hit_tok)
                     if incoming_aliases:
+                        _prev_al = ent_aliases.get(hit_tok)
                         _merged_al = union_entity_aliases(
-                            ent_aliases.get(hit_tok, ()),
+                            _prev_al,
                             incoming_aliases,
                             canonical_name=name,
                             filter_generic=False,
                         )
-                        ent_aliases[hit_tok] = _merged_al
-                        for _a in _merged_al:
-                            by_alias.setdefault(_a, set()).add(hit_tok)
+                        if _merged_al:
+                            if isinstance(_prev_al, (list, tuple)):
+                                for _old_a in _prev_al:
+                                    if isinstance(_old_a, str):
+                                        _b = own_by_alias.get(_old_a)
+                                        if _b is not None:
+                                            _b.discard(hit_tok)
+                                            if not _b:
+                                                del own_by_alias[_old_a]
+                            ent_aliases[hit_tok] = _merged_al
+                            for _a in _merged_al:
+                                own_by_alias.setdefault(_a, set()).add(hit_tok)
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = ent_token_resolved[hit_tok]
                 elif len(holders) == 0:
                     mint_tok = ("entity_mint", f"{ent_label}:{ent_idx}")
                     ent_token_resolved[mint_tok] = mint_tok
+                    ent_canon_value[mint_tok] = write_cn
                     if not is_terminal_mint:
                         by_name.setdefault(name, set()).add(mint_tok)
-                        _canon_key = explicit_canon or folded
-                        if _canon_key:
-                            by_canon.setdefault(_canon_key, set()).add(mint_tok)
+                        if isinstance(write_cn, str) and write_cn:
+                            by_canon.setdefault(write_cn, set()).add(mint_tok)
                         if incoming_aliases:
                             _mint_al = union_entity_aliases(
                                 (),
@@ -48009,9 +48141,10 @@ class TortoiseSDK:
                                 canonical_name=name,
                                 filter_generic=False,
                             )
-                            ent_aliases[mint_tok] = _mint_al
-                            for _a in _mint_al:
-                                by_alias.setdefault(_a, set()).add(mint_tok)
+                            if _mint_al:
+                                ent_aliases[mint_tok] = _mint_al
+                                for _a in _mint_al:
+                                    own_by_alias.setdefault(_a, set()).add(mint_tok)
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = mint_tok
 
@@ -49219,12 +49352,55 @@ class TortoiseSDK:
             return _item_declared_status(it, 1)[0]
 
         _bundle_explicit_point_ids: set[str] = set()
-        for _p_it in bundle.get("points") or []:
+        _unreserved_gen_indices: list[int] = []
+        for _p_idx, _p_it in enumerate(bundle.get("points") or []):
             if not isinstance(_p_it, dict):
                 continue
             _h_pid, _v_pid = _item_prop_at_depth(_p_it, "id", 1)
             if _h_pid and isinstance(_v_pid, str):
                 _bundle_explicit_point_ids.add(_v_pid)
+            elif _p_idx not in reserved_point_ids:
+                _unreserved_gen_indices.append(_p_idx)
+        if _unreserved_gen_indices:
+            _step2_taken = _bundle_explicit_point_ids | set(reserved_point_ids.values())
+            _step2_verified: list[str] = []
+            for _round in range(128):
+                _need = len(_unreserved_gen_indices) - len(_step2_verified)
+                if _need <= 0:
+                    break
+                _cands: list[str] = []
+                _cand_set: set[str] = set()
+                _attempts = 0
+                _max_attempts = max(64, _need * 16)
+                while len(_cands) < _need and _attempts < _max_attempts:
+                    _attempts += 1
+                    _cid_cand = ulid()
+                    if _cid_cand in _step2_taken or _cid_cand in _cand_set:
+                        continue
+                    _cands.append(_cid_cand)
+                    _cand_set.add(_cid_cand)
+                if not _cands:
+                    raise RuntimeError(
+                        "ingest: unable to allocate collision-free generated Point IDs"
+                    )
+                _taken_rows = proj.g.ro_query(
+                    "MATCH (n:Point) WHERE n.id IN $ids RETURN DISTINCT n.id",
+                    params={"ids": _cands},
+                ).result_set
+                _taken_now = {
+                    _r[0] for _r in _taken_rows if _r and isinstance(_r[0], str)
+                }
+                _step2_taken.update(_taken_now)
+                for _cid_cand in _cands:
+                    if _cid_cand not in _taken_now:
+                        _step2_verified.append(_cid_cand)
+                        _step2_taken.add(_cid_cand)
+            if len(_step2_verified) < len(_unreserved_gen_indices):
+                raise RuntimeError(
+                    "ingest: unable to allocate collision-free generated Point IDs"
+                )
+            for _u_idx, _v_id in zip(_unreserved_gen_indices, _step2_verified, strict=True):
+                reserved_point_ids[_u_idx] = _v_id
 
         for i, item in enumerate(bundle.get("points") or []):
             viols = []
@@ -49335,12 +49511,6 @@ class TortoiseSDK:
                 if point_scopes is not None else None
             )
             _res_pid = reserved_point_ids.get(i)
-            if _res_pid is None and _bundle_explicit_point_ids:
-                _has_own_id, _own_id = _item_prop_at_depth(item, "id", 1)
-                if not (_has_own_id and isinstance(_own_id, str)):
-                    _res_pid = ulid()
-                    while _res_pid in _bundle_explicit_point_ids:
-                        _res_pid = ulid()
             _res_tok = _INGEST_RESERVED_POINT_ID.set(_res_pid)
             try:
                 point = self._create_point(kind, content, dedup=True, **write_item)
@@ -49827,7 +49997,8 @@ class TortoiseSDK:
                                 surface=f"ingest({op_type}) partial-absorb",
                             )
                     _completed = 0
-                    for _i, _inp in enumerate([src] + dsts):  # noqa: RUF005
+                    _absorb_inputs = existing.get("complete_inputs") or ([src] + dsts)  # noqa: RUF005
+                    for _i, _inp in enumerate(_absorb_inputs):
                         if _inp in written:
                             continue
                         # IDEMPOTENT edge-completion (P0 fix, review gate): the
@@ -50960,7 +51131,7 @@ class TortoiseSDK:
         ge_rows = proj.g.ro_query(
             "MATCH (e:GraphEvent {type: 'OperatorAdded'}) "
             "WHERE e.payload CONTAINS $oid "
-            "RETURN e.payload ORDER BY e.seq DESC LIMIT 10",
+            "RETURN e.payload ORDER BY e.seq DESC",
             params={"oid": operator_id},
         ).result_set
         for ge_row in ge_rows:
@@ -51183,7 +51354,17 @@ class TortoiseSDK:
             # CYCLE-17 clause: label-absent → `o.label IS NULL` (no-label
             # requests match only unlabeled operators — never a wildcard)
             conds.append("o.label IS NULL")
-        if self._is_serves_operator(label, None) and _src is not None:
+        _is_serves = self._is_serves_operator(label, None)
+
+        def _serves_committed_matches(committed: list[str], expected: list[str]) -> bool:
+            return (
+                bool(committed)
+                and len(committed) == len(expected)
+                and committed[0] == expected[0]
+                and sorted(committed[1:]) == sorted(expected[1:])
+            )
+
+        if _is_serves and _src is not None:
             conds.append("size(from_slots) > 0 AND all(x IN from_slots WHERE x = $src)")
         if direction is not None or canonical_dir is not None:
             # CYCLE-17/25: direction-absent canonicalizes per op_type (IMPL
@@ -51226,6 +51407,7 @@ class TortoiseSDK:
         # `from_slots` (the `idx` 0 target, i.e. the operator's SOURCE slot)
         # exist for the #10305 arity condition above; both are counted from the
         # same rows as `n_edges`, so no extra pattern multiplies them.
+        _exact_limit = "" if _is_serves else " LIMIT 1"
         rows = proj.g.query(
             f"MATCH (o:Point {{is_operator:true, op_type:$op}}) "
             f"OPTIONAL MATCH (o)-[r:{edge_rel}]->(t) "
@@ -51238,13 +51420,21 @@ class TortoiseSDK:
             f"WITH o, n_edges, "
             f"size([x IN slot_ids WHERE x = $src]) AS src_slots "
             f"RETURN o.id, o.status "
-            f"ORDER BY abs(src_slots - $src_count) ASC, n_edges ASC, o.id "
-            f"LIMIT 1",
+            f"ORDER BY abs(src_slots - $src_count) ASC, n_edges ASC, o.id"
+            f"{_exact_limit}",
             params=params,
         ).result_set
         if rows:
-            return {"id": rows[0][0], "status": rows[0][1],
-                    "kind": "exact", "written": list(inputs)}
+            if _is_serves:
+                for _oid, _ost in rows:
+                    _committed = self._committed_operator_inputs(proj, _oid, edge_rel)
+                    if _committed is not None and not _serves_committed_matches(_committed, _slots):
+                        continue
+                    return {"id": _oid, "status": _ost,
+                            "kind": "exact", "written": list(inputs)}
+            else:
+                return {"id": rows[0][0], "status": rows[0][1],
+                        "kind": "exact", "written": list(inputs)}
         # ── #9750 (review round 2, P3): an INEXPRESSIBLE request is a MISS ──
         # `written` (below) is a set of IDS, so the completion loop cannot
         # reproduce a request whose OWN slot list repeats an id — it skips the
@@ -51319,7 +51509,6 @@ class TortoiseSDK:
             pcond.append("o.label = $label")
         else:
             pcond.append("o.label IS NULL")
-        _is_serves = self._is_serves_operator(label, None)
         if _is_serves:
             if _src is not None:
                 pcond.append("size(from_slots) > 0 AND all(x IN from_slots WHERE x = $src)")
@@ -51345,44 +51534,68 @@ class TortoiseSDK:
             f"ORDER BY n_edges ASC, o.id",
             params=params,
         ).result_set
+        cand_entries: list[tuple[Any, bool, list[str] | None]]
         if _is_serves and prows:
-            expected_slots = {(slot_i, inp_id) for slot_i, inp_id in enumerate(inputs)}
             expected_inputs = list(inputs)
-            filtered_prows = []
+            expected_slots = {(slot_i, inp_id) for slot_i, inp_id in enumerate(expected_inputs)}
+            cand_entries = []
             for r in prows:
                 written_slots = r[3]
-                if not (
-                    isinstance(written_slots, (list, tuple))
-                    and all(
-                        isinstance(pair, (list, tuple))
-                        and len(pair) == 2
-                        and (pair[0], pair[1]) in expected_slots
-                        for pair in written_slots
-                    )
-                    and len(written_slots) == len({pair[0] for pair in written_slots})
+                if not isinstance(written_slots, (list, tuple)) or len(written_slots) != len(
+                    {pair[0] for pair in written_slots if isinstance(pair, (list, tuple)) and len(pair) == 2}
                 ):
                     continue
                 committed = self._committed_operator_inputs(proj, r[0], edge_rel)
                 if committed is not None:
-                    if committed != expected_inputs:
+                    if not _serves_committed_matches(committed, expected_inputs):
                         continue
-                elif not (
-                    (batch_id is not None and r[4] == batch_id)
-                    or (r[4] is None and isinstance(r[5], int) and r[5] < 2)
-                ):
-                    continue
-                filtered_prows.append(r)
-            prows = filtered_prows
+                    committed_slots = {(slot_i, inp_id) for slot_i, inp_id in enumerate(committed)}
+                    if not all(
+                        isinstance(pair, (list, tuple))
+                        and len(pair) == 2
+                        and (pair[0], pair[1]) in committed_slots
+                        for pair in written_slots
+                    ):
+                        continue
+                    cand_entries.append((r, True, committed))
+                else:
+                    if not all(
+                        isinstance(pair, (list, tuple))
+                        and len(pair) == 2
+                        and (pair[0], pair[1]) in expected_slots
+                        for pair in written_slots
+                    ):
+                        continue
+                    if not (
+                        (batch_id is not None and r[4] == batch_id)
+                        or (r[4] is None and isinstance(r[5], int) and r[5] < 2)
+                    ):
+                        continue
+                    cand_entries.append((r, False, None))
+        else:
+            cand_entries = [(r, False, None) for r in prows]
         if exclude_partial_ids:
-            prows = [r for r in prows if r[0] not in exclude_partial_ids]
+            cand_entries = [c for c in cand_entries if c[0][0] not in exclude_partial_ids]
         if exclude_partial_target_sets:
-            prows = [r for r in prows if frozenset(r[2]) not in exclude_partial_target_sets]
-        if len(prows) == 1:
-            return {"id": prows[0][0], "status": prows[0][1],
-                    "kind": "partial", "written": list(prows[0][2])}
-        if len(prows) > 1:
+            cand_entries = [
+                c
+                for c in cand_entries
+                if c[1] or frozenset(c[0][2]) not in exclude_partial_target_sets
+            ]
+        if len(cand_entries) == 1:
+            r, _committed_matched, comp = cand_entries[0]
+            res_partial: dict[str, Any] = {
+                "id": r[0],
+                "status": r[1],
+                "kind": "partial",
+                "written": list(r[2]),
+            }
+            if comp is not None:
+                res_partial["complete_inputs"] = comp
+            return res_partial
+        if len(cand_entries) > 1:
             return {"kind": "decline",
-                    "candidates": [r[0] for r in prows]}
+                    "candidates": [c[0][0] for c in cand_entries]}
         return None
 
     def _find_live_binary_operator(

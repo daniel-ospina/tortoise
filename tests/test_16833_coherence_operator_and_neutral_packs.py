@@ -3918,3 +3918,578 @@ def test_r12f8_paraphrase_query_count_is_o1_with_distinct_point_kinds(sdk_factor
         assert counts[3] == counts[10] == counts[50], counts
     finally:
         sdk.close()
+
+
+def test_r13f1_interrupted_serves_and_sibling_preserves_durable_topology(sdk_factory):
+    """PR #17128 R13-F1: interrupted 3-input serves + binary sibling keep exact topology."""
+    from unittest.mock import patch
+
+    for ternary_first in (True, False):
+        sdk = sdk_factory()
+        try:
+            sdk._create_point("statement", "Alpha node", id="aa", dedup=False)
+            sdk._create_point("statement", "Beta node", id="bb", dedup=False)
+            sdk._create_point("statement", "Gamma node", id="cc", dedup=False)
+
+            conns = [
+                {
+                    "from": "aa",
+                    "to": ["bb", "cc"],
+                    "operator": "coherence",
+                    "semantics": "serves",
+                },
+                {
+                    "from": "aa",
+                    "to": "bb",
+                    "operator": "coherence",
+                    "semantics": "serves",
+                },
+            ]
+            if not ternary_first:
+                conns.reverse()
+            bundle = {"connections": conns}
+
+            proj = sdk._get_proj()
+            real_create_op = sdk._create_operator
+            interrupted_oids: list[str] = []
+
+            def _interrupt_first(op_type, source_id, target_ids, *args, _rc=real_create_op, _seen=interrupted_oids, _proj=proj, **kwargs):
+                res = _rc(op_type, source_id, target_ids, *args, **kwargs)
+                if not _seen and list(target_ids) == ["bb", "cc"]:
+                    oid = res["id"]
+                    _seen.append(oid)
+                    _proj.g.query(
+                        "MATCH (o:Point {id: $oid})-[r]->(t) WHERE r.idx = 2 DELETE r",
+                        params={"oid": oid},
+                    )
+                    _proj.g.query(
+                        "MATCH (t)-[r:INPUT]->(o:Point {id: $oid}) WHERE r.idx = 2 DELETE r",
+                        params={"oid": oid},
+                    )
+                    raise RuntimeError("simulated interruption before slot 2")
+                return res
+
+            with (
+                patch.object(sdk, "_create_operator", side_effect=_interrupt_first),
+                pytest.raises(RuntimeError, match="simulated interruption"),
+            ):
+                sdk._ingest(bundle)
+            assert len(interrupted_oids) == 1
+            interrupted_oid = interrupted_oids[0]
+
+            res = sdk._ingest(bundle)
+            expected_created = 1 if ternary_first else 0
+            expected_deduped = 1 if ternary_first else 2
+            assert (
+                res["created"]["connections"] == expected_created
+                and res["deduped"]["connections"] == expected_deduped
+            ), (ternary_first, res)
+            all_ops = proj.g.ro_query(
+                "MATCH (o:Point {is_operator: true}) RETURN o.id ORDER BY o.id"
+            ).result_set
+            assert len(all_ops) == 2, (ternary_first, all_ops)
+            topologies = {}
+            for (oid,) in all_ops:
+                edges = sorted(
+                    (r[0], r[1])
+                    for r in proj.g.ro_query(
+                        "MATCH (o:Point {id: $oid})-[r:IMPL]->(t) RETURN r.idx, t.id",
+                        params={"oid": oid},
+                    ).result_set
+                )
+                topologies[oid] = edges
+            assert topologies[interrupted_oid] == [(0, "aa"), (1, "bb"), (2, "cc")], (
+                ternary_first, topologies,
+            )
+            other_oid = next(oid for oid in topologies if oid != interrupted_oid)
+            assert topologies[other_oid] == [(0, "aa"), (1, "bb")], (ternary_first, topologies)
+            # Exact-arm check: binary lookup skips interrupted 3-input op even if lower ID.
+            exact_bin = sdk._find_operator("coherence", ["aa", "bb"], label="serves")
+            assert exact_bin is not None and exact_bin["id"] == other_oid, exact_bin
+        finally:
+            sdk.close()
+
+    # Exact-arm order check: interrupted 3-input op with lower ID < complete binary op.
+    sdk_ord = sdk_factory()
+    try:
+        sdk_ord._create_point("statement", "Alpha node", id="aa", dedup=False)
+        sdk_ord._create_point("statement", "Beta node", id="bb", dedup=False)
+        sdk_ord._create_point("statement", "Gamma node", id="cc", dedup=False)
+        op_low = sdk_ord._create_operator(
+            "coherence", "aa", ["bb", "cc"], label="serves", direction="->",
+        )["id"]
+        op_high = sdk_ord._create_operator(
+            "coherence", "aa", ["bb"], label="serves", direction="->",
+        )["id"]
+        assert op_low < op_high, (op_low, op_high)
+        g_ord = sdk_ord._get_proj().g
+        g_ord.query(
+            "MATCH (o:Point {id: $oid})-[r]->(t) WHERE r.idx = 2 DELETE r",
+            params={"oid": op_low},
+        )
+        g_ord.query(
+            "MATCH (t)-[r:INPUT]->(o:Point {id: $oid}) WHERE r.idx = 2 DELETE r",
+            params={"oid": op_low},
+        )
+        hit = sdk_ord._find_operator("coherence", ["aa", "bb"], label="serves", direction="->")
+        assert hit is not None and hit["kind"] == "exact" and hit["id"] == op_high, hit
+    finally:
+        sdk_ord.close()
+
+
+def test_r13f2_committed_operator_inputs_survives_more_than_ten_later_references(sdk_factory):
+    """PR #17128 R13-F2: _committed_operator_inputs scans past >10 later referencing events."""
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "Alpha node", id="aa", dedup=False)
+        sdk._create_point("statement", "Beta node", id="bb", dedup=False)
+        sdk._create_point("statement", "Gamma node", id="cc", dedup=False)
+        op_res = sdk._create_operator(
+            "coherence", "aa", ["bb", "cc"], label="serves", direction="->",
+        )
+        oid = op_res["id"]
+        proj = sdk._get_proj()
+        proj.g.query(
+            "MATCH (o:Point {id: $oid})-[r]->(t) WHERE r.idx = 2 DELETE r",
+            params={"oid": oid},
+        )
+        proj.g.query(
+            "MATCH (t)-[r:INPUT]->(o:Point {id: $oid}) WHERE r.idx = 2 DELETE r",
+            params={"oid": oid},
+        )
+        for i in range(12):
+            sdk._create_point("statement", f"Later {i}", id=f"lt-{i}", dedup=False)
+            sdk._create_operator(
+                "coherence", oid, [f"lt-{i}"], label="serves", direction="->",
+            )
+        assert sdk._event_log_path is None
+        committed = sdk._committed_operator_inputs(proj, oid, "IMPL")
+        assert committed == ["aa", "bb", "cc"], committed
+
+        res = sdk._ingest({
+            "connections": [{
+                "from": "aa",
+                "to": ["bb", "cc"],
+                "operator": "coherence",
+                "semantics": "serves",
+            }],
+        })
+        assert res["created"]["connections"] == 0 and res["deduped"]["connections"] == 1, res
+        assert res["ids"]["connections"] == [oid], res
+        edges = sorted(
+            (r[0], r[1])
+            for r in proj.g.ro_query(
+                "MATCH (o:Point {id: $oid})-[r:IMPL]->(t) RETURN r.idx, t.id",
+                params={"oid": oid},
+            ).result_set
+        )
+        assert edges == [(0, "aa"), (1, "bb"), (2, "cc")], edges
+    finally:
+        sdk.close()
+
+
+def test_r13f3_reordered_targets_complete_original_committed_slots(sdk_factory):
+    """PR #17128 R13-F3: retrying with reordered targets completes committed slot order."""
+    for drop_from_idx in (1, 2):
+        sdk = sdk_factory()
+        try:
+            sdk._create_point("statement", "Alpha node", id="aa", dedup=False)
+            sdk._create_point("statement", "Beta node", id="bb", dedup=False)
+            sdk._create_point("statement", "Gamma node", id="cc", dedup=False)
+            oid = sdk._create_operator(
+                "coherence", "aa", ["bb", "cc"], label="serves", direction="->",
+            )["id"]
+            g = sdk._get_proj().g
+            g.query(
+                "MATCH (o:Point {id: $oid})-[r]->(t) WHERE r.idx >= $idx DELETE r",
+                params={"oid": oid, "idx": drop_from_idx},
+            )
+            g.query(
+                "MATCH (t)-[r:INPUT]->(o:Point {id: $oid}) WHERE r.idx >= $idx DELETE r",
+                params={"oid": oid, "idx": drop_from_idx},
+            )
+            reordered = {
+                "connections": [{
+                    "from": "aa",
+                    "to": ["cc", "bb"],
+                    "operator": "coherence",
+                    "semantics": "serves",
+                }],
+            }
+            res1 = sdk._ingest(reordered)
+            assert res1["created"]["connections"] == 0 and res1["deduped"]["connections"] == 1, (
+                drop_from_idx, res1,
+            )
+            assert res1["ids"]["connections"] == [oid], (drop_from_idx, res1)
+            edges = sorted(
+                (r[0], r[1])
+                for r in g.ro_query(
+                    "MATCH (o:Point {id: $oid})-[r:IMPL]->(t) RETURN r.idx, t.id",
+                    params={"oid": oid},
+                ).result_set
+            )
+            assert edges == [(0, "aa"), (1, "bb"), (2, "cc")], (drop_from_idx, edges)
+            in_edges = sorted(
+                (r[0], r[1])
+                for r in g.ro_query(
+                    "MATCH (t)-[r:INPUT]->(o:Point {id: $oid}) RETURN r.idx, t.id",
+                    params={"oid": oid},
+                ).result_set
+            )
+            assert in_edges == [(0, "aa"), (1, "bb"), (2, "cc")], (drop_from_idx, in_edges)
+            # Third retry stays idempotent.
+            res2 = sdk._ingest(reordered)
+            assert res2["created"]["connections"] == 0 and res2["deduped"]["connections"] == 1, (
+                drop_from_idx, res2,
+            )
+            assert res2["ids"]["connections"] == [oid], (drop_from_idx, res2)
+        finally:
+            sdk.close()
+
+
+def test_r13f4_paraphrase_replay_sorts_null_updated_at_first(sdk_factory):
+    """PR #17128 R13-F4: NULL updatedAt sorts first in paraphrase replay matching FalkorDB."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point(
+            "statement",
+            "Our cash buffer is 31,000 pounds and is committed to the March payments.",
+            id="prior",
+            dedup=False,
+        )
+        sdk._get_proj().g.query("MATCH (n:Point {id: 'prior'}) REMOVE n.updatedAt")
+        for i in range(1, 122):
+            sdk._create_point("statement", f"noise{i}", dedup=False)
+        bundle = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "noise1", "pointKind": "observation"},
+                {
+                    "ref": "c",
+                    "content": "The 31,000 pound cash buffer is committed to March supplier payments.",
+                },
+            ],
+            "connections": [
+                {"from": "a", "to": "prior", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_r13f5_generated_point_id_never_collides_with_existing_graph_id(sdk_factory, monkeypatch):
+    """PR #17128 R13-F5: generated IDs are verified against existing graph Point IDs."""
+    import tortoise.ids as ids_mod
+
+    monkeypatch.setattr(ids_mod.time, "time", lambda: 1735000000.0)
+    for bundle_builder in (
+        lambda: {
+            "points": [
+                {"ref": "fresh", "content": "fresh-statement"},
+                {"ref": "other", "content": "explicit-other", "id": "some-other-id"},
+            ],
+        },
+        lambda: {
+            "points": [
+                {"ref": "fresh", "content": "fresh-statement-solo"},
+            ],
+        },
+    ):
+        sdk = sdk_factory()
+        try:
+            base = ids_mod.ulid()
+            ms_hex, suffix = base.split("-")
+            target_val = int(suffix, 16) + 12
+            target_id = f"{ms_hex}-{target_val:012x}"
+            sdk._create_point("observation", "existing-obs", id=target_id, dedup=False)
+            # Advance real ulid() under the frozen clock until the next call returns target_id.
+            cur = ids_mod.ulid()
+            while int(cur.split("-")[1], 16) < target_val - 1:
+                cur = ids_mod.ulid()
+            assert int(cur.split("-")[1], 16) == target_val - 1, (cur, target_id)
+
+            bundle = bundle_builder()
+            assert sdk._validate_bundle(bundle) == []
+            res = sdk._ingest(bundle)
+            assert target_id not in res["ids"]["points"], res
+            rows = sdk._get_proj().g.ro_query(
+                "MATCH (n:Point {id: $id}) RETURN n.content",
+                params={"id": target_id},
+            ).result_set
+            assert rows == [["existing-obs"]], rows
+        finally:
+            sdk.close()
+
+
+def _r13_entity_conflict_bundle(entities: list[dict], *, to_a: str, to_b: str) -> dict:
+    return {
+        "points": [{"ref": "a", "content": "anchor"}],
+        "entities": entities,
+        "connections": [
+            {"from": "a", "to": to_a, "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "a", "to": to_b, "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+        ],
+    }
+
+
+def test_r13f6_entity_preload_respects_is_closed_and_terminal_pipeline_slot(sdk_factory):
+    """PR #17128 R13-F6: entity live preload excludes isClosed and terminal pipelineSlot."""
+    from tortoise.exceptions import BundleValidationError
+
+    for cypher_seed, label in (
+        ("CREATE (:Object {id:'closed', name:'Acme', isClosed:true}), (:Object {id:'open', name:'Acme'})", "isClosed"),
+        ("CREATE (:Object {id:'closed', name:'Acme', pipelineSlot:'terminal'}), (:Object {id:'open', name:'Acme'})", "pipelineSlot"),
+        ("CREATE (:Object {id:'carrier', name:'Acme', resolved_from:'dead'}), (:Object {id:'dead', name:'DeadAcme', isClosed:true}), (:Object {id:'open', name:'Acme'})", "resolved_from_isClosed"),
+    ):
+        sdk = sdk_factory()
+        try:
+            sdk._get_proj().g.query(cypher_seed)
+            bundle = _r13_entity_conflict_bundle(
+                [{"ref": "b", "type": "object", "name": "Acme"}],
+                to_a="b",
+                to_b="open",
+            )
+            viols = sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (label, viols)
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        finally:
+            sdk.close()
+
+    # Terminal bundle-minted entity (isClosed=True / pipelineSlot='terminal') stays invisible.
+    for extra_props in ({"isClosed": True}, {"pipelineSlot": "terminal"}):
+        sdk_t = sdk_factory()
+        try:
+            bundle = _r13_entity_conflict_bundle(
+                [
+                    {"ref": "b", "type": "object", "name": "TempEnt", **extra_props},
+                    {"ref": "c", "type": "object", "name": "TempEnt"},
+                ],
+                to_a="b",
+                to_b="c",
+            )
+            assert sdk_t._validate_bundle(bundle) == [], extra_props
+        finally:
+            sdk_t.close()
+
+
+def test_r13f7_resolved_from_follows_chains_longer_than_16_hops_and_cycles(sdk_factory):
+    """PR #17128 R13-F7: resolved_from traversal handles 18-hop chains and cycles."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        for i in range(18):
+            nxt = f"e{i + 1}" if i < 17 else None
+            if nxt:
+                g.query(
+                    "CREATE (:Object {id: $id, name: $name, resolved_from: $nxt})",
+                    params={"id": f"e{i}", "name": f"n{i}", "nxt": nxt},
+                )
+            else:
+                g.query(
+                    "CREATE (:Object {id: $id, name: $name})",
+                    params={"id": f"e{i}", "name": f"n{i}"},
+                )
+        bundle = _r13_entity_conflict_bundle(
+            [{"ref": "b", "type": "object", "name": "n0"}],
+            to_a="b",
+            to_b="e17",
+        )
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+    # Cycle termination without hanging.
+    sdk_c = sdk_factory()
+    try:
+        g_c = sdk_c._get_proj().g
+        g_c.query(
+            "CREATE (:Object {id:'cyc0', name:'cycA', resolved_from:'cyc1'}), "
+            "       (:Object {id:'cyc1', name:'cycB', resolved_from:'cyc0'})"
+        )
+        bundle_c = _r13_entity_conflict_bundle(
+            [{"ref": "b", "type": "object", "name": "cycA"}],
+            to_a="b",
+            to_b="cyc1",
+        )
+        assert isinstance(sdk_c._validate_bundle(bundle_c), list)
+    finally:
+        sdk_c.close()
+
+
+def test_r13f8_repeated_adoption_of_idless_entity_shares_identity(sdk_factory):
+    """PR #17128 R13-F8: adopting an id-less holder twice yields one simulated identity."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query("CREATE (:Object {name:'Tooling'})")
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "Tooling"},
+                {"ref": "c", "type": "object", "name": "Tooling"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+
+def test_r13f9_entity_canonical_name_fill_only_both_directions(sdk_factory):
+    """PR #17128 R13-F9: canonical_name is filled only when absent, never overwritten."""
+    from tortoise.exceptions import BundleValidationError
+
+    # Missing canonical_name gets filled on first mention -> second folded mention collides.
+    sdk1 = sdk_factory()
+    try:
+        sdk1._get_proj().g.query("CREATE (:Object {id:'open', name:'Acme Tools'})")
+        bundle1 = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "Acme Tools"},
+                {"ref": "c", "type": "object", "name": "acme tools"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        viols1 = sdk1._validate_bundle(bundle1)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols1), viols1
+        with pytest.raises(BundleValidationError):
+            sdk1._ingest(bundle1)
+    finally:
+        sdk1.close()
+
+    # Populated canonical_name is NOT overwritten by a caller-supplied differing canonical_name.
+    sdk2 = sdk_factory()
+    try:
+        sdk2._get_proj().g.query(
+            "CREATE (:Object {id:'open', name:'Acme Tools', canonical_name:'acme tools'})"
+        )
+        bundle2 = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "Acme Tools", "canonical_name": "other name"},
+                {"ref": "c", "type": "object", "name": "other name"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert sdk2._validate_bundle(bundle2) == []
+        res2 = sdk2._ingest(bundle2)
+        assert res2["created"]["connections"] == 2 and res2["deduped"]["connections"] == 0, res2
+    finally:
+        sdk2.close()
+
+
+def test_r13f10_entity_alias_replay_drops_removed_aliases_and_keeps_on_empty_union(sdk_factory):
+    """PR #17128 R13-F10: alias replay matches union_entity_aliases removal and empty-union rules."""
+    from tortoise.exceptions import BundleValidationError
+
+    # Forward case: 'hammer' is removed when it becomes the incoming canonical spelling.
+    sdk1 = sdk_factory()
+    try:
+        bundle1 = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b0", "type": "object", "name": "Tooling", "aliases": ["hammer"]},
+                {"ref": "b", "type": "object", "name": "hammer", "aliases": ["mallet"]},
+                {"ref": "c", "type": "object", "name": "hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert sdk1._validate_bundle(bundle1) == []
+        res1 = sdk1._ingest(bundle1)
+        assert res1["created"]["connections"] == 2 and res1["deduped"]["connections"] == 0, res1
+    finally:
+        sdk1.close()
+
+    # Inverse empty-union case: union returns [] -> stored aliases stay untouched -> 'c' still hits.
+    sdk2 = sdk_factory()
+    try:
+        bundle2 = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b0", "type": "object", "name": "Tooling", "aliases": ["hammer"]},
+                {"ref": "b", "type": "object", "name": "hammer", "aliases": ["hammer"]},
+                {"ref": "c", "type": "object", "name": "hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        viols2 = sdk2._validate_bundle(bundle2)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols2), viols2
+        with pytest.raises(BundleValidationError):
+            sdk2._ingest(bundle2)
+    finally:
+        sdk2.close()
+
+
+def test_r13f11_merged_carrier_aliases_do_not_consume_survivor_alias_cap(sdk_factory):
+    """PR #17128 R13-F11: carrier aliases never consume the survivor's 16-alias cap."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        carrier_aliases = [f"alpha{i}" for i in range(16)]
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id:'old', name:'OldName', aliases:$als, resolved_from:'surv'}), "
+            "       (:Object {id:'surv', name:'Tooling'})",
+            params={"als": carrier_aliases},
+        )
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "OldName", "aliases": ["hammer"]},
+                {"ref": "c", "type": "object", "name": "hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+    # Carrier alias still resolves after survivor's own alias list is replaced.
+    sdk2 = sdk_factory()
+    try:
+        sdk2._get_proj().g.query(
+            "CREATE (:Object {id:'old', name:'OldName', aliases:['legacyalias'], resolved_from:'surv'}), "
+            "       (:Object {id:'surv', name:'Tooling', aliases:['hammer']})"
+        )
+        bundle2 = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "hammer", "aliases": ["mallet"]},
+                {"ref": "c", "type": "object", "name": "legacyalias"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        viols2 = sdk2._validate_bundle(bundle2)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols2), viols2
+        with pytest.raises(BundleValidationError):
+            sdk2._ingest(bundle2)
+    finally:
+        sdk2.close()
