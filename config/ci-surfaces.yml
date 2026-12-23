@@ -4350,6 +4350,7 @@ surfaces:
   - test_15094_skos_seed_savepoint.py
   - test_15903_memory_consolidation.py
   - test_16154_sentry_off_loop.py
+  - test_16222_session_membership.py
   - test_16265_zdr_failover.py
   - test_16304_record_repeat_preserves_content.py
   - test_16488_record_serve_parity.py
@@ -15535,6 +15536,7 @@ durations:
   test_14186_embedding_coalescer.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_14186_memory_budget.py: 2.0  # new in #14186 delta; flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16918_lazy_hydration_exact_er.py: 2.0  # new in #16918, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_16222_session_membership.py: 2.0  # new in #16222, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16229_raw_turns_state_status.py: 2.0  # new in #16229, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16916_token_budget_chunking.py: 2.0  # new in #16916, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16978_session_ep_visibility.py: 2.0  # new in #16978, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it

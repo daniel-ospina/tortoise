@@ -61,6 +61,31 @@ from typing import Any
 _logger = logging.getLogger("tortoise.session_link")
 
 
+def link_session_point(proj, session_id: str, point_id: str, *, sdk=None,
+                       new_point: dict | None = None) -> int:
+    """Journal a matched membership before making it visible, even on retry.
+
+    M2's scratch writer has no durable point yet. Other captures, including
+    reuse, already have one. Replay supplies no SDK and only folds the edge.
+    """
+    match = "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
+    params = {"sid": session_id, "pid": point_id}
+    if sdk is not None:
+        if not proj.g.query(match + "RETURN 1 LIMIT 1", params=params).result_set:
+            return 0
+        if new_point is not None:
+            committed = sdk._emit_event("PointAdded", point=new_point, contains_session=session_id)
+        else:
+            committed = sdk._emit_event(
+                "EntityLinked", id=session_id, source_id=session_id, source_label="Session",
+                target_label="Point", target_id=point_id, edge_type="CONTAINS")
+        if committed is False:
+            raise RuntimeError("session membership was not recorded")
+    rows = proj.g.query(match + "MERGE (s)-[:CONTAINS]->(p) RETURN count(*)",
+                        params=params).result_set
+    return int(rows[0][0]) if rows and rows[0] else 0
+
+
 def coerce_confidence(value: Any) -> float | None:
     """Coerce a confidence to a finite float in ``[0, 1]``, or ``None``.
 

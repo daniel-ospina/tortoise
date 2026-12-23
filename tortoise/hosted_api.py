@@ -34838,6 +34838,12 @@ def _execute_commit_writes(
     drafts = sum(1 for pr in reconcile.points
                  if pr.action in ("new", "supersede")
                  and pr.point.status == "draft")
+    # A standalone commit may be the first writer of this session. Record
+    # the endpoint before any membership, independently of the narrative.
+    if sdk._emit_event("SessionRecorded", id=session_id, created_at=now,
+                       is_episodic=True) is False:
+        raise RuntimeError("commit session was not recorded")
+
     proj.g.query(
         "OPTIONAL MATCH (r:CommitRecord {client_commit_id:$cid}) "
         "WITH collect(r) AS recs "
@@ -35554,11 +35560,9 @@ def _execute_commit_writes(
         # ``test_supersede_operator_ref_follows_the_successor``.
         if isinstance(_rid, str) and _rid:
             point_resolved_ids[pr.point.id] = resolved_pid
-        proj.g.query(
-            "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-            "MERGE (s)-[:CONTAINS]->(p)",
-            params={"sid": session_id, "pid": resolved_pid},
-        )
+        from .session_link import link_session_point
+
+        link_session_point(proj, session_id, resolved_pid, sdk=sdk)
 
     # ── 6. Entities — routed by KIND (#1370/#4934): declared §5 Subject kinds
     # become :Subject (with subjectKind) so the Subject layer is reachable and
@@ -38833,7 +38837,10 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    removed.
         ev_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "WHERE p.eventId IS NOT NULL RETURN DISTINCT p.eventId",
+            "WHERE p.eventId IS NOT NULL "
+            "OPTIONAL MATCH (other:Session)-[:CONTAINS]->(p) WHERE other.id <> $sid "
+            "WITH p, count(other) AS remaining WHERE remaining = 0 "
+            "RETURN DISTINCT p.eventId",
             params={"sid": session_id},
         ).result_set
         src_rows = proj.g.query(
@@ -38851,6 +38858,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    never deletes the issue/entity it referenced).
         deleted_point_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
+            "OPTIONAL MATCH (other:Session)-[:CONTAINS]->(p) WHERE other.id <> $sid "
+            "WITH p, count(other) AS remaining WHERE remaining = 0 "
             "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + p.id}) "
             "DETACH DELETE p, pin RETURN DISTINCT p.id",
             params={"sid": session_id},

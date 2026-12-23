@@ -482,16 +482,9 @@ def apply_merge_union(proj: Any, record: dict, *, session_id: str | None = None,
         return out
     if session_id is not None:
         try:
-            # ⚠️ COUNT the edge, do not count the attempt. A bare `MERGE` after a
-            # `MATCH` that resolves nothing is a silent no-op — returning 1 for it
-            # would report a containment that does not exist, which is the
-            # false-PASS shape this whole mechanism has to avoid. `RETURN count(*)`
-            # is 1 only when both endpoints matched and the edge is there.
-            rows = proj.g.query(
-                "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-                "MERGE (s)-[:CONTAINS]->(p) RETURN count(*)",
-                params={"sid": session_id, "pid": point_id}).result_set
-            out["contained"] = int(rows[0][0]) if rows and rows[0] else 0
+            from .session_link import link_session_point
+
+            out["contained"] = link_session_point(proj, session_id, point_id, sdk=sdk)
             if not out["contained"]:
                 out["warnings"].append(
                     f"merge survivor {point_id} or session {session_id} is "

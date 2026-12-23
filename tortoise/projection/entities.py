@@ -4526,6 +4526,19 @@ class _EntityHandlers:
         ("aboutAction", "Point", "Point"),
     })
 
+    def _fold_session_membership(self, raw: dict) -> int:
+        """Only an explicit, flat capture record can add a session member."""
+        from tortoise.projection import _writable_container_id
+        from tortoise.session_link import link_session_point
+
+        if (raw.get("type") != "EntityLinked" or "point" in raw
+                or raw.get("source_label") != "Session" or raw.get("target_label") != "Point"
+                or raw.get("edge_type") != "CONTAINS" or raw.get("op") not in (None, "link")
+                or not _writable_container_id(raw.get("source_id"))
+                or not _writable_container_id(raw.get("target_id"))):
+            return 0
+        return link_session_point(self, raw["source_id"], raw["target_id"])
+
     def _fold_entity_linked(self, ev: dict) -> int:
         """#3664: fold an ``EntityLinked`` record into its live edge.
 
