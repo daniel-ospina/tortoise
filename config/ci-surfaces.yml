@@ -7297,6 +7297,10 @@ surfaces:
   # the file, where the leg gate (#9551) fails the job on ANY skip — which is
   # what makes the armed run real rather than absent.
   - test_7879_record_chain.py
+  # #7879 — every tenant-table Postgres read in `TortoiseSDK` runs under
+  # `_scoped_pg_record(org_id)`. Hermetic (RLS-enforcing fake cursor + an AST
+  # allow-list guard over `tortoise/sdk.py`), so `core` is its home.
+  - test_7879_scoped_pg_record_reads.py
   # The LIVE half: parity on a real Postgres and S9 with the cache copy
   # destroyed. It needs BOTH stores (`TORTOISE_DB_URI` + `TEST_RECORD_DB_URI`)
   # and no CI job provides both, so it SKIPS VISIBLY (per-test `pytest.skip`,
