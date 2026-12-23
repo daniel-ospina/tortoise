@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-11797-inventory-docs.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/11797-derived-relation-inventory"
+    },
+    {
+      "kind": "sha",
+      "value": "3d1128a896f2fed714c8269e6f5f6d591127cc74"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-11797-inventory-docs"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 487,
+  "ended_at": 1798006872,
+  "exit_code": 0,
+  "heartbeat_at": 1798006872,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-p1-impl-11797-inventory-docs-1798006385-p3176978-d6e196aa",
+  "lease_until": 1798009872,
+  "pid": 3176978,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798006385,
+  "state": "DONE",
+  "tag": "p1-impl-11797-inventory-docs",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-11797-inventory-docs"
+}
