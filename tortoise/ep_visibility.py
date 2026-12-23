@@ -674,7 +674,10 @@ def _rebind_authenticated_ep_visibility(
     if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None and _WRITE_HOOK is None:
         return current_ep_visibility_scope()
     current = current_ep_visibility_scope()
-    if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
+    no_resolver_only_write_hook = (
+        pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None
+    )
+    if no_resolver_only_write_hook:
         resolved_val = None
         bound = current
     else:
@@ -692,13 +695,28 @@ def _rebind_authenticated_ep_visibility(
             **frame.request_context,
             **_extract_request_metadata(context),
         }
-        if frame.authenticated_bound:
-            prior_auth = frame.authenticated_visible_ids
-        elif current != frame.pre_auth_visible_ids:
-            prior_auth = _narrow_visibility(frame.outer_visible_ids, current)
+        expected_pre_auth = _narrow_visibility(
+            frame.pre_auth_visible_ids, _EXPLICIT_SCOPE_CEILING.get()
+        )
+        if no_resolver_only_write_hook:
+            base = (
+                frame.authenticated_visible_ids
+                if frame.authenticated_bound
+                else frame.pre_auth_visible_ids
+            )
+            next_auth_visible = (
+                base
+                if frame.authenticated_bound or current == expected_pre_auth
+                else _narrow_visibility(base, current)
+            )
         else:
-            prior_auth = frame.outer_visible_ids
-        next_auth_visible = _narrow_visibility(prior_auth, resolved_val)
+            if frame.authenticated_bound:
+                prior_auth = frame.authenticated_visible_ids
+            elif current != expected_pre_auth:
+                prior_auth = _narrow_visibility(frame.outer_visible_ids, current)
+            else:
+                prior_auth = frame.outer_visible_ids
+            next_auth_visible = _narrow_visibility(prior_auth, resolved_val)
         _REQUEST_VISIBILITY_FRAME.set(
             _RequestVisibilityFrame(
                 outer_visible_ids=frame.outer_visible_ids,

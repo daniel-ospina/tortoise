@@ -20,8 +20,10 @@ from tortoise.ep_visibility import (
     current_ep_visibility_scope,
     ep_visibility_scope,
     get_ep_visibility_resolver,
+    get_ep_write_hook,
     is_id_visible,
     set_ep_visibility_resolver,
+    set_ep_write_hook,
 )
 
 
@@ -652,6 +654,48 @@ async def test_pre_resolved_bindings_preserve_16596_invariants():
                 assert bound_closed == frozenset()
             assert current_ep_visibility_scope() == frozenset()
             assert is_id_visible("secret", current_ep_visibility_scope()) is False
+
+        # Temporary nested scopes entered under pre-auth None must NOT
+        # permanently shrink the authenticated grant after both scopes exit.
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=None):
+            with ep_visibility_scope({"a", "b"}):
+                with ep_visibility_scope({"a"}):
+                    assert (
+                        _rebind_authenticated_ep_visibility(
+                            {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                            pre_resolved=frozenset({"a", "b"}),
+                        )
+                        == frozenset({"a"})
+                    )
+                assert current_ep_visibility_scope() == frozenset({"a", "b"})
+            assert current_ep_visibility_scope() == frozenset({"a", "b"})
+            assert (
+                _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                    pre_resolved=frozenset({"a", "b"}),
+                )
+                == frozenset({"a", "b"})
+            )
+
+        # Write-hook-only mode (no visibility resolver) with a pre-resolved
+        # empty request frame must NOT lose the restriction on scope exit.
+        prev_hook = get_ep_write_hook()
+        set_ep_visibility_resolver(None)
+        set_ep_write_hook(lambda _ctx: {"action": "allow"})
+        try:
+            with _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()):
+                with ep_visibility_scope(None):
+                    assert (
+                        _rebind_authenticated_ep_visibility(
+                            {"surface": "http", "authenticated": True, "org_id": "org_ok"}
+                        )
+                        == frozenset()
+                    )
+                assert current_ep_visibility_scope() == frozenset()
+                assert is_id_visible("secret", current_ep_visibility_scope()) is False
+        finally:
+            set_ep_write_hook(prev_hook)
+            set_ep_visibility_resolver(_resolver)
         assert current_ep_visibility_scope() is None
     finally:
         set_ep_visibility_resolver(prev)
