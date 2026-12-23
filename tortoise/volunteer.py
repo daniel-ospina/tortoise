@@ -1258,6 +1258,7 @@ def run_volunteer_pipeline(
                 m_val = None
             ev_dict = hit_ep.get("evidence") or {}
             nand_c = int(ev_dict.get("nand_count") or 0) if isinstance(ev_dict, dict) else 0
+            impl_c = int(ev_dict.get("impl_count") or 0) if isinstance(ev_dict, dict) else 0
             is_cont = bool(hit_ep.get("contested"))
             pkind = hit.get("point_kind") or ""
             is_sup = pid in from_superseded_arm
@@ -1267,6 +1268,7 @@ def run_volunteer_pipeline(
                 and m_val is not None
                 and (is_cont or (0.15 <= m_val <= 0.85))
             )
+            two_sided_dispute = viable_dispute and (is_cont or impl_c >= 1)
             is_hv_unmeasured = (
                 not is_followup_turn
                 and m_val is None
@@ -1277,11 +1279,16 @@ def run_volunteer_pipeline(
                 continue
             if is_sup:
                 pri = 4
-            elif viable_dispute:
+            elif two_sided_dispute:
                 pri = 0
             elif is_settled:
                 pri = 2
             elif is_hv_unmeasured:
+                pri = 3
+            elif viable_dispute:
+                # One-sided NAND (impl_count == 0, not contested) only clears Stage 4
+                # when a high-severity NAND exists; keep below Tier 1-2 so criteria/
+                # unverified NAND clusters cannot starve settled decisions or goals.
                 pri = 3
             else:
                 pri = 4  # NAND-less is_cont fallback (never starves Tier 0-3)
@@ -1289,9 +1296,25 @@ def run_volunteer_pipeline(
 
         finalist_cap = min(max_pointers + 2, 5)
         ranked_finalists.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-        chosen_pairs: list[tuple[int, str]] = [
-            (r, pid) for _, _, r, pid in ranked_finalists[:finalist_cap]
-        ]
+        # Reserve tier diversity so a burst of candidates in a single priority
+        # bucket cannot fill every finalist slot and starve Tier 1 (:Object/:Event)
+        # or Tier 2 settled claims if some earlier candidates fail Stage 4.
+        chosen_pairs: list[tuple[int, str]] = []
+        deferred_pairs: list[tuple[int, str]] = []
+        tier_counts: dict[int, int] = {}
+        for pri, _, r, pid in ranked_finalists:
+            if len(chosen_pairs) >= finalist_cap:
+                break
+            if tier_counts.get(pri, 0) < max_pointers:
+                chosen_pairs.append((r, pid))
+                tier_counts[pri] = tier_counts.get(pri, 0) + 1
+            else:
+                deferred_pairs.append((r, pid))
+        if len(chosen_pairs) < finalist_cap:
+            for pair in deferred_pairs:
+                if len(chosen_pairs) >= finalist_cap:
+                    break
+                chosen_pairs.append(pair)
         # Keep un-annotated hermetic stubs bounded only by RESOLVE_POOL_MAX.
         chosen_ids_set = {pid for _, pid in chosen_pairs}
         for rank, pid in unannotated_points:

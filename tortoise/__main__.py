@@ -7557,7 +7557,7 @@ def _cmd_install_antigravity(args) -> int:
             # an InstallResult, not a traceback raised here at the call site.
             result = remove_capture(
                 harness, root=Path(workspace),
-                dry_run=dry_run, scope=h_scope)
+                dry_run=dry_run, scope=h_scope, include_inject=True)
             for action in result.actions:
                 print(action)
             if not result.ok:
