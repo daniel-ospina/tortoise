@@ -677,6 +677,24 @@ async def test_pre_resolved_bindings_preserve_16596_invariants():
                 == frozenset({"a", "b"})
             )
 
+        # Pre-auth {a}, explicit inner scope {b}, auth grant {b}:
+        # resolver and rebind must agree ({b}), and a subsequent no-op
+        # ep_visibility_scope(None) must keep visibility unchanged ({b}).
+        with (
+            _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset({"a"})),
+            ep_visibility_scope({"b"}),
+        ):
+            assert current_ep_visibility_scope() == frozenset()
+            bound_disjoint = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                pre_resolved=frozenset({"b"}),
+            )
+            assert bound_disjoint == frozenset({"b"})
+            assert current_ep_visibility_scope() == frozenset({"b"})
+            with ep_visibility_scope(None):
+                assert current_ep_visibility_scope() == frozenset({"b"})
+            assert current_ep_visibility_scope() == frozenset({"b"})
+
         # Write-hook-only mode (no visibility resolver) with a pre-resolved
         # empty request frame must NOT lose the restriction on scope exit.
         prev_hook = get_ep_write_hook()
