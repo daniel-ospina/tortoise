@@ -48718,12 +48718,30 @@ class TortoiseSDK:
                         mutated_ops.pop(mid, None)
             elif etype == "EntityMutated":
                 nid = ev.get("id")
-                if isinstance(nid, str):
-                    if ev.get("op") == "delete":
-                        deleted_ids.add(nid)
-                        op_nodes.pop(nid, None)
-                        mutated_ops.pop(nid, None)
-                    elif isinstance(ev.get("state"), dict):
+                if isinstance(nid, str) and nid:
+                    op = ev.get("op")
+                    _lbl = ev.get("label")
+                    _canonical_lbl = (
+                        str.__str__(_lbl) if isinstance(_lbl, str) else None
+                    )
+                    if op == "delete":
+                        # #10017 R1: cache_tier="record_only" evicts only the
+                        # FalkorDB cache copy while keeping the truth row intact.
+                        if ev.get("cache_tier") == "record_only":
+                            continue
+                        # #16297 review 6: canonical-label delete removes only
+                        # that kind; absent / non-canonical deletes id-wide.
+                        _is_canonical = _canonical_lbl in _CANONICAL_ENTITY_LABELS
+                        if not _is_canonical or _canonical_lbl == "Point":
+                            deleted_ids.add(nid)
+                            op_nodes.pop(nid, None)
+                            mutated_ops.pop(nid, None)
+                    elif (
+                        op in _ENTITY_MUTATION_STATE_OPS
+                        and _canonical_lbl == "Point"
+                        and isinstance(ev.get("state"), dict)
+                    ):
+                        # #16297 review 7: state ops are kind-scoped (Point only).
                         patch = mutated_ops.setdefault(nid, {})
                         for k in _op_fields:
                             if k in ev["state"]:

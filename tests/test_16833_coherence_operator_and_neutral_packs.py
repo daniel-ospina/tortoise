@@ -742,6 +742,68 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
         sdk.close()
 
 
+def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch):
+    """Codex R3-F1: JSONL EntityMutated honours canonical label scoping and record_only evictions."""
+    import json
+
+    ev_log = tmp_path / "entity_mutated.jsonl"
+    sdk = TortoiseSDK(db_path=str(tmp_path / "entity_mutated.db"), event_log_path=str(ev_log))
+    try:
+        prov = sdk._create_object("Scoping Prov", "product-strategy:component")["id"]
+        cons = sdk._create_object("Scoping Cons", "product-strategy:component")["id"]
+        op_id = sdk._create_operator("coherence", prov, [cons], label="serves", direction="->")["id"]
+        monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: True)
+
+        # Non-Point delete, record_only cache eviction, and non-Point revise must preserve the live operator.
+        ev_log.write_text(
+            json.dumps({"type": "EntityMutated", "op": "delete", "label": "Object", "id": op_id}) + "\n"
+            + json.dumps({
+                "type": "EntityMutated",
+                "op": "delete",
+                "label": "Point",
+                "cache_tier": "record_only",
+                "id": op_id,
+            }) + "\n"
+            + json.dumps({
+                "type": "EntityMutated",
+                "op": "revise",
+                "label": "Object",
+                "id": op_id,
+                "state": {"status": "deprecated"},
+            }) + "\n",
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) == op_id
+
+        # Point delete (not record_only) removes it.
+        ev_log.write_text(
+            json.dumps({"type": "EntityMutated", "op": "delete", "label": "Point", "id": op_id}) + "\n",
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        # Point revise to deprecated invalidates it.
+        ev_log.write_text(
+            json.dumps({
+                "type": "EntityMutated",
+                "op": "revise",
+                "label": "Point",
+                "id": op_id,
+                "state": {"status": "deprecated"},
+            }) + "\n",
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+    finally:
+        sdk.close()
+
+
 def test_mixed_kind_star_neutral_related_and_mechanism_coexistence(sdk_factory):
     """Codex R2-F2, R2-F3 & note: mixed-kind star, neutral related, and IMPL/coherence vs NAND/coherence."""
     from tortoise.memory_consolidation import (
