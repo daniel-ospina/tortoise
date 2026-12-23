@@ -374,31 +374,50 @@ def _default_altitude_registry() -> Any:
 
 _ALTITUDE_WARM_LOCK = threading.Lock()
 _ALTITUDE_WARMING = False
+_ALTITUDE_WARM_FAILED_AT: float | None = None
+
+#: Seconds before a failed background pack-registry warm is retried. Without
+#: it a persistent load failure (which leaves the cached registry ``None``)
+#: respawned a load holding the global registry lock on EVERY eviction pass.
+ALTITUDE_WARM_RETRY_S = 300.0
 
 
-def _altitude_registry_loaded() -> bool:
-    """True when the process-cached pack registry is already materialised."""
+def _loaded_altitude_registry() -> Any:
+    """The process-cached pack registry if ALREADY materialised, else ``None``.
+
+    Reads the cache directly: ``_get_registry()`` re-resolves the packs dir and
+    reloads synchronously when it moved — the cold-load stall this path exists
+    to avoid (#16061). A moved packs dir therefore leaves this deadline-bounded
+    ranking on the already-loaded registry until any normal ``_get_registry()``
+    caller refreshes the cache; altitude ordering is a soft-order-only input.
+    """
     try:
         from . import domain_loader
     except Exception:
-        return False
-    return getattr(domain_loader, "_registry", None) is not None
+        return None
+    return getattr(domain_loader, "_registry", None)
 
 
 def _warm_altitude_registry_async() -> None:
     """Materialise the pack registry off the eviction deadline path."""
-    global _ALTITUDE_WARMING
+    global _ALTITUDE_WARMING, _ALTITUDE_WARM_FAILED_AT
+    failed_at = _ALTITUDE_WARM_FAILED_AT
+    if (failed_at is not None
+            and time.monotonic() - failed_at < ALTITUDE_WARM_RETRY_S):
+        return
     with _ALTITUDE_WARM_LOCK:
         if _ALTITUDE_WARMING:
             return
         _ALTITUDE_WARMING = True
 
     def _load() -> None:
-        global _ALTITUDE_WARMING
+        global _ALTITUDE_WARMING, _ALTITUDE_WARM_FAILED_AT
         try:
-            _default_altitude_registry()
-        except Exception:
-            pass
+            try:
+                loaded = _default_altitude_registry() is not None
+            except Exception:
+                loaded = False
+            _ALTITUDE_WARM_FAILED_AT = None if loaded else time.monotonic()
         finally:
             with _ALTITUDE_WARM_LOCK:
                 _ALTITUDE_WARMING = False
@@ -407,6 +426,7 @@ def _warm_altitude_registry_async() -> None:
         threading.Thread(
             target=_load, name="altitude-registry-warm", daemon=True).start()
     except Exception:
+        _ALTITUDE_WARM_FAILED_AT = time.monotonic()
         with _ALTITUDE_WARM_LOCK:
             _ALTITUDE_WARMING = False
 
@@ -424,8 +444,9 @@ def _bounded_altitude_registry(deadline: float | None) -> Any:
     """
     if deadline is None:
         return _default_altitude_registry()
-    if _altitude_registry_loaded():
-        return _default_altitude_registry()
+    loaded = _loaded_altitude_registry()
+    if loaded is not None:
+        return loaded
     _warm_altitude_registry_async()
     return None
 
@@ -1799,7 +1820,7 @@ def _scan_label(
     *,
     deadline: float | None = None,
     chunk_size: int = SCAN_PAGE_CHUNK,
-) -> tuple[list[tuple[str, tuple[Any, ...]]], int]:
+) -> tuple[list[tuple[str, tuple[Any, ...]]], int, bool]:
     """A BOUNDED read of resident keys + kind candidates for ONE graph label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
@@ -1825,7 +1846,7 @@ def _scan_label(
     start = offsets.get(label, 0)
     target = int(limit)
     if target <= 0:
-        return [], 0
+        return [], 0, False
     step_cap = (
         max(1, int(chunk_size))
         if deadline is not None and chunk_size is not None and int(chunk_size) > 0
@@ -1924,7 +1945,7 @@ def _scan_label(
         offsets[label] = 0
     elif scanned > 0:
         offsets[label] = start + scanned
-    return entries, scanned
+    return entries, scanned, exhausted
 
 
 def rank_from_usage_signal(
@@ -2077,11 +2098,13 @@ def rank_from_usage_signal(
                 break
             # Reserve a share for every later label. Unused slots flow on.
             share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
-            page_entries, count = _scan_label(
+            label_start = offsets.get(label, 0)
+            page_entries, count, exhausted = _scan_label(
                 graph, label, share, offsets, deadline=scan_stop)
             remaining -= count
             family = _family(label)
             boost, classified = booster_for(family)
+            scored_before = len(scored)
             for key, raw_kind in page_entries:
                 # Scoring a fetched page (heat + altitude resolution) is part of
                 # the bounded rank phase too: a slow host must not spend the
@@ -2123,6 +2146,13 @@ def rank_from_usage_signal(
                     read_count=int(getattr(entry, "serve_count", 0) or 0),
                 ))
             if expired:
+                # Advance the persisted cursor only over the rows actually
+                # scored: the scan moved it past the whole fetched page, and
+                # skipping the unscored tail starved it until the label wrapped.
+                # A short page already wrapped the cursor to 0; keep that reset
+                # instead of pinning the cursor back into the exhausted tail.
+                if not exhausted:
+                    offsets[label] = label_start + (len(scored) - scored_before)
                 break
     except Exception:
         # A scan fault must never widen anything: no order, no pass.
