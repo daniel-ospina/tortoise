@@ -245,7 +245,7 @@ class TestLinkEntitiesAnswersTheTwoDoorsItAbsorbs:
         A per-target loop would create N separate operators — a different graph, not a
         smaller one. So the assertion is on the writer: ONE call, carrying the LIST.
 
-        ⛔ `hasPart` is a MEANING (`SEMANTICS_MECHANISMS` -> `IMPL`), so the mechanism
+        ⛔ `hasPart` is a MEANING (`SEMANTICS_MECHANISMS` -> `coherence`), so the mechanism
         travels as `op_type` and the meaning as `semantics=` (#11609 P7 review, P1).
         """
         _sdk, calls = served("_create_operator", {"operator": 1})
@@ -255,7 +255,7 @@ class TestLinkEntitiesAnswersTheTwoDoorsItAbsorbs:
             f"a 2-target call produced {len(calls)} operator writes: {calls} — the "
             "fan-out must be ONE operator over N targets, as the retired door wrote it")
         args, kwargs = calls[0]
-        assert args == ("IMPL", "parent", ["c1", "c2"]), args
+        assert args == ("coherence", "parent", ["c1", "c2"]), args
         assert kwargs["semantics"] == "hasPart", kwargs
 
     @pytest.mark.parametrize("relation,mechanism", [
@@ -263,8 +263,9 @@ class TestLinkEntitiesAnswersTheTwoDoorsItAbsorbs:
         ("mutuallySupportive", "IMPL"),
         ("refutes", "NAND"),
         ("mutuallyExclusive", "NAND"),
-        ("hasPart", "IMPL"),
-        ("dependsOn", "IMPL"),
+        ("hasPart", "coherence"),
+        ("dependsOn", "coherence"),
+        ("serves", "coherence"),
         ("addresses", "IMPL"),
         ("causes", "IMPL"),
         ("produces", "IMPL"),

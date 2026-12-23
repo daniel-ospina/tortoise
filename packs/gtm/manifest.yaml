@@ -69,7 +69,6 @@ ontology:
     toKind: product-strategy:product
     cardinality: many_to_many
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: gtm:deal
     toKind: product-strategy:customer
@@ -88,7 +87,6 @@ ontology:
     toKind: core:goal
     cardinality: many_to_many
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: gtm:deal
     toKind: Subject

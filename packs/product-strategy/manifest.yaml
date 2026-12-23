@@ -287,26 +287,24 @@ ontology:
       - userJourney
   relations:
   - predicate: contains
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:product
     toKind: product-strategy:feature
     cardinality: one_to_many
   - predicate: realises
-    mechanism: IMPL
     semantics: realises
     direction: ->
     fromKind: product-strategy:feature
     toKind: product-strategy:capability
     cardinality: many_to_many
   - predicate: realises
-    mechanism: IMPL
     semantics: realises
     fromKind: product-strategy:component
     toKind: product-strategy:capability
     cardinality: many_to_many
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:component
     toKind: product-strategy:interface
@@ -314,7 +312,7 @@ ontology:
   # Planning-cycle containment: an optional cycle groups goals, plans, budgets,
   # and reviews, so the declared target is the Object layer itself.
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:planningCycle
     toKind: Object
@@ -360,20 +358,20 @@ ontology:
     fromKind: product-strategy:feature
     toKind: product-strategy:customerProblem
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:product
     toKind: product-strategy:feature
     cardinality: one_to_many
   # Bridge 3 — Product Strategy Spine (#16667)
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:market
     toKind: product-strategy:customerSegment
     cardinality: one_to_many
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:customerSegment
     toKind: product-strategy:customer
@@ -384,22 +382,18 @@ ontology:
     fromKind: product-strategy:competitor
     toKind: product-strategy:market
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: product-strategy:customerSegment
     toKind: product-strategy:customerProblem
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: product-strategy:customerSegment
     toKind: product-strategy:jobToBeDone
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: core:risk
     toKind: product-strategy:component
   - predicate: related
-    mechanism: IMPL
     semantics: related
     fromKind: core:risk
     toKind: product-strategy:product
@@ -414,42 +408,40 @@ ontology:
     fromKind: product-strategy:valueProposition
     toKind: product-strategy:customerProblem
   - predicate: realises
-    mechanism: IMPL
     semantics: realises
     direction: ->
     fromKind: product-strategy:product
     toKind: product-strategy:valueProposition
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:jobToBeDone
     toKind: product-strategy:useCase
     cardinality: one_to_many
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: product-strategy:feature
     toKind: product-strategy:userJourney
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:userJourney
     toKind: core:workflow
     cardinality: one_to_many
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: core:workflow
     toKind: product-strategy:requirement
     cardinality: one_to_many
   - predicate: realises
-    mechanism: IMPL
     semantics: realises
     direction: ->
     fromKind: product-strategy:feature
     toKind: product-strategy:requirement
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: product-strategy:capability
     toKind: product-strategy:customerSegment
@@ -469,46 +461,44 @@ ontology:
     fromKind: product-strategy:capability
     toKind: core:goal
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: product-strategy:product
     toKind: Subject
     cardinality: many_to_one
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: product-strategy:component
     toKind: Subject
     cardinality: many_to_one
   # Bridge 4 — System Architecture Spine (#16667, component & interface half)
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: product-strategy:component
     toKind: product-strategy:component
     cardinality: one_to_many
   - predicate: dependsOn
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: product-strategy:component
     toKind: product-strategy:component
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: product-strategy:component
     toKind: product-strategy:component
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: product-strategy:interface
     toKind: product-strategy:component
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: product-strategy:component
     toKind: product-strategy:feature
   - predicate: serves
-    mechanism: IMPL
+    mechanism: coherence
     semantics: serves
     fromKind: product-strategy:component
     toKind: product-strategy:product

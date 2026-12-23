@@ -125,11 +125,12 @@ def test_claim_to_claim_meanings_three_mechanism_and_serves_depends_on_suppressi
         assert "mutuallySupportive" not in nand_blocked["legal_ids"]
         assert nand_blocked["existing_mechanism"] == "NAND"
 
-        # coherence closes IMPL & NAND
+        # coherence closes NAND while permitting orthogonal IMPL (ONTOLOGY v3.47+ §8)
         sdk._create_operator("coherence", c3, [c4], direction="->")
         coh_blocked = legal_relation_candidates(sdk, c3, c4)
-        assert "supports" not in coh_blocked["legal_ids"]
+        assert "supports" in coh_blocked["legal_ids"]
         assert "refutes" not in coh_blocked["legal_ids"]
+        assert "mutuallyExclusive" not in coh_blocked["legal_ids"]
         assert coh_blocked["existing_mechanism"] == "coherence"
 
         # Inverse serves/dependsOn check: Y serves X suppresses X dependsOn Y

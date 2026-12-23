@@ -173,7 +173,7 @@ class TestValidationEdgeCases:
                 }],
             },
         })
-        assert any("mechanism must be IMPL or NAND" in e for e in errors)
+        assert any("mechanism must be IMPL, NAND, or coherence" in e for e in errors)
 
     def test_relation_missing_from_kind_when_to_kind_present(self):
         registry = PackRegistry("/tmp/nonexistent")
@@ -558,7 +558,7 @@ class TestListRelations:
         assert predicates == {"addresses", "competesWith"}
 
     def test_returns_correct_mechanisms(self, query_registry):
-        relations = query_registry.list_relations()
+        relations = [r for r in query_registry.list_relations() if r["pack"] == "test"]
         mechanisms = {r["mechanism"] for r in relations}
         assert mechanisms == {"IMPL", "NAND"}
 
@@ -769,7 +769,7 @@ class TestRelationWriteVerdict:
     def test_list_relations_carries_the_verdict(self, query_registry):
         """The discoverable API must not assert a path the declaration does not
         bind."""
-        relations = query_registry.list_relations()
+        relations = [r for r in query_registry.list_relations() if r["pack"] == "test"]
         assert {r["write_verdict"] for r in relations} == {"writable"}
         assert {tuple(r["write_paths"]) for r in relations} == {("operator",)}
 

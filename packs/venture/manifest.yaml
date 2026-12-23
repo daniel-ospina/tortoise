@@ -408,7 +408,7 @@ ontology:
     cardinality: one_to_many
     extractable: true
   - predicate: gatedBy
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: venture:tranche
     toKind: venture:condition
@@ -436,7 +436,7 @@ ontology:
     cardinality: many_to_one
     extractable: true
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: venture:investment
     toKind: venture:program
@@ -452,7 +452,7 @@ ontology:
     extractable: true
   # Bridge 5 — Funding agreement -> tranche nesting (#16667)
   - predicate: hasPart
-    mechanism: IMPL
+    mechanism: coherence
     semantics: hasPart
     fromKind: venture:fundingAgreement
     toKind: venture:tranche

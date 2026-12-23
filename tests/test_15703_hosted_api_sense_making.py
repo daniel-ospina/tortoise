@@ -1360,3 +1360,72 @@ def test_decision_position_axis_ending_refuses_select_and_promote(
             json={"option_id": opt},
         )
         assert prom.status_code == 200, (key, prom.text)
+
+
+def test_relation_link_serves_and_pack_coherence_operators(sense_making_client, monkeypatch):
+    """Codex R10-F2: REST /v1/relations/link handles serves and pack coherence verbs."""
+    from tortoise import hosted_api as ha
+
+    recorded: list[int] = []
+    real_record = ha._record_write_op
+
+    def _spy_record(scoped_org, *, nodes_written=0, **_kw):
+        recorded.append(int(nodes_written))
+        return real_record(scoped_org, nodes_written=nodes_written, **_kw)
+
+    monkeypatch.setattr(ha, "_record_write_op", _spy_record)
+
+    client, org_state, seed_sdk = sense_making_client
+    org_state["org"] = _base_org(membership_role="owner")
+    sdk = seed_sdk()
+    try:
+        p1 = sdk.create_entity("object", "Svc P1", objectKind="product-strategy:component")["node"]["id"]
+        c1 = sdk.create_entity("object", "Svc C1", objectKind="product-strategy:component")["node"]["id"]
+        p2 = sdk.create_entity("object", "Svc P2", objectKind="product-strategy:component")["node"]["id"]
+        c2 = sdk.create_entity("object", "Svc C2", objectKind="product-strategy:component")["node"]["id"]
+        t1 = sdk.create_entity("object", "Tranche 1", objectKind="venture:tranche")["node"]["id"]
+        d1 = sdk.create_entity("object", "Cond 1", objectKind="venture:condition")["node"]["id"]
+        t2 = sdk.create_entity("object", "Tranche 2", objectKind="venture:tranche")["node"]["id"]
+        d2 = sdk.create_entity("object", "Cond 2", objectKind="venture:condition")["node"]["id"]
+    finally:
+        sdk.close()
+
+    # serves rejects operator=False, conflicting label, and confidence/weight
+    for bad in (
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "operator": False},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "label": "providesPlatform"},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "confidence": 0.8},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": "<-"},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": "<->"},
+        {"from_id": t1, "to_id": d1, "predicate": "gatedBy", "operator": False},
+        {"from_id": t1, "to_id": d1, "predicate": "gatedBy", "confidence": 0.5},
+    ):
+        resp = client.post("/v1/relations/link", json=bad)
+        assert resp.status_code == 422, (bad, resp.text)
+
+    # serves with operator=None and operator=True both return operator_id and count nodes_written
+    for src, dst, op_flag in ((p1, c1, None), (p2, c2, True)):
+        recorded.clear()
+        body = {"from_id": src, "to_id": dst, "predicate": "serves"}
+        if op_flag is not None:
+            body["operator"] = op_flag
+        resp = client.post("/v1/relations/link", json=body)
+        assert resp.status_code == 200, (body, resp.text)
+        data = resp.json()
+        assert data["operator_id"], data
+        assert data["result"]["is_operator"] is True, data
+        assert data["result"]["label"] == "serves", data
+        assert recorded == [1], recorded
+
+    # pack coherence verb gatedBy with operator=None and operator=True
+    for src, dst, op_flag in ((t1, d1, None), (t2, d2, True)):
+        recorded.clear()
+        body = {"from_id": src, "to_id": dst, "predicate": "gatedBy"}
+        if op_flag is not None:
+            body["operator"] = op_flag
+        resp = client.post("/v1/relations/link", json=body)
+        assert resp.status_code == 200, (body, resp.text)
+        data = resp.json()
+        assert data["operator_id"], data
+        assert data["result"]["is_operator"] is True, data
+        assert recorded == [1], recorded

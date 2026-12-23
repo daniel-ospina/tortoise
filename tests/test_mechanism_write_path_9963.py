@@ -87,14 +87,11 @@ def test_mechanism_map_is_ontology_s8s_table():
     assert SEMANTICS_MECHANISMS == {
         "addresses": "IMPL",
         "causes": "IMPL",
-        # ⛔ #12067 documents `dependsOn`/`hasPart` as NECESSITY (coherence), but
-        # they stay IMPL in this map: it drives the OPERATOR-LESS direct-edge
-        # leg, and a bare edge carries its mechanism as its edge type
-        # (IMPL/NAND only). Declaring them `coherence` here dropped nine pack
-        # relations on the ingest path (#12067 review, P1) — see ONTOLOGY §8's
-        # table, whose Mechanism cell states both spellings for these two rows.
-        "dependsOn": "IMPL",
-        "hasPart": "IMPL",
+        # Canonical Ontology v3.50 §8 (`D3.3b-A`, #16956 / #12067): `dependsOn`,
+        # `hasPart`, and `serves` price downside-only necessity via `coherence`.
+        "dependsOn": "coherence",
+        "hasPart": "coherence",
+        "serves": "coherence",
         "produces": "IMPL",
         "supports": "IMPL",
         "mutuallySupportive": "IMPL",
@@ -103,16 +100,12 @@ def test_mechanism_map_is_ontology_s8s_table():
     }
     assert set(SEMANTICS_MECHANISMS) <= SEMANTICS_VALUES
     assert set(SEMANTICS_MECHANISMS.values()) <= CORE_PREDICATES
-    # ONTOLOGY §8 gives these NO mechanism (`—`): structural/neutral meanings,
-    # over which either mechanism may be spelled. #15642 (owner ruling
-    # 2026-12-09) added the provisioning/use three, and #14936 (Owner Decision 1,
-    # 2026-12-16) added `authoredBy` and `participatesIn` — all structural for
-    # the same reason: they describe who authored/attended/does what for whom,
-    # not whether a claim is more likely.
+    # ONTOLOGY v3.50 §8 gives these 8 NO mechanism (`—`): structural/neutral
+    # meanings, over which any mechanism may be spelled without warning.
     assert SEMANTICS_VALUES - set(SEMANTICS_MECHANISMS) == {
         "related", "transacts", "ownedBy", "managedBy",
         "authoredBy", "participatesIn",
-        "realises", "serves", "access",
+        "realises", "access",
     }
 
 
@@ -757,14 +750,12 @@ def test_agreeing_mechanism_does_not_warn(sdk):
 
 
 def test_neutral_meaning_does_not_pin_a_mechanism(sdk):
-    """The meanings ONTOLOGY §8 gives no mechanism (`related`, `transacts`,
-    `ownedBy`, `managedBy`, and #15642's `realises`/`serves`/`access`) must
-    never be reported: they are structural/neutral, so neither spelling
-    contradicts them. Reporting one would invent an ontology ruling the model
-    never made."""
-    a, b = _two_points(sdk)
+    """The 8 meanings ONTOLOGY v3.50 §8 gives no mechanism (`related`,
+    `transacts`, `ownedBy`, `managedBy`, `authoredBy`, `participatesIn`,
+    `realises`, `access`) must never be reported: they are structural/neutral,
+    so neither spelling contradicts them."""
     for semantics in ("related", "transacts", "ownedBy", "managedBy",
-                      "realises", "serves", "access"):
+                      "authoredBy", "participatesIn", "realises", "access"):
         assert semantics not in SEMANTICS_MECHANISMS, semantics
         for op_type in ("IMPL", "NAND"):
             # Fresh pair per write — one pair carries at most one mechanism
@@ -775,20 +766,29 @@ def test_neutral_meaning_does_not_pin_a_mechanism(sdk):
 
 
 def test_a_structural_meaning_still_declares_its_mechanism(sdk):
-    """Discrimination against a polarity-only reading of the defect: ONTOLOGY
-    §8 gives `hasPart`/`addresses`/`dependsOn` IMPL too, so a NAND write of one
-    is the same inversion and must be reported. Without this, an implementation
-    that only mapped `supports`/`refutes` would pass the tests above."""
-    for semantics in ("hasPart", "addresses", "dependsOn", "causes"):
-        # Fresh pair per write: one pair carries at most one mechanism (#12067's
-        # closed set), and this test is about the WARNING each write produces.
+    """ONTOLOGY v3.50 §8 gives `hasPart`/`dependsOn`/`serves` `coherence` and
+    `addresses`/`causes` `IMPL`, so contradicting op_types warn while the
+    agreeing mechanism stays silent."""
+    for semantics in ("hasPart", "dependsOn", "serves"):
+        for wrong in ("NAND", "IMPL"):
+            a, b = _two_points(sdk)
+            op = sdk._create_operator(wrong, a, [b], semantics=semantics)
+            warns = _mechanism_warnings(op)
+            assert warns, (semantics, wrong, op.get("warnings"))
+            assert warns[0]["declared_mechanism"] == "coherence", (semantics, warns)
+        a, b = _two_points(sdk)
+        op_ok = sdk._create_operator("coherence", a, [b], semantics=semantics)
+        assert not _mechanism_warnings(op_ok), (semantics, op_ok["warnings"])
+
+    for semantics in ("addresses", "causes"):
         a, b = _two_points(sdk)
         op = sdk._create_operator("NAND", a, [b], semantics=semantics)
-        assert _mechanism_warnings(op), (semantics, op.get("warnings"))
-        # ... and the agreeing direction stays silent.
+        warns = _mechanism_warnings(op)
+        assert warns, (semantics, op.get("warnings"))
+        assert warns[0]["declared_mechanism"] == "IMPL", (semantics, warns)
         a, b = _two_points(sdk)
         op2 = sdk._create_operator("IMPL", a, [b], semantics=semantics)
-        assert not _mechanism_warnings(op2), (semantics, op2.get("warnings"))
+        assert not _mechanism_warnings(op2), (semantics, op2["warnings"])
 
 
 # ── the #1934 contract: WARN-NOT-BLOCK ───────────────────────────────────

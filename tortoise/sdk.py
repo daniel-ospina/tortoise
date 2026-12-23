@@ -29967,6 +29967,19 @@ class TortoiseSDK:
                 relation_write = apply_relation_edges(
                     self, out.get("relations") or [], entity_index,
                     warn=warnings.append)
+                for _rw_edge in (relation_write.get("edges") or []):
+                    if (
+                        isinstance(_rw_edge, dict)
+                        and _rw_edge.get("write_path") == "operator"
+                        and _rw_edge.get("created") is True
+                    ):
+                        _rw_op_id = _rw_edge.get("operator_id")
+                        if (
+                            isinstance(_rw_op_id, str)
+                            and _rw_op_id
+                            and _rw_op_id not in operator_ids
+                        ):
+                            operator_ids.append(_rw_op_id)
             except Exception as exc:  # pragma: no cover - defensive outer bound
                 _logger.warning("relation write leg failed: %s", exc,
                                 exc_info=True)
@@ -30739,7 +30752,35 @@ class TortoiseSDK:
         "MUTUALLYSUPPORTIVE": "mutuallySupportive",
         "REFUTES": "refutes",
         "MUTUALLYEXCLUSIVE": "mutuallyExclusive",
+        "SERVES": "serves",
     }
+
+    @classmethod
+    def _scalar_relation_creates_operator(cls, relation: Any) -> bool:
+        """True when scalar `link_entities(relation, ...)` unconditionally mints an operator Point.
+
+        Shared with MCP abuse metering (`_link_entities_scalar_abuse_weight`) so the
+        door reads the SDK's own dispatch classification instead of copying a list.
+        """
+        rel = str(relation or "").strip()
+        if not rel:
+            return False
+        upper = rel.upper()
+        if upper == "COHERENCE" or upper in cls._EPISTEMIC_RELATION_MEANINGS:
+            return True
+        try:
+            from tortoise.relation_guards import PLAN_WRITABLE, declared_write_plan
+
+            plan = declared_write_plan(rel)
+        except Exception:  # noqa: BLE001, RUF100
+            return False
+        if not plan or plan.get("state") != PLAN_WRITABLE:
+            return False
+        paths = plan.get("paths") or []
+        if "structural" in paths or "operator" not in paths:
+            return False
+        mechanisms = plan.get("mechanisms") or []
+        return bool(mechanisms and mechanisms[0] == "coherence")
 
     # Spelled as if they were in the family above, but ONTOLOGY §8 gives them no
     # meaning — hence no mechanism, since `SEMANTICS_MECHANISMS` is keyed on the
@@ -31061,12 +31102,27 @@ class TortoiseSDK:
                     confidence=confidence, weight=weight, label=label,
                     batch_id=batch_id, promote_source=promote_source))
 
+        if upper == "COHERENCE":
+            if operator is False:
+                raise ValueError(
+                    "link_entities: 'coherence' has no operator-less edge type "
+                    "and always requires a carrying operator (so dependencies "
+                    "stay mitigable). Drop `operator` or pass `operator=True`."
+                )
+            return _dispatch(
+                "create_operator",
+                lambda: self._create_operator(
+                    "coherence", from_id, [to_id], label=label,
+                    direction=direction or "bidirectional",
+                    promote_source=promote_source))
+
         # An epistemic relation that needs a carrying operator builds one;
         # everything else stays PLAIN. The set is the ontology's rule (operator iff
-        # mitigation, or Point↔Point support/contradict), NOT `CORE_OPERATOR_LABELS`
-        # — that set also contains STRUCTURAL predicates (`ownedBy`, `hasPart`,
-        # `dependsOn`, `related` …), so using it here would grow an operator on a
-        # relation the reification rule says must stay a plain edge.
+        # mitigation, or Point↔Point support/contradict, or `serves` coherence),
+        # NOT `CORE_OPERATOR_LABELS` — that set also contains STRUCTURAL
+        # predicates (`ownedBy`, `hasPart`, `dependsOn`, `related` …), so using
+        # it here would grow an operator on a relation the reification rule says
+        # must stay a plain edge.
         #
         # #10053: the MEANING names the edge; `SEMANTICS_MECHANISMS` fixes the
         # MECHANISM. Both are passed, in their OWN slots — `semantics=` for the
@@ -31099,11 +31155,24 @@ class TortoiseSDK:
                     f"from the relation' — or use a structural relation if a "
                     f"plain edge is what you actually want."
                 )
+            if meaning == "serves" and direction is not None:
+                _serves_dir = (
+                    canonical_direction(direction)
+                    if direction in ACCEPTED_DIRECTION_VALUES
+                    else None
+                )
+                if _serves_dir != "->":
+                    raise ValueError(
+                        f"link_entities: relation {rel!r} pins direction to '->' "
+                        f"(provider -> consumer, ONTOLOGY §8), got direction={direction!r}. "
+                        "Drop `direction` or pass `direction='->'`."
+                    )
 
             return _dispatch(
                 "create_operator",
                 lambda: self._create_operator(
-                    SEMANTICS_MECHANISMS[meaning], from_id, [to_id], label=label,
+                    SEMANTICS_MECHANISMS[meaning], from_id, [to_id],
+                    label=label,
                     direction=direction or "bidirectional",
                     promote_source=promote_source, semantics=meaning))
 
@@ -31120,14 +31189,6 @@ class TortoiseSDK:
                 f"pack_registry.SEMANTICS_MECHANISMS. Use {hint}."
             )
 
-        if operator is True:
-            return _dispatch(
-                "create_operator",
-                lambda: self._create_operator(
-                    upper, from_id, [to_id], label=label,
-                    direction=direction or "bidirectional",
-                    promote_source=promote_source))
-
         # ── #15144 / #14263 / §9: the pack-DECLARED domain verb ─────────────
         # Reached only when the verb is declared but the plain-edge writer CANNOT
         # write it (`structural` is not one of its declared paths), so every
@@ -31136,10 +31197,20 @@ class TortoiseSDK:
         _plan = self._declared_verb_plan(rel, from_id=from_id, to_id=to_id)
         if _plan is not None:
             _verb = _plan["predicate"]
+            _door = _plan["door"]
+            if _door == "create_operator" and operator is False:
+                raise ValueError(
+                    f"link_entities: relation {rel!r} ({_verb!r}) declares "
+                    f"mechanism {_plan['mechanism']!r}, which requires a "
+                    "carrying operator — `operator=False` is refused. Drop "
+                    "`operator` or pass `operator=True`."
+                )
+            if _door == "create_direct_edge" and operator is True:
+                _door = "create_operator"
             _echo: dict = {"relation_write": {
                 "predicate": _verb,
                 "mechanism": _plan["mechanism"],
-                "path": _plan["door"],
+                "path": _door,
                 "semantics": _plan.get("semantics"),
                 "basis": "pack declaration (packs/*/manifest.yaml relations)",
                 "declaredFor": [
@@ -31164,7 +31235,7 @@ class TortoiseSDK:
                     f"two different words are two different edges. Resubmit "
                     f"with the verb as `relation` and no `label`, or with "
                     f"`label={_verb!r}`.")
-            if _plan["door"] == "create_operator":
+            if _door == "create_operator":
                 _res = _dispatch(
                     "create_operator",
                     lambda: self._create_operator(
@@ -31182,6 +31253,27 @@ class TortoiseSDK:
             if isinstance(_res, dict):
                 return {**_res, **_echo}
             return _res
+
+        if operator is True:
+            from tortoise.pack_registry import SEMANTICS_MECHANISMS
+
+            _meaning_by_fold = {k.lower(): k for k in SEMANTICS_MECHANISMS}
+            _op_meaning = _meaning_by_fold.get(rel.lower())
+            if _op_meaning is not None:
+                return _dispatch(
+                    "create_operator",
+                    lambda: self._create_operator(
+                        SEMANTICS_MECHANISMS[_op_meaning], from_id, [to_id],
+                        label=label or _op_meaning,
+                        direction=direction or "bidirectional",
+                        promote_source=promote_source, semantics=_op_meaning))
+            _op_type = upper if upper in ("IMPL", "NAND") else rel
+            return _dispatch(
+                "create_operator",
+                lambda: self._create_operator(
+                    _op_type, from_id, [to_id], label=label,
+                    direction=direction or "bidirectional",
+                    promote_source=promote_source))
 
         # ── #15195: the decision SELECTION ──────────────────────────
         # `selectedIn` is the selection counterpart of the `consideredIn` menu.
@@ -38403,12 +38495,38 @@ class TortoiseSDK:
                 "0.30-0.44 => x0.625, 0.45-0.50 => x0.50); prefer "
                 "charge=/magnitude= for the closed pair."
             )
+        if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
+            op_type = "coherence"
         if op_type not in ("IMPL", "NAND", "coherence", "composedOf",
                            "decomposesInto", "contains", "wraps"):
             raise ValueError(
                 f"op_type must be 'IMPL', 'NAND', 'coherence', or a part/whole "
                 f"type, got {op_type!r}"
             )
+        if isinstance(semantics, str) and semantics.strip().lower() == "serves":
+            if label is not None:
+                _norm_label = label.strip() if isinstance(label, str) else str(label).strip()
+                if _norm_label and _norm_label.lower() != "serves":
+                    raise ValueError(
+                        f"create_operator: semantics='serves' requires label='serves' "
+                        f"(or omitted), got label={label!r} — a different label would "
+                        "drop canonical 'serves' identity and defeat inverse-relation "
+                        "suppression (dependsOn). Drop `label` or pass `label='serves'`."
+                    )
+            if direction is not None and direction != "bidirectional":
+                _serves_dir = (
+                    canonical_direction(direction)
+                    if direction in ACCEPTED_DIRECTION_VALUES
+                    else None
+                )
+                if _serves_dir != "->":
+                    raise ValueError(
+                        f"create_operator: semantics='serves' pins direction to '->' "
+                        f"(provider -> consumer, ONTOLOGY §8), got direction={direction!r}. "
+                        "Drop `direction` or pass `direction='->'`."
+                    )
+                direction = "->"
+            label = "serves"
         # #1934 (epic #1891 slice 3): relation-level write validation —
         # warn-not-block (governance D1/D2). An undeclared domain label is
         # warned (structured) and the write proceeds; the violations event
@@ -48720,6 +48838,311 @@ class TortoiseSDK:
             return {"kind": "decline",
                     "candidates": [r[0] for r in prows]}
         return None
+
+    def _find_live_binary_operator(
+        self,
+        op_type: str,
+        source_id: str,
+        target_id: str,
+        *,
+        label: str | None = None,
+        direction: str | None = None,
+        semantics: str | None = None,
+    ) -> str | None:
+        """Return the lowest-id non-terminal binary operator matching this exact write.
+
+        Checks Postgres first when a Postgres record scope is armed
+        (authoritative), otherwise FalkorDB reconciled against unprojected
+        JSONL truth-store writes so repeated ``apply_relation_edges`` calls on
+        ``RELATION_OPERATOR`` reuse the same operator instead of minting a fresh
+        ULID on every retry. Terminal operators (including legacy
+        ``outdated=true``) are never reused.
+        """
+        from tortoise.ep import MECHANISM_REL_TYPES as _MECHANISM_REL_TYPES
+        from tortoise.live import _terminal_excluded
+
+        if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
+            op_type = "coherence"
+        if not label and isinstance(semantics, str) and semantics.strip().lower() == "serves":
+            label = "serves"
+        _canon = self._canonical_relation_spelling(label)
+        if _canon:
+            label = _canon
+
+        edge_rel = _MECHANISM_REL_TYPES.get(op_type, "hasPart")
+        canonical_dir = self._canonical_direction(op_type, direction)
+        allowed_dirs = set(direction_spellings(canonical_dir))
+        label_clause = "o.label = $label" if label is not None else "o.label IS NULL"
+        params: dict[str, Any] = {
+            "op": op_type,
+            "src": str(source_id),
+            "dst": str(target_id),
+            "directions": sorted(allowed_dirs),
+        }
+        if label is not None:
+            params["label"] = label
+
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            import json as _json
+
+            org_id, graph_id = pg_scope
+            pg_candidates: dict[str, tuple[str | None, str | None, str | None, list[tuple[int | None, str]]]] = {}
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT p.node_key, p.op_type, p.direction, p.label, "
+                    "p.status, p.outdated, p.props, r_all.idx, r_all.tgt_key "
+                    "FROM public.point p "
+                    "JOIN public.relation r0 "
+                    "  ON r0.org_id = p.org_id AND r0.graph_id = p.graph_id "
+                    " AND r0.src_label = 'Point' AND r0.src_key = p.node_key "
+                    " AND r0.rel_type = %s AND r0.idx = 0 AND r0.tgt_key = %s "
+                    "JOIN public.relation r1 "
+                    "  ON r1.org_id = p.org_id AND r1.graph_id = p.graph_id "
+                    " AND r1.src_label = 'Point' AND r1.src_key = p.node_key "
+                    " AND r1.rel_type = %s AND r1.idx = 1 AND r1.tgt_key = %s "
+                    "JOIN public.relation r_all "
+                    "  ON r_all.org_id = p.org_id AND r_all.graph_id = p.graph_id "
+                    " AND r_all.src_label = 'Point' AND r_all.src_key = p.node_key "
+                    " AND r_all.rel_type = %s "
+                    "WHERE p.org_id = %s AND p.graph_id = %s "
+                    "  AND p.is_operator = TRUE AND p.op_type = %s",
+                    (
+                        edge_rel, str(source_id),
+                        edge_rel, str(target_id),
+                        edge_rel, org_id, graph_id, op_type,
+                    ),
+                )
+                for _oid, _otype, _odir, _olabel, _st, _outd, _props, _idx, _tgt in cur.fetchall():
+                    if isinstance(_props, dict):
+                        props_dict = _props
+                    elif isinstance(_props, str) and _props:
+                        try:
+                            _parsed = _json.loads(_props)
+                            props_dict = _parsed if isinstance(_parsed, dict) else {}
+                        except Exception:  # noqa: BLE001, RUF100
+                            props_dict = {}
+                    else:
+                        props_dict = {}
+                    if is_terminal_status(
+                        _st, bool(_outd),
+                        is_closed=props_dict.get("isClosed"),
+                        stage_slot=props_dict.get("pipelineSlot"),
+                    ):
+                        continue
+                    rec = pg_candidates.setdefault(str(_oid), (_otype, _odir, _olabel, []))
+                    rec[3].append((_idx, str(_tgt)))
+            for _oid in sorted(pg_candidates):
+                _otype, _odir, _olabel, _slots = pg_candidates[_oid]
+                if _otype != op_type or _odir not in allowed_dirs:
+                    continue
+                if label is not None and _olabel != label:
+                    continue
+                if label is None and _olabel is not None:
+                    continue
+                if (
+                    len(_slots) == 2
+                    and all(k is not None for k, _ in _slots)
+                    and sorted(_slots) == [(0, str(source_id)), (1, str(target_id))]
+                ):
+                    return _oid
+            return None
+
+        proj = self._get_proj()
+        rows = proj.g.ro_query(
+            f"MATCH (src)-[:INPUT {{idx: 0}}]->(o:Point {{is_operator: true, op_type: $op}})-[r:{edge_rel}]->(dst) "
+            f"WHERE coalesce(src.id, src.eventId, src.url) = $src "
+            f"AND coalesce(dst.id, dst.eventId, dst.url) = $dst "
+            f"AND r.idx = 1 "
+            f"AND {_terminal_excluded('o.status')} "
+            f"AND o.direction IN $directions "
+            f"AND {label_clause} "
+            f"WITH o "
+            f"OPTIONAL MATCH (o)-[all_r:{edge_rel}]->() "
+            f"WITH o, count(all_r) AS n_edges "
+            f"WHERE n_edges = 2 "
+            f"RETURN o.id "
+            f"ORDER BY o.id",
+            params=params,
+        ).result_set
+        cached_ids = [str(r[0]) for r in rows if r and r[0]]
+
+        if not (getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes()):
+            return cached_ids[0] if cached_ids else None
+
+        import json as _json
+
+        from .projection import _writable_id
+        from .record_projection import (
+            _OPERATOR_REL_TYPES,
+            _operator_descriptor,
+            _writable_epistemic_id,
+        )
+
+        point_state: dict[str, dict[str, Any]] = {}
+        live_cached: set[str] = set(cached_ids)
+        _op_fields = (
+            "is_operator", "op_type", "label", "direction",
+            "status", "outdated", "isClosed", "pipelineSlot",
+        )
+        for raw_bytes in self._iter_journal_lines():
+            raw_b = raw_bytes.strip()
+            if not raw_b:
+                continue
+            try:
+                ev = _json.loads(raw_b)
+            except Exception:  # noqa: BLE001, RUF100
+                continue
+            if not isinstance(ev, dict):
+                continue
+            etype = ev.get("type")
+            if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
+                pt = ev.get("point")
+                if isinstance(pt, dict) and _writable_id(pt.get("id")):
+                    # #16297 review 7: track Point existence independently of
+                    # operator classification and MERGE non-null props onto the
+                    # prior state (matching canonical replay at
+                    # sdk.py:19983-19998), preserving prior mutations such as
+                    # `outdated=True` and handling partial re-emits.
+                    pid = pt["id"]
+                    cur = point_state.setdefault(pid, {})
+                    for k in _op_fields:
+                        if pt.get(k) is not None:
+                            cur[k] = pt[k]
+                    descriptor = _operator_descriptor(etype, pt)
+                    if descriptor is not None:
+                        try:
+                            desc_rel_type = _OPERATOR_REL_TYPES.get(descriptor.get("op_type"))
+                        except TypeError:
+                            desc_rel_type = None
+                        if desc_rel_type is not None:
+                            raw_inputs = descriptor.get("inputs")
+                            members = (
+                                list(enumerate(raw_inputs))
+                                if isinstance(raw_inputs, (list, tuple))
+                                else []
+                            )
+                            if members:
+                                slot_edges = cur.setdefault("rel_edges", {}).setdefault(
+                                    desc_rel_type, set()
+                                )
+                                for _idx, _src in members:
+                                    if isinstance(_src, str) and _writable_epistemic_id(_src):
+                                        slot_edges.add((_idx, _src))
+                elif etype == "OperatorPromoted":
+                    # Match FalkorProjection.apply (projection/__init__.py:15243-15252):
+                    # fall through to the envelope id when the snapshot lacks a
+                    # writable id, while preserving the existence guard.
+                    pid = ev.get("id") or ev.get("event_id")
+                    if _writable_id(pid) and (pid in point_state or pid in live_cached):
+                        point_state.setdefault(pid, {})["status"] = "live"
+            elif etype in ("PointRevised", "OperatorAnnotated"):
+                pid = ev.get("id")
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    cur = point_state.setdefault(pid, {})
+                    for k in _op_fields:
+                        if k in ev:
+                            cur[k] = ev[k]
+            elif etype == "PointRetracted":
+                pid = ev.get("id")
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    point_state.setdefault(pid, {})["status"] = "retracted"
+            elif etype == "PointSuperseded":
+                pid = ev.get("id")
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    cur = point_state.setdefault(pid, {})
+                    cur["status"] = "superseded"
+                    cur["outdated"] = True
+            elif etype == "PointInvalidated":
+                pid = ev.get("id")
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    point_state.setdefault(pid, {})["outdated"] = True
+            elif etype == "PointsMerged":
+                for mid in ev.get("merge_ids") or ():
+                    if isinstance(mid, str):
+                        live_cached.discard(mid)
+                        point_state.pop(mid, None)
+            elif etype == "EntityMutated":
+                nid = ev.get("id")
+                if isinstance(nid, str) and nid:
+                    op = ev.get("op")
+                    _lbl = ev.get("label")
+                    _canonical_lbl = (
+                        str.__str__(_lbl) if isinstance(_lbl, str) else None
+                    )
+                    if op == "delete":
+                        # #10017 R1: cache_tier="record_only" evicts only the
+                        # FalkorDB cache copy while keeping the truth row intact.
+                        if ev.get("cache_tier") == "record_only":
+                            continue
+                        # #16297 review 6: canonical-label delete removes only
+                        # that kind; absent / non-canonical deletes id-wide.
+                        _is_canonical = _canonical_lbl in _CANONICAL_ENTITY_LABELS
+                        if not _is_canonical or _canonical_lbl == "Point":
+                            live_cached.discard(nid)
+                            point_state.pop(nid, None)
+                    elif (
+                        op in _ENTITY_MUTATION_STATE_OPS
+                        and _canonical_lbl == "Point"
+                        and isinstance(ev.get("state"), dict)
+                        and (nid in point_state or nid in live_cached)
+                    ):
+                        # #16297 review 7: state ops are kind-scoped (Point only).
+                        cur = point_state.setdefault(nid, {})
+                        for k in _op_fields:
+                            if k in ev["state"]:
+                                cur[k] = ev["state"][k]
+
+        wanted_edges = {(0, str(source_id)), (1, str(target_id))}
+        live_matches: set[str] = set()
+        for cid in live_cached:
+            state = point_state.get(cid)
+            if state:
+                if is_terminal_status(
+                    state.get("status"), bool(state.get("outdated")),
+                    is_closed=state.get("isClosed"),
+                    stage_slot=state.get("pipelineSlot"),
+                ):
+                    continue
+                if "is_operator" in state and not state["is_operator"]:
+                    continue
+                if "op_type" in state and state["op_type"] != op_type:
+                    continue
+                if "direction" in state and state["direction"] not in allowed_dirs:
+                    continue
+                if "label" in state and (
+                    state["label"] != label if label is not None else state["label"] is not None
+                ):
+                    continue
+                cached_edges = (state.get("rel_edges") or {}).get(edge_rel)
+                if cached_edges and not (cached_edges <= wanted_edges):
+                    continue
+            live_matches.add(cid)
+
+        for pid, st in point_state.items():
+            if pid in live_cached:
+                continue
+            if st.get("is_operator") is not True:
+                continue
+            if st.get("op_type") != op_type:
+                continue
+            if (st.get("rel_edges") or {}).get(edge_rel) != wanted_edges:
+                continue
+            if st.get("direction") not in allowed_dirs:
+                continue
+            st_label = st.get("label")
+            if label is not None and st_label != label:
+                continue
+            if label is None and st_label is not None:
+                continue
+            if is_terminal_status(
+                st.get("status"), bool(st.get("outdated")),
+                is_closed=st.get("isClosed"),
+                stage_slot=st.get("pipelineSlot"),
+            ):
+                continue
+            live_matches.add(pid)
+        return min(live_matches) if live_matches else None
 
     def _apply_ingest_mitigation(self, operator_id: str, mitigation: dict,
                                  batch_id: str) -> str:
@@ -84275,7 +84698,9 @@ class TortoiseSDK:
         _SUPPORT_MEANINGS = ("supports", "refutes", "mutuallySupportive",
                              "mutuallyExclusive")
         door = "create_direct_edge"
-        if meaning in _SUPPORT_MEANINGS:
+        if mechanism == "coherence":
+            door = "create_operator"
+        elif meaning in _SUPPORT_MEANINGS:
             kinds = self._endpoint_kind_map([from_id, to_id])
             labels = [kinds.get(from_id, (None, None))[0],
                       kinds.get(to_id, (None, None))[0]]

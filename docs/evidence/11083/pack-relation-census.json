@@ -22,8 +22,8 @@
   "probe": {
     "store": "a throwaway embedded store (`TORTOISE_DB_URI` is deliberately NOT read)",
     "endpoints": "one node per declared KIND, cached and reused; a row whose from_kind and to_kind are the same kind mints its destination its own node",
-    "minted": 127,
-    "deleted": 127,
+    "minted": 135,
+    "deleted": 135,
     "leftovers": []
   },
   "verdicts": {
@@ -32,8 +32,8 @@
     "predicate-not-in-allowlist": 0
   },
   "written_counts": {
-    "mediated": 64,
-    "direct": 66,
+    "mediated": 72,
+    "direct": 58,
     "none": 2
   },
   "load_errors": {},
@@ -79,7 +79,7 @@
           "from_kind": "dev:epic",
           "to_kind": "dev:issue",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -104,7 +104,7 @@
           "from_kind": "dev:theme",
           "to_kind": "dev:epic",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -180,7 +180,7 @@
           "from_kind": "dev:api",
           "to_kind": "dev:database",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -356,7 +356,7 @@
           "from_kind": "pm:sprint",
           "to_kind": "dev:issue",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -381,7 +381,7 @@
           "from_kind": "product-strategy:component",
           "to_kind": "dev:infrastructure",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -407,7 +407,7 @@
           "from_kind": "dev:software",
           "to_kind": "dev:infrastructure",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -433,7 +433,7 @@
           "from_kind": "dev:software",
           "to_kind": "dev:database",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -459,11 +459,10 @@
           "from_kind": "dev:code",
           "to_kind": "dev:software",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "realises",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -485,11 +484,10 @@
           "from_kind": "dev:code",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "realises",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -511,11 +509,10 @@
           "from_kind": "dev:incident",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -537,11 +534,10 @@
           "from_kind": "dev:incident",
           "to_kind": "dev:infrastructure",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -563,11 +559,10 @@
           "from_kind": "dev:bug",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -589,11 +584,10 @@
           "from_kind": "dev:bug",
           "to_kind": "dev:software",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -615,11 +609,10 @@
           "from_kind": "dev:doraMetric",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -641,11 +634,10 @@
           "from_kind": "dev:doraMetric",
           "to_kind": "dev:software",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -717,11 +709,10 @@
           "from_kind": "dev:theme",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -743,7 +734,7 @@
           "from_kind": "dev:epic",
           "to_kind": "dev:epic",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -844,11 +835,10 @@
           "from_kind": "dev:epic",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -895,7 +885,7 @@
           "from_kind": "dev:issue",
           "to_kind": "dev:issue",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -973,11 +963,10 @@
           "from_kind": "dev:issue",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -999,11 +988,10 @@
           "from_kind": "dev:issue",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "managedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -1027,7 +1015,7 @@
           "path": "Theme \u2192 Epic",
           "from_kind": "dev:theme",
           "to_kind": "dev:epic",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": null,
           "verdict": "writable",
           "write_paths": [
@@ -1053,7 +1041,7 @@
           "path": "Epic \u2192 Issue",
           "from_kind": "dev:epic",
           "to_kind": "dev:issue",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": null,
           "verdict": "writable",
           "write_paths": [
@@ -1134,11 +1122,10 @@
           "from_kind": "finance:revenueStream",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -1242,11 +1229,10 @@
           "from_kind": "gtm:deal",
           "to_kind": "product-strategy:customer",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -1319,11 +1305,10 @@
           "from_kind": "gtm:deal",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -1351,7 +1336,7 @@
           "from_kind": "marketing:campaign",
           "to_kind": "marketing:content",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -1626,24 +1611,24 @@
           "from_kind": "marketing:channel",
           "to_kind": "marketing:audience",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         },
         {
           "surface": "relations",
@@ -1652,24 +1637,24 @@
           "from_kind": "marketing:channel",
           "to_kind": "product-strategy:customerSegment",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         },
         {
           "surface": "relations",
@@ -1678,11 +1663,10 @@
           "from_kind": "marketing:audience",
           "to_kind": "product-strategy:customerSegment",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -1779,11 +1763,10 @@
           "from_kind": "marketing:competitorContent",
           "to_kind": "product-strategy:competitor",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "authoredBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -1807,7 +1790,7 @@
           "path": "Campaign \u2192 Content",
           "from_kind": "marketing:campaign",
           "to_kind": "marketing:content",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": null,
           "verdict": "writable",
           "write_paths": [
@@ -1838,7 +1821,7 @@
           "from_kind": "pm:card",
           "to_kind": "pm:card",
           "cardinality": "many_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -1863,7 +1846,7 @@
           "from_kind": "pm:sprint",
           "to_kind": "pm:card",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -1913,7 +1896,7 @@
           "from_kind": "pm:card",
           "to_kind": "pm:card",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -1964,11 +1947,10 @@
           "from_kind": "pm:card",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2094,7 +2076,7 @@
           "from_kind": "venture:investment",
           "to_kind": "portfolio:mandate",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -2119,7 +2101,7 @@
           "from_kind": "portfolio:allocationTarget",
           "to_kind": "portfolio:mandate",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -2175,7 +2157,7 @@
           "from_kind": "product-strategy:product",
           "to_kind": "product-strategy:feature",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2200,11 +2182,10 @@
           "from_kind": "product-strategy:feature",
           "to_kind": "product-strategy:capability",
           "cardinality": "many_to_many",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "realises",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2226,11 +2207,10 @@
           "from_kind": "product-strategy:component",
           "to_kind": "product-strategy:capability",
           "cardinality": "many_to_many",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "realises",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2252,7 +2232,7 @@
           "from_kind": "product-strategy:component",
           "to_kind": "product-strategy:interface",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2278,7 +2258,7 @@
           "from_kind": "product-strategy:planningCycle",
           "to_kind": "Object",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2452,7 +2432,7 @@
           "from_kind": "product-strategy:product",
           "to_kind": "product-strategy:feature",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2478,7 +2458,7 @@
           "from_kind": "product-strategy:market",
           "to_kind": "product-strategy:customerSegment",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2504,7 +2484,7 @@
           "from_kind": "product-strategy:customerSegment",
           "to_kind": "product-strategy:customer",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2555,11 +2535,10 @@
           "from_kind": "product-strategy:customerSegment",
           "to_kind": "product-strategy:customerProblem",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2581,11 +2560,10 @@
           "from_kind": "product-strategy:customerSegment",
           "to_kind": "product-strategy:jobToBeDone",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2607,11 +2585,10 @@
           "from_kind": "core:risk",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2633,11 +2610,10 @@
           "from_kind": "core:risk",
           "to_kind": "product-strategy:product",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "related",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2709,11 +2685,10 @@
           "from_kind": "product-strategy:product",
           "to_kind": "product-strategy:valueProposition",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "realises",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2735,7 +2710,7 @@
           "from_kind": "product-strategy:jobToBeDone",
           "to_kind": "product-strategy:useCase",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2761,24 +2736,24 @@
           "from_kind": "product-strategy:feature",
           "to_kind": "product-strategy:userJourney",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         },
         {
           "surface": "relations",
@@ -2787,7 +2762,7 @@
           "from_kind": "product-strategy:userJourney",
           "to_kind": "core:workflow",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2813,7 +2788,7 @@
           "from_kind": "core:workflow",
           "to_kind": "product-strategy:requirement",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -2839,11 +2814,10 @@
           "from_kind": "product-strategy:feature",
           "to_kind": "product-strategy:requirement",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "realises",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2865,24 +2839,24 @@
           "from_kind": "product-strategy:capability",
           "to_kind": "product-strategy:customerSegment",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         },
         {
           "surface": "relations",
@@ -2966,11 +2940,10 @@
           "from_kind": "product-strategy:product",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -2992,11 +2965,10 @@
           "from_kind": "product-strategy:component",
           "to_kind": "Subject",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": null,
           "semantics": "ownedBy",
           "verdict": "writable",
           "write_paths": [
-            "operator",
             "structural"
           ],
           "write_path": "structural",
@@ -3018,7 +2990,7 @@
           "from_kind": "product-strategy:component",
           "to_kind": "product-strategy:component",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -3044,7 +3016,7 @@
           "from_kind": "product-strategy:component",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -3070,24 +3042,24 @@
           "from_kind": "product-strategy:component",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         },
         {
           "surface": "relations",
@@ -3096,24 +3068,24 @@
           "from_kind": "product-strategy:interface",
           "to_kind": "product-strategy:component",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         },
         {
           "surface": "relations",
@@ -3122,24 +3094,24 @@
           "from_kind": "product-strategy:component",
           "to_kind": "product-strategy:feature",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         },
         {
           "surface": "relations",
@@ -3148,24 +3120,24 @@
           "from_kind": "product-strategy:component",
           "to_kind": "product-strategy:product",
           "cardinality": null,
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "serves",
           "verdict": "writable",
           "write_paths": [
             "operator",
             "structural"
           ],
-          "write_path": "structural",
+          "write_path": "operator",
           "declared_direction": null,
           "effective_direction": "->",
           "declaration_only": false,
           "declaration_only_reason": null,
           "written_label": "serves",
-          "written_edge_type": "serves",
-          "structural_writer_accepts": true,
+          "written_edge_type": "IMPL",
+          "structural_writer_accepts": null,
           "path_disagreement": false,
-          "written": "direct",
-          "written_direction": "n/a: direct edge (the predicate carries the sense)"
+          "written": "mediated",
+          "written_direction": "->"
         }
       ],
       "hierarchies": [
@@ -3176,7 +3148,7 @@
           "path": "Product \u2192 Feature",
           "from_kind": "product-strategy:product",
           "to_kind": "product-strategy:feature",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": null,
           "verdict": "writable",
           "write_paths": [
@@ -3232,7 +3204,7 @@
           "from_kind": "venture:tranche",
           "to_kind": "venture:condition",
           "cardinality": "many_to_one",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "dependsOn",
           "verdict": "writable",
           "write_paths": [
@@ -3332,7 +3304,7 @@
           "from_kind": "venture:investment",
           "to_kind": "venture:program",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -3383,7 +3355,7 @@
           "from_kind": "venture:fundingAgreement",
           "to_kind": "venture:tranche",
           "cardinality": "one_to_many",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": "hasPart",
           "verdict": "writable",
           "write_paths": [
@@ -3411,7 +3383,7 @@
           "path": "Investment \u2192 Program",
           "from_kind": "venture:investment",
           "to_kind": "venture:program",
-          "mechanism": "IMPL",
+          "mechanism": "coherence",
           "semantics": null,
           "verdict": "writable",
           "write_paths": [

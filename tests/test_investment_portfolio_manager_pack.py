@@ -164,8 +164,10 @@ def _passes_bullets(kind: str, spec: dict, manifest) -> set[int]:
     }
     if kind in chain_steps:
         passed.add(3)
+    from tortoise.pack_registry import CARRIABLE_PACK_MECHANISMS
+
     for rel in manifest.relations:
-        if rel.get("mechanism") not in ("IMPL", "NAND"):
+        if rel.get("mechanism") not in CARRIABLE_PACK_MECHANISMS:
             continue
         ends = {
             str(rel.get("fromKind", "")).rsplit(":", 1)[-1],

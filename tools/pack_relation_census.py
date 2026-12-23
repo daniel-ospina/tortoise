@@ -163,13 +163,18 @@ def _operator_edge_type(predicate: str, mechanism: str | None) -> str | None:
 
 
 def _relation_row(pack: str, rel: dict) -> dict:
+    from tortoise.relation_write import _OPERATOR_FIRST_PREDICATES
+
     predicate = rel.get("predicate")
     verdict, paths = relation_write_verdict(rel)
     mechanism = rel.get("mechanism")
-    # Structural wins when a declaration binds both: composition is a plain
-    # unweighted edge (ONTOLOGY §2) and `hasPart` is in the structural writer's
-    # own set — the same recorded decision `pack_hierarchy` implements.
-    if "structural" in paths:
+    # Canonical Ontology v3.50 §8 (`D3.3b-A`): operator-first predicates
+    # (`serves`) always route through the operator writer even when also
+    # present in the structural allowlist. Otherwise structural wins when a
+    # declaration binds both — matching `relation_write.plan_relation_edges`.
+    if "operator" in paths and predicate in _OPERATOR_FIRST_PREDICATES:
+        write_path = "operator"
+    elif "structural" in paths:
         write_path = "structural"
     elif "operator" in paths:
         write_path = "operator"

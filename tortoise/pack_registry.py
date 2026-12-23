@@ -367,7 +367,7 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     # Bridge 1 — Goals cascade & Strategy / Plan / Outcome / Budget / Rules
     {
         "predicate": "hasPart",
-        "mechanism": "IMPL",
+        "mechanism": "coherence",
         "semantics": "hasPart",
         "fromKind": "core:goal",
         "toKind": "core:goal",
@@ -431,7 +431,6 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "predicate": "ownedBy",
-        "mechanism": "IMPL",
         "semantics": "ownedBy",
         "fromKind": "core:goal",
         "toKind": "Subject",
@@ -470,7 +469,7 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "predicate": "dependsOn",
-        "mechanism": "IMPL",
+        "mechanism": "coherence",
         "semantics": "dependsOn",
         "fromKind": "core:goal",
         "toKind": "core:budget",
@@ -479,7 +478,7 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "predicate": "dependsOn",
-        "mechanism": "IMPL",
+        "mechanism": "coherence",
         "semantics": "dependsOn",
         "fromKind": "core:Project",
         "toKind": "core:budget",
@@ -516,7 +515,7 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     # Bridge 5 — Core WorkItem / Project nesting
     {
         "predicate": "hasPart",
-        "mechanism": "IMPL",
+        "mechanism": "coherence",
         "semantics": "hasPart",
         "fromKind": "core:Project",
         "toKind": "core:WorkItem",
@@ -525,7 +524,7 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "predicate": "hasPart",
-        "mechanism": "IMPL",
+        "mechanism": "coherence",
         "semantics": "hasPart",
         "fromKind": "core:WorkItem",
         "toKind": "core:WorkItem",
@@ -535,7 +534,6 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     # Core risk-to-goal relationship (moved from product-strategy pack)
     {
         "predicate": "related",
-        "mechanism": "IMPL",
         "semantics": "related",
         "fromKind": "core:risk",
         "toKind": "core:goal",
@@ -554,7 +552,7 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
     },
     {
         "predicate": "dependsOn",
-        "mechanism": "IMPL",
+        "mechanism": "coherence",
         "semantics": "dependsOn",
         "fromKind": "core:goal",
         "toKind": "core:goal",
@@ -836,17 +834,12 @@ def canonical_kind_words() -> frozenset[str]:
 # (#4626 / #2766 / #5322)
 CORE_PREDICATES = frozenset({"IMPL", "NAND", "coherence"})
 
-#: The mechanisms a PACK DECLARATION can actually carry (#12067 review round 4,
-#: P2). A pack `relation`/`relationTemplate` mechanism becomes a BARE edge — an
-#: operator-less direct edge — and a bare edge carries its mechanism AS ITS EDGE
-#: TYPE, which is `IMPL`/`NAND` only (`relation_write._DIRECT_MECHANISMS`). So
-#: widening these validators to `CORE_PREDICATES` (which the third mechanism
-#: widened) accepted a declaration the write leg drops or overrides through
-#: `SEMANTICS_MECHANISMS` — a pack that LOADS carrying a value nothing writes,
-#: which reads exactly like shipped. Keep this at the carriable set until the
-#: carriage exists (the #12067 follow-up: a third edge type, or an ingest arm
-#: that mints an operator for a bare-edge mechanism).
-CARRIABLE_PACK_MECHANISMS = frozenset({"IMPL", "NAND"})
+#: The mechanisms a PACK DECLARATION can carry (#12067, #16956 / D3.3b-A):
+#: `IMPL` and `NAND` travel on bare direct edges or operators, and `coherence`
+#: travels via operator-minting carriage (`relation_write.RELATION_OPERATOR` and
+#: `sdk.link_entities` / `create_operator(op_type="coherence")`) so every
+#: dependency link stays mitigable. Matches `CORE_PREDICATES`.
+CARRIABLE_PACK_MECHANISMS = frozenset({"IMPL", "NAND", "coherence"})
 
 # ── Layer 2 — the semantics vocabulary (ONTOLOGY §8, #7852) ──────────────
 # A relation has three layers: `mechanism` (how it acts — IMPL/NAND/coherence) +
@@ -897,9 +890,12 @@ SEMANTICS_VALUES = frozenset({
     #               read and a write are different facts about one pair, and that
     #               is exactly the information `dependsOn` silently loses.
     #
-    # ⛔ All three are STRUCTURAL — they say what the connection IS, not which way
-    # belief moves — so none appears in `SEMANTICS_MECHANISMS` (the same reason
-    # `related`/`transacts`/`ownedBy`/`managedBy` are absent there).
+    # ⛔ `realises` and `access` are STRUCTURAL (epistemically neutral) — they
+    # say what a connection IS, not which way belief moves — so neither appears
+    # in `SEMANTICS_MECHANISMS` (mirroring `related`/`transacts`/`ownedBy`/
+    # `managedBy`/`authoredBy`/`participatesIn`). Per Canonical Ontology v3.50
+    # §8 (`D3.3b-A`, #16956), `serves` carries one-way `coherence` (`->`)
+    # matching `dependsOn` (`coherence <-`) under the one-fact, one-edge rule.
     "realises", "serves", "access",
     # #11083 — `produces` returns as a MEANING (not a label): production is not
     # causation. Owner ruling 2026-11-05 on epic #5087, relayed to this issue in
@@ -1241,20 +1237,12 @@ SEMANTICS_DESCRIPTIONS: dict[str, str] = {
 SEMANTICS_MECHANISMS: dict[str, str] = {
     "addresses": "IMPL",
     "causes": "IMPL",
-    # ⛔ #12067 — `dependsOn` and `hasPart` are NECESSITY, not evidence, and the
-    # mechanism that prices necessity is `coherence`. They stay `IMPL` in this
-    # map because this map drives the OPERATOR-LESS direct-edge leg, and a bare
-    # edge carries its mechanism as its EDGE TYPE: `create_direct_edge` accepts
-    # IMPL/NAND only, so a `coherence` here is a relation the narrative-relations
-    # leg cannot write and drops with a reason that blames the pack (measured:
-    # nine rows, #12067 review P1). Coherence is reachable as an OPERATOR today
-    # (`create_operator(op_type="coherence")`, and the extractor mints it);
-    # teaching the direct leg to carry it needs a third edge type or an
-    # operator-minting ingest arm, which is the follow-up recorded on #12067.
-    # Do NOT flip these two values without that carriage: the change silently
-    # un-writes the relations that declare them.
-    "dependsOn": "IMPL",
-    "hasPart": "IMPL",
+    # Canonical Ontology v3.50 §8 (`D3.3b-A`, #16956 / #12067): `dependsOn`,
+    # `hasPart`, and `serves` price downside-only necessity via `coherence`,
+    # carried by operator-minting write paths so every dependency is mitigable.
+    "dependsOn": "coherence",
+    "hasPart": "coherence",
+    "serves": "coherence",
     "supports": "IMPL",
     "mutuallySupportive": "IMPL",
     "refutes": "NAND",
@@ -3368,15 +3356,47 @@ class PackRegistry:
                         errors.append(
                             f"relation '{pred}': both fromKind and toKind required"
                         )
-                    mechanism = rel.get("mechanism", "")
-                    if mechanism not in CARRIABLE_PACK_MECHANISMS:
+                    raw_mech = rel.get("mechanism")
+                    if raw_mech is None:
+                        from .projection.edges import STRUCTURAL_WRITE_PREDICATES
+
+                        raw_sem = rel.get("semantics")
+                        canon_sem = (
+                            SEMANTICS_TRANSITION.get(raw_sem, raw_sem)
+                            if isinstance(raw_sem, str) else None
+                        )
+                        neutral_semantics = (
+                            SEMANTICS_VALUES - set(SEMANTICS_MECHANISMS)
+                        )
+                        is_neutral = (
+                            canon_sem in neutral_semantics
+                            or (
+                                canon_sem is None
+                                and pred not in SEMANTICS_MECHANISMS
+                            )
+                        )
+                        if rel.get("declarationOnly") is True or (
+                            is_neutral and pred in STRUCTURAL_WRITE_PREDICATES
+                        ):
+                            pass
+                        elif is_neutral:
+                            errors.append(
+                                f"relation '{pred}': non-structural Layer-3 verbs "
+                                f"must declare mechanism (IMPL, NAND, or coherence) "
+                                f"or declarationOnly: true so they bind a write path"
+                            )
+                        else:
+                            errors.append(
+                                f"relation '{pred}': mechanism is required for "
+                                f"epistemic relations and must be IMPL, NAND, or "
+                                f"coherence (epistemically neutral structural "
+                                f"relations may omit mechanism)"
+                            )
+                    elif raw_mech not in CARRIABLE_PACK_MECHANISMS:
                         errors.append(
-                            f"relation '{pred}': mechanism must be IMPL or "
-                            f"NAND, got {mechanism!r} (a pack relation becomes "
-                            f"a BARE edge, and a bare edge carries its "
-                            f"mechanism as its edge TYPE — `coherence` is a "
-                            f"closed-set mechanism but has no bare-edge "
-                            f"carriage yet, #12067)"
+                            f"relation '{pred}': mechanism must be IMPL, NAND, "
+                            f"or coherence, got {raw_mech!r} (epistemically "
+                            f"neutral structural relations may omit mechanism)"
                         )
                     # Referential integrity: fromKind/toKind must reference
                     # existing kinds (core CANONICAL or this pack's own kinds).
@@ -3944,8 +3964,8 @@ class PackRegistry:
                             f"toKind, description)"
                         )
                 mechanism = tpl.get("mechanism")
-                # IMPL|NAND — the pair this check hardcodes and
-                # `relations[].mechanism` hardcodes. `MITIGATES` is RETIRED
+                # IMPL|NAND|coherence — the closed mechanism set this check and
+                # `relations[].mechanism` enforce. `MITIGATES` is RETIRED
                 # (ONTOLOGY v3.17, #4937, the F1 ruling on #2552) and
                 # `sdk.create_operator` refuses it, so accepting it here would
                 # advertise, on the author-facing template, an edge the engine
@@ -3980,10 +4000,7 @@ class PackRegistry:
                         and mechanism not in CARRIABLE_PACK_MECHANISMS):
                     errors.append(
                         f"extraction.relationTemplates[{i}].mechanism must be "
-                        f"IMPL or NAND, got {mechanism!r} (a template writes a "
-                        f"BARE edge, which carries its mechanism as its edge "
-                        f"TYPE; `coherence` has no bare-edge carriage yet, "
-                        f"#12067)"
+                        f"IMPL, NAND, or coherence, got {mechanism!r}"
                     )
                 for side in ("fromKind", "toKind"):
                     ref = tpl.get(side)
@@ -6167,7 +6184,8 @@ class PackRegistry:
             if "fromKind" in r:
                 entry["fromKind"] = r["fromKind"]
                 entry["toKind"] = r["toKind"]
-                entry["mechanism"] = r.get("mechanism", "IMPL")
+                if "mechanism" in r:
+                    entry["mechanism"] = r["mechanism"]
                 # Manifest v3 (R6 §3.3): extractable flag — default false
                 entry["extractable"] = r.get("extractable", False)
             # Old format (backward compat)

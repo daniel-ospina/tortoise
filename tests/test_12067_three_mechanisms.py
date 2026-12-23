@@ -173,51 +173,32 @@ def test_every_semantics_mechanism_is_in_the_closed_set():
 
 
 def test_a_necessity_meaning_is_NOT_declared_as_a_mechanism_yet():
-    """⛔ THE RECORDED LIMITATION, pinned so nobody "fixes" the semantics map
-    without also teaching the bare-edge leg to carry the mechanism.
-
-    `dependsOn`/`hasPart` MEAN necessity, and the mechanism that prices necessity
-    is `coherence`. They are declared `IMPL` here because this map drives the
-    OPERATOR-LESS leg, and a bare edge carries its mechanism as its EDGE TYPE —
-    `create_direct_edge` accepts `IMPL`/`NAND` only. Measured before the revert:
-    declaring them `coherence` made `relation_write._mechanism_for` return None
-    and DROPPED nine pack relations on the ingest/capture path (a live write
-    regression, #12067 review P1). Coherence IS reachable as an operator
-    (`create_operator(op_type="coherence")`, which the extractor mints).
-
-    So this test asserts the CURRENT truth, and names the follow-up. Flipping
-    the values here without that carriage is not an improvement — it is the
-    regression above.
+    """Canonical Ontology v3.50 §8 (`D3.3b-A`, #16956 / #12067): `dependsOn`,
+    `hasPart`, and `serves` declare `coherence`, carried by operator-minting
+    write paths (`relation_write.RELATION_OPERATOR` and `sdk.link_entities` /
+    `create_operator(op_type="coherence")`) so every dependency stays mitigable.
     """
-    for meaning in ("dependsOn", "hasPart"):
-        assert SEMANTICS_MECHANISMS[meaning] == "IMPL", meaning
-    # The mechanism itself is still first-class: it is a core predicate, it has
-    # its own potential, and it is storable.
+    for meaning in ("dependsOn", "hasPart", "serves"):
+        assert SEMANTICS_MECHANISMS[meaning] == "coherence", meaning
+    # The mechanism itself is first-class: it is a core predicate, it has
+    # its own potential, and it is storable via `:IMPL`.
     assert "coherence" in CORE_PREDICATES
     assert mechanism_rel_type("coherence") == "IMPL"
-    for meaning in ("supports", "mutuallySupportive", "addresses", "causes"):
+    for meaning in ("supports", "mutuallySupportive", "addresses", "causes", "produces"):
         assert SEMANTICS_MECHANISMS[meaning] == "IMPL", meaning
     for meaning in ("refutes", "mutuallyExclusive"):
         assert SEMANTICS_MECHANISMS[meaning] == "NAND", meaning
 
 
 def test_the_pack_leg_refuses_coherence_until_the_carriage_exists():
-    """⛔ A pack DECLARATION is not a write path (#12067 review round 4, P2).
-
-    A pack `relation`/`relationTemplate` mechanism becomes a BARE edge, and a
-    bare edge carries its mechanism AS ITS EDGE TYPE — `IMPL`/`NAND` only. An
-    editor that accepted `coherence` here let a pack LOAD carrying a value
-    `relation_write` drops (or overrides through `SEMANTICS_MECHANISMS`), which
-    reads exactly like shipped. The validators therefore stay at the CARRIABLE
-    set, and the message says why — pinning the reason, not the spelling.
-
-    Flipping this test to pass without teaching the bare-edge leg to carry the
-    mechanism is the #12067 follow-up, not a fix.
+    """Pack validation accepts `IMPL`, `NAND`, and `coherence` now that
+    operator-minting carriage exists (#12067 / #16956), refuses unknown
+    mechanisms, and refuses omitted `mechanism` on epistemic relations.
     """
     from tortoise.pack_registry import CARRIABLE_PACK_MECHANISMS, PackRegistry
 
-    assert frozenset({"IMPL", "NAND"}) == CARRIABLE_PACK_MECHANISMS
-    errors = PackRegistry("/tmp/nonexistent")._validate({
+    assert frozenset({"IMPL", "NAND", "coherence"}) == CARRIABLE_PACK_MECHANISMS
+    coh_errors = PackRegistry("/tmp/nonexistent")._validate({
         "namespace": "dev", "name": "Dev",
         "ontology": {
             "extends": "core",
@@ -230,8 +211,37 @@ def test_the_pack_leg_refuses_coherence_until_the_carriage_exists():
             }],
         },
     })
-    assert any("must be IMPL or NAND" in e and "coherence" in e
-               and "bare-edge" in e for e in errors), errors
+    assert coh_errors == [], coh_errors
+
+    bad_errors = PackRegistry("/tmp/nonexistent")._validate({
+        "namespace": "dev", "name": "Dev",
+        "ontology": {
+            "extends": "core",
+            "objectKinds": ["issue", "code"],
+            "relations": [{
+                "predicate": "addresses",
+                "fromKind": "dev:issue",
+                "toKind": "dev:code",
+                "mechanism": "bogus",
+            }],
+        },
+    })
+    assert any("IMPL, NAND, or coherence" in e and "bogus" in e for e in bad_errors), bad_errors
+
+    missing_errors = PackRegistry("/tmp/nonexistent")._validate({
+        "namespace": "dev", "name": "Dev",
+        "ontology": {
+            "extends": "core",
+            "objectKinds": ["issue", "code"],
+            "relations": [{
+                "predicate": "supports",
+                "semantics": "supports",
+                "fromKind": "dev:issue",
+                "toKind": "dev:code",
+            }],
+        },
+    })
+    assert any("mechanism is required" in e for e in missing_errors), missing_errors
 
 
 def test_the_extraction_contract_states_the_coherence_SLOT_ORDER():
@@ -1081,27 +1091,12 @@ class _OneRelationRegistry:
 
 
 def test_a_pack_relation_declaring_coherence_is_NOT_silently_written_as_IMPL():
-    """⛔ THE PACK/CAPTURE ARM OF THE SAME SILENCE (#12067 review round 4, P1).
-
-    A pack relation may declare ``mechanism: coherence`` only if the catalog
-    reaches the write leg WITHOUT the manifest validator (which refuses it — see
-    ``test_the_pack_leg_refuses_coherence_until_the_carriage_exists``); this arm
-    is the defence in depth. The operator-less direct-edge leg that CONSUMES a
-    pack relation carries only ``IMPL``/``NAND`` — and
-    ``relation_write._mechanism_for`` used to
-    scan the declaration list for the first *carriable* mechanism, so a row
-    declaring ``coherence`` was replaced by whatever its ``semantics`` mapped to:
-
-        measured, `{predicate: gatedBy, mechanism: coherence, semantics:
-        dependsOn}` → a plan with ONE edge, ``write_path='direct'``,
-        mechanism ``IMPL``, and ZERO drops — a pack's stated NECESSITY priced as
-        SUPPORT, which is exactly the inheritance the closed set exists to make
-        impossible. And nothing anywhere said so.
-
-    The fix refuses the substitution: the declaration's OWN mechanism is the only
-    candidate, so this relation is DROPPED, with a reason that names it.
+    """A pack relation declaring `coherence` must NEVER be silently rewritten
+    to `IMPL` (#12067 / #16956): `relation_write` plans it on
+    `RELATION_OPERATOR` so it mints a mitigable `coherence` operator, while an
+    unsupported mechanism (e.g. `"bogus"`) is dropped with a named reason.
     """
-    from tortoise.relation_write import plan_relation_edges
+    from tortoise.relation_write import RELATION_OPERATOR, plan_relation_edges
 
     registry = _OneRelationRegistry([
         {"pack": "probe", "predicate": "gatedBy", "mechanism": "coherence",
@@ -1114,14 +1109,24 @@ def test_a_pack_relation_declaring_coherence_is_NOT_silently_written_as_IMPL():
          "condition": [("id-c", "probe:condition")]},
         registry, declared=[])
 
-    assert edges == [], [(e.predicate, e.write_path) for e in edges]
-    assert drops, "the relation vanished with no drop record — that IS the defect"
-    reason = drops[0].reason
-    # The reason must name the REAL cause. The pre-fix generic text claimed the
-    # verb was "neither … nor bound to a mechanism", which is false for this row.
-    assert "coherence" in reason, reason
-    assert "#12067" in reason, reason
-    assert "nor bound to a mechanism" not in reason, reason
+    assert drops == [], drops
+    assert len(edges) == 1, edges
+    edge = edges[0]
+    assert (edge.predicate, edge.write_path, edge.label, edge.mechanism, edge.direction) == (
+        "coherence", RELATION_OPERATOR, "gatedBy", "coherence", "<-"
+    ), edge
+
+    bad_registry = _OneRelationRegistry([
+        {"pack": "probe", "predicate": "gatedBy", "mechanism": "bogus"},
+    ])
+    bad_edges, bad_drops = plan_relation_edges(
+        [{"src": "tranche", "dst": "condition", "predicate": "gatedBy",
+          "pack": "probe"}],
+        {"tranche": [("id-t", "probe:tranche")],
+         "condition": [("id-c", "probe:condition")]},
+        bad_registry, declared=[])
+    assert bad_edges == [], bad_edges
+    assert bad_drops and "gatedBy" in bad_drops[0].reason, bad_drops
 
 
 def test_a_pack_relation_declaring_IMPL_still_writes(sdk):
@@ -1688,7 +1693,7 @@ def test_a_STRUCTURAL_verb_declaring_coherence_KEEPS_its_edge():
     receipt reconciles — with the `gatedBy` block below pinning the OTHER arm,
     where no write path exists and the drop (with its reason) is right.
     """
-    from tortoise.relation_write import plan_relation_edges
+    from tortoise.relation_write import RELATION_OPERATOR, plan_relation_edges
 
     class _OneRelationRegistry:
         """The registry seam `declared_mechanisms` reads: `list_relations()`."""
@@ -1707,37 +1712,28 @@ def test_a_STRUCTURAL_verb_declaring_coherence_KEEPS_its_edge():
 
     index = {"A": [("id-a", "subject")], "B": [("id-b", "subject")]}
 
-    # ⛔ A VERB WITH NO WRITE PATH IS DROPPED, with the mechanism as the reason.
+    # With operator-minting carriage (#12067 / #16956), non-structural
+    # `coherence` pack verbs (`gatedBy`) plan onto `RELATION_OPERATOR` carrying
+    # `coherence` and the original verb as `label`, while bare structural
+    # `dependsOn` and `hasPart` keep their structural edges (`mechanism=None`).
     edges, drops = plan_relation_edges(
         [{"src": "A", "dst": "B", "predicate": "gatedBy"}],
         index, registry=_OneRelationRegistry())
-    assert not edges, edges
-    assert drops and "coherence" in drops[0].reason, drops
+    assert not drops, drops
+    assert len(edges) == 1, edges
+    assert (edges[0].predicate, edges[0].write_path, edges[0].mechanism, edges[0].label) == (
+        "coherence", RELATION_OPERATOR, "coherence", "gatedBy"
+    ), edges[0]
 
-    # ⛔ A STRUCTURAL VERB KEEPS ITS EDGE AND RECORDS NOTHING (#12067 review
-    # rounds 14 and 15). Round 14 dropped these, which made the DECLARATION
-    # decide whether a structural FACT is recorded: `dependsOn` declaring IMPL
-    # still wrote the edge, declaring coherence wrote nothing — for a difference
-    # that changes no belief (a structural edge is not an operator and
-    # `ep._factor_pairs` never prices it), and the fact has no other carrier.
-    # Recording the loss on the DROP channel was wrong too: the receipt counts
-    # `written + dropped + folded` against the stated population on every arm
-    # (`relation_write.py`:136, :907) and the capture path prefixes each drop
-    # with "relation not written", so a WRITTEN edge there reported `written=1,
-    # dropped=1` for one statement and produced a self-contradicting warning.
-    # The mechanism's absence is the open follow-up (bare-edge carriage), stated
-    # once in `packs/_template/manifest.yaml`.
     for predicate in ("dependsOn", "hasPart"):
         edges, drops = plan_relation_edges(
             [{"src": "A", "dst": "B", "predicate": predicate}],
             index, registry=_OneRelationRegistry())
-        assert edges, (
-            f"{predicate} declaring coherence lost its structural FACT — the "
-            f"declaration decided whether a mechanism-less edge is recorded")
-        assert not any(e.mechanism for e in edges), edges
-        assert not drops, (
-            f"{predicate}: the receipt counts this edge as a DROPPED relation "
-            f"— a written edge must reconcile as written: {drops}")
+        assert not drops, (predicate, drops)
+        assert len(edges) == 1, (predicate, edges)
+        assert (edges[0].predicate, edges[0].write_path, edges[0].mechanism) == (
+            predicate, "structural", None
+        ), (predicate, edges[0])
 
 
 def test_the_disclosure_is_TRUE_for_the_NEUTRAL_direction(sdk):

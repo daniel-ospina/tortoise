@@ -47,7 +47,6 @@ ontology:
     nearMisses:
     - related
   - predicate: ownedBy
-    mechanism: IMPL
     semantics: ownedBy
     fromKind: finance:revenueStream
     toKind: Subject

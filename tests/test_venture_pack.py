@@ -205,7 +205,7 @@ class TestVentureManifest:
                   if r.get("pack") == "venture"}
         assert listed == declared
         for rel in venture.relations:
-            assert rel["mechanism"] in ("IMPL", "NAND")
+            assert rel["mechanism"] in ("IMPL", "NAND", "coherence")
 
     def test_investment_haspart_program_is_whole_to_part(self, registry, venture):
         """#16665: `investment` is the whole and `program` the part.
@@ -219,7 +219,10 @@ class TestVentureManifest:
         from tortoise.pack_hierarchy import declared_hierarchy
         from tortoise.pack_registry import effective_direction
 
-        rows = [r for r in venture.relations if r["predicate"] == "hasPart"]
+        rows = [
+            r for r in venture.relations
+            if r["predicate"] == "hasPart" and r["fromKind"] == "venture:investment"
+        ]
         assert len(rows) == 1, rows
         row = rows[0]
         assert row["fromKind"] == "venture:investment"

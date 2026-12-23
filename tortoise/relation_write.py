@@ -79,18 +79,22 @@ path that re-introduced narrative prose into FalkorDB is the regression
 
 IDEMPOTENCE
 -----------
-Both writers are ``MERGE``-based (``create_edge``'s own docstring states the
-edge is the merge target; ``create_direct_edge`` is a bare-pattern MERGE with
-attribute SET), so re-finalising the same batch writes the same EDGE rather
-than a duplicate. ⚠️ The JOURNAL is not idempotent and is not meant to be: each
-write appends one record descriptor, exactly as every other structural write in
-the repo does — idempotence here is about the edge.
+Both bare-edge writers are ``MERGE``-based (``create_edge``'s own docstring
+states the edge is the merge target; ``create_direct_edge`` is a bare-pattern
+MERGE with attribute SET), and the operator arm probes for an existing
+equivalent live binary operator (``sdk._find_live_binary_operator``) before
+calling ``_create_operator``, so re-finalising the same batch reuses the same
+edge or operator rather than minting a duplicate. ⚠️ The JOURNAL is not
+idempotent and is not meant to be: each write appends one record descriptor,
+exactly as every other structural write in the repo does — idempotence here is
+about the graph edge/operator.
 
-The plan half of that key is per writer, and the two are NOT the same key: the
-structural writer dedups on ``(predicate, src, dst)`` and the direct writer on
-``(mechanism, src, dst)`` — the stated verb is deliberately not in the second,
-which is why a second meaning over one pair is a recorded FOLD (see
-``RelationEdge.folded``) rather than a second edge.
+The plan half of that key is per writer, and the three are NOT the same key:
+the structural writer dedups on ``(predicate, src, dst)``, the direct writer
+on ``(mechanism, src, dst)`` — the stated verb is deliberately not in the
+second, which is why a second meaning over one pair is a recorded FOLD (see
+``RelationEdge.folded``) rather than a second edge — and the operator writer
+dedups on ``(mechanism, label, src, dst)`` (with equivalent direction).
 
 DIRECTION IS CONSUMED, NOT DEFAULTED
 ------------------------------------
@@ -264,6 +268,7 @@ from .pack_registry import (
 
 __all__ = [
     "RELATION_DIRECT",
+    "RELATION_OPERATOR",
     "RELATION_REFUSED",
     "RELATION_STRUCTURAL",
     "RelationDrop",
@@ -278,11 +283,31 @@ RELATION_STRUCTURAL = "structural"
 #: The operator path's operator-LESS half — a bare IMPL/NAND edge, used where
 #: the endpoints are not Points (see the module docstring, point 1).
 RELATION_DIRECT = "direct"
+#: Operator-minting carriage for mechanisms with no bare edge type
+#: (``coherence`` — Canonical Ontology v3.50 §8 / #12067 / #16956), so every
+#: dependency link is mitigable via ``mitigated_by``.
+RELATION_OPERATOR = "operator"
 #: The registry bound this relation to no path at all.
 RELATION_REFUSED = "refused"
 
 #: The two mechanisms an edge can carry without an operator.
 _DIRECT_MECHANISMS = ("IMPL", "NAND")
+#: Mechanisms carried by minting an operator Point (no bare edge type).
+_OPERATOR_MECHANISMS = ("coherence",)
+#: All mechanisms this relation writer can carry.
+_CARRIABLE_MECHANISMS = _DIRECT_MECHANISMS + _OPERATOR_MECHANISMS
+
+#: Structural predicates whose Canonical Ontology v3.50 §8 ruling
+#: (`D3.3b-A`, #16956) requires minting a mitigable `coherence` operator
+#: rather than a bare structural edge (`serves`). Default bare `hasPart` and
+#: `dependsOn` stay on the structural arm until follow-up issue #17125 migrates
+#: the existing bare-edge Cypher readers (`deprecation_cascade.py`,
+#: `planning_cycles.py`, `probabilistic_supersession.py`), `plan_hierarchy_edges`,
+#: and `#14936` Owner Decision 1 membership assertions (`link_entities` with
+#: `operator=True` already mints `coherence` operators for both). Non-structural
+#: `coherence` pack verbs (`gatedBy`, `blocks`, `decomposesInto`, `partOfSprint`,
+#: `constrainedBy`, `boundedBy`, …) reach the operator arm below.
+_OPERATOR_FIRST_PREDICATES = frozenset({"serves"})
 
 #: ⛔ THE DIRECTION FALLBACK FOR A STATED RELATION WHOSE MEANING DECLARES NONE.
 #: ``create_direct_edge`` defaults a direction ABSENT to ``bidirectional`` for
@@ -329,7 +354,7 @@ class RelationEdge:
     src_id: str
     dst_id: str
     predicate: str          # the predicate actually WRITTEN
-    write_path: str         # RELATION_STRUCTURAL | RELATION_DIRECT
+    write_path: str         # RELATION_STRUCTURAL | RELATION_DIRECT | RELATION_OPERATOR
     declared_by: str | None  # the pack whose hierarchy fixed the predicate
     stated_predicate: str   # the story's own verb, kept for the record
     mechanism: str | None = None  # the registry's mechanism, when one bound
@@ -656,7 +681,7 @@ def _declared_mechanism_for(predicate: str, semantics: str | None,
     "declares nothing" apart from "declares something the bare-edge leg cannot
     carry yet".
     """
-    if predicate in _DIRECT_MECHANISMS:
+    if predicate in _CARRIABLE_MECHANISMS:
         return predicate
     try:
         found = declared_mechanisms(label=predicate, semantics=semantics,
@@ -703,7 +728,7 @@ def _mechanism_for(predicate: str, semantics: str | None,
     declared = _declared_mechanism_for(predicate, semantics, registry)
     if declared is None:
         return None
-    return declared if declared in _DIRECT_MECHANISMS else None
+    return declared if declared in _CARRIABLE_MECHANISMS else None
 
 
 def _uncarriable_reason(predicate: str, semantics: str | None,
@@ -727,16 +752,11 @@ def _uncarriable_reason(predicate: str, semantics: str | None,
     follow-up on #12067; until then the mechanism is simply not carried there.
     """
     declared = _declared_mechanism_for(predicate, semantics, registry)
-    if declared is None or declared in _DIRECT_MECHANISMS:
+    if declared is None or declared in _CARRIABLE_MECHANISMS:
         return None
     return (
-        f"`{predicate}` declares mechanism {declared!r}, which no operator-less "
-        f"edge can CARRY (#12067): a bare edge's mechanism IS its rel type and "
-        f"there are two (IMPL, NAND). It is NOT silently re-spelled as IMPL "
-        f"either — that would price a necessity as support, which is the "
-        f"inheritance #12067 closes. Reach this relation as an operator "
-        f"(`create_operator(op_type={declared!r})`), or declare it IMPL/NAND. "
-        f"Carriage on the bare-edge leg is the open follow-up on #12067."
+        f"`{predicate}` declares mechanism {declared!r}, which this relation "
+        f"writer cannot carry (supported: IMPL, NAND, coherence)."
     )
 
 
@@ -1361,7 +1381,7 @@ def _fold_onto(
     # meaning: after a containment re-predication the edge is written `partOfSprint`
     # while its `stated_predicate` is the caller's `contains`, so a second statement
     # spelled `partOfSprint` used to fold `partOfSprint` onto `partOfSprint`.
-    if kept.write_path == RELATION_DIRECT:
+    if kept.write_path in (RELATION_DIRECT, RELATION_OPERATOR):
         kept_base = kept.label or kept.stated_predicate
     else:
         kept_base = kept.predicate or kept.stated_predicate
@@ -1519,7 +1539,7 @@ def _single_valued_violations(edges: list[RelationEdge],
         a re-predicated `contains` edge on `contains` instead of the declared
         `partOfSprint` it was written as, so the declared cardinality guard never ran.
         """
-        if edge.write_path == RELATION_DIRECT:
+        if edge.write_path in (RELATION_DIRECT, RELATION_OPERATOR):
             return edge.label or edge.stated_predicate or edge.predicate
         return edge.predicate or edge.stated_predicate
 
@@ -1627,6 +1647,10 @@ def plan_relation_edges(
     #: structural ``IMPL`` and a direct ``IMPL`` between one pair can never be
     #: read as the same edge.
     direct_at: dict[tuple[str, str, str], int] = {}
+    #: Operator-arm identity: ``(mechanism, label, src_id, dst_id)`` so distinct
+    #: verbs sharing ``coherence`` stay distinct mitigable operators while
+    #: literal repeats dedup cleanly.
+    operator_at: dict[tuple[str, str | None, str, str], int] = {}
     #: The STATEMENTS already reported as dropped. A literal repeat of an
     #: un-writable statement is one statement, exactly as it is on the landing
     #: arms (see :func:`_drop_once`).
@@ -2012,7 +2036,8 @@ def plan_relation_edges(
                         f"mechanism, so nothing is written and nothing is "
                         f"inferred in its place")))
             continue
-        if RELATION_STRUCTURAL in paths and predicate in _VALID_EDGE_PREDICATES:
+        if (RELATION_STRUCTURAL in paths and predicate in _VALID_EDGE_PREDICATES
+                and predicate not in _OPERATOR_FIRST_PREDICATES):
             # ⛔ THE STRUCTURAL ARM KEEPS THE EDGE AND RECORDS NOTHING (#12067
             # review rounds 14 and 15). Round 14 made it DROP a verb whose
             # declaration is uncarriable; round 15 measured two reasons that is
@@ -2064,6 +2089,31 @@ def plan_relation_edges(
                 src_name=src, dst_name=dst, orientation=orientation,
                 qualifier=qualifier,
                 meaning=_relation_meaning(predicate, semantics)))
+            continue
+        if mechanism in _OPERATOR_MECHANISMS:
+            # Operator-minting carriage for `coherence` (Canonical Ontology
+            # v3.50 §8 / D3.3b-A / #12067): `serves`, `"coherence"`, and
+            # non-structural pack-declared `coherence` verbs (`gatedBy`,
+            # `blocks`, `decomposesInto`, `partOfSprint`, `constrainedBy`, …)
+            # mint a mitigable operator Point instead of a bare edge.
+            label = predicate if predicate not in _OPERATOR_MECHANISMS else None
+            if label is None and semantics and semantics != mechanism:
+                label = semantics
+            key = (mechanism, label, src_id, dst_id)
+            if key in operator_at:
+                continue
+            operator_at[key] = len(edges)
+            edges.append(RelationEdge(
+                src_id=src_id, dst_id=dst_id, predicate=mechanism,
+                write_path=RELATION_OPERATOR, declared_by=None,
+                stated_predicate=stated_predicate, mechanism=mechanism,
+                label=label, src_name=src, dst_name=dst,
+                orientation=orientation, qualifier=qualifier,
+                meaning=_relation_meaning(predicate, semantics),
+                direction=_direction_for(
+                    label, predicate, semantics,
+                    _declared_meaning_for(predicate, registry),
+                    _declared_direction_for(predicate, registry)) or "->"))
             continue
         if mechanism in _DIRECT_MECHANISMS:
             # The operator-less half of the declared mechanism. The MEANING
@@ -2216,8 +2266,39 @@ def apply_relation_edges(
         _folded_meaning_drops(drops, edge, why)
 
     for edge in plan:
+        op_created = False
         try:
-            if edge.write_path == RELATION_DIRECT:
+            if (edge.qualifier is not None
+                    and edge.predicate not in RELATION_QUALIFIER_REQUIRED):
+                raise ValueError(
+                    f"{edge.predicate!r} carries a qualifier no rule declares "
+                    f"({', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}) — "
+                    f"refusing rather than guessing which field it qualifies")
+            if edge.write_path == RELATION_OPERATOR:
+                eff_dir = edge.direction or "->"
+                existing_op_id = (
+                    sdk._find_live_binary_operator(
+                        edge.predicate,
+                        edge.src_id,
+                        edge.dst_id,
+                        label=edge.label,
+                        direction=eff_dir,
+                        semantics=edge.meaning,
+                    )
+                    if hasattr(sdk, "_find_live_binary_operator")
+                    else None
+                )
+                if existing_op_id:
+                    result = {"id": existing_op_id, "created": False, "deduped": True}
+                    op_created = False
+                else:
+                    result = sdk._create_operator(
+                        edge.predicate, edge.src_id, [edge.dst_id],
+                        label=edge.label,
+                        direction=eff_dir,
+                        semantics=edge.meaning)
+                    op_created = bool(isinstance(result, dict) and result.get("id"))
+            elif edge.write_path == RELATION_DIRECT:
                 # ``direction`` is passed ONLY on this arm: ``link_entities``
                 # refuses a parameter the reached writer does not honour, and
                 # ``create_edge`` (structural) records no direction at all.
@@ -2240,24 +2321,10 @@ def apply_relation_edges(
                 # the only way to write the fact at all without an SDK surface
                 # change (a `qualifier=` parameter on `link_entities`).
                 #
-                # ⛔ THE GUARD BELOW IS REACHABLE — the #15737 review's P2-5
-                # ("unreachable, the plan refuses first") is FALSE, and this
-                # comment is what makes the next reader check instead of
-                # deleting it again. The plan does refuse a qualifier on a
-                # meaning that takes none, but the DECLARED-PAIR leg runs AFTER
-                # that check and re-predicates the statement to the pack's
-                # declared structural verb while CARRYING the qualifier
-                # (`qualifier=qualifier`, ~:1228). Measured: `epic access(read)
-                # issue`, both kinds declared by the pack, plans ONE edge with
-                # `predicate='hasPart'`, `stated_predicate='access'`,
-                # `qualifier='read'` — a predicate that takes no qualifier, on
-                # this arm. Refuse it rather than write `hasPart` while silently
-                # discarding the qualifier the caller stated.
-                if edge.predicate not in RELATION_QUALIFIER_REQUIRED:
-                    raise ValueError(
-                        f"{edge.predicate!r} carries a qualifier no rule declares "
-                        f"({', '.join(sorted(RELATION_QUALIFIER_REQUIRED))}) — "
-                        f"refusing rather than guessing which field it qualifies")
+                # ⛔ The guard above the arm dispatch (and reachable via
+                # meaning-divergent or re-predicated qualifiers such as
+                # `epic access(read) issue -> hasPart`, #15737 review P2-5)
+                # refuses rather than dropping the qualifier on ANY write path.
                 result = sdk._create_edge(edge.predicate, edge.src_id,
                                           edge.dst_id)
             else:
@@ -2288,10 +2355,14 @@ def apply_relation_edges(
         # ``created: False`` on an edge the graph DOES hold — so ``created is
         # False`` must NOT be read on this arm, or every idempotent re-capture
         # would be reported as a refusal.
-        refused = result is False or (
-            edge.write_path != RELATION_DIRECT
-            and isinstance(result, dict)
-            and result.get("created") is False)
+        if edge.write_path == RELATION_OPERATOR:
+            refused = result is False or (
+                not isinstance(result, dict) or not result.get("id"))
+        else:
+            refused = result is False or (
+                edge.write_path != RELATION_DIRECT
+                and isinstance(result, dict)
+                and result.get("created") is False)
         if refused:
             _refused(edge, "the writer answered that it created NOTHING for "
                            "this edge, so the relation stays uncommitted")
@@ -2320,7 +2391,7 @@ def apply_relation_edges(
                     f"§3.9 gives an Object→Object pair no carrying operator to "
                     f"hold a second one)"),
             })
-        written.append({
+        written_row = {
             "src_id": edge.src_id,
             "dst_id": edge.dst_id,
             "predicate": edge.predicate,
@@ -2345,7 +2416,11 @@ def apply_relation_edges(
             # takes no property parameter; this row is therefore the read side of
             # the round trip the qualifier has today.
             "qualifier": edge.qualifier,
-        })
+        }
+        if edge.write_path == RELATION_OPERATOR and isinstance(result, dict):
+            written_row["operator_id"] = result.get("id")
+            written_row["created"] = op_created
+        written.append(written_row)
     by_path: dict[str, int] = {}
     for row in written:
         by_path[row["write_path"]] = by_path.get(row["write_path"], 0) + 1

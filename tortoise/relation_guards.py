@@ -497,7 +497,7 @@ def declared_write_plan(predicate: object) -> dict | None:
             and row["predicate"].strip() == canonical]
     if not mine:
         return None
-    mechanisms = _unique_str(row.get("mechanism", "IMPL") for row in mine)
+    mechanisms = _unique_str(row.get("mechanism") for row in mine)
     meanings = _unique_str(row.get("semantics") for row in mine)
     pairs = _unique_pairs(mine)
     if len(mechanisms) > 1 or len(meanings) > 1:

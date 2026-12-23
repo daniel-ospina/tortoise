@@ -146,7 +146,7 @@ ontology:
       - allocationTarget
   relations:
   - predicate: constrainedBy
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: venture:investment
     toKind: portfolio:mandate
@@ -156,7 +156,7 @@ ontology:
     - gatedBy
     - boundedBy
   - predicate: boundedBy
-    mechanism: IMPL
+    mechanism: coherence
     semantics: dependsOn
     fromKind: portfolio:allocationTarget
     toKind: portfolio:mandate

@@ -579,6 +579,61 @@ def _cite_agent_source(
 
 # ── Connectedness Metric (Eval Track 5) ──────────────────────────────────────
 
+def _operator_object_bridges(
+    proj: Any, obj_ids: set[str],
+) -> list[tuple[str, str, str]]:
+    """Return unique ``(a_id, b_id, op_id)`` Object↔Object pairs priced by live operators.
+
+    Reconstructs ALL indexed operator endpoints (not just ``:Object`` ends) and
+    delegates to :func:`tortoise.sdk._operator_slots_to_priced` /
+    ``TortoiseEP._factor_pairs`` so one-way stars never invent sibling edges,
+    mutual operators retain cliques, and :func:`tortoise.live._terminal_excluded`
+    excludes legacy ``outdated=true`` operators alongside terminal statuses.
+    """
+    if not obj_ids:
+        return []
+    from .live import _terminal_excluded
+    from .sdk import _operator_slots_to_priced
+
+    op_rows = proj.g.ro_query(
+        "MATCH (op:Point)-[:IMPL|NAND]->(hit:Object), "
+        "      (op)-[r:IMPL|NAND]->(ep) "
+        "WHERE hit.id IN $ids "
+        "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+        f"AND {_terminal_excluded('op.status')} "
+        "AND coalesce(op.direction, '->') <> '-' "
+        "RETURN DISTINCT op.id, op.op_type, op.direction, "
+        "coalesce(ep.id, ep.eventId), r.idx",
+        params={"ids": sorted(obj_ids)},
+    ).result_set
+    grouped: dict[str, tuple[str | None, str | None, dict[str, int | None]]] = {}
+    for oid, otype, odir, epid, idx in op_rows:
+        if not oid or not epid:
+            continue
+        oid_s, epid_s = str(oid), str(epid)
+        slots = grouped.setdefault(oid_s, (otype, odir, {}))[2]
+        if epid_s not in slots:
+            slots[epid_s] = idx
+        elif slots[epid_s] is None:
+            continue
+        elif idx is None or idx < slots[epid_s]:
+            slots[epid_s] = idx
+    priced = _operator_slots_to_priced(grouped)
+    bridges: list[tuple[str, str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for oid_s, (_otype, pairs) in priced.items():
+        for pair in pairs:
+            if len(pair) != 2:
+                continue
+            a_s, b_s = sorted(str(x) for x in pair)
+            if a_s in obj_ids and b_s in obj_ids:
+                key = (a_s, b_s, oid_s)
+                if key not in seen:
+                    seen.add(key)
+                    bridges.append(key)
+    return bridges
+
+
 def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
     """Measure Business Spine graph connectedness and claim-link coverage."""
     from .sense_making import _safe_registry
@@ -616,6 +671,11 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
                 adj[a_str].add(b_str)
                 adj[b_str].add(a_str)
                 edge_count += 1
+        for a_str, b_str, _op_id in _operator_object_bridges(proj, spine_ids):
+            if a_str in adj and b_str in adj:
+                adj[a_str].add(b_str)
+                adj[b_str].add(a_str)
+                edge_count += 1
 
     # Largest connected component via BFS
     visited: set[str] = set()
@@ -648,6 +708,8 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
         "MATCH (p:Point) "
         "WHERE NOT (coalesce(p.status, 'live') IN ['superseded', 'retracted', 'archived', 'deleted']) "
         "AND coalesce(p.pointKind, '') <> 'operator' "
+        "AND (p.is_operator IS NULL OR p.is_operator = false) "
+        "AND p.op_type IS NULL "
         "OPTIONAL MATCH (p)-[:aboutObject|aboutSubject]->(e) "
         "RETURN count(DISTINCT p), count(DISTINCT CASE WHEN e IS NOT NULL THEN p END)",
     ).result_set
@@ -1186,11 +1248,21 @@ def _load_graph_snapshot(
             if b_s in neighbors:
                 neighbors[b_s].add(a_s)
 
+        for a_s, b_s, _op_id in _operator_object_bridges(proj, set(obj_ids)):
+            existing_pairs.add((a_s, b_s))
+            existing_pairs.add((b_s, a_s))
+            if a_s in neighbors:
+                neighbors[a_s].add(b_s)
+            if b_s in neighbors:
+                neighbors[b_s].add(a_s)
+
     # Unlinked corroborated Points
     point_rows = proj.g.ro_query(
         "MATCH (p:Point) "
         "WHERE NOT (coalesce(p.status, 'live') IN ['superseded', 'retracted', 'archived', 'deleted']) "
         "AND coalesce(p.pointKind, '') <> 'operator' "
+        "AND (p.is_operator IS NULL OR p.is_operator = false) "
+        "AND p.op_type IS NULL "
         "AND NOT (p)-[:aboutObject|aboutSubject]->() "
         "OPTIONAL MATCH (p)-[:references|extractedFrom]->(s:Source) "
         "RETURN p.id, coalesce(p.content, p.statement, p.text, p.name, p.title), "
