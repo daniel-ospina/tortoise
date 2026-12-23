@@ -252,9 +252,7 @@ def test_cli_inject_verify_reports_health_and_fails_on_timeout(tmp_path, capsys,
         def __exit__(self, *a):
             return False
 
-    fake_det = SimpleNamespace(state="current", installed_version=4)
-
-    # 1. Healthy hosted verify returns rc=0
+    # 1. Uninstalled harness exercises REAL detect_install/is_installed and fails cleanly
     def _urlopen_ok(req, timeout=8):
         if req.get_method() == "GET":
             return _FakeResp({"active_goals": [{"id": "g1"}], "recent_decisions": [], "active_disputes": [], "surfaced_ids": ["g1"], "digest_block": "# digest"})
@@ -263,16 +261,33 @@ def test_cli_inject_verify_reports_health_and_fails_on_timeout(tmp_path, capsys,
     args = SimpleNamespace(inject_cmd="verify", harness="antigravity", dir=str(tmp_path), json=True)
     with (
         patch("tortoise.__main__._resolve_config_path", return_value=(None, {}, "tt_fake", "https://api.premiselabs.co")),
-        patch("tortoise.hook_install.detect_install", return_value=fake_det),
+        patch("urllib.request.urlopen", side_effect=_urlopen_ok),
+    ):
+        rc_uninstalled = _cmd_inject(args)
+    out0 = json.loads(capsys.readouterr().out)
+    assert rc_uninstalled == 1
+    assert out0["ok"] is False
+    assert out0["harnesses"]["antigravity"]["state"] == "not_installed"
+    assert out0["harnesses"]["antigravity"]["installed"] is False
+    assert "error" not in out0["harnesses"]["antigravity"]
+
+    # 2. Installed harness + healthy hosted verify returns rc=0 (real hook install)
+    from tortoise.capture_install import install_capture as _install_capture
+    _install_capture("antigravity", home=tmp_path)
+
+    with (
+        patch("tortoise.__main__._resolve_config_path", return_value=(None, {}, "tt_fake", "https://api.premiselabs.co")),
         patch("urllib.request.urlopen", side_effect=_urlopen_ok),
     ):
         rc = _cmd_inject(args)
     out = json.loads(capsys.readouterr().out)
     assert rc == 0
     assert out["ok"] is True
+    assert out["harnesses"]["antigravity"]["state"] == "current"
+    assert out["harnesses"]["antigravity"]["installed"] is True
     assert out["per_turn_recall"]["degraded_reason"] is None
 
-    # 2. Degraded timeout returns rc=1
+    # 3. Installed harness + degraded timeout returns rc=1
     def _urlopen_timeout(req, timeout=8):
         if req.get_method() == "GET":
             return _FakeResp({"active_goals": [], "recent_decisions": [], "active_disputes": [], "surfaced_ids": [], "digest_block": ""})
@@ -280,7 +295,6 @@ def test_cli_inject_verify_reports_health_and_fails_on_timeout(tmp_path, capsys,
 
     with (
         patch("tortoise.__main__._resolve_config_path", return_value=(None, {}, "tt_fake", "https://api.premiselabs.co")),
-        patch("tortoise.hook_install.detect_install", return_value=fake_det),
         patch("urllib.request.urlopen", side_effect=_urlopen_timeout),
     ):
         rc2 = _cmd_inject(args)

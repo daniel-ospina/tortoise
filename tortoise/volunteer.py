@@ -644,16 +644,21 @@ def _point_matches_window(
     return False
 
 
+_ONTOLOGY_LINK_EDGE_PATTERN = "|".join(_ONTOLOGY_LINK_EDGES)
+
+
 def _fetch_ontology_links(
     proj,
     selected: list[dict],
     *,
     visible_ids: frozenset[str] | None = None,
 ) -> dict[str, list[dict]]:
-    """Bounded 1-hop read-only ontology expansion for progressive disclosure.
+    """Bounded 1-2 hop read-only ontology expansion for progressive disclosure.
 
-    Runs ONE batch Cypher query over the selected anchor IDs (<= max_pointers)
-    to surface logically connected:
+    Runs labeled, indexed Cypher lookups over the selected anchor IDs (<= max_pointers)
+    grouped by entity label (`:Object`, `:Point`, `:Event`, `:Subject`) so FalkorDB
+    uses exact `id`/`eventId` indexes rather than an unlabeled full-graph scan.
+    Surfaces logically connected:
       - `goal` / `rule` cascade (`serves`, `realises`, `hasPart`, `dependsOn`)
       - linked `decision` / chosen option (`selectedIn`, `consideredIn`, `aboutObject`)
       - built or in-flight `work` (`pullRequest`, `issue`, `WorkItem`, `feature`, `component`)
@@ -667,31 +672,76 @@ def _fetch_ontology_links(
         return {}
     anchor_set = set(anchor_ids)
     excl = list(VOLUNTEER_EXCLUDED_STATUS)
-    edges = list(_ONTOLOGY_LINK_EDGES)
-    q = (
-        "UNWIND $ids AS aid "
-        "MATCH (a)-[r]-(n) "
-        "WHERE (a.id = aid OR a.eventId = aid) "
-        "AND type(r) IN $edges "
-        "AND (n.status IS NULL OR NOT n.status IN $excl) "
-        "AND (n.isClosed IS NULL OR n.isClosed = false) "
-        "AND (n.outdated IS NULL OR n.outdated = false) "
-        "AND (n.is_operator IS NULL OR n.is_operator = false) "
-        "WITH aid, type(r) AS edge, "
-        "     CASE WHEN startNode(r) = a THEN 'outgoing' ELSE 'incoming' END AS dir, "
-        "     labels(n)[0] AS lbl, "
-        "     coalesce(n.id, n.eventId) AS nid, "
-        "     coalesce(n.objectKind, n.eventKind, n.pointKind, '') AS nkind, "
-        "     coalesce(n.name, n.subject, n.content, '') AS text "
-        "WHERE nid IS NOT NULL AND NOT nid IN $ids AND text <> '' "
-        "RETURN aid, edge, dir, lbl, nid, nkind, left(text, 140) "
-        "LIMIT 48"
-    )
+
+    # Group anchor IDs by FalkorDB node label so every lookup uses a labeled index
+    # (`:Object(id)`, `:Point(id)`, `:Event(id)` / `:Event(eventId)`, `:Subject(id)`).
+    by_label: dict[str, list[str]] = {}
+    for c in selected:
+        cid = c.get("id")
+        if not cid:
+            continue
+        et = (c.get("entity_type") or "").lower()
+        if et == "object":
+            by_label.setdefault("Object", []).append(cid)
+        elif et == "event":
+            by_label.setdefault("Event", []).append(cid)
+        elif et == "subject":
+            by_label.setdefault("Subject", []).append(cid)
+        elif et == "point":
+            by_label.setdefault("Point", []).append(cid)
+        else:
+            by_label.setdefault("Point", []).append(cid)
+            by_label.setdefault("Object", []).append(cid)
+
+    query_fn = getattr(g, "ro_query", None) or getattr(g, "query", None)
+    if query_fn is None:
+        return {}
+
+    def _run_labeled_hop1(label: str, key: str, ids: list[str]) -> list:
+        q = (
+            "UNWIND $ids AS aid "
+            f"MATCH (a:{label} {{{key}: aid}}) "
+            "WITH aid, a "
+            f"MATCH (a)-[r:{_ONTOLOGY_LINK_EDGE_PATTERN}]-(n) "
+            "WHERE (n.status IS NULL OR NOT n.status IN $excl) "
+            "AND (n.isClosed IS NULL OR n.isClosed = false) "
+            "AND (n.outdated IS NULL OR n.outdated = false) "
+            "AND (n.is_operator IS NULL OR n.is_operator = false) "
+            "WITH aid, type(r) AS edge, "
+            "     CASE WHEN startNode(r) = a THEN 'outgoing' ELSE 'incoming' END AS dir, "
+            "     labels(n)[0] AS lbl, "
+            "     coalesce(n.id, n.eventId) AS nid, "
+            "     coalesce(n.objectKind, n.eventKind, n.pointKind, '') AS nkind, "
+            "     coalesce(n.name, n.subject, n.content, '') AS text "
+            "WHERE nid IS NOT NULL AND NOT nid IN $all_ids AND text <> '' "
+            "RETURN aid, edge, dir, lbl, nid, nkind, left(text, 140) "
+            "LIMIT 48"
+        )
+        return list(
+            query_fn(
+                q,
+                params={"ids": ids, "all_ids": anchor_ids, "excl": excl},
+            ).result_set
+            or ()
+        )
+
+    queries: list[tuple[str, str, list[str]]] = []
+    for lbl, ids in by_label.items():
+        dedup = list(dict.fromkeys(ids))
+        queries.append((lbl, "id", dedup))
+        if lbl == "Event":
+            queries.append(("Event", "eventId", dedup))
+
+    rows: list = []
     try:
-        query_fn = getattr(g, "ro_query", None) or getattr(g, "query", None)
-        if query_fn is None:
-            return {}
-        rows = query_fn(q, params={"ids": anchor_ids, "edges": edges, "excl": excl}).result_set
+        if len(queries) > 1 and getattr(proj, "_is_embedded", True) is False:
+            with ThreadPoolExecutor(max_workers=min(4, len(queries))) as _pool:
+                futs = [_pool.submit(_run_labeled_hop1, lbl, key, ids) for lbl, key, ids in queries]
+                for fut in futs:
+                    rows.extend(fut.result())
+        else:
+            for lbl, key, ids in queries:
+                rows.extend(_run_labeled_hop1(lbl, key, ids))
     except Exception as e:  # noqa: BLE001, RUF100 — fail-open expansion
         logger.debug("volunteer 1-hop ontology expansion skipped: %s", e)
         return {}
@@ -768,7 +818,8 @@ def _fetch_ontology_links(
         if not has_direct_goal:
             mid_ids = [
                 nid for _b, nid, ent in slot.values()
-                if ent["edge"] in ("serves", "realises", "hasPart", "dependsOn", "aboutObject")
+                if ent["entity_type"] == "object"
+                and ent["edge"] in ("serves", "realises", "hasPart", "dependsOn", "aboutObject")
             ][:4]
             if mid_ids:
                 anchors_needing_goal[aid] = mid_ids
@@ -781,9 +832,10 @@ def _fetch_ontology_links(
                 mid_to_anchors.setdefault(m, []).append(aid)
         q2 = (
             "UNWIND $mids AS mid "
+            "MATCH (m:Object {id: mid}) "
+            "WITH mid, m "
             "MATCH (m)-[r:serves|realises|hasPart]->(g:Object) "
-            "WHERE (m.id = mid OR m.eventId = mid) "
-            "AND (g.status IS NULL OR NOT g.status IN $excl) "
+            "WHERE (g.status IS NULL OR NOT g.status IN $excl) "
             "AND (g.isClosed IS NULL OR g.isClosed = false) "
             "AND (g.outdated IS NULL OR g.outdated = false) "
             "AND g.id IS NOT NULL AND NOT g.id IN $anchors "
@@ -1364,7 +1416,10 @@ def run_volunteer_pipeline(
                 accepted.append(h)
             return accepted
 
-        _remote_parallel = getattr(proj, "_is_embedded", True) is False and _search_fn is None
+        _remote_parallel = (
+            getattr(proj, "_is_embedded", True) is False
+            and (_search_fn is None or getattr(_search_fn, "__name__", None) == "_tortoise_fts_query")
+        )
         if _remote_parallel:
             with ThreadPoolExecutor(max_workers=3) as _pool:
                 f_pt = _pool.submit(

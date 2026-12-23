@@ -60924,37 +60924,64 @@ class TortoiseSDK:
                     _raw_goals = _commitments.enumerate_live_commitments(
                         proj.g, kinds=_expanded_goal_kinds, limit=50, timeout_ms=800,
                     )
-                    # Also ensure high-level `goal`/`strategy` rows aren't crowded out of
-                    # the top-50 window by recent low-level `plan` churn (live-v4 pattern).
+                    # Also fetch top-degree live `goal`/`objective`/`strategy`/`valueProposition`
+                    # nodes directly ordered by connectivity degree DESC so high-level company
+                    # goals are never crowded out of the fixed-limit commitment enumeration
+                    # window by alphabetical or low-level `plan` churn (live-v4 pattern).
+                    _goal_degrees: dict[str, int] = {}
                     _top_level_kinds: list[str] = []
-                    for _ck in ("goal", "strategy"):
+                    for _ck in ("goal", "objective", "strategy", "valueProposition"):
                         for _sp in self._read_filter_kinds(_ck):
                             if _sp not in _top_level_kinds:
                                 _top_level_kinds.append(_sp)
                     if _top_level_kinds:
                         _seen_gids = {r.get("id") for r in _raw_goals if r.get("id")}
-                        for _gr in _commitments.enumerate_live_commitments(
-                            proj.g, kinds=_top_level_kinds, limit=40, timeout_ms=500,
-                        ):
-                            _gid = _gr.get("id")
-                            if _gid and _gid not in _seen_gids:
-                                _raw_goals.append(_gr)
-                                _seen_gids.add(_gid)
+                        try:
+                            _keep_o = _commitments._keep_expression("o")
+                            _top_rows = _g_query(
+                                f"MATCH (o:Object) WHERE ({_keep_o}) "
+                                "AND (o.deleted IS NULL OR o.deleted = false) "
+                                "AND (o.isClosed IS NULL OR o.isClosed = false) "
+                                "AND o.objectKind IN $kinds "
+                                "WITH o "
+                                "OPTIONAL MATCH (o)-[r]-() "
+                                "RETURN o.id, o.name, o.objectKind, coalesce(o.status, 'live'), count(r) AS deg "
+                                "ORDER BY deg DESC, o.name ASC "
+                                "LIMIT 25",
+                                params={"kinds": _top_level_kinds},
+                            ).result_set
+                            for _tr in _top_rows or ():
+                                if not _tr or not _tr[0] or not _tr[1]:
+                                    continue
+                                _gid = _tr[0]
+                                _goal_degrees[_gid] = int(_tr[4] or 0)
+                                if _gid not in _seen_gids:
+                                    _raw_goals.append({
+                                        "id": _gid,
+                                        "name": _tr[1],
+                                        "objectKind": _tr[2] or "goal",
+                                        "status": _tr[3] or "live",
+                                    })
+                                    _seen_gids.add(_gid)
+                        except Exception:
+                            pass
                     if vis is not None:
                         _raw_goals = [
                             r for r in _raw_goals
                             if _is_id_visible(r.get("id"), vis)
                         ]
-                    # Rank by ontology commitment level (goal > strategy > target > plan)
-                    # and live graph connectivity degree DESC so core company goals beat
-                    # isolated alphabetical artifacts ("first Goal", "F1 tiny fix").
-                    _goal_degrees: dict[str, int] = {}
-                    _cand_gids = [r["id"] for r in _raw_goals if r.get("id")]
+                    # Compute graph connectivity degree for any remaining enumerated goals
+                    # not already scored by the direct top-degree query above.
+                    _cand_gids = [
+                        r["id"] for r in _raw_goals
+                        if r.get("id") and r["id"] not in _goal_degrees
+                    ]
                     if _cand_gids:
                         try:
                             _deg_rows = _g_query(
                                 "UNWIND $ids AS nid "
                                 "MATCH (o:Object {id: nid}) "
+                                "WITH o "
                                 "OPTIONAL MATCH (o)-[r]-() "
                                 "RETURN o.id, count(r)",
                                 params={"ids": _cand_gids},
@@ -60963,7 +60990,7 @@ class TortoiseSDK:
                                 if _dr and _dr[0]:
                                     _goal_degrees[_dr[0]] = int(_dr[1] or 0)
                         except Exception:
-                            _goal_degrees = {}
+                            pass
 
                     def _goal_rank_key(r: dict) -> tuple:
                         rk = (r.get("objectKind") or "").split(":")[-1].lower()

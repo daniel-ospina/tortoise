@@ -7372,13 +7372,37 @@ def _cmd_inject(args) -> int:
         for h_name in check_harnesses:
             try:
                 layout = _hi.get_layout(h_name)
-                root = _hi.default_root(layout, home_dir)
-                det = _hi.detect_install(root, harness=h_name)
+                if layout is None:
+                    root = _hi.artifact_install_scope(h_name, home_dir)
+                    findings = _hi.detect_artifact_install(root, h_name)
+                    installed = not any(
+                        getattr(f, "kind", "").startswith("missing") for f in findings
+                    )
+                else:
+                    root = _hi.default_root(layout, home_dir)
+                    installed = _hi.is_installed(root, h_name)
+                    if not installed and getattr(layout, "workspace_subdir", None) and cwd:
+                        ws_root = _hi.workspace_scope_root(layout, Path(cwd))
+                        if _hi.is_installed(ws_root, h_name):
+                            root = ws_root
+                            installed = True
+                    findings = _hi.detect_install(root, harness=h_name) if installed else []
+                blocking = [
+                    getattr(f, "kind", str(f))
+                    for f in findings
+                    if getattr(f, "blocking", False)
+                ]
+                state = (
+                    "not_installed"
+                    if not installed
+                    else ("drifted" if blocking else "current")
+                )
                 harness_states[h_name] = {
                     "root": str(root),
-                    "state": det.state,
-                    "installed": det.state in ("current", "stale", "custom"),
-                    "version": getattr(det, "installed_version", None),
+                    "state": state,
+                    "installed": installed,
+                    "contract_version": _hi.contract_version_for(h_name),
+                    **({"findings": blocking} if blocking else {}),
                 }
             except Exception as _he:
                 harness_states[h_name] = {"state": "error", "installed": False, "error": str(_he)}
