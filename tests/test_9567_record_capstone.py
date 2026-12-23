@@ -33,20 +33,16 @@ skip.
   `TORTOISE_RECORD_BACKUP_DSN` + the R2 key, which a lane cannot supply
   (tracked on #11193). It is recorded as `hosted leg NEVER-RUN`, never as a green
   this file did not run (#9567 comment 6690574287 §4).
-* **D6's "all four R5 edge families are present"** — a property of what a
-  CAPTURE emits, not of the rebuild. This file proves the seam the projection
-  owns (every relation the record carries lands in the cache, per predicate);
-  the family-completeness command is
-  `pytest tests/test_9553_class4_structural_edge_records.py`.
-* **D7's narrative TEXT** — the §9.1 narrative carrier is emitted by the
-  layer-1 commit path (`hosted_api._execute_commit_writes`), not by
-  `capture_session`; the raw turn text IS driven end to end here. The carrier's
-  own write pin is DB-free in `tests/test_9555_narrative_carrier.py`.
+* **D9's POOLER leg** — `test_D9_…` measures the direct connection (both
+  directions, with its falsifier). The transaction-mode pooler (`:6543`) leg
+  needs a pooler DSN no lane can supply and stays `NOT MEASURED` awaiting that
+  operator credential.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -596,6 +592,55 @@ class Door:
     outcome: Any = None
 
 
+#: Schema/metadata bootstrap statements issued under the door's own
+#: `schema-ddl` lane (`_ensure_indexes` / `_heal_event_identity`). No journal
+#: record describes an index or a `:Meta` watermark, and a rebuild recreates
+#: them; they are therefore not the capture's transactional write. Attribution
+#: still requires BOTH the declared lane and a schema-bootstrap SHAPE, so an
+#: early DATA write (lane=None OR a non-DDL statement) stays in the cache-only
+#: population.
+_SCHEMA_DDL_WARMUP_RE = re.compile(
+    r"^(?:"
+    r"(?:CREATE|DROP)\s+(?:VECTOR\s+|FULLTEXT\s+)?(?:INDEX|CONSTRAINT)\b"
+    r"|CALL\s+`?db\.idx\.[A-Za-z0-9_.]*"
+    r"|MERGE\s*\(\s*[A-Za-z_]\w*\s*:\s*Meta\b"
+    r"|MATCH\s*\([^)]*:\s*Meta\b.*\bSET\b"
+    r"|MATCH\s*\([^)]*:\s*Point\b.*\bSET\s+[A-Za-z_]\w*\.(?:search_keys|quote)\s*="
+    r")",
+    re.I | re.S,
+)
+
+
+def _is_schema_ddl_warmup(door: Door) -> bool:
+    if door.door != "cache" or door.lane != "schema-ddl":
+        return False
+    return bool(_SCHEMA_DDL_WARMUP_RE.match((door.statement or "").strip()))
+
+
+def _early_cache_population(
+    entries: list[Door],
+) -> tuple[list[tuple[int, Door]], list[tuple[int, Door]], list[tuple[int, Door]]]:
+    """Return `(all_cache, orphans, schema_warmup)` for the D3 floor leg."""
+    cache = [(i, e) for i, e in enumerate(entries) if e.door == "cache"]
+    journal = [i for i, e in enumerate(entries) if e.door == "journal"]
+    applied = [
+        i for i, e in enumerate(entries)
+        if e.door == "record"
+        and e.outcome is record_writer.RecordWriteOutcome.APPLIED
+    ]
+    if not journal or not applied:
+        return cache, [], []
+    first_journal = min(journal)
+    first_applied = min(applied)
+    warmup = [(i, e) for i, e in cache if _is_schema_ddl_warmup(e)]
+    orphans = [
+        (i, e) for i, e in cache
+        if not _is_schema_ddl_warmup(e)
+        and (i < first_journal or i < first_applied)
+    ]
+    return cache, orphans, warmup
+
+
 @dataclass
 class Traced:
     """One capture with every write door instrumented, plus its receipt."""
@@ -607,7 +652,7 @@ class Traced:
     sdk: Any
 
 
-def _instrument(mp, entries: list[Door]) -> dict:
+def _instrument(mp, entries: list[Door], *, measured_projection=None) -> dict:
     """Wrap the three write doors so each call is RECORDED, then forwarded.
 
     The doors are the ones the criterion names, not a new abstraction:
@@ -624,6 +669,13 @@ def _instrument(mp, entries: list[Door]) -> dict:
     A cache statement's declared lane is read from the ContextVar the guard
     itself reads (`_CACHE_WRITE_AUTHORIZED`), so "declared" here means exactly
     what it means to the door: a scope was open, and its reason is the lane.
+
+    `measured_projection` scopes CACHE attribution to the projection under
+    measurement (plus its own graph name). `_GuardedGraph.query` is patched on
+    the class, so without that scope a second SDK opened in the same process
+    (a peer lane's `_ensure_indexes` burst) is recorded as if this capture
+    issued it (#9256 / #11477). The wrapper stays class-wide so nothing becomes
+    invisible; only the attribution is scoped.
 
     Returns a mutable holder carrying the fold currently in progress, so a
     statement can be attributed to the fold that issued it.
@@ -677,7 +729,20 @@ def _instrument(mp, entries: list[Door]) -> dict:
 
     orig_query = _GuardedGraph.query
 
+    def _in_measured_scope(handle) -> bool:
+        if measured_projection is None:
+            return True
+        if getattr(handle, "_proj", None) is not measured_projection:
+            return False
+        expected = getattr(measured_projection, "_graph_name", None)
+        actual = getattr(getattr(handle, "_g", None), "name", None)
+        if expected is not None and actual is not None:
+            return actual == expected
+        return True
+
     def query(self, cypher, params=None, timeout=None):
+        if not _in_measured_scope(self):
+            return orig_query(self, cypher, params=params, timeout=timeout)
         mutating = False
         try:
             mutating = bool(_statement_writes(cypher))
@@ -736,7 +801,8 @@ def traced(armed, tmp_path_factory):
         # + `MERGE (m:EpMeta)` before the capture's first append).
         with use_record_tenant(*tenant):
             sdk._create_point("observation", "warm-up: schema + ep-epoch, not observed")
-        _instrument(mp, entries)
+        measured_proj = sdk._get_proj()
+        _instrument(mp, entries, measured_projection=measured_proj)
         session_id = f"capstone-order-{tag}"
         with use_record_tenant(*tenant):
             receipt = sdk._capture_session(list(_TURNS), session_id=session_id)
@@ -745,11 +811,15 @@ def traced(armed, tmp_path_factory):
         # against a constant (DoD rule 4 — a number in a test rots).
         counts = Counter(e.door for e in entries)
         undeclared = sum(1 for e in entries if e.door == "cache" and e.lane is None)
+        schema_warmup = sum(
+            1 for e in entries if e.door == "cache" and _is_schema_ddl_warmup(e)
+        )
         print(
             "\n#9567 D3 write-order census: "
             f"journal={counts['journal']} record={counts['record']} "
             f"fold={counts['fold']} cache={counts['cache']} "
-            f"cache-with-no-declared-lane={undeclared}"
+            f"cache-with-no-declared-lane={undeclared} "
+            f"cache-schema-ddl-warmup={schema_warmup}"
         )
         # ⛔ THE DOOR WRAPPERS COME OFF HERE, BEFORE THE TESTS RUN. They are only
         # needed for the CAPTURE; leaving them installed (the previous shape put
@@ -888,7 +958,11 @@ def test_D3_order_a_journal_first_door_writes_journal_record_then_cache(
         # The module fixture UNDOES its door wrappers before yielding (they must not
         # stay installed while D4–D12 run), so this probe installs its own for its
         # own window. Same helper, so the doors are byte-identical to the capture's.
-        _instrument(probe_mp, traced.entries)
+        _instrument(
+            probe_mp,
+            traced.entries,
+            measured_projection=traced.sdk._get_proj(),
+        )
         with use_record_tenant(*traced.tenant):
             traced.sdk._apply_and_journal(
                 traced.sdk._get_proj(),
@@ -929,7 +1003,10 @@ def test_D3_order_a_journal_first_door_writes_journal_record_then_cache(
         "`_apply_and_journal` did not write journal → record → cache: observed "
         f"{doors} (journal at {first_j}, record at {first_r}, fold at {first_f})"
     )
-    folded = [(i, e) for i, e in enumerate(observed) if e.door == "cache"]
+    folded = [
+        (i, e) for i, e in enumerate(observed)
+        if e.door == "cache" and not _is_schema_ddl_warmup(e)
+    ]
     assert folded, (
         "the fold issued no cache statement — the door folded an event and wrote "
         f"nothing, which is not the write the criterion describes: {doors}"
@@ -1123,6 +1200,12 @@ def test_D3_order_no_cache_write_precedes_the_captures_first_journal_append_and_
     own comments call out as write-capable) are NOT wrapped, so a write through
     them is invisible to every leg here.
 
+    Declared schema/index DDL (the door's own `schema-ddl` lane, and a
+    schema-bootstrap shape) is excluded: no journal record describes an index or
+    a `:Meta` watermark, and a rebuild recreates them. The exclusion is not
+    widened to the capture's writes — a pre-record DATA write, with or without a
+    declared lane, still reds (see the negative-control test below).
+
     Falsifier: add
     `sdk._get_proj().g.query("CREATE (:X {id:'cache-only'})")` at the TOP of the
     measured region (before the capture) → the statement has no journal append and
@@ -1130,7 +1213,7 @@ def test_D3_order_no_cache_write_precedes_the_captures_first_journal_append_and_
     placement is NOT this leg's falsifier: it does not red, and that is the
     measured residue, not an oversight.
     """
-    cache = [(i, e) for i, e in enumerate(traced.entries) if e.door == "cache"]
+    cache, orphans, warmup = _early_cache_population(traced.entries)
     assert cache, (
         "the capture issued no mutating cache statement — this leg measured nothing "
         "(DoD rule 1: an empty population is not a green measurement)"
@@ -1147,19 +1230,100 @@ def test_D3_order_no_cache_write_precedes_the_captures_first_journal_append_and_
         "With no APPLIED record there is nothing for a cache write to be 'behind', "
         "and a leg asserting it would be vacuous"
     )
-    first_journal = min(journal)
-    first_applied = min(applied)
-    orphans = [
-        (i, e) for i, e in cache if i < first_journal or i < first_applied
-    ]
     assert not orphans, (
         f"{len(orphans)} mutating cache statement(s) ran with no journal append and "
-        "no APPLIED record write behind them — the cache-only path D3 forbids: "
+        "no APPLIED record write behind them — the cache-only path D3 forbids "
+        f"({len(warmup)} declared schema-ddl warm-up statement(s) excluded): "
         + "; ".join(
             f"[{i}] {e.statement!r} (lane={e.lane!r}, in_fold={e.in_fold!r})"
             for i, e in orphans
         )
     )
+
+
+def test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup():
+    """The floor's only exclusion is declared schema DDL, never a data write.
+
+    A combined-suite run can carry schema/index DDL before the capture's first
+    record (vector/range index bootstrap, `schema-ddl` lane); that is graph
+    schema, not a journaled data write. The negative control is the same-graph
+    pre-record DATA write the D3 falsifier injects: it has no declared lane and
+    a non-DDL shape, so it must remain an orphan and red the floor.
+    """
+    from tortoise.record_writer import RecordWriteOutcome
+
+    entries = [
+        Door(
+            "cache",
+            lane="schema-ddl",
+            statement="CREATE INDEX FOR (n:Point) ON (n.id)",
+        ),
+        Door("journal", event_type="TurnsRecorded", event_id="evt-1"),
+        Door(
+            "record",
+            event_type="TurnsRecorded",
+            event_id="evt-1",
+            outcome=RecordWriteOutcome.APPLIED,
+        ),
+    ]
+    cache, orphans, warmup = _early_cache_population(entries)
+    assert len(cache) == 1 and len(warmup) == 1 and orphans == []
+
+    entries.insert(
+        0,
+        Door(
+            "cache",
+            lane=None,
+            statement="CREATE (:X {id:'cache-only'})",
+        ),
+    )
+    _cache, orphans, _warmup = _early_cache_population(entries)
+    assert [e.statement for _i, e in orphans] == ["CREATE (:X {id:'cache-only'})"]
+
+    # A schema lane does not bless a non-DDL write: the shape is checked too.
+    entries[0] = Door(
+        "cache",
+        lane="schema-ddl",
+        statement="CREATE (:X {id:'laundered-under-schema-lane'})",
+    )
+    _cache, orphans, _warmup = _early_cache_population(entries)
+    assert [e.statement for _i, e in orphans] == [
+        "CREATE (:X {id:'laundered-under-schema-lane'})"
+    ]
+
+
+def test_D3_the_instrument_attributes_only_the_measured_projection(tmp_path):
+    """A peer SDK opened while the instrument is installed is not this trace.
+
+    `_GuardedGraph.query` is class-wide, so a second projection's
+    `_ensure_indexes` burst used to enter the measured trace (#9256 / #11477).
+    Identity scoping must exclude the peer and still record the measured
+    projection's own write — an attribution test that excluded everything
+    would be a blindfold, not a fix.
+    """
+    measured_sdk = TortoiseSDK(str(tmp_path / "measured.db"))
+    peer_sdk = TortoiseSDK(str(tmp_path / "peer.db"))
+    mp = pytest.MonkeyPatch()
+    entries: list[Door] = []
+    try:
+        measured = measured_sdk._get_proj()
+        _instrument(mp, entries, measured_projection=measured)
+        peer = peer_sdk._get_proj()
+        peer.g.query("CREATE (p:PeerSdkProbe {id:'peer'})")
+        assert entries == [], (
+            "a peer projection's writes were attributed to the measured trace: "
+            f"{[(e.door, e.statement) for e in entries]}"
+        )
+        measured.g.query("CREATE (m:MeasuredSdkProbe {id:'mine'})")
+        own = [e.statement for e in entries if e.door == "cache"]
+        assert any("MeasuredSdkProbe" in stmt for stmt in own), (
+            "the measured projection's own write was not recorded — the scope "
+            f"filter excluded the trace it was supposed to keep: {own}"
+        )
+    finally:
+        mp.undo()
+        peer_sdk.close()
+        measured_sdk.close()
 
 
 # ── D4/D5/D6 — the rebuild from the record only ────────────────────────────
@@ -1246,9 +1410,9 @@ def test_D5_D6_the_restore_reproduces_the_record_per_label_and_per_predicate(res
     while the record still carries it.
 
     ⚠️ D6's "all four R5 families are PRESENT" is a property of what a capture
-    EMITS, not of this rebuild — the artifact records it as NOT MEASURED here
-    and names `tests/test_9553_class4_structural_edge_records.py` as the
-    command that owns it.
+    EMITS, not of this rebuild — it is measured separately by the `edge_families`
+    fixture and `test_D6_all_four_R5_edge_families_and_references_land_in_the_record`
+    below, against a same-run record baseline.
     """
     outcome, view = restored.outcome, restored.view
     refused = set(outcome.refused_keys)
@@ -1337,16 +1501,174 @@ def test_D5_D6_the_restore_reproduces_the_record_per_label_and_per_predicate(res
     assert outcome.relations_not_written == 0, outcome.render()
 
 
-# ── D7 — the raw turn text comes back, from the record only ────────────────
+# ── D6 — all four R5 edge families + `references`, same-run baseline ────────
+
+
+#: The four R5 edge families the capstone names, plus `references`, as the
+#: concrete relation predicates each family must land in `public.relation`.
+_EDGE_FAMILY_PREDICATES: dict[str, tuple[str, ...]] = {
+    "extractedFrom/about*": (
+        "extractedFrom",
+        "aboutObject",
+        "aboutSubject",
+        "aboutEvent",
+        "aboutPoint",
+        "aboutAction",
+        "aboutSource",
+    ),
+    "CONTAINS": ("CONTAINS",),
+    "operator IMPL/NAND/INPUT": ("IMPL", "NAND", "INPUT"),
+    "structural ownedBy/hasPart/dependsOn/wasDerivedFrom": (
+        "ownedBy",
+        "hasPart",
+        "dependsOn",
+        "wasDerivedFrom",
+    ),
+    "references": ("references",),
+}
+
+
+@dataclass
+class EdgeFamilies:
+    """One tenant's record-relation counts before and after all-family writes."""
+
+    tenant: tuple[str, str]
+    receipt: dict
+    before: dict[str, int]
+    after: dict[str, int]
+
+
+def _relation_counts(conn, tenant: tuple[str, str]) -> dict[str, int]:
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT rel_type, count(*) FROM public.relation "
+            "WHERE org_id=%s AND graph_id=%s GROUP BY rel_type",
+            tenant,
+        )
+        return {rel: int(n) for rel, n in cur.fetchall()}
+
+
+@pytest.fixture(scope="module")
+def edge_families(armed, tmp_path_factory) -> EdgeFamilies:
+    """Drive ONE run that emits every R5 edge family + `references`.
+
+    The baseline is this tenant's own `public.relation` census BEFORE the
+    fixture writes anything, so the per-family assertions below compare against
+    the same run rather than a constant. The writes go through the production
+    SDK doors with the record armed, so each family reaches `public.relation`
+    through the real journal → record path.
+    """
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _seed_tenant,
+    )
+
+    tmp = tmp_path_factory.mktemp("capstone-9567-edges")
+    tag = uuid.uuid4().hex[:8]
+    tenant = (f"org-9567-edges-{tag}", f"graph-9567-edges-{tag}")
+    _seed_tenant(armed.conn, tenant)
+    before = _relation_counts(armed.conn, tenant)
+
+    mp = pytest.MonkeyPatch()
+    sdk = TortoiseSDK(str(tmp / "graph.db"), event_log_path=str(tmp / "journal.jsonl"))
+    try:
+        from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
+
+        mp.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(armed.dsn))
+        mp.setenv(CAPTURE_OPT_IN_ENV, "1")
+        mp.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+
+        with use_record_tenant(*tenant):
+            receipt = sdk._capture_session(
+                list(_TURNS), session_id=f"capstone-edges-{tag}"
+            )
+            proj = sdk._get_proj()
+            url = f"https://capstone-edges.test/{tag}"
+            sdk.register_source(url, sourceKind="document")
+            p1 = sdk._create_point(
+                "statement",
+                f"capstone edge source {tag}",
+                pointKind="statement",
+                extractedFrom=url,
+            )
+            p2 = sdk._create_point(
+                "statement", f"capstone edge target {tag}", pointKind="statement"
+            )
+            p3 = sdk._create_point(
+                "statement",
+                f"capstone edge nand source {tag}",
+                pointKind="statement",
+                dedup=False,
+            )
+            subj = sdk._create_subject(f"capstone-edge-subj-{tag}")
+            obj = sdk._create_object(f"capstone-edge-obj-{tag}")
+            ev = sdk._create_event(f"capstone-edge-ev-{tag}", eventKind="decision")
+            p1_id, p2_id, p3_id = p1["id"], p2["id"], p3["id"]
+            subj_id, obj_id = subj["id"], obj["id"]
+            ev_id = ev.get("eventId") or ev.get("id")
+
+            assert proj.create_about_edge(p1_id, subj_id, "aboutSubject") is True
+            assert proj.create_about_edge(p1_id, obj_id, "aboutObject") is True
+            assert proj.create_about_edge(p1_id, ev_id, "aboutEvent") is True
+            assert proj.create_about_edge(p1_id, p2_id, "aboutPoint") is True
+            assert proj.create_edge(p1_id, p2_id, "aboutAction") is True
+            assert proj.create_edge(p1_id, p2_id, "aboutSource") is True
+
+            assert sdk._create_operator("IMPL", p1_id, [p2_id])
+            assert sdk._create_operator("NAND", p3_id, [p2_id])
+
+            assert proj.create_edge(p1_id, subj_id, "ownedBy") is True
+            assert proj.create_edge(p1_id, p2_id, "hasPart") is True
+            assert proj.create_edge(p1_id, p2_id, "dependsOn") is True
+            assert proj.create_edge(p2_id, p1_id, "wasDerivedFrom") is True
+            assert proj.create_edge(p1_id, obj_id, "references") is True
+
+        after = _relation_counts(armed.conn, tenant)
+        yield EdgeFamilies(tenant=tenant, receipt=receipt, before=before, after=after)
+    finally:
+        mp.undo()
+        sdk.close()
+
+
+def test_D6_all_four_R5_edge_families_and_references_land_in_the_record(
+    edge_families,
+):
+    """D6: every named R5 edge family + `references` is present in the record.
+
+    One assertion per family, each against the same run's own baseline
+    (`edge_families.before` → `edge_families.after`). Falsifier: stop carrying
+    one family's relation rows (e.g. drop a `DirectEdgeCreated` / operator /
+    `PointAdded` edge arm) → that family's assertion names the missing
+    predicates and reds.
+    """
+    assert edge_families.receipt.get("ok") is True, edge_families.receipt
+    for family, predicates in _EDGE_FAMILY_PREDICATES.items():
+        missing = [
+            predicate
+            for predicate in predicates
+            if edge_families.after.get(predicate, 0)
+            <= edge_families.before.get(predicate, 0)
+        ]
+        assert not missing, (
+            f"R5 edge family {family!r} is missing predicates in the record "
+            f"against this run's baseline: missing={missing}; "
+            "before=" + repr(
+                {p: edge_families.before.get(p, 0) for p in predicates}
+            ) + "; after=" + repr(
+                {p: edge_families.after.get(p, 0) for p in predicates}
+            )
+        )
+
+
+# ── D7 — the narrative and raw turn text come back, from the record only ────
 
 
 def test_D7_the_raw_turn_text_reads_back_from_the_record_only(armed):
     """D7 (turn text): the captured turns are in `point`, and read back as text.
 
-    This is the one leg that drives capture → record → reader in a single run;
-    the narrative TEXT half is NOT MEASURED here (its carrier is emitted by the
-    layer-1 commit path, not by `capture_session`) — see the module docstring.
-    Falsifier: revert the record's turn write (#10000) → no turns come back.
+    This is the one leg that drives capture → record → reader in a single run.
+    The narrative TEXT half is measured by the sibling leg below. Falsifier:
+    revert the record's turn write (#10000) → no turns come back.
     """
     from tortoise.record_read import session_text
     from tortoise.record_text import scoped
@@ -1370,6 +1692,144 @@ def test_D7_the_raw_turn_text_reads_back_from_the_record_only(armed):
             f"the raw turn {turn['content']!r} did not come back from the "
             f"record; transcript={text.transcript!r}"
         )
+
+
+#: The §9.1 narrative this D7 leg puts in the record through the production
+#: carrier (`hosted_api._narrative_carrier` → `sdk._emit_event`), then reads
+#: back through `record_read.session_text` with the graph closed.
+_NARRATIVE_TEXT = (
+    "The owner opened with the pricing question, then ruled that a source is\n"
+    "a Source — \"not a Document node\" — and the capture followed."
+)
+_NARRATIVE_SUMMARY = "owner rules sources are Sources"
+
+
+@dataclass
+class Narrated:
+    """A closed-graph capture + narrative carrier, ready for record-only reads."""
+
+    dsn: str
+    tenant: tuple[str, str]
+    session_id: str
+    narrative: str
+    summary: str
+    outcome: Any
+
+
+@pytest.fixture(scope="module")
+def narrated(armed, tmp_path_factory) -> Narrated:
+    """Capture a session, emit the narrative carrier, then close the graph.
+
+    The `SessionNarrated` carrier is the production carrier path's own emit
+    (`hosted_api._execute_commit_writes` calls `_narrative_carrier` →
+    `sdk._emit_event`). The SDK is closed before the fixture yields, so the
+    reader leg can only answer from the armed record.
+    """
+    from tests.test_9078_record_written_by_production_path import (
+        _app_role_dsn,
+        _seed_tenant,
+    )
+    from tortoise import hosted_api
+    from tortoise.record_projection import NARRATIVE_RECORD_TYPE
+
+    tmp = tmp_path_factory.mktemp("capstone-9567-narrative")
+    tag = uuid.uuid4().hex[:8]
+    tenant = (f"org-9567-narrative-{tag}", f"graph-9567-narrative-{tag}")
+    _seed_tenant(armed.conn, tenant)
+
+    mp = pytest.MonkeyPatch()
+    sdk = TortoiseSDK(str(tmp / "graph.db"), event_log_path=str(tmp / "journal.jsonl"))
+    try:
+        from tortoise.capture_consent import CAPTURE_OPT_IN_ENV
+
+        mp.setenv(record_writer.RECORD_DSN_ENV, _app_role_dsn(armed.dsn))
+        mp.setenv(CAPTURE_OPT_IN_ENV, "1")
+        mp.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        session_id = f"capstone-narrative-{tag}"
+        read_event_id = f"evt-capstone-narrative-{tag}"
+        sink: list = []
+        with use_record_tenant(*tenant):
+            receipt = sdk._capture_session(list(_TURNS), session_id=session_id)
+            assert receipt.get("ok") is True, receipt
+            carrier = hosted_api._narrative_carrier(
+                _NARRATIVE_TEXT,
+                _NARRATIVE_SUMMARY,
+                session_id=session_id,
+                event_id=read_event_id,
+                captured_at="2026-12-23T00:00:00Z",
+            )
+            assert carrier is not None, "the narrative carrier gated out non-empty prose"
+            sdk._emit_event(
+                NARRATIVE_RECORD_TYPE, record_sink=sink, **carrier
+            )
+        outcome = sink[0] if sink else None
+        sdk.close()
+        # graph closed (and no longer reachable from this fixture) before yield
+        yield Narrated(
+            dsn=armed.dsn,
+            tenant=tenant,
+            session_id=session_id,
+            narrative=_NARRATIVE_TEXT,
+            summary=_NARRATIVE_SUMMARY,
+            outcome=outcome,
+        )
+    finally:
+        # `undo()` is idempotent; the second call covers the failure path.
+        mp.undo()
+        sdk.close()
+
+
+def test_D7_the_narrative_reads_back_from_the_record_only(narrated):
+    """D7 (narrative): `session_text(...).narrative` comes from the record.
+
+    Post-`ba87797c4` the session `:Source` no longer carries the transcript
+    prose, so the narrative has one home: `public.session_narrative` via the
+    `SessionNarrated` carrier. This leg closes the graph before reading and
+    asserts the exact narrative (including its newline and quotes) comes back
+    through the record-only reader.
+
+    Falsifier: stop projecting the carrier's narrative into
+    `session_narrative` (or skip the carrier emit) → `text.narrative` is None
+    or empty and this reds.
+    """
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise.record_read import session_text
+    from tortoise.record_text import scoped
+
+    assert narrated.outcome is not None, (
+        "the narrative carrier emit made no record write — the record has no "
+        "narrative row to read"
+    )
+    assert narrated.outcome.outcome is record_writer.RecordWriteOutcome.APPLIED, (
+        f"the narrative carrier was not APPLIED to the record: {narrated.outcome!r}"
+    )
+    assert narrated.outcome.statements >= 1, (
+        "the record APPLIED the narrative carrier but emitted zero statements"
+    )
+
+    _, psycopg2 = _driver()
+    conn = psycopg2.connect(_app_role_dsn(narrated.dsn))
+    try:
+        scoped(conn, org_id=narrated.tenant[0])
+        text = session_text(
+            conn,
+            org_id=narrated.tenant[0],
+            graph_id=narrated.tenant[1],
+            session_id=narrated.session_id,
+        )
+    finally:
+        conn.close()
+    assert text is not None, (
+        "the record holds neither a narrative row nor a turn for the session "
+        "this run captured"
+    )
+    assert text.narrative == narrated.narrative, (
+        "the narrative came back from the record but did not round-trip: "
+        f"got {text.narrative!r}, expected {narrated.narrative!r}"
+    )
+    assert text.summary == narrated.summary, (
+        f"the narrative summary did not round-trip: got {text.summary!r}"
+    )
 
 
 # ── D8 — restore from the record's own backup, against a SECOND real Postgres ─
