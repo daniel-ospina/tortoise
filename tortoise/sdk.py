@@ -48627,17 +48627,9 @@ class TortoiseSDK:
             "is_operator", "op_type", "label", "direction",
             "status", "outdated", "isClosed", "pipelineSlot",
         )
-        _event_tokens = (
-            b"PointAdded", b"OperatorAdded", b"PointPromoted", b"OperatorPromoted",
-            b"PointRevised", b"OperatorAnnotated", b"PointRetracted",
-            b"PointSuperseded", b"PointInvalidated", b"PointsMerged",
-            b"EntityMutated",
-        )
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
-                continue
-            if not any(tok in raw_b for tok in _event_tokens):
                 continue
             try:
                 ev = _json.loads(raw_b)

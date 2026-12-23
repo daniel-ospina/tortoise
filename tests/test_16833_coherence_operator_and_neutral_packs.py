@@ -896,6 +896,30 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
         assert sdk._find_live_binary_operator(
             "coherence", prov, cons, label="serves", direction="->", semantics="serves"
         ) is None
+
+        # Codex R7-F1: JSON-escaped event type name must not be skipped by a byte filter.
+        ev_log.write_text(
+            json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n"
+            + f'{{"type": "Operator\\u0041dded", "point": {{"id": {json.dumps(op_id)}, "outdated": true}}}}\n',
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        # Codex R7-F2: prove OperatorPromoted existence guard blocks subsequent invalidation
+        # from poisoning recreation after deletion.
+        ev_log.write_text(
+            json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n"
+            + json.dumps({"type": "PointsMerged", "merge_ids": [op_id]}) + "\n"
+            + json.dumps({"type": "OperatorPromoted", "id": op_id, "point": {}}) + "\n"
+            + json.dumps({"type": "PointInvalidated", "id": op_id}) + "\n"
+            + json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n",
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) == op_id
     finally:
         sdk.close()
 
@@ -995,6 +1019,29 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
         assert j_sdk._find_live_binary_operator(
             "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
         ) is None
+
+        # Codex R7-F1 (journal-only): JSON-escaped event type name must be parsed.
+        ev_log_j.write_text(
+            json.dumps({"type": "OperatorAdded", "point": partial_pt}) + "\n"
+            + f'{{"type": "Operator\\u0041dded", "point": {{"id": {json.dumps(partial_id)}, "outdated": true}}}}\n',
+            encoding="utf-8",
+        )
+        assert j_sdk._find_live_binary_operator(
+            "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        # Codex R7-F2 (journal-only): deleted-point promotion guard kills guard-removal mutant.
+        ev_log_j.write_text(
+            json.dumps({"type": "OperatorAdded", "point": promo_pt}) + "\n"
+            + json.dumps({"type": "PointsMerged", "merge_ids": [promo_id]}) + "\n"
+            + json.dumps({"type": "OperatorPromoted", "id": promo_id, "point": {}}) + "\n"
+            + json.dumps({"type": "PointInvalidated", "id": promo_id}) + "\n"
+            + json.dumps({"type": "OperatorAdded", "point": promo_pt}) + "\n",
+            encoding="utf-8",
+        )
+        assert j_sdk._find_live_binary_operator(
+            "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
+        ) == promo_id
     finally:
         j_sdk.close()
 
