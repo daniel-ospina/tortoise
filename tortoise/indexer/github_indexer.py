@@ -774,7 +774,7 @@ class GitHubIndexer:
                     last_page = int(raw_last)
                 except ValueError:
                     last_page = None
-        if last_page is not None and 2 <= last_page <= 200:
+        if next_url and last_page is not None and 2 <= last_page <= 200:
             parts = urlsplit(next_url)
             base_q = [
                 (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
