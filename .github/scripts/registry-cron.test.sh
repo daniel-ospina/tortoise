@@ -6487,6 +6487,22 @@ assert_not_contains "$NOAWSSKIPOUT" "consecutive skipped runs: 1" "160. it never
 assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. no state write is attempted without the CLI"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "160. it never resolves RIDE_ALONG_UNVERIFIED without R2 evidence"
 
+# A CLI-less run whose two HTTP legs both succeed must NOT claim to resolve:
+# the CLI-missing arm defers the close to a CLI-present run (#12135).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null)"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
+set +e
+NOAWSSUCCESSOUT="$(PATH="$FIX/noaws" "$DRIVER" 2>&1)"
+NOAWSSUCCESSRC=$?
+set -e
+assert_eq "$NOAWSSUCCESSRC" 1 "160. a CLI-less both-leg success stays RED"
+assert_contains "$NOAWSSUCCESSOUT" "skip counter NOT reset and RIDE_ALONG_UNVERIFIED left unchanged" "160. the CLI-missing arm defers the close instead of resolving"
+assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "160. it never resolves RIDE_ALONG_UNVERIFIED with the aws CLI missing"
+
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

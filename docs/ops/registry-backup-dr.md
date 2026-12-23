@@ -667,7 +667,8 @@ jurisdiction-restricted buckets require the `cf-r2-jurisdiction` header.)
 > apart from one where the ride-alongs actually executed. Persistent skips are no longer
 > silent: the driver's durable counter (`ops/ride-along-state.json`) files
 > `RIDE_ALONG_UNVERIFIED` at `RIDE_ALONG_MAX_SKIP_RUNS` consecutive skips (#11154) and
-> auto-resolves it on the first run where both legs actually succeed.
+> auto-resolves it on the first run where both legs actually succeed (with the `aws` CLI
+> missing the close is deferred to a CLI-present run, #12135).
 >
 > ⚠️ **The sweep ceiling was 600 s and that was the bug (#10234).** The
 > server-side sweep measures ≈19–34 min, so a 600 s client killed a healthy
@@ -766,9 +767,10 @@ count UNKNOWN) ALSO exit 1 with no incident *of their own* — a state failure
 never invents an incident and never treats the count as 0 — but they do not
 suppress an incident the run's own evidence justifies: a skip whose in-memory
 count has reached `RIDE_ALONG_MAX_SKIP_RUNS` still files/dedups
-`RIDE_ALONG_UNVERIFIED`, and a confirmed both-leg success still resolves it on
-that run's own leg evidence (leaving the unreadable/unwritable counter
-unwritten). **#4612 corrected this paragraph:** it previously listed "a failed
+`RIDE_ALONG_UNVERIFIED`; an unreadable or unwritable state still lets a
+confirmed both-leg success resolve the incident on that run's own leg evidence
+(leaving the counter unwritten); the missing-`aws`-CLI arm resolves nothing and
+defers the close to a CLI-present run (#12135). **#4612 corrected this paragraph:** it previously listed "a failed
 purge/reconcile ride-along" as a further hard failure that "exits 1 without
 filing", which read as though silence were a property of the ride-along. It was
 not — it was an untracked failure class. The ride-along legs now file like every
