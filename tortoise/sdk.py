@@ -152,7 +152,7 @@ from .live import (
     READING_MUTATION_FIELDS,
     refuse_reading_value_change,
 )
-from .live import (  # noqa: E501
+from .live import (
     fill_event_fold_defaults,
     lifecycle_props_by_rendering,
     keys_rendering_as,
