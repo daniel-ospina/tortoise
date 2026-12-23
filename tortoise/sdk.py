@@ -16827,6 +16827,45 @@ def _priced_pairs(op_type: str, inputs, direction: str | None):
     return TortoiseEP._factor_pairs(op_type, ids, bool(_fwd and _bwd))
 
 
+def _raise_mechanism_pair_conflict(kind: str, other: str, shared: list[str],
+                                   operator_id: str | None,
+                                   op_type: str) -> None:
+    """Raise the closed-set refusal for one mechanism pair conflict (#12067)."""
+    if kind == "operator":
+        raise ValueError(
+            f"create_operator: the pair {shared} already carries "
+            f"the {other!r} mechanism (operator {operator_id!r}), so it "
+            f"cannot also carry {op_type!r} (#12067 — the mechanism "
+            f"set is CLOSED and a pair carries at most one). Two "
+            f"mechanisms on one pair are not additive: they fight "
+            f"over the same belief with different functional forms, "
+            f"and the resulting over-confidence looks exactly like "
+            f"strong support. Pick the mechanism that fits — "
+            f"'supports'/'causes'/'addresses' are support (IMPL), "
+            f"'refutes'/'mutuallyExclusive' are attack (NAND), "
+            f"'dependsOn'/'hasPart' are coherence — and state the "
+            f"other intent as a separate claim (a different claim as "
+            f"the other endpoint), or delete the existing operator "
+            f"first if the pair genuinely changed meaning. NOTE the "
+            f"cost: an operator has no retract path today "
+            f"(retract_point refuses operators), so `delete_point` "
+            f"is the only route — a sanctioned 'replace this pair's "
+            f"mechanism' verb does not exist yet."
+        )
+    raise ValueError(
+        f"create_operator: the pair {shared} already carries the "
+        f"{other!r} mechanism as a direct edge, so it cannot also "
+        f"carry {op_type!r} (#12067 — the mechanism set is CLOSED "
+        f"and a pair carries at most one). A direct edge is an "
+        f"operator-less mechanism edge and the mechanism of record "
+        f"IS its edge type, so the pair would price two different "
+        f"functional forms against one belief — a lifted or dropped "
+        f"confidence that looks exactly like strong evidence. Remove "
+        f"the direct edge first, or wire the second intent against a "
+        f"different claim."
+    )
+
+
 def _mechanism_pair_conflicts(proj, pairs, mechanism, *, record_sdk=None):
     """Every existing mechanism a NEW ``mechanism`` write over ``pairs`` would
     DOUBLE-COUNT — ``[(kind, other, shared_ids, operator_id)]`` (#12067).
@@ -24793,6 +24832,7 @@ class TortoiseSDK:
     def _create_point(self, kind: str, content: str, *, is_episodic: bool | None = None,
                       credibility: str | int | float | None = None,
                       claim_class: str | None = None,
+                      _defer_mark_dirty: bool = False,
                       **props) -> dict:
         """Serialize the check-then-create window, then delegate (#9879).
 
@@ -24832,7 +24872,8 @@ class TortoiseSDK:
             # `_content_hash` derives the lock identity (#16023).
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
-                credibility=credibility, claim_class=claim_class, **props)
+                credibility=credibility, claim_class=claim_class,
+                _defer_mark_dirty=_defer_mark_dirty, **props)
         _identity = str(
             props.get("id") or props.get("key") or _content_hash(content))
         _pre_resolved_tags: tuple[dict, list[dict]] | None = None
@@ -24875,11 +24916,13 @@ class TortoiseSDK:
                     credibility=credibility, claim_class=claim_class,
                     _pre_resolved_tags=_pre_resolved_tags,
                     _precomputed_embedding=_pre_embedding,
+                    _defer_mark_dirty=_defer_mark_dirty,
                     **props)
             return self._create_point_locked(
                 kind, content, is_episodic=is_episodic,
                 credibility=credibility, claim_class=claim_class,
-                _precomputed_embedding=_pre_embedding, **props)
+                _precomputed_embedding=_pre_embedding,
+                _defer_mark_dirty=_defer_mark_dirty, **props)
 
     def _create_point_locked(self, kind: str, content: str, *,
                              is_episodic: bool | None = None,
@@ -24887,6 +24930,7 @@ class TortoiseSDK:
                              claim_class: str | None = None,
                              _pre_resolved_tags: tuple[dict, list[dict]] | None = None,
                              _precomputed_embedding: object = _PRECOMPUTE_UNSET,
+                             _defer_mark_dirty: bool = False,
                              **props) -> dict:
         # #1486 (code-review P1): is_episodic is a SERVER-MANAGED flag — bound
         # to this explicit param (never the props passthrough, which
@@ -26939,8 +26983,9 @@ class TortoiseSDK:
         # terminal WHERE matches nothing: no write) and then classifies the
         # id as terminal, keeping it out of `_dirty_roots` (the exact
         # observable the P1 regression test pins).
-        self._mark_dirty([pid], ep_version=_epv,
-                         pre_stamped=set() if _born_terminal else {pid})
+        if not _defer_mark_dirty:
+            self._mark_dirty([pid], ep_version=_epv,
+                             pre_stamped=set() if _born_terminal else {pid})
         # #432+#548 unified: domain payload + full point snapshot for both
         # the :GraphEvent store (subscriptions/poll) and JSONL (rebuild_all).
         #
@@ -39350,7 +39395,12 @@ class TortoiseSDK:
                         label: str | None = None,
                         direction: Any = _UNSET_DIRECTION,
                         promote_source: bool = True,
-                        semantics: str | None = None) -> dict:
+                        semantics: str | None = None, *,
+                        _endpoint_probe: tuple | None = None,
+                        _skip_mechanism_check: bool = False,
+                        _skip_mark_dirty: bool = False,
+                        _skip_invalidate: bool = False,
+                        _skip_readback: bool = False) -> dict:
         """Create an operator Point with optional semantic label.
 
         ``target_ids`` is a SET, not a bag (#9750): the typed edges and their
@@ -40001,9 +40051,16 @@ class TortoiseSDK:
         # full-scanning (live.epistemic_label_queries).
         _op_kinds: dict[str, str | None] = {}
         _op_labels: dict[str, str] = {}
-        existing_ids, point_ids, endpoint_classes, canonical_ids = (
-            self._probe_operator_endpoints(
-                proj, inputs, endpoint_kinds=_op_kinds, endpoint_labels=_op_labels))
+        if _endpoint_probe is not None:
+            (existing_ids, point_ids, endpoint_classes, canonical_ids,
+             _probe_kinds, _probe_labels) = _endpoint_probe
+            _op_kinds.update(_probe_kinds)
+            _op_labels.update(_probe_labels)
+        else:
+            existing_ids, point_ids, endpoint_classes, canonical_ids = (
+                self._probe_operator_endpoints(
+                    proj, inputs, endpoint_kinds=_op_kinds,
+                    endpoint_labels=_op_labels))
         missing = [i for i in inputs if i not in existing_ids]
         if missing:
             # #16385: an endpoint created while the derived cache was over cap
@@ -40096,7 +40153,7 @@ class TortoiseSDK:
         # explicitly”).
         from tortoise.pack_registry import CORE_PREDICATES
 
-        if op_type in CORE_PREDICATES:
+        if op_type in CORE_PREDICATES and not _skip_mechanism_check:
             _new_priced = _priced_pairs(op_type, inputs, direction)
             # ONE reader, shared with `create_direct_edge` and with `ingest`'s
             # Phase-1 validation (`_mechanism_pair_conflicts`): three copies of
@@ -40109,39 +40166,8 @@ class TortoiseSDK:
             # on a pair between two TARGETS is not a conflict.
             for _kind, _other, _shared, _oid in _mechanism_pair_conflicts(
                     proj, _new_priced, op_type, record_sdk=self):
-                if _kind == "operator":
-                    raise ValueError(
-                        f"create_operator: the pair {_shared} already carries "
-                        f"the {_other!r} mechanism (operator {_oid!r}), so it "
-                        f"cannot also carry {op_type!r} (#12067 — the mechanism "
-                        f"set is CLOSED and a pair carries at most one). Two "
-                        f"mechanisms on one pair are not additive: they fight "
-                        f"over the same belief with different functional forms, "
-                        f"and the resulting over-confidence looks exactly like "
-                        f"strong support. Pick the mechanism that fits — "
-                        f"'supports'/'causes'/'addresses' are support (IMPL), "
-                        f"'refutes'/'mutuallyExclusive' are attack (NAND), "
-                        f"'dependsOn'/'hasPart' are coherence — and state the "
-                        f"other intent as a separate claim (a different claim as "
-                        f"the other endpoint), or delete the existing operator "
-                        f"first if the pair genuinely changed meaning. NOTE the "
-                        f"cost: an operator has no retract path today "
-                        f"(retract_point refuses operators), so `delete_point` "
-                        f"is the only route — a sanctioned 'replace this pair's "
-                        f"mechanism' verb does not exist yet."
-                    )
-                raise ValueError(
-                    f"create_operator: the pair {_shared} already carries the "
-                    f"{_other!r} mechanism as a direct edge, so it cannot also "
-                    f"carry {op_type!r} (#12067 — the mechanism set is CLOSED "
-                    f"and a pair carries at most one). A direct edge is an "
-                    f"operator-less mechanism edge and the mechanism of record "
-                    f"IS its edge type, so the pair would price two different "
-                    f"functional forms against one belief — a lifted or dropped "
-                    f"confidence that looks exactly like strong evidence. Remove "
-                    f"the direct edge first, or wire the second intent against a "
-                    f"different claim."
-                )
+                _raise_mechanism_pair_conflict(
+                    _kind, _other, _shared, _oid, op_type)
 
         # #2351: the override guard — a DERIVED claim may not IMPL-cascade above
         # (or NAND-attack) an ASSERTED one. `source_id` is the factor's SOURCE
@@ -40305,11 +40331,15 @@ class TortoiseSDK:
                 self._mark_cache_skipped_write()
             raise
         # Dreaming (#85): new edges change propagation — mark all inputs dirty.
-        self._mark_dirty(inputs)
+        if not _skip_mark_dirty:
+            self._mark_dirty(inputs)
         # Epic 903-C4 (#1242): a new operator changes the factor graph —
         # existing direct-edge messages around its endpoints may be stale
         # (a formerly operator-less claim now has an operator). Drop seeds.
-        self._get_ep().invalidate_messages(inputs)
+        if not _skip_invalidate:
+            self._get_ep().invalidate_messages(inputs)
+        if _skip_readback:
+            return result
         _fetched = self._get_point(pid)
         if _fetched and _fetched.get("id"):
             for _k in ("warnings", "relation_declaration"):
@@ -52432,6 +52462,130 @@ class TortoiseSDK:
                 criteria_entities=criteria_entities,
                 _cache_denial=_cache_denial)
 
+    def _create_operators_batched(
+        self,
+        specs: list[tuple[str, str, list[str]]],
+        *,
+        deferred_point_ids: list[str],
+    ) -> list[dict]:
+        """Create several evidence/criteria operators with one shared probe (#16804).
+
+        Composite doors (`write_question`) create N operators whose endpoints
+        were just validated or created. Calling `_create_operator` N times paid
+        N endpoint probes, N closed-set mechanism scans, N dirty-mark BFS walks
+        and N message invalidations — all serial reads, all over the same
+        growing graph. This batches those fixed costs while keeping each
+        operator's journal record, graph write and endpoint validation intact.
+        """
+        from tortoise.pack_registry import CORE_PREDICATES
+
+        deferred = list(deferred_point_ids)
+        deferred_point_ids.clear()
+        dirty_ids: list[str] = list(deferred)
+        invalidate_ids: list[str] = []
+        _seen_dirty = set(dirty_ids)
+        _seen_inv: set[str] = set()
+        specs = list(specs)
+        if not specs and not deferred:
+            return []
+        proj = self._get_proj()
+        _probe_kinds: dict[str, str | None] = {}
+        _probe_labels: dict[str, str] = {}
+        probe = None
+        skip_conflict = False
+        canonical_ids: dict[str, str] = {}
+        results: list[dict] = []
+        try:
+            if specs:
+                all_inputs: list[str] = []
+                for _op, src, tgts in specs:
+                    for _i in (src, *tgts):
+                        if _i not in all_inputs:
+                            all_inputs.append(_i)
+                existing_ids, point_ids, endpoint_classes, canonical_ids = (
+                    self._probe_operator_endpoints(
+                        proj, all_inputs, endpoint_kinds=_probe_kinds,
+                        endpoint_labels=_probe_labels))
+                missing = [i for i in all_inputs if i not in existing_ids]
+                if missing:
+                    from tortoise.kind_pair_binding import (
+                        extract_kind_from_props,
+                    )
+
+                    for _rid, (_rlabel, _rprops) in self._lookup_nodes_in_record(
+                            missing, labels=tuple(EPISTEMIC_LABELS)).items():
+                        existing_ids.add(_rid)
+                        _canon = (str(_rprops.get("id") or _rid)
+                                  if _rlabel == "Event" else str(_rid))
+                        canonical_ids.setdefault(str(_rid), _canon)
+                        _rk = extract_kind_from_props(_rprops)
+                        _probe_kinds.setdefault(str(_rid), _rk)
+                        _probe_kinds.setdefault(_canon, _rk)
+                        _probe_labels.setdefault(str(_rid), _rlabel)
+                        _probe_labels.setdefault(_canon, _rlabel)
+                        if _rlabel == "Point":
+                            point_ids.add(_rid)
+                            endpoint_classes.setdefault(_rid, set()).add(
+                                _rprops.get("claimClass") or "asserted")
+                    missing = [i for i in all_inputs if i not in existing_ids]
+                if missing:
+                    raise ValueError(
+                        f"Cannot create operator: Points {missing} do not exist")
+
+                pair_map: dict[frozenset, str] = {}
+                duplicate_pair = False
+                for _op, src, tgts in specs:
+                    if _op not in CORE_PREDICATES:
+                        continue
+                    canon_inputs = (
+                        [canonical_ids.get(src, src)]
+                        + [canonical_ids.get(t, t) for t in tgts])
+                    if len(canon_inputs) < 2:
+                        continue
+                    for _pair in _priced_pairs(
+                            _op, canon_inputs, "bidirectional"):
+                        _key = frozenset(_pair)
+                        if _key in pair_map and pair_map[_key] != _op:
+                            duplicate_pair = True
+                        pair_map[_key] = _op
+                if pair_map and not duplicate_pair:
+                    conflicts = _mechanism_conflicts_for_pairs(
+                        proj, pair_map, record_sdk=self)
+                    for _pair, rows in conflicts.items():
+                        for _kind, _other, _shared, _oid in rows:
+                            _raise_mechanism_pair_conflict(
+                                _kind, _other, _shared, _oid,
+                                pair_map[_pair])
+                    skip_conflict = True
+                probe = (existing_ids, point_ids, endpoint_classes,
+                         canonical_ids, _probe_kinds, _probe_labels)
+
+            for op_type, src, tgts in specs:
+                results.append(self._create_operator(
+                    op_type, src, list(tgts),
+                    _endpoint_probe=probe,
+                    _skip_mechanism_check=skip_conflict,
+                    _skip_mark_dirty=True,
+                    _skip_invalidate=True,
+                    _skip_readback=True,
+                ))
+                _canon_inputs = ([canonical_ids.get(src, src)]
+                                 + [canonical_ids.get(t, t) for t in tgts])
+                for _i in _canon_inputs:
+                    if _i not in _seen_dirty:
+                        _seen_dirty.add(_i)
+                        dirty_ids.append(_i)
+                    if _i not in _seen_inv:
+                        _seen_inv.add(_i)
+                        invalidate_ids.append(_i)
+        finally:
+            if dirty_ids:
+                self._mark_dirty(dirty_ids)
+            if invalidate_ids:
+                self._get_ep().invalidate_messages(
+                    invalidate_ids, dressed_only=True)
+        return results
+
     def _file_decision_body_inner(self, options: list[str], evidence: list[str],
                                   choice: int | None = None,
                                   option_entities: list[str] | None = None,
@@ -52729,28 +52883,43 @@ class TortoiseSDK:
                 "{'option_index': i, ...} or {'option_id': ...}.")
 
         evidence_ids = []
-        for kind, oi, oid, payload, pol in evidence_plan:
-            target_id = _evidence_target(oi, oid)
-            mechanism = "NAND" if pol == "refutes" else "IMPL"
-            if kind == "entity":
-                ev_id = str(payload["id"])
-                evidence_ids.append(ev_id)
-                self._create_operator(mechanism, ev_id, [target_id])
-                continue
-            ev_text = (payload if isinstance(payload, str)
-                       else str(payload.get("text")))
-            ev_point = self._create_point("statement", ev_text)
-            report = _ep._QUESTION_EVIDENCE_WRITER.get()
-            if report is not None and not ev_point.get("folded_into"):
-                report(ev_point["id"])
-            evidence_ids.append(ev_point["id"])
-            self._create_operator(mechanism, ev_point["id"], [target_id])
-        criteria_targets = (
-            [chosen_id] if chosen_id is not None else list(option_ids)
-        )
-        for cid in criteria_ids:
-            for target_id in criteria_targets:
-                self._create_operator("IMPL", cid, [target_id])
+        _operator_specs: list[tuple[str, str, list[str]]] = []
+        _deferred_point_ids: list[str] = []
+        try:
+            for kind, oi, oid, payload, pol in evidence_plan:
+                target_id = _evidence_target(oi, oid)
+                mechanism = "NAND" if pol == "refutes" else "IMPL"
+                if kind == "entity":
+                    ev_id = str(payload["id"])
+                    evidence_ids.append(ev_id)
+                    _operator_specs.append((mechanism, ev_id, [target_id]))
+                    continue
+                ev_text = (payload if isinstance(payload, str)
+                           else str(payload.get("text")))
+                ev_point = self._create_point(
+                    "statement", ev_text, _defer_mark_dirty=True)
+                report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                if report is not None and not ev_point.get("folded_into"):
+                    report(ev_point["id"])
+                evidence_ids.append(ev_point["id"])
+                if not ev_point.get("folded_into"):
+                    _deferred_point_ids.append(ev_point["id"])
+                _operator_specs.append(
+                    (mechanism, ev_point["id"], [target_id]))
+            criteria_targets = (
+                [chosen_id] if chosen_id is not None else list(option_ids)
+            )
+            for cid in criteria_ids:
+                for target_id in criteria_targets:
+                    _operator_specs.append(("IMPL", cid, [target_id]))
+            self._create_operators_batched(
+                _operator_specs, deferred_point_ids=_deferred_point_ids)
+        except Exception:
+            if _deferred_point_ids:
+                self._mark_dirty(list(_deferred_point_ids),
+                                 pre_stamped=set(_deferred_point_ids))
+                _deferred_point_ids.clear()
+            raise
 
         # 6. The SELECTION — `(chosen)-[:selectedIn]->(decision)`. An OPEN
         # decision writes ZERO selection edges.
@@ -80912,7 +81081,9 @@ class TortoiseSDK:
                         _refuse_non_string_object_status(
                             props, door="create_entity(type='object')",
                             target=name,
-                            lands=_np_lands)
+                            lands=((lambda: _status_lands)
+                                   if _status_lands is not None
+                                   else _np_lands))
                     node = self._create_entity(
                         "Object", _obj_target,
                         _entity_door_props(

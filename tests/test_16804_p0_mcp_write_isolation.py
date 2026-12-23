@@ -1467,3 +1467,100 @@ def test_read_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
         "read lane bound expired", bound_expired=True)))
     assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before + 1
 
+
+def test_write_question_batches_operator_subwrites_and_preserves_rebuild_parity(
+        tmp_path, monkeypatch):
+    """#16804: a 3-option/3-evidence write_question pays one operator probe,
+    one closed-set mechanism scan and one dirty/message pass, not three, and
+    the journal still rebuilds the same graph."""
+    from tortoise import record_writer as rw_mod
+
+    journal = tmp_path / "write_question.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "write_question.db"),
+                      event_log_path=str(journal))
+    try:
+        sdk.create_entity("point", "warmup statement", pointKind="statement")
+        proj = sdk._get_proj()
+        g = proj.g
+        graph_cls = type(g)
+        orig_query = graph_cls.query
+        orig_ro_query = graph_cls.ro_query
+        statements: list[str] = []
+
+        def _wrap_query(orig):
+            def _spy(self, cypher, *args, **kwargs):
+                if self is g:
+                    statements.append(str(cypher))
+                return orig(self, cypher, *args, **kwargs)
+            return _spy
+
+        monkeypatch.setattr(graph_cls, "query", _wrap_query(orig_query))
+        monkeypatch.setattr(graph_cls, "ro_query", _wrap_query(orig_ro_query))
+
+        record_txs: list[str] = []
+        orig_write_live = rw_mod.write_live_record
+
+        def _spy_record(record, **kwargs):
+            record_txs.append(str(record.get("type")))
+            return orig_write_live(record, **kwargs)
+
+        monkeypatch.setattr(rw_mod, "write_live_record", _spy_record)
+
+        journal_before = len(journal.read_text().splitlines())
+        evidence_texts = ["evidence one", "evidence two", "evidence three"]
+        result = sdk.write_question(
+            ["Alpha", "Beta", "Gamma"],
+            [{"option_index": 0, "text": evidence_texts[0]},
+             {"option_index": 1, "text": evidence_texts[1]},
+             {"option_index": 2, "text": evidence_texts[2]}],
+            None,
+        )
+        assert result["decision_id"]
+        assert len(result["option_ids"]) == 3
+        assert len(result["evidence_ids"]) == 3
+        new_journal = journal.read_text().splitlines()[journal_before:]
+        assert len(statements) <= 125, (
+            f"write_question issued {len(statements)} graph statements for "
+            "3 options + 3 evidence; operator probes, conflict scans and "
+            "dirty/invalidation passes were not batched")
+        assert len(record_txs) == 13, (
+            f"write_question paid {len(record_txs)} record transactions "
+            f"({record_txs}); no-op EdgeMessageChanged records must be batched "
+            "out of the composite")
+        assert len(new_journal) == 13, (
+            f"write_question emitted {len(new_journal)} journal rows for "
+            "3 options + 3 evidence")
+
+        menu_edges = g.ro_query(
+            "MATCH (o:Object)-[r:consideredIn]->(e:Event) "
+            "WHERE e.id = $d RETURN count(r)",
+            params={"d": result["decision_id"]}).result_set[0][0]
+        assert menu_edges == 3
+        operators = g.ro_query(
+            "MATCH (p:Point {is_operator: true}) RETURN count(p)"
+        ).result_set[0][0]
+        assert operators == 3
+        evidence_points = g.ro_query(
+            "MATCH (p:Point) WHERE p.pointKind = 'statement' "
+            "AND p.content IN $texts RETURN count(p)",
+            params={"texts": evidence_texts}).result_set[0][0]
+        assert evidence_points == 3
+
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert g.ro_query("MATCH (o:Object) RETURN count(o)"
+                          ).result_set[0][0] == 3
+        assert g.ro_query("MATCH (e:Event) RETURN count(e)"
+                          ).result_set[0][0] == 1
+        assert g.ro_query(
+            "MATCH (o:Object)-[r:consideredIn]->(e:Event) "
+            "WHERE e.id = $d RETURN count(r)",
+            params={"d": result["decision_id"]}).result_set[0][0] == 3
+        assert g.ro_query(
+            "MATCH (p:Point {is_operator: true}) RETURN count(p)"
+        ).result_set[0][0] == 3
+        assert g.ro_query(
+            "MATCH (p:Point) WHERE p.pointKind = 'statement' "
+            "AND p.content IN $texts RETURN count(p)",
+            params={"texts": evidence_texts}).result_set[0][0] == 3
+    finally:
+        sdk.close()
