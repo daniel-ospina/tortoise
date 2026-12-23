@@ -84,6 +84,40 @@ def test_derived_corrects_handles_chain_and_refuses_unconnected_or_absent_endpoi
     other = cp.RecordNode(label="Object", key="new", props={"id": "new"})
     assert cp.derive_supersession_relations((old, other)) == ()
 
+    # An open-set `superseded_by` prop on a still-live point is not a
+    # supersession: the live graph and replay carry no CORRECTS edge for it,
+    # so deriving one here would fabricate history on restore.
+    live_with_prop = _node("live", status="live", superseded_by="new")
+    assert cp.derive_supersession_relations((live_with_prop, new)) == ()
+    # PointInvalidated marks `outdated` without changing status, and does
+    # carry the CORRECTS edge in the live graph.
+    invalidated = _node("inv", status="live", outdated=True,
+                        superseded_by="new")
+    assert [(r.src_key, r.tgt_key) for r in
+            cp.derive_supersession_relations((invalidated, new))] == [
+        ("new", "inv")]
+
+
+def test_rebuild_from_a_directly_built_view_derives_corrects(tmp_path):
+    """The rebuild seam (not just read_record_view) materializes CORRECTS."""
+    nodes = (
+        _node("old", superseded_by="new", content="old fact"),
+        _node("new", status="live", content="new fact"),
+        _node("live-prop", status="live", superseded_by="new",
+              content="never superseded"),
+    )
+    proj = FalkorProjection(str(tmp_path / "seam.db"),
+                            graph_name="test_16303_seam")
+    try:
+        proj.rebuild_from_record(cp.RecordView(nodes=nodes),
+                                 confirm_destructive=True)
+        edges = {(r[0], r[1]) for r in proj.g.ro_query(
+            "MATCH (a:Point)-[:CORRECTS]->(b:Point) RETURN a.id, b.id"
+        ).result_set}
+        assert edges == {("new", "old")}
+    finally:
+        proj.close()
+
 
 def _point_row(sdk: TortoiseSDK, pid: str) -> dict:
     rows = sdk._get_proj().g.ro_query(

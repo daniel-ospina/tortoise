@@ -4918,10 +4918,15 @@ def derive_supersession_relations(
 
     Direction matches the graph: `(new:Point)-[:CORRECTS]->(old:Point)`. A
     relation is emitted only when BOTH endpoints are `:Point` nodes in this
-    view (never a cross-scope, deleted, or missing successor) and no explicit
-    relation for the pair already exists. Pure and idempotent: safe to apply
-    in `read_record_view` and again at the rebuild seam for a directly built
-    view.
+    view (never a cross-scope, deleted, or missing successor), the row's own
+    state says it was superseded (`status == 'superseded'` from
+    `PointSuperseded`, or `outdated is True` from `PointInvalidated` — the
+    two record mutations that mint `CORRECTS`), and no explicit relation for
+    the pair already exists. The state gate keeps an open-set
+    `superseded_by` prop written on a live point from fabricating an edge the
+    live graph and journal replay do not have. Pure and idempotent: safe to
+    apply in `read_record_view` and again at the rebuild seam for a directly
+    built view.
     """
     nodes_t = tuple(nodes)
     rels_t = tuple(relations)
@@ -4935,6 +4940,9 @@ def derive_supersession_relations(
     derived: list[RecordRelation] = []
     for node in nodes_t:
         if node.label != "Point":
+            continue
+        if (node.props.get("status") != "superseded"
+                and node.props.get("outdated") is not True):
             continue
         successor = node.props.get("superseded_by")
         if not isinstance(successor, str) or not successor:
