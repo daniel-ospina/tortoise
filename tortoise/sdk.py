@@ -48621,8 +48621,11 @@ class TortoiseSDK:
 
         op_state: dict[str, dict[str, Any]] = {}
         created_ops: set[str] = set()
-        deleted_ids: set[str] = set()
-        _op_fields = ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot")
+        live_cached: set[str] = set(cached_ids)
+        _op_fields = (
+            "is_operator", "op_type", "label", "direction",
+            "status", "outdated", "isClosed", "pipelineSlot",
+        )
         _create_tokens = (
             b"OperatorAdded", b"OperatorPromoted", b"is_operator",
             b"op_type", b"EntityMutated",
@@ -48637,7 +48640,7 @@ class TortoiseSDK:
             if not raw_b:
                 continue
             if (not any(tok in raw_b for tok in _create_tokens)
-                    and ((not op_state and not cached_ids)
+                    and ((not op_state and not live_cached)
                          or not any(tok in raw_b for tok in _mutate_tokens))):
                 continue
             try:
@@ -48649,62 +48652,64 @@ class TortoiseSDK:
             etype = ev.get("type")
             if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
                 pt = ev.get("point")
-                pt_dict = pt if isinstance(pt, dict) else {}
-                pid = pt_dict.get("id") or ev.get("id")
-                if not isinstance(pid, str):
-                    continue
-                is_op = bool(pt_dict.get("is_operator")) or (pt_dict.get("op_type") is not None)
-                op_meta = pt_dict.get("operator")
-                raw_inputs = (
-                    op_meta.get("inputs")
-                    if isinstance(op_meta, dict)
-                    else pt_dict.get("inputs")
-                )
-                if is_op:
-                    # #16297 review 7: a creation re-emit MERGEs non-null props
-                    # onto the prior state (matching canonical replay at
-                    # sdk.py:19990-19998), preserving prior mutations such as
-                    # `outdated=True`.
-                    deleted_ids.discard(pid)
-                    created_ops.add(pid)
-                    cur = op_state.setdefault(pid, {})
-                    for k in _op_fields:
-                        if pt_dict.get(k) is not None:
-                            cur[k] = pt_dict[k]
-                    if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
-                        cur["inputs"] = [str(x) for x in raw_inputs]
+                if isinstance(pt, dict):
+                    pid = pt.get("id")
+                    if not isinstance(pid, str):
+                        continue
+                    is_op = bool(pt.get("is_operator")) or (pt.get("op_type") is not None)
+                    op_meta = pt.get("operator")
+                    raw_inputs = (
+                        op_meta.get("inputs")
+                        if isinstance(op_meta, dict)
+                        else pt.get("inputs")
+                    )
+                    if (
+                        is_op
+                        or pid in op_state
+                        or pid in live_cached
+                        or etype in ("OperatorAdded", "OperatorPromoted")
+                    ):
+                        # #16297 review 7: a creation re-emit MERGEs non-null props
+                        # onto the prior state (matching canonical replay at
+                        # sdk.py:19990-19998), preserving prior mutations such as
+                        # `outdated=True` and handling partial re-emits.
+                        if is_op:
+                            created_ops.add(pid)
+                        cur = op_state.setdefault(pid, {})
+                        for k in _op_fields:
+                            if pt.get(k) is not None:
+                                cur[k] = pt[k]
+                        if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
+                            cur["inputs"] = [str(x) for x in raw_inputs]
                 elif etype == "OperatorPromoted":
-                    cur = op_state.setdefault(pid, {})
-                    for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                        if pt_dict.get(k) is not None:
-                            cur[k] = pt_dict[k]
-                    if "status" not in pt_dict:
-                        cur["status"] = "live"
+                    pid = ev.get("id") or ev.get("event_id")
+                    if isinstance(pid, str) and (pid in op_state or pid in live_cached):
+                        op_state.setdefault(pid, {})["status"] = "live"
             elif etype in ("PointRevised", "OperatorAnnotated"):
                 pid = ev.get("id")
-                if isinstance(pid, str):
+                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
                     cur = op_state.setdefault(pid, {})
                     for k in _op_fields:
                         if k in ev:
                             cur[k] = ev[k]
             elif etype == "PointRetracted":
                 pid = ev.get("id")
-                if isinstance(pid, str):
+                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
                     op_state.setdefault(pid, {})["status"] = "retracted"
             elif etype == "PointSuperseded":
                 pid = ev.get("id")
-                if isinstance(pid, str):
+                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
                     cur = op_state.setdefault(pid, {})
                     cur["status"] = "superseded"
                     cur["outdated"] = True
             elif etype == "PointInvalidated":
                 pid = ev.get("id")
-                if isinstance(pid, str):
+                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
                     op_state.setdefault(pid, {})["outdated"] = True
             elif etype == "PointsMerged":
                 for mid in ev.get("merge_ids") or ():
                     if isinstance(mid, str):
-                        deleted_ids.add(mid)
+                        live_cached.discard(mid)
                         created_ops.discard(mid)
                         op_state.pop(mid, None)
             elif etype == "EntityMutated":
@@ -48724,13 +48729,14 @@ class TortoiseSDK:
                         # that kind; absent / non-canonical deletes id-wide.
                         _is_canonical = _canonical_lbl in _CANONICAL_ENTITY_LABELS
                         if not _is_canonical or _canonical_lbl == "Point":
-                            deleted_ids.add(nid)
+                            live_cached.discard(nid)
                             created_ops.discard(nid)
                             op_state.pop(nid, None)
                     elif (
                         op in _ENTITY_MUTATION_STATE_OPS
                         and _canonical_lbl == "Point"
                         and isinstance(ev.get("state"), dict)
+                        and (nid in op_state or nid in live_cached)
                     ):
                         # #16297 review 7: state ops are kind-scoped (Point only).
                         cur = op_state.setdefault(nid, {})
@@ -48740,9 +48746,7 @@ class TortoiseSDK:
 
         wanted_inputs = [str(source_id), str(target_id)]
         live_matches: set[str] = set()
-        for cid in cached_ids:
-            if cid in deleted_ids:
-                continue
+        for cid in live_cached:
             state = op_state.get(cid)
             if state:
                 if is_terminal_status(
@@ -48751,9 +48755,11 @@ class TortoiseSDK:
                     stage_slot=state.get("pipelineSlot"),
                 ):
                     continue
-                if state.get("op_type") is not None and state["op_type"] != op_type:
+                if "is_operator" in state and not state["is_operator"]:
                     continue
-                if state.get("direction") is not None and state["direction"] not in allowed_dirs:
+                if "op_type" in state and state["op_type"] != op_type:
+                    continue
+                if "direction" in state and state["direction"] not in allowed_dirs:
                     continue
                 if "label" in state and (
                     state["label"] != label if label is not None else state["label"] is not None
@@ -48764,9 +48770,9 @@ class TortoiseSDK:
             live_matches.add(cid)
 
         for pid in created_ops:
-            if pid in deleted_ids:
-                continue
             st = op_state.get(pid) or {}
+            if "is_operator" in st and not st["is_operator"]:
+                continue
             if st.get("op_type") != op_type:
                 continue
             if st.get("inputs") != wanted_inputs:
