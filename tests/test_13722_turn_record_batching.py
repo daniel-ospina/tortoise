@@ -60,19 +60,14 @@ def test_a_200_turn_carrier_replays_in_bounded_round_trips():
     assert [_row_count(s) for s in point_inserts] == [100, 100], (
         [_row_count(s) for s in point_inserts])
     assert len(relation_inserts) == 2
-    assert f"{_SESSION}_t0" in point_inserts[0].params
-    assert f"{_SESSION}_t99" in point_inserts[0].params
-    assert f"{_SESSION}_t100" not in point_inserts[0].params
-    assert f"{_SESSION}_t100" in point_inserts[1].params
-    assert f"{_SESSION}_t199" in point_inserts[1].params
+    assert [k for s in point_inserts for k in _node_keys(s)] == [
+        f"{_SESSION}_t{i}" for i in range(200)
+    ]
 
-    point_params = " ".join(
-        str(p) for st in point_inserts for p in st.params)
     relation_params = " ".join(
         str(p) for st in relation_inserts for p in st.params)
     for i in range(200):
         turn_id = f"{_SESSION}_t{i}"
-        assert turn_id in point_params, f"turn {turn_id} missing from row batch"
         assert turn_id in relation_params, (
             f"turn {turn_id} missing from CONTAINS batch")
 
@@ -139,6 +134,16 @@ def _row_count(statement: rp.Statement) -> int:
     return statement.sql.count("), (") + 1
 
 
+def _node_keys(statement: rp.Statement) -> list[str]:
+    assert statement.param_columns is not None
+    return [
+        param
+        for col, param in zip(
+            statement.param_columns, statement.params, strict=True)
+        if col == "node_key"
+    ]
+
+
 def test_embedded_turns_cap_point_batch_size_for_hnsw_budget():
     carrier = _carrier(100)
     for turn in carrier["turns"]:
@@ -148,13 +153,13 @@ def test_embedded_turns_cap_point_batch_size_for_hnsw_budget():
                      if s.sql.startswith("INSERT INTO public.point")]
     relation_inserts = [s for s in statements
                         if s.sql.startswith("INSERT INTO public.relation")]
-    assert len(point_inserts) == 7, [s.sql[:60] for s in point_inserts]
-    assert all(_row_count(s) <= rp._TURN_POINT_EMBEDDED_BATCH_SIZE
-               for s in point_inserts)
+    assert [_row_count(s) for s in point_inserts] == [
+        15, 15, 15, 15, 15, 15, 10,
+    ]
     assert len(relation_inserts) == 1
-    point_params = " ".join(str(p) for st in point_inserts for p in st.params)
-    for i in range(100):
-        assert f"{_SESSION}_t{i}" in point_params
+    assert [k for s in point_inserts for k in _node_keys(s)] == [
+        f"{_SESSION}_t{i}" for i in range(100)
+    ]
 
 
 def test_large_content_turns_cap_point_batch_by_text_budget():
@@ -166,12 +171,11 @@ def test_large_content_turns_cap_point_batch_by_text_budget():
         statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
         point_inserts = [s for s in statements
                          if s.sql.startswith("INSERT INTO public.point")]
-        assert all(_row_count(s) <= 6 for s in point_inserts), (
+        assert [_row_count(s) for s in point_inserts] == [6, 6, 6, 2], (
             embedding, [_row_count(s) for s in point_inserts])
-        assert sum(_row_count(s) for s in point_inserts) == 20
-        point_params = " ".join(str(p) for st in point_inserts for p in st.params)
-        for i in range(20):
-            assert f"{_SESSION}_t{i}" in point_params
+        assert [k for s in point_inserts for k in _node_keys(s)] == [
+            f"{_SESSION}_t{i}" for i in range(20)
+        ]
 
     # Every text surface indexed by point_text_fts_15708 enforces the budget.
     for field in ("content", "search_keys", "quote", "_aliasText"):
@@ -182,32 +186,39 @@ def test_large_content_turns_cap_point_batch_by_text_budget():
         statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
         point_inserts = [s for s in statements
                          if s.sql.startswith("INSERT INTO public.point")]
-        assert all(_row_count(s) <= 6 for s in point_inserts), (
+        assert [_row_count(s) for s in point_inserts] == [6, 6, 6, 2], (
             field, [_row_count(s) for s in point_inserts])
-        assert sum(_row_count(s) for s in point_inserts) == 20
-        seen_ids = [
-            f"{_SESSION}_t{i}"
-            for i in range(20)
-            if any(f"{_SESSION}_t{i}" in st.params for st in point_inserts)
+        assert [k for s in point_inserts for k in _node_keys(s)] == [
+            f"{_SESSION}_t{i}" for i in range(20)
         ]
-        assert len(seen_ids) == 20, field
-        # Verify row order is preserved across chunks.
-        chunk_positions = [
-            next(idx for idx, st in enumerate(point_inserts)
-                 if f"{_SESSION}_t{i}" in st.params)
-            for i in range(20)
-        ]
-        assert chunk_positions == sorted(chunk_positions), (field, chunk_positions)
+
+    # Combined fields sum toward the 32,000-char cap (catches max vs sum and
+    # catches omitting the per-chunk text counter reset).
+    combined = _carrier(20)
+    for turn in combined["turns"]:
+        for field in ("content", "search_keys", "quote", "_aliasText"):
+            turn[field] = "z" * 2500
+    combined_stmts = rp.replay_plan([combined], org_id=_ORG, graph_id=_GRAPH)
+    combined_points = [s for s in combined_stmts
+                       if s.sql.startswith("INSERT INTO public.point")]
+    assert [_row_count(s) for s in combined_points] == [
+        3, 3, 3, 3, 3, 3, 2,
+    ], [_row_count(s) for s in combined_points]
+    assert [k for s in combined_points for k in _node_keys(s)] == [
+        f"{_SESSION}_t{i}" for i in range(20)
+    ]
 
     # A single oversized turn still emits alone without looping or dropping.
-    oversized = _carrier(1)
+    oversized = _carrier(2)
     oversized["turns"][0]["content"] = "y" * 50_000
+    oversized["turns"][1]["content"] = "ok"
     statements = rp.replay_plan([oversized], org_id=_ORG, graph_id=_GRAPH)
     point_inserts = [s for s in statements
                      if s.sql.startswith("INSERT INTO public.point")]
-    assert len(point_inserts) == 1
-    assert _row_count(point_inserts[0]) == 1
-    assert f"{_SESSION}_t0" in str(point_inserts[0].params)
+    assert [_row_count(s) for s in point_inserts] == [1, 1]
+    assert [k for s in point_inserts for k in _node_keys(s)] == [
+        f"{_SESSION}_t0", f"{_SESSION}_t1",
+    ]
 
 
 def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
@@ -218,14 +229,11 @@ def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
     statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
     point_inserts = [s for s in statements
                      if s.sql.startswith("INSERT INTO public.point")]
-    assert sum(_row_count(s) for s in point_inserts) == 50
-    for stmt in point_inserts:
-        if any(p == [0.1, 0.2] or p == "[0.1, 0.2]" for p in stmt.params):
-            assert _row_count(stmt) <= rp._TURN_POINT_EMBEDDED_BATCH_SIZE, (
-                _row_count(stmt), stmt.sql[:80])
-    point_params = " ".join(str(p) for st in point_inserts for p in st.params)
-    for i in range(50):
-        assert f"{_SESSION}_t{i}" in point_params
+    assert [_row_count(s) for s in point_inserts] == [30, 15, 5], (
+        [_row_count(s) for s in point_inserts])
+    assert [k for s in point_inserts for k in _node_keys(s)] == [
+        f"{_SESSION}_t{i}" for i in range(50)
+    ]
 
     # Embedded-first: 5 embedded followed by 30 vectorless turns must still cap
     # the statement carrying embedded rows (catches checking only `has_emb`).
@@ -235,11 +243,11 @@ def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
     rev_statements = rp.replay_plan([rev_carrier], org_id=_ORG, graph_id=_GRAPH)
     rev_point_inserts = [s for s in rev_statements
                          if s.sql.startswith("INSERT INTO public.point")]
-    assert sum(_row_count(s) for s in rev_point_inserts) == 35
-    for stmt in rev_point_inserts:
-        if any(p == [0.1, 0.2] or p == "[0.1, 0.2]" for p in stmt.params):
-            assert _row_count(stmt) <= rp._TURN_POINT_EMBEDDED_BATCH_SIZE, (
-                _row_count(stmt), stmt.sql[:80])
+    assert [_row_count(s) for s in rev_point_inserts] == [15, 20], (
+        [_row_count(s) for s in rev_point_inserts])
+    assert [k for s in rev_point_inserts for k in _node_keys(s)] == [
+        f"{_SESSION}_t{i}" for i in range(35)
+    ]
 
     # Whitespace-formatted empty JSON array is treated as vectorless.
     ws_empty = _carrier(40)
@@ -248,5 +256,7 @@ def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
     ws_statements = rp.replay_plan([ws_empty], org_id=_ORG, graph_id=_GRAPH)
     ws_point_inserts = [s for s in ws_statements
                         if s.sql.startswith("INSERT INTO public.point")]
-    assert len(ws_point_inserts) == 1
-    assert _row_count(ws_point_inserts[0]) == 40
+    assert [_row_count(s) for s in ws_point_inserts] == [40]
+    assert [k for s in ws_point_inserts for k in _node_keys(s)] == [
+        f"{_SESSION}_t{i}" for i in range(40)
+    ]
