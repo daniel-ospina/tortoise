@@ -7,7 +7,7 @@ No production path, ontology, SDK surface, or manifest was changed. The code cha
 | | |
 |---|---|
 | Issue | #11477 (carrier for #9567's residual items); Refs #7879 |
-| Code head measured | `6221e531b5e` (`test/11477-capstone-d3-d6-d7`); later review commits `3bf40f44ced4` (D6 counts `print(...)` + this doc) and `a79eab1f0247` (tightened the schema-DDL shape matcher, extended the negative-control and instrument-tail assertions) did not re-run the Postgres suite; the DB-free D3 legs and `ruff` were re-run at `a79eab1f0247` |
+| Code head measured | `6221e531b5e` (`test/11477-capstone-d3-d6-d7`); later review commits `3bf40f44ced4` (D6 counts `print(...)` + this doc), `a79eab1f0247` and `9c06c271cf8c` (tightened the schema-DDL shape matcher, removed the 80-char statement truncation, extended the negative-control and instrument-tail assertions) and this final review commit did not re-run the Postgres suite; the DB-free D3 legs and `ruff` were re-run at `9c06c271cf8c` and at this final review commit |
 | Record | local throwaway Docker `pgvector/pgvector:pg16`, PostgreSQL 16.16, `127.0.0.1:39327`; databases `record` and `scratch`; repo record migrations applied by `_ensure_record_schema`; writer connected as `tortoise_record_app` |
 | Graph | SDK embedded graph (`TortoiseSDK(<tmp>/graph.db)`) |
 | Env for every command below | `TEST_RECORD_DB_URI=postgresql://record:record@127.0.0.1:39327/record`, `TEST_RECORD_SCRATCH_URI=postgresql://record:record@127.0.0.1:39327/scratch`, `TORTOISE_TEST_CARVE_OUT=1` |

@@ -603,7 +603,7 @@ _SCHEMA_DDL_WARMUP_RE = re.compile(
     r"^(?:"
     r"(?:CREATE|DROP)\s+(?:VECTOR\s+|FULLTEXT\s+)?(?:INDEX|CONSTRAINT)\b"
     r"(?!.*\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE)\b)[^;]*$"
-    r"|CALL\s+`?db\.idx\.[A-Za-z0-9_.]*\([^;]*\)\s*$"
+    r"|CALL\s+`?db\.idx\.[A-Za-z0-9_.]*`?\([^;()]*\)\s*$"
     r"|MERGE\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*SET\s+\1\.v\s*=\s*true\s*$"
     r"|MATCH\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*DELETE\s+\2\s*$"
     r"|MATCH\s*\(\s*([A-Za-z_]\w*)\s*:\s*Point\s*\{[^}]*\}\)\s*SET\s+\3\.(?:search_keys|quote)\s*=\s*\$[A-Za-z_]\w*\s*$"
@@ -1277,6 +1277,7 @@ def test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup():
         "OPTIONS {dimension: 384, similarityFunction: 'cosine'}",
         "CALL db.idx.fulltext.createNodeIndex("
         "'Point', 'content', 'search_keys', 'quote', '_aliasText')",
+        "CALL `db.idx.fulltext.createNodeIndex`('Point', 'content')",
         "MERGE (m:Meta {key:$k}) SET m.v = true",
         "MATCH (m:Meta {key:$k}) DELETE m",
         "MATCH (n:Point {id:$id}) SET n.search_keys = $flat",
@@ -1298,6 +1299,12 @@ def test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup():
         "CREATE INDEX FOR (n:Point) ON (n.id); CREATE (:X {id:'x'})",
         "CREATE INDEX FOR (n:Point) ON (n.id); "
         "MATCH (p:Point) SET p.content = 'x'",
+        "CALL db.idx.fulltext.queryNodes('Point','hello') YIELD node "
+        "CREATE (:Smuggled {id:'s1'})",
+        "CALL db.idx.fulltext.createNodeIndex('Point','content') "
+        "CREATE (:Z {id:'z1'})",
+        "CALL db.idx.fulltext.createNodeIndex('Point','content') "
+        "MERGE (m:Meta {key:$k})",
     ):
         entries[0] = Door("cache", lane="schema-ddl", statement=statement)
         _cache, orphans, _warmup = _early_cache_population(entries)
