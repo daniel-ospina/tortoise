@@ -403,13 +403,38 @@ def test_the_budget_is_a_bound_and_it_is_positive():
 
 
 def test_the_bind_budget_is_DRIVEN_and_the_decline_is_NAMED(monkeypatch):
-    """Driving `budget + 1` seen candidates into `_folded_vector_search` declines."""
-    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", 2, raising=True)
-    round1 = [(f"o_13422_terminal_{i}", 0.01 * i, None) for i in range(40)]
+    """The budget bounds every statement array the candidate arm binds, round 1 included."""
+    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", 8, raising=True)
+    batches = [
+        [(f"o_13422_{i}", 0.01 * i, None) for i in range(0, 8)],
+        [(f"o_13422_{i}", 0.01 * i, None) for i in range(8, 16)],
+    ]
+    fold_sizes: list[int] = []
+
+    def _fold(_conn, _cur, _scope, _et, candidate_ids, _exc, **_kwargs):
+        fold_sizes.append(len(candidate_ids))
+        return set()
+
+    statements = _stub_candidate_db(
+        monkeypatch, batches=batches, total_with_vec=16, fold_fn=_fold)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 10, record_dsn="postgresql://localhost/record")
+    assert len(hits) == 10
+    windows = [params[-1] for sql, params in statements if "<=>" in sql]
+    assert windows and all(w <= 8 for w in windows), windows
+    assert all(n <= 8 for n in fold_sizes), fold_sizes
+
+    # Keys past the budget decline naming it, rather than binding the array.
+    _stub_candidate_db(
+        monkeypatch, batches=batches, total_with_vec=16,
+        fold_fn=lambda _c, _cur, _s, _et, ids, _exc, **_k: set(ids))
     with pytest.raises(record_vector.RecordVectorDeclined) as declined:
-        _run_folded_read(monkeypatch, {r[0] for r in round1}, knn_batches=[round1])
+        record_vector.vector_search(
+            record_vector._Scope(org_id="org", graph_id="g"),
+            "object", [0.1] * 8, 10, record_dsn="postgresql://localhost/record")
     message = str(declined.value)
-    assert "2" in message, message
+    assert "8" in message, message
     assert "bind budget" in message, message
 
 
@@ -1355,15 +1380,15 @@ def test_candidate_postfold_serves_a_limit_above_the_per_round_window_cap(monkey
     assert len(hits) == 1600
     assert [h[0] for h in hits[:2]] == ["o_0", "o_1"]
 
-def test_candidate_postfold_charges_the_bind_budget_to_terminal_keys_not_seen_candidates(monkeypatch):
-    """A large limit with a terminal candidate must expand, not decline (#17176 review)."""
-    batch1 = [(f"o_{i}", 0.01 * i, None) for i in range(5000)]
-    batch2 = [("o_late", 9.0, None)]
+def test_candidate_postfold_serves_a_large_limit_in_budget_clamped_rounds(monkeypatch):
+    """A limit above the budget is served across rounds, each bind within it."""
+    batch1 = [(f"o_{i}", 0.01 * i, None) for i in range(0, 4000)]
+    batch2 = [(f"o_{i}", 0.01 * i, None) for i in range(4000, 5001)]
 
-    def _fold(*args, **_kwargs):
-        return {"o_0"} & set(args[4])
+    def _fold(_conn, _cur, _scope, _et, ids, _exc, **_kwargs):
+        return {"o_0"} & set(ids)
 
-    _stub_candidate_db(
+    statements = _stub_candidate_db(
         monkeypatch, batches=[batch1, batch2], total_with_vec=5001,
         fold_fn=_fold)
     hits = record_vector.vector_search(
@@ -1371,4 +1396,6 @@ def test_candidate_postfold_charges_the_bind_budget_to_terminal_keys_not_seen_ca
         "object", [0.1] * 8, 5000, record_dsn="postgresql://localhost/record")
     ids = [h[0] for h in hits]
     assert len(ids) == 5000, ids[:3]
-    assert "o_0" not in ids and "o_late" in ids
+    assert "o_0" not in ids and "o_5000" in ids
+    windows = [params[-1] for sql, params in statements if "<=>" in sql]
+    assert windows and all(w <= 4000 for w in windows), windows

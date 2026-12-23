@@ -1643,6 +1643,9 @@ def _sql_literal(value: str) -> str:
 
 
 #: How many folded terminal keys one dense read will bind into its statement.
+#: On the candidate-scoped arm (`_folded_vector_search`) it bounds the keys a
+#: single statement binds — the round's candidate fold window (clamped to it)
+#: and the `<> ALL(%s)` exclusion of seen ids (declined when it would pass it).
 #:
 #: ⛔ A BOUND, NOT A QUALITY KNOB, and it fails toward the LEG THAT ALWAYS ANSWERED.
 #: The folded arm passes the record's own terminal keys as ``<> ALL(%s)``; a tenant
@@ -2209,7 +2212,10 @@ def _folded_vector_search(
     ``t.{id_column} <> ALL(%s)``) until ``limit`` live rows survive or the
     vector-bearing corpus is exhausted. W is bounded by
     :data:`_FOLDED_CANDIDATE_MAX_WINDOW` but never below ``remaining``, so a
-    caller limit above the window is served in one round rather than declined.
+    caller limit above the window is served in one round rather than declined
+    — unless that window (or the exclusion array) would exceed
+    :data:`_FOLDED_TERMINAL_KEY_BUDGET`, which clamps W and declines the read
+    once the exclusion array would pass the budget.
     """
     arm = _FoldedArmBudget(timeout_ms)
     target_limit = int(limit)
@@ -2265,16 +2271,31 @@ def _folded_vector_search(
             min(max(remaining * mult, _FOLDED_CANDIDATE_MIN_WINDOW),
                 _FOLDED_CANDIDATE_MAX_WINDOW),
         )
-        if len(terminal_ids) > _FOLDED_TERMINAL_KEY_BUDGET:
+        mult = _FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
+        window = min(
+            max(
+                remaining,
+                min(max(remaining * mult, _FOLDED_CANDIDATE_MIN_WINDOW),
+                    _FOLDED_CANDIDATE_MAX_WINDOW),
+            ),
+            _FOLDED_TERMINAL_KEY_BUDGET,
+        )
+        # The budget bounds the KEYS ONE STATEMENT BINDS: the kNN's exclusion
+        # array (every id already seen) and this round's candidate fold (up to
+        # `window` ids, clamped above). Decline once either passes it; the
+        # seen-ids array is guarded here because round 1 starts with none.
+        if (len(terminal_ids) > _FOLDED_TERMINAL_KEY_BUDGET
+                or len(seen_ids) > _FOLDED_TERMINAL_KEY_BUDGET):
             logging.getLogger(LOG_NAME).info(
-                "the record's fold saw %d `%s` terminal keys — over "
-                "the %d-key budget, so this read declines to the "
-                "graph branch (a bound, not a degradation)",
-                len(terminal_ids), entity_type, _FOLDED_TERMINAL_KEY_BUDGET)
+                "the record's fold bound %d `%s` keys — over the %d-key bind "
+                "budget, so this read declines to the graph branch (a bound, "
+                "not a degradation)",
+                max(len(terminal_ids), len(seen_ids)), entity_type,
+                _FOLDED_TERMINAL_KEY_BUDGET)
             raise RecordVectorDeclined(
-                f"the folded terminal-key set for `{entity_type}` holds "
-                f"{len(terminal_ids)} keys, over the "
-                f"{_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
+                f"the folded `{entity_type}` set holds "
+                f"{max(len(terminal_ids), len(seen_ids))} keys, over "
+                f"the {_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
         round_where = list(base_where)
         round_key_params: list[Any] = []
         if seen_ids:
