@@ -48619,29 +48619,25 @@ class TortoiseSDK:
 
         import json as _json
 
-        op_state: dict[str, dict[str, Any]] = {}
-        created_ops: set[str] = set()
+        from .projection import _writable_id
+
+        point_state: dict[str, dict[str, Any]] = {}
         live_cached: set[str] = set(cached_ids)
         _op_fields = (
             "is_operator", "op_type", "label", "direction",
             "status", "outdated", "isClosed", "pipelineSlot",
         )
-        _create_tokens = (
-            b"OperatorAdded", b"OperatorPromoted", b"is_operator",
-            b"op_type", b"EntityMutated",
-        )
-        _mutate_tokens = (
+        _event_tokens = (
+            b"PointAdded", b"OperatorAdded", b"PointPromoted", b"OperatorPromoted",
             b"PointRevised", b"OperatorAnnotated", b"PointRetracted",
             b"PointSuperseded", b"PointInvalidated", b"PointsMerged",
-            b"EntityMutated", b"PointPromoted", b"PointAdded",
+            b"EntityMutated",
         )
         for raw_bytes in self._iter_journal_lines():
             raw_b = raw_bytes.strip()
             if not raw_b:
                 continue
-            if (not any(tok in raw_b for tok in _create_tokens)
-                    and ((not op_state and not live_cached)
-                         or not any(tok in raw_b for tok in _mutate_tokens))):
+            if not any(tok in raw_b for tok in _event_tokens):
                 continue
             try:
                 ev = _json.loads(raw_b)
@@ -48652,66 +48648,58 @@ class TortoiseSDK:
             etype = ev.get("type")
             if etype in ("OperatorAdded", "PointAdded", "OperatorPromoted", "PointPromoted"):
                 pt = ev.get("point")
-                if isinstance(pt, dict):
-                    pid = pt.get("id")
-                    if not isinstance(pid, str):
-                        continue
-                    is_op = bool(pt.get("is_operator")) or (pt.get("op_type") is not None)
+                if isinstance(pt, dict) and _writable_id(pt.get("id")):
+                    # #16297 review 7: track Point existence independently of
+                    # operator classification and MERGE non-null props onto the
+                    # prior state (matching canonical replay at
+                    # sdk.py:19983-19998), preserving prior mutations such as
+                    # `outdated=True` and handling partial re-emits.
+                    pid = pt["id"]
+                    cur = point_state.setdefault(pid, {})
+                    for k in _op_fields:
+                        if pt.get(k) is not None:
+                            cur[k] = pt[k]
                     op_meta = pt.get("operator")
                     raw_inputs = (
                         op_meta.get("inputs")
                         if isinstance(op_meta, dict)
                         else pt.get("inputs")
                     )
-                    if (
-                        is_op
-                        or pid in op_state
-                        or pid in live_cached
-                        or etype in ("OperatorAdded", "OperatorPromoted")
-                    ):
-                        # #16297 review 7: a creation re-emit MERGEs non-null props
-                        # onto the prior state (matching canonical replay at
-                        # sdk.py:19990-19998), preserving prior mutations such as
-                        # `outdated=True` and handling partial re-emits.
-                        if is_op:
-                            created_ops.add(pid)
-                        cur = op_state.setdefault(pid, {})
-                        for k in _op_fields:
-                            if pt.get(k) is not None:
-                                cur[k] = pt[k]
-                        if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
-                            cur["inputs"] = [str(x) for x in raw_inputs]
+                    if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
+                        cur["inputs"] = [str(x) for x in raw_inputs]
                 elif etype == "OperatorPromoted":
+                    # Match FalkorProjection.apply (projection/__init__.py:15243-15252):
+                    # fall through to the envelope id when the snapshot lacks a
+                    # writable id, while preserving the existence guard.
                     pid = ev.get("id") or ev.get("event_id")
-                    if isinstance(pid, str) and (pid in op_state or pid in live_cached):
-                        op_state.setdefault(pid, {})["status"] = "live"
+                    if _writable_id(pid) and (pid in point_state or pid in live_cached):
+                        point_state.setdefault(pid, {})["status"] = "live"
             elif etype in ("PointRevised", "OperatorAnnotated"):
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
-                    cur = op_state.setdefault(pid, {})
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
                         if k in ev:
                             cur[k] = ev[k]
             elif etype == "PointRetracted":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
-                    op_state.setdefault(pid, {})["status"] = "retracted"
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    point_state.setdefault(pid, {})["status"] = "retracted"
             elif etype == "PointSuperseded":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
-                    cur = op_state.setdefault(pid, {})
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    cur = point_state.setdefault(pid, {})
                     cur["status"] = "superseded"
                     cur["outdated"] = True
             elif etype == "PointInvalidated":
                 pid = ev.get("id")
-                if isinstance(pid, str) and (pid in op_state or pid in live_cached):
-                    op_state.setdefault(pid, {})["outdated"] = True
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    point_state.setdefault(pid, {})["outdated"] = True
             elif etype == "PointsMerged":
                 for mid in ev.get("merge_ids") or ():
                     if isinstance(mid, str):
                         live_cached.discard(mid)
-                        created_ops.discard(mid)
-                        op_state.pop(mid, None)
+                        point_state.pop(mid, None)
             elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
@@ -48730,16 +48718,15 @@ class TortoiseSDK:
                         _is_canonical = _canonical_lbl in _CANONICAL_ENTITY_LABELS
                         if not _is_canonical or _canonical_lbl == "Point":
                             live_cached.discard(nid)
-                            created_ops.discard(nid)
-                            op_state.pop(nid, None)
+                            point_state.pop(nid, None)
                     elif (
                         op in _ENTITY_MUTATION_STATE_OPS
                         and _canonical_lbl == "Point"
                         and isinstance(ev.get("state"), dict)
-                        and (nid in op_state or nid in live_cached)
+                        and (nid in point_state or nid in live_cached)
                     ):
                         # #16297 review 7: state ops are kind-scoped (Point only).
-                        cur = op_state.setdefault(nid, {})
+                        cur = point_state.setdefault(nid, {})
                         for k in _op_fields:
                             if k in ev["state"]:
                                 cur[k] = ev["state"][k]
@@ -48747,7 +48734,7 @@ class TortoiseSDK:
         wanted_inputs = [str(source_id), str(target_id)]
         live_matches: set[str] = set()
         for cid in live_cached:
-            state = op_state.get(cid)
+            state = point_state.get(cid)
             if state:
                 if is_terminal_status(
                     state.get("status"), bool(state.get("outdated")),
@@ -48769,8 +48756,9 @@ class TortoiseSDK:
                     continue
             live_matches.add(cid)
 
-        for pid in created_ops:
-            st = op_state.get(pid) or {}
+        for pid, st in point_state.items():
+            if pid in live_cached:
+                continue
             if "is_operator" in st and not st["is_operator"]:
                 continue
             if st.get("op_type") != op_type:

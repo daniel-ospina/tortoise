@@ -823,10 +823,13 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
                 "coherence", prov, cons, label="serves", direction="->", semantics="serves"
             ) is None, reemit_pt
 
-        # Codex R5-F1: explicit None clears of op_type or direction must reject stale cached reuse.
+        # Codex R5-F1: explicit None/False clears of op_type, direction, or is_operator
+        # must reject stale cached reuse.
         for clear_ev in (
             {"type": "PointRevised", "id": op_id, "op_type": None},
             {"type": "OperatorAnnotated", "id": op_id, "direction": None},
+            {"type": "PointRevised", "id": op_id, "is_operator": False},
+            {"type": "OperatorAnnotated", "id": op_id, "is_operator": None},
         ):
             ev_log.write_text(json.dumps(clear_ev) + "\n", encoding="utf-8")
             assert sdk._find_live_binary_operator(
@@ -853,10 +856,50 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
         assert sdk._find_live_binary_operator(
             "coherence", prov, cons, label="serves", direction="->", semantics="serves"
         ) == op_id
+
+        # Codex R6-F1: partial PointAdded establishes Point existence, so a subsequent
+        # PointInvalidated must survive a full OperatorAdded re-emission omitting outdated.
+        ev_log.write_text(
+            json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n"
+            + json.dumps({"type": "PointsMerged", "merge_ids": [op_id]}) + "\n"
+            + json.dumps({"type": "PointAdded", "point": {"id": op_id}}) + "\n"
+            + json.dumps({"type": "PointInvalidated", "id": op_id}) + "\n"
+            + json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n",
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        # Codex R6-F2: OperatorPromoted with empty/absent point snapshot falls through
+        # to envelope id for live Points, while respecting deletion.
+        for promo_ev in (
+            {"type": "OperatorPromoted", "id": op_id, "point": {}},
+            {"type": "OperatorPromoted", "id": op_id},
+        ):
+            ev_log.write_text(
+                json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n"
+                + json.dumps({"type": "PointRetracted", "id": op_id}) + "\n"
+                + json.dumps(promo_ev) + "\n",
+                encoding="utf-8",
+            )
+            assert sdk._find_live_binary_operator(
+                "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+            ) == op_id, promo_ev
+
+        ev_log.write_text(
+            json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n"
+            + json.dumps({"type": "PointsMerged", "merge_ids": [op_id]}) + "\n"
+            + json.dumps({"type": "OperatorPromoted", "id": op_id, "point": {}}) + "\n",
+            encoding="utf-8",
+        )
+        assert sdk._find_live_binary_operator(
+            "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+        ) is None
     finally:
         sdk.close()
 
-    # Journal-only counterparts for R5-F2 and R5-F3.
+    # Journal-only counterparts for R5-F1, R5-F2, R5-F3, R6-F1, and R6-F2.
     ev_log_j = tmp_path / "entity_mutated_journal_only.jsonl"
     j_sdk = TortoiseSDK(db_path=str(tmp_path / "entity_mutated_journal_only.db"), event_log_path=str(ev_log_j))
     try:
@@ -874,6 +917,21 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
             "status": "live",
             "operator": {"inputs": [j_prov, j_cons]},
         }
+        for clear_ev in (
+            {"type": "PointRevised", "id": partial_id, "op_type": None},
+            {"type": "OperatorAnnotated", "id": partial_id, "direction": None},
+            {"type": "PointRevised", "id": partial_id, "is_operator": False},
+            {"type": "OperatorAnnotated", "id": partial_id, "is_operator": None},
+        ):
+            ev_log_j.write_text(
+                json.dumps({"type": "OperatorAdded", "point": partial_pt}) + "\n"
+                + json.dumps(clear_ev) + "\n",
+                encoding="utf-8",
+            )
+            assert j_sdk._find_live_binary_operator(
+                "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
+            ) is None, clear_ev
+
         ev_log_j.write_text(
             json.dumps({"type": "OperatorAdded", "point": partial_pt}) + "\n"
             + json.dumps({"type": "OperatorAdded", "point": {"id": partial_id, "outdated": True}}) + "\n",
@@ -895,6 +953,48 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
         assert j_sdk._find_live_binary_operator(
             "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
         ) == recreate_id
+
+        # Codex R6-F1 (journal-only)
+        partial_recreate_id = "op-partial-recreate-r6"
+        partial_recreate_pt = {**partial_pt, "id": partial_recreate_id}
+        ev_log_j.write_text(
+            json.dumps({"type": "OperatorAdded", "point": partial_recreate_pt}) + "\n"
+            + json.dumps({"type": "PointsMerged", "merge_ids": [partial_recreate_id]}) + "\n"
+            + json.dumps({"type": "PointAdded", "point": {"id": partial_recreate_id}}) + "\n"
+            + json.dumps({"type": "PointInvalidated", "id": partial_recreate_id}) + "\n"
+            + json.dumps({"type": "OperatorAdded", "point": partial_recreate_pt}) + "\n",
+            encoding="utf-8",
+        )
+        assert j_sdk._find_live_binary_operator(
+            "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
+        ) is None
+
+        # Codex R6-F2 (journal-only)
+        promo_id = "op-promo-r6"
+        promo_pt = {**partial_pt, "id": promo_id}
+        for promo_ev in (
+            {"type": "OperatorPromoted", "id": promo_id, "point": {}},
+            {"type": "OperatorPromoted", "id": promo_id},
+        ):
+            ev_log_j.write_text(
+                json.dumps({"type": "OperatorAdded", "point": promo_pt}) + "\n"
+                + json.dumps({"type": "PointRetracted", "id": promo_id}) + "\n"
+                + json.dumps(promo_ev) + "\n",
+                encoding="utf-8",
+            )
+            assert j_sdk._find_live_binary_operator(
+                "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
+            ) == promo_id, promo_ev
+
+        ev_log_j.write_text(
+            json.dumps({"type": "OperatorAdded", "point": promo_pt}) + "\n"
+            + json.dumps({"type": "PointsMerged", "merge_ids": [promo_id]}) + "\n"
+            + json.dumps({"type": "OperatorPromoted", "id": promo_id, "point": {}}) + "\n",
+            encoding="utf-8",
+        )
+        assert j_sdk._find_live_binary_operator(
+            "coherence", j_prov, j_cons, label="serves", direction="->", semantics="serves"
+        ) is None
     finally:
         j_sdk.close()
 
