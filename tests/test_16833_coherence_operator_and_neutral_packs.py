@@ -3050,13 +3050,13 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
             real_q = type(proj.g).query
             real_ro = type(proj.g).ro_query
 
-            def _spy_q(self, q, **kwargs):
-                calls.append(("query", q))
-                return real_q(self, q, **kwargs)
+            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
+                _calls.append(("query", q))
+                return _real_q(self, q, **kwargs)
 
-            def _spy_ro(self, q, **kwargs):
-                calls.append(("ro_query", q))
-                return real_ro(self, q, **kwargs)
+            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
+                _calls.append(("ro_query", q))
+                return _real_ro(self, q, **kwargs)
 
             with patch.object(type(proj.g), "query", _spy_q), patch.object(
                 type(proj.g), "ro_query", _spy_ro
@@ -3123,13 +3123,13 @@ def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
             real_q = type(proj.g).query
             real_ro = type(proj.g).ro_query
 
-            def _spy_q(self, q, **kwargs):
-                calls.append(("query", q))
-                return real_q(self, q, **kwargs)
+            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
+                _calls.append(("query", q))
+                return _real_q(self, q, **kwargs)
 
-            def _spy_ro(self, q, **kwargs):
-                calls.append(("ro_query", q))
-                return real_ro(self, q, **kwargs)
+            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
+                _calls.append(("ro_query", q))
+                return _real_ro(self, q, **kwargs)
 
             with patch.object(type(proj.g), "query", _spy_q), patch.object(
                 type(proj.g), "ro_query", _spy_ro
@@ -3531,5 +3531,390 @@ def test_r11f6_non_string_explicit_ids_rejected_cleanly_at_phase1(sdk_factory):
         assert sdk._get_proj().g.ro_query(
             "MATCH (n:Point) WHERE n.content IN ['anchor','x','other'] RETURN count(n)"
         ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_r12f1_serves_partial_absorb_uses_committed_inputs(sdk_factory):
+    """PR #17128 R12-F1: serves partial-absorb uses committed OperatorAdded inputs."""
+    from unittest.mock import patch
+
+    # (a) Interrupted auto-promotion serves(A -> [B, C]) before idx=2 is absorbed on retry.
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "Alpha node", id="aa", dedup=False)
+        sdk._create_point("statement", "Beta node", id="bb", dedup=False)
+        sdk._create_point("statement", "Gamma node", id="cc", dedup=False)
+        bundle = {
+            "connections": [{
+                "from": "aa",
+                "to": ["bb", "cc"],
+                "operator": "coherence",
+                "label": "serves",
+            }],
+        }
+        g = sdk._get_proj().g
+        real_q = type(g).query
+
+        def _interrupt_idx2(self, q, **kwargs):
+            params = kwargs.get("params") or {}
+            if "CREATE (o)-[" in q and params.get("i") == 2:
+                raise RuntimeError("simulated crash before idx=2")
+            return real_q(self, q, **kwargs)
+
+        with (
+            patch.object(type(g), "query", _interrupt_idx2),
+            pytest.raises(RuntimeError, match="simulated crash before idx=2"),
+        ):
+            sdk._ingest(bundle, promotion_policy="auto")
+
+        partial_rows = g.ro_query(
+            "MATCH (o:Point {is_operator: true, op_type: 'coherence', label: 'serves'}) "
+            "RETURN o.id, o.status, o.batch_id"
+        ).result_set
+        assert len(partial_rows) == 1
+        partial_oid, partial_status, partial_bid = partial_rows[0]
+        assert partial_status == "live" and partial_bid is None, partial_rows
+
+        res = sdk._ingest(bundle, promotion_policy="auto")
+        assert res["ids"]["connections"] == [partial_oid], res
+        ops_after = g.ro_query(
+            "MATCH (o:Point {is_operator: true, op_type: 'coherence', label: 'serves'}) "
+            "RETURN o.id"
+        ).result_set
+        assert [r[0] for r in ops_after] == [partial_oid], ops_after
+        edges_after = sorted(
+            (r[0], r[1])
+            for r in g.ro_query(
+                "MATCH (o:Point {id: $oid})-[r]->(t) "
+                "WHERE type(r) <> 'mitigated_by' RETURN r.idx, t.id",
+                params={"oid": partial_oid},
+            ).result_set
+        )
+        assert edges_after == [(0, "aa"), (1, "bb"), (2, "cc")], edges_after
+    finally:
+        sdk.close()
+
+    # (b) Standalone serves(A, B) with status removed is never expanded by serves(A, [B, C]).
+    sdk2 = sdk_factory()
+    try:
+        sdk2._create_point("statement", "Alpha node", id="aa", dedup=False)
+        sdk2._create_point("statement", "Beta node", id="bb", dedup=False)
+        sdk2._create_point("statement", "Gamma node", id="cc", dedup=False)
+        linked = sdk2.link_entities("serves", "aa", "bb")
+        orig_oid = linked["id"]
+        g2 = sdk2._get_proj().g
+        g2.query("MATCH (o:Point {id: $oid}) REMOVE o.status", params={"oid": orig_oid})
+
+        res2 = sdk2._ingest({
+            "connections": [{
+                "from": "aa",
+                "to": ["bb", "cc"],
+                "operator": "coherence",
+                "semantics": "serves",
+            }],
+        })
+        assert res2["created"]["connections"] == 1 and res2["deduped"]["connections"] == 0, res2
+        new_oid = res2["ids"]["connections"][0]
+        assert new_oid != orig_oid
+        orig_edges = sorted(
+            (r[0], r[1])
+            for r in g2.ro_query(
+                "MATCH (o:Point {id: $oid})-[r]->(t) "
+                "WHERE type(r) <> 'mitigated_by' RETURN r.idx, t.id",
+                params={"oid": orig_oid},
+            ).result_set
+        )
+        assert orig_edges == [(0, "aa"), (1, "bb")], orig_edges
+        new_edges = sorted(
+            (r[0], r[1])
+            for r in g2.ro_query(
+                "MATCH (o:Point {id: $oid})-[r]->(t) "
+                "WHERE type(r) <> 'mitigated_by' RETURN r.idx, t.id",
+                params={"oid": new_oid},
+            ).result_set
+        )
+        assert new_edges == [(0, "aa"), (1, "bb"), (2, "cc")], new_edges
+    finally:
+        sdk2.close()
+
+
+def test_r12f2_physical_sibling_primary_key_parity_both_orders(sdk_factory):
+    """PR #17128 R12-F2: replay matches _get_point's primary physical sibling key."""
+    from tortoise.exceptions import BundleValidationError
+
+    bundle = {
+        "points": [
+            {"ref": "a", "content": "anchor0"},
+            {"ref": "b", "content": "beta0", "key": "K0"},
+            {"ref": "c", "kind": "observation", "content": "gamma0", "key": "K0"},
+        ],
+        "connections": [
+            {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+        ],
+    }
+
+    # Primary physical sibling has no key -> K0 lands -> c folds onto dual0 -> conflict.
+    sdk1 = sdk_factory()
+    try:
+        sdk1._create_point("observation", "alpha0", id="dual0", dedup=False)
+        sdk1._create_point("statement", "beta0", id="dual0", key="OLD0", dedup=False)
+        viols = sdk1._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk1._ingest(bundle)
+        assert sdk1._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk1.close()
+
+    # Primary physical sibling holds OLD0 -> K0 is popped -> c mints separately -> clean.
+    sdk2 = sdk_factory()
+    try:
+        sdk2._create_point("statement", "beta0", id="dual0", key="OLD0", dedup=False)
+        sdk2._create_point("observation", "alpha0", id="dual0", dedup=False)
+        assert sdk2._validate_bundle(bundle) == []
+        res = sdk2._ingest(bundle)
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+        assert len(set(res["ids"]["connections"])) == 2, res
+    finally:
+        sdk2.close()
+
+
+def test_r12f3_paraphrase_window_survives_kind_migration(sdk_factory):
+    """PR #17128 R12-F3: kind migration bringing an older claim into window is caught."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point(
+            "statement",
+            "Our cash buffer is 31,000 pounds and is committed to the March payments.",
+            id="prior",
+            dedup=False,
+        )
+        sdk._get_proj().g.query(
+            "MATCH (n:Point {id: 'prior'}) SET n.updatedAt = '2020-01-01T00:00:00+00:00'"
+        )
+        for i in range(1, 121):
+            sdk._create_point("statement", f"noise{i}", dedup=False)
+        bundle = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "noise1", "pointKind": "observation"},
+                {
+                    "ref": "c",
+                    "content": "The 31,000 pound cash buffer is committed to March supplier payments.",
+                },
+            ],
+            "connections": [
+                {"from": "a", "to": "prior", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_r12f4_reserved_generated_id_never_collides_with_explicit_id(sdk_factory, monkeypatch):
+    """PR #17128 R12-F4: generated point IDs never collide with explicit bundle IDs."""
+    import tortoise.ids as ids_mod
+
+    monkeypatch.setattr(ids_mod.time, "time", lambda: 1735000000.0)
+    for use_conns in (False, True):
+        for explicit_first in (False, True):
+            sdk = sdk_factory()
+            try:
+                prev = ids_mod.ulid()
+                ms_hex, suffix = prev.split("-")
+                next_id = f"{ms_hex}-{int(suffix, 16) + 1:012x}"
+                pts = (
+                    [
+                        {"ref": "y", "content": f"machine-{use_conns}-{explicit_first}", "id": next_id},
+                        {"ref": "x", "content": f"human-{use_conns}-{explicit_first}"},
+                    ]
+                    if explicit_first
+                    else [
+                        {"ref": "x", "content": f"human-{use_conns}-{explicit_first}"},
+                        {"ref": "y", "content": f"machine-{use_conns}-{explicit_first}", "id": next_id},
+                    ]
+                )
+                bundle = {"points": pts}
+                if use_conns:
+                    bundle["connections"] = [
+                        {"from": "x", "to": "y", "operator": "IMPL", "reify": True,
+                         "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                        {"from": "y", "to": "x", "operator": "IMPL", "reify": True,
+                         "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                    ]
+                assert sdk._validate_bundle(bundle) == []
+                res = sdk._ingest(bundle)
+                got_ids = res["ids"]["points"]
+                assert len(set(got_ids)) == 2, (use_conns, explicit_first, got_ids)
+                assert next_id in got_ids, (use_conns, explicit_first, next_id, got_ids)
+                phys_ids = [
+                    r[0]
+                    for r in sdk._get_proj().g.ro_query(
+                        "MATCH (n:Point) WHERE n.content STARTS WITH 'human-' "
+                        "OR n.content STARTS WITH 'machine-' RETURN n.id"
+                    ).result_set
+                ]
+                assert len(phys_ids) == 2 and len(set(phys_ids)) == 2, phys_ids
+            finally:
+                sdk.close()
+
+
+def test_r12f5_entity_aliases_introduced_in_bundle_caught_at_phase1(sdk_factory):
+    """PR #17128 R12-F5: aliases introduced earlier in the bundle resolve later entities."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        bundle = {
+            "points": [{"ref": "a", "content": "anchor"}],
+            "entities": [
+                {"ref": "b", "type": "object", "name": "Tooling", "aliases": ["hammer"]},
+                {"ref": "c", "type": "object", "name": "hammer"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_r12f6_historical_retracted_entity_does_not_hide_live_landing(sdk_factory):
+    """PR #17128 R12-F6: terminal entity incarnations do not hide the single live holder."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id:'old', name:'Acme', status:'retracted'}), "
+            "       (:Object {id:'live', name:'Acme', status:'live'})"
+        )
+        bundle = {
+            "points": [{"ref": "a", "content": "anchor"}],
+            "entities": [{"ref": "b", "type": "object", "name": "Acme"}],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "live", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_r12f7_entity_identity_query_count_is_o1_with_referenced_names(sdk_factory):
+    """PR #17128 R12-F7: _bundle_endpoint_identities entity lookup is O(1) across N names."""
+    from unittest.mock import patch
+
+    sdk = sdk_factory()
+    try:
+        counts = {}
+        for n in (3, 10, 50):
+            bundle = {
+                "entities": [
+                    {"ref": f"e{i}", "type": "object", "name": f"Distinct Obj {i}"}
+                    for i in range(n)
+                ],
+                "connections": [],
+            }
+            names = {f"e{i}" for i in range(n)}
+            proj = sdk._get_proj()
+            calls = []
+            real_q = type(proj.g).query
+            real_ro = type(proj.g).ro_query
+
+            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
+                _calls.append(("query", q))
+                return _real_q(self, q, **kwargs)
+
+            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
+                _calls.append(("ro_query", q))
+                return _real_ro(self, q, **kwargs)
+
+            with patch.object(type(proj.g), "query", _spy_q), patch.object(
+                type(proj.g), "ro_query", _spy_ro
+            ):
+                resolved = sdk._bundle_endpoint_identities(bundle, names)
+            assert len(resolved) == n
+            counts[n] = len(calls)
+        assert counts[3] == counts[10] == counts[50], counts
+    finally:
+        sdk.close()
+
+
+def test_r12f8_paraphrase_query_count_is_o1_with_distinct_point_kinds(sdk_factory):
+    """PR #17128 R12-F8: paraphrase preload stays O(1) regardless of distinct point kinds."""
+    from unittest.mock import patch
+
+    sdk = sdk_factory()
+    try:
+        for i in range(121):
+            sdk._create_point("k0", f"seed-k0-{i}", dedup=False)
+        counts = {}
+        for n in (3, 10, 50):
+            bundle = {
+                "points": [
+                    {"ref": f"p{i}", "kind": f"k{i}", "content": f"fresh-{n}-{i}"}
+                    for i in range(n)
+                ],
+                "connections": [],
+            }
+            names = {f"p{i}" for i in range(n)}
+            proj = sdk._get_proj()
+            calls = []
+            real_q = type(proj.g).query
+            real_ro = type(proj.g).ro_query
+
+            def _spy_q(self, q, _calls=calls, _real_q=real_q, **kwargs):
+                _calls.append(("query", q))
+                return _real_q(self, q, **kwargs)
+
+            def _spy_ro(self, q, _calls=calls, _real_ro=real_ro, **kwargs):
+                _calls.append(("ro_query", q))
+                return _real_ro(self, q, **kwargs)
+
+            with patch.object(type(proj.g), "query", _spy_q), patch.object(
+                type(proj.g), "ro_query", _spy_ro
+            ):
+                resolved = sdk._bundle_endpoint_identities(bundle, names)
+            assert len(resolved) == n
+            counts[n] = len(calls)
+        assert counts[3] == counts[10] == counts[50], counts
     finally:
         sdk.close()
