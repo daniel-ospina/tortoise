@@ -378,35 +378,18 @@ READ_ENTITY_UNION_BY_ID = "entity-union-by-id"
 #:   rather than reddening.
 #: WHY THE OTHER TWO ARE NOT — measured, per label:
 #:
-#: * ``Event`` — #9721 CLOSED THE NARROW GAP AND LEFT A REAL ONE, and the door
-#:   still abstains because the second one bites. `_upsert_event` writes its
-#:   `props` map of defaults with `e += $props`, and
-#:   ``FOLD_ON_CREATE_DEFAULTS['Event']`` now supplies the ONE name the record
-#:   can DECIDE — the ONTOLOGY §4.5-REQUIRED ``eventKind``, which every
-#:   ``:Event`` writer supplies and which only the fold ever writes as ``''``.
-#:   FIVE of the other six (``subject``, ``object``, ``startedAt``,
-#:   ``participants``, ``format``) are NOT declared, because ``:Event`` has
-#:   other RECORD-PRODUCING writers — `sdk._session_event_write`,
-#:   `session_indexer`, and the corpus `DocumentCreated` — that journal an
-#:   `EventRecorded` row through the raw-Event door and never write those names
-#:   at all, so a NULL column names EITHER "the fold wrote its default" OR
-#:   "another writer wrote nothing" and the row cannot tell them apart. Filling
-#:   them would put a property on a node the LIVE writer left bare — a
-#:   warm/cold disagreement this door exists to forbid, and invisible to
-#:   :func:`parity_difference`, which skips a declared default in BOTH
-#:   directions. ⚠️ `hosted_api`'s capture is NOT one of those writers: it
-#:   writes its two ``:Event`` nodes by raw Cypher and journals no
-#:   `EventRecorded` at all, so it produces no row and cannot make a column
-#:   NULL. The sixth, ``classificationLevel``, is a DIFFERENT case: every
-#:   record-producing writer supplies ``'internal'``, so it IS decidable now
-#:   that the fold's absent-vs-present-null split is closed — it is withheld
-#:   only so the residual closes as one unit rather than one name of a set whose
-#:   siblings still fabricate. So the repair for the five is on the WRITE side
-#:   (one set of create-time props across every record-producing ``:Event``
-#:   writer) and ``classificationLevel`` follows it, inside the same issue:
-#:   `#15940`, not a table entry. ``id`` is NOT part of any gap any more:
-#:   #15734 made it the Event's contract KEY and a NOT-NULL column, so a row
-#:   always carries it (the issue's ``id`` claim predates that move).
+#: * ``Event`` — the door still abstains and Event is not in
+#:   :data:`ENTITY_UNION_LABELS`. #12949 closed the create-time gap on the
+#:   WRITE side: every record-producing ``:Event`` writer now states
+#:   ``subject``/``object``/``startedAt``/``participants``/
+#:   ``classificationLevel``/``format`` in the journal payload (the fold doors
+#:   stamp the fold's defaults before journaling), and the record placement
+#:   records only stated values. ``FOLD_ON_CREATE_DEFAULTS['Event']`` therefore
+#:   declares only the one value decidable from a NULL row — the ONTOLOGY §4.5
+#:   ``eventKind``. A historical pre-#12949 row whose payload omitted the six
+#:   keeps NULL columns and matches the live node that writer left bare, but
+#:   parity coverage for ``Event`` is still not claimed here. ``id`` is NOT part
+#:   of any gap: #15734 made it the Event's contract KEY and a NOT-NULL column.
 #:   ``endedAt``/``parentEvent`` are not defaults at all: ``SET e += $props``
 #:   REMOVES a null-valued key, so a silent row already matches the live node.
 #: * ``Source`` — two independent reasons. (a) The residual create clauses:
@@ -528,13 +511,13 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "`:Event`'s §4.5-REQUIRED `eventKind` (#9721) — and "
                "`cache_projection.FOLD_ON_CREATE_DEFAULTS` is what "
                "`parity_difference` reads to EXPLAIN that asymmetry rather than "
-               "redden on it. What is NOT declared: the rest of `_upsert_event`'s "
-               "`props` map (five names another `:Event` writer leaves bare, so a "
-               "NULL column cannot decide which writer made the row, plus the "
-               "sequenced `classificationLevel` — #15940), "
-               "and the `:Source` create family (#9710). A consumer wiring this "
-               "capability for either label must run the parity rule first and "
-               "read a red result as 'not yet served'.",
+               "redden on it. What is NOT declared: the six other `:Event` create "
+               "values — stated by every record-producing writer since #12949, "
+               "so newly-written rows carry them, while historical pre-#12949 "
+               "rows that omitted them stay NULL and are undecidable from the row "
+               "(#15940) — and the `:Source` create family (#9710). A consumer "
+               "wiring this capability for either label must run the parity rule "
+               "first and read a red result as 'not yet served'.",
     ),
     READ_ENTITY_UNION_BY_ID: AnchoredRead(
         name=READ_ENTITY_UNION_BY_ID,
@@ -562,10 +545,9 @@ ANCHORED_READS: dict[str, AnchoredRead] = {
                "`Point` — and, on an "
                "armed deployment, ABSTAINS (`residency: \"not-hot\"`) rather than "
                "answering an absence it cannot establish: `Event` carries the "
-               "writer-class gap (#15940: five of `_upsert_event`'s seven create "
-               "defaults are not decidable from a row another `:Event` writer "
-               "also produces, and `classificationLevel` is sequenced behind "
-               "them), and `Source` carries "
+               "historical-row gap (#15940: pre-#12949 rows can still hold NULLs "
+               "for `_upsert_event`'s six create defaults, since every older "
+               "writer did not state them and no backfill exists), and `Source` carries "
                "the parity gap (#9710: the prefix-conditional `sourceKind`, "
                "`documentKind`, `title=$url`, `contentHash`) and "
                "ALSO sits in "

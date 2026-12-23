@@ -750,27 +750,33 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     # database DEFAULT (`nextval(...)`), never bound by a Python producer.
     "session_delivery_binding.ordinal",
     # ── event ───────────────────────────────────────────────────────
-    # #12949: `subject`, `object`, `started_at`, `participants`,
-    # `classification_level` and `format` are no longer here — the record
-    # placement binds the fold's create-time defaults for them, so a minimal
-    # EventRecorded record now carries a Python value for each.
+    # #12949: every record-producing Event writer states these six in the
+    # journal payload, but the record placement records only stated values —
+    # a legacy/minimal EventRecorded payload (and this corpus's own minimal
+    # one) leaves them NULL, so they stay outside the bound-value set.
     "event.captured_at",
+    "event.classification_level",
     "event.content",
     "event.embedding",
     "event.embedding_repair_failed_at",
     "event.ended_at",
     "event.event_status",
+    "event.format",
     "event.is_episodic",
     "event.is_operator",
     "event.keywords",
     "event.mined_at",
     "event.mined_hash",
     "event.name",
+    "event.object",
     "event.parent_event",
+    "event.participants",
     "event.session_id",
     "event.source_file",
     "event.source_ref",
+    "event.started_at",
     "event.story_arc",
+    "event.subject",
     "event.summary",
     "event.updated_at",
     # ── journal_event ───────────────────────────────────────────────

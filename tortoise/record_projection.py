@@ -3938,6 +3938,8 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     # reads it from the raw snapshot and writes `public.relation` rows. Leaving
     # it in the props tail made the record hold a name the cache lacks while
     # `_props_from_row` copied it back onto a record-sourced rebuild.
+    # Historical pre-#12949 rows keep `operator` in `props` and `point_kind=''`
+    # for operators until rewritten/replayed; no backfill is shipped here.
     "operator",
     # #16224: the connector event's stable Object id (`targetObjectId`) is a
     # replay coordinate the live fold and the record's SQL narrowing READ; it
@@ -9984,41 +9986,6 @@ def _record_concept_cache() -> Any:
         return None
 
 
-#: The create-time defaults `projection/entities.py::_upsert_event` writes for
-#: an Event property its payload did not state (#12949). Restated here — like
-#: the other cross-module rules in this stdlib-only module — so the record row
-#: carries what the live fold writes: record-reconcile, a record-sourced
-#: rebuild and the live node then agree on the same property map, and the
-#: journal's own `journal_event.payload` stays verbatim. `event_kind` is not
-#: here; it is the one Event create default already declared in
-#: `cache_projection.FOLD_ON_CREATE_DEFAULTS`.
-_EVENT_FOLD_DEFAULTS: dict[str, Any] = {
-    "subject": "",
-    "object": "",
-    "started_at": "",
-    "participants": [],
-    "classification_level": "internal",
-    "format": "jsonl",
-}
-
-
-def _apply_event_fold_defaults(
-    col_values: dict[str, Any],
-    columns: Mapping[str, frozenset[str]],
-) -> None:
-    """Write the fold's Event create defaults where the payload states none.
-
-    Only a missing or `NULL` column is filled: a value the record states —
-    including a non-default one from another `:Event` writer — is preserved.
-    The list default is allocated per call so rows cannot share an identity.
-    """
-    tbl_cols = columns.get("event", frozenset())
-    for column, default in _EVENT_FOLD_DEFAULTS.items():
-        if column not in tbl_cols or col_values.get(column) is not None:
-            continue
-        col_values[column] = list(default) if isinstance(default, list) else default
-
-
 def _inject_kind_concept_columns(
     table: str,
     col_values: dict[str, Any],
@@ -10354,8 +10321,6 @@ def _declared_mutations(
             if "document_kind" in columns.get("source", ()) and col_values.get("document_kind") is None:
                 # Use the graph writer's non-NULL default only on creation.
                 col_values["document_kind"] = _SqlExpr("''")
-        if node.table == "event":
-            _apply_event_fold_defaults(col_values, columns)
         _inject_kind_concept_columns(node.table, col_values, columns, record)
         _bind_derived_columns(node, col_values, derived, columns)
         # #9710 — the stub-completion discriminator rides the record's own

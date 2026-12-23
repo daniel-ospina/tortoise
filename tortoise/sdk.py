@@ -152,7 +152,12 @@ from .live import (
     READING_MUTATION_FIELDS,
     refuse_reading_value_change,
 )
-from .live import lifecycle_props_by_rendering, keys_rendering_as, reading_event_lock_for  # #9649 review 13: shape-independent presence
+from .live import (  # noqa: E501
+    fill_event_fold_defaults,
+    lifecycle_props_by_rendering,
+    keys_rendering_as,
+    reading_event_lock_for,
+)
 from .live import normalized_rendered_view, refuse_ambiguous_rendered_keys  # #16297 review 3: duplicate-rendered-key refusal
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
@@ -24440,6 +24445,11 @@ class TortoiseSDK:
         # replay cannot resurrect it. Gated against `proj`'s graph — the write
         # TARGET — not this SDK's bound graph (see the reader's docstring).
         self._refuse_unapproved_kinds_in_record(event, getattr(proj, "g", None))
+        if event.get("type") == "EventRecorded":
+            # #12949: the fold (`_upsert_event`) writes these six defaults; stamp
+            # them on the payload before journaling so the record row carries
+            # what the live node will hold.
+            fill_event_fold_defaults(event)
         if journal:
             # (#7951 P1-b) Mirror `_create_entity`'s `createdAt` synthesis on
             # the journaling path, BEFORE the append (so the record and the
@@ -75060,6 +75070,10 @@ class TortoiseSDK:
                 props["canonical_name"] = normalize_entity_name(_ent_name)
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
+        if event_type == "EventRecorded":
+            # #12949: the live fold writes these six defaults; state them on the
+            # journaled payload so the record row matches the node.
+            fill_event_fold_defaults(event)
         # Normalize field names for projection compatibility
         if label == "Subject" and "subjectKind" in props:
             event["subject_kind"] = props["subjectKind"]
@@ -84880,6 +84894,7 @@ class TortoiseSDK:
             "classificationLevel": "internal",
             "eventStatus": "indexed",
         }
+        fill_event_fold_defaults(inner)
         resolved, rejected = proj._upsert_event(
             inner, guard=True, guard_source_file=sf_rel)
         # journal: emit-on-every-write with the RESOLVED id (candidate on hit,

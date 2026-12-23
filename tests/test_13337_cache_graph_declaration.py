@@ -1057,6 +1057,13 @@ def test_the_armed_CI_job_supplies_BOTH_stores():
         "arm them")
     assert teardowns[0] > provisions[0] and steps[teardowns[0]].get("if") == "always()", (
         "the teardown must follow the provision and run on failure/cancel too")
+    assert any(
+        "tests/test_13337_cache_graph_declaration.py" in str(s.get("run", ""))
+        and "tests/test_12949_reconcile_defaults.py" in str(s.get("run", ""))
+        for s in steps), (
+        "no distinct step of test-record-postgres RUNS tests/test_12949_reconcile_defaults.py "
+        "beside the #13337 file — its live-fold/reconcile/rebuild round trip would "
+        "skip on every lane with nothing to notice it (#12949)")
     # ORDERING is why the provisioning sits BELOW the twelve record legs: `uri_graph`
     # writes TORTOISE_DB_URI into `$GITHUB_ENV`, so every LATER step sees it — and
     # those files are written to build their own graphs with no URI.

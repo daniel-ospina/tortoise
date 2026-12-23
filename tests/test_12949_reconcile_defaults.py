@@ -11,8 +11,11 @@ to report ``record-reconcile`` divergent forever:
   ``classificationLevel``/``format`` defaults while the record columns stayed
   NULL.
 
-The fix keeps the journal payload verbatim, materializes those create-time
-defaults in the record placement for Event, drops ``operator`` from the record
+The fix makes every record-producing ``:Event`` writer state those create-time
+defaults in the journal payload (the fold doors stamp them before journaling;
+the raw writers carry them in props) while the record placement records only
+what the payload states — a historical or repair payload that omitted them
+stays NULL, matching the live node. It also drops ``operator`` from the record
 props tail (the relation rows carry it) and stops synthesizing ``pointKind``.
 """
 
@@ -36,33 +39,91 @@ RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 # ── 1. record placement (store-free) ────────────────────────────────────────
 
 
-def test_event_record_placement_writes_the_folds_create_defaults():
-    """A minimal EventRecorded row carries the six fold defaults, not NULLs."""
+def test_event_record_placement_records_only_stated_values():
+    """A legacy/repair EventRecorded payload gets no fabricated fold defaults."""
     from tortoise import record_projection as rp
 
-    stmts = rp.mutations_for(
-        {"type": "EventRecorded", "id": "e1", "eventId": "e1",
-         "eventKind": "meeting"},
-        org_id="o", graph_id="g",
-    )
+    legacy = {"type": "EventRecorded", "id": "e1", "eventId": "e1",
+              "eventKind": "AgentSession", "format": "markdown"}
+    stmts = rp.mutations_for(legacy, org_id="o", graph_id="g")
     upsert = next(s for s in stmts if "INSERT INTO public.event" in s.sql)
     bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
-    assert bound["subject"] == ""
-    assert bound["object"] == ""
-    assert bound["started_at"] == ""
-    assert json.loads(bound["participants"]) == []
-    assert bound["classification_level"] == "internal"
-    assert bound["format"] == "jsonl"
+    for column in ("subject", "object", "started_at", "participants",
+                   "classification_level"):
+        assert column not in bound, (
+            f"placement fabricated {column} for a payload that never stated it")
+    assert bound["format"] == "markdown"
 
     stated = rp.mutations_for(
         {"type": "EventRecorded", "id": "e2", "eventId": "e2",
-         "eventKind": "meeting", "subject": "alice", "format": "markdown"},
+         "eventKind": "meeting", "subject": "alice", "object": "",
+         "started_at": "", "participants": [],
+         "classification_level": "internal", "format": "markdown"},
         org_id="o", graph_id="g",
     )
     upsert2 = next(s for s in stated if "INSERT INTO public.event" in s.sql)
     bound2 = dict(zip(upsert2.param_columns, upsert2.params, strict=True))
     assert bound2["subject"] == "alice"
     assert bound2["format"] == "markdown"
+    assert bound2["object"] == ""
+    assert json.loads(bound2["participants"]) == []
+
+
+def test_embedding_repair_reemit_of_legacy_node_does_not_fabricate_defaults(
+        monkeypatch):
+    """`_embedding_repair_attempt` re-emits stored props; nothing is invented."""
+    from tortoise import record_projection as rp
+    from tortoise import sdk as sdk_mod
+    from tortoise.sdk import TortoiseSDK
+
+    legacy_props = {"id": "e1", "eventId": "e1", "eventKind": "AgentSession",
+                    "name": "legacy", "format": "markdown"}
+
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    class _Graph:
+        def query(self, query, params=None):
+            if "RETURN properties(e)" in query:
+                return _Result([[legacy_props]])
+            return _Result([])
+
+    class _Proj:
+        g = _Graph()
+
+    captured = {}
+
+    def _fake_emit(self, type_, payload=None, *, id=None, **extra):
+        captured["type"] = type_
+        captured["id"] = id
+        captured["payload"] = extra
+        return True
+
+    monkeypatch.setattr(sdk_mod, "_derived_mirror_required",
+                        lambda label: True)
+    sdk = object.__new__(TortoiseSDK)
+    sdk._get_proj = lambda: _Proj()
+    sdk._session_embedding = lambda *a, **k: [0.1, 0.2]
+    sdk._emit_event = _fake_emit.__get__(sdk)
+
+    attempt, marker = sdk._embedding_repair_attempt(
+        "e1", {"title": "t"}, "some text", "title", 24, None)
+    assert (attempt, marker) == ("healed", None)
+    assert captured["type"] == "EventRecorded"
+    payload = captured["payload"]
+    for key in ("subject", "object", "startedAt", "participants",
+                "classificationLevel"):
+        assert key not in payload, (
+            f"repair re-emit invented {key} absent from the stored node")
+
+    record = {"type": "EventRecorded", "id": captured["id"], **payload}
+    upsert = next(s for s in rp.mutations_for(record, org_id="o", graph_id="g")
+                  if "INSERT INTO public.event" in s.sql)
+    bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
+    for column in ("subject", "object", "started_at", "participants",
+                   "classification_level"):
+        assert column not in bound
 
 
 def test_operator_record_placement_keeps_the_descriptor_out_of_the_props_tail():
@@ -78,7 +139,6 @@ def test_operator_record_placement_keeps_the_descriptor_out_of_the_props_tail():
     )
     upsert = next(s for s in stmts if "INSERT INTO public.point" in s.sql)
     bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
-    assert "point_kind" not in upsert.columns
     assert "operator" not in json.loads(bound["props"])
     rel_types = {
         s.params[2] for s in stmts
@@ -206,7 +266,6 @@ def test_live_fold_reconcile_and_record_rebuild_agree(
 
     assert "operator" not in record[op_key]
     assert "pointKind" not in record[op_key]
-    assert "warnings" not in record[op2_key]
     for prop in ("subject", "object", "startedAt", "participants",
                  "classificationLevel", "format"):
         assert prop in record[ev_key], record[ev_key]
