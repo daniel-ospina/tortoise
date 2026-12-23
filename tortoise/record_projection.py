@@ -8628,7 +8628,14 @@ def _turn_row_has_embedding(col_values: Mapping[str, Any]) -> bool:
     if isinstance(emb, (list, tuple)):
         return len(emb) > 0
     if isinstance(emb, str):
-        return emb.strip() not in ("", "null", "[]")
+        stripped = emb.strip()
+        if not stripped or stripped == "null":
+            return False
+        return not (
+            stripped.startswith("[")
+            and stripped.endswith("]")
+            and not stripped[1:-1].strip()
+        )
     return True
 
 

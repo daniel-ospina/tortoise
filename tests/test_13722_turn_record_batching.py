@@ -57,7 +57,14 @@ def test_a_200_turn_carrier_replays_in_bounded_round_trips():
         [carrier], org_id=_ORG, graph_id=_GRAPH)
         if s.sql.startswith("INSERT INTO public.relation")]
     assert point_inserts and relation_inserts
-    assert len(point_inserts) <= 2 and len(relation_inserts) <= 2
+    assert [_row_count(s) for s in point_inserts] == [100, 100], (
+        [_row_count(s) for s in point_inserts])
+    assert len(relation_inserts) == 2
+    assert f"{_SESSION}_t0" in point_inserts[0].params
+    assert f"{_SESSION}_t99" in point_inserts[0].params
+    assert f"{_SESSION}_t100" not in point_inserts[0].params
+    assert f"{_SESSION}_t100" in point_inserts[1].params
+    assert f"{_SESSION}_t199" in point_inserts[1].params
 
     point_params = " ".join(
         str(p) for st in point_inserts for p in st.params)
@@ -166,6 +173,32 @@ def test_large_content_turns_cap_point_batch_by_text_budget():
         for i in range(20):
             assert f"{_SESSION}_t{i}" in point_params
 
+    # Every text surface indexed by point_text_fts_15708 enforces the budget.
+    for field in ("content", "search_keys", "quote", "_aliasText"):
+        carrier = _carrier(20)
+        for turn in carrier["turns"]:
+            turn["content"] = "ok"
+            turn[field] = "z" * 5000
+        statements = rp.replay_plan([carrier], org_id=_ORG, graph_id=_GRAPH)
+        point_inserts = [s for s in statements
+                         if s.sql.startswith("INSERT INTO public.point")]
+        assert all(_row_count(s) <= 6 for s in point_inserts), (
+            field, [_row_count(s) for s in point_inserts])
+        assert sum(_row_count(s) for s in point_inserts) == 20
+        seen_ids = [
+            f"{_SESSION}_t{i}"
+            for i in range(20)
+            if any(f"{_SESSION}_t{i}" in st.params for st in point_inserts)
+        ]
+        assert len(seen_ids) == 20, field
+        # Verify row order is preserved across chunks.
+        chunk_positions = [
+            next(idx for idx, st in enumerate(point_inserts)
+                 if f"{_SESSION}_t{i}" in st.params)
+            for i in range(20)
+        ]
+        assert chunk_positions == sorted(chunk_positions), (field, chunk_positions)
+
     # A single oversized turn still emits alone without looping or dropping.
     oversized = _carrier(1)
     oversized["turns"][0]["content"] = "y" * 50_000
@@ -178,6 +211,7 @@ def test_large_content_turns_cap_point_batch_by_text_budget():
 
 
 def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
+    # Vectorless-first: 30 vectorless followed by 20 embedded turns.
     carrier = _carrier(50)
     for i, turn in enumerate(carrier["turns"]):
         turn["embedding"] = None if i < 30 else [0.1, 0.2]
@@ -192,3 +226,27 @@ def test_mixed_vectorless_and_embedded_turns_never_exceed_embedded_cap():
     point_params = " ".join(str(p) for st in point_inserts for p in st.params)
     for i in range(50):
         assert f"{_SESSION}_t{i}" in point_params
+
+    # Embedded-first: 5 embedded followed by 30 vectorless turns must still cap
+    # the statement carrying embedded rows (catches checking only `has_emb`).
+    rev_carrier = _carrier(35)
+    for i, turn in enumerate(rev_carrier["turns"]):
+        turn["embedding"] = [0.1, 0.2] if i < 5 else None
+    rev_statements = rp.replay_plan([rev_carrier], org_id=_ORG, graph_id=_GRAPH)
+    rev_point_inserts = [s for s in rev_statements
+                         if s.sql.startswith("INSERT INTO public.point")]
+    assert sum(_row_count(s) for s in rev_point_inserts) == 35
+    for stmt in rev_point_inserts:
+        if any(p == [0.1, 0.2] or p == "[0.1, 0.2]" for p in stmt.params):
+            assert _row_count(stmt) <= rp._TURN_POINT_EMBEDDED_BATCH_SIZE, (
+                _row_count(stmt), stmt.sql[:80])
+
+    # Whitespace-formatted empty JSON array is treated as vectorless.
+    ws_empty = _carrier(40)
+    for turn in ws_empty["turns"]:
+        turn["embedding"] = "[ ]"
+    ws_statements = rp.replay_plan([ws_empty], org_id=_ORG, graph_id=_GRAPH)
+    ws_point_inserts = [s for s in ws_statements
+                        if s.sql.startswith("INSERT INTO public.point")]
+    assert len(ws_point_inserts) == 1
+    assert _row_count(ws_point_inserts[0]) == 40
