@@ -1421,3 +1421,27 @@ def test_candidate_postfold_serves_a_large_limit_in_budget_clamped_rounds(monkey
     assert "o_0" not in ids and "o_5000" in ids
     windows = [params[-1] for sql, params in statements if "<=>" in sql]
     assert windows and all(w <= 4000 for w in windows), windows
+
+
+def test_candidate_postfold_scans_past_the_first_window_when_candidates_are_terminal(monkeypatch):
+    """A small limit with >280 terminal candidates still finds live rows."""
+    b1 = [(f"t0_{i}", 0.01 * i, None) for i in range(40)]
+    b2 = [(f"t1_{i}", 1.0 + 0.01 * i, None) for i in range(80)]
+    b3 = [(f"t2_{i}", 2.0 + 0.01 * i, None) for i in range(160)]
+    b4 = ([(f"live_{i}", 4.0 + 0.01 * i, None) for i in range(10)]
+          + [(f"t3_{i}", 5.0 + 0.01 * i, None) for i in range(310)])
+    folds = []
+
+    def _fold(*args, **_kwargs):
+        cands = list(args[4])
+        folds.append(cands)
+        return {c for c in cands if c.startswith("t")}
+
+    _stub_candidate_db(
+        monkeypatch, batches=[b1, b2, b3, b4], total_with_vec=1000,
+        fold_fn=_fold)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 10, record_dsn="postgresql://localhost/record")
+    assert [h[0] for h in hits] == [f"live_{i}" for i in range(10)]
+    assert len(folds) == 4
