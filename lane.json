@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-15094-lost-write-alarm.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/15094-durable-lost-write-alarm"
+    },
+    {
+      "kind": "sha",
+      "value": "3092b1487d5e26ed8c56580efa9cf5703be2a8c6"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-impl-15094-lost-write-alarm"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 424,
+  "ended_at": 1798000391,
+  "exit_code": 0,
+  "heartbeat_at": 1798000391,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-p0-impl-15094-lost-write-alarm-1797999967-p2044935-0d8c4b46",
+  "lease_until": 1798004591,
+  "pid": 2044935,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1797999967,
+  "state": "DONE",
+  "tag": "p0-impl-15094-lost-write-alarm",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-impl-15094-lost-write-alarm"
+}
