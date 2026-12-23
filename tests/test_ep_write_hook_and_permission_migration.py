@@ -2553,6 +2553,114 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         finally:
             c_sdk.close()
 
+    # R29-1 (pack derived ID), R29-2 (stale cache vs unprojected supersession & deprecation),
+    # R29-3 (slug + pref_label together & alt_labels matching).
+    from tortoise.ids import deterministic_concept_id
+    from tortoise.projection import _replay_write_scope
+
+    pack_expected_id = deterministic_concept_id(DEFAULT_TOPIC_SCHEME_SLUG, "shared-a")
+    for r29_name, replay_in_graph, unproj_evs, req_tags, expect_mode in (
+        (
+            "pack_derived_id",
+            [],
+            [
+                base_scheme_ev,
+                {
+                    "type": "ConceptCreated",
+                    "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+                    "scheme_slug": DEFAULT_TOPIC_SCHEME_SLUG,
+                    "slug": "shared-a",
+                    "origin": "pack",
+                },
+            ],
+            ["shared-a"],
+            ("EXACT", [pack_expected_id]),
+        ),
+        (
+            "stale_cache_merged_into",
+            [
+                base_scheme_ev,
+                {"type": "ConceptCreated", "id": "cpt_s1", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-a", "pref_label": "shared-a", "status": "live", "origin": "runtime"},
+                {"type": "ConceptCreated", "id": "cpt_s2", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-b", "pref_label": "shared-b", "status": "live", "origin": "runtime"},
+            ],
+            [
+                {"type": "ConceptSuperseded", "id": "cpt_s1", "merged_into": "cpt_s2"},
+            ],
+            ["shared-a"],
+            ("EXACT", ["cpt_s2"]),
+        ),
+        (
+            "stale_cache_deprecated",
+            [
+                base_scheme_ev,
+                {"type": "ConceptCreated", "id": "cpt_d1", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-a", "pref_label": "shared-a", "status": "live", "origin": "runtime"},
+            ],
+            [
+                {"type": "ConceptUpdated", "id": "cpt_d1", "status": "deprecated"},
+            ],
+            ["shared-a"],
+            ("NEW_NOT", "cpt_d1"),
+        ),
+        (
+            "slug_and_pref_label_both",
+            [],
+            [
+                base_scheme_ev,
+                {"type": "ConceptCreated", "id": "cpt_both", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-a", "pref_label": "Full Label", "status": "live", "origin": "runtime"},
+            ],
+            ["shared-a", "Full Label"],
+            ("EXACT", ["cpt_both"]),
+        ),
+        (
+            "alt_label_match",
+            [],
+            [
+                base_scheme_ev,
+                {"type": "ConceptCreated", "id": "cpt_alt", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "shared-b", "pref_label": "Primary", "alt_labels": ["shared-a"], "status": "live", "origin": "runtime"},
+            ],
+            ["shared-a"],
+            ("EXACT", ["cpt_alt"]),
+        ),
+    ):
+        r29_dir = tmp_path / f"r29_{r29_name}"
+        r29_dir.mkdir()
+        r29_log = r29_dir / f"{r29_name}.jsonl"
+        r29_sdk = http.TortoiseSDK(db_path=str(r29_dir / "r.db"), event_log_path=str(r29_log))
+        try:
+            r29_proj = r29_sdk._get_proj()
+            r29_sdk._ensure_type_schemes_seeded()
+            with r29_log.open("a", encoding="utf-8") as fh:
+                for ev in replay_in_graph:
+                    fh.write(json.dumps(ev) + "\n")
+                for ev in unproj_evs:
+                    fh.write(json.dumps(ev) + "\n")
+            if replay_in_graph:
+                with _replay_write_scope():
+                    for ev in replay_in_graph:
+                        r29_proj.apply(ev)
+                # Warm ConceptCache with the stale pre-supersession/pre-deprecation graph state.
+                r29_sdk._get_concept_resolver(r29_proj)
+            r29_sdk._mark_cache_skipped_write()
+            ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
+            with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+                r29_res = r29_sdk._ingest(
+                    {"points": [{"kind": "statement", "key": f"k_{r29_name}", "content": f"Claim {r29_name}", "tags": req_tags}]},
+                    granularity="granular",
+                )
+            r29_pid = r29_res["ids"]["points"][0]
+            r29_rows = [json.loads(ln) for ln in r29_log.read_text().splitlines() if ln.strip()]
+            r29_et = _assert_unique_concept_slugs(r29_rows)
+            pt_cids = [r["concept_id"] for r in r29_et if r.get("entity_id") == r29_pid]
+            if expect_mode[0] == "EXACT":
+                assert pt_cids == expect_mode[1], f"{r29_name}: expected {expect_mode[1]}, got {pt_cids}"
+            else:
+                forbidden_cid = expect_mode[1]
+                assert len(pt_cids) == 1 and pt_cids[0] != forbidden_cid
+                new_cc = [r for r in r29_rows if r.get("type") == "ConceptCreated" and r.get("id") == pt_cids[0]]
+                assert len(new_cc) == 1 and new_cc[0]["slug"] != "shared-a"
+        finally:
+            r29_sdk.close()
+
     # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
     t_dir = tmp_path / "r19_toctou"
     corpus = t_dir / "corpus"
