@@ -26,7 +26,7 @@ named in §10 so the correction is auditable.
 ## 1. Confirmed problem
 
 A pack declares `relations[]: {predicate, mechanism, fromKind, toKind}`. **Nothing checks that a written
-edge's endpoints have those kinds.** 43 declared relations across 7 packs; 40 carry `fromKind`+`toKind`.
+edge's endpoints have those kinds.** At the `#15195` re-derivation there were 43 declared relations across 7 packs, 40 carrying `fromKind`+`toKind` (a historical snapshot — ⛔ re-derive the live population from `packs/*/manifest.yaml`; the graded live declared population is `docs/evidence/11083/pack-relation-census.json`, and the inventory SHAPE is pinned by `tests/test_11656_endpoint_kind_binding_scope.py`).
 
 > ⚠️ **Re-measured at `3d63339d` after `main` was merged into this branch, again at `4584d090` after
 > `#11001` declared KIN-2's three, again at the #7860 lane's head after `#7860` declared the goal-measurement
@@ -46,7 +46,9 @@ edge's endpoints have those kinds.** 43 declared relations across 7 packs; 40 ca
 > `Point→Object` to `Object↔Object`. No relation was added or retired; the partition simply lost the
 > `Point→Object` cell.
 > The figures below were first measured at `e809803e` (32 kind-bearing, 31 `IMPL` + 1 `NAND`,
-> 30 direct-shape (26 Object→Object), 7 disabled by §5.2) and are restated here at **this** head: **40 kind-bearing,
+> 30 direct-shape (26 Object→Object), 7 disabled by §5.2) and are restated at the `#15195` re-derivation
+> (a historical snapshot — ⛔ no live population is restated in this document: re-derive from `packs/*/manifest.yaml`;
+> the graded live declared population is `docs/evidence/11083/pack-relation-census.json`): **40 kind-bearing,
 > 40 `IMPL` + 0 `NAND`, 33 Object↔Object (39 direct-shape), 14 disabled by §5.2**. The argument does not move — every
 > kind-bearing declaration still rides the operator path, and `create_edge` is still the wrong seam — but the
 > counts are what a lane implements against, so they are stated at the head
@@ -82,12 +84,12 @@ not-terminal, and the claim-class override. `undeclared_relation` fires only in 
 **And the direct door is the *dominant* shape, not a corner.** `_point_mediated_route` (`sdk.py::TortoiseSDK._point_mediated_route`)
 reifies only when a `:Point` is involved — *"`Object↔Object` keeps the direct shape … `Point↔Object` is
 operator-mediated … `Subject`/`Event` endpoints are not Point-bearing and take the Object path"*
-(`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — and the 40 kind-bearing declarations partition as **33 Object↔Object**, **6 more
+(`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — and at that `#15195` head the 40 kind-bearing declarations partitioned as **33 Object↔Object**, **6 more
 direct-shape but not Object↔Object** (4 `Object→Subject`, 1 `Object→Event`, 1 `Event→Object`), and **1
 Point-involved** (`agent-ops:groundedIn` via `pointKinds: rationale`; the pair that used to sit beside it,
 `product-strategy:addresses` `useCase→feature` via `pointKinds: useCase`, is `Object↔Object` since `#15150`
-promoted `useCase` to that pack's `objectKinds`) — so **39 of the 40** take the direct shape through
-`link_entities` and through `ingest` alike, and **the other 1 is reified by `ingest` only**. ⛔ The Point gate
+promoted `useCase` to that pack's `objectKinds`) — so **39 of the 40** took the direct shape through
+`link_entities` and through `ingest` alike, and **the other 1 was reified by `ingest` only**. ⛔ No live partition is restated here — re-derive it from `packs/*/manifest.yaml` (the `--check` gate cannot see the axis partition). ⛔ The Point gate
 is `ingest`'s, not `create_direct_edge`'s: `_effective_route` is called only inside `ingest`/its helpers
 (`sdk.py::TortoiseSDK._ingest` and its `_check_endpoints` / `_check_endpoint_race` helpers), and `create_direct_edge`'s own docstring says so — *"`ingest()` adds the
 terminal-endpoint guard below PLUS the Point-mediated route gate (#8499)"* (`sdk.py::TortoiseSDK._create_direct_edge`, its docstring). So
@@ -137,7 +139,7 @@ implements pins 1–18; it does **not** treat this list as the specification.
 ### 1.3 A declaration cannot be keyed on the predicate name
 
 ⚠️ **Revision 1's evidence for this was wrong** (it read `semantics: hasPart` as `predicate: hasPart`). The
-claim holds, on different evidence:
+claim holds, on different evidence. ⚠️ **The table below is the `#15195` snapshot** (⛔ it moves with every pack declaration — re-derive from `packs/*/manifest.yaml`; the repeated-predicate shape pin is in `tests/test_11656_endpoint_kind_binding_scope.py`):
 
 ```text
 addresses   declared 8×, 8 DISTINCT pairs   (4 of them inside product-strategy alone)
@@ -145,7 +147,7 @@ hasTarget   2×, 2 pairs                     (core:goal→core:target, core:indi
 contains    2×, 2 pairs                     (marketing, product-strategy)
 targets     2×, 2 pairs
 assignedTo  2×, 2 pairs                     (pm, venture — both Object→Subject)
-hasPart     1×                                   <- NOT a multiplicity case
+hasPart     1×                                   <- NOT a multiplicity case at #15195 (a later #15643 row added a second)
 ```
 
 So one predicate legitimately carries eight different declared pairs. Enforcing a declaration on the predicate
@@ -196,8 +198,8 @@ with a different answer, so it gets its own default. Both are pinned (§6 pins 8
 
 | alternative | why rejected |
 |---|---|
-| Gate `create_edge` only (the issue's own prescription) | covers 3 of 40 — 8 %. |
-| Exclude `create_direct_edge` (revision 1) | **false**: it takes a `label`, and it is the dominant shape — 39 of the 40 declarations are direct-shape (§1.1). |
+| Gate `create_edge` only (the issue's own prescription) | covers only the declarations that also bind the structural path — 3 of 40 (8 %) at the `#15195` re-derivation. |
+| Exclude `create_direct_edge` (revision 1) | **false**: it takes a `label`, and it is the dominant shape — 39 of the 40 declarations were direct-shape at the `#15195` re-derivation (§1.1); re-derive the live partition from `packs/*/manifest.yaml`. |
 | Predicate-name-global constraint | refuses most of `addresses`' eight pairs (and the 17/47 live edges). The modelling error RDFS names. |
 | Refuse on unknown kind too | contradicts `EXTRACTOR-V4-ARCHITECTURE.md` §4.4 S2.3 (*"FAIL-OPEN, never raises … `unclassified` is honest"*) and the AX admission test. |
 | Warn-only everywhere | the permanently-degraded signal (brief §9.2); graph holds `pt_656aa190…` *"partial enforcement reads as fixed"*. |
@@ -260,10 +262,10 @@ so the rows are free; the missing piece is `relations_for_namespaces(names) -> r
 `ResolvedPackSet`'s **tri-state** (`None` ⇒ catalog union; `frozenset()` ⇒ deliberately empty; a set ⇒
 recorded ∪ data). Reuse `pack_state.resolved_pack_set_for_graph` — it exists for bare-graph seams.
 
-### 5.2 The binding test (D3) — 14 of 40 span universes, not 2
+### 5.2 The binding test (D3) — cross-universe declarations, not 2
 
 ⚠️ **Revision 1's rule ("both kinds resolve into the *declaring pack's* universe") would have silently
-disabled 14 of the 40 declarations** — never enforced, never warned about. They are:
+disabled many declarations** — never enforced, never warned about. The list below is the `#15195` snapshot (⛔ the live list moves with every pack declaration — re-derive it from `packs/*/manifest.yaml`; the shape pin is `test_the_declarations_a_naive_binding_test_would_disable` in `tests/test_11656_endpoint_kind_binding_scope.py`). They are:
 
 ```text
 dev:implements               dev:issue              -> product-strategy:feature
@@ -342,12 +344,11 @@ already exists.** `_matching_row` joins a hierarchy entry to its `relations[]` r
   applied to itself, and the pin over this chain lives in `tests/test_11656_endpoint_kind_binding_scope.py`.**
 
 **The delta:** use that same map to choose **which relation labels to offer for a pair**, derived from
-`ontology.relations[]` (43 declared relations, **40 of them kind-bearing** — there are THREE `declarationOnly`
-rows at this head (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options`, which
+`ontology.relations[]` (⛔ no live population is restated here — re-derive the declared/kind-bearing/distinct-pair counts from `packs/*/manifest.yaml`; the graded live declared population is `docs/evidence/11083/pack-relation-census.json`; at the `#15195` re-derivation there were 43 declared relations, **40 of them kind-bearing** — there were THREE `declarationOnly`
+rows at that head (`pm:onBoard`, and `product-strategy:competesWith` / `product-strategy:options`, which
 `#15195`'s charged-set decision left binding no mechanism and no kind pair — their endpoints are the
-unconstrained layer `Object` on both sides, so none maps a KIND pair — which
-collapse to **39** distinct `(fromKind, toKind)` pairs:
-`venture:asset→venture:program` is declared twice, by `protects` and `producedBy`) — **not** `extraction.relationTemplates[]` (declared but
+unconstrained layer `Object` on both sides, so none maps a KIND pair — collapsing to **39** distinct `(fromKind, toKind)` pairs:
+`venture:asset→venture:program` was declared twice, by `protects` and `producedBy`) — **not** `extraction.relationTemplates[]` (declared but
 unshipped; only `packs/_template` has it, commented out). Reuse `extractor_v2.build_master_list`, which
 already carries the per-graph tenant-narrowed kind vocabulary.
 
@@ -392,7 +393,7 @@ gate rows and this file's own population is the reader-and-doc pins the review c
 summary that reported "18 pins" was reporting this
 table's row count against that file, and was stale on both.
 
-**Do not** assert on `create_edge` only — at this head it covers 3 of 40 and leaves **37** untested. **Do not** gate one
+**Do not** assert on `create_edge` only — at the `#15195` re-derivation it covered 3 of 40 and left the rest untested; re-derive the live population from `packs/*/manifest.yaml`. **Do not** gate one
 replay fold: there are **two** (pins 15, 15b), and each covers a different door. **No** extractor call counts
 as evidence for the prevention half: `extractor_v2.py` has **0** `create_edge` / **0** `create_operator` calls
 today, so pin 17 is a **unit/contract** test. Pin 18 is what makes pins 1–17's *population* trustworthy: it

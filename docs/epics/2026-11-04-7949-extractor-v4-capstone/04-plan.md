@@ -933,7 +933,7 @@ the strongest evidence either is right.
 | the row's verdict state | **`#10984`** (C3) and **`#11496`** (the closing walk) must report E6 alongside A1 |
 
 ⚠️ **E6's registered bar is `unbound_and_unexplained = 0`, and the row is GREEN on both halves at registration**
-(`24e53f2b2256`) — the census's `written` column is **reported beside** the row and is **never its bar**, because a bar on it would duplicate `A1` and let one defect red two rows (`PRE-REGISTRATION.md` §3.8). The `written` residual (0 **pipeline**-written on the Object→Object class; the census records 8 direct / 33 mediated / 1 none, so 41 of 42 are caller-writable (`pm:onBoard` is deliberately declaration-only) and the gap is an **INVOCATION**) is the **separate wiring blocker** the decompose gate found — *not* E6's verdict, and not pack content.
+(`24e53f2b2256`) — the census's `written` column is **reported beside** the row and is **never its bar**, because a bar on it would duplicate `A1` and let one defect red two rows (`PRE-REGISTRATION.md` §3.8). The `written` residual (0 **pipeline**-written on the Object→Object class; at registration (`24e53f2b2256`) the census recorded 8 direct / 33 mediated / 1 none, so 41 of 42 were caller-writable (`pm:onBoard` is deliberately declaration-only) and the gap is an **INVOCATION**; ⛔ those are registration-time figures, not live counts — the live `written_counts` is in `docs/evidence/11083/pack-relation-census.json`) is the **separate wiring blocker** the decompose gate found — *not* E6's verdict, and not pack content.
 
 ---
 
