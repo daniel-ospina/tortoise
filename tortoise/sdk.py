@@ -152,12 +152,7 @@ from .live import (
     READING_MUTATION_FIELDS,
     refuse_reading_value_change,
 )
-from .live import (
-    fill_event_fold_defaults,
-    lifecycle_props_by_rendering,
-    keys_rendering_as,
-    reading_event_lock_for,
-)
+from .live import fill_event_fold_defaults, keys_rendering_as, lifecycle_props_by_rendering, reading_event_lock_for  # #9649 review 13: shape-independent presence
 from .live import normalized_rendered_view, refuse_ambiguous_rendered_keys  # #16297 review 3: duplicate-rendered-key refusal
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
