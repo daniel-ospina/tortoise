@@ -247,7 +247,7 @@ def test_an_unaddressable_target_is_not_half_journaled():
     # any writer produces), that is its identity — for all five labels.
     assert id_addressed_target(
         ["Event"], {"id": "evt-1", "eventId": "evt-1"}) == ("Event", "evt-1")
-    assert set(ID_ADDRESSED_TARGET_ADDRESSING) > RECORD_ADDRESSABLE_EDGE_LABELS
+    assert set(ID_ADDRESSED_TARGET_ADDRESSING) == RECORD_ADDRESSABLE_EDGE_LABELS
 
 
 @pytest.mark.parametrize("rel", FAMILY)
@@ -589,14 +589,12 @@ def test_the_record_mirrors_the_folds_own_rel_set_and_labels():
     """
     assert rp._ID_ADDRESSED_STRUCTURAL_RELS == ID_ADDRESSED_STRUCTURAL_RELS
     assert rp._ID_ADDRESSED_TARGET_ADDRESSING == ID_ADDRESSED_TARGET_ADDRESSING
-    # The fold's id SWEEP is still the four epistemic labels — a `:Source` is
-    # addressed on the repoint route by its `id` (matched on `node_key` since
-    # #15735), not by the `DirectEdgeCreated` sweep, so widening the repoint
-    # vocabulary must not widen this set.
+    # Both sweeps now name the same five labels: the four epistemic labels plus
+    # `:Source` (addressed by its canonical `id` on both routes).
     assert frozenset(
-        {"Point", "Subject", "Object", "Event"}) == RECORD_ADDRESSABLE_EDGE_LABELS
-    assert set(ID_ADDRESSED_TARGET_ADDRESSING) == (
-        RECORD_ADDRESSABLE_EDGE_LABELS | {"Source"})
+        {"Point", "Subject", "Object", "Event", "Source"}
+    ) == RECORD_ADDRESSABLE_EDGE_LABELS
+    assert set(ID_ADDRESSED_TARGET_ADDRESSING) == RECORD_ADDRESSABLE_EDGE_LABELS
 
 
 def test_the_label_order_is_the_folds_sweep_order():
@@ -608,7 +606,7 @@ def test_the_label_order_is_the_folds_sweep_order():
     from tortoise.live import EPISTEMIC_LABELS
 
     assert EPISTEMIC_LABEL_ORDER == EPISTEMIC_LABELS
-    assert set(EPISTEMIC_LABEL_ORDER) == RECORD_ADDRESSABLE_EDGE_LABELS
+    assert set(EPISTEMIC_LABEL_ORDER) | {"Source"} == RECORD_ADDRESSABLE_EDGE_LABELS
 
 
 def test_the_label_order_is_the_WRITE_resolvers_order_too():
@@ -680,17 +678,13 @@ def test_the_identity_property_is_the_labels_CANONICAL_one():
     own Event key (`NODE_TABLES['event']` keys on `id` since #15734, which
     `node_key` mirrors under `chk_event_node_key_is_contract_key`).
 
-    ⛔ The map is a SUPERSET of `RECORD_ADDRESSABLE_EDGE_LABELS`, not equal to it:
-    `:Source` is addressable HERE (by its `id`, matched on `node_key` since
-    #15735) and is deliberately outside that set, which answers a different
-    question (which labels pass-2b's `DirectEdgeCreated` sweep can probe by
-    `id`).
+    The map equals `RECORD_ADDRESSABLE_EDGE_LABELS`: `:Source` is addressed by
+    its `id` (matched on `node_key` since #15735) on both routes.
     """
     from tortoise.projection import _CANONICAL_ENTITY_ID_PROPS
 
     canonical = dict(_CANONICAL_ENTITY_ID_PROPS)
-    assert set(ID_ADDRESSED_TARGET_ADDRESSING) > RECORD_ADDRESSABLE_EDGE_LABELS
-    assert set(ID_ADDRESSED_TARGET_ADDRESSING) - RECORD_ADDRESSABLE_EDGE_LABELS == {"Source"}
+    assert set(ID_ADDRESSED_TARGET_ADDRESSING) == RECORD_ADDRESSABLE_EDGE_LABELS
     for label, prop in ID_ADDRESSED_TARGET_ADDRESSING.items():
         if label == "Source":
             continue  # not an epistemic node; its own addressing is pinned by #15735

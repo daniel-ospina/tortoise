@@ -12748,6 +12748,56 @@ def _is_canonical_entity_id(s: str) -> bool:
     return bool(_is_ulid(s) or _CANONICAL_ENTITY_ID_RE.match(s))
 
 
+def _wire_point_about_entities(proj, source_id: str, names) -> int:
+    """Mint a Point's `aboutEntities` links LIVE through the canonical producer.
+
+    Wiring them live through `create_about_edge` makes the LIVE graph match
+    rebuild: the emitted `DirectEdgeCreated` carrier pins rel/target for
+    pass-2b (and record projection), instead of rebuild re-running the name
+    cascade against a different graph (#9833). Returns the number of edges
+    whose mint reported success.
+    """
+    if not isinstance(names, (list, tuple)):
+        return 0
+    from .projection.edges import resolve_structural_target
+
+    written = 0
+    seen: set[tuple[str, str]] = set()
+    for raw in names:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        link, _internals = proj.resolve_about_link(raw)
+        if not link:
+            continue
+        rel = link.get("rel")
+        label = link.get("target_label")
+        targets = [str(t) for t in (link.get("targets") or []) if isinstance(t, str) and t]
+        for target in targets:
+            target_id = target
+            if (
+                link.get("mint_if_absent")
+                and target == link.get("resolve_key")
+                and not proj._resolve_entity(
+                    target, by_id=True, by_eventId=True, by_url=True
+                )
+            ):
+                resolved = resolve_structural_target(
+                    proj.g, label, target, rel, mint=True
+                )
+                if not resolved:
+                    continue
+                target_id = resolved.get("logical") or target
+            key = (rel, target_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            if proj.create_about_edge(
+                source_id, target_id, rel, target_label=label
+            ):
+                written += 1
+    return written
+
+
 def _wire_about_value(proj, source_id: str, value, rel: str) -> bool:
     """Wire ONE ``about*`` prop of a freshly-written Event; True iff an edge
     was created.
@@ -26906,6 +26956,13 @@ class TortoiseSDK:
                                                       source_versions=_source_versions),
                             what="create_point extractedFrom edges",
                         )
+                    _about_entities = (
+                        props.get("aboutEntities")
+                        or props.get("about_entities")
+                        or []
+                    )
+                    if _about_entities:
+                        _wire_point_about_entities(proj, pid, _about_entities)
             except Exception:
                 if _record_committed is True:
                     if not _tag_edges_emitted and isinstance(_cp_tags_for_sync, (list, tuple)) and _cp_tags_for_sync:
