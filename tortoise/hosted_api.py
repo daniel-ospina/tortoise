@@ -40209,6 +40209,13 @@ async def _provision_graph(org: dict, name: str,
                 _rollback_graph(org["id"], graph)
                 graph = None
                 raise
+            except asyncio.CancelledError:
+                # A client disconnect cancels the handler while this offload is
+                # in flight (WaitBoundMiddleware); the graph insert is already
+                # durable, so roll it back before propagating the cancellation.
+                _rollback_graph(org["id"], graph)
+                graph = None
+                raise
 
         # Post-insert re-count backstop (D3/E2E-11): the per-process lock
         # serializes count-then-insert within one worker, but a multi-worker
