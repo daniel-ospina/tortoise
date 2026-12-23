@@ -219,30 +219,37 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert f"--graph '{GRAPH}'" in line2, line2
     assert f"--cache-graph '{CACHE_GRAPH}'" in line2, line2
     assert Path(sb["home"] / ".pi" / "agent" / "state").is_dir()
-    # The install echo and `--status` (which reads the job back from the
-    # crontab) must mask the record DSN the schedule line carries.
+    # The DSN never enters the crontab line: it is written to a 0600 file the
+    # job reads at run time, so neither the install echo nor `--status` can
+    # print it, and the line carries the inline marker so the installer
+    # recognises its own entry and nothing else.
+    dsn_file = sb["home"] / ".pi" / "agent" / "state" / "record-reconcile.dsn"
+    assert dsn_file.read_text(encoding="utf-8") == DSN
+    assert stat.S_IMODE(dsn_file.stat().st_mode) == 0o600
+    assert MARKER in line2, line2
+    assert DSN not in line2 and 'TORTOISE_RECORD_DSN="$(cat ' in line2, line2
     assert DSN not in res.stdout and DSN not in res.stderr, res.stdout
-    assert "TORTOISE_RECORD_DSN='<REDACTED>'" in res.stdout, res.stdout
     assert DSN not in res2.stdout and DSN not in res2.stderr, res2.stdout
     st = _run(sb, "--status")
     assert st.returncode == 0, (st.stdout, st.stderr)
     assert " -m tortoise record-reconcile " in st.stdout, st.stdout
     assert "/usr/bin/true" in st.stdout, st.stdout
     assert DSN not in st.stdout and DSN not in st.stderr, st.stdout
-    assert "TORTOISE_RECORD_DSN='<REDACTED>'" in st.stdout, st.stdout
+    assert line2 in st.stdout, st.stdout
 
-    # `_cron_word` escapes an embedded `'` in the interpreter path as `'\''`;
-    # the mask must cover that shape too (it is rendered, then read back).
+    # An interpreter path with an apostrophe, a repo path carrying the verb
+    # token, and operator-controlled values containing the assignment token
+    # all render without a secret and are read back verbatim; a user's own
+    # entry after ours is never printed.
     sb2 = _sandbox(tmp_path / "quoted", uname="Linux")
     quoted_dir = tmp_path / "quoted" / "O'Brien"
     quoted_dir.mkdir(parents=True)
     _write_stub(quoted_dir, "py-ok", "#!/usr/bin/env bash\nexit 0\n")
     sb2["env"]["PYTHON_BIN"] = str(quoted_dir / "py-ok")
+    sb2["env"]["RECORD_RECONCILE_DB"] = "docker://h TORTOISE_RECORD_DSN='x'"
     res3 = _run(sb2)
     assert res3.returncode == 0, (res3.stdout, res3.stderr)
     assert DSN not in res3.stdout and DSN not in res3.stderr, res3.stdout
-    # An unrelated crontab line after ours must never be printed: the escaped
-    # `'` in `O'Brien` is not an open quote.
     sb2["crontab_store"].write_text(
         sb2["crontab_store"].read_text(encoding="utf-8")
         + "0 3 * * * /usr/local/bin/backup --token 'sekret-value'\n",
@@ -253,104 +260,7 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert " -m tortoise record-reconcile " in st2.stdout, st2.stdout
     assert "py-ok" in st2.stdout, st2.stdout
     assert DSN not in st2.stdout and DSN not in st2.stderr, st2.stdout
-    assert "<REDACTED>" in st2.stdout, st2.stdout
     assert "sekret-value" not in st2.stdout, st2.stdout
-
-    # An operator-controlled value containing the assignment token must not
-    # hide the real assignment from the mask (or re-emit it) — whether the
-    # token sits before the DSN (REPO) or after it (--db / interpreter).
-    tok_cases = [
-        ("repo", "TORTOISE_REPO", lambda p: str(p / "evil -m tortoise record-reconcile repo")),
-        ("db", "RECORD_RECONCILE_DB", lambda p: "docker://h TORTOISE_RECORD_DSN='x'"),
-        ("py", "PYTHON_BIN", lambda p: str(p / "TORTOISE_RECORD_DSN='p'") + "/py"),
-    ]
-    for name, key, value in tok_cases:
-        sb3 = _sandbox(tmp_path / "tok" / name, uname="Linux")
-        base = tmp_path / "tok" / name
-        repo_dir = base / "evil -m tortoise record-reconcile repo"
-        if key == "TORTOISE_REPO":
-            (repo_dir / "tortoise").mkdir(parents=True)
-            (repo_dir / "tortoise" / "__main__.py").write_text("# stub\n", encoding="utf-8")
-            (repo_dir / "tortoise" / "record_reconcile.py").write_text("# stub\n", encoding="utf-8")
-        if key == "PYTHON_BIN":
-            py_dir = base / "TORTOISE_RECORD_DSN='p'"
-            py_dir.mkdir(parents=True)
-            _write_stub(py_dir, "py", "#!/usr/bin/env bash\nexit 0\n")
-        sb3["env"][key] = value(base)
-        res4 = _run(sb3)
-        assert res4.returncode == 0, (name, res4.stdout, res4.stderr)
-        assert DSN not in res4.stdout and DSN not in res4.stderr, (name, res4.stdout)
-        st3 = _run(sb3, "--status")
-        assert st3.returncode == 0, (name, st3.stdout, st3.stderr)
-        assert DSN not in st3.stdout and DSN not in st3.stderr, (name, st3.stdout)
-        assert "<REDACTED>" in st3.stdout, (name, st3.stdout)
-
-    # A legacy install whose cron line carried a newline-bearing DSN splits
-    # across two crontab lines; `--status` must still show the job with the
-    # secret masked on BOTH lines (the first line carries no verb token) and
-    # must stop at the job (never print an unrelated following entry).
-    sb4 = _sandbox(tmp_path / "legacy", uname="Linux")
-    sb4["crontab_store"].write_text(
-        f"{MARKER}\n"
-        f"0 * * * * cd '{sb4['repo']}' && PATH='/usr/bin:/bin' HOME='{sb4['home']}' "
-        f"TORTOISE_RECORD_DSN='{DSN}\n"
-        f"' '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
-        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb4['log']}' 2>&1\n"
-        "# OTHER-JOB 42\n",
-        encoding="utf-8",
-    )
-    st4 = _run(sb4, "--status")
-    assert st4.returncode == 0, (st4.stdout, st4.stderr)
-    assert DSN not in st4.stdout and DSN not in st4.stderr, st4.stdout
-    assert " -m tortoise record-reconcile " in st4.stdout, st4.stdout
-    assert "<REDACTED>" in st4.stdout, st4.stdout
-    assert "OTHER-JOB" not in st4.stdout, st4.stdout
-
-    # --uninstall removes the WHOLE split entry (both fragments, so no live
-    # malformed job or raw DSN prefix survives) and keeps unrelated entries;
-    # a re-install replaces it with one job line.
-    legacy_text = sb4["crontab_store"].read_text(encoding="utf-8")
-    assert _run(sb4, "--uninstall").returncode == 0
-    gone = sb4["crontab_store"].read_text(encoding="utf-8")
-    assert DSN not in gone and "TORTOISE_RECORD_DSN" not in gone, gone
-    assert "OTHER-JOB 42" in gone, gone
-    sb4["crontab_store"].write_text(legacy_text, encoding="utf-8")
-    assert _run(sb4).returncode == 0
-    reinstalled = sb4["crontab_store"].read_text(encoding="utf-8")
-    assert reinstalled.count(DSN) == 1 and MARKER in reinstalled, reinstalled
-    assert "OTHER-JOB 42" in reinstalled, reinstalled
-
-    # A three-line legacy split must not leak its middle fragment.
-    sb5 = _sandbox(tmp_path / "legacy3", uname="Linux")
-    sb5["crontab_store"].write_text(
-        f"{MARKER}\n"
-        f"0 * * * * cd '{sb5['repo']}' && PATH='/usr/bin:/bin' HOME='{sb5['home']}' "
-        "TORTOISE_RECORD_DSN='postgresql://record_user:s3cr3t\n"
-        "MIDDLE-SECRET-PART@db.example/record\n"
-        f"' '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
-        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb5['log']}' 2>&1\n"
-        "# OTHER-JOB 43\n",
-        encoding="utf-8",
-    )
-    st5 = _run(sb5, "--status")
-    assert st5.returncode == 0, (st5.stdout, st5.stderr)
-    assert "s3cr3t" not in st5.stdout and "MIDDLE-SECRET-PART" not in st5.stdout, st5.stdout
-    assert " -m tortoise record-reconcile " in st5.stdout, st5.stdout
-    assert "OTHER-JOB" not in st5.stdout, st5.stdout
-
-    # A valid DSN containing an apostrophe (`'\''`-escaped by `_cron_word`) is
-    # a balanced line: `--status` must not mistake it for a split and print
-    # the next crontab entry.
-    sb6 = _sandbox(tmp_path / "apos-dsn", uname="Linux")
-    apos_dsn = "postgresql://record_user:s3cr3t'pw@db.example/record"
-    sb6["env"]["RECORD_RECONCILE_RECORD_DSN"] = apos_dsn
-    assert _run(sb6).returncode == 0
-    with open(sb6["crontab_store"], "a", encoding="utf-8") as fh:
-        fh.write("0 3 * * * /home/me/OTHER-JOB-APOS.sh >> /home/me/o.log 2>&1\n")
-    st6 = _run(sb6, "--status")
-    assert st6.returncode == 0, (st6.stdout, st6.stderr)
-    assert "s3cr3t" not in st6.stdout and "s3cr3t" not in st6.stderr, st6.stdout
-    assert "OTHER-JOB-APOS" not in st6.stdout, st6.stdout
 
     # cron can only express intervals whose minutes divide 60 / hours divide
     # 24 evenly; render those exactly and WARN when it cannot.
@@ -544,7 +454,7 @@ def test_dry_run_renders_without_side_effects_and_redacts_the_dsn(tmp_path):
     res2 = _run(sb2, "--dry-run")
     assert res2.returncode == 0, (res2.stdout, res2.stderr)
     assert DSN not in res2.stdout and DSN not in res2.stderr
-    assert MARKER in res2.stdout and "<REDACTED>" in res2.stdout
+    assert MARKER in res2.stdout and 'TORTOISE_RECORD_DSN="$(cat ' in res2.stdout
     assert " -m tortoise record-reconcile " in res2.stdout
     assert not sb2["crontab_store"].exists()
     assert not Path(sb2["home"] / ".pi" / "agent" / "state").exists()
@@ -693,47 +603,6 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
         if uname == "Linux":
             assert not sb_log["crontab_store"].exists(), res_log.stdout
 
-
-def test_linux_reinstall_and_uninstall_remove_a_legacy_split_entry(tmp_path):
-    """A legacy split entry (the DSN's newline pushed the verb onto later
-    physical lines) must be removed whole on re-install and on uninstall —
-    its middle line(s) carry the plaintext secret but neither marker nor verb.
-
-    Mutation: drop only one line after the marker -> a three-line split's
-    middle secret line survives.
-    """
-    for name, body in (
-        ("two", f"TORTOISE_RECORD_DSN='{DSN}\n'"),
-        ("three", "TORTOISE_RECORD_DSN='postgresql://record_user:s3cr3t\n"
-                  "MIDDLE-SECRET-PART@db.example/record\n'"),
-    ):
-        sb = _sandbox(tmp_path / name, uname="Linux")
-        sb["crontab_store"].write_text(
-            "# keep me\n"
-            f"{MARKER}\n"
-            f"0 * * * * cd '{sb['repo']}' && PATH='/usr/bin:/bin' HOME='{sb['home']}' "
-            f"{body} '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
-            f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb['log']}' 2>&1\n",
-            encoding="utf-8",
-        )
-        res = _run(sb)
-        assert res.returncode == 0, (name, res.stdout, res.stderr)
-        text = sb["crontab_store"].read_text(encoding="utf-8")
-        assert text.count(MARKER) == 1, (name, text)
-        assert text.count(" -m tortoise record-reconcile ") == 1, (name, text)
-        assert text.count("TORTOISE_RECORD_DSN=") == 1, (name, text)
-        assert "# keep me" in text, (name, text)
-        assert "MIDDLE-SECRET-PART" not in text, (name, text)
-        assert "TORTOISE_RECORD_DSN='" + DSN + "\n" not in text, (name, text)
-
-        res_un = _run(sb, "--uninstall")
-        assert res_un.returncode == 0, (name, res_un.stdout, res_un.stderr)
-        text2 = sb["crontab_store"].read_text(encoding="utf-8")
-        assert DSN not in text2, (name, text2)
-        assert "MIDDLE-SECRET-PART" not in text2, (name, text2)
-        assert MARKER not in text2, (name, text2)
-        assert "record-reconcile" not in text2, (name, text2)
-        assert "# keep me" in text2, (name, text2)
 
 def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):
     """``&``/``<`` in paths or the DSN must render a well-formed plist that

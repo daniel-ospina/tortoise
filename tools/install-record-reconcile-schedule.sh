@@ -43,7 +43,10 @@
 #   * The record DSN is read from the environment (`TORTOISE_RECORD_DSN`),
 #     NEVER placed on the command line, and never printed by `--dry-run` or
 #     `--status`. The installed plist is created with `mktemp` (0600) and moved
-#     into place; the cron line carries the same environment assignment.
+#     into place. On Linux the DSN never enters the crontab line at all: it is
+#     written to `$HOME/.pi/agent/state/record-reconcile.dsn` (0600) and the
+#     job reads it at run time (`TORTOISE_RECORD_DSN="$(cat <file>)"`), so
+#     the crontab line carries no secret and `--status` prints it verbatim.
 #
 # USAGE
 #   tools/install-record-reconcile-schedule.sh             install (launchd/cron)
@@ -91,7 +94,7 @@
 #   CRONTAB_CMD              crontab binary (default: crontab)
 #
 # Idempotent: a byte-identical rendered plist skips the reload, and a re-run on
-# Linux replaces the prior marker + schedule line rather than accumulating.
+# Linux replaces its marked schedule line rather than accumulating.
 #
 # ⛔ The INSTALL preflight (required scope, interpreter >= 3.12, tool present,
 # psycopg2 importable) runs on the INSTALL / --dry-run path only. `--help`,
@@ -113,6 +116,7 @@ PLIST_PATH="$AGENTS_DIR/$PLIST_NAME"
 CRONTAB_CMD="${CRONTAB_CMD:-crontab}"
 CRON_MARKER="# tortoise-record-reconcile (#9276)"
 LOG_PATH="$HOME/.pi/agent/state/record-reconcile.log"
+DSN_PATH="$HOME/.pi/agent/state/record-reconcile.dsn"
 
 if [ -x "$REPO/.venv/bin/python" ]; then
     PYTHON_BIN="${PYTHON_BIN:-$REPO/.venv/bin/python}"
@@ -221,121 +225,6 @@ _xml_escape() {
 # single-quoted (embedded `'` becomes `'\''`).
 _cron_word() {
     printf "'%s'" "$(printf '%s' "${1//%/\\%}" | sed "s/'/'\\\\''/g")"
-}
-
-# Mask the record DSN inside rendered/read-back cron lines: each carries
-# `TORTOISE_RECORD_DSN=...`, and `--status` reads it back from the crontab —
-# the header promises the secret is never printed. Walk the lines as shell
-# words with a quote state that persists across lines (a legacy value carrying
-# a newline splits its quoted word): a token inside an operator-controlled
-# quoted value is never mistaken for the assignment, only the DSN's quoted
-# word is replaced so the interpreter after it stays visible, and the walk
-# continues across a split value until its quote closes, and only ever treats
-# a marker's job block as ours when the line after the marker looks like the
-# job (a legacy fragment carries the assignment; orphaned markers do not).
-# Modes:
-#   _redact_cron_dsn                     mask every input line
-#   _redact_cron_dsn MARKER              print MARKER + its masked job lines
-#   _redact_cron_dsn --drop MARKER       print every line EXCEPT MARKER's job
-_redact_cron_dsn() {
-    local mode="print"
-    if [ "${1:-}" = "--drop" ]; then mode="drop"; shift; fi
-    awk -v marker="${1:-}" -v mode="$mode" '
-        BEGIN { inq = 0; masking = 0; waiting = 0; job = 0 }
-        function job_shape(line) {
-            return index(line, "TORTOISE_RECORD_DSN=") > 0 || index(line, "record-reconcile") > 0
-        }
-        function mask_line(line,   n, i, c, out, w, sp) {
-            n = length(line); out = ""; i = 1
-            while (i <= n) {
-                c = substr(line, i, 1)
-                if (masking == 1) {
-                    if (c == "\047") {
-                        if (substr(line, i, 4) == "\047\\\047\047") { i += 4; continue }
-                        masking = 0
-                    }
-                    i++
-                    continue
-                }
-                if (inq == 1) {
-                    out = out c
-                    if (c == "\047") {
-                        if (substr(line, i, 4) == "\047\\\047\047") {
-                            out = out substr(line, i + 1, 3)
-                            i += 4
-                            continue
-                        }
-                        inq = 0
-                    }
-                    i++
-                    continue
-                }
-                if (c == "\047") { inq = 1; out = out c; i++; continue }
-                if ((i == 1 || substr(line, i - 1, 1) == " ") && substr(line, i, 20) == "TORTOISE_RECORD_DSN=") {
-                    w = i + 20
-                    out = out substr(line, i, 20) "\047<REDACTED>\047"
-                    if (substr(line, w, 1) == "\047") {
-                        masking = 1
-                        i = w + 1
-                        continue
-                    }
-                    sp = index(substr(line, w), " ")
-                    i = (sp > 0) ? w + sp - 1 : n + 1
-                    continue
-                }
-                out = out c
-                i++
-            }
-            return out
-        }
-        {
-            if (mode == "drop") {
-                if (waiting == 1) {
-                    waiting = 0
-                    if (job_shape($0)) {
-                        masking = 0; inq = 0
-                        mask_line($0)
-                        job = 1
-                        if (masking == 0 && inq == 0) job = 0
-                        next
-                    }
-                    print
-                    next
-                }
-                if (job == 1) {
-                    mask_line($0)
-                    if (masking == 0 && inq == 0) job = 0
-                    next
-                }
-                if ($0 == marker) { waiting = 1; next }
-                print
-                next
-            }
-            if (marker != "") {
-                if (waiting == 1) {
-                    waiting = 0
-                    if (job_shape($0)) {
-                        masking = 0; inq = 0
-                        out = mask_line($0)
-                        if (out != "") print out
-                        job = 1
-                        if (masking == 0 && inq == 0) job = 0
-                    }
-                    next
-                }
-                if (job == 1) {
-                    out = mask_line($0)
-                    if (out != "") print out
-                    if (masking == 0 && inq == 0) job = 0
-                    next
-                }
-                if ($0 == marker) { print; waiting = 1 }
-                next
-            }
-            out = mask_line($0)
-            if (out != "") print out
-            inq = 0; masking = 0
-        }'
 }
 
 # ── the login account's home (launchctl acts on gui/<uid>, not $HOME) ──────
@@ -537,30 +426,30 @@ render_plist() {
 }
 
 cron_command() {
-    local redact="${1:-}"
-    local dsn="$RECORD_DSN"
-    [ "$redact" = "redact" ] && dsn="<REDACTED>"
     local timeout_arg=""
     if [ -n "$TIMEOUT_MS" ]; then
         timeout_arg=" --timeout-ms $(_cron_word "$TIMEOUT_MS")"
     fi
-    printf 'cd %s && PATH=%s HOME=%s TORTOISE_RECORD_DSN=%s %s -m tortoise record-reconcile --db %s --org %s --graph %s --cache-graph %s%s >> %s 2>&1' \
+    # The DSN lives in a 0600 file read at run time, so the crontab line carries
+    # no secret (and no quoting of one); the marker rides on the line itself so
+    # install/uninstall/status identify OUR entry and nothing else.
+    printf 'cd %s && PATH=%s HOME=%s TORTOISE_RECORD_DSN="$(cat %s)" %s -m tortoise record-reconcile --db %s --org %s --graph %s --cache-graph %s%s >> %s 2>&1 %s' \
         "$(_cron_word "$REPO")" \
         "$(_cron_word "$JOB_PATH")" \
         "$(_cron_word "$HOME")" \
-        "$(_cron_word "$dsn")" \
+        "$(_cron_word "$DSN_PATH")" \
         "$(_cron_word "$PYTHON_BIN")" \
         "$(_cron_word "$DB")" \
         "$(_cron_word "$ORG")" \
         "$(_cron_word "$GRAPH")" \
         "$(_cron_word "$CACHE_GRAPH")" \
         "$timeout_arg" \
-        "$(_cron_word "$LOG_PATH")"
+        "$(_cron_word "$LOG_PATH")" \
+        "$CRON_MARKER"
 }
 
 cron_line() {
-    echo "$CRON_MARKER"
-    echo "$(cron_schedule_field) $(cron_command "${1:-}")"
+    echo "$(cron_schedule_field) $(cron_command)"
 }
 
 job_loaded() {
@@ -649,7 +538,7 @@ install_darwin() {
 install_linux() {
     install_preflight || return $?
     if [ "$PLAN_ONLY" = 1 ]; then
-        cron_line redact
+        cron_line
         echo "# DRY RUN — nothing written, no crontab change." >&2
         return 0
     fi
@@ -658,22 +547,26 @@ install_linux() {
         echo "       cron's shell fails the log redirect without it, so the job cannot run." >&2
         return 1
     }
+    # The DSN never goes in the crontab: a 0600 file the job reads at run time
+    # (so `crontab -l` and `--status` show no secret).
+    local dsn_tmp
+    dsn_tmp="$(mktemp)" || return 1
+    chmod 600 "$dsn_tmp" || { rm -f "$dsn_tmp"; return 1; }
+    printf '%s' "$RECORD_DSN" > "$dsn_tmp" || { rm -f "$dsn_tmp"; return 1; }
+    mv "$dsn_tmp" "$DSN_PATH" || { rm -f "$dsn_tmp"; return 1; }
     local current new_line filtered
     current="$($CRONTAB_CMD -l 2>/dev/null || true)"
-    new_line="$(cron_line | tail -1)"
-    filtered="$(printf '%s\n' "$current" | _redact_cron_dsn --drop "$CRON_MARKER")"
+    new_line="$(cron_line)"
+    filtered="$(printf '%s\n' "$current" | grep -vF "$CRON_MARKER" || true)"
     if [ -n "$filtered" ]; then
-        printf '%s\n%s\n%s\n' "$filtered" "$CRON_MARKER" "$new_line" \
-            | $CRONTAB_CMD - || return 1
+        printf '%s\n%s\n' "$filtered" "$new_line" | $CRONTAB_CMD - || return 1
     else
-        printf '%s\n%s\n' "$CRON_MARKER" "$new_line" | $CRONTAB_CMD - || return 1
+        printf '%s\n' "$new_line" | $CRONTAB_CMD - || return 1
     fi
-    local shown
-    shown="$(printf '%s\n' "$new_line" | _redact_cron_dsn)"
     if grep -qF "$CRON_MARKER" <<<"$current"; then
-        echo "updated cron entry: $shown"
+        echo "updated cron entry: $new_line"
     else
-        echo "installed cron entry: $shown"
+        echo "installed cron entry: $new_line"
     fi
     return 0
 }
@@ -711,8 +604,8 @@ status() {
             ;;
         Linux)
             if { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -qF "$CRON_MARKER"; then
-                echo "installed  : cron entry present (this IS the job — read it, DSN masked):"
-                { $CRONTAB_CMD -l 2>/dev/null || true; } | _redact_cron_dsn "$CRON_MARKER"
+                echo "installed  : cron entry present (this IS the job — read it):"
+                { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -F "$CRON_MARKER"
             else
                 echo "installed  : NOT installed (no $CRON_MARKER in crontab)"
             fi
@@ -733,12 +626,13 @@ uninstall() {
         Linux)
             local current filtered
             current="$($CRONTAB_CMD -l 2>/dev/null || true)"
-            filtered="$(printf '%s\n' "$current" | _redact_cron_dsn --drop "$CRON_MARKER")"
+            filtered="$(printf '%s\n' "$current" | grep -vF "$CRON_MARKER" || true)"
             if [ -n "$filtered" ]; then
                 printf '%s\n' "$filtered" | $CRONTAB_CMD - || return 1
             else
                 printf '' | $CRONTAB_CMD - || return 1
             fi
+            rm -f "$DSN_PATH"
             echo "removed cron entry ($CRON_MARKER)"
             ;;
         *) echo "unsupported platform: $(uname -s)" >&2; return 1 ;;
