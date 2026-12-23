@@ -71728,6 +71728,13 @@ class TortoiseSDK:
                 "_rerank_candidates": False,
                 "_skip_cold_embed_warmup": getattr(self, "_skip_embed_warmup", False),
                 "_include_decisions": False,
+                # Automatic memory injection returns at most `max_pointers` (default 3)
+                # under a 350 ms SLO. Sizing the retrieval pool to `max(max_pointers*10, 30)`
+                # instead of inheriting the 120-item LongMemEval floor keeps pgvector HNSW
+                # inside ef_search=40 (6-40 ms vs 1,100 ms iterative expansion on 256 MB
+                # shared_buffers) and cuts lexical PK hydration 4x without affecting
+                # explicit `search_knowledge` / LongMemEval depth.
+                "pool_size": max(max_pointers * 10, 30),
             },
         )
 

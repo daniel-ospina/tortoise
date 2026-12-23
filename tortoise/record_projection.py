@@ -518,6 +518,18 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # finance/gtm composable pack kinds. Contributes no COLUMN or table;
     # listed for the same registry closure.
     "20261219010000_record_skos_legacy_kind_map_16871.sql",
+    # Partial btree indexes on `(org_id, graph_id) WHERE embedding_vec IS NOT NULL`
+    # across all vector-bearing record tables so `record_vector._record_vector_count()`
+    # executes as an Index-Only Scan instead of timing out on a full-table Seq Scan
+    # (5,103 ms on live-v4 `public.point`). Contributes no COLUMN or table; listed
+    # for the registry closure pinned by `tests/test_9231_record_migrations_trigger.py`.
+    "20261223010000_record_vector_coverage_indexes.sql",
+    # Two-phase pairwise-AND + single-LATERAL `to_tsvector` redefinition of
+    # `record_lexical_search_point` and `record_lexical_search_object` so multi-term
+    # conversational queries stop scoring 56,000+ single-common-term rows (11.1 s
+    # QueryCanceled) while preserving all five #16614 security invariants and exact
+    # score/ORDER BY parity. Contributes no COLUMN or table; listed for closure.
+    "20261223020000_record_lexical_twophase_point_rpc.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
