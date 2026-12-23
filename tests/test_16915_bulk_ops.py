@@ -608,3 +608,56 @@ def test_bulk_delete_refuses_an_entity_the_door_deletes_across_labels(sdk):
     preview = B.bulk_delete(sdk, {"ids": [shared_id]}, dry_run=True)
     both = B.bulk_delete(sdk, {"ids": [shared_id]}, dry_run=False, maintenance=lambda: None)
     assert both["deleted"] == preview["counts"]["total"] == 2
+
+
+def test_sdk_bulk_wrappers_delegate_and_stay_off_mcp(sdk):
+    """Public SDK doors expose bulk delete/retract; MCP stays untouched (#16915)."""
+    from tortoise.tool_registry import TOOL_REGISTRY
+
+    tool_names = {t.name for t in TOOL_REGISTRY}
+    assert "tortoise_delete_knowledge" in tool_names
+    for forbidden in (
+        "tortoise_bulk_delete",
+        "tortoise_bulk_retract",
+        "tortoise_bulk_delete_knowledge",
+        "tortoise_bulk_retract_knowledge",
+        "bulk_delete_knowledge",
+        "bulk_retract_knowledge",
+    ):
+        assert forbidden not in tool_names
+
+    p1 = sdk._create_point(content="bulk sdk wrapper claim 1", kind="statement")["id"]
+    p2 = sdk._create_point(content="bulk sdk wrapper claim 2", kind="statement")["id"]
+    p3 = sdk._create_point(content="bulk sdk wrapper claim 3", kind="statement")["id"]
+
+    with pytest.raises(ValueError, match="not both"):
+        sdk.bulk_delete_knowledge({"ids": [p1]}, ids=[p1], dry_run=True)
+
+    with pytest.raises(TypeError):
+        sdk.bulk_delete_knowledge(ids=[p1])  # type: ignore[call-arg]
+
+    retract_dry = sdk.bulk_retract_knowledge([p1], reason="dry check", dry_run=True)
+    assert retract_dry["would_act"] == 1
+    assert retract_dry["acted"] == 0
+
+    retract_done = sdk.bulk_retract_knowledge(
+        [p1], reason="cleanup", dry_run=False, maintenance=lambda: None
+    )
+    assert retract_done["acted"] == 1
+    assert retract_done["results"][0]["status"] == "retracted"
+
+    inv_done = sdk.bulk_retract_knowledge(
+        [p2], corrected_by=p3, dry_run=False, maintenance=lambda: None
+    )
+    assert inv_done["acted"] == 1
+    assert inv_done["results"][0]["status"] == "invalidated"
+
+    del_dry = sdk.bulk_delete_knowledge(ids=[p1], dry_run=True)
+    assert del_dry["counts"]["total"] == 1
+    assert del_dry["dry_run"] is True
+
+    del_done = sdk.bulk_delete_knowledge(
+        {"ids": [p1]}, dry_run=False, maintenance=lambda: None
+    )
+    assert del_done["deleted"] == 1
+    assert sdk.get_entity(p1) == {}

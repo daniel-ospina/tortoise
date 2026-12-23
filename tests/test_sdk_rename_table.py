@@ -202,14 +202,14 @@ CITES_ANCHOR_LITERAL: dict[str, tuple[str, str]] = {
     'w11_retract': ('beta-sdk-surface.md', "| `retract_point`, `invalidate_point` | 2 | → fields on `update_knowledge`. **Zep's shape:** retraction is `invalid_at`/`expired_at` on the existing update, not a separate verb. |"),
     'w11_supersede': ('beta-sdk-surface.md', '| `supersede`, `supersede_point` | 2 | → `supersede_knowledge`. They also **disagree** — `supersede_point` carries a `valid_from` the other silently drops. |'),
     'w12': ('beta-sdk-surface.md', '| `delete_point`, `delete_point_wrapped` | 2 | → `delete_knowledge`. |'),
-    'w12_canon': ('canonical-sdk-methods.md', '| W12 | `delete_knowledge` | #18 | `delete_knowledge`, `delete`, `delete_point`, `delete_entity`, `delete_point_wrapped` | keep, collapse |'),
+    'w12_canon': ('canonical-sdk-methods.md', '| W12 | `delete_knowledge` | #18 | `delete_knowledge`, `delete`, `delete_point`, `delete_entity`, `delete_point_wrapped`, `bulk_delete_knowledge` | keep, collapse |'),
     'w13_canon': ('canonical-sdk-methods.md', '| W13 | `stabilize_beliefs` | #19 |'),
     'w15': ('beta-sdk-surface.md', '| `mitigate_operator`, `operator_action`, `annotate_operator` | 3 | → `adjust_relationship` for strength, `update_knowledge` for annotation. `operator_action(**kwargs)` **accepted and silently ignored** `credibility` — a bug that #4282 rendered moot by DELETING the method (with `mitigate_operator`/`annotate_operator` surviving as the writes, neither of which takes `credibility` through a `**kwargs` funnel). |'),
     'w17_ulid': ('beta-sdk-surface.md', '| `ulid` | 1 | A ULID generator. Not a memory operation. |'),
     'w1_batch': ('beta-sdk-surface.md', '| `batch_create_points` | 1 | → `write_knowledge_batch`. |'),
     'w1_coup': ('canonical-sdk-methods.md', '| `create_or_update_point` → `create_point` |'),
     'w2': ('canonical-sdk-methods.md', '| W2 | `write_knowledge_batch` | #13 |'),
-    'w2_rename': ('canonical-sdk-methods.md', '> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (40 methods), not this document.**'),
+    'w2_rename': ('canonical-sdk-methods.md', '> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (42 methods), not this document.**'),
     'w3': ('canonical-sdk-methods.md', '| W3 | `register_source` | #11 |'),
     'w3_cut': ('beta-sdk-surface.md', '| `complete_source` | 1 | **Cut.** Its entire body populates `contentHash`, `version`, `externalId` — fields `register_source` already writes — and it has **zero callers in the repo**. |'),
     'w4': ('beta-sdk-surface.md', '| `ingest_corpus`, `index_file`, `session_index_health` | 3 | → `index_sources_from_directory`. |'),
@@ -274,19 +274,19 @@ CITATION_REGION_LITERAL: dict[str, str] = {
     'w10': '| `file_human_approval` | 1 | → `record_decision`. |',
     'w10_file_decision': '| `file_decision` | → rows 20/21 **`write_question`** + **`record_decision`**. It was filing a *question* and calling it a decision. |',
     'w11': '| `update_point`, `update_entity` | 2 | → `update_knowledge`. |',
-    'w11_canon': '| W11 | `revise_knowledge` | #17 | `update_knowledge`, `update`, `update_point`, `supersede_knowledge`, `supersede_point`, `invalidate_point`, `retract_point`, `promote_point`, `set_point_baseline` | keep, collapse — **the widest group; see Open items**. `update_entity` and `supersede` were retired on 2026-11-16 (#11609 Phase 2) into `update_knowledge` and `supersede_knowledge`; `quarantine_batch` left in `#12901` wave 1 |',
+    'w11_canon': '| W11 | `revise_knowledge` | #17 | `update_knowledge`, `update`, `update_point`, `supersede_knowledge`, `supersede_point`, `invalidate_point`, `retract_point`, `promote_point`, `set_point_baseline`, `bulk_retract_knowledge` | keep, collapse — **the widest group; see Open items**. `update_entity` and `supersede` were retired on 2026-11-16 (#11609 Phase 2) into `update_knowledge` and `supersede_knowledge`; `quarantine_batch` left in `#12901` wave 1 |',
     'w11_lifecycle': "| `promote_point`, `set_point_baseline`, `list_drafts`, `quarantine_batch` | 4 | Lifecycle and confidence **state** — a **field on `update_knowledge`** (promote, baseline, quarantine), selected by a **filter on `list_knowledge(kind=…, status=…)`** (drafts). No separate verb. `promote_point` also promotes its incident operators and carries the approval gate, so it is not `update_point(status='live')`. |",
     'w11_retract': "| `retract_point`, `invalidate_point` | 2 | → fields on `update_knowledge`. **Zep's shape:** retraction is `invalid_at`/`expired_at` on the existing update, not a separate verb. |",
     'w11_supersede': '| `supersede`, `supersede_point` | 2 | → `supersede_knowledge`. They also **disagree** — `supersede_point` carries a `valid_from` the other silently drops. |',
     'w12': '| `delete_point`, `delete_point_wrapped` | 2 | → `delete_knowledge`. |',
-    'w12_canon': '| W12 | `delete_knowledge` | #18 | `delete_knowledge`, `delete`, `delete_point`, `delete_entity`, `delete_point_wrapped` | keep, collapse |',
+    'w12_canon': '| W12 | `delete_knowledge` | #18 | `delete_knowledge`, `delete`, `delete_point`, `delete_entity`, `delete_point_wrapped`, `bulk_delete_knowledge` | keep, collapse |',
     'w13_canon': '| W13 | `stabilize_beliefs` | #19 | `dream`, `compute_confidence`, `compute_reputation`, `refresh_confidence` | keep — **`compute_confidence` mislabelled read**; `refresh_confidence` is the approved row-26 name for the recompute and delegates to it (#11609 P3) |',
     'w15': '| `mitigate_operator`, `operator_action`, `annotate_operator` | 3 | → `adjust_relationship` for strength, `update_knowledge` for annotation. `operator_action(**kwargs)` **accepted and silently ignored** `credibility` — a bug that #4282 rendered moot by DELETING the method (with `mitigate_operator`/`annotate_operator` surviving as the writes, neither of which takes `credibility` through a `**kwargs` funnel). |',
     'w17_ulid': '| `ulid` | 1 | A ULID generator. Not a memory operation. |',
     'w1_batch': '| `batch_create_points` | 1 | → `write_knowledge_batch`. |',
     'w1_coup': '| `create_or_update_point` → `create_point` | `dedup` — a `**props` key popped with default **`False`** (not a declared parameter) | single-statement delegate |',
     'w2': '| W2 | `write_knowledge_batch` | #13 | `ingest`, `write_knowledge_batch` | keep — **SDK-only name.** The batch call: one bundle writes points + entities + sources + connections atomically, with local `ref` labels so connections can address nodes created in the same call. #11609 P3 landed `write_knowledge_batch` as the approved spelling of this capability (it delegates to `ingest`, so there is one implementation). Not to be called `ingest_bundle` (jargon) or `write_graph` (collides with `graph_overview` and the graph admin namespace) |',
-    'w2_rename': '> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (40 methods), not this document.**\n> Where the two disagree, that doc governs. They really do disagree: this sketch says\n> `write_knowledge` and `stabilize_beliefs` where the current target says\n> `write_knowledge_batch` and `refresh_confidence`. Note also that this file\'s second table\n> ("What we have that competitors do not") reuses the R/W/N labels for *different* groups —\n> cross-reference by method name, never by label.',
+    'w2_rename': '> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (42 methods), not this document.**\n> Where the two disagree, that doc governs. They really do disagree: this sketch says\n> `write_knowledge` and `stabilize_beliefs` where the current target says\n> `write_knowledge_batch` and `refresh_confidence`. Note also that this file\'s second table\n> ("What we have that competitors do not") reuses the R/W/N labels for *different* groups —\n> cross-reference by method name, never by label.',
     'w3': '| W3 | `register_source` | #11 | `register_source` | keep — **not foldable**: the URL is the node identity. `create_source` was retired into this name in #4282 Phase 2 (`#11609`): same signature, same body, one surface name |',
     'w3_cut': '| `complete_source` | 1 | **Cut.** Its entire body populates `contentHash`, `version`, `externalId` — fields `register_source` already writes — and it has **zero callers in the repo**. |',
     'w4': '| `ingest_corpus`, `index_file`, `session_index_health` | 3 | → `index_sources_from_directory`. |',
@@ -314,6 +314,8 @@ CITATION_REGION_LITERAL: dict[str, str] = {
 # directions.
 ROW_CITE_LITERAL: dict[str, tuple[str, str]] = {
     'add_member': ('add_member', "`beta-sdk-surface.md` — “> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim. > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it. Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every *current* tool to its destination but does not name the target's replacing name.”"),
+    'bulk_delete_knowledge': ('bulk_delete_knowledge', "`beta-sdk-surface.md` — “> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim. > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it. Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every *current* tool to its destination but does not name the target's replacing name.”"),
+    'bulk_retract_knowledge': ('bulk_retract_knowledge', "`beta-sdk-surface.md` — “> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim. > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it. Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every *current* tool to its destination but does not name the target's replacing name.”"),
     'adjust_relationship': ('adjust_relationship', "`beta-sdk-surface.md` — “> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim. > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it. Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every *current* tool to its destination but does not name the target's replacing name.”"),
     'approve_merge': ('approve_merge', "`beta-sdk-surface.md` — “> **Every name here is a target, not a description of today.** Only **four** of the 40 exist in the > current SDK (`create_entity`, `get_entity`, `approve_merge`, `close`). The MCP column names the *target* tool. None of the **29** target tools exists verbatim — every registered MCP tool carries a `tortoise_` prefix — and only **6** (`create_entity`, `get_entity`, `approve_merge`, `graph_set_recording`, `manage_sources`, `choices` ← `tortoise_choices`) have a prefixed equivalent. The other **23** have neither — no target name matches a served name verbatim. > The old→new mapping is a **Phase 0.3b deliverable and does not exist yet** — do not look for it. Until it lands, the only per-tool mapping is `docs/product/bridge-table.md`, which maps every *current* tool to its destination but does not name the target's replacing name.”"),
     'check_confidence': ('check_confidence', '`beta-sdk-surface.md` — “\\| `recall_gaps`, `recall_subgraph`, `recall_state`, `recall_legs`, `calibrate_summary`, `calibration_passed` \\| ~6 \\| → `check_confidence` for the confidence view; **`recall_subgraph` is dropped, not folded** — `explore_connections` answers that question. The gaps question is flagged in "Named but not solved". \\|”'),
@@ -629,8 +631,8 @@ def test_check_mode_detects_a_drifted_copy(tmp_path: Path) -> None:
     # move is that there IS a prose count here to drift: the assertion is on the
     # current literal, so a future re-cut that forgets this anchor reds instead of
     # silently turning the mutation below into a no-op `str.replace` miss.
-    assert "39 public methods" in text
-    drifted_text = text.replace("39 public methods", "49 public methods")
+    assert "41 public methods" in text
+    drifted_text = text.replace("41 public methods", "51 public methods")
     assert drifted_text != text, "the drift mutation became a no-op string replace"
 
     drifted.write_text(drifted_text, encoding="utf-8")
@@ -656,6 +658,8 @@ TARGETS_LITERAL: dict[str, str] = {
     'add_member': 'add_member',
     'adjust_relationship': 'adjust_relationship',
     'approve_merge': 'approve_merge',
+    'bulk_delete_knowledge': 'bulk_delete_knowledge',
+    'bulk_retract_knowledge': 'bulk_retract_knowledge',
     'check_confidence': 'check_confidence',
     'check_connection': 'check_connection',
     'close': 'close',
@@ -700,6 +704,8 @@ AXES_LITERAL: dict[str, tuple[str, str, str, str]] = {
     'add_member': ('stable', 'public', 'derived', 'retain'),
     'adjust_relationship': ('stable', 'public', 'derived', 'retain'),
     'approve_merge': ('stable', 'public', 'stated', 'retain'),
+    'bulk_delete_knowledge': ('stable', 'public', 'derived', 'retain'),
+    'bulk_retract_knowledge': ('stable', 'public', 'derived', 'retain'),
     'check_confidence': ('stable', 'public', 'stated', 'retain'),
     'check_connection': ('stable', 'public', 'derived', 'retain'),
     'close': ('stable', 'public', 'stated', 'retain'),
@@ -947,11 +953,11 @@ def test_structural_counts_and_the_summary_sentence_are_read() -> None:
     # halves collapse — 42 distinct destinations = 0 no-`def` + 39 existing + 3 other
     # becomes 39 = 0 + 39 + 0. The three pinned parts are NOT dropped: each is pinned
     # at its new value, and the arithmetic invariant below still binds them.
-    assert (distinct, no_def, exists, non_target) == (39, 0, 39, 0), (
+    assert (distinct, no_def, exists, non_target) == (41, 0, 41, 0), (
         "the destination summary moved: "
         f"{distinct} destinations = {no_def} no-def + {exists} existing + {non_target} other"
     )
-    assert "**32 groups** over **105** named members" in doc, (
+    assert "**32 groups** over **107** named members" in doc, (
         "the structural note's canonical-group counts are gone"
     )
     # The reconciliation sentence is the guard against the note claiming that every
@@ -965,7 +971,7 @@ def test_structural_counts_and_the_summary_sentence_are_read() -> None:
         doc, _re.S)
     assert m, "the structural note no longer reconciles its members to the live surface"
     total, live, departed = (int(g) for g in m.groups())
-    assert (total, live + departed) == (105, 105), (
+    assert (total, live + departed) == (107, 107), (
         f"the structural note's partition no longer reconciles: {total} named members, "
         f"{live} live + {departed} departed = {live + departed}"
     )
@@ -1063,7 +1069,7 @@ def test_part_a_covers_exactly_the_public_surface() -> None:
     # next line is what makes it more than self-agreement: `public_methods_independently()`
     # walks `tortoise/sdk.py` here, so a generator that drops or invents a row fails even
     # though `--check` would agree with its own wrong answer.
-    assert len(rows) == 39, f"Part A has {len(rows)} rows, expected the 39-method surface"
+    assert len(rows) == 41, f"Part A has {len(rows)} rows, expected the 41-method surface"
     assert len(set(names)) == len(names), (
         "Part A lists a method twice — `--check` cannot see a duplicated row because the "
         "duplicate is in the constant too"
@@ -1117,8 +1123,8 @@ def test_no_committed_line_number_citation_exists() -> None:
 def test_every_target_is_on_the_approved_surface() -> None:
     """The Target column names a target method, or is empty (no destination)."""
     approved = set(targets_independently())
-    assert len(approved) == 40, (
-        f"parsed {len(approved)} target names from beta-sdk-surface.md, expected 40"
+    assert len(approved) == 42, (
+        f"parsed {len(approved)} target names from beta-sdk-surface.md, expected 42"
     )
     bad = sorted({r["target"] for r in part_a_rows()} - (approved | {""}))
     assert not bad, f"Part A names destinations that are not on the approved surface: {bad}"
@@ -1432,11 +1438,11 @@ def test_prose_counts_are_the_literals_the_doc_claims() -> None:
     # so an edit that changes any of them still reds here. The class this file exists
     # for — a prose count that drifts from the artifact — is unchanged.
     for pattern in (
-        r"(?<![\d])39 public methods",
-        r"(?<![\d])40 target methods",
+        r"(?<![\d])41 public methods",
+        r"(?<![\d])42 target methods",
 
-        r"(?<![\d])0 of the 39 are renames",
-        r"\*\*39\*\* are already targets \(unchanged\)",
+        r"(?<![\d])0 of the 41 are renames",
+        r"\*\*41\*\* are already targets \(unchanged\)",
         r"\*\*0\*\* are discarded with a rationale \(lifecycle `removed` · "
         r"visibility `internal` · delete `delete`\)",
         r"\*\*0\*\* are live but \*\*unlisted\*\* \(visibility `unlisted` — NOT deleted\)",
@@ -1444,7 +1450,7 @@ def test_prose_counts_are_the_literals_the_doc_claims() -> None:
         r"\*\*0\*\* are \*\*contested\*\* \(the docs name conflicting destinations\)",
         r"\*\*0\*\* have no destination",
 
-        r"only \*\*39\*\* of them exist on `TortoiseSDK` today",
+        r"only \*\*41\*\* of them exist on `TortoiseSDK` today",
         r"\*\*1\*\* are Phase 2 work",
     ):
         assert re.search(pattern, text), f"the headline no longer says {pattern!r}"
@@ -1465,8 +1471,8 @@ def test_the_unread_cells_and_the_row_ordinals_are_pinned() -> None:
     # #12901 FINAL batch: Part A carries one row per LIVE public method, and the surface
     # is the approved 39 — so the ordinals run 1..39. The pin is still an EQUALITY over
     # the whole list: an ordinal that skips, repeats or renumbers still reds.
-    assert ordinals == list(range(1, 40)), (
-        f"Part A's row ordinals are {ordinals[:5]}…{ordinals[-2:]}, expected 1..39"
+    assert ordinals == list(range(1, 42)), (
+        f"Part A's row ordinals are {ordinals[:5]}…{ordinals[-2:]}, expected 1..41"
     )
     c1 = text.split("### C1")[1].split("### C2")[0]
 
@@ -1493,7 +1499,7 @@ def test_the_unread_cells_and_the_row_ordinals_are_pinned() -> None:
 
     # 13 -> 16 by #11609 Phase 2: the three targets that gained a `def` are their own
     # destination, so each contributes one UNCHANGED row.
-    assert sum(1 for r in rows if r["target"] == r["name"]) == 39
+    assert sum(1 for r in rows if r["target"] == r["name"]) == 41
     # ⛔ #12901 FINAL batch: EVERY row is now an approved target, so the four
     # "this row is not a clean target" classes are all empty — the last three
     # `removed`+`delete` rows (`reconcile_sessions`, `ulid`, `org_create`) and the one
@@ -1590,7 +1596,7 @@ def test_part_b_counts_match_the_rows_they_list() -> None:
     # #12901 FINAL batch: one destination row per surviving method (39). Both the total
     # AND the induced sum below are pinned, so a row dropped from the table still reds
     # even though the total would otherwise be the only witness.
-    assert total == 39, f"Part B's total row says {total}, expected 39"
+    assert total == 41, f"Part B's total row says {total}, expected 41"
     bad = [(d, len(ms), c) for d, ms, c in rows if len(ms) != c]
     assert not bad, f"Part B counts disagree with the members listed: {bad}"
     assert sum(c for _, _, c in rows) == total, (
@@ -1626,7 +1632,7 @@ def test_basis_split_is_the_literal() -> None:
     # halves are pinned by NAME, and the `unbacked`/`contested` classes are pinned as
     # empty (in `test_the_axes_are_pinned`), so forcing every row to one basis reds.
     assert by_basis("derived") == {
-        "add_member", "adjust_relationship", "check_connection", "create_key",
+        "add_member", "adjust_relationship", "bulk_delete_knowledge", "bulk_retract_knowledge", "check_connection", "create_key",
         "create_memory_graph", "delete_knowledge", "delete_memory_graph",
         "index_sources_from_directory", "ingest_knowledge", "link_entities", "list_keys", "list_members",
         "manage_source_trust", "mine_knowledge_from_directory",
@@ -2492,7 +2498,7 @@ def test_section_prose_paragraphs_are_read() -> None:
         "into `tortoise/sdk.py` — or was merely behind a main that did — red on correct "
         "content (5 PRs). An offset is derived only where a diagnostic needs one, never "
         "written down. The method set and the `def` count are **read from the AST at "
-        "build time**, so they cannot drift from the code they describe. The 40 target "
+        "build time**, so they cannot drift from the code they describe. The 42 target "
         "names are **parsed out of "
         "`docs/product/beta-sdk-surface.md`** (owner-approved 2026-09-21), and the "
         "R/W/N group partition out of `docs/product/canonical-sdk-methods.md`; every "
@@ -2621,9 +2627,9 @@ def test_legend_structural_prose_and_reproduce_block_are_read() -> None:
     # now states the split (39 live + 66 departed); `test_structural_counts_and_the_
     # summary_sentence_are_read` pins the three numbers, and this asserts the wording is
     # present at all, so the reconciliation cannot be removed from the notes.
-    assert "partitions the surface into **32 groups** over **105** named members" in doc
-    assert "**39** of them are live methods today and **66** are recorded departures" in doc
-    assert "Total: 105 = 39 live + 66 departed, over the 39-method surface" in doc
+    assert "partitions the surface into **32 groups** over **107** named members" in doc
+    assert "**41** of them are live methods today and **66** are recorded departures" in doc
+    assert "Total: 107 = 41 live + 66 departed, over the 41-method surface" in doc
 
 
 def test_table_header_rows_are_read() -> None:

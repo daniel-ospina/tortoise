@@ -1,22 +1,23 @@
 """The APPROVED public SDK surface — the owner's target, and nothing else (#4282 1.1).
 
-This module declares the **40 approved SDK methods**, transcribed verbatim from
-`docs/product/beta-sdk-surface.md` rows 1-40 (approved 2026-09-21 by `daniel-ospina`;
-approval record in `docs/product/canonical-mcp-tools.md`, PR 4120). It is
-**hand-maintained on purpose**: the approved surface is an owner ruling, and a ruling is not
-derivable from code.
+This module declares the **42 approved SDK methods**, transcribed verbatim from
+`docs/product/beta-sdk-surface.md` rows 1-42 (approved 2026-09-21 by `daniel-ospina`;
+approval record in `docs/product/canonical-mcp-tools.md`, PR 4120; amended 2026-12-22
+for #16915 adding SDK-only rows 41-42 `bulk_delete_knowledge` and
+`bulk_retract_knowledge`). It is **hand-maintained on purpose**: the approved surface is
+an owner ruling, and a ruling is not derivable from code.
 
 WHAT IS NOT IN HERE, AND WHY THAT IS THE POINT
-    **39** public methods are live on `TortoiseSDK` today and 40 are approved, and every one
-    of the approved METHOD rows now resolves — **39 of 39**, with the row-1 `Tortoise(...)`
-    as the 40th (it is not a method: it names the `TortoiseSDK` class, which the package now
+    **41** public methods are live on `TortoiseSDK` today and 42 are approved, and every one
+    of the approved METHOD rows now resolves — **41 of 41**, with the row-1 `Tortoise(...)`
+    as the 42nd (it is not a method: it names the `TortoiseSDK` class, which the package now
     exposes lazily). So the implement set is **EMPTY**, and so is the other direction:
     **0 of the live methods are off the approved surface**, because #12901's FINAL batch
     privatised the last 66 in one pass. The set Phase 2 IMPLEMENTS is now **0 methods** —
     #11609 P3 built all eleven that were missing, so every approved name has an
     implementation. The two numbers reconcile with the live count and nothing
-    else: 0 off-surface + 39 approved-and-live = 39 live, and 39 method rows + the
-    `Tortoise(...)` entry point = the 40 approved. These
+    else: 0 off-surface + 41 approved-and-live = 41 live, and 41 method rows + the
+    `Tortoise(...)` entry point = the 42 approved. These
     numbers are MEASURED at this merge (`uv run python tools/sdk_surface_declaration.py
     show`), because five landed waves moved them: **#12901 wave 1** retired five off-surface
     methods that no production code called (live 125 -> 120); #11609's **READ/QUERY** family
@@ -92,8 +93,8 @@ THE GATE
 # sorting it (RUF022) would rewrite the transcription the gate compares against.
 # The set is reconciled by `tools/sdk_surface_declaration.py`, never by `import *`.
 
-#: The approved SDK surface — `docs/product/beta-sdk-surface.md` rows 1-40, in that order.
-#: 40 names. The gate refuses any disagreement with that document, in either direction.
+#: The approved SDK surface — `docs/product/beta-sdk-surface.md` rows 1-42, in that order.
+#: 42 names. The gate refuses any disagreement with that document, in either direction.
 __all__ = (
     "Tortoise",
     "close",
@@ -135,4 +136,6 @@ __all__ = (
     "list_members",
     "remove_member",
     "check_connection",
+    "bulk_delete_knowledge",
+    "bulk_retract_knowledge",
 )

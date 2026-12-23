@@ -23,14 +23,14 @@ related:
 **Read this for coverage, not for names.** This document is two things: an **inventory of the
 method surface as it was partitioned**, placed in exactly one group, duplicates collapsed and gaps
 named; and, alongside that, an **earlier target sketch** (32 groups over the 124 members live when
-it was written; the live surface is **39 today** — see *The count*, and the `#12901` FINAL batch
+it was written; the live surface is **41 today** — see *The count*, and the `#12901` FINAL batch
 section below). ⛔ **The groups answer a HISTORICAL question — they partition the surface as it
 stood before the retirement waves** — and every name that has left is accounted for in a
 *Removed from the surface* section below rather than in a group: the 26 names that left on
 2026-10-27, the sixteen control-plane members `#12901` wave 2 closed, and the 66 the FINAL batch
 privatised on 2026-11-18.
 
-> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (40 methods), not this document.**
+> ⛔ **The SDK target is `docs/product/beta-sdk-surface.md` (42 methods), not this document.**
 > Where the two disagree, that doc governs. They really do disagree: this sketch says
 > `write_knowledge` and `stabilize_beliefs` where the current target says
 > `write_knowledge_batch` and `refresh_confidence`. Note also that this file's second table
@@ -48,8 +48,12 @@ owner-approved `docs/product/canonical-mcp-tools.md`.
 
 | | |
 |---|---|
-| Public methods on `TortoiseSDK` (parsed by `ast`, no leading underscore) | **39** |
-| Rows in `config/surface-manifest.yml` (`counts.sdk_public_methods`) | **39** |
+| Public methods on `TortoiseSDK` (parsed by `ast`, no leading underscore) | **41** |
+| Rows in `config/surface-manifest.yml` (`counts.sdk_public_methods`) | **41** |
+
+*2026-12-22 amendment (#16915):* owner approved adding `bulk_delete_knowledge` and
+`bulk_retract_knowledge` to the **public SDK only** (not MCP), moving live public
+methods `39 → 41` and the approved target `40 → 42` (`Tortoise(...)` + 41 methods).
 
 The two agree exactly. The count moved 150 → 149 in #4282 phase 2.3, then 149 → 147 on
 2026-10-25 (the plan-quota counter `graph_count` went internal as `_graph_count`; the
@@ -343,8 +347,8 @@ Three rules, each of which caught a real error in this document.
 | W8 | `manage_source_trust` | #14 | `manage_source_trust`, `get_source_reliability` | keep — **`get_source_reliability` writes**. `assess_source` and `set_source_tier` were retired into `manage_source_trust` in #4282 Phase 2 (`#11609`), which dispatches on the argument (`score=` vs `tier=`) |
 | W9 | `link_entities` | #15 | `link_entities`, `create_edge`, `create_derivation`, `link_source_to_entity`, `create_operator`, `create_direct_edge` | keep, collapse — **one call, dispatching internally on `kind=`**: epistemic relations build a reified operator node, structural ones a bare edge. The caller never sees the split |
 | W10 | `record_decision` | #16 | `write_question`, `record_decision` | keep, collapse — `file_decision` and `file_human_approval` were retired on 2026-11-16 (#11609 Phase 2) into the two rows they now name |
-| W11 | `revise_knowledge` | #17 | `update_knowledge`, `update`, `update_point`, `supersede_knowledge`, `supersede_point`, `invalidate_point`, `retract_point`, `promote_point`, `set_point_baseline` | keep, collapse — **the widest group; see Open items**. `update_entity` and `supersede` were retired on 2026-11-16 (#11609 Phase 2) into `update_knowledge` and `supersede_knowledge`; `quarantine_batch` left in `#12901` wave 1 |
-| W12 | `delete_knowledge` | #18 | `delete_knowledge`, `delete`, `delete_point`, `delete_entity`, `delete_point_wrapped` | keep, collapse |
+| W11 | `revise_knowledge` | #17 | `update_knowledge`, `update`, `update_point`, `supersede_knowledge`, `supersede_point`, `invalidate_point`, `retract_point`, `promote_point`, `set_point_baseline`, `bulk_retract_knowledge` | keep, collapse — **the widest group; see Open items**. `update_entity` and `supersede` were retired on 2026-11-16 (#11609 Phase 2) into `update_knowledge` and `supersede_knowledge`; `quarantine_batch` left in `#12901` wave 1 |
+| W12 | `delete_knowledge` | #18 | `delete_knowledge`, `delete`, `delete_point`, `delete_entity`, `delete_point_wrapped`, `bulk_delete_knowledge` | keep, collapse |
 | W13 | `stabilize_beliefs` | #19 | `dream`, `compute_confidence`, `compute_reputation`, `refresh_confidence` | keep — **`compute_confidence` mislabelled read**; `refresh_confidence` is the approved row-26 name for the recompute and delegates to it (#11609 P3) |
 | W14 | `approve_merge` | #20 | `approve_merge` | keep |
 | W15 | `adjust_relationship` | #21 | `mitigate_operator`, `annotate_operator`, `adjust_relationship` | keep, collapse — the approved row-25 name landed in #11609 P3 and delegates to `annotate_operator` for the graded terms, so a partial adjust reads the current annotation instead of resetting it |

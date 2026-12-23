@@ -115,8 +115,9 @@ def sdk(monkeypatch):
 
 
 def test_the_four_merges_are_rows_of_the_approved_40_and_the_declaration_is_unchanged():
-    assert len(DECLARATION) == 40, (
-        "the approved declaration is 40 names; a merge must not change it")
+    # 40 -> 42 on 2026-12-22: owner ruling (#16915) added SDK-only rows 41-42.
+    assert len(DECLARATION) == 42, (
+        "the approved declaration is 42 names; a merge must not change it")
     for name in MERGES:
         assert name in DECLARATION, f"{name} must already be approved"
     for name in MERGES:

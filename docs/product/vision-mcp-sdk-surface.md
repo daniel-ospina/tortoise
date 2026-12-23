@@ -27,7 +27,7 @@ POINT and DIARY arms on `create_entity` and retired `tortoise_create_point` /
 their containers already had and its DELETE pair into the kept delete entry, and #11609 lane P7
 registered the four approved target names that had no entry and retired five doors forward into
 them), and
-the SDK **39 methods** (26 surplus names deleted by
+the SDK **41 methods** (26 surplus names deleted by
 `#4282`, five more retired by `#12901` wave 1, fourteen READ/QUERY re-privatised plus four
 WRITE/MUTATE and seven SOURCES/MINE/SESSION doors retired into containers by `#11609`, sixteen
 control-plane doors closed by `#12901` wave 2 — each body kept, privately — then eleven
@@ -59,14 +59,14 @@ account — the builder pays; an end-customer never has an organisation account 
 |---|---|
 | **`docs/product/canonical-mcp-tools.md`** | **The approved MCP list — 23 tools**, 9 READ / 14 WRITE. Merged as `8375c7921`. This is the **naming authority** for the SDK. |
 
-| **`docs/product/beta-sdk-surface.md`** | **The recommended SDK surface — 40 methods** over 39 (the 150 it was written against, minus the 26 surplus names `#4282` deleted, plus the one `#10015` added, minus the 5 `#12901` wave 1 retired, minus the fourteen `#11609` READ/QUERY re-privatised plus its four WRITE/MUTATE retired, plus the three approved ones that lane delivered, minus the seven SOURCES/MINE/SESSION doors it retired plus the six it landed, minus the sixteen control-plane doors `#12901` wave 2 closed, plus the eleven `#11609` P3 delivered, and finally minus the 66 off-surface methods `#12901`'s final batch privatised), from the builder's and the agent's actual work. Includes the discarded-name ledger and the rationale for each. |
-| `docs/product/canonical-sdk-methods.md` | The full inventory of all 39 with descriptions (150 before `#4282` deleted the surplus set, 125 at `#12901`'s base, 120 after wave 1, 112 after `#11609` family A's READ/QUERY, 111 after its Phase 2, 110 after its SOURCES/MINE/SESSION batch, 94 after wave 2, 105 after `#11609` P3 implemented the eleven approved names, 39 after `#12901`'s final batch privatised the off-surface set), plus an earlier 32-group sketch over 149 names. **It is an inventory and an earlier target sketch, not the target.** Where it disagrees with `beta-sdk-surface.md`, `beta-sdk-surface.md` governs. |
+| **`docs/product/beta-sdk-surface.md`** | **The recommended SDK surface — 42 methods** over 41 (the 150 it was written against, minus the 26 surplus names `#4282` deleted, plus the one `#10015` added, minus the 5 `#12901` wave 1 retired, minus the fourteen `#11609` READ/QUERY re-privatised plus its four WRITE/MUTATE retired, plus the three approved ones that lane delivered, minus the seven SOURCES/MINE/SESSION doors it retired plus the six it landed, minus the sixteen control-plane doors `#12901` wave 2 closed, plus the eleven `#11609` P3 delivered, and finally minus the 66 off-surface methods `#12901`'s final batch privatised), from the builder's and the agent's actual work. Includes the discarded-name ledger and the rationale for each. |
+| `docs/product/canonical-sdk-methods.md` | The full inventory of all 41 with descriptions (150 before `#4282` deleted the surplus set, 125 at `#12901`'s base, 120 after wave 1, 112 after `#11609` family A's READ/QUERY, 111 after its Phase 2, 110 after its SOURCES/MINE/SESSION batch, 94 after wave 2, 105 after `#11609` P3 implemented the eleven approved names, 39 after `#12901`'s final batch privatised the off-surface set), plus an earlier 32-group sketch over 149 names. **It is an inventory and an earlier target sketch, not the target.** Where it disagrees with `beta-sdk-surface.md`, `beta-sdk-surface.md` governs. |
 
 **These documents are the vision.** This file is the bridge from them to implementation.
 
 **Which target governs, stated once so no lane has to guess:** `canonical-mcp-tools.md` is the
 authority for **MCP names** (23, owner-approved and merged), and **`beta-sdk-surface.md` is the
-authority for the SDK target (40)**. `canonical-sdk-methods.md` is the *inventory of what exists
+authority for the SDK target (42)**. `canonical-sdk-methods.md` is the *inventory of what exists
 today* plus an earlier 32-group target sketch; its names are superseded wherever the two disagree
 — e.g. it says `write_knowledge` and `stabilize_beliefs` where the current target says
 `write_knowledge_batch` and `refresh_confidence`. Read it for coverage, not for names.
@@ -248,7 +248,7 @@ not complements.
 ## The reconciliation — SDK 150 → 40
 
 The starting figure in this heading is **historical**, the same way the MCP heading's is: the public
-SDK surface measured **150** when this heading was written — it now measures **39**: `#4282` deleted
+SDK surface measured **150** when this heading was written — it now measures **41**: `#4282` deleted
 
 26 surplus names (150 -> 124), `#10015` added `get_organisation_account` (124 -> 125), `#12901` wave 1
 retired the first five off-surface methods with no production caller (125 -> 120), then `#11609`
@@ -346,7 +346,7 @@ handler twice.
 | **0.2** | **Name the target.** A short note in both canonical docs stating that **every name is a target, not a description of today.** | The review found the MCP column reads as present tense. A developer following it today calls tools that do not exist. |
 | **0.3** | **The MCP rename table.** old name → new name, per tool. | **Only 6 of the 28 is live at all** — every registered MCP tool carries a `tortoise_` prefix, so no target name matches a served name verbatim; exactly 6 (create_entity, get_entity, approve_merge, graph_set_recording, manage_sources, `choices` ← `tortoise_choices`) have a `tortoise_`-prefixed equivalent, and the other 22 have neither. Without this, implementation silently renames the whole MCP surface with no migration note. |
 | **0.3b** | **The SDK rename table.** old name → new name, per method — the SDK pair to 0.3. This exists because 0.3 is the *MCP* table; the SDK half would otherwise have had no owner. `beta-sdk-surface.md` and the SDK reconciliation above both delegate their per-name check here. | 0.1 |
-| **0.4** | **`__all__` in `tortoise/__init__.py`.** | The root cause of the 149-method surface of the day (150 when the row was written; 39 today — `tools/surface-guard.py` is the live count). The public surface is declared by *convention*; every design test presupposes a declaration. Without this the surface drifts back. |
+| **0.4** | **`__all__` in `tortoise/__init__.py`.** | The root cause of the 149-method surface of the day (150 when the row was written; 41 today — `tools/surface-guard.py` is the live count). The public surface is declared by *convention*; every design test presupposes a declaration. Without this the surface drifts back. |
 
 ### Phase 1 — the declaration and the gate
 

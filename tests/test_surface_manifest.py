@@ -697,7 +697,7 @@ def test_the_owner_facing_docs_present_tense_counts_are_the_derived_ones():
         "the __all__ row's 'today' count": (
             r"(\d+) today — `tools/surface-guard\.py` is the live count"
         ),
-        "the beta-sdk-surface row's 'over N'": r"40 methods\*\* over (\d+)",
+        "the beta-sdk-surface row's 'over N'": r"42 methods\*\* over (\d+)",
         "the canonical-sdk-methods row's inventory": r"inventory of all (\d+)",
     }
     for phrasing, pattern in sdk_phrasings.items():
@@ -5852,7 +5852,8 @@ def test_the_live_surface_is_the_baseline_the_guard_froze():
     # approved row is the `Tortoise(...)` entry point, a class and not a method). This is the
     # pin moving the OTHER way for once — 39 is the target-side number, and both instruments
     # (the live class and the manifest's derived `sdk_public_methods`) read it.
-    assert live["sdk"] == manifest["counts"]["sdk_public_methods"] == 39
+    # 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
+    assert live["sdk"] == manifest["counts"]["sdk_public_methods"] == 41
 
 
 def test_the_sdk_count_the_sequencing_list_types_is_the_measured_one():

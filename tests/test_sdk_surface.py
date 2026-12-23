@@ -103,7 +103,8 @@ DOC = ROOT / "docs" / "product" / "sdk-surface-declaration.md"
 # move and `high_water_counts.sdk_public_methods` follows the live count DOWN to 39 in the
 # same PR. MEASURED here with `tools/sdk_surface.py --check` and
 # `tools/sdk_surface_declaration.py show` (`live on TortoiseSDK 39`), not carried over.
-DECLARED_COUNT = 39
+# 39 -> 41 on 2026-12-22: owner ruling (#16915) added SDK-only bulk_delete_knowledge / bulk_retract_knowledge.
+DECLARED_COUNT = 41
 
 
 def _declaration() -> dict:

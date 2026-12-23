@@ -364,12 +364,12 @@ number here would red this gate on a comment insertion.
 | "the surface is the module's names" | `tests/test_surface_resolution.py` resolves `getattr(TortoiseSDK, entry.sdk_method)` — the **class body** is the surface production consumes. |
 
 **What #10034 added, and why it is a second artifact — with the boundary drawn honestly.** The
-approved **TARGET** is declared in `tortoise/__all__.py` — the owner's 40 methods, transcribed
+approved **TARGET** is declared in `tortoise/__all__.py` — the owner's 42 methods, transcribed
 from `beta-sdk-surface.md` — and held by `tools/sdk_surface_declaration.py`. This file and that
 module answer different questions and neither can be cut from the other: this one declares *what
-exists* (derived from the code, {len(frozen)}), that one declares *what is approved* (typed, 40).
+exists* (derived from the code, {len(frozen)}), that one declares *what is approved* (typed, 42).
 
-The declaration is **the 40 and nothing else** (#10044). An earlier draft also carried the
+The declaration is **the 42 and nothing else** (#10044). An earlier draft also carried the
 live-method inventory beside it, as an `OFF_SURFACE` backlog plus an `APPROVED_PENDING` gap
 list; that made the declaration describe every method twice over, and it blessed the whole
 off-surface backlog instead of reporting it — "there is a method I never approved" and "the

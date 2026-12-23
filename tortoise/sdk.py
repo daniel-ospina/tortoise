@@ -40,12 +40,12 @@ import os
 import re
 import stat
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from time import monotonic as _monotonic
 from typing import Any, ClassVar
 
-from . import derived_embedding
+from . import bulk_ops, derived_embedding
 from .domain_loader import known_kinds, register_kind
 # #9572: the "nothing was named" predicate for the identity doors, ONE home
 # shared with the hosted REST/commit doors and the eval lane (stdlib-only leaf,
@@ -31612,6 +31612,105 @@ class TortoiseSDK:
         unconfirmed destruction) — a merge must not soften a guarantee.
         """
         return self._delete(id)
+
+    def bulk_delete_knowledge(
+        self,
+        selector: bulk_ops.BulkDeleteSelector | Mapping[str, Any] | None = None,
+        *,
+        dry_run: bool,
+        ids: Sequence[str] | None = None,
+        source_url: str | None = None,
+        url_prefix: str | None = None,
+        batch_id: str | None = None,
+        tag: str | None = None,
+        chunk_size: int = bulk_ops.BULK_DELETE_CHUNK_SIZE,
+        maintenance: Callable[[], Any] | None = None,
+    ) -> dict[str, Any]:
+        """Delete many nodes selected by filters — **SDK-only** (not on MCP).
+
+        Owner ruling (2026-12-22, #16915): bulk deletion is exposed on the public
+        Python SDK and intentionally omitted from the MCP tool surface. Agents
+        that need bulk deletion should consult the SDK docs.
+
+        Pass either ``selector`` (a :class:`BulkDeleteSelector` or mapping) or
+        individual filter keywords (``ids``, ``source_url``, ``url_prefix``,
+        ``batch_id``, ``tag``) — never both. All supplied filters are ANDed and
+        at least one is required.
+
+        ``dry_run`` is a **required** keyword-only argument: pass ``dry_run=True``
+        first to inspect the exact blast radius, then ``dry_run=False`` to delete
+        in chunks of ``chunk_size`` (default 100) through ``delete_knowledge``
+        with one trailing changed-scope confidence refresh.
+
+        Source deletes are node-exact and do **not** cascade to extracted Points;
+        select those Points explicitly with ``ids``, ``tag``, or ``batch_id``.
+        """
+        filters = {
+            "ids": ids,
+            "source_url": source_url,
+            "url_prefix": url_prefix,
+            "batch_id": batch_id,
+            "tag": tag,
+        }
+        provided = {k: v for k, v in filters.items() if v is not None}
+        if selector is not None and provided:
+            raise ValueError(
+                "bulk_delete_knowledge: pass either selector or individual "
+                "filter keywords, not both"
+            )
+        payload: bulk_ops.BulkDeleteSelector | Mapping[str, Any] = (
+            selector if selector is not None else provided
+        )
+        return bulk_ops.bulk_delete(
+            self,
+            payload,
+            dry_run=dry_run,
+            chunk_size=chunk_size,
+            maintenance=maintenance,
+        )
+
+    def bulk_retract_knowledge(
+        self,
+        ids: Sequence[str],
+        *,
+        corrected_by: str | Mapping[str, str] | Callable[[str], str | None] | None = None,
+        valid_to: str | None = None,
+        valid_to_precision: str | None = None,
+        reason: str | None = None,
+        dry_run: bool = False,
+        maintenance: Callable[[], Any] | None = None,
+    ) -> dict[str, Any]:
+        """Retract or invalidate up to 1,000 claims — **SDK-only** (not on MCP).
+
+        Owner ruling (2026-12-22, #16915): bulk retraction/invalidation is
+        exposed on the public Python SDK and intentionally omitted from the MCP
+        tool surface. Agents that need bulk retraction should consult the SDK
+        docs.
+
+        Up to 1,000 distinct Point IDs are processed per call:
+
+        * ``corrected_by=None`` retracts each Point (terminal
+          ``status="retracted"`` tombstone; history preserved).
+        * ``corrected_by`` supplied (one ID for all, a ``{point_id: corrector_id}``
+          mapping, or a callable) invalidates each Point (``outdated=true`` plus
+          a ``CORRECTS`` edge).
+
+        Returns per-ID status rows in request order without aborting valid IDs on
+        unknown, terminal, operator, or refused entries. Supports ``dry_run=True``
+        to preview classifications without writing, and runs one trailing
+        changed-scope confidence refresh after a write that acted on at least one
+        Point.
+        """
+        return bulk_ops.bulk_retract(
+            self,
+            ids,
+            corrected_by=corrected_by,
+            valid_to=valid_to,
+            valid_to_precision=valid_to_precision,
+            reason=reason,
+            dry_run=dry_run,
+            maintenance=maintenance,
+        )
 
     @_serialized_reading_event_write
     @_declares_apply_first_write_lane("update_point")

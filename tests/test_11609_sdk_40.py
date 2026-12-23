@@ -106,7 +106,8 @@ class _Reg:
 def test_every_one_of_the_forty_declared_names_resolves():
     import tortoise
 
-    assert len(DECLARATION) == 40, "the approved list was re-cut; that is an owner decision"
+    # 40 -> 42 on 2026-12-22: owner ruling (#16915) added SDK-only rows 41-42.
+    assert len(DECLARATION) == 42, "the approved list was re-cut; that is an owner decision"
     unresolved = [
         name for name in DECLARATION
         if not (callable(getattr(tortoise, name, None)) if name == ENTRY_POINT
@@ -683,7 +684,7 @@ def test_the_checker_compares_declared_names_that_resolve_and_reports_40():
         live = module.live_surface()
 
         # The COMPLIANCE axis: declared names that resolve.
-        assert live["sdk_declared"] == 40, "the SDK leg must count DECLARED names that resolve"
+        assert live["sdk_declared"] == 42, "the SDK leg must count DECLARED names that resolve"
         assert live["sdk_unresolved"] == []
         # ⛔ The shared instrument's meaning is UNCHANGED — `sdk` is still the
         # public-method count, because `tests/test_surface_manifest.py` pins it against
@@ -707,15 +708,15 @@ def test_the_checker_compares_declared_names_that_resolve_and_reports_40():
         rows = [(int(m.group(1)), m.group(2))
                 for m in map(_APPROVED_ROW.match, beta_rows) if m]
         rows.sort()
-        assert len(rows) == 40, (
-            "the approved surface table must carry 40 rows — the owner's list")
+        assert len(rows) == 42, (
+            "the approved surface table must carry 42 rows — the owner's list")
         assert rows[0] == (1, "Tortoise(...)"), (
             f"row 1 of the approved table is {rows[0]!r}, not the `Tortoise(...)` entry "
             "point — the names/methods split below is derived from the ordinal, so the "
             "entry point moving is a pin move, not a count to adjust")
         method_rows = [name for ordinal, name in rows if ordinal != 1]
-        assert len(method_rows) == 39, (
-            f"the approved table carries {len(method_rows)} method rows, not 39 — the "
+        assert len(method_rows) == 41, (
+            f"the approved table carries {len(method_rows)} method rows, not 41 — the "
             "names/methods split this assertion rests on has moved")
         assert live["sdk_public_methods"] == len(method_rows), (
             f"`sdk_public_methods` is {live['sdk_public_methods']} and the approved table "
@@ -737,7 +738,7 @@ def test_the_sdk_leg_exits_zero():
         cwd=ROOT, capture_output=True, text=True,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "40 SDK methods" in proc.stdout
+    assert "42 SDK methods" in proc.stdout
 
 
 def test_the_default_run_still_refuses_while_the_mcp_leg_differs():

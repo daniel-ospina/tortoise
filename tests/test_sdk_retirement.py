@@ -102,8 +102,9 @@ def _target_rows() -> dict[int, str]:
         m = _TARGET_ROW.match(line)
         if m:
             out[int(m.group(1))] = m.group(2)
-    assert len(out) == 40, (
-        f"the beta doc's target table no longer parses as 40 numbered rows (got {len(out)}); "
+    # 40 -> 42 on 2026-12-22: owner ruling (#16915) added SDK-only rows 41-42.
+    assert len(out) == 42, (
+        f"the beta doc's target table no longer parses as 42 numbered rows (got {len(out)}); "
         "every retirement's approval check is derived from it, so it cannot be guessed"
     )
     return out
