@@ -3962,7 +3962,8 @@ class TortoiseEP:
     # this statement cleared), so this is not the #9068 shape: the write IS
     # journaled, after it lands.
     @_declares_apply_first_write_lane("ep.invalidate_messages")
-    def invalidate_messages(self, point_ids: list[str] | None = None) -> int:
+    def invalidate_messages(self, point_ids: list[str] | None = None, *,
+                            dressed_only: bool = False) -> int:
         """Drop graph-persisted EP message state (epic 903-C4, #1242).
 
         Warm-start seeds from the edge ``msg_alpha/beta`` (+ ``back_msg_*``)
@@ -3975,11 +3976,23 @@ class TortoiseEP:
         affect any factor). A point list drops only the edges touching those
         points (topology changes — create/delete operator/edge).
 
+        ``dressed_only=True`` restricts the match to edges that actually carry
+        a message slot, so a composite write that clears brand-new bare edges
+        pays no no-op journal record (nothing was removed, so a rebuild has
+        nothing to resurrect). Default False keeps the #5380 matched-edge
+        count unchanged.
+
         Returns the number of edges whose messages were dropped.
         """
+        _dressed = (
+            "(r.msg_alpha IS NOT NULL OR r.msg_beta IS NOT NULL "
+            "OR r.back_msg_alpha IS NOT NULL OR r.back_msg_beta IS NOT NULL)"
+        )
         if point_ids is None:
+            _where = f"WHERE {_dressed} " if dressed_only else ""
             rows = self.g.query(
                 "MATCH ()-[r:IMPL|NAND]->() "
+                f"{_where}"
                 "REMOVE r.msg_alpha, r.msg_beta, "
                 "       r.back_msg_alpha, r.back_msg_beta "
                 "RETURN count(r)"
@@ -3992,9 +4005,11 @@ class TortoiseEP:
             return count
         if not point_ids:
             return 0
+        _extra = f"AND {_dressed} " if dressed_only else ""
         rows = self.g.query(
             "MATCH (p)-[r:IMPL|NAND]-() "
             f"WHERE {epistemic_disjunction('p')} AND p.id IN $ids "
+            f"{_extra}"
             "REMOVE r.msg_alpha, r.msg_beta, "
             "       r.back_msg_alpha, r.back_msg_beta "
             "RETURN count(DISTINCT r)",
