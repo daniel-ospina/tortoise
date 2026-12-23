@@ -6240,6 +6240,20 @@ def test_batched_turn_carrier_replays_mixed_shapes_against_postgres(tenant):
               "ts": "2026-12-23T00:00:02Z"}],
             app, org_id=org, graph_id=graph, position=False)
         app.commit()
+        # Same-shape duplicate ids exercise the per-turn fallback on the real
+        # server (one multi-row upsert would fail with SQLSTATE 21000).
+        dup_id = f"{sid}_t0"
+        duplicate = [
+            {**turns[0], "id": dup_id, "content": "duplicate first"},
+            {**turns[1], "id": dup_id, "content": "duplicate last"},
+        ]
+        record_projection.replay(
+            [{"type": record_projection.TURNS_RECORD_TYPE,
+              "id": "carrier-13722-real-pg-3", "sessionId": sid,
+              "contains_session": sid, "turns": duplicate,
+              "ts": "2026-12-23T00:00:03Z"}],
+            app, org_id=org, graph_id=graph, position=False)
+        app.commit()
         with record_projection.scope_connection(app, org) as cur:
             cur.execute(
                 "SELECT node_key, content, status, created_at, cache_tier "
@@ -6252,6 +6266,7 @@ def test_batched_turn_carrier_replays_mixed_shapes_against_postgres(tenant):
                 "ORDER BY tgt_key", tenant)
             relations = cur.fetchall()
     assert [r[0] for r in rows] == [f"{sid}_t{i}" for i in range(3)], rows
+    assert rows[0][1] == "duplicate last", rows
     assert rows[1][1] == "turn 1 updated", rows
     assert rows[1][2] == "draft" and rows[1][3] is not None, rows
     assert all(r[4] == record_projection.RECORD_ONLY_TIER for r in rows), rows
