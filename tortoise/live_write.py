@@ -161,10 +161,15 @@ import logging
 import time as _time
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
+_CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
+    "tortoise_live_write_cache_fold_observer",
+    default=None,
+)
 
 
 def _record_stage(stage: str, started: float, *, outcome: str = "ok") -> None:
@@ -974,6 +979,9 @@ def write(event: Mapping[str, Any], *,
                 _fold_t0 = _time.perf_counter()
                 try:
                     projection.apply(event, **fold_args)
+                    _obs = _CACHE_FOLD_OBSERVER.get()
+                    if _obs is not None:
+                        _obs(event)
                 except BaseException:
                     _record_stage("cache_fold", _fold_t0, outcome="error")
                     raise

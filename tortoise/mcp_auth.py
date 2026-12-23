@@ -2704,8 +2704,9 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             _request_ep_visibility_frame,
             _resolve_request_visible_ids_offload,
             get_ep_visibility_resolver,
+            get_ep_write_hook,
         )
-        if get_ep_visibility_resolver() is not None:
+        if get_ep_visibility_resolver() is not None or get_ep_write_hook() is not None:
             _scopes = org.get("scopes")
             _ep_vis_ctx = {
                 "surface": "mcp_http",

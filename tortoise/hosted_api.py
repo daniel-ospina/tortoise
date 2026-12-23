@@ -64,6 +64,7 @@ from tortoise import (
     demand as _demand,
 )
 from tortoise import embed_metering as _embed_metering  # #4488 encode measurement
+from tortoise import ep_visibility as _ep
 from tortoise import mcp_auth as _mcp_auth
 from tortoise import monitoring as _monitoring  # #2924: call-time bound read
 
@@ -3331,6 +3332,8 @@ async def _capture_accept_into_intake(body, request, org: dict,
     session_id = resolved_session_id or body.session_id or mint_session_id()
     payload = body.model_dump(mode="json")
     payload["session_id"] = session_id
+    if _ep.get_ep_write_hook() is not None:
+        payload["_ep_write_context"] = _ep._current_write_context()
     try:
         # ⛔ NOT THE CAPTURE POOL (`_CAPTURE_EXECUTOR`): that is the pool that runs
         # the ~19 s extractions, and this path fires exactly when it is full or
@@ -4391,16 +4394,20 @@ async def _capture_intake_process_item(org: dict, key: str, item, slot: _Capture
         # replaced file is a reported fault (`StagedBodyUnavailable`, settled
         # through the attempt bound) and never a capture of the wrong bytes.
         # The read is a file read, so it rides a thread rather than the loop.
-        queued_body = SessionRequest(**await asyncio.to_thread(item.body))
+        payload = await asyncio.to_thread(item.body)
+        write_context = payload.pop("_ep_write_context", None)
+        queued_body = SessionRequest(**payload)
         if _capture_intake_in_cooldown(key):
             await _capture_intake_defer_sync(org, item, "org cooldown")
             return
         # ⛔ `ingest_charged=True`: the door charged this org's ingest window
         # BEFORE it accepted the turn, so the drain must not charge it again
         # (#14707 review P1).
-        _verb = await _capture_session_impl(
-            queued_body, None, org, slot=slot,
-            state={}, deferred_resume=True, ingest_charged=True)
+        # A drain can run under another caller's request or after restart.
+        with _ep._ep_write_scope(write_context):
+            _verb = await _capture_session_impl(
+                queued_body, None, org, slot=slot,
+                state={}, deferred_resume=True, ingest_charged=True)
         # ⛔ A RETURNED RECEIPT IS NOT AUTOMATICALLY SUCCESS (#14707
         # review P1): a partial extraction comes back as a normal return,
         # and `finish()` deletes the row AND the staged body. Route it
@@ -9703,9 +9710,10 @@ class EPVisibilityMiddleware:
             _request_ep_visibility_frame,
             _resolve_request_visible_ids_offload,
             get_ep_visibility_resolver,
+            get_ep_write_hook,
         )
 
-        if get_ep_visibility_resolver() is None:
+        if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
             await self.app(scope, receive, send)
             return
 
@@ -9736,6 +9744,12 @@ class EPVisibilityMiddleware:
 
 
 app.add_middleware(EPVisibilityMiddleware)
+
+
+def _write_refusal(exc: _ep.EPWriteQuarantinedError | _ep.EPWriteDeniedError) -> JSONResponse:
+    if isinstance(exc, _ep.EPWriteQuarantinedError):
+        return JSONResponse(status_code=202, content=exc.as_dict())
+    return JSONResponse(status_code=403, content={"detail": "Write denied by policy."})
 
 
 class McpPathCanonicalizerMiddleware:
@@ -15675,16 +15689,19 @@ async def _offload_ep_visibility(fn):
 def _http_ep_visibility_context(
     org: dict, request: Request | None = None,
 ) -> dict:
+    raw_headers = getattr(request, "headers", None) if request is not None else None
     headers = (
-        {k.lower(): v for k, v in request.headers.items()}
-        if request is not None else {}
+        {k.lower(): v for k, v in raw_headers.items()}
+        if raw_headers is not None else {}
     )
     user_id = (
         org.get("actor_user_id")
         or org.get("session_user_id")
+        or org.get("user_id")
         or org.get("created_by")
     )
     scopes = org.get("scopes")
+    url = getattr(request, "url", None) if request is not None else None
     return {
         "surface": "http",
         "authenticated": True,
@@ -15695,10 +15712,10 @@ def _http_ep_visibility_context(
         "graph_namespace": org.get("graph_namespace"),
         "scopes": tuple(scopes) if scopes is not None else None,
         "legacy_full_access": org.get("legacy_full_access"),
-        "path": request.url.path if request is not None else None,
-        "method": request.method if request is not None else None,
+        "path": getattr(url, "path", None) if url is not None else None,
+        "method": getattr(request, "method", None) if request is not None else None,
         "headers": headers,
-        "state": request.state if request is not None else None,
+        "state": getattr(request, "state", None) if request is not None else None,
     }
 
 
@@ -15713,9 +15730,10 @@ def _bind_http_ep_visibility(org: dict, request: Request | None = None) -> None:
     from tortoise.ep_visibility import (
         _rebind_authenticated_ep_visibility,
         get_ep_visibility_resolver,
+        get_ep_write_hook,
     )
 
-    if get_ep_visibility_resolver() is None:
+    if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
         return
     _rebind_authenticated_ep_visibility(_http_ep_visibility_context(org, request))
 
@@ -15728,9 +15746,10 @@ async def _bind_http_ep_visibility_async(
         _rebind_authenticated_ep_visibility,
         _resolve_request_visible_ids_offload,
         get_ep_visibility_resolver,
+        get_ep_write_hook,
     )
 
-    if get_ep_visibility_resolver() is None:
+    if get_ep_visibility_resolver() is None and get_ep_write_hook() is None:
         return
     context = _http_ep_visibility_context(org, request)
     resolved = await _resolve_request_visible_ids_offload(
@@ -20840,14 +20859,46 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             # not clear; `update_knowledge` does.
             if body.goalState is not None:
                 _author_props["goalState"] = body.goalState
-            with cache_fold_denial_scope(_cache_fold):
-                return sdk._create_point(
-                    content=body.content,
-                    kind=body.kind,
-                    tags=body.tags,
-                    dedup=body.dedup,
-                    **_author_props,
+            scope_id = None
+            if _ep.get_ep_write_hook() is not None:
+                import json as _json
+
+                _extra_body = body.model_dump(
+                    mode="json",
+                    exclude={"content", "kind", "dedup", "idempotency_key"},
+                    exclude_none=True,
+                    exclude_unset=True,
                 )
+                _check_text = (
+                    f"{body.content}\n{_json.dumps(_extra_body, ensure_ascii=False, sort_keys=True, default=str)}"
+                    if _extra_body else body.content
+                )
+                scope_id = _ep.check_ep_write(_check_text)
+            reported_ids: set[str] = set()
+
+            def _report_point(item_id: str) -> None:
+                if item_id in reported_ids:
+                    return
+                reported_ids.add(item_id)
+                _ep.notify_ep_write("item_written", item_id=item_id, content=body.content,
+                                    target_scope_id=scope_id)
+
+            _tok = _ep._QUESTION_EVIDENCE_WRITER.set(_report_point) if _ep.get_ep_write_hook() is not None else None
+            try:
+                with cache_fold_denial_scope(_cache_fold):
+                    point = sdk._create_point(
+                        content=body.content,
+                        kind=body.kind,
+                        tags=body.tags,
+                        dedup=body.dedup,
+                        **_author_props,
+                    )
+            finally:
+                if _tok is not None:
+                    _ep._QUESTION_EVIDENCE_WRITER.reset(_tok)
+            if _ep.get_ep_write_hook() is not None and not point.get("folded_into") and point.get("id"):
+                _report_point(point["id"])
+            return point
 
         def _create_about_edge(out: dict) -> None:
             if not body.about_object:
@@ -20985,6 +21036,8 @@ async def create_point(body: CreatePointRequest, request: Request, org: dict = D
             status_code=402,
             detail=quota_refusal_payload(e),
         ) from None
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _write_refusal(exc)
     except Exception:
         import logging
         logging.getLogger("tortoise.api").exception("create_point failed")
@@ -25490,14 +25543,36 @@ async def create_batch(body: BatchRequest,
     stage_base = inline_stage_root
 
     def _accept():
+        targets = None
+        if _ep.get_ep_write_hook() is not None:
+            import json as _json
+
+            documents = [
+                _json.dumps(
+                    {
+                        **it.model_dump(mode="json", exclude_none=True),
+                        **({"corpus_name": body.corpus_name} if body.corpus_name else {}),
+                    },
+                    ensure_ascii=False, sort_keys=True, default=str,
+                )
+                for it in body.items
+            ]
+            targets = [_ep.check_ep_write(doc) for doc in documents]
         store = _batch_store_for(org)
-        return _batch_ingest.BatchCoordinator(store).submit(
+        accepted = _batch_ingest.BatchCoordinator(store).submit(
             org_id, refs, names=names, contents=contents,
             stage_base=stage_base, corpus_name=body.corpus_name or "",
             estimate=est_dict)
+        if targets is not None:
+            for item, doc, scope_id in zip(accepted[1], documents, targets, strict=True):
+                _ep.notify_ep_write("item_written", item_id=item.item_id, content=doc,
+                                    target_scope_id=scope_id)
+        return accepted
 
     try:
         batch, items = await _run_off_loop(_BATCH_DB_EXECUTOR, _accept)
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _write_refusal(exc)
     except _batch_ingest._BatchMaybeAccepted as exc:
         # ⛔ "MAY HAVE BEEN ACCEPTED" IS NOT "NOTHING WAS ACCEPTED" (round 25, P1 —
         # measured). The item rows are in `pending_batches()`' item arm and the
@@ -30097,6 +30172,8 @@ async def capture_session(body: SessionRequest, request: Request, org: dict = De
                 logging.getLogger("tortoise.api").exception(
                     "capture last-error state write failed (non-fatal)")
         raise
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _write_refusal(exc)
     except Exception as e:
         # Review PR #1827: an unexpected 500 inside the impl must not leave a
         # STALE last-error on the dashboard — record a generic detail, then
@@ -31138,6 +31215,31 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # ⛔ THE FIRST-WRITE BOUNDARY. Everything above is a gate about the ENTRY; the
     # preflight stops here so a capacity refusal converted into an acceptance
     # cannot swallow a 402/409/400/429 that the caller must still act on.
+    turn_scopes = None
+    if _ep.get_ep_write_hook() is not None:
+        def check_turns():
+            import json as _json
+
+            from tortoise.sdk import _capture_turn_texts
+
+            _sess_meta = {
+                k: v for k, v in (
+                    ("session_id", body.session_id),
+                    ("source", body.source),
+                    ("machine_id", body.machine_id),
+                    ("model", body.model),
+                    ("harness", body.harness),
+                    ("capture_lane", body.capture_lane),
+                    ("client_captured_at", body.client_captured_at),
+                    ("client_captured_at_source", body.client_captured_at_source),
+                )
+                if v is not None and v != ""
+            }
+            if _sess_meta:
+                _ep.check_ep_write(_json.dumps(_sess_meta, ensure_ascii=False, sort_keys=True, default=str))
+            return [_ep.check_ep_write(text) for text in _capture_turn_texts(windowed)]
+
+        turn_scopes = await _write_offload(check_turns, op="write.session.check_turns")
     if gate_only:
         raise _CaptureEntryGatesSatisfied()
 
@@ -31276,8 +31378,25 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     # #13722: the ACK-critical record write rides the dedicated capture-WRITE
     # lane, not `_CAPTURE_EXECUTOR` — long extractions parked on the extraction
     # pool can no longer starve `capture_write`.
+    write_turns = _write_session_and_turns
+    if turn_scopes is not None:
+        # Report from the same worker at the persistence boundary so a later
+        # failure (e.g. redaction-count write) cannot orphan a committed turn.
+        def write_turns(*args, **kwargs):
+            notified: set[str] = set()
+
+            def _on_turn_persisted(idx: int, pid: str, text: str) -> None:
+                if pid in notified:
+                    return
+                notified.add(pid)
+                _ep.notify_ep_write("item_written", item_id=pid, content=text,
+                                    target_scope_id=turn_scopes[idx])
+
+            kwargs["on_turn_persisted"] = _on_turn_persisted
+            return _write_session_and_turns(*args, **kwargs)
+
     _capture_write = await _run_off_loop(
-        _CAPTURE_WRITE_EXECUTOR, _write_session_and_turns, proj, sdk, session_id,
+        _CAPTURE_WRITE_EXECUTOR, write_turns, proj, sdk, session_id,
         windowed, now=now, harness=capture_harness,
         capture_lane=body.capture_lane,
         client_captured_at=body.client_captured_at,
@@ -34523,7 +34642,10 @@ def _refuse_ambiguous_commit_entities(sdk, reconcile) -> None:
             raise _ambiguous_entity_refusal(exc) from exc
 
 
-def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # noqa: F821
+def _execute_commit_writes(
+    sdk: TortoiseSDK, payload: CommitPayload, plan, *,  # noqa: F821
+    point_scopes: dict[str, str | None] | None = None,
+):
     """W-3 [5] — the graph write phase for an adjudicated (budget=ok) commit.
 
     Order matters: chain nodes first (Session counters → Event AgentSession →
@@ -35120,27 +35242,32 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
             # BEFORE this successor is minted, so a refusal leaves no orphan
             # for this point.
             _prevalidate_supersede_window(sdk, pr, now=now)
-            _written = sdk._create_point(
-                pr.point.pointKind, pr.point.content, dedup=True, id=pid,
-                status=pr.point.status, confidence=pr.point.confidence,
-                c_cal=pr.point.c_cal, quote=pr.point.quote,
-                tier=pr.point.tier,
-                search_keys=pr.point.search_keys or None,
-                source_turn_id=pr.point.source_turn_id,
-                # E4 (#5007): the verbatim span pointer rides to the node
-                span_start=pr.point.span_start,
-                span_end=pr.point.span_end,
-                source_ref=pr.point.source_ref,
-                extractedFrom=session_ref_urls.get(
-                    pr.point.source_ref, pr.point.source_ref),
-                is_episodic=False,
-                # #1526 (M6 owner validation): the commit-receiver points were
-                # written WITHOUT session_id — the source-session attribution
-                # evidence mark needs the point's session on both capture
-                # paths (SDK capture already writes it). Existing field, not
-                # a new point property.
-                session_id=session_id, **point_props,
-            )
+            with _ep.bind_ep_point_writer(
+                pr.point.content,
+                point_scopes[pr.point.id] if point_scopes else None,
+                active=bool(point_scopes),
+            ) as _report_commit_pt:
+                _written = sdk._create_point(
+                    pr.point.pointKind, pr.point.content, dedup=True, id=pid,
+                    status=pr.point.status, confidence=pr.point.confidence,
+                    c_cal=pr.point.c_cal, quote=pr.point.quote,
+                    tier=pr.point.tier,
+                    search_keys=pr.point.search_keys or None,
+                    source_turn_id=pr.point.source_turn_id,
+                    # E4 (#5007): the verbatim span pointer rides to the node
+                    span_start=pr.point.span_start,
+                    span_end=pr.point.span_end,
+                    source_ref=pr.point.source_ref,
+                    extractedFrom=session_ref_urls.get(
+                        pr.point.source_ref, pr.point.source_ref),
+                    is_episodic=False,
+                    # #1526 (M6 owner validation): the commit-receiver points were
+                    # written WITHOUT session_id — the source-session attribution
+                    # evidence mark needs the point's session on both capture
+                    # paths (SDK capture already writes it). Existing field, not
+                    # a new point property.
+                    session_id=session_id, **point_props,
+                )
             # #7819: a fold dropped because the target is terminal writes
             # NOTHING — carry the advisory out so the receipt reports it.
             _write_advisories.extend(_written.get("advisories") or [])
@@ -35152,6 +35279,8 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
             # closed.
             _rid = _written.get("id") if isinstance(_written, dict) else None
             resolved_pid = _rid if isinstance(_rid, str) and _rid else pid
+            if _rid and _rid == pid and point_scopes and not _written.get("folded_into"):
+                _report_commit_pt(_rid)
             # #3366: terminal pre-check, mirroring
             # ``commit_ops.apply_supersessions`` (the SAME shared
             # ``is_terminal_status`` vocabulary, on ``(status, outdated)``).
@@ -35284,25 +35413,30 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
             # supersede leg's note above (an explicit None would CLEAR it).
             if _mention_props:
                 point_props["mentions"] = _mention_props
-            _written = sdk._create_point(
-                pr.point.pointKind, pr.point.content, dedup=True, id=pid,
-                status=pr.point.status, confidence=pr.point.confidence,
-                c_cal=pr.point.c_cal, quote=pr.point.quote,
-                tier=pr.point.tier,
-                search_keys=pr.point.search_keys or None,
-                source_turn_id=pr.point.source_turn_id,
-                # E4 (#5007): the verbatim span pointer rides to the node
-                span_start=pr.point.span_start,
-                span_end=pr.point.span_end,
-                source_ref=pr.point.source_ref,
-                extractedFrom=session_ref_urls.get(
-                    pr.point.source_ref, pr.point.source_ref),
-                is_episodic=False,
-                # #1526 (M6 owner validation): see above — session_id on the
-                # committed points so both capture paths (SDK + hosted) carry
-                # the same source-session attribution surface.
-                session_id=session_id, **point_props,
-            )
+            with _ep.bind_ep_point_writer(
+                pr.point.content,
+                point_scopes[pr.point.id] if point_scopes else None,
+                active=bool(point_scopes),
+            ) as _report_commit_pt:
+                _written = sdk._create_point(
+                    pr.point.pointKind, pr.point.content, dedup=True, id=pid,
+                    status=pr.point.status, confidence=pr.point.confidence,
+                    c_cal=pr.point.c_cal, quote=pr.point.quote,
+                    tier=pr.point.tier,
+                    search_keys=pr.point.search_keys or None,
+                    source_turn_id=pr.point.source_turn_id,
+                    # E4 (#5007): the verbatim span pointer rides to the node
+                    span_start=pr.point.span_start,
+                    span_end=pr.point.span_end,
+                    source_ref=pr.point.source_ref,
+                    extractedFrom=session_ref_urls.get(
+                        pr.point.source_ref, pr.point.source_ref),
+                    is_episodic=False,
+                    # #1526 (M6 owner validation): see above — session_id on the
+                    # committed points so both capture paths (SDK + hosted) carry
+                    # the same source-session attribution surface.
+                    session_id=session_id, **point_props,
+                )
             # #7819: same drop, the plain-create leg.
             _write_advisories.extend(_written.get("advisories") or [])
             # #1370: the id the write RESOLVED to. #4970: the graph id §5
@@ -35310,6 +35444,8 @@ def _execute_commit_writes(sdk: TortoiseSDK, payload: CommitPayload, plan):  # n
             # node on a dedup re-key, the payload id otherwise.
             _rid = _written.get("id") if isinstance(_written, dict) else None
             resolved_pid = _rid if isinstance(_rid, str) and _rid else pid
+            if _rid and _rid == pid and point_scopes and not _written.get("folded_into"):
+                _report_commit_pt(_rid)
         # #1370's fail-closed contract, PRESERVED: only a CONFIRMED resolved id
         # enters the map. ``create_point`` returning no usable id must leave the
         # binder below to SKIP, never bind a requested-but-unconfirmed id (a
@@ -36021,6 +36157,26 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
         # idempotent re-POST must still answer `duplicate:true`, never a refusal.
         _refuse_ambiguous_commit_entities(sdk, plan.reconcile)
 
+        # Even merge-only and point-free commits write session state. Check
+        # the payload before acquire so a refusal cannot leave a partial record.
+        write_options = {}
+        if _ep.get_ep_write_hook() is not None:
+            import json as _json
+
+            try:
+                non_point_payload = payload.model_dump(mode="json", exclude={"points"})
+                _ep.check_ep_write(
+                    _json.dumps(non_point_payload, ensure_ascii=False, sort_keys=True, default=str)
+                )
+                write_options["point_scopes"] = {
+                    pt.id: _ep.check_ep_write(
+                        _json.dumps(pt.model_dump(mode="json"), ensure_ascii=False, sort_keys=True, default=str)
+                    )
+                    for pt in payload.points
+                }
+            except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+                return _write_refusal(exc)
+
         # :CommitRecord MERGE = the atomic concurrency serialization point (W-3
         # [2], DE2E-7 neg a): the loser of the MERGE sees the winner's record →
         # duplicate (if fully_written) or completes the remainder (held|partial).
@@ -36267,7 +36423,7 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
             with _operation_correlation(
                     operation_id=payload.client_commit_id):
                 warnings.extend(
-                    _execute_commit_writes(sdk, payload, plan) or [])
+                    _execute_commit_writes(sdk, payload, plan, **write_options) or [])
         except HTTPException:
             raise
         except InvertedSupersedeWindow as exc:
@@ -42914,6 +43070,8 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     from tortoise.exceptions import BundleValidationError, Phase2Error
 
     def _write() -> dict:
+        # The SDK checks the entire bundle before writing and reports each
+        # point immediately, including those persisted before a partial failure.
         return sdk.write_knowledge_batch(
             body.bundle, body.granularity,
             promotion_policy=body.promotion_policy,
@@ -42921,6 +43079,8 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
 
     try:
         result = await _graph_offload(_write, op="ingest_write")
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _write_refusal(exc)
     except BundleValidationError as exc:
         # Phase 1: NOTHING was written, so this is a clean 422 listing every
         # violation — the caller fixes the whole bundle in one pass.
