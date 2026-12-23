@@ -52542,8 +52542,13 @@ class TortoiseSDK:
                         + [canonical_ids.get(t, t) for t in tgts])
                     if len(canon_inputs) < 2:
                         continue
+                    # The direction `_create_operator` resolves for an
+                    # omitted one: coherence's own default is `->`, every
+                    # other mechanism keeps the mutual `bidirectional`.
+                    _batch_direction = (
+                        "->" if _op == "coherence" else "bidirectional")
                     for _pair in _priced_pairs(
-                            _op, canon_inputs, "bidirectional"):
+                            _op, canon_inputs, _batch_direction):
                         _key = frozenset(_pair)
                         if _key in pair_map and pair_map[_key] != _op:
                             duplicate_pair = True

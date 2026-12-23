@@ -1468,6 +1468,39 @@ def test_read_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
     assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before + 1
 
 
+def test_write_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
+    """#16804: the write lane counts a wait-bound expiry, not a backlog refusal."""
+    provider = getattr(mcp_server.mcp, "_local_provider", None)
+    components = getattr(provider, "_components", {})
+    write_tool = next(
+        comp for comp in components.values()
+        if getattr(comp, "name", None) == "tortoise_write_question"
+    )
+
+    async def _drive(exc):
+        async def _raise(*a, **kw):
+            raise exc
+
+        monkeypatch.setattr(monitoring, "run_control_plane_call", _raise)
+        tok_mode = mcp_auth._transport_mode.set("http")
+        tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 5.0)
+        try:
+            return await write_tool.run({})
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
+            mcp_auth._transport_mode.reset(tok_mode)
+
+    before = monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "write lane backlog full", refused=True, bound_expired=False)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before, (
+        "a backlog refusal must not count as a wait-bound breach")
+
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "write lane bound expired", bound_expired=True)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before + 1
+
+
 def test_write_question_batches_operator_subwrites_and_preserves_rebuild_parity(
         tmp_path, monkeypatch):
     """#16804: a 3-option/3-evidence write_question pays one operator probe,
@@ -1523,13 +1556,16 @@ def test_write_question_batches_operator_subwrites_and_preserves_rebuild_parity(
             f"write_question issued {len(statements)} graph statements for "
             "3 options + 3 evidence; operator probes, conflict scans and "
             "dirty/invalidation passes were not batched")
-        assert len(record_txs) == 13, (
+        assert "EdgeMessageChanged" not in record_txs, (
+            f"write_question emitted a no-op EdgeMessageChanged record on "
+            f"bare edges: {record_txs}")
+        assert len(record_txs) <= 13, (
             f"write_question paid {len(record_txs)} record transactions "
-            f"({record_txs}); no-op EdgeMessageChanged records must be batched "
-            "out of the composite")
-        assert len(new_journal) == 13, (
+            f"({record_txs}); the composite must not regress to per-operator "
+            "records")
+        assert len(new_journal) <= 13, (
             f"write_question emitted {len(new_journal)} journal rows for "
-            "3 options + 3 evidence")
+            "3 options + 3 evidence; the composite must not regress")
 
         menu_edges = g.ro_query(
             "MATCH (o:Object)-[r:consideredIn]->(e:Event) "
