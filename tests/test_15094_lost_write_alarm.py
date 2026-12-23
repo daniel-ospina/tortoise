@@ -46,6 +46,9 @@ class _Channels:
         self.issues: dict[int, tuple[str, str]] = {}
         self.closed: list[int] = []
         self.telegram: list[str] = []
+        # Adoption evidence: the store asks whether the sentinel's issue is
+        # still live only on a DEDUP/adopt path, never on the first filing.
+        self.issue_open_checks: list[int] = []
         self._next = 1
 
     def file_issue(self, title, body):
@@ -63,6 +66,10 @@ class _Channels:
     def push_telegram(self, text):
         self.telegram.append(text)
 
+    def issue_open(self, number):
+        self.issue_open_checks.append(number)
+        return True
+
 
 def _wire(monkeypatch):
     storage = MemoryStorage()
@@ -74,6 +81,7 @@ def _wire(monkeypatch):
             close_issue=channels.close_issue,
             search_open=channels.search_open,
             push_telegram=channels.push_telegram,
+            issue_open=channels.issue_open,
             repo="daniel-ospina/tortoise", assignee="daniel-ospina")
 
     monkeypatch.setattr(oa, "alert_store", build)
@@ -117,6 +125,8 @@ def test_first_lost_write_files_one_durable_incident_across_a_restart(monkeypatc
             "write_failed", lost=True, cause="AdminShutdown/57P01")
     assert oa.join_operator_alerts(timeout=5.0) == 0
     assert len(channels.issues) == 1
+    assert channels.issue_open_checks == [], (
+        "repeat losses reached the alert store instead of being throttled in-process")
 
     # A process RESTART clears the in-process throttle and the /health counters,
     # but the R2 dedup sentinel survives: the next lost write adopts the open
@@ -126,6 +136,9 @@ def test_first_lost_write_files_one_durable_incident_across_a_restart(monkeypatc
     monitoring.record_record_write_failure(
         "write_failed", lost=True, cause="AdminShutdown/57P01")
     assert oa.join_operator_alerts(timeout=5.0) == 0
+    assert channels.issue_open_checks == [1], (
+        "the post-restart lost write never reached the alert store's adoption "
+        "check — it was dropped instead of adopting the open incident")
     assert len(channels.issues) == 1, (
         "a restarted process re-filed the incident instead of adopting the "
         "durable dedup sentinel")
