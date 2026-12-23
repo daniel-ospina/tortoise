@@ -480,6 +480,205 @@ def test_recreated_point_does_not_inherit_the_node_transit(prov):
         "the dead incarnation's sourceVersionTransit survived the recreate wipe"
 
 
+# ── #17189: promotion snapshots and later evidence ────────────────────────
+
+
+def _rebuilt_sources(proj, pid):
+    return proj.g.ro_query(
+        "MATCH (p:Point {id:$id}) "
+        "RETURN p.extractedFrom, p.extractedFromAll, p.sourceVersionTransit",
+        params={"id": pid}).result_set
+
+
+@pytest.mark.parametrize("entity", ["Point", "Operator"])
+def test_later_evidence_survives_promotion_replay(prov, entity):
+    """A stale promotion must not replace any of the later fold's source fields."""
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    point = {"id": "folded", "content": "two sources"}
+    initial = {**point, "extractedFrom": DOC, "extractedFromAll": [DOC],
+               "sourceVersionTransit": [[DOC, "h1"]]}
+    log.append({"type": entity + "Added", "point": initial})
+    promoted = {**initial, "authoredBy": "author"}
+    if entity == "Operator":
+        promoted.update(is_operator=True, op_type="IMPL")
+    log.append({"type": entity + "Promoted", "point": promoted})
+    versions = [[DOC, "h1"], [DOC2, "h2"]]
+    log.append({"type": entity + "Added", "point": {
+        **point, "evidence_fold": True, "extractedFrom": DOC2,
+        "extractedFromAll": [DOC, DOC2], "sourceVersionTransit": versions}})
+    # A final omission must not erase the earlier fold's precedence.
+    log.append({"type": entity + "Added", "point": point})
+
+    for _ in range(2):
+        proj = _rebuilt(sdk, events)
+        assert _rebuilt_sources(proj, "folded") == [[DOC2, [DOC, DOC2], versions]]
+        assert _edge_version(proj, "folded", DOC) == "h1"
+        assert _edge_version(proj, "folded", DOC2) == "h2"
+        assert proj.g.ro_query(
+            "MATCH (p:Point {id:'folded'}) RETURN p.authoredBy, p.op_type"
+        ).result_set == [["author", "IMPL" if entity == "Operator" else None]]
+
+
+def test_promotion_yields_only_to_actual_same_journal_source_writes(prov):
+    """Independent writes must still validate the promotion's original ref set."""
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    refs = [DOC, DOC2]
+    pairs = [[DOC, "h1"], [DOC2, "h2"]]
+    promotion = {"extractedFrom": DOC, "extractedFromAll": refs,
+                 "sourceVersionTransit": pairs}
+    other = {"extractedFrom": DOC2, "extractedFromAll": [DOC2],
+             "sourceVersionTransit": [[DOC2, "other"]]}
+    expected = {}
+    for pid, fields, result in (
+        ("scalar", {"extractedFrom": DOC2}, [DOC2, refs, pairs]),
+        ("list", {"extractedFromAll": [DOC]}, [DOC, [DOC], pairs]),
+        ("malformed", {**other, "sourceVersionTransit": [[DOC2]]}, [DOC2, [DOC2], pairs]),
+        ("foreign", {**other, "sourceVersionTransit": [[DOC, "bad"]]}, [DOC2, [DOC2], pairs]),
+        ("empty", {"extractedFrom": "", "extractedFromAll": []}, [DOC, refs, pairs]),
+        ("reverse", other, [DOC, refs, pairs]),
+        ("cross-file", other, [DOC, refs, pairs]),
+    ):
+        point = {"id": pid, "content": pid}
+        promote = {"type": "PointPromoted", "point": {**point, **promotion}}
+        add = {"type": "PointAdded", "point": {**point, **fields}}
+        if pid == "reverse":
+            log.append(add)
+            log.append(promote)
+        elif pid == "cross-file":
+            # File sort order does not establish chronology.
+            log.append(promote)
+            EventLog(str(events / "later.jsonl")).append(add)
+        else:
+            log.append(promote)
+            log.append(add)
+        expected[pid] = [result]
+
+    for _ in range(2):
+        proj = _rebuilt(sdk, events)
+        for pid, rows in expected.items():
+            assert _rebuilt_sources(proj, pid) == rows, pid
+
+
+@pytest.mark.parametrize("event_type", ["PointPromoted", "OperatorPromoted"])
+def test_promoted_sources_belong_only_to_the_surviving_point_lifetime(prov, event_type):
+    """The delete ends provenance. A promotion can recreate before the next Add."""
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    for pid in ("before", "after"):
+        point = {"id": pid, "content": pid}
+        log.append({"type": "PointAdded", "point": {
+            **point, "extractedFrom": DOC, "extractedFromAll": [DOC],
+            "sourceVersionTransit": [[DOC, "old"]]}})
+        promotion = {"type": event_type, "point": {
+            **point, "extractedFrom": DOC2, "extractedFromAll": [DOC2],
+            "sourceVersionTransit": [[DOC2, "promoted"]]}}
+        delete = {"type": "EntityMutated", "op": "delete", "label": "Point", "id": pid}
+        for event in ((promotion, delete) if pid == "before" else (delete, promotion)):
+            log.append(event)
+        log.append({"type": "PointAdded", "point": point})
+
+    for _ in range(2):
+        proj = _rebuilt(sdk, events)
+        assert _rebuilt_sources(proj, "before") == [[None, None, None]]
+        assert _rebuilt_sources(proj, "after") == [[DOC2, [DOC2], [[DOC2, "promoted"]]]]
+
+
+@pytest.mark.parametrize("event_type", ["PointPromoted", "OperatorPromoted"])
+@pytest.mark.parametrize("final_add", [False, True])
+def test_replay_keeps_evidence_folded_into_a_promoted_recreation(prov, event_type, final_add):
+    """Neither a pending delete nor the next ordinary Add may erase the surviving fold."""
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    pairs = [[DOC, "new"], [DOC2, "second"]]
+    for pid in ("folded", "partial", "promoted-last"):
+        point = {"id": pid, "content": pid}
+        log.append({"type": "PointAdded", "point": {
+            **point, "extractedFrom": DOC2, "extractedFromAll": [DOC2],
+            "sourceVersionTransit": [[DOC2, "old"]]}})
+        log.append({"type": "EntityMutated", "op": "delete", "label": "Point", "id": pid})
+        log.append({"type": event_type, "point": {
+            **point, "extractedFrom": DOC, "extractedFromAll": [DOC],
+            "sourceVersionTransit": [[DOC, "new"]]}})
+        log.append({"type": "PointAdded", "point": {
+            **point, "evidence_fold": True, "extractedFrom": DOC,
+            "extractedFromAll": [DOC, DOC2], "sourceVersionTransit": pairs}})
+        if pid == "partial":
+            # A later scalar write has no valid version of its own.
+            log.append({"type": "PointAdded", "point": {
+                **point, "evidence_fold": True, "extractedFrom": DOC2,
+                "sourceVersionTransit": [[DOC, "foreign"]]}})
+        if pid == "promoted-last":
+            # A second promotion can still replace just the primary ref.
+            log.append({"type": event_type, "point": {**point, "extractedFrom": DOC2}})
+        if final_add:
+            log.append({"type": "PointAdded", "point": point})
+
+    for _ in range(2):
+        proj = _rebuilt(sdk, events)
+        for pid in ("folded", "partial", "promoted-last"):
+            primary = DOC if pid == "folded" else DOC2
+            assert _rebuilt_sources(proj, pid) == [[primary, [DOC, DOC2], pairs]], pid
+            assert _edge_version(proj, pid, DOC) == "new"
+
+
+@pytest.mark.parametrize("event_type", ["PointPromoted", "OperatorPromoted"])
+def test_replay_scopes_point_state_edits_to_each_source_write(prov, event_type):
+    """A state edit can precede or follow a fold without changing unrelated fields."""
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    pairs = [[DOC, "first"], [DOC2, "second"]]
+    expected = {}
+    for pid in ("before", "between", "after", "partial"):
+        point = {"id": pid, "content": pid}
+        log.append({"type": "PointAdded", "point": point})
+        edit = {"type": "EntityMutated", "op": "revise", "label": "Point", "id": pid,
+                "state": {"extractedFrom": DOC2, "extractedFromAll": [DOC2],
+                          "sourceVersionTransit": [[DOC2, "edited"]], "reviewNote": pid}}
+        promote = {"type": event_type, "point": {**point, "extractedFrom": DOC}}
+        fields = {"extractedFromAll": [DOC, DOC2], "sourceVersionTransit": pairs}
+        if pid != "partial":
+            fields["extractedFrom"] = DOC
+        fold = {"type": "PointAdded", "point": {**point, **fields, "evidence_fold": True}}
+        if pid == "before":
+            order = (edit, promote, fold)
+        elif pid == "after":
+            order = (promote, fold, edit)
+        else:
+            order = (promote, edit, fold)
+        for event in order:
+            log.append(event)
+        expected[pid] = ([DOC2, [DOC2], [[DOC2, "edited"]]] if pid == "after" else
+                         [DOC2 if pid == "partial" else DOC, [DOC, DOC2], pairs])
+
+    for _ in range(2):
+        proj = _rebuilt(sdk, events)
+        for pid, row in expected.items():
+            assert _rebuilt_sources(proj, pid) == [row], pid
+            assert proj.g.ro_query(
+                "MATCH (p:Point {id:$id}) RETURN p.reviewNote", params={"id": pid}
+            ).result_set == [[pid]]
+
+
+def test_later_source_fold_cannot_hide_an_edit_to_a_deleted_point(prov):
+    from tortoise.projection.nonfolded import NonFoldedEventsError
+
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    point = {"id": "missing", "content": "deleted before edit"}
+    log.append({"type": "PointAdded", "point": point})
+    log.append({"type": "EntityMutated", "op": "delete", "label": "Point", "id": "missing"})
+    log.append({"type": "EntityMutated", "op": "revise", "label": "Point", "id": "missing",
+                "state": {"extractedFrom": DOC}})
+    log.append({"type": "PointPromoted", "point": {**point, "extractedFrom": DOC2}})
+    log.append({"type": "PointAdded", "point": {
+        **point, "evidence_fold": True, "extractedFrom": DOC2}})
+
+    with pytest.raises(NonFoldedEventsError, match="state-op-miss"):
+        _rebuilt(sdk, events)
+
+
 # ── fail-closed rejects on every tenant write surface ──────────────────────
 
 
