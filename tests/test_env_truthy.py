@@ -667,6 +667,10 @@ _KNOWN_NARROW_READS: dict[tuple[str, str], tuple[int, str]] = {
         (1, "OVERRIDES (#4128): #4097's truthy-set parsing — the truthy value swaps the "
             "real LLM for a deterministic mock; this site is the refusal that keeps the "
             "seam out of hosted mode"),
+    ("tortoise/extractor_v2.py", "TORTOISE_SESSION_LLM_MOCK"):
+        (1, "OVERRIDES (#4128): #4097's truthy-set parsing — the truthy value swaps the "
+            "real LLM for a deterministic mock, hiding provider failure behind fabricated "
+            "output; #17029 added this narrow read without its ledger entry"),
     ("tortoise/session_source_prose_migration.py",
      "TORTOISE_11070_CENSUS_DEDUPE_DISABLED"):
         (1, "OVERRIDES (#4128): #4097's truthy-set parsing — the truthy value restores the "
