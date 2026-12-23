@@ -488,6 +488,65 @@ async def test_pre_resolved_bindings_preserve_16596_invariants():
             assert current_ep_visibility_scope() == outer_ceiling
         assert current_ep_visibility_scope() is None
         assert calls == []
+
+        # First authenticated transition returning None (unfiltered caller)
+        # MUST clear the fail-closed pre-auth frozenset() when outer ceiling is
+        # None, while still respecting an explicit outer ceiling and remaining
+        # monotonic on subsequent rebinds.
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()):
+            assert current_ep_visibility_scope() == frozenset()
+            u1 = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_unfiltered"},
+                pre_resolved=None,
+            )
+            assert u1 is None
+            assert current_ep_visibility_scope() is None
+            u2 = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_unfiltered"},
+                pre_resolved=frozenset({"only_a"}),
+            )
+            assert u2 == frozenset({"only_a"})
+            u3 = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_unfiltered"},
+                pre_resolved=None,
+            )
+            assert u3 == frozenset({"only_a"})
+        with (
+            ep_visibility_scope(frozenset({"outer_only"})),
+            _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()),
+        ):
+            assert current_ep_visibility_scope() == frozenset()
+            u_outer = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_unfiltered"},
+                pre_resolved=None,
+            )
+            assert u_outer == frozenset({"outer_only"})
+            assert current_ep_visibility_scope() == frozenset({"outer_only"})
+
+        # Registered resolver path (non-pre_resolved): fail-closed pre-auth
+        # frozenset() transitions to None for an unfiltered authenticated caller,
+        # while a raising resolver still fails closed to frozenset().
+        def _resolver(ctx):
+            if not ctx.get("authenticated"):
+                return frozenset()
+            if ctx.get("org_id") == "org_boom":
+                raise RuntimeError("boom")
+            return None
+
+        set_ep_visibility_resolver(_resolver)
+        with _request_ep_visibility_frame(pre_ctx):
+            assert current_ep_visibility_scope() == frozenset()
+            assert _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_ok"}
+            ) is None
+            assert current_ep_visibility_scope() is None
+        with _request_ep_visibility_frame(pre_ctx):
+            assert current_ep_visibility_scope() == frozenset()
+            assert _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_boom"}
+            ) == frozenset()
+            assert current_ep_visibility_scope() == frozenset()
+        assert current_ep_visibility_scope() is None
     finally:
         set_ep_visibility_resolver(prev)
 
