@@ -823,6 +823,13 @@ def main():
                     if exists:
                         statement = _event_statement
                         stored = exists[0][0] or {}
+                        # #12949 review: a re-index must keep stated
+                        # create-time fields rather than overwrite them with
+                        # the fold's defaults (SDK update arm parity).
+                        props["subject"] = stored.get("subject") or ""
+                        props["object"] = stored.get("object") or ""
+                        props["participants"] = stored.get("participants") or []
+                        props["format"] = stored.get("format") or "markdown"
                     else:
                         props["startedAt"] = __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()
                         # #15734: keyed on the canonical `id`; `props` carries

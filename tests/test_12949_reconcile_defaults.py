@@ -16,7 +16,10 @@ defaults in the journal payload (the fold doors stamp them before journaling;
 the raw writers carry them in props) while the record placement records only
 what the payload states — a historical or repair payload that omitted them
 stays NULL, matching the live node. It also drops ``operator`` from the record
-props tail (the relation rows carry it) and stops synthesizing ``pointKind``.
+props tail for ``:Point`` rows only (the relation rows carry it; on other
+labels it is a user property) and stops synthesizing ``pointKind``. Raw session
+re-index writers preserve already-stated Event fields instead of clobbering
+them with defaults.
 """
 
 from __future__ import annotations
@@ -39,45 +42,191 @@ RECORD_DB_ENV = "TEST_RECORD_DB_URI"
 # ── 1. record placement (store-free) ────────────────────────────────────────
 
 
-def test_event_record_placement_records_only_stated_values():
-    """A legacy/repair EventRecorded payload gets no fabricated fold defaults."""
+def test_event_fold_defaults_are_stamped_by_the_write_doors(monkeypatch):
+    """The six fold defaults are stated on the payload before journaling."""
+    from tortoise.api import EventAPI
+    from tortoise.live import EVENT_FOLD_DEFAULTS, fill_event_fold_defaults
+    from tortoise.sdk import TortoiseSDK
+
+    flat = fill_event_fold_defaults({
+        "eventId": "e-flat", "eventKind": "meeting", "subject": "alice",
+        "object": "",
+    })
+    for key, default in EVENT_FOLD_DEFAULTS.items():
+        if key in ("subject", "object"):
+            continue  # stated values (including "") survive
+        assert flat[key] == default, (key, flat)
+    assert flat["subject"] == "alice"
+    assert flat["object"] == ""
+
+    nested = {"event": {"eventId": "e-nested", "eventKind": "meeting"}}
+    fill_event_fold_defaults(nested)
+    assert nested["event"]["participants"] == []
+    assert nested["event"]["classificationLevel"] == "internal"
+    assert "subject" not in nested, "the flat envelope is not the event carrier"
+
+    class _Log:
+        durable = False
+
+        def __init__(self):
+            self.events = []
+
+        def append(self, event):
+            self.events.append(event)
+            return len(self.events)
+
+    api = EventAPI(_Log(), initiated_by="extractor", agent_id="t")
+    emitted = api._emit("EventRecorded", id="e-api", eventKind="meeting",
+                        name="api", subject="bob")
+    for key in EVENT_FOLD_DEFAULTS:
+        assert key in emitted, (key, emitted)
+    assert emitted["subject"] == "bob"
+    assert api.log.events and api.log.events[-1]["format"] == "jsonl"
+
+    class _Proj:
+        def __init__(self):
+            self.applied = []
+
+        def apply(self, event):
+            self.applied.append(event)
+
+    sdk = object.__new__(TortoiseSDK)
+    sdk._journal_write_failures = 0
+    sdk._refuse_unapproved_kinds_in_record = lambda *a, **k: None
+    proj = _Proj()
+    sdk_event = {"type": "EventRecorded", "id": "e-sdk",
+                 "eventKind": "meeting", "name": "sdk"}
+    TortoiseSDK._apply_and_journal(sdk, proj, sdk_event, journal=False)
+    applied = proj.applied[0]
+    for key in EVENT_FOLD_DEFAULTS:
+        assert key in applied, (key, applied)
+
+    from tortoise import live_write
+    from tortoise.mining import ConversationMiner
+
+    captured = {}
+    monkeypatch.setattr(
+        live_write, "write",
+        lambda record, **kw: captured.setdefault("record", record))
+
+    class _Api:
+        log = _Log()
+        projection = None
+
+    miner_event = {"eventId": "e-miner", "eventKind": "observation",
+                   "subject": "s", "object": "o"}
+    ConversationMiner._emit_event(_Api(), miner_event)
+    record = captured["record"]["event"]
+    for key in EVENT_FOLD_DEFAULTS:
+        assert key in record, (key, record)
+
+
+def test_operator_exclusion_is_scoped_to_point_records():
+    """`operator` is user data on an Object, an edge descriptor on a Point."""
     from tortoise import record_projection as rp
 
-    legacy = {"type": "EventRecorded", "id": "e1", "eventId": "e1",
-              "eventKind": "AgentSession", "format": "markdown"}
-    stmts = rp.mutations_for(legacy, org_id="o", graph_id="g")
-    upsert = next(s for s in stmts if "INSERT INTO public.event" in s.sql)
-    bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
-    for column in ("subject", "object", "started_at", "participants",
-                   "classification_level"):
-        assert column not in bound, (
-            f"placement fabricated {column} for a payload that never stated it")
-    assert bound["format"] == "markdown"
-
-    stated = rp.mutations_for(
-        {"type": "EventRecorded", "id": "e2", "eventId": "e2",
-         "eventKind": "meeting", "subject": "alice", "object": "",
-         "started_at": "", "participants": [],
-         "classification_level": "internal", "format": "markdown"},
+    object_stmts = rp.mutations_for(
+        {"type": "ObjectRegistered", "id": "o-1", "name": "Carrier",
+         "objectKind": "goal", "operator": "alice"},
         org_id="o", graph_id="g",
     )
-    upsert2 = next(s for s in stated if "INSERT INTO public.event" in s.sql)
-    bound2 = dict(zip(upsert2.param_columns, upsert2.params, strict=True))
-    assert bound2["subject"] == "alice"
-    assert bound2["format"] == "markdown"
-    assert bound2["object"] == ""
-    assert json.loads(bound2["participants"]) == []
+    object_upsert = next(s for s in object_stmts
+                         if "INSERT INTO public.object" in s.sql)
+    bound = dict(zip(object_upsert.param_columns, object_upsert.params,
+                     strict=True))
+    assert json.loads(bound["props"]).get("operator") == "alice", bound
+
+    point_stmts = rp.mutations_for(
+        {"type": "OperatorAdded",
+         "point": {"id": "op-1", "is_operator": True, "op_type": "IMPL",
+                   "direction": "bidirectional", "status": "live",
+                   "operator": {"op_type": "IMPL", "inputs": ["a", "b"]}}},
+        org_id="o", graph_id="g",
+    )
+    point_upsert = next(s for s in point_stmts
+                        if "INSERT INTO public.point" in s.sql)
+    pbound = dict(zip(point_upsert.param_columns, point_upsert.params,
+                      strict=True))
+    assert "operator" not in json.loads(pbound["props"])
 
 
-def test_embedding_repair_reemit_of_legacy_node_does_not_fabricate_defaults(
-        monkeypatch):
-    """`_embedding_repair_attempt` re-emits stored props; nothing is invented."""
-    from tortoise import record_projection as rp
+def _stored_session_props():
+    return {
+        "id": "session_s1", "eventId": "session_s1",
+        "eventKind": "AgentSession", "file_hash": "old-hash",
+        "subject": "alice", "object": "bob",
+        "participants": ["p1", "p2"], "format": "custom-format",
+        "startedAt": "2026-01-01T00:00:00+00:00",
+        "capturedAt": "2026-01-01T00:00:05+00:00",
+        "embedding": None,
+    }
+
+
+def _assert_preserved(props):
+    assert props["subject"] == "alice", props
+    assert props["object"] == "bob", props
+    assert props["participants"] == ["p1", "p2"], props
+    assert props["format"] == "custom-format", props
+
+
+def _assert_preserved_timestamps(props):
+    assert props["startedAt"] == "2026-01-01T00:00:00+00:00", props
+    assert props["capturedAt"] == "2026-01-01T00:00:05+00:00", props
+
+
+def test_session_event_write_preserves_stated_fields_on_reindex(monkeypatch):
+    """The SDK raw session writer keeps stated values on ON MATCH."""
     from tortoise import sdk as sdk_mod
     from tortoise.sdk import TortoiseSDK
 
-    legacy_props = {"id": "e1", "eventId": "e1", "eventKind": "AgentSession",
-                    "name": "legacy", "format": "markdown"}
+    stored = _stored_session_props()
+
+    class _Result:
+        def __init__(self, rows):
+            self.result_set = rows
+
+    class _Graph:
+        def __init__(self):
+            self.queries = []
+
+        def query(self, query, params=None):
+            self.queries.append((query, params))
+            if "RETURN properties(e)" in query:
+                return _Result([[dict(stored)]])
+            return _Result([])
+
+    class _Proj:
+        def __init__(self):
+            self.g = _Graph()
+
+    proj = _Proj()
+    monkeypatch.setattr(sdk_mod, "_derived_mirror_required", lambda label: False)
+    sdk = object.__new__(TortoiseSDK)
+    sdk._get_proj = lambda: proj
+    sdk._session_embedding = lambda *a, **k: None
+    sdk._connect_issue_objects = lambda *a, **k: None
+    emitted = []
+    sdk._emit_event = lambda type_, **kw: emitted.append((type_, kw))
+
+    TortoiseSDK._session_event_write(
+        sdk, {"title": "t"}, "body", "sess.md", "session_s1", "s1",
+        "new-hash", "t", False, None, "sess.md", "sess.md")
+
+    merge = next((q, p) for q, p in proj.g.queries if "MERGE (e:Event" in q)
+    _assert_preserved(merge[1]["props"])
+    _assert_preserved(merge[1]["match_props"])
+    _assert_preserved(emitted[0][1])
+    _assert_preserved_timestamps(merge[1]["props"])
+    _assert_preserved_timestamps(emitted[0][1])
+
+
+def test_session_indexer_cli_preserves_stated_fields_on_reindex(
+        monkeypatch, capsys, tmp_path):
+    """The CLI raw session writer keeps stated values on a re-index."""
+    from tortoise import sdk as sdk_mod
+    from tortoise import session_indexer
+
+    stored = _stored_session_props()
 
     class _Result:
         def __init__(self, rows):
@@ -86,44 +235,52 @@ def test_embedding_repair_reemit_of_legacy_node_does_not_fabricate_defaults(
     class _Graph:
         def query(self, query, params=None):
             if "RETURN properties(e)" in query:
-                return _Result([[legacy_props]])
+                return _Result([[dict(stored)]])
             return _Result([])
 
     class _Proj:
-        g = _Graph()
+        def __init__(self):
+            self.g = _Graph()
 
+    proj = _Proj()
     captured = {}
 
-    def _fake_emit(self, type_, payload=None, *, id=None, **extra):
-        captured["type"] = type_
-        captured["id"] = id
-        captured["payload"] = extra
-        return True
+    class _SDK:
+        def __init__(self, *a, **k):
+            pass
 
-    monkeypatch.setattr(sdk_mod, "_derived_mirror_required",
-                        lambda label: True)
-    sdk = object.__new__(TortoiseSDK)
-    sdk._get_proj = lambda: _Proj()
-    sdk._session_embedding = lambda *a, **k: [0.1, 0.2]
-    sdk._emit_event = _fake_emit.__get__(sdk)
+        def _get_proj(self):
+            return proj
 
-    attempt, marker = sdk._embedding_repair_attempt(
-        "e1", {"title": "t"}, "some text", "title", 24, None)
-    assert (attempt, marker) == ("healed", None)
-    assert captured["type"] == "EventRecorded"
-    payload = captured["payload"]
-    for key in ("subject", "object", "startedAt", "participants",
-                "classificationLevel"):
-        assert key not in payload, (
-            f"repair re-emit invented {key} absent from the stored node")
+        def _event_raw_write_door(self, proj_, statement, **kw):
+            captured["statement"] = statement
+            captured["kw"] = kw
+            return True
 
-    record = {"type": "EventRecorded", "id": captured["id"], **payload}
-    upsert = next(s for s in rp.mutations_for(record, org_id="o", graph_id="g")
-                  if "INSERT INTO public.event" in s.sql)
-    bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
-    for column in ("subject", "object", "started_at", "participants",
-                   "classification_level"):
-        assert column not in bound
+        def _connect_issue_objects(self, *a, **k):
+            pass
+
+    monkeypatch.setattr(sdk_mod, "TortoiseSDK", _SDK)
+    monkeypatch.setattr(sdk_mod, "_derived_mirror_required", lambda label: False)
+    monkeypatch.setattr(session_indexer, "compute_session_embedding",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(
+        session_indexer, "extract_metadata",
+        lambda *a, **k: {"summary": "s", "keywords": [], "topics": [],
+                         "narrative_arc": [], "issues": [], "prs": [],
+                         "critical_decisions": []})
+    session = tmp_path / "sess.md"
+    session.write_text("---\ntitle: T\n---\nuser: hi\n", encoding="utf-8")
+    monkeypatch.setenv("TORTOISE_DB_URI", os.environ.get("TORTOISE_DB_URI", ""))
+    monkeypatch.setattr(sys, "argv", [
+        "session_indexer", str(session), "--db",
+        "docker://:x@localhost:1/g", "--no-llm",
+    ])
+    session_indexer.main()
+    capsys.readouterr()
+    assert "MATCH (e:Event" in captured["statement"]
+    _assert_preserved(captured["kw"]["props"])
+    _assert_preserved_timestamps(captured["kw"]["props"])
 
 
 def test_operator_record_placement_keeps_the_descriptor_out_of_the_props_tail():
@@ -230,12 +387,22 @@ def test_live_fold_reconcile_and_record_rebuild_agree(
     try:
         o1 = sdk._create_object("alpha", objectKind="goal")
         o2 = sdk._create_object("beta", objectKind="goal")
+        o3 = sdk._create_object("carrier", objectKind="goal",
+                                operator="alice")
         p1 = sdk._create_point("statement", "gamma content", is_episodic=False)
         p2 = sdk._create_point("statement", "delta content", is_episodic=False)
         op = sdk._create_operator("IMPL", o1["id"], [p1["id"]], "supports")
         op2 = sdk._create_operator("IMPL", o2["id"], [p2["id"]],
                                    "anythingUndeclared")
         ev = sdk.create_entity("event", "launch", eventKind="meeting")
+        ev_sess = sdk._create_event(
+            "session", eventKind="AgentSession", subject="alice",
+            object="bob", participants=["u1"], format="custom-format",
+            sessionId="s1")
+        sess_id = ev_sess["id"]
+        sdk._session_event_write(
+            {"title": "session"}, "body", "sess.md", sess_id, "s1",
+            "new-hash", "session", False, None, "sess.md", "sess.md")
     finally:
         sdk.close()
 
@@ -263,12 +430,19 @@ def test_live_fold_reconcile_and_record_rebuild_agree(
     op_key = f"Point:{op['id']}"
     op2_key = f"Point:{op2['id']}"
     ev_key = f"Event:{ev['node']['id']}"
+    obj_op_key = f"Object:{o3['id']}"
+    sess_key = f"Event:{sess_id}"
 
     assert "operator" not in record[op_key]
     assert "pointKind" not in record[op_key]
+    assert record[obj_op_key]["operator"] == "alice", record[obj_op_key]
     for prop in ("subject", "object", "startedAt", "participants",
                  "classificationLevel", "format"):
         assert prop in record[ev_key], record[ev_key]
+    assert record[sess_key]["subject"] == "alice", record[sess_key]
+    assert record[sess_key]["object"] == "bob", record[sess_key]
+    assert record[sess_key]["participants"] == ["u1"], record[sess_key]
+    assert record[sess_key]["format"] == "custom-format", record[sess_key]
 
     live_proj = FalkorProjection.from_uri(
         os.environ["TORTOISE_DB_URI"], graph_name=namespace)
@@ -281,9 +455,14 @@ def test_live_fold_reconcile_and_record_rebuild_agree(
         assert live_report.report.field_mismatches == 0
         assert live_nodes[op_key].get("pointKind") is None
         assert "operator" not in live_nodes[op_key]
+        assert live_nodes[obj_op_key]["operator"] == "alice"
         for prop in ("subject", "object", "startedAt", "participants",
                      "classificationLevel", "format"):
             assert live_nodes[ev_key][prop] == record[ev_key][prop]
+        assert live_nodes[sess_key]["subject"] == "alice"
+        assert live_nodes[sess_key]["object"] == "bob"
+        assert live_nodes[sess_key]["participants"] == ["u1"]
+        assert live_nodes[sess_key]["format"] == "custom-format"
         live_edges = _operator_edges(live_proj.g, op["id"])
 
         rebuilt_proj = FalkorProjection.from_uri(
@@ -292,9 +471,11 @@ def test_live_fold_reconcile_and_record_rebuild_agree(
             rebuilt_proj.rebuild_from_record(view, confirm_destructive=True)
             rebuilt_nodes = scan_cache_view(rebuilt_proj.g).view
             for key in (f"Object:{o1['id']}", f"Object:{o2['id']}",
+                        obj_op_key,
                         f"Point:{p1['id']}", f"Point:{p2['id']}",
-                        op_key, op2_key, ev_key):
+                        op_key, op2_key, ev_key, sess_key):
                 assert rebuilt_nodes[key] == record[key], key
+            assert rebuilt_nodes[obj_op_key]["operator"] == "alice"
             assert "operator" not in rebuilt_nodes[op_key]
             assert "pointKind" not in rebuilt_nodes[op_key]
             assert _operator_edges(rebuilt_proj.g, op["id"]) == live_edges

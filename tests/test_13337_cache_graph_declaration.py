@@ -64,7 +64,8 @@ graph-id-less shape is correct until one exists); relocating an org's default
 graph off ``org_<org>`` is #10180's guarantee and an OWNER decision, not a lane's;
 and the Event ``field_mismatches`` on the fact-named graph was #12949's root
 (projection fidelity — the fold wrote defaults the record left NULL), now closed
-by the record placement materializing the same create-time defaults.
+by the write-side `fill_event_fold_defaults` stamping those create-time defaults
+onto the journaled payload before the fold and the record both see it.
 """
 from __future__ import annotations
 
@@ -1459,9 +1460,9 @@ def test_an_ORG_WIDE_event_is_PRESENT_once_the_name_is_READ(monkeypatch, capsys)
 
     ``missing_in_cache`` must be 0: the record row and the projected cache node
     exist for the same write. The run is ``clean``: #12949 closed the six
-    Event field mismatches by having the record placement materialize the same
-    create-time defaults the live fold writes, so record-reconcile,
-    record-sourced rebuild and the live node carry one property map.
+    Event field mismatches by stamping the create-time defaults on the write
+    side (`fill_event_fold_defaults`) before the journal, the record and the
+    live fold all see one property map.
     """
     _both_stores()
 

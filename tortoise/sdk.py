@@ -84787,6 +84787,26 @@ class TortoiseSDK:
         # write or emit.
         for _k, _v in props.items():
             _reject_unrepresentable_number(_k, _v)
+        # #12949 review: an ON MATCH re-index of an existing AgentSession must
+        # not overwrite stated create-time fields with the fold's defaults
+        # (mirrors the ingest update arm's `existing_props.get(...) or ...`).
+        existing_rows = proj.g.query(
+            "MATCH (e:Event {id:$eid}) RETURN properties(e)",
+            params={"eid": event_id},
+        ).result_set
+        existing = existing_rows[0][0] if existing_rows else {}
+        if existing:
+            props["subject"] = existing.get("subject") or ""
+            props["object"] = existing.get("object") or ""
+            props["participants"] = existing.get("participants") or []
+            props["format"] = existing.get("format") or "markdown"
+            # ON MATCH preserves the stored timestamps live, so the journaled
+            # payload must carry the SAME stored values (never the new `now`).
+            props["startedAt"] = existing.get("startedAt", props["startedAt"])
+            if "capturedAt" in existing:
+                props["capturedAt"] = existing["capturedAt"]
+            else:
+                props.pop("capturedAt", None)
         # embedding — short-circuited to None under extract_metadata=False
         # (I15 pin) or NO_NETWORK; CASE-guarded $embedding is the ONLY node-
         # write surface (never rides $props).
