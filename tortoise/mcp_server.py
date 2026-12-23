@@ -9048,28 +9048,41 @@ def _link_entities_scalar_abuse_weight(result, args, kwargs) -> int:
     would let the operator half of the SAME call go uncounted, which is the
     metering gap the wrapper was added for.
 
-    ⛔ The rule is READ from the SDK, not copied (#4170): `_EPISTEMIC_RELATION_MEANINGS`
-    is the very mapping `TortoiseSDK.link_entities` dispatches on, and `operator=True`
-    is the one other term in that dispatch that reaches `create_operator`. A second,
-    hand-maintained list here would silently disagree with the SDK the day a meaning
-    is added — the parallel-list failure this door's own history is made of.
+    ⛔ The rule is READ from the SDK, not copied (#4170): it checks the returned
+    operator result first, then `operator=True`, then
+    `TortoiseSDK._scalar_relation_creates_operator` (which reads
+    `_EPISTEMIC_RELATION_MEANINGS`, `coherence`, and pack-declared `coherence`
+    verbs directly from the SDK's dispatch rules). A second, hand-maintained list
+    here would silently disagree with the SDK the day a meaning or verb is added.
 
     ⚠️ SCOPE, MEASURED (#14237 review N2) — the `operator is True` term is UNREACHABLE
     from this door: `tortoise_link_entities` routes an explicit `operator=true` (and any
     LIST target) to the OPERATOR arm, which passes `abuse_weight=1` directly and never
-    reaches this helper. The live rule here is "an epistemic relation", full stop. The
-    term is KEPT as belt-and-braces — it cannot add a wrong weight, and it keeps the
-    helper honest if the arm split ever moves — but nothing should read it as a path
-    production takes: `test_an_explicit_operator_true_is_weighted` exercises the helper
-    in isolation, not a call the handler can make.
+    reaches this helper. The term is KEPT as belt-and-braces — it cannot add a wrong
+    weight, and it keeps the helper honest if the arm split ever moves:
+    `test_an_explicit_operator_true_is_weighted` exercises the helper in isolation,
+    not a call the handler can make.
     """
+    if isinstance(result, dict) and (
+        result.get("is_operator") is True
+        or (
+            isinstance(result.get("relation_write"), dict)
+            and result["relation_write"].get("path") == "create_operator"
+        )
+    ):
+        return 1
+    if kwargs.get("operator") is True:
+        return 1
     relation = args[0] if args else kwargs.get("relation")
     try:
+        classifier = getattr(TortoiseSDK, "_scalar_relation_creates_operator", None)
+        if callable(classifier):
+            return 1 if classifier(relation) else 0
         upper = str(relation or "").strip().upper()
         epistemic = getattr(TortoiseSDK, "_EPISTEMIC_RELATION_MEANINGS", None) or {}
     except Exception:  # metering must never block the write
         return 0
-    return 1 if (upper in epistemic or kwargs.get("operator") is True) else 0
+    return 1 if upper in epistemic else 0
 
 
 def _link_entities_truth_carried(args: tuple, kwargs: dict) -> bool:

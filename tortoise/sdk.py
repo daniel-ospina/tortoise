@@ -30735,6 +30735,33 @@ class TortoiseSDK:
         "SERVES": "serves",
     }
 
+    @classmethod
+    def _scalar_relation_creates_operator(cls, relation: Any) -> bool:
+        """True when scalar `link_entities(relation, ...)` unconditionally mints an operator Point.
+
+        Shared with MCP abuse metering (`_link_entities_scalar_abuse_weight`) so the
+        door reads the SDK's own dispatch classification instead of copying a list.
+        """
+        rel = str(relation or "").strip()
+        if not rel:
+            return False
+        upper = rel.upper()
+        if upper == "COHERENCE" or upper in cls._EPISTEMIC_RELATION_MEANINGS:
+            return True
+        try:
+            from tortoise.relation_guards import PLAN_WRITABLE, declared_write_plan
+
+            plan = declared_write_plan(rel)
+        except Exception:  # noqa: BLE001, RUF100
+            return False
+        if not plan or plan.get("state") != PLAN_WRITABLE:
+            return False
+        paths = plan.get("paths") or []
+        if "structural" in paths or "operator" not in paths:
+            return False
+        mechanisms = plan.get("mechanisms") or []
+        return bool(mechanisms and mechanisms[0] == "coherence")
+
     # Spelled as if they were in the family above, but ONTOLOGY §8 gives them no
     # meaning — hence no mechanism, since `SEMANTICS_MECHANISMS` is keyed on the
     # MEANING. They are REFUSED BY NAME, with the documented spelling offered:
@@ -31109,12 +31136,11 @@ class TortoiseSDK:
                     f"plain edge is what you actually want."
                 )
 
-            _eff_label = label or (meaning if meaning == "serves" else None)
             return _dispatch(
                 "create_operator",
                 lambda: self._create_operator(
                     SEMANTICS_MECHANISMS[meaning], from_id, [to_id],
-                    label=_eff_label,
+                    label=label,
                     direction=direction or "bidirectional",
                     promote_source=promote_source, semantics=meaning))
 
@@ -38334,7 +38360,16 @@ class TortoiseSDK:
                 f"op_type must be 'IMPL', 'NAND', 'coherence', or a part/whole "
                 f"type, got {op_type!r}"
             )
-        if not label and isinstance(semantics, str) and semantics.strip().lower() == "serves":
+        if isinstance(semantics, str) and semantics.strip().lower() == "serves":
+            if label is not None:
+                _norm_label = label.strip() if isinstance(label, str) else str(label).strip()
+                if _norm_label and _norm_label.lower() != "serves":
+                    raise ValueError(
+                        f"create_operator: semantics='serves' requires label='serves' "
+                        f"(or omitted), got label={label!r} — a different label would "
+                        "drop canonical 'serves' identity and defeat inverse-relation "
+                        "suppression (dependsOn). Drop `label` or pass `label='serves'`."
+                    )
             label = "serves"
         # #1934 (epic #1891 slice 3): relation-level write validation —
         # warn-not-block (governance D1/D2). An undeclared domain label is

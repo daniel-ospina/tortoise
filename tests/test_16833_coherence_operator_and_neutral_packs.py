@@ -1096,3 +1096,72 @@ def test_mixed_kind_star_neutral_related_and_mechanism_coexistence(sdk_factory):
         assert "serves" not in nand_cands["legal_ids"], nand_cands["legal_ids"]
     finally:
         s_cand.close()
+
+
+def test_scalar_abuse_weight_and_serves_label_consistency(sdk_factory):
+    """Codex R8-F1 & R8-F2: scalar MCP abuse metering covers coherence/pack verbs; serves rejects conflicting labels."""
+    from tortoise import mcp_server as ms
+    from tortoise.relation_candidates import legal_relation_candidates
+
+    # R8-F1: static classification via TortoiseSDK._scalar_relation_creates_operator
+    for rel in (
+        "coherence", "COHERENCE", " coherence ", "serves",
+        "gatedBy", "blocks", "decomposesInto", "partOfSprint",
+        "constrainedBy", "boundedBy", "contains",
+    ):
+        assert ms._link_entities_scalar_abuse_weight({"edge": 1}, (rel, "a", "b"), {}) == 1, rel
+    for rel in ("IMPL", "NAND", "hasPart", "dependsOn", "realises", "performs", "ownedBy"):
+        assert ms._link_entities_scalar_abuse_weight({"edge": 1}, (rel, "a", "b"), {}) == 0, rel
+
+    # R8-F1: result-based detection catches operator writes even without a recognizable relation string
+    assert ms._link_entities_scalar_abuse_weight(
+        {"id": "op-1", "is_operator": True, "op_type": "coherence"}, ("", "a", "b"), {}
+    ) == 1
+    assert ms._link_entities_scalar_abuse_weight(
+        {"relation_write": {"path": "create_operator"}}, ("", "a", "b"), {}
+    ) == 1
+
+    # R8-F1 & R8-F2: live SDK dispatch + serves label consistency / inverse suppression
+    sdk = sdk_factory()
+    try:
+        comp_a = sdk._create_object("Meter Comp A", "product-strategy:component")["id"]
+        comp_b = sdk._create_object("Meter Comp B", "product-strategy:component")["id"]
+        cap_b = sdk._create_object("Meter Cap B", "product-strategy:capability")["id"]
+        tranche = sdk._create_object("Meter Tranche", "venture:tranche")["id"]
+        cond = sdk._create_object("Meter Cond", "venture:condition")["id"]
+        card_a = sdk._create_object("Meter Card A", "pm:card")["id"]
+        card_b = sdk._create_object("Meter Card B", "pm:card")["id"]
+        epic = sdk._create_object("Meter Epic", "dev:epic")["id"]
+        issue = sdk._create_object("Meter Issue", "dev:issue")["id"]
+        coh_a = sdk._create_object("Meter Coh A", "product-strategy:component")["id"]
+        coh_b = sdk._create_object("Meter Coh B", "product-strategy:component")["id"]
+
+        for rel, src, dst in (
+            ("coherence", coh_a, coh_b),
+            ("gatedBy", tranche, cond),
+            ("blocks", card_a, card_b),
+            ("decomposesInto", epic, issue),
+            ("serves", comp_a, comp_b),
+        ):
+            res = sdk.link_entities(rel, src, dst)
+            assert res.get("is_operator") is True, (rel, res)
+            assert ms._link_entities_scalar_abuse_weight(res, (rel, src, dst), {}) == 1, (rel, res)
+
+        real_res = sdk.link_entities("realises", comp_a, cap_b)
+        assert ms._link_entities_scalar_abuse_weight(real_res, ("realises", comp_a, cap_b), {}) == 0, real_res
+
+        # R8-F2: conflicting custom labels are refused consistently across both entry points
+        prov = sdk._create_object("Serves Prov", "product-strategy:component")["id"]
+        cons = sdk._create_object("Serves Cons", "product-strategy:component")["id"]
+        with pytest.raises(ValueError, match="semantics='serves'"):
+            sdk.link_entities("serves", prov, cons, label="providesPlatform")
+        with pytest.raises(ValueError, match="semantics='serves'"):
+            sdk._create_operator("coherence", prov, [cons], semantics="serves", label="providesPlatform")
+
+        # Case-insensitive 'SERVES' normalizes to canonical 'serves' and preserves inverse suppression
+        srv_res = sdk.link_entities("serves", prov, cons, label="SERVES")
+        assert srv_res.get("label") == "serves", srv_res
+        inv = legal_relation_candidates(sdk, cons, prov)
+        assert "dependsOn" not in inv["legal_ids"], inv["legal_ids"]
+    finally:
+        sdk.close()
