@@ -661,12 +661,14 @@ def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
     # backlog is full — the saturation that also causes breaches — so a counter
     # incremented inside ``_emit`` would under-count precisely when it matters.
     #
-    # EXACTLY-ONCE across the whole `/mcp` surface: this helper is the seam's
-    # only counting site, and the seam reaches it from exactly one place — the
-    # ``else`` of ``if _wait_bound_refused():``. The two ``dispatched=False``
-    # returns deliberately emit nothing (the transport already answered and
-    # already counted, as ``mcp``), so one refused MCP request is one count no
-    # matter which detector saw it. `test_the_mcp_module_has_exactly_one
+    # EXACTLY-ONCE across the whole `/mcp` surface: the shared helper
+    # `_count_mcp_wait_bound_breach_once` is the module's only
+    # `record_wait_bound_breach` call site, and the seam reaches it from exactly
+    # one place — the ``else`` of
+    # ``if _wait_bound_refused():``. The two ``dispatched=False`` returns
+    # deliberately emit nothing (the transport already answered and already
+    # counted, as ``mcp``), so one refused MCP request is one count no matter
+    # which detector saw it. `test_the_mcp_module_has_exactly_one
     # _breach_counting_site` pins that a second site is not added.
     #
     # ⛔ THE COUNT IS CLAIMED, not merely performed. `_wait_bound_refused()` is
@@ -681,12 +683,7 @@ def _emit_mcp_wait_bound_breach_off_loop(org_id: str, latency_ms: int,
     # BEFORE `_wait_bound_refusal_result` builds its `-32009` body, so a raise
     # here would replace that legible refusal with a bare tool error — the
     # observation destroying the thing it observes (#3834/#10602).
-    if _claim_wait_bound_count():
-        try:
-            monitoring.record_wait_bound_breach(
-                monitoring.WAIT_BOUND_SURFACE_MCP)
-        except Exception:  # measurement must never break a refusal
-            _log.debug("mcp wait-bound count failed", exc_info=True)
+    _count_mcp_wait_bound_breach_once()
 
     def _emit() -> None:
         try:
@@ -1257,6 +1254,23 @@ def _claim_wait_bound_count() -> bool:
         return False
     state[_WAIT_BOUND_COUNTED_KEY] = True
     return True
+
+
+def _count_mcp_wait_bound_breach_once() -> None:
+    """Count one MCP-surface wait-bound breach, claimed once per request.
+
+    The module's SINGLE ``record_wait_bound_breach`` call site — the transport
+    seam and the interactive lane both count through here so one refused MCP
+    request is one count whichever detector fires first (#10602 / #16804).
+    Telemetry must never turn a refusal into an error.
+    """
+    if not _claim_wait_bound_count():
+        return
+    try:
+        monitoring.record_wait_bound_breach(
+            monitoring.WAIT_BOUND_SURFACE_MCP)
+    except Exception:  # measurement must never break a refusal
+        _log.debug("mcp wait-bound count failed", exc_info=True)
 
 
 #: The four retry rules shipped WITH a breached write's refusal. Exactly ONE is
@@ -16230,30 +16244,32 @@ def _record_mcp_lane_wait_breach() -> None:
     The interactive write/read lane's 8s bound fires BEFORE the 10s transport
     bound, so its refusal returns a tool result and never reaches the transport
     seam that owns `wait_bound_breaches`. The abandoned-outcome channel already
-    records this population (`wait_bound_outcomes.by_tool`), which left `/health`
+    recorded this population (`wait_bound_outcomes.by_tool`), which left `/health`
     reading `wait_bound_breaches.by_surface.mcp: 0` over real MCP wait-bound
-    refusals. Claim the per-request count through the shared state so the lane
-    and the transport seam cannot both count one request.
+    refusals. Count through the shared claim so the lane and the transport seam
+    cannot both count one request.
     """
-    try:
-        if not _claim_wait_bound_count():
-            return
-        monitoring.record_wait_bound_breach(
-            monitoring.WAIT_BOUND_SURFACE_MCP)
-    except Exception:  # measurement must never break a refusal
-        _log.debug("interactive MCP lane wait-bound count failed", exc_info=True)
+    _count_mcp_wait_bound_breach_once()
 
 
-def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str) -> tuple[bool, Any]:
-    """Salvage a write that finished at the boundary, or track its outcome (#16154)."""
+def _salvage_or_track_write_timeout(in_flight: Any, tool_name: str, *,
+                                   bound_expired: bool = True) -> tuple[bool, Any]:
+    """Salvage a write that finished at the boundary, or track its outcome (#16154).
+
+    ``bound_expired=False`` (a backlog-full refusal, not a missed wait bound)
+    skips the wait-bound breach count.
+    """
     if in_flight is not None and in_flight.done():
         if in_flight.cancelled():
+            if bound_expired:
+                _record_mcp_lane_wait_breach()
             return False, None
         exc_done = in_flight.exception()
         if exc_done is None:
             return True, in_flight.result()
         raise exc_done from exc_done.__cause__
-    _record_mcp_lane_wait_breach()
+    if bound_expired:
+        _record_mcp_lane_wait_breach()
     if in_flight is not None and not in_flight.done():
         def _record_outcome(fut: Any) -> None:
             try:
@@ -16354,7 +16370,8 @@ def _install_mcp_write_lane_bulkhead() -> None:
                         or not _mcp_auth._cold_setup_ran_during(reference, owner)
                     ):
                         salvaged, salvaged_res = _salvage_or_track_write_timeout(
-                            exc.in_flight, self.name)
+                            exc.in_flight, self.name,
+                            bound_expired=exc.bound_expired)
                         if salvaged:
                             result = salvaged_res
                             break
@@ -16384,7 +16401,8 @@ def _install_mcp_write_lane_bulkhead() -> None:
                         break
                     except _mon.ControlPlaneOffloadError as again:
                         salvaged, salvaged_res = _salvage_or_track_write_timeout(
-                            again.in_flight, self.name)
+                            again.in_flight, self.name,
+                            bound_expired=again.bound_expired)
                         if salvaged:
                             result = salvaged_res
                             break
@@ -16454,7 +16472,8 @@ def _install_mcp_write_lane_bulkhead() -> None:
                     timeout=read_bound,
                 )
             except _mon.ControlPlaneOffloadError as exc:
-                _record_mcp_lane_wait_breach()
+                if exc.bound_expired:
+                    _record_mcp_lane_wait_breach()
                 _log.warning(
                     "MCP read lane refusal/timeout for %s: %s",
                     self.name, exc,

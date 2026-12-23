@@ -282,9 +282,10 @@ def test_a_missed_wait_bound_is_recorded(monkeypatch):
     _before = _bound_child._value.get()
 
     async def _run():
-        with pytest.raises(monitoring.ControlPlaneOffloadError):
+        with pytest.raises(monitoring.ControlPlaneOffloadError) as miss_exc:
             await monitoring.run_control_plane_call(
                 gate.wait, op="bound-miss", pool="telemetry", timeout=0.05)
+        assert miss_exc.value.bound_expired is True
 
     try:
         asyncio.run(_run())
@@ -337,8 +338,10 @@ def test_a_saturated_backlog_is_recorded_as_refused(monkeypatch):
         second = asyncio.ensure_future(
             monitoring.run_control_plane_call(gate.wait, op="hold-2"))
         await asyncio.sleep(0)
-        with pytest.raises(monitoring.ControlPlaneOffloadError):
+        with pytest.raises(monitoring.ControlPlaneOffloadError) as refused_exc:
             await monitoring.run_control_plane_call(gate.wait, op="refused-3")
+        assert refused_exc.value.refused is True
+        assert refused_exc.value.bound_expired is False
         gate.set()
         with contextlib.suppress(Exception):
             await asyncio.gather(first, second, return_exceptions=True)
@@ -1922,6 +1925,7 @@ def test_a_genuine_re_armed_bound_miss_still_refuses_and_counts_running():
     with pytest.raises(monitoring.ControlPlaneOffloadError) as excinfo:
         asyncio.run(_run())
     assert excinfo.value.refused is False
+    assert excinfo.value.bound_expired is True
     assert excinfo.value.in_flight is still_running, (
         "a still-running submission must stay re-awaitable")
     records = [r for r in monitoring.control_plane_offload_records()

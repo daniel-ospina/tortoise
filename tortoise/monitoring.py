@@ -5538,6 +5538,11 @@ class ControlPlaneOffloadError(RuntimeError):
     worker still completes the callable (the seam abandons only the await)
     and a non-cancellable lane keeps a QUEUED submission alive.
 
+    ``bound_expired`` (#16804) is True when the WAIT BOUND expired — including a
+    queued submission cancelled by the bound — and False for an immediate
+    backlog-full refusal. A consumer counting wait-bound breaches keys on this
+    so a saturation refusal is not misattributed as a missed bound.
+
     ``in_flight`` (#10602 review P2) carries that abandoned submission — the
     ``concurrent.futures.Future`` — when the callable is STILL RUNNING. It is
     ``None`` whenever ``refused`` is ``True`` (there is no work to wait on).
@@ -5550,9 +5555,10 @@ class ControlPlaneOffloadError(RuntimeError):
     """
 
     def __init__(self, message: str, *, refused: bool = False,
-                 in_flight=None) -> None:
+                 in_flight=None, bound_expired: bool = False) -> None:
         super().__init__(message)
         self.refused = refused
+        self.bound_expired = bound_expired
         #: The abandoned submission, when it is still RUNNING (never for a
         #: refused/cancelled one). ``concurrent.futures.Future`` or ``None``.
         self.in_flight = in_flight
@@ -6241,6 +6247,7 @@ async def run_control_plane_call(fn, *, op: str,
             raise ControlPlaneOffloadError(
                 f"control-plane call {op!r} {reason}",
                 refused=refused,
+                bound_expired=not isinstance(future_exc, _WorkerBacklogFull),
                 # Only a still-RUNNING submission is re-awaitable; a refused or
                 # cancelled one has no work behind it (#10602 review P2).
                 in_flight=(None if refused or future.done() else future),
@@ -6336,6 +6343,7 @@ async def reawait_control_plane_call(future, *, op: str, timeout: float,
                 f"control-plane call {op!r} exceeded its {timeout}s "
                 f"re-armed bound",
                 refused=False,
+                bound_expired=True,
                 in_flight=(None if future.done() else future),
             ) from exc
         except asyncio.CancelledError:

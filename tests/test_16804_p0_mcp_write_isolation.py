@@ -1423,3 +1423,47 @@ def test_interactive_lane_timeout_counts_the_mcp_wait_bound_breach():
     assert salvaged is True and value == {"decision_id": "d-done"}
     assert (monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
             - breaches_mid["by_surface"]["mcp"] == 0)
+
+    # A backlog-full refusal is saturation, not a wait-bound expiry: no count.
+    before_refusal = monitoring.wait_bound_breach_counts()
+    refused_pending: concurrent.futures.Future = concurrent.futures.Future()
+    salvaged, value = mcp_server._salvage_or_track_write_timeout(
+        refused_pending, tool, bound_expired=False)
+    assert salvaged is False and value is None
+    assert (monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+            - before_refusal["by_surface"]["mcp"] == 0), (
+        "an immediate backlog refusal is not a wait-bound breach")
+
+
+def test_read_lane_counts_only_wait_bound_expiry_as_mcp_breach(monkeypatch):
+    """#16804: the read lane counts a wait-bound expiry, not a backlog refusal."""
+    provider = getattr(mcp_server.mcp, "_local_provider", None)
+    components = getattr(provider, "_components", {})
+    read_tool = next(
+        comp for comp in components.values()
+        if getattr(comp, "name", None) == "tortoise_check_connection"
+    )
+
+    async def _drive(exc):
+        async def _raise(*a, **kw):
+            raise exc
+
+        monkeypatch.setattr(monitoring, "run_control_plane_call", _raise)
+        tok_mode = mcp_auth._transport_mode.set("http")
+        tok_dl = mcp_server._WAIT_BOUND_DEADLINE.set(time.monotonic() + 5.0)
+        try:
+            return await read_tool.run({})
+        finally:
+            mcp_server._WAIT_BOUND_DEADLINE.reset(tok_dl)
+            mcp_auth._transport_mode.reset(tok_mode)
+
+    before = monitoring.wait_bound_breach_counts()["by_surface"]["mcp"]
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "read lane backlog full", refused=True, bound_expired=False)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before, (
+        "a backlog refusal must not count as a wait-bound breach")
+
+    asyncio.run(_drive(monitoring.ControlPlaneOffloadError(
+        "read lane bound expired", bound_expired=True)))
+    assert monitoring.wait_bound_breach_counts()["by_surface"]["mcp"] == before + 1
+
