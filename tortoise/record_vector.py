@@ -1644,8 +1644,9 @@ def _sql_literal(value: str) -> str:
 
 #: How many folded terminal keys one dense read will bind into its statement.
 #: On the candidate-scoped arm (`_folded_vector_search`) it bounds the keys a
-#: single statement binds — the round's candidate fold window (clamped to it)
-#: and the `<> ALL(%s)` exclusion of seen ids (declined when it would pass it).
+#: single statement binds — the round's candidate fold window (clamped to it),
+#: the `<> ALL(%s)` exclusion of seen ids (declined when it would pass it), and
+#: the `#16224` carrier-population name/id arrays (declined past it).
 #:
 #: ⛔ A BOUND, NOT A QUALITY KNOB, and it fails toward the LEG THAT ALWAYS ANSWERED.
 #: The folded arm passes the record's own terminal keys as ``<> ALL(%s)``; a tenant
@@ -2146,7 +2147,17 @@ def _folded_candidate_terminal_keys(
             arm.guard()
         fold_nodes = carrier_population_nodes(
             cur, org_id=scope.org_id, graph_id=scope.graph_id,
-            label=label, nodes=nodes, events=events)
+            label=label, nodes=nodes, events=events,
+            max_array_keys=_FOLDED_TERMINAL_KEY_BUDGET)
+        if fold_nodes is None:
+            logging.getLogger(LOG_NAME).info(
+                "the record's `%s` fold carrier population would bind over "
+                "the %d-key bind budget, so this read declines to the graph "
+                "branch (a bound, not a degradation)",
+                entity_type, _FOLDED_TERMINAL_KEY_BUDGET)
+            raise RecordVectorDeclined(
+                f"the `{entity_type}` fold carrier population would bind over "
+                f"the {_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
         folded = apply_event_stream_folds(fold_nodes, events)
         vocabulary, _include_outdated = _status_vocab_for(label)
         excluded = frozenset(excluded_statuses or vocabulary)

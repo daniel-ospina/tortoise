@@ -1223,8 +1223,26 @@ def _read_row(conn: Any, *, org_id: str, graph_id: str, table: str,
     return rows[0] if rows else None
 
 
+def carrier_population_keys(nodes: Any, events: Any) -> tuple[list[str], list[str]]:
+    """The ``(names, ids)`` arrays :func:`carrier_population_nodes` binds."""
+    node_keys = {n.key for n in nodes if isinstance(n.key, str)}
+    names = {n.props.get("name") for n in nodes
+             if isinstance(n.props.get("name"), str)}
+    ids = set(node_keys)
+    for event in events:
+        if isinstance(event.object_name, str) and event.object_name:
+            names.add(event.object_name)
+        for about in event.about_names:
+            if isinstance(about, str) and about:
+                names.add(about)
+        if isinstance(event.target_object_id, str) and event.target_object_id:
+            ids.add(event.target_object_id)
+    return (sorted(n for n in names if n), sorted(i for i in ids if i))
+
+
 def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
-                             label: str, nodes: Any, events: Any) -> tuple:
+                             label: str, nodes: Any, events: Any,
+                             max_array_keys: int | None = None) -> tuple | None:
     """The carrier population a #16224 replay decision needs.
 
     A legacy connector event (no `targetObjectId`) folds by display name and
@@ -1234,6 +1252,10 @@ def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
     the record's whole Object population, NOT of the subset of nodes a read
     door happened to request — so a door holding a subset fetches the rows the
     events reference (by name AND by stable id) before folding.
+
+    ``max_array_keys`` bounds both arrays the population query binds; past it
+    this returns ``None`` — the caller's "cannot fold on the population" —
+    rather than binding an oversized array.
 
     Only `:Object` carries the connector fold; other labels pass through.
     """
@@ -1258,19 +1280,10 @@ def carrier_population_nodes(cur: Any, *, org_id: str, graph_id: str,
             break
     if not needs_population:
         return nodes
-    names = {n.props.get("name") for n in nodes
-             if isinstance(n.props.get("name"), str)}
-    ids = set(node_keys)
-    for event in events:
-        if isinstance(event.object_name, str) and event.object_name:
-            names.add(event.object_name)
-        for about in event.about_names:
-            if isinstance(about, str) and about:
-                names.add(about)
-        if isinstance(event.target_object_id, str) and event.target_object_id:
-            ids.add(event.target_object_id)
-    wanted_names = sorted(n for n in names if n)
-    wanted_ids = sorted(i for i in ids if i)
+    wanted_names, wanted_ids = carrier_population_keys(nodes, events)
+    if max_array_keys is not None and max(
+            len(wanted_names), len(wanted_ids)) > max_array_keys:
+        return None
     rows = _rows(
         cur,
         "SELECT * FROM public.object "

@@ -1321,6 +1321,44 @@ def test_candidate_postfold_folds_id_pinned_event_on_the_carrier_population(monk
         "the fold never consulted the #16224 carrier population")
 
 
+def test_the_carrier_population_bind_is_bounded_by_the_budget(monkeypatch):
+    """An event-derived carrier array past the bind budget declines the read."""
+    import tortoise.cache_projection as cp
+
+    class _Cur:
+        _last = ""
+
+        def execute(self, sql, params=None):
+            self._last = sql
+
+        def fetchall(self):
+            if "t.node_key = ANY(%s)" in self._last:
+                return [{"id": "cand-1", "name": "widget",
+                         "object_kind": "pm:issue", "props": {}}]
+            return []
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", 8,
+                        raising=True)
+    wide_event = cp.LifecycleEvent(
+        seq=1, event_kind="event.recorded",
+        about_names=tuple(f"about-{i}" for i in range(20)))
+    monkeypatch.setattr(cp, "read_lifecycle_events",
+                        lambda conn, **kwargs: (wide_event,), raising=True)
+    monkeypatch.setattr(record_vector, "_rows_as_dicts",
+                        lambda c: list(c.fetchall()), raising=True)
+    with pytest.raises(record_vector.RecordVectorDeclined) as declined:
+        record_vector._folded_candidate_terminal_keys(
+            object(), _Cur(),
+            record_vector._Scope(org_id="org", graph_id="g"),
+            "object", ["cand-1"], None)
+    message = str(declined.value)
+    assert "8" in message, message
+    assert "bind budget" in message, message
+
+
 def test_candidate_postfold_declines_before_spending_the_graphs_budget_reserve(monkeypatch):
     """The multi-round arm stops before it would consume the read's reserve (`#11691`)."""
     import types
