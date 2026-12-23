@@ -424,6 +424,35 @@ class TestGitHubBranches:
         assert r.json()["branches"] == []
         assert r.json()["default_branch"] == "main"
 
+    def test_branches_timeout_returns_empty_and_keeps_default_branch(self, client, monkeypatch):
+        """Slow branch pagination must degrade to [] (safe for shouldResetBranch)
+        before the 10s transport wait bound fires, while preserving default_branch."""
+        import asyncio
+
+        import tortoise.hosted_api as ha
+        from tortoise.crypto import encrypt_token
+        from tortoise.indexer.github_indexer import GitHubIndexer
+
+        monkeypatch.setattr(ha, "_github_credentials",
+                            lambda org_id: (encrypt_token("fake-token"), "acme"))
+        monkeypatch.setattr(ha, "_GITHUB_BRANCHES_FETCH_TIMEOUT_S", 0.05)
+
+        async def slow_list(self, repo):
+            await asyncio.sleep(5)
+            return ["main", "dev"]
+
+        async def fake_default(self, repo):
+            return "main"
+
+        monkeypatch.setattr(GitHubIndexer, "list_branches", slow_list)
+        monkeypatch.setattr(GitHubIndexer, "default_branch", fake_default)
+        r = client.get("/v1/onboarding/github/branches?repo=repo1")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["connected"] is True
+        assert body["branches"] == []
+        assert body["default_branch"] == "main"
+
 
 # ── #4946: the real GitHub disconnect (token revocation) ─────────────────
 #

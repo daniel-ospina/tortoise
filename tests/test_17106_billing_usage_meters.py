@@ -32,13 +32,16 @@ def _client_for(monkeypatch, *, tier: str, capture_usage: dict, graph_reading):
     import tortoise.allowance_gate as ag
     import tortoise.hosted_api as ha
     import tortoise.metering as metering
+    import tortoise.pricing as pricing
     import tortoise.quota as quota
 
+    lim = pricing.tier_limits(tier)
     org = {
         "org_id": f"org-17106-{tier}",
         "tier": tier,
-        "max_users": 1,
-        "max_graphs": 1,
+        "max_users": lim["max_users_per_team"],
+        "max_graphs": lim["max_graphs_per_team"],
+        "max_api_keys": lim["max_api_keys"],
         "max_points": None,
     }
 
@@ -109,6 +112,10 @@ def test_v1_team_plan_dimension_limits_and_honest_nulls(
     assert body["max_graph_storage_mb"] == graph_limit
     # Per-org Postgres byte meter is still unimplemented — never fabricated.
     assert body["postgres_storage_bytes_used"] is None
+    if tier == "team":
+        assert body["max_users"] is None
+        assert body["max_graphs"] is None
+        assert body["max_api_keys"] is None
     if tier == "free":
         assert body["ingest_tokens_used"] == 0
         assert body["graph_storage_mb_used"] is None
