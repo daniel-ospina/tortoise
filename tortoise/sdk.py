@@ -47049,10 +47049,35 @@ class TortoiseSDK:
             retrieve_claim_candidates,
         )
         from tortoise.entity_resolver import normalize_entity_name
+        from tortoise.ids import now_iso
 
         local_refs = self._bundle_local_refs(bundle)
         proj = self._get_proj()
         out: dict[str, tuple[str, str]] = {}
+        _replay_now = now_iso()
+
+        def _cypher_order_key(val: Any) -> tuple[int, Any]:
+            if val is None:
+                return (5, 0)
+            if isinstance(val, bool):
+                return (3, 1 if val else 0)
+            if isinstance(val, (int, float)):
+                if val != val:  # NaN
+                    return (4, float("inf"))
+                return (4, float(val))
+            if isinstance(val, str):
+                return (2, val)
+            if isinstance(val, (list, tuple)):
+                return (1, tuple(_cypher_order_key(x) for x in val))
+            return (0, str(val))
+
+        _fold_inert_keys = frozenset({
+            "status",
+            "claimClass",
+            "extractedFrom",
+            "content_hash",
+            "dedup",
+        })
 
         _kind_aliases = kind_alias_spellings()
 
@@ -47146,6 +47171,7 @@ class TortoiseSDK:
                 "declared_status": declared_status,
                 "mint_aliases": mint_aliases,
                 "can_mutate_kind_or_content": folds and _nested_declares(sim, mut_keys, 2),
+                "can_mutate_props": folds and any(k not in _fold_inert_keys for k in sim),
             })
 
         batch_hashes = sorted({
@@ -47203,6 +47229,9 @@ class TortoiseSDK:
         has_fold_kind_or_content_mutation = any(
             p["can_mutate_kind_or_content"] for p in parsed_points
         )
+        has_fold_prop_mutation = any(
+            p["can_mutate_props"] for p in parsed_points
+        )
         fallback_rows = (
             proj.g.query(
                 "MATCH (n:Point) "
@@ -47231,10 +47260,7 @@ class TortoiseSDK:
         )
         paraphrase_rows: list[Any] = []
         paraphrase_cap = int(CLAIM_CANDIDATE_BUDGET * 8)
-        paraphrase_preload_limit = paraphrase_cap + sum(
-            1 for p in parsed_points if p["folds"]
-        )
-        if paraphrase_kinds and not has_fold_kind_or_content_mutation:
+        if paraphrase_kinds and not has_fold_kind_or_content_mutation and not has_fold_prop_mutation:
             paraphrase_rows = list(
                 proj.g.ro_query(
                     "MATCH (n:Point) "
@@ -47248,7 +47274,7 @@ class TortoiseSDK:
                     "UNWIND top_rows AS row "
                     "RETURN row[0], row[1], row[2], row[3], row[4], row[5], "
                     "row[6], row[7], row[8], row[9]",
-                    params={"kinds": paraphrase_kinds, "limit": paraphrase_preload_limit},
+                    params={"kinds": paraphrase_kinds, "limit": paraphrase_cap},
                 ).result_set
             )
         elif paraphrase_kinds:
@@ -47499,13 +47525,13 @@ class TortoiseSDK:
                 else []
             )
             cand_id = pid if isinstance(pid, str) and pid else ""
-            id_ord = (1, "") if pid is None else (0, str(pid))
+            id_ord = _cypher_order_key(pid)
             nid_ord = (0, int(internal_nid))
             node_paraphrase[tok] = [
                 raw_content if isinstance(raw_content, str) else None,
                 str(raw_status or "").strip().lower(),
                 aliases_list,
-                (2, "") if raw_updated_at is None else (0, str(raw_updated_at)),
+                _cypher_order_key(raw_updated_at),
                 cand_id,
                 bool(raw_outdated),
                 id_ord,
@@ -47649,7 +47675,7 @@ class TortoiseSDK:
                                 else []
                             )
                         if has_props_update:
-                            para[3] = (1, f"{_idx:012d}")
+                            para[3] = _cypher_order_key(f"{_replay_now}~{_idx:012d}")
 
             token: tuple[str, Any] | None = None
             if folds and has_key:
@@ -47672,7 +47698,7 @@ class TortoiseSDK:
             ):
                 scored_cands: list[
                     tuple[
-                        tuple[tuple[int, str], tuple[int, str], tuple[int, int]],
+                        tuple[tuple[int, Any], tuple[int, Any], tuple[int, int]],
                         tuple[str, Any],
                         list[Any],
                     ]
@@ -47773,14 +47799,15 @@ class TortoiseSDK:
                     node_sort_key[token] = (0, mint_pid, idx)
                     node_resolved[token] = token
                     cand_id = mint_pid
+                mint_updated_at = sim.get("updatedAt", f"{_replay_now}~{idx:012d}")
                 node_paraphrase[token] = [
                     content if has_content else None,
                     declared_status,
                     mint_aliases,
-                    (1, f"{idx:012d}"),
+                    _cypher_order_key(mint_updated_at),
                     cand_id,
                     False,
-                    (0, cand_id),
+                    _cypher_order_key(cand_id),
                     (1, idx),
                 ]
                 _set_node_state(token, mkind, stored_key_mint, ch, True)
@@ -47843,6 +47870,20 @@ class TortoiseSDK:
                     return True
                 return raw_st in _entity_survivor_terminal_statuses
 
+            def _is_stored_entity_direct_ineligible(
+                raw_st: Any,
+                raw_outd: Any,
+                raw_is_closed: Any,
+                raw_pipeline_slot: Any,
+            ) -> bool:
+                if raw_outd is not None and raw_outd is not False:
+                    return True
+                if raw_is_closed is not None and raw_is_closed is not False:
+                    return True
+                if raw_pipeline_slot == "terminal":
+                    return True
+                return raw_st in _entity_terminal_statuses
+
             parsed_entities: list[dict[str, Any]] = []
             spellings_by_label: dict[str, set[str]] = {}
             folded_by_label: dict[str, set[str]] = {}
@@ -47898,14 +47939,11 @@ class TortoiseSDK:
                 "Object": {},
                 "Subject": {},
             }
-            ent_own_by_alias: dict[str, dict[str, set[tuple[str, str]]]] = {
+            ent_alias_owners: dict[str, dict[str, set[tuple[str, str]]]] = {
                 "Object": {},
                 "Subject": {},
             }
-            ent_carrier_by_alias: dict[str, dict[str, set[tuple[str, str]]]] = {
-                "Object": {},
-                "Subject": {},
-            }
+            ent_phys_lookup_tok: dict[tuple[str, str], tuple[str, str]] = {}
             ent_canon_value: dict[tuple[str, str], Any] = {}
             ent_aliases: dict[tuple[str, str], Any] = {}
             ent_token_resolved: dict[tuple[str, str], tuple[str, str]] = {}
@@ -48026,13 +48064,13 @@ class TortoiseSDK:
 
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
-                own_by_alias = ent_own_by_alias[ent_label]
-                carrier_by_alias = ent_carrier_by_alias[ent_label]
+                alias_owners = ent_alias_owners[ent_label]
 
                 for internal_nid, cid, cname, ccanon, caliases, cref in raw_ent_rows:
                     if cid is None:
                         tok = ("idless", f"{ent_label}:{int(internal_nid)}")
                         ent_token_resolved[tok] = tok
+                        ent_phys_lookup_tok[tok] = tok
                         ent_canon_value[tok] = ccanon
                         ent_aliases[tok] = (
                             list(caliases)
@@ -48046,7 +48084,7 @@ class TortoiseSDK:
                         if isinstance(caliases, (list, tuple)):
                             for _a in caliases:
                                 if isinstance(_a, str):
-                                    own_by_alias.setdefault(_a, set()).add(tok)
+                                    alias_owners.setdefault(_a, set()).add(tok)
                     elif isinstance(cid, str) and cid:
                         survivor_id = cid
                         if cref and str(cref) != cid:
@@ -48061,10 +48099,17 @@ class TortoiseSDK:
                         tok = ("id", survivor_id)
                         ent_token_resolved[tok] = tok
                         if survivor_id != cid:
+                            carrier_phys = ("id", cid)
+                            ent_phys_lookup_tok[carrier_phys] = tok
+                            ent_aliases[carrier_phys] = (
+                                list(caliases)
+                                if isinstance(caliases, (list, tuple))
+                                else caliases
+                            )
                             _n, s_st, s_outd, s_closed, s_slot, _s_name, s_canon, s_aliases = (
                                 hop_nodes[survivor_id]
                             )
-                            if _is_entity_terminal(s_st, s_outd, s_closed, s_slot):
+                            if _is_stored_entity_direct_ineligible(s_st, s_outd, s_closed, s_slot):
                                 ent_direct_ineligible.add(tok)
                             ent_canon_value.setdefault(tok, s_canon)
                             if tok not in ent_aliases:
@@ -48073,6 +48118,9 @@ class TortoiseSDK:
                                     if isinstance(s_aliases, (list, tuple))
                                     else s_aliases
                                 )
+                            ent_phys_lookup_tok.setdefault(
+                                tok, ("id", _follow_hop(ent_label, survivor_id))
+                            )
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
                             if isinstance(ccanon, str) and ccanon:
@@ -48080,8 +48128,9 @@ class TortoiseSDK:
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):
-                                        carrier_by_alias.setdefault(_a, set()).add(tok)
+                                        alias_owners.setdefault(_a, set()).add(carrier_phys)
                         else:
+                            ent_phys_lookup_tok[tok] = tok
                             ent_canon_value[tok] = ccanon
                             ent_aliases[tok] = (
                                 list(caliases)
@@ -48095,7 +48144,7 @@ class TortoiseSDK:
                             if isinstance(caliases, (list, tuple)):
                                 for _a in caliases:
                                     if isinstance(_a, str):
-                                        own_by_alias.setdefault(_a, set()).add(tok)
+                                        alias_owners.setdefault(_a, set()).add(tok)
 
             for pe in parsed_entities:
                 ent_idx = pe["idx"]
@@ -48108,8 +48157,7 @@ class TortoiseSDK:
                 is_terminal_mint = pe["is_terminal_mint"]
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
-                own_by_alias = ent_own_by_alias[ent_label]
-                carrier_by_alias = ent_carrier_by_alias[ent_label]
+                alias_owners = ent_alias_owners[ent_label]
 
                 def _mint_fresh_entity(
                     _ent_label: str = ent_label,
@@ -48121,10 +48169,11 @@ class TortoiseSDK:
                     _ref: Any = ref,
                     _by_name: dict[str, set[tuple[str, str]]] = by_name,
                     _by_canon: dict[str, set[tuple[str, str]]] = by_canon,
-                    _own_by_alias: dict[str, set[tuple[str, str]]] = own_by_alias,
+                    _alias_owners: dict[str, set[tuple[str, str]]] = alias_owners,
                 ) -> None:
                     mint_tok = ("entity_mint", f"{_ent_label}:{_ent_idx}")
                     ent_token_resolved[mint_tok] = mint_tok
+                    ent_phys_lookup_tok[mint_tok] = mint_tok
                     ent_canon_value[mint_tok] = _write_cn
                     if not _is_terminal_mint:
                         _by_name.setdefault(_name, set()).add(mint_tok)
@@ -48140,7 +48189,7 @@ class TortoiseSDK:
                             if _mint_al:
                                 ent_aliases[mint_tok] = _mint_al
                                 for _a in _mint_al:
-                                    _own_by_alias.setdefault(_a, set()).add(mint_tok)
+                                    _alias_owners.setdefault(_a, set()).add(mint_tok)
                     if isinstance(_ref, str) and _ref and _ref in names:
                         out[_ref] = mint_tok
 
@@ -48150,8 +48199,8 @@ class TortoiseSDK:
                     holders.update(by_name.get(folded, ()))
                     holders.update(by_canon.get(name, ()))
                     holders.update(by_canon.get(folded, ()))
-                    holders.update(own_by_alias.get(folded, ()))
-                    holders.update(carrier_by_alias.get(folded, ()))
+                    for _owner_phys in alias_owners.get(folded, ()):
+                        holders.add(ent_phys_lookup_tok[_owner_phys])
 
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
@@ -48190,7 +48239,7 @@ class TortoiseSDK:
                                         if isinstance(haliases, (list, tuple))
                                         else haliases
                                     )
-                                if _is_entity_terminal(hst, hout, his_closed, hslot):
+                                if _is_stored_entity_direct_ineligible(hst, hout, his_closed, hslot):
                                     ent_direct_ineligible.add(write_tok)
                         lookup_tok = ("id", _follow_hop(ent_label, final_id))
                     else:
@@ -48216,15 +48265,16 @@ class TortoiseSDK:
                             if isinstance(_prev_al, (list, tuple)):
                                 for _old_a in _prev_al:
                                     if isinstance(_old_a, str):
-                                        _b = own_by_alias.get(_old_a)
+                                        _b = alias_owners.get(_old_a)
                                         if _b is not None:
-                                            _b.discard(lookup_tok)
+                                            _b.discard(write_tok)
                                             if not _b:
-                                                del own_by_alias[_old_a]
+                                                del alias_owners[_old_a]
                             ent_aliases[write_tok] = _merged_al
                             if write_tok not in ent_direct_ineligible:
+                                ent_phys_lookup_tok.setdefault(write_tok, lookup_tok)
                                 for _a in _merged_al:
-                                    own_by_alias.setdefault(_a, set()).add(lookup_tok)
+                                    alias_owners.setdefault(_a, set()).add(write_tok)
                     if isinstance(ref, str) and ref and ref in names:
                         out[ref] = ent_token_resolved[write_tok]
                 elif len(holders) == 0:

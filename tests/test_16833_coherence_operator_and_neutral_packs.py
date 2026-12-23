@@ -4785,3 +4785,197 @@ def test_r14f5_exact_serves_lookup_batches_graphevent_queries_o1(sdk_factory):
         finally:
             sdk.close()
     assert counts[1] == counts[4] == counts[12] == 1, counts
+
+
+def test_r15f1_physical_sibling_fanout_in_paraphrase_demotion(sdk_factory):
+    """PR #17128 R15-F1: one fold updating 6 physical siblings keeps promoted goal in window."""
+    from tortoise.exceptions import BundleValidationError
+
+    claim_text = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+    paraphrase_text = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "UNWIND range(1, 6) AS i "
+            "CREATE (:Point {id:'z', pointKind:'statement', content:'noiseZ'})"
+        )
+        g.query(
+            "UNWIND range(1, 117) AS i "
+            "CREATE (:Point {id:'p'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+        )
+        g.query(
+            "CREATE (:Point {id:'goal', pointKind:'statement', content:$c})",
+            params={"c": claim_text},
+        )
+        bundle = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "noiseZ", "key": "updated-key"},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+
+def test_r15f2_explicit_mint_updated_at_and_numeric_timestamp_ordering(sdk_factory):
+    """PR #17128 R15-F2: replay honors explicit mint updatedAt and FalkorDB value-type ordering."""
+    from tortoise.exceptions import BundleValidationError
+
+    claim_text = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+    paraphrase_text = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+    # Subcase A: explicit mint updatedAt older than goal's updatedAt keeps goal in top-120.
+    sdk_a = sdk_factory()
+    try:
+        g_a = sdk_a._get_proj().g
+        g_a.query(
+            "UNWIND range(1, 119) AS i "
+            "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+        )
+        g_a.query(
+            "CREATE (:Point {id:'goal', pointKind:'statement', content:$c, updatedAt:'2001-01-01'})",
+            params={"c": claim_text},
+        )
+        bundle_a = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "Random novel mint", "updatedAt": "2000-01-01"},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_a = sdk_a._validate_bundle(bundle_a)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_a), viols_a
+        with pytest.raises(BundleValidationError):
+            sdk_a._ingest(bundle_a)
+    finally:
+        sdk_a.close()
+
+    # Subcase B: numeric updatedAt 10 > 9 (string ordering would invert them).
+    sdk_b = sdk_factory()
+    try:
+        g_b = sdk_b._get_proj().g
+        g_b.query(
+            "UNWIND range(1, 119) AS i "
+            "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+        )
+        g_b.query(
+            "CREATE (:Point {id:'goal', pointKind:'statement', content:$c, updatedAt:10})",
+            params={"c": claim_text},
+        )
+        g_b.query(
+            "CREATE (:Point {id:'low_num', pointKind:'statement', content:'low numeric', updatedAt:9})"
+        )
+        bundle_b = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_b = sdk_b._validate_bundle(bundle_b)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_b), viols_b
+        with pytest.raises(BundleValidationError):
+            sdk_b._ingest(bundle_b)
+    finally:
+        sdk_b.close()
+
+
+def test_r15f3_uppercase_stored_survivor_status_remains_directly_eligible(sdk_factory):
+    """PR #17128 R15-F3: stored status eligibility is case-sensitive, matching Cypher."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id:'old', name:'OldName', resolved_from:'surv'}), "
+            "       (:Object {id:'surv', name:'Tooling', status:'OUTDATED'})"
+        )
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "OldName", "aliases": ["hammer"]},
+                {"ref": "c", "type": "object", "name": "hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+
+def test_r15f4_cycle_alias_removal_updates_carrier_lookup(sdk_factory):
+    """PR #17128 R15-F4: cycle alias replacement removes stale alias and indexes new alias."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query(
+            "CREATE (:Object {id:'e0', name:'Name0', canonical_name:'name0', "
+            "                 aliases:['hammer'], resolved_from:'e1'}), "
+            "       (:Object {id:'e1', name:'Name1', canonical_name:'name1', "
+            "                 resolved_from:'e0'})"
+        )
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "hammer", "aliases": ["mallet"]},
+                {"ref": "c", "type": "object", "name": "hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert sdk._validate_bundle(bundle) == []
+        res = sdk._ingest(bundle)
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+    finally:
+        sdk.close()
+
+    # Third mention using the newly added alias 'mallet' resolves back to 'e0' and conflicts.
+    sdk2 = sdk_factory()
+    try:
+        sdk2._get_proj().g.query(
+            "CREATE (:Object {id:'e0', name:'Name0', canonical_name:'name0', "
+            "                 aliases:['hammer'], resolved_from:'e1'}), "
+            "       (:Object {id:'e1', name:'Name1', canonical_name:'name1', "
+            "                 resolved_from:'e0'})"
+        )
+        bundle2 = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "hammer", "aliases": ["mallet"]},
+                {"ref": "d", "type": "object", "name": "mallet"},
+            ],
+            to_a="b",
+            to_b="d",
+        )
+        viols2 = sdk2._validate_bundle(bundle2)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols2), viols2
+        with pytest.raises(BundleValidationError):
+            sdk2._ingest(bundle2)
+    finally:
+        sdk2.close()
