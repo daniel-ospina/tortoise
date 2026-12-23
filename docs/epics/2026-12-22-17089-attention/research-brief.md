@@ -15,7 +15,7 @@ aboutObjects: Tortoise Attention feed, 17089
 
 > **Findings date:** 2026-12-22
 
-**Current research direction · 2026-12-22.** [The exploration](03-scope.md) supersedes the delivery proposal below. Earlier integration and UX recommendations remain background only. No pilot is underway.
+**Current research direction · 2026-12-22.** [The exploration](03-scope.md) supersedes the delivery proposal below. Start with a whole-company reconstruction. Compare evidence selection, coverage and reasoning before judging specific interventions. The earlier examples concern individual situations. Earlier integration and UX recommendations remain background only. No pilot is underway.
 
 **[HIGH]** [The operating-model ruling](https://github.com/daniel-ospina/tortoise/issues/14404#issuecomment-7109875272) calls for qualitative checks of required and erroneous links. [Current consolidation](../../../tortoise/memory_consolidation.py) ranks a bounded set of merge, connection and finding proposals using impact and uncertainty. These provide examples for comparison. The score alone cannot establish what a human answer would change.
 
