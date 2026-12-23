@@ -2253,6 +2253,7 @@ def _folded_vector_search(
     survivors: list[tuple[str, float, Any]] = []
     seen_ids: list[str] = []
     seen_set: set[str] = set()
+    terminal_ids: set[str] = set()
     exhausted = False
     for round_idx in range(_FOLDED_CANDIDATE_MAX_ROUNDS):
         remaining = target_limit - len(survivors)
@@ -2264,15 +2265,15 @@ def _folded_vector_search(
             min(max(remaining * mult, _FOLDED_CANDIDATE_MIN_WINDOW),
                 _FOLDED_CANDIDATE_MAX_WINDOW),
         )
-        if len(seen_ids) > _FOLDED_TERMINAL_KEY_BUDGET:
+        if len(terminal_ids) > _FOLDED_TERMINAL_KEY_BUDGET:
             logging.getLogger(LOG_NAME).info(
-                "the record's fold saw %d `%s` candidate keys — over "
-                "the %d-key bind budget, so this read declines to the "
+                "the record's fold saw %d `%s` terminal keys — over "
+                "the %d-key budget, so this read declines to the "
                 "graph branch (a bound, not a degradation)",
-                len(seen_ids), entity_type, _FOLDED_TERMINAL_KEY_BUDGET)
+                len(terminal_ids), entity_type, _FOLDED_TERMINAL_KEY_BUDGET)
             raise RecordVectorDeclined(
                 f"the folded terminal-key set for `{entity_type}` holds "
-                f"{len(seen_ids)} keys, over the "
+                f"{len(terminal_ids)} keys, over the "
                 f"{_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
         round_where = list(base_where)
         round_key_params: list[Any] = []
@@ -2306,6 +2307,7 @@ def _folded_vector_search(
                 raise RecordVectorDeclined(
                     f"the `{entity_type}` fold prefetch is over its "
                     f"event budget ({_FOLDED_PREFETCH_EVENT_BUDGET} events)")
+            terminal_ids.update(terminal)
             for entry in batch_entries:
                 if entry[0] in terminal:
                     continue
@@ -3292,8 +3294,10 @@ def vector_search(
     * ``[]`` — served, asked, and the filter genuinely selects nothing.
     * rows — the answer.
 
-    Raises :class:`RecordVectorDeclined` when a SERVED label declines THIS read (its
-    folded terminal-key set exceeded :data:`_FOLDED_TERMINAL_KEY_BUDGET`) — a
+    Raises :class:`RecordVectorDeclined` when a SERVED label declines THIS read
+    (its folded terminal-key set exceeded :data:`_FOLDED_TERMINAL_KEY_BUDGET`, the
+    folded arm exhausted its read budget or candidate rounds, or the lifecycle
+    stream hit its event budget) — a
     different answer from ``None`` on purpose, because the caller must NAME the
     fallback and hand the graph only the remainder of the read;
     :class:`RecordVectorError` when the record cannot answer (same two consequences);

@@ -309,7 +309,7 @@ def _folded_source() -> str:
     tree = ast.parse(MODULE.read_text())
     func = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.FunctionDef)
-                and node.name == "_folded_terminal_keys")
+                and node.name == "_folded_candidate_terminal_keys")
     if (func.body and isinstance(func.body[0], ast.Expr)
             and isinstance(func.body[0].value, ast.Constant)
             and isinstance(func.body[0].value.value, str)):
@@ -421,9 +421,11 @@ def _folded_path_statement_sites() -> int:
     `_folded_candidate_terminal_keys` issues the candidate PK fetch (`cur.execute`),
     `read_lifecycle_events`, and the `#16224` `carrier_population_nodes` fetch;
     `_folded_vector_search`'s caged loop issues the kNN (`cur.execute(sql,
-    params)`). `set_config` and short-path `count(*)` are excluded just as on the
-    column arm. The arm may run several rounds, so the budget invariant is not
-    `rounds * sites`; `_FoldedArmBudget` guards the graph's reserve across rounds
+    params)`). `set_config` and the short-path `count(*)` probe are excluded
+    here (unlike the column arm, whose `COLUMN_ARM_STATEMENTS` counts its probe);
+    the probe is bounded by `_FoldedArmBudget.guard()`. The arm may run several
+    rounds, so the budget invariant is not `rounds * sites`; `_FoldedArmBudget`
+    guards the graph's reserve across rounds
     (see `test_candidate_postfold_declines_before_spending_the_graphs_budget_reserve`).
     """
     tree = ast.parse(MODULE.read_text())
@@ -601,10 +603,10 @@ def test_the_prefetch_does_not_select_the_payload_columns():
     prefetch-plus-fold STEP, and **~2.0 s** is that same step with `SELECT *`. So
     the payload-free step sits ~1.5x OVER its 125 ms share, not 4x under it: the
     step is what must be materialised, which is the follow-up the module docstring
-    names. ⚠️ What the share IS, exactly: `FOLD_ARM_DIVISOR` = 4 and the arm ISSUES
-    **three** statements, so a 500 ms read gives each statement 500 / 4 = **125 ms**
-    (3 × 125 = 375 ms for the arm) and the fourth share is the graph branch's
-    reserve — "four folded statements" conflates the DIVISOR with the COUNT, the
+    names. ⚠️ What the share IS, exactly: `FOLD_ARM_DIVISOR` = 5 and the arm ISSUES
+    **four** statements per round, so a 500 ms read gives each statement 500 / 5 =
+    **100 ms** and the fifth share is the graph branch's reserve — "five folded
+    statements" conflates the DIVISOR with the COUNT, the
     defect `FOLD_ARM_STATEMENTS`/`FOLD_ARM_DIVISOR` were split to stop (`#13466`
     review P3). The jsonb floor is written 4.6 KB, not 4.8: 4,616 B was measured for a
     short-repr 384-element array and 4,845 B for this lane's real `object` rows, so
@@ -1352,3 +1354,21 @@ def test_candidate_postfold_serves_a_limit_above_the_per_round_window_cap(monkey
         "object", [0.1] * 8, 1600, record_dsn="postgresql://localhost/record")
     assert len(hits) == 1600
     assert [h[0] for h in hits[:2]] == ["o_0", "o_1"]
+
+def test_candidate_postfold_charges_the_bind_budget_to_terminal_keys_not_seen_candidates(monkeypatch):
+    """A large limit with a terminal candidate must expand, not decline (#17176 review)."""
+    batch1 = [(f"o_{i}", 0.01 * i, None) for i in range(5000)]
+    batch2 = [("o_late", 9.0, None)]
+
+    def _fold(*args, **_kwargs):
+        return {"o_0"} & set(args[4])
+
+    _stub_candidate_db(
+        monkeypatch, batches=[batch1, batch2], total_with_vec=5001,
+        fold_fn=_fold)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 5000, record_dsn="postgresql://localhost/record")
+    ids = [h[0] for h in hits]
+    assert len(ids) == 5000, ids[:3]
+    assert "o_0" not in ids and "o_late" in ids
