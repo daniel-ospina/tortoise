@@ -13,7 +13,9 @@ import time
 
 import pytest
 
-from tortoise import embed_seam, hosted_api as ha, read_stages as rs
+from tortoise import embed_seam
+from tortoise import hosted_api as ha
+from tortoise import read_stages as rs
 
 
 def _aged_timeline(age_s: float = 15.0) -> rs.ReadStages:
