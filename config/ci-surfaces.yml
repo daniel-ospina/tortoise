@@ -7643,6 +7643,15 @@ surfaces:
   # green on macOS (it was, at c73656c59). Same surface as its queue siblings
   # above.
   - test_install_queue_reconcile_schedule.py
+  # #9276: the record-reconcile sweep's missing TRIGGER. Hermetic (PATH stubs
+  # for launchctl/crontab/plutil/uname, a throwaway HOME + repo), so `core` can
+  # run it; it pins tools/install-record-reconcile-schedule.sh, which schedules
+  # `python -m tortoise record-reconcile` so truth↔cache divergence is observed
+  # on a timer instead of only when a human types the verb (#9189). Same surface
+  # as its queue-reconcile sibling above: the installer is under `tools/`
+  # (NON_PYTHON_PREFIXES), so its CORE_ALSO row in tools/ci_selection.py is
+  # what makes an installer-only diff select `core` and actually run this file.
+  - test_install_record_reconcile_schedule.py
   - test_ci_check_repair.py
   # #9115: the REPO-LEVEL CI queue state — `FLOOD(<workflow>, queued=N,
   # pr_running=0)`, deliberately distinct from the per-sha `ABSENT` (no run at

@@ -6113,6 +6113,25 @@ def test_install_queue_reconcile_schedule_tool_change_selects_core_not_tier1():
     assert r["full"] is False, r
 
 
+def test_install_record_reconcile_schedule_tool_change_selects_core_not_tier1():
+    # tools/install-record-reconcile-schedule.sh owns
+    # tests/test_install_record_reconcile_schedule.py (hermetic cases pinning
+    # the scheduled `record-reconcile` command line with the explicit
+    # --cache-graph, interval rendering, log destination, DSN redaction, and
+    # the install-only preflight).
+    #
+    # `tools/` is a flat NON_PYTHON_PREFIXES entry, so before its CORE_ALSO row
+    # an installer-only diff came back with `changed == []`, took the docs-only
+    # early return, and the guard never ran on the file it guards.
+    #
+    # Mutation check: removing the CORE_ALSO entry selects no surface, so the
+    # first assert fails.
+    r = _sel(["tools/install-record-reconcile-schedule.sh"])
+    assert "core" in r["surfaces"], r
+    assert "test_install_record_reconcile_schedule.py" in r["test_files"], r
+    assert r["full"] is False, r
+
+
 def test_install_ci_runner_x64_tool_change_selects_core_not_tier1():
     # #9639 review P1: tools/install-ci-runner-x64.sh owns
     # tests/test_ci_runner_x64_install.py — the label invariant (this arch's own marker only,
