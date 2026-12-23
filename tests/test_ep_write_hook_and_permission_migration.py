@@ -1973,38 +1973,101 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             (n2["id"], "s2"),
         ]
 
-        # Postgres key query binds the explicit 6-char _KEY_INDEX_TRIM_SET to btrim().
+        # Postgres key query uses _scoped_pg_record (tenant GUC set), requires JSON string key type,
+        # and binds the explicit 6-char _KEY_INDEX_TRIM_SET to btrim().
         from contextlib import nullcontext
 
         from tortoise.sdk import _KEY_INDEX_TRIM_SET
 
         executed: list[tuple[str, tuple]] = []
+        scoped_orgs: list[str] = []
 
         class _FakeCur:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
             def execute(self, sql, params):
                 executed.append((sql, params))
 
             def fetchone(self):
-                return None
+                return ("pt_pg_hit",)
 
         class _FakeConn:
-            def cursor(self):
-                return _FakeCur()
+            pass
+
+        def _fake_scoped(org_id):
+            scoped_orgs.append(org_id)
+            return nullcontext((_FakeConn(), _FakeCur()))
 
         monkeypatch.setattr(k_sdk, "_pg_record_scope", lambda: ("org1", "g1"))
-        monkeypatch.setattr(k_sdk, "_open_pg_record", lambda: nullcontext(_FakeConn()))
-        assert k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="tabkey", key_only=True) is None
+        monkeypatch.setattr(k_sdk, "_scoped_pg_record", _fake_scoped)
+        monkeypatch.setattr("tortoise.record_serve.read_node", lambda conn, **kw: {"id": kw["key"], "content": "pg"})
+        pg_hit = k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="tabkey", key_only=True)
+        assert pg_hit == ("pt_pg_hit", {"id": "pt_pg_hit", "content": "pg"})
+        assert scoped_orgs == ["org1"]
         assert len(executed) == 1
+        assert "jsonb_typeof(props->'key') = 'string'" in executed[0][0]
         assert "btrim(props->>'key', %s)" in executed[0][0]
         assert executed[0][1][4] == _KEY_INDEX_TRIM_SET
     finally:
         k_sdk.close()
+
+    # 1b. Retrying a keyed bundle after failed graph CREATE preserves one ID, deduped=1, and one item_written;
+    #     and a record-only fold preserves newly supplied extractedFrom source evidence (#7704).
+    b_dir = tmp_path / "r22_bundle_evidence"
+    b_dir.mkdir()
+    b_log = b_dir / "b.jsonl"
+    b_sdk = http.TortoiseSDK(db_path=str(b_dir / "b.db"), event_log_path=str(b_log))
+    try:
+        b_proj = b_sdk._get_proj()
+        orig_bg = b_proj.g
+
+        class _FailPointCreate:
+            def __getattr__(self, name):
+                return getattr(orig_bg, name)
+
+            def query(self, q, *a, **kw):
+                if "CREATE (n:Point" in q:
+                    raise RuntimeError("r22 create boom")
+                return orig_bg.query(q, *a, **kw)
+
+        b_events: list[dict] = []
+        ep.set_ep_write_hook(lambda e: (b_events.append(e), {"action": "allow", "scope_id": "s1"})[1])
+        monkeypatch.setattr(b_proj, "g", _FailPointCreate())
+        with pytest.raises(RuntimeError, match="r22 create boom"):
+            b_sdk._ingest({"points": [{"kind": "statement", "key": "retry-key", "content": "Retry claim"}]})
+        first_ids = [e["item_id"] for e in b_events if e["event"] == "item_written"]
+        assert len(first_ids) == 1
+
+        monkeypatch.setattr(b_proj, "g", orig_bg)
+        b_events.clear()
+        retry_bundle = b_sdk._ingest(
+            {"points": [{"kind": "statement", "key": "retry-key", "content": "Retry claim"}]},
+            granularity="granular",
+        )
+        assert retry_bundle["created"]["points"] == 0
+        assert retry_bundle["deduped"]["points"] == 1
+        assert retry_bundle["ids"]["points"] == first_ids
+        assert [e for e in b_events if e["event"] == "item_written"] == []
+
+        # Record-only fold preserves new extractedFrom source evidence (#7704) while keeping original ID and scope.
+        b_events.clear()
+        with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+            ev1 = b_sdk._create_point(
+                "statement", "My claim", key="claim-r22", dedup=True, extractedFrom="session:alpha",
+            )
+        ev2 = b_sdk._create_point(
+            "statement", "My claim", key="claim-r22", dedup=True, extractedFrom="session:beta",
+        )
+        assert ev2["id"] == ev1["id"]
+        assert ev2["folded_into"] == ev1["id"]
+        src_urls = {
+            r[0] for r in orig_bg.query(
+                "MATCH (n:Point {id: $id})-[:extractedFrom]->(s:Source) RETURN s.url",
+                params={"id": ev1["id"]},
+            ).result_set
+        }
+        assert {"session:alpha", "session:beta"}.issubset(src_urls)
+        assert "session:beta" in b_log.read_text()
+    finally:
+        b_sdk.close()
 
     # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
     t_dir = tmp_path / "r19_toctou"

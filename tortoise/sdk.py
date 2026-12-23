@@ -20329,35 +20329,34 @@ class TortoiseSDK:
             org_id, graph_id = pg_scope
             from . import record_serve
 
-            with self._open_pg_record() as conn:
+            with self._scoped_pg_record(org_id) as (conn, cur):
                 hit_key: str | None = None
                 if isinstance(key, str) and key.strip():
                     key_terms = list(_key_seek_terms(key))
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT node_key FROM public.point "
-                            "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
-                            "AND (props->>'key' = ANY(%s) OR btrim(props->>'key', %s) = ANY(%s)) "
-                            "AND (is_operator IS NULL OR is_operator = false) "
-                            "AND (op_type IS NULL OR is_operator = false) "
-                            "LIMIT 1",
-                            (org_id, graph_id, pointKind, key_terms, _KEY_INDEX_TRIM_SET, key_terms),
-                        )
-                        row = cur.fetchone()
+                    cur.execute(
+                        "SELECT node_key FROM public.point "
+                        "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
+                        "AND jsonb_typeof(props->'key') = 'string' "
+                        "AND (props->>'key' = ANY(%s) OR btrim(props->>'key', %s) = ANY(%s)) "
+                        "AND (is_operator IS NULL OR is_operator = false) "
+                        "AND (op_type IS NULL OR is_operator = false) "
+                        "LIMIT 1",
+                        (org_id, graph_id, pointKind, key_terms, _KEY_INDEX_TRIM_SET, key_terms),
+                    )
+                    row = cur.fetchone()
                     if row and isinstance(row[0], str):
                         hit_key = row[0]
                 if hit_key is None and not key_only:
-                    with conn.cursor() as cur:
-                        cur.execute(
-                            "SELECT node_key FROM public.point "
-                            "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
-                            "AND content = %s "
-                            "AND (is_operator IS NULL OR is_operator = false) "
-                            "AND (op_type IS NULL OR is_operator = false) "
-                            "LIMIT 1",
-                            (org_id, graph_id, pointKind, content),
-                        )
-                        row = cur.fetchone()
+                    cur.execute(
+                        "SELECT node_key FROM public.point "
+                        "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
+                        "AND content = %s "
+                        "AND (is_operator IS NULL OR is_operator = false) "
+                        "AND (op_type IS NULL OR is_operator = false) "
+                        "LIMIT 1",
+                        (org_id, graph_id, pointKind, content),
+                    )
+                    row = cur.fetchone()
                     if row and isinstance(row[0], str):
                         hit_key = row[0]
                 if hit_key is None:
@@ -26130,6 +26129,32 @@ class TortoiseSDK:
                 _repair_pt.setdefault("id", pid)
                 with _replay_write_scope():
                     proj.apply({"type": "PointAdded", "point": _repair_pt})
+            if props.get("extractedFrom"):
+                _ef = props["extractedFrom"]
+                _supplied = (
+                    [s for s in _ef if isinstance(s, str) and s.strip()]
+                    if isinstance(_ef, (list, tuple))
+                    else ([_ef] if isinstance(_ef, str) and _ef.strip() else [])
+                )
+                if _supplied:
+                    _present = [
+                        r[0] for r in proj.g.query(
+                            "MATCH (n:Point {id:$id})-[:extractedFrom]->(s:Source) RETURN s.url",
+                            params={"id": pid},
+                        ).result_set if r and isinstance(r[0], str)
+                    ]
+                    from .source_identity import resolve_source_key
+                    _present_set = set(_present)
+                    _missing: list[str] = []
+                    _missing_keys: set[str] = set()
+                    for _ref in _supplied:
+                        _key = resolve_source_key(proj.g, _ref)
+                        if _key in _present_set or _key in _missing_keys:
+                            continue
+                        _missing_keys.add(_key)
+                        _missing.append(_ref)
+                    if _missing:
+                        self._fold_source_evidence(pid, _present, _missing)
         else:
             if (isinstance(props.get("kindConceptId") or _pt_kcid, str)
                     or props.get("extractedFrom")):
@@ -26137,13 +26162,18 @@ class TortoiseSDK:
             with _live_write_scope("create_point"):
                 if _cp_committed_skos:
                     self._apply_skos_tag_events_to_graph(proj, _cp_committed_skos)
-                self._graph_write_with_retry(
-                    lambda: proj.g.query(
-                        "CREATE (n:Point {" + _create_fields.lstrip(", ") + "})",
-                        params=_create_params,
-                    ),
-                    what="create_point CREATE(:Point)",
-                )
+                try:
+                    self._graph_write_with_retry(
+                        lambda: proj.g.query(
+                            "CREATE (n:Point {" + _create_fields.lstrip(", ") + "})",
+                            params=_create_params,
+                        ),
+                        what="create_point CREATE(:Point)",
+                    )
+                except Exception:
+                    if _record_committed is True:
+                        self._mark_cache_skipped_write()
+                    raise
                 _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
                 if _pt_report is not None and pid:
                     _pt_report(pid)
