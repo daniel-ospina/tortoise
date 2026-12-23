@@ -584,29 +584,42 @@ def _poll_seed_job(client, job_id, *, timeout_s=10.0):
 
 
 def test_endpoint_rejects_invalid_blocked_and_unreachable_urls(seed_client, monkeypatch):
+    from contextvars import ContextVar
+
     client, org_state = seed_client
+
+    # TestClient propagates the caller's context to the request. The app's
+    # independent health and retention tasks can also open SDKs concurrently.
+    in_request = ContextVar("website_request", default=False)
+
+    def post_invalid(payload):
+        token = in_request.set(True)
+        try:
+            return client.post("/v1/onboarding/seed-website", json=payload)
+        finally:
+            in_request.reset(token)
 
     sdk_opened = []
     orig_init = ha.TortoiseSDK.__init__
 
     def _spy_init(self, *args, **kwargs):
-        sdk_opened.append(True)
+        if in_request.get():
+            sdk_opened.append(True)
         return orig_init(self, *args, **kwargs)
 
     monkeypatch.setattr(ha.TortoiseSDK, "__init__", _spy_init)
 
-    invalid = client.post("/v1/onboarding/seed-website", json={"url": "file:///etc/passwd"})
+    invalid = post_invalid({"url": "file:///etc/passwd"})
     assert invalid.status_code == 422
     assert invalid.json()["code"] == "invalid_url"
     assert invalid.json()["error"]
 
-    blocked = client.post("/v1/onboarding/seed-website", json={"url": "http://127.0.0.1/"})
+    blocked = post_invalid({"url": "http://127.0.0.1/"})
     assert blocked.status_code == 422
     assert blocked.json()["code"] == "blocked_url"
 
-    blocked_extra = client.post(
-        "/v1/onboarding/seed-website",
-        json={"url": "https://example.com/", "extra_urls": ["http://127.0.0.1/admin"]},
+    blocked_extra = post_invalid(
+        {"url": "https://example.com/", "extra_urls": ["http://127.0.0.1/admin"]},
     )
     assert blocked_extra.status_code == 422
     assert blocked_extra.json()["code"] == "blocked_url"
@@ -1158,6 +1171,21 @@ def test_conflicting_seed_request_is_refused_not_aliased(seed_client, monkeypatc
 def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, monkeypatch):
     """Explicit zero/exhausted token allowance stores the Source cleanly instead of 402."""
     client, _org_state = seed_client
+    saved = []
+    ingest = seed_routes.ingest_crawled_pages
+
+    def read_back(sdk, *args, **kwargs):
+        result = ingest(sdk, *args, **kwargs)
+        read = sdk._get_proj().g.ro_query
+        saved.append((
+            read("MATCH (s:Source {url: 'https://example.com/'}) "
+                 "RETURN s.needs_extraction").result_set,
+            read("MATCH (p:Object {objectKind: 'product-strategy:product'}) "
+                 "RETURN p.name").result_set,
+        ))
+        return result
+
+    monkeypatch.setattr(seed_routes, "ingest_crawled_pages", read_back)
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _SeedMockModel)
     monkeypatch.setenv(
@@ -1184,8 +1212,14 @@ def test_zero_token_allowance_degrades_to_stored_pending_not_402(seed_client, mo
     result = done.json()["result"]
     assert len(result["seeded_pages"]) == 1
     assert result["seeded_pages"][0]["url"] == "https://example.com/"
-    assert result["counts"]["total_entities"] == 1
-    assert result["counts"]["products"] == 1
+    # The page is stored for later extraction. A site title alone cannot
+    # establish a product or supply an editable product suggestion.
+    assert saved == [([[True]], [])]
+    assert result["seeded_pages"][0]["source_id"]
+    assert result["counts"]["total_entities"] == 0
+    assert result["counts"]["products"] == 0
+    assert result["entities"] == []
+    assert result["proposals"]["product"] is None
     assert any("could not map all of its details yet" in w for w in result["warnings"])
 
 

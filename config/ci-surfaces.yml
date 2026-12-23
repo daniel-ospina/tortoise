@@ -4442,6 +4442,8 @@ surfaces:
   - test_17082_query_embed_budget.py
   - test_17082_sense_making_fast_paths.py
   - test_17106_billing_usage_meters.py
+  - test_17133_detach_read_stages.py
+  - test_17171_write_question_option_labels.py
   - test_1843_github_issue_extraction.py
   - test_8653_event_about_entities.py
   - test_9710_source_on_create_parity.py
@@ -4456,6 +4458,7 @@ surfaces:
   - test_epistemic_properties.py
   - test_event_parity_and_measurement_ep_isolation.py
   - test_fix_python_runpath.py
+  - test_memory_injection_v2.py
   - test_org_display_name_16812.py
   - test_pack_cross_pack_hygiene.py
   # #16025: the hosted provider credit-balance monitor. `core` because EVERY

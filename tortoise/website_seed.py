@@ -493,13 +493,7 @@ def _fetch_page(url: str, *, deadline: float, transport, resolver):
 def _page_title(parsed: ParsedPage, url: str) -> str:
     if parsed.title.strip():
         return parsed.title.strip()[:200]
-    first_line = parsed.text.splitlines()[0].strip() if parsed.text else ""
-    if first_line:
-        return first_line[:120]
-    try:
-        return (urlsplit(url).hostname or url).strip()[:200]
-    except ValueError:
-        return url[:200]
+    return _hostname_brand(_site_hostname(url)) or url[:200]
 
 
 def _source_id(sdk: Any, source_url: str) -> str:
@@ -1102,6 +1096,22 @@ def _free_entity_name(
     return candidate
 
 
+def _site_product_write_name(sdk: Any, name: str, url: str) -> str:
+    """Keep a website product distinct from an existing same-name feature."""
+    holders = _name_holders(sdk, name, layer="Object")
+    if all(_normalize_kind_token(p.get("objectKind")) == "product" for _, p in holders):
+        return name
+    # A repeat import must find the same disambiguated product on this site.
+    matches = _read_rows(
+        sdk, "MATCH (p:Object {siteOrigin: $origin, websiteProductName: $name}) "
+        "WHERE p.objectKind = $kind RETURN p.name",
+        {"origin": _site_origin(url), "name": name, "kind": PRODUCT_KIND},
+    )
+    if len(matches) == 1 and matches[0][0]:
+        return str(matches[0][0])
+    return _free_entity_name(sdk, name, "Product", layer="Object")
+
+
 def _ensure_identity_anchors(
     sdk: Any,
     *,
@@ -1403,21 +1413,14 @@ def _canonical_product_name(
         return brand
     brand_key = _name_key(brand)
     host_key = _name_key(_site_hostname(homepage_url).split(".")[0])
-    counts: dict[str, list[Any]] = {}
-    for _eid, name in products_found:
-        key = _name_key(name)
-        if not key:
-            continue
-        entry = counts.setdefault(key, [0, name])
-        entry[0] += 1
-    if not counts:
-        return brand
-    for key, (_count, name) in counts.items():
-        if key in (brand_key, host_key) or brand_key in key or key in brand_key:
-            return name
-    # Extracted products that do not match the site brand are usually pricing
-    # tiers or add-on noise; the brand stays the single canonical product.
-    return brand
+    # This picks one suggestion only. It must never determine what survives.
+    names = sorted({name for _, name in products_found}, key=lambda n: (n.casefold(), n))
+    for key in (brand_key, host_key):
+        if key:
+            for name in names:
+                if _name_key(name) == key:
+                    return name
+    return names[0]
 
 
 def _delete_entity_quietly(sdk: Any, entity_id: str) -> None:
@@ -1436,7 +1439,8 @@ def _entity_kind_snapshot(sdk: Any) -> dict[str, dict[str, Any]] | None:
 
 
 def _delete_new_points_about(
-    sdk: Any, entity_ids: set[str], point_ids: set[str]
+    sdk: Any, entity_ids: set[str], point_ids: set[str],
+    *, unsupported_products: set[str], page_text: dict[str, str],
 ) -> None:
     if not entity_ids or not point_ids:
         return
@@ -1449,7 +1453,7 @@ def _delete_new_points_about(
             "WITH DISTINCT p "
             "MATCH (p)-[:aboutObject|aboutSubject]->(m) "
             "RETURN coalesce(p.id, p.eventId), "
-            "collect(DISTINCT coalesce(m.id, m.eventId))",
+            "collect(DISTINCT coalesce(m.id, m.eventId)), p.quote",
             {"pids": sorted(point_ids), "nids": sorted(entity_ids)},
         )
     except Exception:
@@ -1459,6 +1463,10 @@ def _delete_new_points_about(
             continue
         point_id = str(row[0])
         targets = {str(target) for target in (row[1] or ()) if target}
+        # An unsupported expansion of a product name does not invalidate a
+        # literal price on the same page. Never transfer it to the suggestion.
+        if targets <= unsupported_products and row[2] and row[2] in page_text.get(point_id, ""):
+            continue
         if targets and targets <= entity_ids:
             _delete_entity_quietly(sdk, point_id)
 
@@ -1533,86 +1541,49 @@ def _restore_overwritten_kinds(
                 sdk.update_knowledge(str(eid), **restore)
 
 
+def _quoted_speaker(entry: dict, speech: str) -> bool:
+    """Quoted first-person speech alone cannot identify a site's owner."""
+    if any(speech in line for line in entry["quotes"]):
+        return True
+    before, found, after = entry["text"].partition(speech)
+    if not found or speech in after:
+        return True
+    # The cited sentence can be one part of a longer quotation. A complete
+    # quotation elsewhere on the page must not disqualify the site's own copy.
+    for left, right in (('"', '"'), ('“', '”'), ('«', '»'), ('‘', '’')):
+        inside = (before.count(left) % 2 if left == right
+                  else before.rfind(left) > before.rfind(right))
+        if inside and right in after:
+            return True
+    return False
 
 
-
-def _ensure_canonical_product(
+def _select_product_proposal(
     sdk: Any,
     *,
+    site_title: str,
     homepage_url: str,
-    product_name: str,
-    org_id: str,
-    products_found: list[tuple[str, str]],
-    new_entity_ids: set[str] | None,
-    origin: str = "",
-    snapshot: dict[str, Any] | None = None,
-    new_point_ids: set[str] | None = None,
-    ignore_ids: set[str] | None = None,
-) -> tuple[str, str]:
-    canonical_id = None
-    canonical_name = product_name
-    for eid, (labels, props) in ((snapshot or {}).get("entities") or {}).items():
-        if "Object" not in labels:
-            continue
-        props = dict(props or {})
-        if _normalize_kind_token(props.get("objectKind")) != "product":
-            continue
-        if (
-            origin
-            and str(props.get("siteOrigin") or "") == origin
-            and bool(props.get("websiteSeedCanonical"))
-        ):
-            canonical_id = str(eid)
-            canonical_name = _entity_name(props, str(eid))
-            break
-    if canonical_id is None:
-        canonical_key = re.sub(r"[^a-z0-9]+", "", product_name.lower())
-        for eid, name in products_found:
-            if re.sub(r"[^a-z0-9]+", "", name.lower()) == canonical_key:
-                canonical_id = eid
-                canonical_name = name
-                break
-    if canonical_id is None:
-        for eid, props in _name_holders(sdk, product_name, ignore_ids=ignore_ids):
-            if _normalize_kind_token(props.get("objectKind")) == "product":
-                canonical_id = eid
-                canonical_name = _entity_name(props, eid)
-                break
-    if canonical_id is None:
-        safe_name = _free_entity_name(
-            sdk, product_name, suffix="Product", layer="Object", ignore_ids=ignore_ids
-        )
-        result = sdk.create_entity(
-            "object",
-            safe_name,
-            objectKind=PRODUCT_KIND,
-            siteOrigin=origin,
-            websiteSeedCanonical=True,
-            source={"url": homepage_url, "sourceKind": "website"},
-        )
-        node = dict(result.get("node") or {})
-        canonical_id = str(node.get("id") or "")
-        canonical_name = str(node.get("name") or safe_name)
-    if canonical_id and origin:
-        with suppress(Exception):
-            sdk.update_knowledge(
-                canonical_id, siteOrigin=origin, websiteSeedCanonical=True
-            )
-    if org_id and canonical_id:
-        with suppress(Exception):
-            sdk.link_entities("ownedBy", canonical_id, org_id)
-    if new_entity_ids is not None:
-        pruned_ids = {
-            eid
-            for eid, _name in products_found
-            if eid != canonical_id and eid in new_entity_ids
-        }
-        if pruned_ids:
-            if new_point_ids:
-                _delete_new_points_about(sdk, pruned_ids, new_point_ids)
-            for eid in pruned_ids:
-                _delete_entity_quietly(sdk, eid)
-    return canonical_id, canonical_name
+    candidates: list[tuple[str, str]],
+    sources: dict[str, str],
+    origin: str,
+    snapshot: dict[str, Any],
+) -> tuple[str, str, str]:
+    """Reuse the editable suggestion without manufacturing a product from a title."""
+    for eid, (labels, props) in (snapshot.get("entities") or {}).items():
+        if ("Object" in labels and origin and props.get("siteOrigin") == origin
+                and props.get("websiteSeedCanonical")
+                and _normalize_kind_token(props.get("objectKind")) == "product"):
+            url = props.get("sourceUrl") or sources.get(str(eid)) or homepage_url
+            label = props.get("websiteProductName") or _entity_name(props, str(eid))
+            return str(eid), str(label), str(url)
+    if not candidates:
+        return "", "", ""
+    name = _canonical_product_name(site_title, homepage_url, candidates)
+    eid = min(key for key, label in candidates if label == name)
+    if origin:
+        sdk.update_knowledge(eid, siteOrigin=origin, websiteSeedCanonical=True,
+                             sourceUrl=sources[eid])
+    return eid, name, sources[eid]
 
 
 def _ensure_value_proposition_proposal(
@@ -1925,6 +1896,7 @@ def ingest_crawled_pages(
     admit = _admitter(visibility)
     page_entries: list[dict[str, Any]] = []
     new_point_ids: set[str] = set()
+    point_text: dict[str, str] = {}
     new_entity_ids: set[str] = set()
     before_snapshot = _seed_snapshot(sdk)
     preexisting_snapshot = _entity_kind_snapshot(sdk)
@@ -2006,9 +1978,7 @@ def ingest_crawled_pages(
             str(eid) for eid in (receipt.get("entity_ids") or ()) if eid
         }
         new_entity_ids.update(created_entity_ids)
-        new_point_ids.update(
-            str(pid) for pid in (receipt.get("point_ids") or ()) if pid
-        )
+        point_text.update({str(pid): parsed.text for pid in receipt.get("point_ids") or () if pid})
         new_point_ids.update(
             str(oid) for oid in (receipt.get("operator_ids") or ()) if oid
         )
@@ -2020,6 +1990,7 @@ def ingest_crawled_pages(
             "quotes": parsed.quotes,
             "rows": rows,
             "created_entity_ids": created_entity_ids,
+            "site_roles": receipt.get("site_roles") or {},
         })
 
     if not seeded_pages:
@@ -2115,6 +2086,10 @@ def ingest_crawled_pages(
 
     entity_rows: list[tuple[str, list[str], dict[str, Any], str]] = []
     products_found: list[tuple[str, str]] = []
+    product_roles: dict[str, set[str]] = {}
+    product_sources: dict[str, str] = {}
+    operator = " ".join(str(org_info.get("name") or "").split()).casefold()
+    mentioned_products: set[str] = set()
     excluded_new_ids: set[str] = set()
     team_members: dict[str, dict[str, str]] = {}
     anchor_person = anchors.get("person") or {}
@@ -2177,29 +2152,55 @@ def ingest_crawled_pages(
             if str(eid) == str(website_info.get("id") or "") or token == "role":
                 continue
             if token == "product":
-                products_found.append((str(eid), _entity_name(props, str(eid))))
+                name = str(props.get("websiteProductName") or _entity_name(props, str(eid)))
+                products_found.append((eid, name))
+                key = " ".join(name.split()).casefold()
+                if key and key in " ".join(entry["text"].split()).casefold():
+                    mentioned_products.add(eid)
+                role, named_owner, speech = entry["site_roles"].get(key, ("", "", ""))
+                if named_owner and named_owner != operator:
+                    role = "unknown"
+                if speech and _quoted_speaker(entry, speech):
+                    role = "unknown"
+                if role:
+                    product_roles.setdefault(eid, set()).add(role)
+                if role == "product" or eid not in product_sources:
+                    product_sources[eid] = str(entry["source_url"])
             entity_rows.append(
                 (str(eid), list(labels or ()), dict(props or {}), str(entry["source_url"]))
             )
 
+    # An extra product is not a duplicate. Only discard ungrounded drafts
+    # from this import. A plan can still have real, independently sourced terms.
+    own = {eid for eid, roles in product_roles.items() if roles == {"product"}}
+    non_products = {
+        eid for eid, roles in product_roles.items()
+        if roles.isdisjoint({"product", "unknown"})
+    }
+    unsupported = {eid for eid, _ in products_found if eid in new_entity_ids} - mentioned_products
+    excluded_new_ids.update(unsupported)
+    for eid in non_products & new_entity_ids:
+        _delete_entity_quietly(sdk, eid)
+
     if excluded_new_ids:
-        if new_point_ids:
-            _delete_new_points_about(sdk, excluded_new_ids, new_point_ids)
+        _delete_new_points_about(
+            sdk, excluded_new_ids, new_point_ids.union(point_text),
+            unsupported_products=unsupported, page_text=point_text,
+        )
         for eid in excluded_new_ids:
             _delete_entity_quietly(sdk, eid)
 
-    product_name = _canonical_product_name(site_title, primary_url, products_found)
-    canonical_product_id, product_name = _ensure_canonical_product(
-        sdk,
-        homepage_url=primary_url,
-        product_name=product_name,
-        org_id=org_anchor_id,
-        products_found=products_found,
-        new_entity_ids=new_entity_ids,
-        origin=origin,
-        snapshot=snapshot,
-        new_point_ids=new_point_ids,
+    candidates = [(eid, name) for eid, name in products_found
+                  if eid not in excluded_new_ids and eid not in non_products]
+    suggested = [(eid, name) for eid, name in candidates if eid in own]
+    canonical_product_id, product_name, product_url = _select_product_proposal(
+        sdk, site_title=site_title, homepage_url=primary_url,
+        candidates=suggested or candidates, sources=product_sources, origin=origin, snapshot=snapshot,
     )
+    if org_anchor_id:
+        # Picking a preview is never evidence of ownership.
+        for eid in sorted(own & new_entity_ids - excluded_new_ids):
+            sdk.link_entities("ownedBy", eid, org_anchor_id)
     for pid, info in team_members.items():
         _link_team_member(
             sdk,
@@ -2208,7 +2209,7 @@ def ingest_crawled_pages(
             role=str(info.get("role") or ""),
             page_url=str(info.get("page_url") or primary_url),
         )
-    if not any(eid == canonical_product_id for eid, *_ in entity_rows):
+    if canonical_product_id and not any(eid == canonical_product_id for eid, *_ in entity_rows):
         entity_rows.insert(
             0,
             (
@@ -2219,7 +2220,7 @@ def ingest_crawled_pages(
                     "name": product_name,
                     "objectKind": PRODUCT_KIND,
                 },
-                str((primary_entry or {}).get("source_url") or primary_url),
+                product_url,
             ),
         )
 
@@ -2235,7 +2236,7 @@ def ingest_crawled_pages(
         product_name=product_name,
         product_id=canonical_product_id,
         origin=origin,
-        allow_new_proposal=allow_new_proposal,
+        allow_new_proposal=allow_new_proposal and bool(canonical_product_id),
         snapshot=snapshot,
     )
     vp_id = str((value_proposition or {}).get("id") or "")
@@ -2258,7 +2259,7 @@ def ingest_crawled_pages(
         if (
             token == "product"
             and eid != canonical_product_id
-            and str(eid) in new_entity_ids
+            and eid in (excluded_new_ids | non_products)
         ):
             continue
         bucket = classify_entity_bucket(kind)
@@ -2281,8 +2282,8 @@ def ingest_crawled_pages(
             "id": canonical_product_id,
             "name": product_name,
             "kind": PRODUCT_KIND,
-            "source_url": primary_url,
-        },
+            "source_url": product_url,
+        } if canonical_product_id else None,
         "value_proposition": value_proposition,
     }
     if admit is not None:
