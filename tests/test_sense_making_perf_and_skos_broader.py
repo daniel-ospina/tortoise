@@ -338,6 +338,7 @@ def test_focus_bar_and_spine_drop_code_symbol_labels(sdk_factory) -> None:
             )["node"]["id"]
             for name, kind in (
                 ("_absorbed_point_result", "product-strategy:component"),
+                (":Source canonical id", "product-strategy:component"),
                 ("BusinessModelMap", "product-strategy:component"),
                 ("getWorkCascade", "product-strategy:component"),
                 ("cut_commit_verdict()", "product-strategy:component"),

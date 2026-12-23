@@ -1187,6 +1187,18 @@
       "why": "'HTTPRequestHandler' is a multi-word PascalCase identifier with an acronym run; it must not stay in Business Spine kinds."
     },
     {
+      "id": "K-93f",
+      "case": "code-symbol:colon-prefixed-label",
+      "category": "code_symbol",
+      "band": "clear",
+      "name": ":Source canonical id",
+      "proposed_kind": "product-strategy:component",
+      "want_action": "reclassify",
+      "want_kind": "dev:code",
+      "arguable": false,
+      "why": "':Source canonical id' is a colon-prefixed ontology schema label; it must not stay in Business Spine kinds."
+    },
+    {
       "id": "K-94",
       "case": "kind-echo:declared-spine-kind",
       "category": "kind_echo",

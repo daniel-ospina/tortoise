@@ -91,6 +91,9 @@ _CAMEL_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 #: acronym run ending in a word (`HTTPRequestHandler` → HTTP|Request|Handler).
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _LEADING_UNDERSCORE = re.compile(r"^_[A-Za-z_][A-Za-z0-9_]*$")
+#: A label beginning with a `:Type` ontology tag (`:Source canonical id`) is an
+#: internal schema placeholder, never a customer-facing name (#17142).
+_COLON_LABEL = re.compile(r"^:[A-Za-z]")
 _CALL_EXPR = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\(\)$")
 _SNAKE_CASE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
 _CODE_FILE_PATH = re.compile(
@@ -223,6 +226,8 @@ def _is_domain_like(name: str) -> bool:
 def _code_symbol_reason(name: str) -> str | None:
     if _LEADING_UNDERSCORE.match(name):
         return "code_symbol_leading_underscore"
+    if _COLON_LABEL.match(name):
+        return "code_symbol_colon_label"
     if _CAMEL_IDENTIFIER.match(name) and len(_CAMEL_BOUNDARY.findall(name)) >= 2:
         return "code_symbol_camel_case"
     if _CALL_EXPR.match(name):

@@ -77,6 +77,7 @@ class TestSpineKindHygieneGuard:
             ("assertAccountSurface", "product-strategy:component"),
             ("getWorkCascade", "product-strategy:feature"),
             ("HTTPRequestHandler", "product-strategy:component"),
+            (":Source canonical id", "product-strategy:component"),
         ],
     )
     def test_code_symbols_reclassified_out_of_spine_not_dropped(self, name, kind):
