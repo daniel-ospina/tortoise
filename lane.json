@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1-10865-attempt-key-v2.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/10865-attempt-key-v2-binding"
+    },
+    {
+      "kind": "sha",
+      "value": "0f8ffb573d12507201a3fe45ef10339148f80184"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w1-10865-attempt-key-v2"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 679,
+  "ended_at": 1798037532,
+  "exit_code": 0,
+  "heartbeat_at": 1798037532,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-w1-10865-attempt-key-v2-1798036853-p1419129-de794a51",
+  "lease_until": 1798041732,
+  "pid": 1419129,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798036853,
+  "state": "DONE",
+  "tag": "w1-10865-attempt-key-v2",
+  "worktree": "/home/cmux/tortoise/.worktrees/w1-10865-attempt-key-v2"
+}
