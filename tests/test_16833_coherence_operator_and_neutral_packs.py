@@ -680,17 +680,42 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
             "coherence", prov, cons, label="serves", direction="->", semantics="serves"
         ) is None
 
-        # 3. Postgres authoritative reuse (record-only live match) and stale-cache defeat
+        # 3. Postgres authoritative reuse (record-only live match) under tenant RLS
+        #    and stale-cache defeat.
+        from tortoise.record_projection import (
+            TENANT_GUC_SQL,
+            TENANT_SCOPE_SQL,
+            TENANT_SCOPE_VERIFY_SQL,
+        )
+
         monkeypatch.setattr(sdk, "_pg_record_scope", lambda: ("org-1", "g-1"))
         monkeypatch.setattr(sdk, "_has_unprojected_jsonl_writes", lambda: False)
 
-        def _fake_pg(rows):
+        def _fake_pg(rows, expected_org="org-1"):
             class _Cur:
-                def execute(self, _sql, _params):
-                    return None
+                def __init__(self):
+                    self._tenant = None
+                    self._last_row = None
+
+                def execute(self, sql, params=None):
+                    if sql == TENANT_GUC_SQL:
+                        self._tenant = params[0] if params else None
+                        self._last_row = None
+                    elif sql == TENANT_SCOPE_SQL:
+                        self._last_row = (self._tenant, False)
+                    elif sql == TENANT_SCOPE_VERIFY_SQL:
+                        self._last_row = (self._tenant,)
+                    else:
+                        self._last_row = None
+
+                def fetchone(self):
+                    return self._last_row
 
                 def fetchall(self):
-                    return rows
+                    return rows if self._tenant == expected_org else []
+
+                def close(self):
+                    return None
 
                 def __enter__(self):
                     return self
@@ -701,6 +726,9 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
             class _Conn:
                 def cursor(self):
                     return _Cur()
+
+                def close(self):
+                    return None
 
                 def __enter__(self):
                     return self
@@ -721,6 +749,9 @@ def test_stale_positive_cache_reconciliation_and_pg_reuse(sdk_factory, tmp_path,
         assert sdk._find_live_binary_operator(
             "coherence", prov, cons, label="serves", direction="->", semantics="serves"
         ) == "op-pg-live-1"
+        reused = apply_relation_edges(sdk, [rel], idx)
+        assert reused["written"] == 1
+        assert reused["edges"][0]["operator_id"] == "op-pg-live-1", reused
 
         # Stale FalkorDB cache hit must NOT win when Postgres marks the row outdated=True or deleted
         monkeypatch.setattr(

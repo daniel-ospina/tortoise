@@ -48570,7 +48570,7 @@ class TortoiseSDK:
 
             org_id, graph_id = pg_scope
             pg_candidates: dict[str, tuple[str | None, str | None, str | None, list[tuple[int | None, str]]]] = {}
-            with self._open_pg_record() as conn, conn.cursor() as cur:
+            with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
                     "SELECT p.node_key, p.op_type, p.direction, p.label, "
                     "p.status, p.outdated, p.props, r_all.idx, r_all.tgt_key "
