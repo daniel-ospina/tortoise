@@ -26,7 +26,7 @@ def _sdk(root, tag, *, journal=None):
                        _skip_embed_warmup=True)
 
 
-def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprint=False, fact=FACT):
+def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprint=False, fact=FACT, reply="Understood."):
     point = dict(content=fact, pointKind="statement", confidence=0.8, c_cal=0.8,
                  id=pid or "pt_local", quote=fact, about_entities=[], reason="NEW",
                  source_ref="session.md", status="live")
@@ -40,7 +40,7 @@ def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprin
                   story_arc="", errors=[], warnings=[], stats={}, search={})
     monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: result)
     receipt = sdk._capture_session([{"role": "user", "content": fact},
-                                    {"role": "assistant", "content": "Understood."}],
+                                    {"role": "assistant", "content": reply}],
                                    session_id=sid, document_fingerprint=fingerprint or route == "fingerprint")
     assert receipt["ok"] is success, receipt
     return receipt
@@ -305,7 +305,7 @@ def test_scoped_postgres_journal_and_table_restore(tmp_path, monkeypatch, prior_
             _capture(live, monkeypatch, "first", "new")
             before = _listing(live, "first")
             [(pid, _)] = before[0]
-            _capture(live, monkeypatch, "second", "merge", pid)
+            _capture(live, monkeypatch, "second", "merge", pid, reply="Thanks for confirming.")
             other = _listing(live, "second")
             assert other[0] == [(pid, FACT)]
             _capture(live, monkeypatch, "empty", "empty")
@@ -364,6 +364,7 @@ def test_scoped_postgres_journal_and_table_restore(tmp_path, monkeypatch, prior_
                         assert not _listing(cold, "empty")[0], mode
                         assert _members(cold._get_proj(), hosted) == expected, mode
                         assert _metadata(cold, hosted) == original, mode
+                        assert _sources(cold, pid) == [f"session:{sid}" for sid in sessions], mode
                         if not step and mode == "tables":
                             _delete(cold, "second", monkeypatch,
                                     {"org_id": tenant[0], "graph_id": tenant[1]})
@@ -490,3 +491,67 @@ def test_legacy_unowned_event_deleted_with_its_session(tmp_path, monkeypatch):
     with closing(_sdk(tmp_path, "restored")) as cold:
         _restore(cold, tmp_path / "legacy")
         _assert_event_removed(cold, event)
+
+
+def test_shared_statement_without_source_keeps_only_surviving_session(tmp_path, monkeypatch):
+    def fail_source(*args, **kwargs):
+        raise RuntimeError("could not materialize session source")
+
+    with closing(_sdk(tmp_path, "live")) as live:
+        with monkeypatch.context() as m:
+            m.setattr(live, "_materialize_session_source", fail_source)
+            _capture(live, m, "first", "new")
+        [(pid, _)] = _listing(live, "first")[0]
+        event = live.get_entity(pid)["eventId"]
+        _assert_capture_event(live, pid, event)
+        _capture(live, monkeypatch, "second", "merge", pid)
+        _delete(live, "first", monkeypatch, {"org_id": "isolated"})
+        _assert_event_removed(live, event)
+        assert _listing(live, "second")[0] == [(pid, FACT)]
+    with closing(_sdk(tmp_path, "cold")) as cold:
+        _restore(cold, tmp_path / "live")
+        _assert_event_removed(cold, event)
+        assert _listing(cold, "second")[0] == [(pid, FACT)]
+
+
+def _sources(sdk, pid):
+    primary, all_refs, versions = _evidence(sdk, pid)
+    rows = sdk._get_proj().g.query(
+        "MATCH (:Point {id:$pid})-[:extractedFrom]->(s:Source) RETURN s.url, s.contentHash",
+        params={"pid": pid}).result_set
+    # This fixture uses one immutable version per session. Compare with the
+    # source nodes independently of the retained statement's own properties.
+    urls = sorted(row[0] for row in rows)
+    if isinstance(versions, str):
+        versions = json.loads(versions)
+    assert primary in urls and sorted(all_refs) == urls
+    assert sorted(versions) == sorted([url, digest] for url, digest in rows)
+    assert len({digest for _, digest in rows if digest}) == len(urls)
+    return urls
+
+
+@pytest.mark.parametrize("removed, retained", [("first", "second"), ("second", "first")])
+def test_subsequent_merge_does_not_revive_removed_evidence(tmp_path, monkeypatch, removed, retained):
+    surviving = f"session:{retained}"
+    with closing(_sdk(tmp_path, "live")) as live:
+        _capture(live, monkeypatch, "first", "new")
+        [(pid, _)] = _listing(live, "first")[0]
+        _capture(live, monkeypatch, "second", "merge", pid, reply="Thanks for confirming.")
+        assert _sources(live, pid) == ["session:first", "session:second"]
+        _delete(live, removed, monkeypatch, {"org_id": "isolated"})
+        assert _sources(live, pid) == [surviving]
+        with closing(_sdk(tmp_path, "between")) as between:
+            _restore(between, tmp_path / "live")
+            assert _sources(between, pid) == [surviving]
+        _capture(live, monkeypatch, "third", "merge", pid, reply="I have noted the hours.")
+        assert _sources(live, pid) == [surviving, "session:third"]
+    with closing(_sdk(tmp_path, "cold")) as cold:
+        _restore(cold, tmp_path / "live")
+        assert _sources(cold, pid) == [surviving, "session:third"]
+
+
+def _evidence(sdk, pid):
+    [row] = sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$pid}) RETURN p.extractedFrom, p.extractedFromAll, p.sourceVersionTransit",
+        params={"pid": pid}).result_set
+    return row
