@@ -496,11 +496,13 @@ def record_statement_ms(read_budget_ms: int | None,
     and it is not a tuning knob (`#13466` review P3). The constant counts the DATA
     statements a leg may issue *and the one share it must leave behind*: a
     column-filtered label issues two (the kNN read, the shortfall ``count(*)``) and
-    a folded one issues three (its two prefetches, then the kNN), so passing the
-    raw statement count would let the folded leg spend the WHOLE read and hand the
+    a folded one issues :data:`FOLD_ARM_STATEMENTS` (its kNN, candidate PK fetch,
+    carrier population, and lifecycle events) per round, so passing the raw
+    statement count would let the folded leg spend the WHOLE read and hand the
     graph branch a floored ``1 ms`` — turning the label's real path into an empty
     result on exactly the labels whose graph branch is a brute-force scan. The
-    folded arm therefore divides by its count + 1.
+    folded arm therefore divides by its count + 1, and `_FoldedArmBudget` guards
+    the reserve across rounds.
     """
     if read_budget_ms is None:
         return None
@@ -2205,7 +2207,9 @@ def _folded_vector_search(
     :func:`_folded_candidate_terminal_keys`, and expands W across up to
     :data:`_FOLDED_CANDIDATE_MAX_ROUNDS` rounds (excluding prior candidates via
     ``t.{id_column} <> ALL(%s)``) until ``limit`` live rows survive or the
-    vector-bearing corpus is exhausted.
+    vector-bearing corpus is exhausted. W is bounded by
+    :data:`_FOLDED_CANDIDATE_MAX_WINDOW` but never below ``remaining``, so a
+    caller limit above the window is served in one round rather than declined.
     """
     arm = _FoldedArmBudget(timeout_ms)
     target_limit = int(limit)
@@ -2255,9 +2259,10 @@ def _folded_vector_search(
         if remaining <= 0:
             break
         mult = _FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
-        window = min(
-            max(remaining * mult, _FOLDED_CANDIDATE_MIN_WINDOW),
-            _FOLDED_CANDIDATE_MAX_WINDOW,
+        window = max(
+            remaining,
+            min(max(remaining * mult, _FOLDED_CANDIDATE_MIN_WINDOW),
+                _FOLDED_CANDIDATE_MAX_WINDOW),
         )
         if len(seen_ids) > _FOLDED_TERMINAL_KEY_BUDGET:
             logging.getLogger(LOG_NAME).info(
@@ -3331,17 +3336,17 @@ def vector_search(
       full-table prefetching.
 
     ⚠️ That reserve is not slack, and how MUCH of it exists depends on the arm: a
-    column-filtered label keeps a third, a folded one keeps a quarter — it does
+    column-filtered label keeps a third, a folded one keeps a fifth — it does
     NOT have none left (dividing by
-    :data:`RECORD_LEG_STATEMENTS_PER_READ` for a three-statement arm is exactly
+    :data:`RECORD_LEG_STATEMENTS_PER_READ` for the folded arm is exactly
     the bug `#13466` cycle 4 fixed, since a floored ``1 ms`` is no reserve at
     all). A record
     read that overruns its share is CANCELLED and falls through to the graph
     branch as the named ``scan_fallback``, which is correct-but-slower rather
     than wrong; the cost is real and it is named here so a lane reading a
-    `scan_fallback` trace for these two labels knows which prefetch to look at
+    `scan_fallback` trace for these two labels knows which statement to look at
     before concluding the record is broken — and can size the bound from the
-    arm's OWN divisor (budget / 4 here, budget / 3 for the column arm) rather
+    arm's OWN divisor (budget / 5 here, budget / 3 for the column arm) rather
     than from a single figure that is wrong for one of them. Reducing the leg to
     fewer statements
     is not available — the shortfall assertion is what stops a truncated kNN
@@ -3367,10 +3372,11 @@ def vector_search(
     # SELECT and its binds may be spelled), so it is not built here.
     # ⛔ THE DIVISOR IS DECIDED HERE, BEFORE ANY STATEMENT RUNS, because the DOOR
     # applies it: a folded label issues :data:`FOLD_ARM_STATEMENTS` data statements
-    # (its two prefetches, then the kNN) against the column arm's
-    # :data:`RECORD_LEG_STATEMENTS_PER_READ` divisor, so it must divide by
-    # :data:`FOLD_ARM_DIVISOR` — one MORE than it issues — or it spends the whole read
-    # and hands the graph branch a floored 1 ms. See `record_statement_ms`.
+    # per round (kNN, candidate PK fetch, carrier population, lifecycle events)
+    # against the column arm's :data:`RECORD_LEG_STATEMENTS_PER_READ` divisor, so
+    # it must divide by :data:`FOLD_ARM_DIVISOR` — one MORE than it issues — or it
+    # spends the whole read and hands the graph branch a floored 1 ms. See
+    # `record_statement_ms`.
     status_source = _STATUS_COLUMN.get(entity_type)
     folded = status_source is not None and status_source[0] == _FOLDED_STATUS
     statements = (FOLD_ARM_DIVISOR if folded

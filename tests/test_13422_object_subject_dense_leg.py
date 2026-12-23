@@ -1340,3 +1340,15 @@ def test_candidate_postfold_declines_before_spending_the_graphs_budget_reserve(m
     assert len(knn) == 2, (
         f"the arm issued {len(knn)} kNN rounds past its budget share; the "
         "graph's reserve was spent")
+
+def test_candidate_postfold_serves_a_limit_above_the_per_round_window_cap(monkeypatch):
+    """A caller limit above `MAX_WINDOW * MAX_ROUNDS` is served, not declined."""
+    batch = [(f"o_{i}", 0.01 * i, None) for i in range(1600)]
+    _stub_candidate_db(
+        monkeypatch, batches=[batch], total_with_vec=1600,
+        fold_fn=lambda *_a, **_k: set())
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 1600, record_dsn="postgresql://localhost/record")
+    assert len(hits) == 1600
+    assert [h[0] for h in hits[:2]] == ["o_0", "o_1"]
