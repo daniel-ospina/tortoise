@@ -2714,12 +2714,23 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
                         {"points": [{"kind": "statement", "key": "k_gov", "content": "Gov claim", "tags": ["topic-a"]}]},
                         granularity="granular",
                     )
+                    # R31-1: Second distinct governed point reuses the same draft proposal (no duplicate draft).
+                    g_res2 = g_sdk._ingest(
+                        {"points": [{"kind": "statement", "key": "k_gov_2", "content": "Gov claim 2", "tags": ["topic-a"]}]},
+                        granularity="granular",
+                    )
                     g_rows = [json.loads(ln) for ln in g_log.read_text().splitlines() if ln.strip()]
                     g_et = _assert_unique_concept_slugs(g_rows)
                     g_cids = [r["concept_id"] for r in g_et if r.get("entity_id") == g_res["ids"]["points"][0]]
+                    g_cids2 = [r["concept_id"] for r in g_et if r.get("entity_id") == g_res2["ids"]["points"][0]]
                     assert len(g_cids) == 1 and g_cids[0] != "cpt_ga"
-                    new_draft = [r for r in g_rows if r.get("type") == "ConceptCreated" and r.get("id") == g_cids[0]]
-                    assert len(new_draft) == 1 and new_draft[0]["status"] == "draft" and new_draft[0]["slug"] != "topic-a"
+                    assert g_cids2 == g_cids
+                    new_drafts = [
+                        r for r in g_rows
+                        if r.get("type") == "ConceptCreated" and r.get("id") != "cpt_ga"
+                    ]
+                    assert len(new_drafts) == 1 and new_drafts[0]["id"] == g_cids[0]
+                    assert new_drafts[0]["status"] == "draft" and new_drafts[0]["slug"] != "topic-a"
         finally:
             g_sdk.close()
 
@@ -2746,6 +2757,9 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             {"type": "ConceptCreated", "id": "cpt_mix", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "TOPIC-A", "pref_label": "Topic A", "status": "live", "origin": "runtime"},
             {"type": "ConceptUpdated", "id": "cpt_re1", "pref_label": "Old Name"},
             {"type": "ConceptCreated", "id": "cpt_re2", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "re-2", "pref_label": "Moved Name", "status": "live", "origin": "runtime"},
+            {"type": "ConceptCreated", "id": "cpt_parent", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "parent-t", "pref_label": "Parent T", "status": "live", "origin": "runtime"},
+            {"type": "ConceptCreated", "id": "cpt_child", "scheme_id": DEFAULT_TOPIC_SCHEME_ID, "slug": "child-t", "pref_label": "Child T", "status": "live", "origin": "runtime"},
+            {"type": "ConceptLinked", "src_id": "cpt_child", "rel_type": "BROADER", "tgt_id": "cpt_parent"},
         ]
         with r30_log.open("a", encoding="utf-8") as fh:
             for ev in r30_graph_seed + r30_unproj:
@@ -2753,8 +2767,14 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         with _replay_write_scope():
             for ev in r30_graph_seed:
                 r30_proj.apply(ev)
-        r30_sdk._get_concept_resolver(r30_proj)
+        r30_base_resolver = r30_sdk._get_concept_resolver(r30_proj)
         r30_sdk._mark_cache_skipped_write()
+        # R31-2: JSONL overlay preserves valid ConceptLinked relationships.
+        overlaid_r31, _ = r30_sdk._overlay_record_skos_into_cache(r30_base_resolver.cache)
+        assert overlaid_r31 is not None
+        assert overlaid_r31.broader_parents("cpt_child") == ("cpt_parent",)
+        # Disable resolver semantic embeddings so mixed-case TOPIC-A exact-match is tested without auto-alias masking.
+        monkeypatch.setattr("tortoise.concept_resolver._default_embed_text", lambda _text: None)
         ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
         with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
             res_str = r30_sdk._ingest({"points": [{"kind": "statement", "key": "k_str", "content": "Str alias", "tags": ["Shared Alias"]}]}, granularity="granular")

@@ -19147,7 +19147,7 @@ class TortoiseSDK:
                     rel_type = norm_ev.get("rel_type") or norm_ev.get("relType")
                     if src_id and tgt_id and rel_type:
                         with contextlib.suppress(SkosError):
-                            cache.link_concepts(src_id, tgt_id, rel_type)
+                            cache.link_concepts(src_id=src_id, rel_type=rel_type, tgt_id=tgt_id)
             return cache, extra_occupied
 
         return None, set()
@@ -19215,6 +19215,19 @@ class TortoiseSDK:
                     if survivor is not None:
                         concept_map[tag] = survivor
                         concept_map[display] = survivor
+                        continue
+                scheme_rec = resolver.cache.get_scheme(DEFAULT_TOPIC_SCHEME_ID)
+                if scheme_rec is not None and scheme_rec.governance_mode == "governed":
+                    draft_matches = resolver.cache.resolve_by_label(
+                        display,
+                        scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+                        include_draft=True,
+                        include_superseded=False,
+                    )
+                    if draft_matches:
+                        draft_rec = draft_matches[0]
+                        concept_map[tag] = draft_rec
+                        concept_map[display] = draft_rec
                         continue
             res = resolver.resolve_or_create_topic(tag, allow_llm=allow_llm)
             concept = res.concept
