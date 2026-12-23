@@ -192,6 +192,17 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # MEASURED: without this row the module's `registry` literals red
     # `test_namespace_literals_guard_passing_or_routed`.
     "test_1843_github_issue_extraction.py": {"registry": "prod-coupled"},
+    # #9066: these literals are reused by two tests in the module, and a
+    # `test_*` rename is honored verbatim by the URI redirect, collapsing both
+    # tests onto ONE server graph (the divergence documented at
+    # test_index_surfacing.py below). Keeping
+    # the non-test literal preserves the redirect's per-path derivation, since
+    # each test's `tmp_path` db path differs.
+    "test_website_seed.py": {"org-target": "redirect-derived per-path",
+                            "org-route": "redirect-derived per-path"},
+    # #9066: `_seed_established_spine_graph` is reused by five tests; same
+    # per-path redirect derivation as test_website_seed above.
+    "test_w3a_business_spine_ui.py": {"w3a_spine": "redirect-derived per-path"},
     # 2026-08-28 merge-reconciliation: #1785/#1816 files use the 'registry'
     # literal (session/extraction tests) — routed so the markers gate passes
     # repo-wide.

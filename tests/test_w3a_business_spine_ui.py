@@ -39,7 +39,7 @@ class _DenyPromote:
 
 
 def _seed_established_spine_graph(tmp_path: Path) -> tuple[TortoiseSDK, dict[str, str]]:
-    sdk = TortoiseSDK(db_path=str(tmp_path / "w3a_spine.db"), namespace="test_w3a_spine")
+    sdk = TortoiseSDK(db_path=str(tmp_path / "w3a_spine.db"), namespace="w3a_spine")
     ids: dict[str, str] = {}
 
     # 4 primary Business Spine columns
@@ -264,7 +264,7 @@ def test_spine_supersession_visibility_non_interference_16596_and_authority(
             "actor_user_id": "user-1",
             "membership_role": "owner",
             "graph_id": None,
-            "graph_namespace": "test_w3a_spine",
+            "graph_namespace": "w3a_spine",
         }
 
         client = TestClient(app)
