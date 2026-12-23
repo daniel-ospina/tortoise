@@ -6276,6 +6276,20 @@ assert_not_contains "$(cat "$LOG")" "SWEEP_NO_COVERAGE" "157. the sweep arm itse
 assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":6' "157. the durable counter records 6"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/" "157. filing never auto-resolves the incident"
 
+# A credential shape smuggled into a state field must not be published raw in
+# the public incident body.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":5,"first_skipped_at":"TOKEN=supersecretvalue","last_skipped_at":"2026-12-20T04:00:00Z","last_skip_status":"driver_timeout","last_confirmed_at":"TOKEN=supersecretvalue","last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
+run_driver
+assert_eq "$RC" 1 "157. the threshold incident files on a corrupt-shaped state"
+assert_filed "$(cat "$LOG")" RIDE_ALONG_UNVERIFIED "157. the incident still files"
+assert_not_contains "$(grep 'GH POST .*/issues' "$LOG")" "supersecretvalue" "157. a credential shape in a state field is never published raw"
+assert_contains "$(grep 'GH POST .*/issues' "$LOG")" "<redacted>" "157. the published state field is redacted"
+
 # The threshold is configurable (and bound in the workflow for its only caller).
 reset_case
 export R2_TEAMS=$'backups/teamA/'

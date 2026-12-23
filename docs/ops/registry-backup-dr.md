@@ -760,7 +760,10 @@ PURGE_FAILED/RECONCILE_FAILED ride-along) exits 1. (The converse does not hold
 **only** where filing is impossible by construction: the two pre-flight guards —
 a missing `GITHUB_TOKEN`, or a missing `INTERNAL_API_URL`/`FASTAPI_INTERNAL_KEY`
 — exit 1 with no incident, because with no token/key there is no filing path at
-all. **#4612 corrected this paragraph:** it previously listed "a failed
+all, and the ride-along state-failure arms — an unreadable, corrupt or
+unwritable `ops/ride-along-state.json`, or a missing `aws` CLI leaving the skip
+count UNKNOWN — exit 1 with no incident because the counter itself cannot be
+read or persisted (#11154). **#4612 corrected this paragraph:** it previously listed "a failed
 purge/reconcile ride-along" as a further hard failure that "exits 1 without
 filing", which read as though silence were a property of the ride-along. It was
 not — it was an untracked failure class. The ride-along legs now file like every
