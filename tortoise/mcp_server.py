@@ -4473,7 +4473,7 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         return _gated_body(*args, **kwargs)
 
     def _gated_body(*args, **kwargs):
-        _op_name = getattr(fn, "__name__", "write")
+        _op_name = _prepare_gated_operator_kwargs(fn, kwargs)
         try:
             from tortoise.supabase_control import org_row_read_memo
             _memo_cm = org_row_read_memo()
@@ -15111,12 +15111,43 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                 target_ids = parsed[0]
             else:
                 to_id = parsed[0]
-    return _REGISTERED_LINK_ENTITIES(
-        relation, from_id, to_id, target_ids=target_ids, operator=operator,
-        direction=direction, semantics=semantics, confidence=confidence,
-        weight=weight, label=label, batch_id=batch_id,
-        entity_label=entity_label, source_kind=source_kind,
-        promote_source=promote_source, idempotency_key=idempotency_key)
+    _dir_tok = _LINK_ENTITIES_RAW_DIRECTION.set(direction)
+    try:
+        return _REGISTERED_LINK_ENTITIES(
+            relation, from_id, to_id, target_ids=target_ids, operator=operator,
+            direction=direction, semantics=semantics, confidence=confidence,
+            weight=weight, label=label, batch_id=batch_id,
+            entity_label=entity_label, source_kind=source_kind,
+            promote_source=promote_source, idempotency_key=idempotency_key)
+    finally:
+        _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
+
+
+_LINK_ENTITIES_RAW_DIRECTION_UNSET = object()
+_LINK_ENTITIES_RAW_DIRECTION: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "_link_entities_raw_direction", default=_LINK_ENTITIES_RAW_DIRECTION_UNSET,
+)
+
+
+def _prepare_gated_operator_kwargs(fn: Any, kwargs: dict[str, Any]) -> str:
+    """Restore raw caller ``direction`` before ``_create_operator`` runs.
+
+    The frozen registered ``tortoise_link_entities`` operator arm passes
+    ``direction=direction or "bidirectional"``, collapsing omitted ``None`` and
+    explicit ``""`` onto ``"bidirectional"``. When the post-registration wrapper
+    or FastMCP wire dispatch recorded the raw caller ``direction``, restore
+    ``_UNSET_DIRECTION`` (for ``None``) or the exact explicit value so
+    ``_create_operator`` enforces explicit direction constraints on ``serves``
+    without modifying the frozen registered handler.
+    """
+    op_name = getattr(fn, "__name__", "write")
+    if op_name == "_create_operator" and "direction" in kwargs:
+        raw_dir = _LINK_ENTITIES_RAW_DIRECTION.get()
+        if raw_dir is not _LINK_ENTITIES_RAW_DIRECTION_UNSET:
+            from tortoise.sdk import _UNSET_DIRECTION
+
+            kwargs["direction"] = _UNSET_DIRECTION if raw_dir is None else raw_dir
+    return op_name
 
 # #9494: baseline the WHOLE startup graph at startup, and hash it (`deep=True`,
 # ~36 ms for this repo's 6 MB startup graph — invisible at boot). `monitoring`
@@ -16050,9 +16081,20 @@ async def _dispatch_with_ui_enrichment_inner(
 ):
     from tortoise.mcp_auth import org_sdk_memo
 
-    with org_sdk_memo():
-        res = await _original_call_tool(
-            name, arguments, version=version, run_middleware=True)
+    _dir_tok = (
+        _LINK_ENTITIES_RAW_DIRECTION.set(
+            arguments.get("direction") if isinstance(arguments, dict) else None
+        )
+        if name == "tortoise_link_entities"
+        else None
+    )
+    try:
+        with org_sdk_memo():
+            res = await _original_call_tool(
+                name, arguments, version=version, run_middleware=True)
+    finally:
+        if _dir_tok is not None:
+            _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
     if name not in _UI_ENRICHED_TOOLS:
         return res
     if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":

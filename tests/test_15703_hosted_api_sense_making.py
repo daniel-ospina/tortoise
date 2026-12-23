@@ -1383,6 +1383,12 @@ def test_relation_link_serves_and_pack_coherence_operators(sense_making_client, 
         c1 = sdk.create_entity("object", "Svc C1", objectKind="product-strategy:component")["node"]["id"]
         p2 = sdk.create_entity("object", "Svc P2", objectKind="product-strategy:component")["node"]["id"]
         c2 = sdk.create_entity("object", "Svc C2", objectKind="product-strategy:component")["node"]["id"]
+        p3 = sdk.create_entity("object", "Svc P3", objectKind="product-strategy:component")["node"]["id"]
+        c3 = sdk.create_entity("object", "Svc C3", objectKind="product-strategy:component")["node"]["id"]
+        p4 = sdk.create_entity("object", "Svc P4", objectKind="product-strategy:component")["node"]["id"]
+        c4 = sdk.create_entity("object", "Svc C4", objectKind="product-strategy:component")["node"]["id"]
+        p5 = sdk.create_entity("object", "Svc P5", objectKind="product-strategy:component")["node"]["id"]
+        c5 = sdk.create_entity("object", "Svc C5", objectKind="product-strategy:component")["node"]["id"]
         t1 = sdk.create_entity("object", "Tranche 1", objectKind="venture:tranche")["node"]["id"]
         d1 = sdk.create_entity("object", "Cond 1", objectKind="venture:condition")["node"]["id"]
         t2 = sdk.create_entity("object", "Tranche 2", objectKind="venture:tranche")["node"]["id"]
@@ -1390,13 +1396,19 @@ def test_relation_link_serves_and_pack_coherence_operators(sense_making_client, 
     finally:
         sdk.close()
 
-    # serves rejects operator=False, conflicting label, and confidence/weight
+    # serves rejects operator=False, conflicting label, confidence/weight, and non-'->' directions
     for bad in (
         {"from_id": p1, "to_id": c1, "predicate": "serves", "operator": False},
         {"from_id": p1, "to_id": c1, "predicate": "serves", "label": "providesPlatform"},
         {"from_id": p1, "to_id": c1, "predicate": "serves", "confidence": 0.8},
         {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": "<-"},
         {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": "<->"},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": "bidirectional"},
+        {"from_id": p1, "to_id": c1, "predicate": "serves", "direction": ""},
+        {"from_id": p1, "to_id": c1, "predicate": "coherence", "label": "serves", "direction": "<-"},
+        {"from_id": p1, "to_id": c1, "predicate": "coherence", "label": "serves", "direction": "<->"},
+        {"from_id": p1, "to_id": c1, "predicate": "coherence", "label": "serves", "direction": "bidirectional"},
+        {"from_id": p1, "to_id": c1, "predicate": "coherence", "label": "serves", "direction": ""},
         {"from_id": t1, "to_id": d1, "predicate": "gatedBy", "operator": False},
         {"from_id": t1, "to_id": d1, "predicate": "gatedBy", "confidence": 0.5},
     ):
@@ -1415,7 +1427,77 @@ def test_relation_link_serves_and_pack_coherence_operators(sense_making_client, 
         assert data["operator_id"], data
         assert data["result"]["is_operator"] is True, data
         assert data["result"]["label"] == "serves", data
+        assert data["result"]["direction"] == "->", data
+        assert data["result"]["direction_basis"] == "semantics", data
         assert recorded == [1], recorded
+
+    # Legacy 'unidirectional' alias normalizes to canonical '->' with explicit basis
+    for body in (
+        {"from_id": p3, "to_id": c3, "predicate": "serves", "direction": "unidirectional"},
+        {
+            "from_id": p4,
+            "to_id": c4,
+            "predicate": "coherence",
+            "label": "serves",
+            "direction": "unidirectional",
+        },
+        {
+            "from_id": p5,
+            "to_id": c5,
+            "predicate": "coherence",
+            "label": "ser-ves",
+            "direction": "unidirectional",
+        },
+    ):
+        resp = client.post("/v1/relations/link", json=body)
+        assert resp.status_code == 200, (body, resp.text)
+        data = resp.json()
+        assert data["result"]["is_operator"] is True, data
+        assert data["result"]["label"] == "serves", data
+        assert data["result"]["direction"] == "->", data
+        assert data["result"]["direction_basis"] == "explicit", data
+
+    # Dedicated serves direction guard refuses before draft creation even with no declared direction
+    from tortoise import sense_making_routes as smr
+
+    draft_calls: list[object] = []
+
+    def _draft_spy(*a, **kw):
+        draft_calls.append((a, kw))
+        return ("draft-fake-id", True)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(smr, "_declared_direction_for", lambda _pred: None)
+        mp.setattr(smr, "_create_draft_entity", _draft_spy)
+        for bad_draft in (
+            {
+                "draft_source": {"title": "Draft Prov", "kind": "product-strategy:component"},
+                "draft_target": {"title": "Draft Cons", "kind": "product-strategy:component"},
+                "predicate": "serves",
+                "direction": "<-",
+            },
+            {
+                "draft_source": {"title": "Draft Prov 2", "kind": "product-strategy:component"},
+                "draft_target": {"title": "Draft Cons 2", "kind": "product-strategy:component"},
+                "predicate": "coherence",
+                "label": "serves",
+                "direction": "<-",
+            },
+            *(
+                {
+                    "draft_source": {"title": f"Draft Prov {folded}", "kind": "product-strategy:component"},
+                    "draft_target": {"title": f"Draft Cons {folded}", "kind": "product-strategy:component"},
+                    "predicate": "coherence",
+                    "label": folded,
+                    "direction": "<-",
+                }
+                for folded in ("ser-ves", "ser_ves", "se rves")
+            ),
+        ):
+            resp = client.post("/v1/relations/link", json=bad_draft)
+            assert resp.status_code == 422, (bad_draft, resp.text)
+            assert "pins direction to '->'" in resp.text, resp.text
+        assert draft_calls == [], draft_calls
 
     # pack coherence verb gatedBy with operator=None and operator=True
     for src, dst, op_flag in ((t1, d1, None), (t2, d2, True)):

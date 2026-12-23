@@ -11,14 +11,44 @@ entity create path).
 from __future__ import annotations
 
 import hashlib
+import os
+import threading
 import time
 import uuid
 
+_ULID_LOCK = threading.Lock()
+_ULID_LAST_MS = -1
+_ULID_LAST_RAND = -1
+_ULID_RAND_MAX = (1 << 48) - 1
+
 
 def ulid() -> str:
-    """Return a time-sortable unique ID: <timestamp-hex>-<uuid>."""
-    ts = hex(int(time.time() * 1000))[2:]
-    return f"{ts}-{uuid.uuid4().hex[:12]}"
+    """Return a strictly monotonic time-sortable unique ID: <timestamp-hex>-<uuid>."""
+    global _ULID_LAST_MS, _ULID_LAST_RAND
+    now_ms = int(time.time() * 1000)
+    with _ULID_LOCK:
+        if now_ms > _ULID_LAST_MS:
+            _ULID_LAST_MS = now_ms
+            _ULID_LAST_RAND = uuid.uuid4().int & _ULID_RAND_MAX
+        else:
+            _ULID_LAST_RAND += 1
+            if _ULID_LAST_RAND > _ULID_RAND_MAX:
+                _ULID_LAST_MS += 1
+                _ULID_LAST_RAND = 0
+        ms = _ULID_LAST_MS
+        rand = _ULID_LAST_RAND
+    return f"{ms:x}-{rand:012x}"
+
+
+def _reset_ulid_after_fork() -> None:
+    global _ULID_LOCK, _ULID_LAST_MS, _ULID_LAST_RAND
+    _ULID_LOCK = threading.Lock()
+    _ULID_LAST_MS = -1
+    _ULID_LAST_RAND = -1
+
+
+if hasattr(os, "register_at_fork"):  # pragma: no branch - platform
+    os.register_at_fork(after_in_child=_reset_ulid_after_fork)
 
 
 def content_hash(text: str) -> str:
