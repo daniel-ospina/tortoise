@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1-17171-validate-option-labels.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17171-validate-write-question-options"
+    },
+    {
+      "kind": "sha",
+      "value": "16f511db646946d7ce9ce8e629b160742c5992c3"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w1-17171-validate-option-labels"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 404,
+  "ended_at": 1798039055,
+  "exit_code": 0,
+  "heartbeat_at": 1798039055,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-w1-17171-validate-option-labels-1798038651-p181596-6682ea42",
+  "lease_until": 1798042055,
+  "pid": 181596,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798038651,
+  "state": "DONE",
+  "tag": "w1-17171-validate-option-labels",
+  "worktree": "/home/cmux/tortoise/.worktrees/w1-17171-validate-option-labels"
+}
