@@ -424,18 +424,31 @@ def test_the_record_writes_one_ROW_per_turn_and_the_tier_goes_to_the_COLUMN():
     statements = rp.mutations_for(carrier, org_id="o", graph_id="g")
     inserts = [s for s in statements
                if s.sql.startswith("INSERT INTO public.point")]
-    assert len(inserts) == 3, [s.sql[:60] for s in statements]
+    assert inserts, [s.sql[:60] for s in statements]
+    assert len(inserts) < 3, (
+        "one point statement per turn — the capture record write is a "
+        "multi-round-trip fan-out again (#13722)")
+    point_params = [p for s in inserts for p in s.params]
     for insert in inserts:
         assert "cache_tier" in insert.sql, insert.sql
         assert rp.RECORD_ONLY_TIER in insert.params, insert.params
         # …on the COLUMN, never through the props tail (the passthrough a
         # public write could reach).
-        assert "cache_tier" not in str(insert.params[-1]), insert.params[-1]
-    # One CONTAINS relation per turn — the same `relation` rows the per-turn
-    # `PointAdded` lane wrote, so the record's edge graph is unchanged.
+        assert not any(isinstance(p, str) and "cache_tier" in p
+                       for p in insert.params), insert.params
+    joined_point = " ".join(str(p) for p in point_params)
+    for i in range(3):
+        assert f"{SESSION_ID}_t{i}" in joined_point, joined_point
+    # A CONTAINS relation per turn — the same `relation` rows the per-turn
+    # `PointAdded` lane wrote, also batched below the per-turn fan-out.
     contains = [s for s in statements
                 if s.sql.startswith("INSERT INTO public.relation")]
-    assert len(contains) == 3, [s.sql[:60] for s in statements]
+    assert contains, [s.sql[:60] for s in statements]
+    assert len(contains) < 3, (
+        "one relation statement per turn — the CONTAINS batch is lost (#13722)")
+    joined_relations = " ".join(str(p) for s in contains for p in s.params)
+    for i in range(3):
+        assert f"{SESSION_ID}_t{i}" in joined_relations, joined_relations
     # The `node_identity` rows are PRESENT, deliberately: they are the record's
     # identity registry (the composite FK `relation.src_key`/`tgt_key` point at),
     # not a node table — `cache_projection.read_record_view` builds nodes from
