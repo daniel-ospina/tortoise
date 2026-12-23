@@ -1843,6 +1843,21 @@ CENSUS_EVIDENCE: dict[str, tuple[tuple[str, str, str], ...]] = {
     "tortoise.embed_seam::_external_rows": (
         ("tortoise/embed_seam.py", "_external_rows",
          "rows.append(_external_vector(embedding, index, \"data\"))"),),
+    # `#14483` — the two gated writers whose own Cypher names NO label because the
+    # store is delegated, so the label is declared in `WRITER_LABEL_OVERRIDES`.
+    # Both needles are the call that makes each one a gated WRITE path for the
+    # derivation (`derived_embedding.encode`); the label needle proves the label the
+    # override names is still the one the body handles.
+    "tortoise.sdk::_point_content_revision": (
+        ("tortoise/sdk.py", "_point_content_revision",
+         "derived_embedding.encode("),
+        ("tortoise/sdk.py", "_point_content_revision",
+         "MATCH (n:Point {id:$id})"),),
+    "tortoise.sdk::create_entity": (
+        ("tortoise/sdk.py", "create_entity",
+         "derived_embedding.encode("),
+        ("tortoise/sdk.py", "create_entity",
+         '"ObjectRegistered"'),),
 }
 
 
@@ -1986,6 +2001,20 @@ WRITER_LABEL_OVERRIDES: dict[str, str] = {
     # never touches: `Object` is the derived-entity label both of them feed.
     "tortoise.derived_embedding::encode": "Object",
     "tortoise.cache_projection::fill_missing_row_vectors": "Object",
+    # `#14483` — the Point content-revision helper (`tortoise/sdk.py::_point_content_revision`)
+    # reaches the gated seam (`derived_embedding.encode`) to re-derive a `:Point`'s `embedding`
+    # when its `content` changes, and returns the props for the Point store rather than issuing
+    # one itself. Its own Cypher is a `MATCH (n:Point {id:$id})` READ, which `_NODE_LABEL`
+    # (MERGE|CREATE only) does not credit as a label, so the label it feeds is named here.
+    "tortoise.sdk::_point_content_revision": "Point",
+    # `#14483` — the consolidated entity door (`tortoise/sdk.py::create_entity`) reaches the gated
+    # seam for the `subject` / `object` branches' derived-mirror warm-up and DELEGATES every node
+    # store to `_create_entity` / the projection folds. Its single-valued override names `Object`
+    # as the representative entity label; the other labels it routes (`Subject` via the same
+    # warm-up and `_upsert_subject`, `Event` via `_event_plain_merge`, `Source` via the document
+    # fold, `Point` via `_absorbed_point_write`) are separately visible in this population through
+    # the writers that store them, so an unserved label cannot hide behind this entry.
+    "tortoise.sdk::create_entity": "Object",
 }
 
 
