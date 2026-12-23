@@ -112,9 +112,11 @@ class _Cursor:
         self.statements: list[tuple[str, tuple]] = []
         self._count = count
         self._rows = rows
+        self._last_sql = ""
         self.description = [("id",), ("distance",), ("recency",)]
 
     def execute(self, sql, params=None):
+        self._last_sql = sql
         self.statements.append((sql, tuple(params or ())))
 
     def serve(self, rows: list[tuple]) -> None:
@@ -131,6 +133,11 @@ class _Cursor:
         return self._rows
 
     def fetchone(self):
+        # Shortfall probes include `<> ''` (from `base_where`); coverage probes
+        # do not — return `len(self._rows)` so a short fake page never trips a
+        # spurious VectorShortfall (#13629).
+        if "count(*)" in self._last_sql and "<> ''" in self._last_sql:
+            return (len(self._rows),)
         return (self._count,)
 
     def close(self):
@@ -198,8 +205,8 @@ def _stub_record(monkeypatch, *, count: int, rows: list[tuple],
     # not leave the fold counting the cohort the arm no longer returns — a fixture
     # that disagrees with itself is a trap for the next assertion, not a guard.
     monkeypatch.setattr(
-        record_vector, "_folded_terminal_keys",
-        lambda conn, cur_, scope, entity_type, excluded: ([], len(cur_._rows)),
+        record_vector, "_folded_candidate_terminal_keys",
+        lambda conn, cur_, scope, entity_type, candidate_ids, excluded: set(),
         raising=True)
     monkeypatch.setenv("TORTOISE_RECORD_DSN", "postgresql://localhost/record")
     monkeypatch.delenv("TORTOISE_RECORD_JOURNAL", raising=False)
@@ -1107,7 +1114,10 @@ def test_a_CACHED_trivial_verdict_does_not_claim_this_read_is_empty(
     # case is named CACHED, and without this the cache could stop retaining a trivial
     # verdict and the case would still pass: it would re-measure `0/0` and emit the
     # same line. The COUNT is the discriminator — one aggregate for TWO reads.
-    aggregates = [sql for sql, _p in cursor.statements if "count(" in sql.lower()]
+    # Filter to coverage aggregates (shortfall probes carry `<> ''` when a
+    # candidate window comes back short, #13629).
+    aggregates = [sql for sql, _p in cursor.statements
+                  if "count(" in sql.lower() and "<> ''" not in sql]
     assert len(aggregates) == 1, (
         "the second read re-measured the coverage count instead of taking the "
         f"sticky verdict from the cache: {len(aggregates)} aggregate(s) — {aggregates}")
