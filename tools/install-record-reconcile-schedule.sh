@@ -617,17 +617,32 @@ status() {
         Linux)
             if { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -qF "$CRON_MARKER"; then
                 echo "installed  : cron entry present (this IS the job — read it, DSN masked):"
-                # Print the marker line and its schedule line, plus the next
-                # line when the schedule line's quotes are unbalanced (a legacy
-                # DSN carrying a newline splits it in two).
+                # Print the marker line and its schedule line, plus one
+                # continuation line when the schedule line ends inside a quoted
+                # word (a legacy DSN carrying a newline splits it in two).
+                # Quote balance uses `_cron_word`'s `'\''` escaping, so an
+                # apostrophe in a path is not counted as an open quote.
                 { $CRONTAB_CMD -l 2>/dev/null || true; } | awk -v m="$CRON_MARKER" '
-                    $0 == m { print; after = 1; next }
-                    after == 1 {
-                        print
-                        after = 0
-                        line = $0
-                        if (gsub(/\047/, "", line) % 2 == 1) after = 1
+                    function unbalanced(line,   n, i, c, inq) {
+                        n = length(line); i = 1; inq = 0
+                        while (i <= n) {
+                            c = substr(line, i, 1)
+                            if (inq) {
+                                if (c == "\047") {
+                                    if (substr(line, i, 4) == "\047\\\047\047") { i += 4; continue }
+                                    inq = 0
+                                }
+                                i++
+                                continue
+                            }
+                            if (c == "\047") inq = 1
+                            i++
+                        }
+                        return inq
                     }
+                    $0 == m { print; after = 1; next }
+                    after == 1 { print; after = unbalanced($0) ? 2 : 0; next }
+                    after == 2 { print; after = 0 }
                 ' | _redact_cron_dsn
             else
                 echo "installed  : NOT installed (no $CRON_MARKER in crontab)"

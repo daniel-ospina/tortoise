@@ -241,12 +241,20 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     res3 = _run(sb2)
     assert res3.returncode == 0, (res3.stdout, res3.stderr)
     assert DSN not in res3.stdout and DSN not in res3.stderr, res3.stdout
+    # An unrelated crontab line after ours must never be printed: the escaped
+    # `'` in `O'Brien` is not an open quote.
+    sb2["crontab_store"].write_text(
+        sb2["crontab_store"].read_text(encoding="utf-8")
+        + "0 3 * * * /usr/local/bin/backup --token 'sekret-value'\n",
+        encoding="utf-8",
+    )
     st2 = _run(sb2, "--status")
     assert st2.returncode == 0, (st2.stdout, st2.stderr)
     assert " -m tortoise record-reconcile " in st2.stdout, st2.stdout
     assert "py-ok" in st2.stdout, st2.stdout
     assert DSN not in st2.stdout and DSN not in st2.stderr, st2.stdout
     assert "<REDACTED>" in st2.stdout, st2.stdout
+    assert "sekret-value" not in st2.stdout, st2.stdout
 
     # An operator-controlled value containing the assignment token must not
     # hide the real assignment from the mask (or re-emit it) — whether the
