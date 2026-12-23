@@ -949,7 +949,7 @@ def current_stages() -> ReadStages | None:
 
 
 @contextlib.contextmanager
-def request_stages(stages: ReadStages):
+def request_stages(stages: ReadStages | None):
     """Bind ``stages`` for the duration of the block, restoring on exit.
 
     Entered by the transport seam AROUND the creation of the handler task, so
@@ -957,12 +957,30 @@ def request_stages(stages: ReadStages):
     ``monitoring.confine_context``, ``asyncio.to_thread``) — inherits the
     reference. Exiting restores the previous value so a bound timeline cannot
     leak into the next request the same context serves.
+
+    ``None`` is accepted so a spawn site can detach a background task from the
+    request's timeline around ``asyncio.create_task``: ``with
+    request_stages(None): task = asyncio.create_task(...)`` gives the child an
+    unbound context while the request keeps its own binding.
     """
     token = _stages.set(stages)
     try:
         yield stages
     finally:
         _stages.reset(token)
+
+
+def detach_request_stages() -> None:
+    """Clear the timeline bound to THIS task's context, without restoring.
+
+    For a background coroutine that may have been spawned from a request
+    handler: the task owns a copy of the context, so clearing here leaves the
+    spawning request's binding intact while this task and everything it hands
+    off to (``asyncio.to_thread``, ``_submit_off_loop``) read as unbound and
+    resolve the full :data:`~tortoise.embed_seam.QUERY_EMBED_BUDGET_S` rather
+    than an inherited request deadline.
+    """
+    _stages.set(None)
 
 
 def begin(started_at: float | None = None) -> ReadStages:
