@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-fix-17172-review-1798040727-p570156-9f58dcd3",
+  "_sha": "32f4a78ae0c0fffa2008e2223db54eb0d7bc9557",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-17172-review.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/12949-reconcile-null-defaults"
+    },
+    {
+      "kind": "sha",
+      "value": "b3403b2ca4147a77d21d24fca2a95b8015d608c7"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17172-review"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 650,
+  "ended_at": 1798041377,
+  "exit_code": 0,
+  "heartbeat_at": 1798041377,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-fix-17172-review-1798040727-p570156-9f58dcd3",
+  "lease_until": 1798045577,
+  "pid": 570156,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798040727,
+  "state": "DONE",
+  "tag": "fix-17172-review",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17172-review"
+}
