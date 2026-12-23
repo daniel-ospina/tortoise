@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from itertools import pairwise
 from typing import Any
 
 __all__ = [
@@ -81,6 +82,10 @@ _DEV_CODE_KIND = "dev:code"
 _CODE_KIND_SPELLINGS = frozenset({_DEV_CODE_KIND, "code"})
 
 # ── code-symbol shapes ───────────────────────────────────────────────────────
+#: A single alphanumeric token with ≥2 lower→upper humps is a code identifier
+#: (`BusinessModelMap`, `assertAccountSurface`). One hump is NOT shape-decidable:
+#: genuine brand spellings (GitHub, YouTube, JavaScript, iPhone) share that shape.
+_CAMEL_IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9]*$")
 _LEADING_UNDERSCORE = re.compile(r"^_[A-Za-z_][A-Za-z0-9_]*$")
 _CALL_EXPR = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*\(\)$")
 _SNAKE_CASE = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+$")
@@ -214,6 +219,12 @@ def _is_domain_like(name: str) -> bool:
 def _code_symbol_reason(name: str) -> str | None:
     if _LEADING_UNDERSCORE.match(name):
         return "code_symbol_leading_underscore"
+    if _CAMEL_IDENTIFIER.match(name):
+        humps = sum(
+            1 for a, b in pairwise(name) if a.islower() and b.isupper()
+        )
+        if humps >= 2:
+            return "code_symbol_camel_case"
     if _CALL_EXPR.match(name):
         return "code_symbol_call_expression"
     if _CODE_FILE_PATH.match(name):

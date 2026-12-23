@@ -1907,6 +1907,27 @@ _FOCUS_PRODUCT_KIND_TIERS: dict[str, int] = {
 }
 
 
+#: Non-empty universe sentinel for the read-path hygiene check: whatever the
+#: declared code kind, a code symbol or bare noise label must never surface in a
+#: customer-facing filter option or Spine card.
+_SPINE_READ_HYGIENE_UNIVERSE: frozenset[str] = frozenset({"dev:code"})
+
+
+def _spine_label_is_code_or_noise(name: object, kind: object) -> bool:
+    """True when a label is a code-symbol / bare-noise shape (#17142).
+
+    The admission guard (#16987) stops NEW code symbols from being minted into
+    Business Spine kinds; legacy rows minted before it still carry those kinds,
+    so read projections run the same single classifier over the label.
+    """
+    from .spine_kind_hygiene import apply_spine_kind_hygiene
+
+    action, _kind, _reason = apply_spine_kind_hygiene(
+        name, kind, universe=_SPINE_READ_HYGIENE_UNIVERSE
+    )
+    return action != "keep"
+
+
 def _focus_product_kind_tier(item: Mapping[str, Any]) -> int:
     """Tier product options so real Products outrank Components/Topics in the cap."""
     if item.get("source") == "topic" or item.get("kind") == "topic":
@@ -2013,6 +2034,8 @@ def focus_bar_options(
             )
             if node["is_terminal"] or (not include_drafts and node["is_draft"]):
                 continue
+            if _spine_label_is_code_or_noise(node["title"], node["kind"]):
+                continue
             seen_prod.add(eid)
             product_entity_labels.add(str(node["title"]).strip().lower())
             products.append({
@@ -2049,6 +2072,8 @@ def focus_bar_options(
                 dict(raw_props or {}), list(lbls or ["Object"]), registry=registry
             )
             if node["is_terminal"] or (not include_drafts and node["is_draft"]):
+                continue
+            if _spine_label_is_code_or_noise(node["title"], node["kind"]):
                 continue
             seen_seg.add(eid)
             segments.append({
@@ -7103,10 +7128,14 @@ _SPINE_MARKET_SLUGS: frozenset[str] = frozenset({
     "core:user",
     "core:organization",
     "core:legalperson",
-    "core:naturalperson",
-    "core:team",
+})
+#: Internal operational actors — never customer-facing market actors (#17142),
+#: excluded before the actor-family / Subject layer fallbacks.
+_SPINE_INTERNAL_ACTOR_SLUGS: frozenset[str] = frozenset({
     "core:role",
     "core:agent",
+    "core:team",
+    "core:naturalperson",
 })
 _SPINE_PAIN_SLUGS: frozenset[str] = frozenset({
     "product-strategy:customerproblem",
@@ -7338,6 +7367,15 @@ def _classify_spine_bucket(
 
     # 1. Commitment-lens owned kinds (Goals / Decisions lenses) — never a Spine column.
     if slugs & _SPINE_GOAL_LENS_SLUGS or slugs & _SPINE_DECISION_LENS_SLUGS:
+        return None, None
+
+    # 1b. Internal operational actors (roles/agents/teams/people) are harness,
+    #     not customer-facing market actors — never a Business Map column (#17142).
+    if (
+        slugs & _SPINE_INTERNAL_ACTOR_SLUGS
+        or canonical in _SPINE_INTERNAL_ACTOR_SLUGS
+        or raw_lower in _SPINE_INTERNAL_ACTOR_SLUGS
+    ):
         return None, None
 
     # 2. Spine document genres (explicit map — before ancestor rules so
@@ -7980,6 +8018,8 @@ def business_spine_projection(
             or raw_props.get("content")
             or eid
         ).strip()
+        if _spine_label_is_code_or_noise(name, raw_kind):
+            continue
         description = str(raw_props.get("description") or raw_props.get("content") or "").strip()
 
         if needle:
@@ -8053,8 +8093,9 @@ def business_spine_projection(
             "neighbors": [],
         })
 
-    # Deterministic sort: contested first, then established before emerging, then grounding score desc,
-    # primary business-spine kinds ahead of internal operational kinds, then name.
+    # Deterministic sort: contested first, then primary business-spine kinds ahead of
+    # other/operational kinds (#17142), then established before emerging, then
+    # grounding score desc, then name.
     def _sort_key(card: Mapping[str, Any]) -> tuple[Any, ...]:
         sup = card.get("supersession")
         is_contested = 0 if (isinstance(sup, Mapping) and sup.get("band") != "settled") else 1
@@ -8064,9 +8105,9 @@ def business_spine_projection(
         kind_priority = kind_priority_by_id.get(str(card.get("id") or ""), 1)
         return (
             is_contested,
+            kind_priority,
             stage_ord,
             score_neg,
-            kind_priority,
             str(card.get("name") or "").lower(),
             str(card.get("id") or ""),
         )

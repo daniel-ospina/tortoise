@@ -73,6 +73,9 @@ class TestSpineKindHygieneGuard:
             ("App.js", "product-strategy:feature"),
             ("os.path", "product-strategy:component"),
             ("json.loads", "core:goal"),
+            ("BusinessModelMap", "product-strategy:component"),
+            ("assertAccountSurface", "product-strategy:component"),
+            ("getWorkCascade", "product-strategy:feature"),
         ],
     )
     def test_code_symbols_reclassified_out_of_spine_not_dropped(self, name, kind):
@@ -215,6 +218,11 @@ class TestSpineKindHygieneGuard:
             ("acme.co.uk", "product-strategy:market"),
             ("Segment", "product-strategy:customerSegment"),
             ("The Goal", "core:goal"),
+            # One-hump brand spellings share the camel shape, so the guard keeps them.
+            ("GitHub", "product-strategy:product"),
+            ("YouTube", "product-strategy:product"),
+            ("JavaScript", "product-strategy:component"),
+            ("iPhone", "product-strategy:product"),
         ],
     )
     def test_genuine_business_entities_kept_with_100_percent_recall(self, name, kind):
