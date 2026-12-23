@@ -2233,6 +2233,18 @@ def containment_proposal_grounding(
 
 
 _MAX_FEATURE_PASSAGE_CHARS = 2048
+_PRODUCT_KINDS = {"product", "product-strategy:product"}
+_FEATURE_KINDS = {"feature", "product-strategy:feature"}
+
+
+def _is_product_choice(part: Mapping, candidates: Sequence[Mapping]) -> bool:
+    # Candidate discovery matches local names across packs. Check both the
+    # declaration and the entities before sending source to a product question.
+    return _kind_key(part["kind"]) in _FEATURE_KINDS and all(
+        _kind_key(c["part_kind"]) in _FEATURE_KINDS
+        and _kind_key(c["container_kind"]) in _PRODUCT_KINDS
+        and _kind_key(c["kind"]) in _PRODUCT_KINDS
+        for c in candidates)
 
 
 def _feature_passage(embed_list: Mapping, part: Mapping,
@@ -2469,10 +2481,8 @@ def _dispatch_part_of(
                     f"{part['name']} ({part['kind']}); candidate parents: "
                     + ", ".join(f"{c['name']} ({c['kind']})" for c in
                                 candidates[:MAX_CHOICE_CANDIDATES]))
-                if source_turns is not None and not single_candidate and all(
-                    c["container_kind"] == "product-strategy:product"
-                    and c["part_kind"] == "product-strategy:feature" for c in candidates
-                ):
+                if (source_turns is not None and not single_candidate
+                        and _is_product_choice(part, candidates)):
                     from .llm_choice import PRODUCT_PARENT_QUESTION, _normalise, is_nli_choice
 
                     # The ladder recognises NLI by its label set. Never route

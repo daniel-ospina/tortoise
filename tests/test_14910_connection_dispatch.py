@@ -2484,3 +2484,109 @@ def test_punctuation_only_quote_cannot_forward_private_turns():
     assert not _edges(result)
     assert any(d["src"] == "Outage Alerts" and d["band"] == "held"
                for d in result["decisions"])
+
+
+@pytest.mark.parametrize("declared", [
+    {"hasPart": [("product", "feature")]},
+    {"hasPart": [("product", "product-strategy:feature")]},
+    {"partOf": [("Feature", "Product-Strategy:Product")]},
+])
+@pytest.mark.parametrize("bare", [True, False])
+def test_declared_product_choice_requires_source(declared, bare):
+    batch = _product_tie("Outage Alerts", bare=bare)
+    calls = []
+
+    def choose(item, text, offered):
+        calls.append(text)
+        return "Lumen Field"
+
+    missing = dispatch_connections(batch, declared=declared, source_turns=[], escalate=choose)
+    assert not calls
+    assert not _edges(missing)
+    assert any(d["band"] == "held" and d["src"] == "Outage Alerts"
+               for d in missing["decisions"])
+
+    source = "Only Lumen Field includes Outage Alerts."
+    result = dispatch_connections(batch, declared=declared, source_turns=[source], escalate=choose)
+    [question] = calls
+    assert source in question
+    expected = (("Outage Alerts", "Lumen Field") if "partOf" in declared
+                else ("Lumen Field", "Outage Alerts"))
+    assert _edges(result) == {expected}
+    assert result["relations"][0]["predicate"] in declared
+
+
+@pytest.mark.parametrize("declared,foreign", [
+    ({"hasPart": [("custom:product", "custom:feature")]}, (0, 1, 2)),
+    ({"hasPart": [("product", "feature")]}, (0, 1, 2)),
+    (None, (0, 1, 2)),
+    (None, (2,)),  # only the feature belongs to another pack
+    (None, (1,)),  # one of the two products belongs to another pack
+    ({"hasPart": [("custom:product", "feature")]}, ()),
+    ({"hasPart": [("product", "custom:feature")]}, ()),
+])
+def test_custom_hierarchy_with_matching_local_names_keeps_its_question(declared, foreign):
+    batch = _product_tie("Outage Alerts", bare=True)
+    for index in foreign:
+        row = batch["entities"][index]
+        row["kind"] = "custom:" + row["kind"]
+    calls = []
+
+    def choose(item, text, offered):
+        calls.append((item, text, list(offered)))
+        return "Lumen Field"
+
+    for kwargs in ({}, {"source_turns": ["Only Lumen Core includes Outage Alerts."]}):
+        result = dispatch_connections(batch, declared=declared, escalate=choose, **kwargs)
+        assert _edges(result) == {("Lumen Field", "Outage Alerts")}
+    original, with_source = calls
+    assert original == with_source
+
+
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("fail", [True, False])
+def test_source_json_cannot_change_the_budgeted_choice_format(monkeypatch, direct, fail):
+    import requests
+
+    from tortoise.document_budget import DocumentBudget
+    from tortoise.llm_choice import as_escalate
+    from tortoise.model_adapters import DeepSeekDirectModel, OpenRouterModel
+
+    monkeypatch.setenv("TORTOISE_JSON_MODE", "1")
+    bodies = []
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"choices": [{"message": {"content": self.content}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 3}}
+
+    def post(self, url, **kwargs):
+        body = kwargs["json"]
+        bodies.append(body)
+        if fail and len(bodies) == 1:
+            raise ValueError("unavailable")
+        reply = Reply()
+        reply.content = '{"choice":"Lumen Core"}' if "response_format" in body else "Lumen Core"
+        return reply
+
+    monkeypatch.setattr(requests.sessions.Session, "post", post)
+    adapter = DeepSeekDirectModel if direct else OpenRouterModel
+    monkeypatch.setenv(adapter.key_env, "fixture")
+    budget = DocumentBudget(adapter("deepseek-v4-flash"), token_budget=10000)
+    passage = "Lumen Core includes Outage Alerts. Exports use JSON."
+    result = dispatch_connections(
+        _product_tie("Outage Alerts"), source_turns=[passage], escalate=as_escalate(model=budget))
+    [choice] = bodies
+    assert passage in choice["messages"][1]["content"]
+    assert "response_format" not in choice
+    assert _edges(result) == (set() if fail else {("Lumen Core", "Outage Alerts")})
+    assert not budget.unmeasured
+    assert budget.remaining == (10000 if fail else 9990)
+    # Reuse the same budget and adapter, including after a failed request.
+    budget.complete(system="Return a JSON object.", user="Extract the facts.")
+    assert len(bodies) == 2
+    assert bodies[-1]["response_format"] == {"type": "json_object"}
+    assert budget.remaining == (9990 if fail else 9980)

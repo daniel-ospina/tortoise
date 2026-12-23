@@ -64,9 +64,10 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
+from contextlib import nullcontext
 from typing import Any
 
-from .model_adapters import _PROVIDER_KEY_ENV, build_reader_model
+from .model_adapters import _PROVIDER_KEY_ENV, build_reader_model, plain_text_response
 
 #: The env var that overrides the escalate rung's model WITHOUT touching the
 #: extraction lane's own choice. Unset → :func:`model_id` returns ``None`` and
@@ -483,14 +484,18 @@ def _call(model: Any, system: str, user: str, *, max_tokens: int,
           stats: dict | None, counter: str) -> str | None:
     """One completion, metered; ``None`` on any failure (never a verdict)."""
     _count_attempt(stats)
+    product_parent = system == _SYSTEM_PRODUCT_PARENT
     try:
-        reply = model.complete(system=system, user=user, max_tokens=max_tokens)
+        # DocumentBudget shares the extractor adapter. A source passage
+        # mentioning JSON must still receive a bare label on this call.
+        with plain_text_response() if product_parent else nullcontext():
+            reply = model.complete(system=system, user=user, max_tokens=max_tokens)
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         if stats is not None:
             stats["failed"] = int(stats.get("failed") or 0) + 1
             # The extractor publishes these stats. A provider exception can
             # echo its entire request, including the private source passage.
-            stats["error"] = (type(exc).__name__ if system == _SYSTEM_PRODUCT_PARENT
+            stats["error"] = (type(exc).__name__ if product_parent
                               else f"{type(exc).__name__}: {exc}")
         return None
     _record_call(stats, model, counter)
