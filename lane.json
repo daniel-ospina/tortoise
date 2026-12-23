@@ -1,0 +1,38 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-rev-17172-review-1798038392-p156887-fbe7312e",
+  "_sha": "854c4b669dbde1b35db6dfa7d95fec1265332b02",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/rev-17172-review.log"
+    },
+    {
+      "kind": "sha",
+      "value": "6781fc83350bb199b16ae239b080402d82c13ebd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/rev-17172-review"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 442,
+  "ended_at": 1798038834,
+  "exit_code": 0,
+  "heartbeat_at": 1798038834,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-rev-17172-review-1798038392-p156887-fbe7312e",
+  "lease_until": 1798041834,
+  "pid": 156887,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798038392,
+  "state": "DONE",
+  "tag": "rev-17172-review",
+  "worktree": "/home/cmux/tortoise/.worktrees/rev-17172-review"
+}
