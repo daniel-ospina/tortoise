@@ -158,24 +158,32 @@ class _FakeConn:
 
 
 def _run_folded_read(monkeypatch, fold_answer, *, excluded_statuses=None,
-                     entity_type="object", timeout_ms=None):
-    """One `vector_search` with the fold's DB half stubbed.
+                     entity_type="object", timeout_ms=None, knn_batches=None,
+                     count_answer=0):
+    """One `vector_search` with the candidate fold's DB half stubbed.
 
     Returns ``(fold_calls, knn_statement, door)`` — the wiring pins assert on the
     first two, and ``door`` is what reached `record_serve.open_record`, which is
     the ONLY place the arm's budget is observable
-    (``door["kwargs"]["statement_timeout_ms"]``). That third element is what
-    pins the divisor by OBSERVATION (`#13466` cycle 8, P2).
-
-    ``fold_answer`` is what the stubbed fold returns, so a test can choose
-    "terminal keys found" versus "the audit opt-in excluded nothing".
-    ``entity_type`` is overridable so the COLUMN arm can be driven through the
-    same fake door: the two arms' bounds are only meaningful against each other.
+    (``door["kwargs"]["statement_timeout_ms"]``).
     """
     import tortoise.record_projection as rp
     import tortoise.record_serve as rs
 
     cur = _FakeCursor()
+    batches = list(knn_batches) if knn_batches is not None else []
+    batch_idx = 0
+
+    def _fetchall():
+        nonlocal batch_idx
+        if "<=>" in cur.statements[-1][0] and batch_idx < len(batches):
+            rows = batches[batch_idx]
+            batch_idx += 1
+            return rows
+        return []
+
+    cur.fetchall = _fetchall
+    cur.fetchone = lambda: (count_answer,)
     conn = _FakeConn()
     door: dict = {}
 
@@ -186,94 +194,69 @@ def _run_folded_read(monkeypatch, fold_answer, *, excluded_statuses=None,
 
     monkeypatch.setattr(rs, "open_record", _open, raising=True)
     monkeypatch.setattr(rp, "scope_connection", lambda c, org: cur, raising=True)
-    calls: list[tuple[str, object]] = []
+    calls: list[tuple[str, tuple[str, ...], object]] = []
 
-    def _fold(conn_, cur_, scope, entity_type, excluded):
-        calls.append((entity_type, excluded))
+    def _fold(conn_, cur_, scope, entity_type_, candidate_ids, excluded,
+              **_kwargs):
+        calls.append((entity_type_, tuple(candidate_ids), excluded))
         return fold_answer
 
-    monkeypatch.setattr(record_vector, "_folded_terminal_keys", _fold, raising=True)
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", _fold,
+                        raising=True)
     record_vector.vector_search(
         record_vector._Scope(org_id="org_13422", graph_id="graph_13422"),
         entity_type, [0.0] * 8, 10,
         record_dsn="postgresql://localhost/record",
         excluded_statuses=excluded_statuses, timeout_ms=timeout_ms)
     knn = [s for s in cur.statements if "<=>" in s[0]]
-    assert len(knn) == 1, cur.statements
+    assert knn, cur.statements
     return calls, knn[0], door
 
 
 def test_the_folded_arm_is_wired_and_its_keys_reach_the_statement(monkeypatch):
-    """⛔ THE DB-FREE WITNESS THAT THE CAGE IS APPLIED AT ALL.
-
-    The `if False:` mutant on `vector_search`'s `if folded:` leaves every
-    structural pin in this file green — the branch simply never runs and the
-    column arm answers `[]` for a folded label — so the wiring needs a witness
-    that observes the CALL. This one does: the fold must be asked, and the keys it
-    returns must arrive as the statement's `<> ALL(%s)` parameter.
-    """
-    calls, (sql, params), _door = _run_folded_read(
-        monkeypatch, (["o_13422_term"], 0))
-    assert calls == [("object", None)], (
-        "`object` never reached the folded arm — it was answered by the column arm "
-        f"(which emits NO clause for it) or not caged at all: {calls}")
-    assert "<> ALL(%s)" in sql, sql
-    key_list = next(p for p in params if isinstance(p, (list, tuple)))
-    assert "o_13422_term" in key_list
+    """Witness that candidate-scoped post-folding runs and excludes prior ids (#13629)."""
+    round1 = [(f"o_13422_{i}", 0.01 * i, None) for i in range(40)]
+    calls, _first_knn, _door = _run_folded_read(
+        monkeypatch, {"o_13422_0"}, knn_batches=[round1], count_answer=40)
+    assert len(calls) == 1, calls
+    assert calls[0][0] == "object" and calls[0][2] is None, calls
+    assert "o_13422_0" in calls[0][1]
 
 
 def test_the_audit_opt_in_reaches_the_folded_arm_and_emits_no_clause(monkeypatch):
-    """`excluded_statuses=()` is the caller's terminal-rows-IN opt, on every arm.
-
-    The graph branches emit NO status clause for it, so the record leg must reach
-    the FOLDED arm and emit no exclusion either (the folded arm's opt-in is an
-    EMPTY key list, `_folded_terminal_keys`). ⛔ Reachable, unlike the assertion
-    this replaces: the first assertion reds if the folded arm is bypassed, the
-    second if the clause is appended regardless of the key list being empty.
-    """
-    calls, (sql, _params), _door = _run_folded_read(monkeypatch, ([], 0),
+    """`excluded_statuses=()` skips candidate post-folding and emits no exclusion."""
+    calls, (sql, _params), _door = _run_folded_read(monkeypatch, set(),
                                                    excluded_statuses=())
-    assert calls == [("object", ())], (
-        "the audit opt-in did not reach the folded arm as `()` — the leg would "
-        f"answer the default cage for the one caller that asked to SEE it: {calls}")
+    assert calls == [], (
+        "the audit opt-in must skip candidate post-folding entirely: "
+        f"{calls}")
     assert "<> ALL(%s)" not in sql, (
         "the audit opt-in still emitted an exclusion clause — the record leg "
         f"would disagree with both graph branches on the same request: {sql}")
 
 
 def test_the_folded_keys_are_the_columns_the_leg_returns():
-    """⛔ THE KEY COORDINATE. The exclusion list must name what the SELECT emits.
-
-    ⛔ This docstring used to say the record's ``node_key`` is the ``name``, which
-    is FALSE at this head — `20261027000001`'s `chk_*_node_key_is_contract_key`
-    forces ``node_key = id``, and `cache_projection.KEY_PROPERTY` is `id` for both
-    labels. The claim is corrected here rather than left, because a lane following
-    it would build the exclusion from the wrong column and that sentence is what
-    would have told them to. What matters is narrower and is what this pins: the
-    exclusion must use ``LABEL_SERVED[...][1]`` — the column the SELECT returns —
-    and `test_the_fold_key_coordinate_is_the_legs_id_column` below pins the other
-    half, that `node_from_row(...).key` IS that column. The mistake is a column
-    NAME, so it is pinned textually; the live arm cannot catch it because every
-    seeded row satisfies `id == name == node_key` by constraint.
-    """
+    """Both candidate exclusion and PK fetch preserve the canonical `id` coordinate."""
     tree = ast.parse(MODULE.read_text())
     func = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.FunctionDef)
-                and node.name == "vector_search")
+                and node.name == "_folded_vector_search")
     exclusion = [
         node for node in ast.walk(func)
         if isinstance(node, ast.If)
-        and "terminal_keys" in ast.unparse(node.test)
-        and "key_params.append" in ast.unparse(node)
+        and "seen_ids" in ast.unparse(node.test)
+        and "round_key_params.append" in ast.unparse(node)
     ]
     assert len(exclusion) == 1, "the folded exclusion clause is gone or duplicated"
     body = ast.unparse(exclusion[0])
     assert "id_column} <> ALL" in body, (
         f"the folded exclusion does not use `id_column` ({body}) — a list of "
         "`node_key` values excludes nothing, because the leg SELECTs `id`")
-    assert "node_key" not in body, (
-        f"the folded exclusion names `node_key` ({body}) — that is the `name` "
-        "column, not the key the leg returns")
+    assert "node_key" not in body, body
+    cand_func = next(node for node in ast.walk(tree)
+                     if isinstance(node, ast.FunctionDef)
+                     and node.name == "_folded_candidate_terminal_keys")
+    assert "t.node_key = ANY(%s)" in ast.unparse(cand_func)
     assert record_vector.LABEL_SERVED["object"][1] == "id"
     assert record_vector.LABEL_SERVED["subject"][1] == "id"
 
@@ -326,7 +309,7 @@ def _folded_source() -> str:
     tree = ast.parse(MODULE.read_text())
     func = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.FunctionDef)
-                and node.name == "_folded_terminal_keys")
+                and node.name == "_folded_candidate_terminal_keys")
     if (func.body and isinstance(func.body[0], ast.Expr)
             and isinstance(func.body[0].value, ast.Constant)
             and isinstance(func.body[0].value.value, str)):
@@ -397,7 +380,7 @@ def test_the_bind_budget_DECLINES_rather_than_answering_None():
     tree = ast.parse(MODULE.read_text())
     func = next(node for node in ast.walk(tree)
                 if isinstance(node, ast.FunctionDef)
-                and node.name == "vector_search")
+                and node.name == "_folded_vector_search")
     over_budget = [
         node for node in ast.walk(func)
         if isinstance(node, ast.If)
@@ -420,65 +403,61 @@ def test_the_budget_is_a_bound_and_it_is_positive():
 
 
 def test_the_bind_budget_is_DRIVEN_and_the_decline_is_NAMED(monkeypatch):
-    """⛔ THE THRESHOLD MUST BE ABLE TO FIRE — mentioning it is not a bound.
+    """The budget bounds every statement array the candidate arm binds, round 1 included."""
+    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", 8, raising=True)
+    batches = [
+        [(f"o_13422_{i}", 0.01 * i, None) for i in range(0, 8)],
+        [(f"o_13422_{i}", 0.01 * i, None) for i in range(8, 16)],
+    ]
+    fold_sizes: list[int] = []
 
-    The AST pin above (`test_the_bind_budget_DECLINES_rather_than_answering_None`)
-    only sees that the guard EXISTS: it reads the constant out of an `ast.If` and
-    the `raise` out of its body, so widening the threshold to a value no fold can
-    reach — `> _FOLDED_TERMINAL_KEY_BUDGET` to `> _FOLDED_TERMINAL_KEY_BUDGET +
-    10**9` — left this whole file green (`#13466` review, mutation survivor: 71
-    passed). The constant would still be named, the raise would still be the
-    branch body, and the guard would be an enforcer that can never fire.
+    def _fold(_conn, _cur, _scope, _et, candidate_ids, _exc, **_kwargs):
+        fold_sizes.append(len(candidate_ids))
+        return set()
 
-    This DRIVES `budget + 1` keys through `vector_search` and requires the NAMED
-    decline, which is the behaviour the docstrings claim.
+    statements = _stub_candidate_db(
+        monkeypatch, batches=batches, total_with_vec=16, fold_fn=_fold)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 10, record_dsn="postgresql://localhost/record")
+    assert len(hits) == 10
+    windows = [params[-1] for sql, params in statements if "<=>" in sql]
+    assert windows and all(w <= 8 for w in windows), windows
+    assert all(n <= 8 for n in fold_sizes), fold_sizes
 
-    RED if the threshold stops being reachable, and RED if the arm stops raising
-    `RecordVectorDeclined` (a `return None` or a silently clamped list is the
-    fail-OPEN direction `#689` exists to refuse).
-    """
-    budget = record_vector._FOLDED_TERMINAL_KEY_BUDGET
-    keys = [f"o_13422_terminal_{index}" for index in range(budget + 1)]
+    # Keys past the budget decline naming it, rather than binding the array.
+    _stub_candidate_db(
+        monkeypatch, batches=batches, total_with_vec=16,
+        fold_fn=lambda _c, _cur, _s, _et, ids, _exc, **_k: set(ids))
     with pytest.raises(record_vector.RecordVectorDeclined) as declined:
-        _run_folded_read(monkeypatch, (keys, len(keys)))
+        record_vector.vector_search(
+            record_vector._Scope(org_id="org", graph_id="g"),
+            "object", [0.1] * 8, 10, record_dsn="postgresql://localhost/record")
     message = str(declined.value)
-    assert str(budget) in message, message
+    assert "8" in message, message
     assert "bind budget" in message, message
 
 
 # ── 5. the folded arm leaves the graph its #11691 reserve ────────────────
 
 def _folded_path_statement_sites() -> int:
-    """How many DATA statements the folded path really issues — read from SOURCE.
+    """Count data statement sites PER ROUND on the candidate-scoped folded path.
 
-    ⛔ THE ORACLE MUST NOT MOVE WITH THE IMPLEMENTATION (`#13466` cycle 5, P2).
-    The count this returns is derived from the folded path's own statement sites,
-    so it reds when a FOURTH data statement is added to the arm — which is the
-    drift the previous pin could not see, because its expected value was
-    `FOLD_ARM_DIVISOR - 1` while the code divided by `FOLD_ARM_DIVISOR`: both
-    sides came from one declaration, so `budget - share*(divisor-1) >= share`
-    reduced to `budget mod divisor >= 0`, true for every divisor.
-
-    What counts, and why: `_folded_terminal_keys` issues the ROWS prefetch
-    (`cur.execute`) and the JOURNAL read (`read_lifecycle_events`, a single
-    statement inside `cache_projection`); `vector_search` issues the kNN
-    (`cur.execute(sql, params)`). `set_config` is a session setting, not a data
-    statement, and the `count(*)` arm is the COLUMN arm's shortfall probe
-    (the folded arm already holds `available`) — neither is charged to this arm.
+    `_folded_candidate_terminal_keys` issues the candidate PK fetch (`cur.execute`),
+    `read_lifecycle_events`, and the `#16224` `carrier_population_nodes` fetch;
+    `_folded_vector_search`'s caged loop issues the kNN (`cur.execute(sql,
+    params)`). `set_config` and the short-path `count(*)` probe are excluded
+    here (unlike the column arm, whose `COLUMN_ARM_STATEMENTS` counts its probe);
+    the probe is bounded by `_FoldedArmBudget.guard()`. The arm may run several
+    rounds, so the budget invariant is not `rounds * sites`; `_FoldedArmBudget`
+    guards the graph's reserve across rounds
+    (see `test_candidate_postfold_declines_before_spending_the_graphs_budget_reserve`).
     """
     tree = ast.parse(MODULE.read_text())
     functions = {node.name: node for node in ast.walk(tree)
                  if isinstance(node, ast.FunctionDef)}
 
     def _calls(node: ast.AST, attr: str) -> int:
-        """Calls to ``<anything>.attr(...)`` OR a bare ``attr(...)``.
-
-        The journal read is written as a bare name (`read_lifecycle_events` is
-        imported into this module), while the prefetch is a `cur.execute` — the
-        counter must see BOTH, or it silently reports one fewer statement than
-        the arm issues and the `FOLD_ARM_STATEMENTS` assertion above it becomes
-        the same kind of blind oracle this fix exists to remove.
-        """
         return sum(
             1 for child in ast.walk(node)
             if isinstance(child, ast.Call)
@@ -487,33 +466,37 @@ def _folded_path_statement_sites() -> int:
                  or (isinstance(child.func, ast.Name)
                      and child.func.id == attr)))
 
-    fold = functions["_folded_terminal_keys"]
-    prefetch_and_journal = (_calls(fold, "execute")
-                            + _calls(fold, "read_lifecycle_events"))
+    fold = functions["_folded_candidate_terminal_keys"]
+    pk_and_journal = (_calls(fold, "execute")
+                      + _calls(fold, "read_lifecycle_events")
+                      + _calls(fold, "carrier_population_nodes"))
 
-    # The kNN, and ONLY it: `set_config` carries a literal SQL string, and the
-    # `count(*)` probe is inside the column arm's `available is None` branch.
+    search_fn = functions["_folded_vector_search"]
     knn = 0
-    for child in ast.walk(functions["vector_search"]):
-        if not (isinstance(child, ast.Call)
-                and isinstance(child.func, ast.Attribute)
-                and child.func.attr == "execute"):
+    for child in ast.walk(search_fn):
+        if not isinstance(child, ast.While):
             continue
-        sql = ast.unparse(child.args[0]) if child.args else ""
-        if "set_config" in sql or "count(*)" in sql:
-            continue
-        knn += 1
-    return prefetch_and_journal + knn
+        for inner in ast.walk(child):
+            if not (isinstance(inner, ast.Call)
+                    and isinstance(inner.func, ast.Attribute)
+                    and inner.func.attr == "execute"):
+                continue
+            sql = ast.unparse(inner.args[0]) if inner.args else ""
+            if "set_config" in sql or "count(*)" in sql:
+                continue
+            knn += 1
+    return pk_and_journal + knn
 
 
 def test_the_folded_arm_divides_the_budget_by_one_MORE_than_it_issues():
-    """⛔ THE `#11691` RESERVE, for a leg that issues three statements.
+    """⛔ THE `#11691` RESERVE, for a leg that issues four statements per round.
 
     The column arm issues two data statements and divides by
     `RECORD_LEG_STATEMENTS_PER_READ` (3), leaving the third as the graph branch's
-    reserve. The folded arm issues THREE (its two prefetches, then the kNN), so
-    dividing by the same 3 lets it spend the whole read and hand the graph a
-    floored `1 ms` — turning these two labels' real path into an empty result.
+    reserve. The folded arm issues FOUR per round (kNN, candidate PK fetch,
+    carrier population, lifecycle events), so dividing by the same 3 lets it spend
+    the whole read and hand the graph a floored `1 ms` — turning these two labels'
+    real path into an empty result.
     `#13466` review P3 measured that the old pin
     (`test_11691_vector_leg_budget.py`) asserts the COLUMN arm's arithmetic and
     stays green for the folded one.
@@ -534,8 +517,8 @@ def test_the_folded_arm_divides_the_budget_by_one_MORE_than_it_issues():
     statements = _folded_path_statement_sites()
     assert statements == record_vector.FOLD_ARM_STATEMENTS, (
         "the folded arm no longer issues the number of data statements its "
-        f"declaration names: measured {statements} site(s) in "
-        f"_folded_terminal_keys + vector_search, declared "
+        f"declaration names: measured {statements} site(s) per round in "
+        f"_folded_candidate_terminal_keys + vector_search, declared "
         f"{record_vector.FOLD_ARM_STATEMENTS}. Update the declaration AND the "
         "divisor's reserve arithmetic together, or the graph branch loses the "
         "read's remainder")
@@ -546,9 +529,11 @@ def test_the_folded_arm_divides_the_budget_by_one_MORE_than_it_issues():
         "— the divisor must be exactly one more, or the reserve below is "
         "arithmetic over a count the arm does not actually run")
     folded_share = record_vector.record_statement_ms(budget, divisor)
-    # ⛔ THE RESERVE'S SIZE, over the MEASURED count. A fourth data statement
-    # with the divisor left at 4 now spends the whole read (`500 - 125*4 = 0`)
-    # and this reds — the mutation the two previous versions of this pin missed.
+    # ⛔ THE RESERVE'S SIZE, over the MEASURED per-round count. A fifth data
+    # statement per round with the divisor left at 4 now spends the whole read
+    # (`500 - 125*5 = -125`) and this reds — the mutation the two previous
+    # versions of this pin missed. The multi-round loop's total is bounded by
+    # `_FoldedArmBudget` (see the guard pin below).
     reserve = budget - folded_share * statements
     assert reserve >= folded_share, (
         f"the folded arm leaves only {reserve} ms of a {budget} ms read for the "
@@ -574,8 +559,8 @@ def test_each_arm_states_its_own_divisor_at_the_door(monkeypatch):
     `record_serve.open_record` as `statement_timeout_ms`; that value IS the
     reserve policy, so it is what this row asserts:
 
-    * a folded label (`object`/`subject`) issues THREE data statements and must
-      get a QUARTER of the read (`FOLD_ARM_DIVISOR`, 4) — 125 ms of 500;
+    * a folded label (`object`/`subject`) issues FOUR data statements per round
+      and must get a FIFTH of the read (`FOLD_ARM_DIVISOR`, 5) — 100 ms of 500;
     * the column arm issues TWO and must get a THIRD
       (`RECORD_LEG_STATEMENTS_PER_READ`, 3) — 166 ms of 500.
 
@@ -586,7 +571,7 @@ def test_each_arm_states_its_own_divisor_at_the_door(monkeypatch):
     ⛔ NON-VACUITY (measured, `#13466` cycle 8): mutate
     ``record_vector.py``'s ``statements = (FOLD_ARM_DIVISOR if folded else …)``
     to use `RECORD_LEG_STATEMENTS_PER_READ` in the folded branch and this reds on
-    the first assert (166 ≠ 125) AND on the last (the two bounds collapse). The
+    the first assert (166 ≠ 100) AND on the last (the two bounds collapse). The
     AST assertion it replaces stayed green under exactly that mutant.
     """
     budget = 500
@@ -608,7 +593,7 @@ def test_each_arm_states_its_own_divisor_at_the_door(monkeypatch):
         f"({budget} / {record_vector.FOLD_ARM_DIVISOR}). Dividing by "
         f"RECORD_LEG_STATEMENTS_PER_READ "
         f"({record_vector.RECORD_LEG_STATEMENTS_PER_READ}) instead spends the "
-        "whole read across its three statements and hands the graph branch a "
+        "whole read across its statements and hands the graph branch a "
         "floored timeout, which is the defect #13466 cycle 4 fixed")
     assert column_bound == expected_column, (
         "the column arm's bound moved: got "
@@ -642,10 +627,10 @@ def test_the_prefetch_does_not_select_the_payload_columns():
     prefetch-plus-fold STEP, and **~2.0 s** is that same step with `SELECT *`. So
     the payload-free step sits ~1.5x OVER its 125 ms share, not 4x under it: the
     step is what must be materialised, which is the follow-up the module docstring
-    names. ⚠️ What the share IS, exactly: `FOLD_ARM_DIVISOR` = 4 and the arm ISSUES
-    **three** statements, so a 500 ms read gives each statement 500 / 4 = **125 ms**
-    (3 × 125 = 375 ms for the arm) and the fourth share is the graph branch's
-    reserve — "four folded statements" conflates the DIVISOR with the COUNT, the
+    names. ⚠️ What the share IS, exactly: `FOLD_ARM_DIVISOR` = 5 and the arm ISSUES
+    **four** statements per round, so a 500 ms read gives each statement 500 / 5 =
+    **100 ms** and the fifth share is the graph branch's reserve — "five folded
+    statements" conflates the DIVISOR with the COUNT, the
     defect `FOLD_ARM_STATEMENTS`/`FOLD_ARM_DIVISOR` were split to stop (`#13466`
     review P3). The jsonb floor is written 4.6 KB, not 4.8: 4,616 B was measured for a
     short-repr 384-element array and 4,845 B for this lane's real `object` rows, so
@@ -1090,16 +1075,377 @@ def test_a_dropped_row_cannot_hide_an_over_budget_event_stream():
 
 
 def test_an_over_budget_prefetch_raises_the_NAMED_decline(monkeypatch):
-    """`_folded_terminal_keys` signals over-budget with `None`; the LEG must NAME it.
-
-    ⛔ The two halves are pinned separately on purpose: the helper returns the
-    signal, and `vector_search` turns it into `RecordVectorDeclined` (a
-    `RecordVectorError` subclass) so the caller records `scan_fallback` and hands
-    the graph branch only the remainder of the read (`#4999`, `#11691`). A `None`
-    returned from the leg instead would be the contract's "no record table serves
-    this label" — taken SILENTLY, with the graph given the whole budget again.
-    """
+    """`_folded_candidate_terminal_keys` returning `None` raises `RecordVectorDeclined`."""
+    round1 = [(f"o_13422_{i}", 0.01 * i, None) for i in range(40)]
     with pytest.raises(record_vector.RecordVectorDeclined):
-        _run_folded_read(monkeypatch, None)
+        _run_folded_read(monkeypatch, None, knn_batches=[round1])
 
 
+# ── 7. #13629 candidate-scoped HNSW post-folding regressions ────────────────
+
+def _stub_candidate_db(monkeypatch, *, batches, total_with_vec=0,
+                       rows_by_id=None, fold_fn=None, events=(),
+                       events_exc=None):
+    """Wire `vector_search` to controllable HNSW candidate batches + PK rows."""
+    import tortoise.cache_projection as cp
+    import tortoise.record_projection as rp
+    import tortoise.record_serve as rs
+
+    statements: list[tuple[str, tuple]] = []
+    batch_idx = 0
+    last_sql = ""
+    last_params: tuple = ()
+
+    class _Cur:
+        description = (("id",), ("distance",), ("recency",))
+
+        def execute(self, sql, params=None):
+            nonlocal last_sql, last_params
+            last_sql = sql
+            last_params = tuple(params or ())
+            statements.append((sql, last_params))
+
+        def fetchall(self):
+            nonlocal batch_idx
+            if "<=>" in last_sql:
+                if batch_idx < len(batches):
+                    out = batches[batch_idx]
+                    batch_idx += 1
+                    return out
+                return []
+            if "t.node_key = ANY(%s)" in last_sql and rows_by_id is not None:
+                wanted = last_params[2]
+                return [rows_by_id[k] for k in wanted if k in rows_by_id]
+            return []
+
+        def fetchone(self):
+            if "count(*)" in last_sql:
+                return (total_with_vec,)
+            return (0,)
+
+        def close(self):
+            return None
+
+    class _Conn:
+        def close(self):
+            return None
+
+    cur = _Cur()
+    monkeypatch.setattr(rs, "open_record", lambda *a, **k: _Conn(), raising=True)
+    monkeypatch.setattr(rp, "scope_connection", lambda c, org: cur, raising=True)
+    if fold_fn is not None:
+        monkeypatch.setattr(
+            record_vector, "_folded_candidate_terminal_keys", fold_fn, raising=True)
+    else:
+        class _Node:
+            def __init__(self, label, row):
+                self.label = label
+                self.key = row["id"]
+                self.props = {k: v for k, v in row.items() if k != "id"}
+
+        monkeypatch.setattr(
+            record_vector, "_rows_as_dicts",
+            lambda c: list(c.fetchall()), raising=True)
+        monkeypatch.setattr(cp, "node_from_row", _Node, raising=True)
+        if events_exc is not None:
+            def _raise_events(conn, **kwargs):
+                raise events_exc
+            monkeypatch.setattr(cp, "read_lifecycle_events", _raise_events, raising=True)
+        else:
+            monkeypatch.setattr(
+                cp, "read_lifecycle_events",
+                lambda conn, **kwargs: tuple(events), raising=True)
+    return statements
+
+
+def test_candidate_postfold_handles_large_corpus_without_full_table_prefetch(monkeypatch):
+    """Over 10k rows (`_folded_terminal_keys` forbidden) still returns top-K live objects."""
+    def _forbid(*_a, **_k):
+        raise AssertionError("dense object read must never call _folded_terminal_keys")
+
+    monkeypatch.setattr(record_vector, "_folded_terminal_keys", _forbid, raising=True)
+    # Simulate a 43k-object corpus where round 1 returns 40 nearest HNSW candidates.
+    round1 = [(f"obj_{i}", 0.01 * i, f"2026-12-23T00:00:{i % 60:02d}Z") for i in range(40)]
+    rows_by_id = {f"obj_{i}": {"id": f"obj_{i}", "name": f"Obj {i}", "status": "live"}
+                  for i in range(40)}
+    rows_by_id["obj_0"]["status"] = "archived"
+    rows_by_id["obj_2"]["isClosed"] = True
+    statements = _stub_candidate_db(
+        monkeypatch, batches=[round1], total_with_vec=43364, rows_by_id=rows_by_id)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org_big", graph_id="g_big"),
+        "object", [0.1] * 8, 5, record_dsn="postgresql://localhost/record")
+    assert [h[0] for h in hits] == ["obj_1", "obj_3", "obj_4", "obj_5", "obj_6"]
+    pk_sqls = [sql for sql, _ in statements if "t.node_key = ANY(%s)" in sql]
+    assert len(pk_sqls) == 1
+
+
+def test_candidate_postfold_expands_across_rounds_and_excludes_seen_ids(monkeypatch):
+    """When round 1 is mostly terminal, round 2 excludes seen ids and keeps distance order."""
+    round1 = [(f"o1_{i}", 0.01 * i, None) for i in range(32)]
+    round2 = [(f"o2_{i}", 0.50 + 0.01 * i, None) for i in range(40)]
+    terminal_set = {f"o1_{i}" for i in range(30)}  # only o1_30 and o1_31 survive
+    seen_calls: list[list[str]] = []
+
+    def _fold(_conn, _cur, _scope, _et, candidate_ids, _exc, **_kwargs):
+        seen_calls.append(list(candidate_ids))
+        return terminal_set & set(candidate_ids)
+
+    statements = _stub_candidate_db(
+        monkeypatch, batches=[round1, round2], total_with_vec=500, fold_fn=_fold)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 5, record_dsn="postgresql://localhost/record")
+    assert [h[0] for h in hits] == ["o1_30", "o1_31", "o2_0", "o2_1", "o2_2"]
+    assert len(seen_calls) == 2
+    knn_sqls = [(sql, params) for sql, params in statements if "<=>" in sql]
+    assert len(knn_sqls) == 2
+    assert "<> ALL(%s)" not in knn_sqls[0][0]
+    assert "<> ALL(%s)" in knn_sqls[1][0]
+    excluded_arg = next(p for p in knn_sqls[1][1] if isinstance(p, (list, tuple)))
+    assert set(excluded_arg) == {f"o1_{i}" for i in range(32)}
+
+
+def test_candidate_postfold_raises_shortfall_when_hnsw_stops_short(monkeypatch):
+    """A short HNSW batch while more vector-bearing rows exist raises VectorShortfall."""
+    short_batch = [("obj_0", 0.1, None), ("obj_1", 0.2, None)]
+    _stub_candidate_db(
+        monkeypatch, batches=[short_batch], total_with_vec=10,
+        fold_fn=lambda *_a, **_k: set())
+    with pytest.raises(record_vector.VectorShortfall):
+        record_vector.vector_search(
+            record_vector._Scope(org_id="org", graph_id="g"),
+            "object", [0.1] * 8, 5, record_dsn="postgresql://localhost/record")
+
+
+def test_candidate_postfold_small_corpus_with_terminal_rows_does_not_shortfall(monkeypatch):
+    """When HNSW returns every vector-bearing row, filtering terminal rows is honest."""
+    batch = [("obj_live", 0.1, None), ("obj_term", 0.2, None)]
+    _stub_candidate_db(
+        monkeypatch, batches=[batch], total_with_vec=2,
+        fold_fn=lambda *_a, **_k: {"obj_term"})
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 5, record_dsn="postgresql://localhost/record")
+    assert [h[0] for h in hits] == ["obj_live"]
+
+
+def test_candidate_postfold_audit_opt_in_skips_fold_and_returns_terminal(monkeypatch):
+    """`excluded_statuses=()` runs direct kNN with zero candidate PK/fold queries."""
+    batch = [("obj_term", 0.1, None), ("obj_live", 0.2, None)]
+    statements = _stub_candidate_db(
+        monkeypatch, batches=[batch], total_with_vec=2,
+        fold_fn=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not fold on ()")))
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 2, excluded_statuses=(),
+        record_dsn="postgresql://localhost/record")
+    assert [h[0] for h in hits] == ["obj_term", "obj_live"]
+    assert not any("t.node_key = ANY(%s)" in sql for sql, _ in statements)
+
+
+def test_candidate_postfold_event_truncation_declines_and_missing_row_fails_closed(monkeypatch):
+    """Truncated lifecycle stream declines; vanished candidate row is excluded fail-closed."""
+    import tortoise.cache_projection as cp
+
+    # (a) Truncated lifecycle stream -> RecordVectorDeclined
+    round1 = [(f"obj_{i}", 0.01 * i, None) for i in range(4)]
+    rows_by_id = {f"obj_{i}": {"id": f"obj_{i}", "name": f"Obj {i}"} for i in range(4)}
+    _stub_candidate_db(
+        monkeypatch, batches=[round1], total_with_vec=4, rows_by_id=rows_by_id,
+        events_exc=cp.LifecycleEventStreamTruncated(50001))
+    with pytest.raises(record_vector.RecordVectorDeclined, match="event budget"):
+        record_vector.vector_search(
+            record_vector._Scope(org_id="org", graph_id="g"),
+            "object", [0.1] * 8, 2, record_dsn="postgresql://localhost/record")
+
+    # (b) Candidate returned by HNSW but missing from PK lookup -> excluded (fail-closed)
+    rows_missing = {"obj_0": {"id": "obj_0", "name": "Obj 0"},
+                    "obj_2": {"id": "obj_2", "name": "Obj 2"}}
+    _stub_candidate_db(
+        monkeypatch, batches=[round1], total_with_vec=4, rows_by_id=rows_missing)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 2, record_dsn="postgresql://localhost/record")
+    assert [h[0] for h in hits] == ["obj_0", "obj_2"]
+
+
+
+def test_candidate_postfold_folds_id_pinned_event_on_the_carrier_population(monkeypatch):
+    """`#16224`: a candidate window must not re-key an id-pinned event onto a
+    same-named manual carrier outside the authoritative population's decision."""
+    import tortoise.cache_projection as cp
+
+    manual = {"id": "manual-1", "name": "example/widgets-2#7",
+              "object_kind": "pm:issue", "props": {}}
+    imported = {"id": "github-issue-example/widgets-2-7",
+                "name": "example/widgets-2#7",
+                "object_kind": "pm:issue", "props": {}}
+    population = [manual, imported]
+    statements: list[str] = []
+
+    class _Cur:
+        _last = ""
+
+        def execute(self, sql, params=None):
+            statements.append(sql)
+            self._last = sql
+
+        def fetchall(self):
+            if "name = ANY(%s)" in self._last and "node_key = ANY(%s)" in self._last:
+                return list(population)
+            if "t.node_key = ANY(%s)" in self._last:
+                return [manual]
+            return []
+
+        def close(self):
+            return None
+
+    close_event = cp.LifecycleEvent(
+        seq=1, event_kind="github.issue.closed",
+        object_name="example/widgets-2#7",
+        target_object_id="github-issue-example/widgets-2-7")
+    monkeypatch.setattr(cp, "read_lifecycle_events",
+                        lambda conn, **kwargs: (close_event,), raising=True)
+    monkeypatch.setattr(record_vector, "_rows_as_dicts",
+                        lambda c: list(c.fetchall()), raising=True)
+
+    terminal = record_vector._folded_candidate_terminal_keys(
+        object(), _Cur(),
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", ["manual-1"], None)
+    assert terminal == set(), (
+        "the candidate window folded an id-pinned event onto the same-named "
+        f"manual carrier: {terminal}")
+    pop_sqls = [sql for sql in statements
+                if "t.name = ANY(%s) OR t.node_key = ANY(%s)" in sql]
+    assert pop_sqls, (
+        "the fold never consulted the #16224 carrier population via indexed node_key")
+    assert all("SELECT *" not in sql and "embedding" not in sql for sql in pop_sqls), (
+        f"carrier_population_nodes must omit vector payloads on dense leg: {pop_sqls}")
+
+
+def test_the_carrier_population_bind_is_bounded_by_the_budget(monkeypatch):
+    """An event-derived carrier array past the bind budget declines the read."""
+    import tortoise.cache_projection as cp
+
+    class _Cur:
+        _last = ""
+
+        def execute(self, sql, params=None):
+            self._last = sql
+
+        def fetchall(self):
+            if "t.node_key = ANY(%s)" in self._last:
+                return [{"id": "cand-1", "name": "widget",
+                         "object_kind": "pm:issue", "props": {}}]
+            return []
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(record_vector, "_FOLDED_TERMINAL_KEY_BUDGET", 8,
+                        raising=True)
+    wide_event = cp.LifecycleEvent(
+        seq=1, event_kind="event.recorded",
+        about_names=tuple(f"about-{i}" for i in range(20)))
+    monkeypatch.setattr(cp, "read_lifecycle_events",
+                        lambda conn, **kwargs: (wide_event,), raising=True)
+    monkeypatch.setattr(record_vector, "_rows_as_dicts",
+                        lambda c: list(c.fetchall()), raising=True)
+    with pytest.raises(record_vector.RecordVectorDeclined) as declined:
+        record_vector._folded_candidate_terminal_keys(
+            object(), _Cur(),
+            record_vector._Scope(org_id="org", graph_id="g"),
+            "object", ["cand-1"], None)
+    message = str(declined.value)
+    assert "8" in message, message
+    assert "bind budget" in message, message
+
+
+def test_candidate_postfold_declines_before_spending_the_graphs_budget_reserve(monkeypatch):
+    """The multi-round arm stops before it would consume the read's reserve (`#11691`)."""
+    import types
+
+    b1 = [(f"t1_{i}", 0.01 * i, None) for i in range(32)]
+    b2 = [(f"t2_{i}", 1.0 + 0.01 * i, None) for i in range(32)]
+    b3 = [(f"t3_{i}", 2.0 + 0.01 * i, None) for i in range(32)]
+    all_terminal = {r[0] for b in (b1, b2, b3) for r in b}
+    clock = {"t": 0.0}
+
+    def _slow_fold(*_a, **_k):
+        clock["t"] += 0.2  # each round's folded work is slow
+        return all_terminal
+
+    statements = _stub_candidate_db(
+        monkeypatch, batches=[b1, b2, b3], total_with_vec=1000,
+        fold_fn=_slow_fold)
+    monkeypatch.setattr(
+        record_vector, "time",
+        types.SimpleNamespace(monotonic=lambda: clock["t"]), raising=True)
+    with pytest.raises(record_vector.RecordVectorDeclined,
+                       match="exhausted its share"):
+        record_vector.vector_search(
+            record_vector._Scope(org_id="org", graph_id="g"),
+            "object", [0.1] * 8, 5, record_dsn="postgresql://localhost/record",
+            timeout_ms=500)
+    knn = [s for s in statements if "<=>" in s[0]]
+    assert len(knn) == 2, (
+        f"the arm issued {len(knn)} kNN rounds past its budget share; the "
+        "graph's reserve was spent")
+
+def test_candidate_postfold_serves_a_limit_above_the_per_round_window_cap(monkeypatch):
+    """A caller limit above `MAX_WINDOW * MAX_ROUNDS` is served, not declined."""
+    batch = [(f"o_{i}", 0.01 * i, None) for i in range(1600)]
+    _stub_candidate_db(
+        monkeypatch, batches=[batch], total_with_vec=1600,
+        fold_fn=lambda *_a, **_k: set())
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 1600, record_dsn="postgresql://localhost/record")
+    assert len(hits) == 1600
+    assert [h[0] for h in hits[:2]] == ["o_0", "o_1"]
+
+def test_candidate_postfold_serves_a_large_limit_in_budget_clamped_rounds(monkeypatch):
+    """A limit above the budget is served across rounds, each bind within it."""
+    batch1 = [(f"o_{i}", 0.01 * i, None) for i in range(0, 4000)]
+    batch2 = [(f"o_{i}", 0.01 * i, None) for i in range(4000, 5001)]
+
+    def _fold(_conn, _cur, _scope, _et, ids, _exc, **_kwargs):
+        return {"o_0"} & set(ids)
+
+    statements = _stub_candidate_db(
+        monkeypatch, batches=[batch1, batch2], total_with_vec=5001,
+        fold_fn=_fold)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 5000, record_dsn="postgresql://localhost/record")
+    ids = [h[0] for h in hits]
+    assert len(ids) == 5000, ids[:3]
+    assert "o_0" not in ids and "o_5000" in ids
+    windows = [params[-1] for sql, params in statements if "<=>" in sql]
+    assert windows and all(w <= 4000 for w in windows), windows
+
+
+def test_candidate_postfold_scans_past_the_first_window_when_candidates_are_terminal(monkeypatch):
+    """A small limit with >280 terminal candidates still finds live rows."""
+    b1 = [(f"t0_{i}", 0.01 * i, None) for i in range(40)]
+    b2 = [(f"t1_{i}", 1.0 + 0.01 * i, None) for i in range(80)]
+    b3 = [(f"t2_{i}", 2.0 + 0.01 * i, None) for i in range(160)]
+    b4 = ([(f"live_{i}", 4.0 + 0.01 * i, None) for i in range(10)]
+          + [(f"t3_{i}", 5.0 + 0.01 * i, None) for i in range(310)])
+    folds = []
+
+    def _fold(*args, **_kwargs):
+        cands = list(args[4])
+        folds.append(cands)
+        return {c for c in cands if c.startswith("t")}
+
+    _stub_candidate_db(
+        monkeypatch, batches=[b1, b2, b3, b4], total_with_vec=1000,
+        fold_fn=_fold)
+    hits = record_vector.vector_search(
+        record_vector._Scope(org_id="org", graph_id="g"),
+        "object", [0.1] * 8, 10, record_dsn="postgresql://localhost/record")
+    assert [h[0] for h in hits] == [f"live_{i}" for i in range(10)]
+    assert len(folds) == 4

@@ -394,11 +394,12 @@ COLUMN_ARM_STATEMENTS = 2
 #: ``count(*)``) plus the ONE share left behind for the graph branch — and
 #: therefore ITS divisor (#11691). ⛔ The divisor is NOT the statement count: this
 #: arm ISSUES two and divides by three, for the same reason the folded arm issues
-#: three and divides by :data:`FOLD_ARM_DIVISOR` (four) — conflating the two is
-#: the defect that pair of constants exists to stop. ⛔ NOT the folded arm's
-#: either: `object`/`subject` issue :data:`FOLD_ARM_STATEMENTS` (three) and divide
-#: by :data:`FOLD_ARM_DIVISOR` (four) — see `vector_search`, which picks the
-#: divisor per arm before any statement runs.
+#: :data:`FOLD_ARM_STATEMENTS` (four) per round and divides by
+#: :data:`FOLD_ARM_DIVISOR` (five) — conflating the two is the defect that pair of
+#: constants exists to stop. ⛔ NOT the folded arm's either: `object`/`subject`
+#: issue :data:`FOLD_ARM_STATEMENTS` (four) and divide by :data:`FOLD_ARM_DIVISOR`
+#: (five) — see `vector_search`, which picks the divisor per arm before any
+#: statement runs.
 #:
 #: ⛔ WHY THE LEG DOES NOT SIMPLY GET THE WHOLE BUDGET. ``statement_timeout``
 #: bounds EACH STATEMENT, not the transaction (Postgres semantics), and this
@@ -449,8 +450,9 @@ COLUMN_ARM_STATEMENTS = 2
 #: gap is named here rather than implied to be observable.
 RECORD_LEG_STATEMENTS_PER_READ = COLUMN_ARM_STATEMENTS + 1
 
-#: How many data statements the folded arm actually ISSUES — its two prefetches
-#: (the label's rows, then the tenant's status-bearing journal events) and the kNN.
+#: How many data statements the folded arm issues PER ROUND — the kNN read, the
+#: candidate PK fetch, the `#16224` carrier-population fetch (`carrier_population_nodes`)
+#: and the candidates' lifecycle-event read.
 #: ⛔ THIS IS A WRITTEN LITERAL ON PURPOSE, and the dependency runs FROM it TO
 #: :data:`FOLD_ARM_DIVISOR` — never the other way. Spelled as
 #: ``FOLD_ARM_DIVISOR - 1`` it was an EXPECTED VALUE DERIVED FROM THE SAME
@@ -458,19 +460,23 @@ RECORD_LEG_STATEMENTS_PER_READ = COLUMN_ARM_STATEMENTS + 1
 #: divisor (`#13466` cycle 5, P2 — the third recurrence of this class): with
 #: ``statements := divisor - 1`` the inequality
 #: ``budget - share*statements >= share`` reduces to ``budget mod divisor >= 0``,
-#: which is true for every value. A written ``3`` is a datum the source cannot
+#: which is true for every value. A written ``4`` is a datum the source cannot
 #: move, so `tests/test_13422_object_subject_dense_leg.py` can derive the REAL
-#: count from the folded path's statement sites and red when the two disagree —
-#: which is the drift a constant merely related to the divisor cannot see.
-FOLD_ARM_STATEMENTS = 3
+#: per-round count from the folded path's statement sites and red when the two
+#: disagree — which is the drift a constant merely related to the divisor cannot
+#: see.
+FOLD_ARM_STATEMENTS = 4
 
 #: What the FOLDED arm DIVIDES the read by — one MORE than the
-#: :data:`FOLD_ARM_STATEMENTS` it issues, giving the graph branch its reserve
-#: share.
+#: :data:`FOLD_ARM_STATEMENTS` it issues per round, giving each statement its
+#: share and the graph branch its reserve share.
 #: ⚠️ The divisor and the statement count are DIFFERENT numbers and conflating them
 #: is the defect this pair of constants exists to stop (``#13466`` cycle 4, P3):
-#: the folded arm ISSUES three data statements and therefore divides by FOUR,
-#: because a divisor equal to the count spends the whole read and leaves nothing.
+#: the folded arm ISSUES four data statements per round and therefore divides by
+#: FIVE, because a divisor equal to the count spends the whole read and leaves
+#: nothing. The arm's multi-round loop is bounded separately by
+#: :class:`_FoldedArmBudget`, which declines before a statement that would eat the
+#: graph's reserve.
 FOLD_ARM_DIVISOR = FOLD_ARM_STATEMENTS + 1
 
 
@@ -490,11 +496,13 @@ def record_statement_ms(read_budget_ms: int | None,
     and it is not a tuning knob (`#13466` review P3). The constant counts the DATA
     statements a leg may issue *and the one share it must leave behind*: a
     column-filtered label issues two (the kNN read, the shortfall ``count(*)``) and
-    a folded one issues three (its two prefetches, then the kNN), so passing the
-    raw statement count would let the folded leg spend the WHOLE read and hand the
+    a folded one issues :data:`FOLD_ARM_STATEMENTS` (its kNN, candidate PK fetch,
+    carrier population, and lifecycle events) per round, so passing the raw
+    statement count would let the folded leg spend the WHOLE read and hand the
     graph branch a floored ``1 ms`` — turning the label's real path into an empty
     result on exactly the labels whose graph branch is a brute-force scan. The
-    folded arm therefore divides by its count + 1.
+    folded arm therefore divides by its count + 1, and `_FoldedArmBudget` guards
+    the reserve across rounds.
     """
     if read_budget_ms is None:
         return None
@@ -1635,6 +1643,10 @@ def _sql_literal(value: str) -> str:
 
 
 #: How many folded terminal keys one dense read will bind into its statement.
+#: On the candidate-scoped arm (`_folded_vector_search`) it bounds the keys a
+#: single statement binds — the round's candidate fold window (clamped to it),
+#: the `<> ALL(%s)` exclusion of seen ids (declined when it would pass it), and
+#: the `#16224` carrier-population name/id arrays (declined past it).
 #:
 #: ⛔ A BOUND, NOT A QUALITY KNOB, and it fails toward the LEG THAT ALWAYS ANSWERED.
 #: The folded arm passes the record's own terminal keys as ``<> ALL(%s)``; a tenant
@@ -1733,6 +1745,16 @@ _FOLDED_PREFETCH_ROW_BUDGET = 10_000
 #: an order of magnitude looser than the row one; past it the leg declines for the
 #: same reason, and with the same fail-safe direction, as the row budget above.
 _FOLDED_PREFETCH_EVENT_BUDGET = 50_000
+
+#: Candidate-scoped HNSW post-folding knobs for `object`/`subject` dense reads
+#: (`#13629`). Instead of prefetching the whole table (which declines past
+#: :data:`_FOLDED_PREFETCH_ROW_BUDGET` — `live-v4` holds 43k+ `public.object`
+#: rows), each round pulls a bounded HNSW candidate window, fetches those rows
+#: by primary key (`node_key = ANY(%s)`, `chk_*_node_key_is_contract_key` pins
+#: `node_key = id`), and replays lifecycle events ONLY for those candidates.
+_FOLDED_CANDIDATE_MIN_WINDOW = 32
+_FOLDED_CANDIDATE_OVERFETCH = 4
+_FOLDED_CANDIDATE_MAX_WINDOW = 512
 
 
 #: The column names dropped from the fold's prefetch: the record's STORED payloads.
@@ -2008,6 +2030,336 @@ def _folded_terminal_keys(conn: Any, cur: Any, scope: _Scope, entity_type: str,
         if has_vector.get(node.key):
             available += 1
     return keys, available
+
+
+class _FoldedArmBudget:
+    """Keeps the multi-round folded arm inside its share of the read (`#11691`).
+
+    ``statement_timeout`` bounds ONE statement, and the candidate-scoped arm
+    issues several statements per round across however many rounds the bind
+    budget allows. ``FOLD_ARM_DIVISOR`` fixes each
+    statement's share; :meth:`guard` runs before every data statement and
+    declines once the arm can no longer leave one full share — the graph
+    branch's reserve — on the clock, so no number of rounds spends the reserve.
+    """
+
+    def __init__(self, timeout_ms: int | None) -> None:
+        self.timeout_ms = timeout_ms
+        self.started_at = time.monotonic()
+        self.share_ms = (
+            record_statement_ms(timeout_ms, FOLD_ARM_DIVISOR)
+            if timeout_ms is not None else None)
+
+    def guard(self) -> None:
+        if self.timeout_ms is None:
+            return
+        elapsed_ms = int((time.monotonic() - self.started_at) * 1000.0)
+        remaining_ms = int(self.timeout_ms) - elapsed_ms
+        # Need room for this statement's full share AND the graph's reserve.
+        if remaining_ms < 2 * int(self.share_ms):
+            raise RecordVectorDeclined(
+                "the folded candidate post-fold exhausted its share of the "
+                f"read budget ({self.timeout_ms} ms, keeping "
+                f"{self.share_ms} ms for the graph branch)")
+
+
+def _folded_candidate_terminal_keys(
+    conn: Any,
+    cur: Any,
+    scope: _Scope,
+    entity_type: str,
+    candidate_ids: Sequence[str],
+    excluded_statuses: tuple | None,
+    *,
+    arm: _FoldedArmBudget | None = None,
+) -> set[str] | None:
+    """Which of ``candidate_ids`` this label's RECORD fold calls TERMINAL (`#13629`).
+
+    Candidate-scoped counterpart to :func:`_folded_terminal_keys`: reuses the
+    EXACT same single homes (`cache_projection.node_from_row`,
+    `cache_projection.read_lifecycle_events`,
+    `cache_projection.apply_event_stream_folds`,
+    `search_engine._status_vocab_for`, and `live.is_position_ended`), but
+    fetches ONLY the candidate rows via the primary key (`t.node_key = ANY(%s)`,
+    pinned equal to `id` by `chk_*_node_key_is_contract_key`) and replays only
+    those candidates' lifecycle events. The `#16224` carrier-population rows a
+    name-ambiguity / stale-id decision needs are fetched with
+    `record_serve.carrier_population_nodes`, so the fold agrees with the other
+    doors; only the candidates' own terminal status is reported.
+
+    Returns ``set()`` with zero queries when ``excluded_statuses == ()`` (the
+    audit opt-in) or ``candidate_ids`` is empty. Returns ``None`` if the
+    candidate lifecycle-event read hits ``LifecycleEventStreamTruncated``.
+    Fail-closed: any candidate id that disappears or fails to fold is included
+    in the returned terminal set so it cannot leak through unverified.
+    """
+    if excluded_statuses == () or not candidate_ids:
+        return set()
+    from .cache_projection import (
+        LifecycleEventStreamTruncated,
+        apply_event_stream_folds,
+        node_from_row,
+        read_lifecycle_events,
+    )
+    from .live import is_position_ended
+    from .record_serve import carrier_population_nodes
+    from .search_engine import _status_vocab_for
+
+    label = entity_type.capitalize()
+    table, id_column = LABEL_SERVED[entity_type][0], LABEL_SERVED[entity_type][1]
+    if arm is not None:
+        arm.guard()
+    cur.execute(
+        f"SELECT {_fold_prefetch_select(table)} "
+        f"FROM public.{table} AS t "
+        f"WHERE t.org_id = %s AND t.graph_id = %s AND t.node_key = ANY(%s)",
+        (scope.org_id, scope.graph_id, list(candidate_ids)),
+    )
+    rows = _rows_as_dicts(cur)
+    valid_rows = [
+        row for row in rows
+        if isinstance(row.get(id_column), str) and row.get(id_column)
+    ]
+    nodes = [node_from_row(label, row) for row in valid_rows]
+    folded_keys: set[str] = set()
+    terminal: set[str] = set()
+    if nodes:
+        target_ids = [row[id_column] for row in valid_rows]
+        targets = (
+            [row.get("name") for row in valid_rows
+             if isinstance(row.get("name"), str) and row.get("name")]
+            if label == "Object" else None
+        )
+        if arm is not None:
+            arm.guard()
+        try:
+            events = read_lifecycle_events(
+                conn, org_id=scope.org_id, graph_id=scope.graph_id,
+                targets=targets or None,
+                target_ids=target_ids or None,
+                limit=_FOLDED_PREFETCH_EVENT_BUDGET + 1)
+        except LifecycleEventStreamTruncated:
+            return None
+        # `#16224`: the name-ambiguity / stale-id decisions are properties of
+        # the record's whole Object carrier population, not this candidate
+        # window, or the fold disagrees with `read_node`/rebuild.
+        if arm is not None:
+            arm.guard()
+        fold_nodes = carrier_population_nodes(
+            cur, org_id=scope.org_id, graph_id=scope.graph_id,
+            label=label, nodes=nodes, events=events,
+            max_array_keys=_FOLDED_TERMINAL_KEY_BUDGET,
+            drop_vector_payloads=True)
+        if fold_nodes is None:
+            logging.getLogger(LOG_NAME).info(
+                "the record's `%s` fold carrier population would bind over "
+                "the %d-key bind budget, so this read declines to the graph "
+                "branch (a bound, not a degradation)",
+                entity_type, _FOLDED_TERMINAL_KEY_BUDGET)
+            raise RecordVectorDeclined(
+                f"the `{entity_type}` fold carrier population would bind over "
+                f"the {_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
+        folded = apply_event_stream_folds(fold_nodes, events)
+        vocabulary, _include_outdated = _status_vocab_for(label)
+        excluded = frozenset(excluded_statuses or vocabulary)
+        candidate_set = set(candidate_ids)
+        for node in folded:
+            if node.key not in candidate_set:
+                continue
+            folded_keys.add(node.key)
+            status = node.props.get("status")
+            if isinstance(status, str) and status in excluded:
+                terminal.add(node.key)
+                continue
+            if is_position_ended(
+                    is_closed=node.props.get("isClosed"),
+                    stage_slot=node.props.get("pipelineSlot")):
+                terminal.add(node.key)
+                continue
+    for cid in candidate_ids:
+        if cid not in folded_keys:
+            terminal.add(cid)
+    return terminal
+
+
+def _parse_knn_rows(rows: Sequence[Sequence[Any]]) -> list[tuple[str, float, Any]]:
+    """Parse raw ``(key, distance, recency)`` kNN rows, dropping invalid entries."""
+    out: list[tuple[str, float, Any]] = []
+    for row in rows:
+        key = row[0]
+        if not isinstance(key, str) or not key:
+            # A NULL key is not addressable by the caller (its `id_field` is the
+            # join to the graph's node) — dropping it is the same rule the graph
+            # leg's `WHERE n.<id_field> IS NOT NULL` applies.
+            continue
+        try:
+            distance = float(row[1])
+        except (TypeError, ValueError):
+            continue
+        out.append((key, distance, row[2] if len(row) > 2 else None))
+    return out
+
+
+def _folded_vector_search(
+    conn: Any,
+    cur: Any,
+    scope: _Scope,
+    entity_type: str,
+    vec: list[float],
+    limit: int,
+    *,
+    id_column: str,
+    table: str,
+    kind_filter: str,
+    excluded_statuses: tuple | None,
+    timeout_ms: int | None = None,
+) -> list[tuple[str, float, Any]]:
+    """Candidate-scoped HNSW post-folding dense search for folded labels (`#13629`).
+
+    Fetches top-W HNSW candidates (with ``hnsw.iterative_scan`` enabled), folds
+    lifecycle status ONLY for those candidates via
+    :func:`_folded_candidate_terminal_keys`, and expands W across rounds
+    (excluding prior candidates via
+    ``t.{id_column} <> ALL(%s)``) until ``limit`` live rows survive or the
+    vector-bearing corpus is exhausted. W is bounded by
+    :data:`_FOLDED_CANDIDATE_MAX_WINDOW` but never below ``remaining``, so a
+    caller limit above the window is served in one round rather than declined
+    — unless that window (or the exclusion array) would exceed
+    :data:`_FOLDED_TERMINAL_KEY_BUDGET`, which clamps W and declines the read
+    once the exclusion array would pass the budget.
+    """
+    arm = _FoldedArmBudget(timeout_ms)
+    target_limit = int(limit)
+    base_where = [
+        "t.embedding_vec IS NOT NULL",
+        f"t.{id_column} IS NOT NULL AND t.{id_column} <> ''",
+    ]
+    if kind_filter:
+        base_where.append(kind_filter)
+    base_predicate = " AND ".join(base_where)
+    cur.execute("SELECT set_config('hnsw.iterative_scan', %s, true)",
+                (HNSW_ITERATIVE_SCAN,))
+
+    if excluded_statuses == ():
+        statement = knn_statement(entity_type, scope, vec, target_limit,
+                                  where=base_where)
+        if statement is None:
+            return []
+        sql, params = statement
+        arm.guard()
+        cur.execute(sql, params)
+        raw_rows = cur.fetchall()
+        if len(raw_rows) < target_limit:
+            arm.guard()
+            cur.execute(
+                f"SELECT count(*) FROM public.{table} AS t "
+                f"WHERE t.org_id = %s AND t.graph_id = %s AND {base_predicate}",
+                (scope.org_id, scope.graph_id),
+            )
+            counted = cur.fetchone()
+            available = int(counted[0]) if counted else 0
+            if available > len(raw_rows):
+                raise VectorShortfall(
+                    f"the record's dense leg returned {len(raw_rows)} of the "
+                    f"{available} rows `{entity_type}` selects "
+                    f"(limit {target_limit}, hnsw.iterative_scan="
+                    f"{HNSW_ITERATIVE_SCAN}) — a SHORT answer, not a small "
+                    "corpus")
+        return _parse_knn_rows(raw_rows)
+
+    survivors: list[tuple[str, float, Any]] = []
+    seen_ids: list[str] = []
+    seen_set: set[str] = set()
+    round_idx = 0
+    while len(survivors) < target_limit:
+        remaining = target_limit - len(survivors)
+        mult = _FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
+        window = min(
+            max(
+                remaining,
+                min(max(remaining * mult, _FOLDED_CANDIDATE_MIN_WINDOW),
+                    _FOLDED_CANDIDATE_MAX_WINDOW),
+            ),
+            _FOLDED_TERMINAL_KEY_BUDGET,
+        )
+        # The budget bounds the KEYS ONE STATEMENT BINDS: the kNN's exclusion
+        # array (every id already seen) and this round's candidate fold (up to
+        # `window` ids, clamped above). Decline once the exclusion array would
+        # pass it; the round-1 window is clamped above so it never can.
+        if len(seen_ids) > _FOLDED_TERMINAL_KEY_BUDGET:
+            logging.getLogger(LOG_NAME).info(
+                "the record's fold bound %d `%s` keys — over the %d-key bind "
+                "budget, so this read declines to the graph branch (a bound, "
+                "not a degradation)",
+                len(seen_ids), entity_type, _FOLDED_TERMINAL_KEY_BUDGET)
+            raise RecordVectorDeclined(
+                f"the folded `{entity_type}` set holds {len(seen_ids)} keys, "
+                f"over the {_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
+        round_where = list(base_where)
+        round_key_params: list[Any] = []
+        if seen_ids:
+            round_where.append(f"t.{id_column} <> ALL(%s)")
+            round_key_params.append(list(seen_ids))
+        statement = knn_statement(entity_type, scope, vec, window,
+                                  where=round_where, key_params=round_key_params)
+        if statement is None:
+            return []
+        sql, params = statement
+        arm.guard()
+        cur.execute(sql, params)
+        batch = cur.fetchall()
+        batch_entries = _parse_knn_rows(batch)
+        seen_before = len(seen_set)
+        new_ids: list[str] = []
+        for entry in batch_entries:
+            if entry[0] not in seen_set:
+                seen_set.add(entry[0])
+                seen_ids.append(entry[0])
+                new_ids.append(entry[0])
+        if new_ids:
+            terminal = _folded_candidate_terminal_keys(
+                conn, cur, scope, entity_type, new_ids, excluded_statuses,
+                arm=arm)
+            if terminal is None:
+                logging.getLogger(LOG_NAME).info(
+                    "the record's `%s` fold prefetch is over its event "
+                    "budget, so this read declines to the graph branch (a "
+                    "bound, not a degradation)", entity_type)
+                raise RecordVectorDeclined(
+                    f"the `{entity_type}` fold prefetch is over its "
+                    f"event budget ({_FOLDED_PREFETCH_EVENT_BUDGET} events)")
+            for entry in batch_entries:
+                if entry[0] in terminal:
+                    continue
+                survivors.append(entry)
+                if len(survivors) >= target_limit:
+                    break
+        if len(survivors) >= target_limit:
+            break
+        if len(batch) < window:
+            arm.guard()
+            cur.execute(
+                f"SELECT count(*) FROM public.{table} AS t "
+                f"WHERE t.org_id = %s AND t.graph_id = %s AND {base_predicate}",
+                (scope.org_id, scope.graph_id),
+            )
+            counted = cur.fetchone()
+            total_with_vec = int(counted[0]) if counted else 0
+            if total_with_vec > len(seen_set):
+                raise VectorShortfall(
+                    f"the record's dense leg returned {len(seen_set)} of the "
+                    f"{total_with_vec} rows `{entity_type}` selects "
+                    f"(window {window}, hnsw.iterative_scan="
+                    f"{HNSW_ITERATIVE_SCAN}) — a SHORT answer, not a small "
+                    "corpus")
+            break
+        if len(seen_set) == seen_before:
+            raise RecordVectorDeclined(
+                f"the `{entity_type}` candidate post-fold made no progress "
+                f"({len(seen_set)} candidates, "
+                f"{len(survivors)}/{target_limit} live rows)")
+        round_idx += 1
+    return survivors[:target_limit]
 
 
 def _props_terminal_keys(
@@ -2638,8 +2990,9 @@ def searcher(
     cycle 5, P3): a **column-filtered** label issues two (the kNN and, on the
     short path, the shortfall ``count(*)``) and divides by
     :data:`RECORD_LEG_STATEMENTS_PER_READ`; a **folded-status** label
-    (`object`/`subject`) issues three (its two prefetches, then the kNN) and
-    divides by :data:`FOLD_ARM_DIVISOR`. Reading only this paragraph is how a
+    (`object`/`subject`) issues :data:`FOLD_ARM_STATEMENTS` (four) per round and
+    divides by :data:`FOLD_ARM_DIVISOR`, with :class:`_FoldedArmBudget` guarding
+    the reserve across rounds. Reading only this paragraph is how a
     lane diagnosing a folded ``scan_fallback`` gets sent to the wrong arm's
     arithmetic. The division happens in ONE place
     (:func:`record_statement_ms`), so the arithmetic that keeps the fallback
@@ -2961,8 +3314,10 @@ def vector_search(
     * ``[]`` — served, asked, and the filter genuinely selects nothing.
     * rows — the answer.
 
-    Raises :class:`RecordVectorDeclined` when a SERVED label declines THIS read (its
-    folded terminal-key set exceeded :data:`_FOLDED_TERMINAL_KEY_BUDGET`) — a
+    Raises :class:`RecordVectorDeclined` when a SERVED label declines THIS read
+    (its folded terminal-key set exceeded :data:`_FOLDED_TERMINAL_KEY_BUDGET`, the
+    folded arm exhausted its read budget or candidate rounds, or the lifecycle
+    stream hit its event budget) — a
     different answer from ``None`` on purpose, because the caller must NAME the
     fallback and hand the graph only the remainder of the read;
     :class:`RecordVectorError` when the record cannot answer (same two consequences);
@@ -2993,26 +3348,29 @@ def vector_search(
       ``count(*)``: at most two statements, so it divides by
       :data:`RECORD_LEG_STATEMENTS_PER_READ` (three) and the graph keeps the
       remaining THIRD;
-    * a **folded-status** label (`object`, `subject`, `#13422`) issues the fold's
-      prefetch (its rows, then the tenant's status-bearing journal events) and
-      then the kNN read: three statements, so it divides by
-      :data:`FOLD_ARM_DIVISOR` (four) and the graph keeps the remaining QUARTER.
-      It spends NOTHING on a ``count(*)``
-      because the prefetch already returns the exact `available` figure, which is
-      why the cage does not push it to four.
+    * a **folded-status** label (`object`, `subject`, `#13422`/`#13629`) runs
+      candidate-scoped HNSW post-folding (:func:`_folded_vector_search`): per
+      round the kNN read, the candidate PK fetch, the `#16224`
+      carrier-population fetch, and the candidates' lifecycle-event read —
+      :data:`FOLD_ARM_STATEMENTS` (four) statements, so it divides by
+      :data:`FOLD_ARM_DIVISOR` (five) for each statement's share, and
+      :class:`_FoldedArmBudget` re-checks the remaining budget before every
+      statement so the graph keeps its reserved share however many rounds run.
+      Large corpora (>10k rows) stay bounded to the candidate window instead of
+      full-table prefetching.
 
     ⚠️ That reserve is not slack, and how MUCH of it exists depends on the arm: a
-    column-filtered label keeps a third, a folded one keeps a quarter — it does
+    column-filtered label keeps a third, a folded one keeps a fifth — it does
     NOT have none left (dividing by
-    :data:`RECORD_LEG_STATEMENTS_PER_READ` for a three-statement arm is exactly
+    :data:`RECORD_LEG_STATEMENTS_PER_READ` for the folded arm is exactly
     the bug `#13466` cycle 4 fixed, since a floored ``1 ms`` is no reserve at
     all). A record
     read that overruns its share is CANCELLED and falls through to the graph
     branch as the named ``scan_fallback``, which is correct-but-slower rather
     than wrong; the cost is real and it is named here so a lane reading a
-    `scan_fallback` trace for these two labels knows which prefetch to look at
+    `scan_fallback` trace for these two labels knows which statement to look at
     before concluding the record is broken — and can size the bound from the
-    arm's OWN divisor (budget / 4 here, budget / 3 for the column arm) rather
+    arm's OWN divisor (budget / 5 here, budget / 3 for the column arm) rather
     than from a single figure that is wrong for one of them. Reducing the leg to
     fewer statements
     is not available — the shortfall assertion is what stops a truncated kNN
@@ -3038,10 +3396,11 @@ def vector_search(
     # SELECT and its binds may be spelled), so it is not built here.
     # ⛔ THE DIVISOR IS DECIDED HERE, BEFORE ANY STATEMENT RUNS, because the DOOR
     # applies it: a folded label issues :data:`FOLD_ARM_STATEMENTS` data statements
-    # (its two prefetches, then the kNN) against the column arm's
-    # :data:`RECORD_LEG_STATEMENTS_PER_READ` divisor, so it must divide by
-    # :data:`FOLD_ARM_DIVISOR` — one MORE than it issues — or it spends the whole read
-    # and hands the graph branch a floored 1 ms. See `record_statement_ms`.
+    # per round (kNN, candidate PK fetch, carrier population, lifecycle events)
+    # against the column arm's :data:`RECORD_LEG_STATEMENTS_PER_READ` divisor, so
+    # it must divide by :data:`FOLD_ARM_DIVISOR` — one MORE than it issues — or it
+    # spends the whole read and hands the graph branch a floored 1 ms. See
+    # `record_statement_ms`.
     status_source = _STATUS_COLUMN.get(entity_type)
     folded = status_source is not None and status_source[0] == _FOLDED_STATUS
     statements = (FOLD_ARM_DIVISOR if folded
@@ -3055,7 +3414,7 @@ def vector_search(
         # A budget is the READ's, so it is divided here and only the quotient
         # reaches the door — see `record_statement_ms` for why (the divisor is
         # the ARM's, and it counts one share to leave behind for the graph
-        # branch, so a folded label divides by four and a column-filtered one by
+        # branch, so a folded label divides by five and a column-filtered one by
         # three; not a flat "two statements").
         snapshot = {"consistent_read": True} if folded else {}
         conn = (open_record(record_dsn, **snapshot) if timeout_ms is None
@@ -3072,64 +3431,20 @@ def vector_search(
             # ── THE PREDICATE, built HERE because one arm needs the record ──
             # A label whose status is a COLUMN filters in SQL. A label whose
             # status is FOLDED (object/subject) cannot: the value is a
-            # projection-owned cache the schema refuses as a column, so the leg
-            # asks the record's own fold which of this tenant's keys are terminal
-            # and excludes them by key. Building the statement after that
-            # decision — rather than before it — is what keeps the two arms from
-            # drifting into one statement that silently applies neither.
+            # projection-owned cache the schema refuses as a column, so dense
+            # reads post-fold a bounded HNSW candidate window instead of
+            # prefetching the whole table (#13629).
+            if folded:
+                return _folded_vector_search(
+                    conn, cur, scope, entity_type, vec, limit,
+                    id_column=id_column, table=table, kind_filter=kind_filter,
+                    excluded_statuses=excluded_statuses,
+                    timeout_ms=timeout_ms)
             where = ["t.embedding_vec IS NOT NULL"]
             key_params: list[Any] = []
-            available: int | None = None
             if kind_filter:
                 where.append(kind_filter)
-            if folded:
-                fold = _folded_terminal_keys(
-                    conn, cur, scope, entity_type, excluded_statuses)
-                if fold is None:
-                    # ⛔ THE PREFETCH ITSELF IS OVER BUDGET (rows, or journal
-                    # events) — see _FOLDED_PREFETCH_ROW_BUDGET. It DECLINES the
-                    # same way the bind budget below does, and for the same two
-                    # reasons: the caller must NAME the fallback (`#4999`) rather
-                    # than take a silent `scan`, and it gets only the remainder of
-                    # the read (`#11691`). A TRUNCATED fold is not an option — the
-                    # terminal keys it dropped are rows this leg would SERVE.
-                    # ⚠️ `info`, matching the record-leg fallbacks in
-                    # `search_engine.run_vector_query` (`info`/`debug` for the same
-                    # event). A tenant permanently past the budget would otherwise
-                    # emit one WARNING per `object`/`subject` dense read, for ever —
-                    # a bounded decline is a designed answer, not an incident.
-                    logging.getLogger(LOG_NAME).info(
-                        "the record's `%s` fold prefetch is over its row/event "
-                        "budget, so this read declines to the graph branch (a "
-                        "bound, not a degradation)", entity_type)
-                    raise RecordVectorDeclined(
-                        f"the `{entity_type}` fold prefetch is over its "
-                        f"row/event budget ({_FOLDED_PREFETCH_ROW_BUDGET} rows, "
-                        f"{_FOLDED_PREFETCH_EVENT_BUDGET} events)")
-                terminal_keys, available = fold
-                if len(terminal_keys) > _FOLDED_TERMINAL_KEY_BUDGET:
-                    # See _FOLDED_TERMINAL_KEY_BUDGET. RAISED, not `return None`:
-                    # the leg has already spent its prefetch, so the caller must
-                    # NAME the fallback (#4999) and hand the graph only the
-                    # remainder of the read (#11691). See
-                    # `RecordVectorDeclined`.
-                    logging.getLogger(LOG_NAME).info(
-                        "the record's fold calls %d `%s` keys terminal — over "
-                        "the %d-key bind budget, so this read declines to the "
-                        "graph branch (a bound, not a degradation)",
-                        len(terminal_keys), entity_type,
-                        _FOLDED_TERMINAL_KEY_BUDGET)
-                    raise RecordVectorDeclined(
-                        f"the folded terminal-key set for `{entity_type}` holds "
-                        f"{len(terminal_keys)} keys, over the "
-                        f"{_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
-                if terminal_keys:
-                    # The LEG's key column, not the record's `node_key` — see
-                    # `_folded_terminal_keys`'s note on why the two differ.
-                    where.append(f"t.{id_column} <> ALL(%s)")
-                    key_params.append(terminal_keys)
-            else:
-                where.extend(_status_predicates(entity_type, excluded_statuses))
+            where.extend(_status_predicates(entity_type, excluded_statuses))
             # ⛔ THE STATEMENT COMES FROM `knn_statement`, the single definition
             # the parity harness also EXPLAINs — see its docstring. The shortfall
             # `count(*)` below reuses the same PREDICATE, so the two statements
@@ -3155,22 +3470,14 @@ def vector_search(
             # apart, so on the SHORT path only we learn how much material the
             # filter selects. It is not free and it is not silent — a caller that
             # wants it off must say so by arming nothing.
-            #
-            # ⛔ TWO WAYS TO LEARN IT, and the folded arm takes the free one: a
-            # column-filtered label pays one bounded aggregate, while a folded
-            # label already holds the exact number from its prefetch (`available`)
-            # and must NOT spend a fourth statement re-asking it. Using the
-            # `count(*)` there instead would blow the read's statement share and
-            # turn an answerable read into a cancellation.
             if len(rows) < int(limit):
-                if available is None:
-                    cur.execute(
-                        f"SELECT count(*) FROM public.{table} AS t "
-                        f"WHERE t.org_id = %s AND t.graph_id = %s AND {predicate}",
-                        (scope.org_id, scope.graph_id, *key_params),
-                    )
-                    counted = cur.fetchone()
-                    available = int(counted[0]) if counted else 0
+                cur.execute(
+                    f"SELECT count(*) FROM public.{table} AS t "
+                    f"WHERE t.org_id = %s AND t.graph_id = %s AND {predicate}",
+                    (scope.org_id, scope.graph_id, *key_params),
+                )
+                counted = cur.fetchone()
+                available = int(counted[0]) if counted else 0
                 if available > len(rows):
                     raise VectorShortfall(
                         f"the record's dense leg returned {len(rows)} of the "
@@ -3191,17 +3498,4 @@ def vector_search(
         with contextlib.suppress(Exception):
             conn.close()
 
-    out: list[tuple[str, float, Any]] = []
-    for row in rows:
-        key = row[0]
-        if not isinstance(key, str) or not key:
-            # A NULL key is not addressable by the caller (its `id_field` is the
-            # join to the graph's node) — dropping it is the same rule the graph
-            # leg's `WHERE n.<id_field> IS NOT NULL` applies.
-            continue
-        try:
-            distance = float(row[1])
-        except (TypeError, ValueError):
-            continue
-        out.append((key, distance, row[2] if len(row) > 2 else None))
-    return out
+    return _parse_knn_rows(rows)
