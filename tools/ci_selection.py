@@ -2704,6 +2704,19 @@ CORE_ALSO = ("tortoise/api.py", "tortoise/hosted_backup.py", "tools/skip-guard.p
              # as tools/queue_resweep.py above. Pinned by
              # tests/test_ci_selection.py::test_install_queue_reconcile_schedule_tool_change_selects_core_not_tier1.
              "tools/install-queue-reconcile-schedule.sh",
+             # #9276: the record-reconcile schedule installer owns
+             # tests/test_install_record_reconcile_schedule.py, registered
+             # `core`, but `tools/` is swallowed by NON_PYTHON_PREFIXES and no
+             # SOURCE_PATTERNS entry matches an installer path — so an
+             # INSTALLER-ONLY change selected NO surface and took the docs-only
+             # early return: the hermetic cases pinning the scheduled command
+             # line (including the explicit --cache-graph), interval rendering,
+             # log destination, DSN redaction and install-only preflight would
+             # not have run on the PR editing the installer. Same
+             # #1349/#3332/#3616 silent-drop class as the queue-reconcile
+             # installer above. Pinned by
+             # tests/test_ci_selection.py::test_install_record_reconcile_schedule_tool_change_selects_core_not_tier1.
+             "tools/install-record-reconcile-schedule.sh",
              # #9639: the x86_64 runner installer owns
              # tests/test_ci_runner_x64_install.py, which is registered `core` (and `carve_out`),
              # but `tools/` is swallowed by NON_PYTHON_PREFIXES and no SOURCE_PATTERNS entry
