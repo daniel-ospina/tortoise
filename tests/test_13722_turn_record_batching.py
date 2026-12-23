@@ -8,7 +8,9 @@ wait-bound breaches and `record_write` tail at production DB latency.
 from __future__ import annotations
 
 from tests.test_record_writer_seam import FakeConnection
+from tortoise import monitoring
 from tortoise import record_projection as rp
+from tortoise import record_writer as rw
 
 _ORG = "org-13722-batch"
 _GRAPH = "graph-13722-batch"
@@ -86,3 +88,20 @@ def test_turn_batch_preserves_optional_column_semantics():
     cols_with = with_attested.sql.split(" VALUES ")[0]
     assert "status" in cols_with and "created_at" in cols_with
     assert "status" not in cols_without and "created_at" not in cols_without
+
+
+def test_record_write_publishes_substage_latency():
+    conn = FakeConnection()
+    writer = rw.RecordWriter(
+        dsn="postgresql://u:p@127.0.0.1:5432/db", connect=lambda _dsn: conn)
+    record = {
+        "type": "PointAdded", "id": "p-13722-timing",
+        "point": {"id": "p-13722-timing", "content": "x",
+                  "pointKind": "statement"},
+    }
+    result = writer.write(
+        [record], org_id=_ORG, graph_id=_GRAPH, position=False)
+    assert result.applied is True, result
+    stages = monitoring.write_stage_latency_snapshot()
+    for stage in ("record_derive", "record_connect", "record_replay"):
+        assert stage in stages, (stage, sorted(stages))
