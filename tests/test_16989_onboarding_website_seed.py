@@ -699,7 +699,7 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     cross_org = client.get(started["status_url"])
     assert cross_org.status_code == 404
 
-def test_seed_job_checks_owners_across_pages_after_redirect(seed_client, monkeypatch):
+def test_seed_job_checks_owners_across_pages_after_redirect(seed_client, monkeypatch, caplog):
     client, _ = seed_client
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     site = "https://www.atlas.example.com/"
@@ -730,6 +730,7 @@ def test_seed_job_checks_owners_across_pages_after_redirect(seed_client, monkeyp
 
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", Model)
     saved = []
+    drafts = []
     open_sdk = seed_routes._data_sdk_for_route
 
     async def observe(*args, **kwargs):
@@ -741,6 +742,10 @@ def test_seed_job_checks_owners_across_pages_after_redirect(seed_client, monkeyp
                 saved.extend(sdk._get_proj().g.ro_query(
                     "MATCH (p:Object {objectKind:'product-strategy:product'})-[:ownedBy]->(o) "
                     "RETURN p.name, o.name"
+                ).result_set)
+                drafts.extend(sdk._get_proj().g.ro_query(
+                    "MATCH (p:Object)-[:realises]->(v:Object {proposedBy:'website_seed'}) "
+                    "RETURN p.id, v.id, v.quote, v.sourceUrl"
                 ).result_set)
             finally:
                 close()
@@ -757,7 +762,14 @@ def test_seed_job_checks_owners_across_pages_after_redirect(seed_client, monkeyp
     result = done.json()["result"]
     assert len(result["seeded_pages"]) == 2
     assert saved == [["Ink", "Atlas"]]
-    assert any("Conflicting product ownership" in w for w in result["warnings"])
+    product = result["proposals"]["product"]
+    draft = result["proposals"]["value_proposition"]
+    assert product["name"] == "Ink"
+    assert draft["quote"] == "Atlas makes Ink."
+    assert draft["source_url"] == site
+    assert drafts == [[product["id"], draft["id"], draft["quote"], site]]
+    assert "Conflicting product ownership" in caplog.text
+    assert not any("Conflicting product ownership" in w for w in result["warnings"])
 
 
 def test_preview_visibility_filter_recomputes_counts_for_filtered_poller():

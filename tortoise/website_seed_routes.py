@@ -301,7 +301,9 @@ async def _run_seed_job(
                         "Saved a page from your website, but could not measure extraction usage yet."
                     )
                     break
-            await ha._run_off_loop(ha._WEBSITE_SEED_EXECUTOR, ownership.apply, sdk, warnings)
+            await ha._run_off_loop(
+                ha._WEBSITE_SEED_EXECUTOR, ownership.apply, sdk, warnings, page_results, visibility
+            )
             dirty_roots = list(getattr(sdk, "_dirty_roots", ()) or ())
         finally:
             dirty_roots = list(getattr(sdk, "_dirty_roots", ()) or dirty_roots)

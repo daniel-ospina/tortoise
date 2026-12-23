@@ -27076,12 +27076,14 @@ def _arm_extract(model, edus, *, master, session_date, chunk_size,
     }
 
 
-def _collect_site_roles(piece: dict, text: str, roles: dict[str, tuple[str, str, str]]) -> None:
+def _collect_site_roles(piece: dict, text: str, roles: dict[str, list[tuple[str, str, str]]]) -> None:
     """Consume website annotations before repeated mentions are folded.
 
     The mapper identifies the speaker. Require separate source spans for that
     speaker and the product, even when the product name contains the brand.
     """
+    from .website_seed import _site_mentions
+
     producers: dict[str, set[str]] = {}
     for link in _piece_items(piece.get("relations")):
         if isinstance(link, dict) and link.get("predicate") == "produces":
@@ -27100,7 +27102,7 @@ def _collect_site_roles(piece: dict, text: str, roles: dict[str, tuple[str, str,
         if not name:
             continue
         if (not isinstance(quote, str) or quote not in text
-                or name not in _fold_piece_name(quote)
+                or not _site_mentions(name, quote)
                 or not isinstance(role, str)
                 or role not in {"product", "plan", "billing", "feature",
                                 "bundle", "external", "former"}):
@@ -27109,13 +27111,14 @@ def _collect_site_roles(piece: dict, text: str, roles: dict[str, tuple[str, str,
             # A commercial tier is neither a capability nor a project plan.
             # Use normal admission for untyped items. Keep the price points.
             row["kind"] = "core:other"
-        if kind not in {"product", "unclassified"}:
+        if kind not in {"product", "unclassified"} and role not in {"plan", "billing"}:
             continue
         if role == "product":
             # A company can name a product after itself. In that case only
             # remove one occurrence so a separate owner mention can remain.
-            count = 1 if _fold_piece_name(owner) == name else -1
-            context = _fold_piece_name(quote).replace(name, " ", count)
+            count = 1 if _fold_piece_name(owner) == name else 0
+            context = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", " ",
+                             _fold_piece_name(quote), count=count)
             if (not isinstance(owner, str) or not owner.strip()
                     or _mention_span(context, _fold_piece_name(owner)) is None):
                 role = "unknown"
@@ -27128,13 +27131,9 @@ def _collect_site_roles(piece: dict, text: str, roles: dict[str, tuple[str, str,
             role = "conflict"
         subject = next(iter(subjects), "") if role == "product" else ""
         speech = quote if first_person and role == "product" else ""
-        previous = roles.get(name)
-        if previous and role == "unknown":
-            continue
-        if previous and previous[0] != "unknown" and previous[:2] != (role, subject):
-            roles[name] = ("conflict", "", "")
-        else:
-            roles[name] = (role, subject, speech)
+        # Only the site adapter can compare named and first-person claims
+        # with the operator, including speaker checks against the source HTML.
+        roles.setdefault(name, []).append((role, subject, speech))
 
 
 def _document_arm(model, edus, *, master, session_date, piece_chars,
@@ -27175,7 +27174,7 @@ def _document_arm(model, edus, *, master, session_date, piece_chars,
     else:
         pieces = _split_document_pieces(full_text, max_tokens=piece_tokens)
     piece_embeds: list[dict] = []
-    site_roles: dict[str, tuple[str, str, str]] = {}
+    site_roles: dict[str, list[tuple[str, str, str]]] = {}
     pieces_raised = 0
     pieces_failed = 0
     for index, piece_text in enumerate(pieces, 1):
