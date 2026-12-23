@@ -25,6 +25,7 @@ import os
 import plistlib
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -396,8 +397,9 @@ def test_help_status_and_uninstall_survive_a_dead_preflight(tmp_path):
 
 
 def test_install_preflight_refuses_unrunnable_job(tmp_path):
-    """An interpreter older than 3.12, a missing tool module, or a missing
-    psycopg2 import means the job would fail on every fire; refuse at install.
+    """An interpreter older than 3.12, a missing tool module, a missing
+    psycopg2 import, or an unusable record DSN means the job would fail on
+    every fire; refuse at install.
 
     Mutation: drop any one probe -> the corresponding install succeeds rc 0
     against an unrunnable job -> RED.
@@ -430,28 +432,40 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
 
     # A non-empty DSN of the wrong shape (no postgres scheme, whitespace, no
     # host) installs a job that exits 2 on every fire — the same "job that can
-    # only fail" class as the probes above, so it is refused too.
+    # only fail" class as the probes above, so it is refused too. The probe is
+    # the installer's OWN python snippet, run by the test interpreter against a
+    # stub `tortoise.record_writer.record_dsn` that mirrors the real seam
+    # (None for a blank value, RecordWriteError for the wrong scheme).
     sb4 = _sandbox(tmp_path / "bad-dsn")
-    bad = tmp_path / "bad-dsn" / "py-rejects-dsn"
-    _write_stub(
-        bad.parent, "py-rejects-dsn",
-        '#!/usr/bin/env bash\n'
-        'case "$*" in\n'
-        '  *record_dsn*)\n'
-        '    v="$(cat)"\n'
-        '    case "$v" in *postgresql://*|*postgres://*) exit 0 ;; esac\n'
-        '    echo "must start with postgresql:// or postgres://" >&2; exit 1 ;;\n'
-        'esac\n'
-        'exit 0\n',
+    (sb4["repo"] / "tortoise" / "record_writer.py").write_text(
+        "class RecordWriteError(Exception):\n"
+        "    pass\n\n\n"
+        "def record_dsn(raw=None):\n"
+        '    dsn = "" if raw is None else str(raw).strip()\n'
+        "    if not dsn:\n"
+        "        return None\n"
+        '    if not dsn.startswith(("postgresql://", "postgres://")):\n'
+        "        raise RecordWriteError(\"must start with postgresql:// or postgres://\")\n"
+        "    return dsn\n",
+        encoding="utf-8",
     )
-    sb4["env"]["PYTHON_BIN"] = str(bad)
-    for bad_dsn in ("not-a-dsn", "   "):
+    real = tmp_path / "bad-dsn" / "py-real"
+    _write_stub(
+        real.parent, "py-real",
+        '#!/usr/bin/env bash\n'
+        'case "$*" in *psycopg2*) exit 0 ;; esac\n'
+        f'exec "{sys.executable}" "$@"\n',
+    )
+    sb4["env"]["PYTHON_BIN"] = str(real)
+    for bad_dsn, needle in (("   ", "blank"), ("not-a-dsn", "postgresql://")):
         sb4["env"]["RECORD_RECONCILE_RECORD_DSN"] = bad_dsn
         res4 = _install(sb4, tmp_path / "bad-dsn" / "agents")
-        assert res4.returncode == 2 and "postgresql://" in res4.stderr, (
+        assert res4.returncode == 2 and needle in res4.stderr, (
             bad_dsn, res4.stdout, res4.stderr)
         assert not sb4["launchctl_log"].exists()
         assert not (tmp_path / "bad-dsn" / "agents" / PLIST_NAME).exists()
+    sb4["env"]["RECORD_RECONCILE_RECORD_DSN"] = DSN
+    assert _install(sb4, tmp_path / "bad-dsn" / "agents").returncode == 0
 
 
 def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):
