@@ -5249,6 +5249,7 @@ jobs:
             tests/test_15103_update_knowledge_record_parity.py \
             tests/test_16222_session_membership.py \
             tests/test_16304_record_repeat_preserves_content.py \
+            tests/test_16310_record_repeat_preserves_created_at.py \
             tests/test_16333_record_document_omit_preserves_fields.py \
             tests/test_14860_non_ulid_id_two_stores.py \
             tests/test_9078_record_written_by_production_path.py \
