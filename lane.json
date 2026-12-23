@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-w-9833-backfill-about-1798054304-p3462004-628755b7",
+  "_sha": "b445b3146a4e5a601ca2087f3f4e0f5c92bcb202",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w-9833-backfill-about.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/9833-backfill-about-rebuild-parity"
+    },
+    {
+      "kind": "sha",
+      "value": "5835cde14c1489ad83cababf3ab4face5cafbf6f"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w-9833-backfill-about"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 869,
+  "ended_at": 1798055173,
+  "exit_code": 0,
+  "heartbeat_at": 1798055173,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w-9833-backfill-about-1798054304-p3462004-628755b7",
+  "lease_until": 1798059373,
+  "pid": 3462004,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798054304,
+  "state": "DONE",
+  "tag": "w-9833-backfill-about",
+  "worktree": "/home/cmux/tortoise/.worktrees/w-9833-backfill-about"
+}
