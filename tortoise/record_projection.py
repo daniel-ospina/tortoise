@@ -5091,6 +5091,23 @@ def _upsert_statement(
     # Registration also preserves the raw source kind. Only revisions
     # change it. Keep the matching inference too. A supplied concept
     # or a revised document genre remains independent.
+    # #16333: a `DocumentCreated` is a PARTIAL update in the graph fold — its
+    # fixed clause COALESCEs the stored value when the incoming field is NULL
+    # (and `contentHash` preserves on BOTH NULL and "", because the fold gates
+    # on `$ch IS NULL OR $ch = ''`). Without the same rule here a title re-emit
+    # that omits metadata erases it from `public.source` while the live graph
+    # and journal replay keep it. `""` still clears where the fold's coalesce
+    # lets it (summary/session_id/…) — only `content_hash` treats empty as
+    # absent. `about_entities`/`updated_at`/`version` are deliberately excluded:
+    # the fold writes them as edges/server-managed values, not as
+    # preserve-on-NULL properties.
+    _DOC_PRESERVE_ON_NULL = frozenset({
+        "title", "document_kind", "format", "topics", "summary",
+        "session_id", "source_path", "needs_extraction",
+        "document_knowledge_domain", "authored_by", "owned_by",
+        "managed_by", "governing_agreement", "domain", "created_at",
+    })
+
     def assignment(column: str) -> str:
         if node.table == "source":
             if document and column == "document_kind" and isinstance(col_values[column], _SqlExpr):
@@ -5122,6 +5139,11 @@ def _upsert_statement(
                         "THEN source.stub_completion "
                         "WHEN EXCLUDED.stub_completion IS FALSE THEN FALSE "
                         "ELSE NULL END")
+            if document and column == "content_hash":
+                return ("content_hash = COALESCE(NULLIF(EXCLUDED.content_hash, ''), "
+                        "source.content_hash)")
+            if document and column in _DOC_PRESERVE_ON_NULL:
+                return f"{column} = COALESCE(EXCLUDED.{column}, source.{column})"
         return f"{column} = EXCLUDED.{column}"
 
     updates = ", ".join(assignment(_node_column_sql(c)) for c in col_values)
