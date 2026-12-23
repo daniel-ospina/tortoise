@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kprfix-fix-17147-isolation-1798005515-p2392586-82f8059b",
+  "_sha": "a4185109bfc5a2817aa39db5af6adba77db2b583",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-17147-isolation.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/9066-unrouted-namespace-literals"
+    },
+    {
+      "kind": "sha",
+      "value": "a7323b62125cfd543e0896ea3de4c415b3670292"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17147-isolation"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 508,
+  "ended_at": 1798006023,
+  "exit_code": 0,
+  "heartbeat_at": 1798006023,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "prfix",
+  "lane_id": "pi-cell-4.kprfix-fix-17147-isolation-1798005515-p2392586-82f8059b",
+  "lease_until": 1798009023,
+  "pid": 2392586,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798005515,
+  "state": "DONE",
+  "tag": "fix-17147-isolation",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17147-isolation"
+}
