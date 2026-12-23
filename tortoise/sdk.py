@@ -20319,6 +20319,7 @@ class TortoiseSDK:
         *,
         pointKind: str,
         key: str | None = None,
+        key_only: bool = False,
     ) -> tuple[str, dict] | None:
         """Resolve key-first then content dedup from the authoritative truth store."""
         pg_scope = self._pg_record_scope()
@@ -20342,7 +20343,7 @@ class TortoiseSDK:
                         row = cur.fetchone()
                     if row and isinstance(row[0], str):
                         hit_key = row[0]
-                if hit_key is None:
+                if hit_key is None and not key_only:
                     with conn.cursor() as cur:
                         cur.execute(
                             "SELECT node_key FROM public.point "
@@ -20383,6 +20384,8 @@ class TortoiseSDK:
             for pid_val, snap in candidates:
                 if snap.get("key") == key:
                     return pid_val, snap
+        if key_only:
+            return None
         ch = _content_hash(content)
         for pid_val, snap in candidates:
             cur_content = snap.get("content")
@@ -24934,7 +24937,7 @@ class TortoiseSDK:
             # TestEquivalence::test_batch_equals_naive`). An id-bearing re-write is
             # the idempotency case, and the exact leg above already serves it.
             if (
-                not existing_id
+                (not existing_id or (_has_key and not _key_hits))
                 and (
                     _ep.get_ep_write_hook() is not None
                     or _ep._QUESTION_EVIDENCE_WRITER.get() is not None
@@ -24948,6 +24951,7 @@ class TortoiseSDK:
                     content,
                     pointKind=kind,
                     key=_supplied_key if _has_key else None,
+                    key_only=bool(existing_id),
                 )
                 if (
                     _rec_hit is not None
@@ -24957,6 +24961,7 @@ class TortoiseSDK:
                 ):
                     _rec_hit = None
                 if _rec_hit is not None:
+                    existing_id = None
                     _, _repaired_snapshot = _rec_hit
                     _repaired_from_record = True
             if not existing_id and not _repaired_from_record and explicit_id is None:
@@ -59237,7 +59242,10 @@ class TortoiseSDK:
 
     def _ingest_corpus(self, directory: str, eventKind: str = "DocumentCreated",
                       extract_metadata: bool = False, llm_model: str | None = "gpt-5-mini",
-                      progress_file: str | None = None) -> dict:
+                      progress_file: str | None = None,
+                      *,
+                      _prefetched_texts: dict[str, str] | None = None,
+                      _on_session_committed: Callable[[str, str], None] | None = None) -> dict:
         """Batch ingestion — walk directory, parse YAML frontmatter,
         create/update Event nodes. Returns {ingested, updated, skipped, failed, errors}.
 
@@ -59356,12 +59364,18 @@ class TortoiseSDK:
                                "retryable": False})
                 continue
 
-            try:
-                text = filepath.read_text(encoding="utf-8")
-            except Exception as e:
-                failed += 1
-                errors.append({"file": rel_path, "error": str(e), "retryable": False})
-                continue
+            if _prefetched_texts is not None:
+                if rel_path not in _prefetched_texts:
+                    skipped += 1
+                    continue
+                text = _prefetched_texts[rel_path]
+            else:
+                try:
+                    text = filepath.read_text(encoding="utf-8")
+                except Exception as e:
+                    failed += 1
+                    errors.append({"file": rel_path, "error": str(e), "retryable": False})
+                    continue
 
             m = _FM_RE.match(text)
             frontmatter: dict = {}
@@ -59710,6 +59724,8 @@ class TortoiseSDK:
                                 "journal append failed — the :Event write was "
                                 "not committed", retryable=True)
                             continue
+                        if _on_session_committed is not None:
+                            _on_session_committed(rel_path, event_id)
                         ingested += 1
                         completed_files.append(rel_path)
                         # Connect issue/PR references to Objects

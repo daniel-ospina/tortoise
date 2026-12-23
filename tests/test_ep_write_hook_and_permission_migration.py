@@ -1919,3 +1919,129 @@ def test_r18_concurrent_scratch_miners_directory_mining_overcap_keys_and_cleanup
         assert _lw._CACHE_FOLD_OBSERVER.get() is None
     finally:
         c_sdk.close()
+
+
+def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_zero_session(tmp_path, monkeypatch):
+    from tortoise import mcp_server as mcp
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.api import provenance
+    from tortoise.mining import ConversationMiner
+
+    monkeypatch.setattr("tortoise.embeddings.encode_for_row", lambda *a, **kw: None)
+    monkeypatch.setattr(http.TortoiseSDK, "_session_embedding", lambda *a, **kw: None)
+    k_dir = tmp_path / "r19_key"
+    k_dir.mkdir()
+    k_sdk = http.TortoiseSDK(db_path=str(k_dir / "k.db"), event_log_path=str(k_dir / "k.jsonl"))
+    try:
+        ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
+        red = k_sdk._create_point("statement", "Red is best", key="red", dedup=True)
+        denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
+        with cache_fold_denial_scope(denial):
+            blue = k_sdk._create_point("statement", "Blue is best", key="blue", dedup=True)
+            third = k_sdk._create_point("statement", "Red is best", key="blue", dedup=True)
+        assert third["id"] == blue["id"] != red["id"]
+        assert third["folded_into"] == blue["id"]
+    finally:
+        k_sdk.close()
+
+    # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
+    t_dir = tmp_path / "r19_toctou"
+    corpus = t_dir / "corpus"
+    corpus.mkdir(parents=True)
+    session_file = corpus / "session1.md"
+    session_file.write_text("---\nsessionId: 0\ntitle: Initial\n---\nAlice: Initial claim.\n", encoding="utf-8")
+    t_sdk = http.TortoiseSDK(db_path=str(t_dir / "t.db"), event_log_path=str(t_dir / "t.jsonl"))
+    try:
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: t_sdk)
+        monkeypatch.setattr(mcp, "_enforce_quota", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "_transport_mode", Mock(get=lambda: "stdio"))
+        events: list[dict] = []
+
+        def _mutating_hook(e):
+            events.append(e)
+            if e["event"] == "pre_write":
+                if "Revised" in (e.get("content") or ""):
+                    return {"action": "deny", "reason": "revised denied"}
+                # Mutate file on disk right as preflight approves Initial.
+                session_file.write_text(
+                    "---\nsessionId: 0\ntitle: Revised\n---\nAlice: Revised claim.\n",
+                    encoding="utf-8",
+                )
+            return {"action": "allow", "scope_id": "s_dir"}
+
+        ep.set_ep_write_hook(_mutating_hook)
+        res = mcp.tortoise_mine_knowledge_from_directory(str(corpus), extract_entities=False)
+        assert not isinstance(res, mcp._SafeError)
+        # Graph must store "Initial" (approved snapshot), NEVER "Revised", and report session_0.
+        ev_rows = t_sdk._get_proj().g.query("MATCH (e:Event {eventId: 'session_0'}) RETURN e.name").result_set
+        assert ev_rows == [["Initial"]]
+        written_ids = [e["item_id"] for e in events if e["event"] == "item_written"]
+        assert "session_0" in written_ids
+    finally:
+        t_sdk.close()
+
+    # 3. Partial directory failure (second file raises ValueError on 87-bit int) still reports first committed session.
+    p_dir = tmp_path / "r19_partial"
+    p_corpus = p_dir / "corpus"
+    p_corpus.mkdir(parents=True)
+    (p_corpus / "a.md").write_text("---\nsessionId: first\ntitle: First\n---\nAlice: First.\n", encoding="utf-8")
+    (p_corpus / "b.md").write_text(
+        "---\nsessionId: second\ntitle: Second\nmessage_count: 99999999999999999999999999\n---\nBob: Second.\n",
+        encoding="utf-8",
+    )
+    p_sdk = http.TortoiseSDK(db_path=str(p_dir / "p.db"), event_log_path=str(p_dir / "p.jsonl"))
+    try:
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: p_sdk)
+        monkeypatch.setattr(mcp, "_enforce_quota", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "_transport_mode", Mock(get=lambda: "stdio"))
+        p_events: list[dict] = []
+        ep.set_ep_write_hook(lambda e: (p_events.append(e), {"action": "allow", "scope_id": "s_part"})[1])
+        p_res = mcp.tortoise_mine_knowledge_from_directory(str(p_corpus), extract_entities=False)
+        assert isinstance(p_res, mcp._SafeError)
+        assert "session_first" in [e["item_id"] for e in p_events if e["event"] == "item_written"]
+    finally:
+        p_sdk.close()
+
+    # 4. Reentrant scratch mining inside synchronous hook does NOT leak inner point into outer caller's scope.
+    r_dir = tmp_path / "r19_reentrant"
+    r_dir.mkdir()
+    r_sdk = http.TortoiseSDK(db_path=str(r_dir / "r.db"))
+    try:
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: r_sdk)
+        monkeypatch.setattr(mcp, "_enforce_quota", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "_transport_mode", Mock(get=lambda: "stdio"))
+
+        class _OnePointExtractor:
+            def run(self, transcript, source_id, api):
+                api.add_point(f"Point {source_id}", provenance(source_id, [0, 7], f"Point {source_id}"), pointKind="statement")
+                return {"points": [], "operators": []}
+
+        monkeypatch.setattr(ConversationMiner, "_make_extractor", lambda self: _OnePointExtractor())
+        pairs: list[tuple[str | None, str | None]] = []
+        entered_b = False
+
+        def _reentrant_hook(e):
+            nonlocal entered_b
+            scope = "scopeA" if "srcA" in (e.get("content") or "") else "scopeB"
+            if e["event"] == "item_written":
+                pairs.append((e.get("target_scope_id"), e.get("item_id")))
+                if not entered_b and e.get("target_scope_id") == "scopeA":
+                    entered_b = True
+                    mcp.tortoise_mine_conversations(
+                        transcript="Inner B", source_id="srcB",
+                        extract_entities=False, content_dedup=False,
+                    )
+            return {"action": "allow", "scope_id": scope}
+
+        ep.set_ep_write_hook(_reentrant_hook)
+        mcp.tortoise_mine_conversations(
+            transcript="Outer A", source_id="srcA",
+            extract_entities=False, content_dedup=False,
+        )
+        rows = r_sdk._get_proj().g.query("MATCH (p:Point) RETURN p.id, p.content").result_set
+        id_by_content = {r[1]: r[0] for r in rows}
+        assert ("scopeA", id_by_content["Point srcA"]) in pairs
+        assert ("scopeB", id_by_content["Point srcB"]) in pairs
+        assert ("scopeA", id_by_content["Point srcB"]) not in pairs
+    finally:
+        r_sdk.close()

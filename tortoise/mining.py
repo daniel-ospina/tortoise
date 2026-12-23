@@ -322,8 +322,6 @@ class ConversationMiner:
             if not log_durable:
                 from tortoise import live_write as _live_write
 
-                _prev_obs = _live_write._CACHE_FOLD_OBSERVER.get()
-
                 def _observe_scratch_fold(ev: dict) -> None:
                     if isinstance(ev, dict):
                         et = ev.get("type")
@@ -337,8 +335,6 @@ class ConversationMiner:
                             eid = ev_obj.get("eventId") or ev_obj.get("id") or ev.get("eventId") or ev.get("id")
                             if isinstance(eid, str) and eid:
                                 applied_event_ids.add(eid)
-                    if _prev_obs is not None:
-                        _prev_obs(ev)
 
                 _obs_token = _live_write._CACHE_FOLD_OBSERVER.set(_observe_scratch_fold)
         try:
@@ -1390,6 +1386,10 @@ def mine_corpus_with_sdk(
                 parsed = _yaml.safe_load(m.group(1))
                 if isinstance(parsed, dict):
                     frontmatter = parsed
+                    for _k in ("format", "version", "title",
+                               "sessionId", "session_id", "agent"):
+                        if _k in frontmatter and frontmatter[_k] is not None:
+                            frontmatter[_k] = str(frontmatter[_k])
             except Exception:
                 pass
         _frontmatter_of[rel] = frontmatter
@@ -1420,14 +1420,13 @@ def mine_corpus_with_sdk(
         if (rows and rows[0] and rows[0][0] == file_hash
                 and rows[0][1] == file_hash):
             pre_indexed.add(rel)
-        files.append(fp)
+        files.append((fp, text))
 
     from . import ep_visibility as _ep
 
     file_scopes: dict[str, tuple[str, str | None]] = {}
-    pre_existing_sessions: set[str] = set()
     if _ep.get_ep_write_hook() is not None:
-        for fp in files:
+        for fp, text in files:
             rel = str(fp)
             if rel in pre_indexed:
                 continue
@@ -1436,44 +1435,29 @@ def mine_corpus_with_sdk(
                 or f"file_{fp.stem}"
             if _primary_sessions.get(session_id, rel) != rel:
                 continue
-            try:
-                text = fp.read_text(encoding="utf-8")
-            except Exception:
-                continue
             file_scopes[rel] = (text, _ep.check_ep_write(text))
-            eid = f"session_{session_id}"
-            ex_rows = proj.g.query(
-                "MATCH (e:Event {eventId:$eid}) RETURN e.eventId LIMIT 1",
-                params={"eid": eid},
-            ).result_set
-            if ex_rows:
-                pre_existing_sessions.add(eid)
+
+    _ingest_kwargs: dict[str, Any] = {}
+    if _ep.get_ep_write_hook() is not None:
+        _ingest_kwargs["_prefetched_texts"] = {
+            rel: text for rel, (text, _) in file_scopes.items()
+        }
+
+        def _notify_committed_session(rel_path: str, event_id: str) -> None:
+            if rel_path not in file_scopes:
+                return
+            _ftext, _fscope = file_scopes[rel_path]
+            _ep.notify_ep_write(
+                "item_written", item_id=event_id, content=_ftext,
+                target_scope_id=_fscope,
+            )
+
+        _ingest_kwargs["_on_session_committed"] = _notify_committed_session
 
     ingest = sdk._ingest_corpus(
         directory, eventKind="AgentSession", extract_metadata=False,
-        progress_file=progress_file,
+        progress_file=progress_file, **_ingest_kwargs,
     )
-    if file_scopes:
-        for fp in files:
-            rel = str(fp)
-            if rel not in file_scopes:
-                continue
-            frontmatter = _frontmatter_of.get(rel, {})
-            session_id = frontmatter.get("sessionId") or frontmatter.get("session_id") \
-                or f"file_{fp.stem}"
-            eid = f"session_{session_id}"
-            if eid in pre_existing_sessions:
-                continue
-            created_rows = proj.g.query(
-                "MATCH (e:Event {eventId:$eid}) RETURN e.eventId LIMIT 1",
-                params={"eid": eid},
-            ).result_set
-            if created_rows:
-                _ftext, _fscope = file_scopes[rel]
-                _ep.notify_ep_write(
-                    "item_written", item_id=eid, content=_ftext,
-                    target_scope_id=_fscope,
-                )
 
     # ── Event-log routing (DE2E-review): mine through the SDK's own event
     # log when one exists (events stay on the canonical store path); an
@@ -1498,15 +1482,11 @@ def mine_corpus_with_sdk(
 
     miner = ConversationMiner(model)
     entities = objects = dedup_hits = drafts = 0
-    for fp in files:
+    for fp, prefetched_text in files:
         rel = str(fp)
         if rel in pre_indexed:
             continue  # unchanged re-run — ingest reported it as skipped
-        try:
-            text = fp.read_text(encoding="utf-8")
-        except Exception as e:
-            errors.append({"file": rel, "error": str(e), "retryable": False})
-            continue
+        text = file_scopes[rel][0] if rel in file_scopes else prefetched_text
         frontmatter = _frontmatter_of.get(rel, {})
         session_id = frontmatter.get("sessionId") or frontmatter.get("session_id") \
             or f"file_{fp.stem}"
