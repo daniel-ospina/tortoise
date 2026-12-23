@@ -695,38 +695,45 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
 
 
 def test_linux_reinstall_and_uninstall_remove_a_legacy_split_entry(tmp_path):
-    """A legacy split entry (the DSN's newline pushed the verb onto the next
-    physical line) must be removed whole on re-install and on uninstall — its
-    first line carries the plaintext secret but neither marker nor verb.
+    """A legacy split entry (the DSN's newline pushed the verb onto later
+    physical lines) must be removed whole on re-install and on uninstall —
+    its middle line(s) carry the plaintext secret but neither marker nor verb.
 
-    Mutation: filter only marker/verb lines -> the orphan secret line survives.
+    Mutation: drop only one line after the marker -> a three-line split's
+    middle secret line survives.
     """
-    sb = _sandbox(tmp_path, uname="Linux")
-    sb["crontab_store"].write_text(
-        "# keep me\n"
-        f"{MARKER}\n"
-        f"0 * * * * cd '{sb['repo']}' && PATH='/usr/bin:/bin' HOME='{sb['home']}' "
-        f"TORTOISE_RECORD_DSN='{DSN}\n"
-        f"' '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
-        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb['log']}' 2>&1\n",
-        encoding="utf-8",
-    )
-    res = _run(sb)
-    assert res.returncode == 0, (res.stdout, res.stderr)
-    text = sb["crontab_store"].read_text(encoding="utf-8")
-    assert text.count(MARKER) == 1, text
-    assert text.count(" -m tortoise record-reconcile ") == 1, text
-    assert text.count("TORTOISE_RECORD_DSN=") == 1, text
-    assert "# keep me" in text, text
-    assert "TORTOISE_RECORD_DSN='" + DSN + "\n" not in text, text
+    for name, body in (
+        ("two", f"TORTOISE_RECORD_DSN='{DSN}\n'"),
+        ("three", "TORTOISE_RECORD_DSN='postgresql://record_user:s3cr3t\n"
+                  "MIDDLE-SECRET-PART@db.example/record\n'"),
+    ):
+        sb = _sandbox(tmp_path / name, uname="Linux")
+        sb["crontab_store"].write_text(
+            "# keep me\n"
+            f"{MARKER}\n"
+            f"0 * * * * cd '{sb['repo']}' && PATH='/usr/bin:/bin' HOME='{sb['home']}' "
+            f"{body} '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
+            f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb['log']}' 2>&1\n",
+            encoding="utf-8",
+        )
+        res = _run(sb)
+        assert res.returncode == 0, (name, res.stdout, res.stderr)
+        text = sb["crontab_store"].read_text(encoding="utf-8")
+        assert text.count(MARKER) == 1, (name, text)
+        assert text.count(" -m tortoise record-reconcile ") == 1, (name, text)
+        assert text.count("TORTOISE_RECORD_DSN=") == 1, (name, text)
+        assert "# keep me" in text, (name, text)
+        assert "MIDDLE-SECRET-PART" not in text, (name, text)
+        assert "TORTOISE_RECORD_DSN='" + DSN + "\n" not in text, (name, text)
 
-    res_un = _run(sb, "--uninstall")
-    assert res_un.returncode == 0, (res_un.stdout, res_un.stderr)
-    text2 = sb["crontab_store"].read_text(encoding="utf-8")
-    assert DSN not in text2, text2
-    assert MARKER not in text2, text2
-    assert "record-reconcile" not in text2, text2
-    assert "# keep me" in text2, text2
+        res_un = _run(sb, "--uninstall")
+        assert res_un.returncode == 0, (name, res_un.stdout, res_un.stderr)
+        text2 = sb["crontab_store"].read_text(encoding="utf-8")
+        assert DSN not in text2, (name, text2)
+        assert "MIDDLE-SECRET-PART" not in text2, (name, text2)
+        assert MARKER not in text2, (name, text2)
+        assert "record-reconcile" not in text2, (name, text2)
+        assert "# keep me" in text2, (name, text2)
 
 def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):
     """``&``/``<`` in paths or the DSN must render a well-formed plist that
