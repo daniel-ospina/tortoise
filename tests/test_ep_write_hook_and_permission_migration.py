@@ -1939,8 +1939,11 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         with cache_fold_denial_scope(denial):
             blue = k_sdk._create_point("statement", "Blue is best", key="blue", dedup=True)
             third = k_sdk._create_point("statement", "Red is best", key="blue", dedup=True)
+            padded = k_sdk._create_point("statement", "Red is best", key="  blue  ", dedup=True)
         assert third["id"] == blue["id"] != red["id"]
         assert third["folded_into"] == blue["id"]
+        assert padded["id"] == blue["id"] != red["id"]
+        assert padded["folded_into"] == blue["id"]
     finally:
         k_sdk.close()
 
@@ -1970,15 +1973,71 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             return {"action": "allow", "scope_id": "s_dir"}
 
         ep.set_ep_write_hook(_mutating_hook)
+        mined_calls: list[tuple[str, str]] = []
+        orig_mine = ConversationMiner.mine
+
+        def _spy_mine(self, transcript, source_id, api, *a, **kw):
+            mined_calls.append((source_id, transcript))
+            return orig_mine(self, transcript, source_id, api, *a, **kw)
+
+        monkeypatch.setattr(ConversationMiner, "mine", _spy_mine)
         res = mcp.tortoise_mine_knowledge_from_directory(str(corpus), extract_entities=False)
         assert not isinstance(res, mcp._SafeError)
         # Graph must store "Initial" (approved snapshot), NEVER "Revised", and report session_0.
         ev_rows = t_sdk._get_proj().g.query("MATCH (e:Event {eventId: 'session_0'}) RETURN e.name").result_set
         assert ev_rows == [["Initial"]]
+        assert len(mined_calls) == 1
+        assert mined_calls[0][0] == "session_0"
+        assert "Initial" in mined_calls[0][1] and "Revised" not in mined_calls[0][1]
         written_ids = [e["item_id"] for e in events if e["event"] == "item_written"]
         assert "session_0" in written_ids
+        monkeypatch.setattr(ConversationMiner, "mine", orig_mine)
+
+        # Graph-only deletion + re-mine under a second scope repairs session_0 WITHOUT re-emitting item_written.
+        session_file.write_text("---\nsessionId: 0\ntitle: Initial\n---\nAlice: Initial claim.\n", encoding="utf-8")
+        t_sdk._get_proj().g.query("MATCH (e:Event {eventId: 'session_0'}) DETACH DELETE e")
+        assert t_sdk._get_proj().g.query("MATCH (e:Event {eventId: 'session_0'}) RETURN count(e)").result_set[0][0] == 0
+        repair_events: list[dict] = []
+        ep.set_ep_write_hook(lambda e: (repair_events.append(e), {"action": "allow", "scope_id": "beta"})[1])
+        monkeypatch.setattr(ConversationMiner, "mine", lambda *a, **kw: {"entities": 0, "objects": 0, "dedup_hits": 0, "drafts": 0})
+        t_sdk._mine_corpus(str(corpus), extract_entities=False)
+        assert [e for e in repair_events if e["event"] == "item_written" and e["item_id"] == "session_0"] == []
+        assert t_sdk._get_proj().g.query("MATCH (e:Event {eventId: 'session_0'}) RETURN count(e)").result_set[0][0] == 1
+        monkeypatch.setattr(ConversationMiner, "mine", orig_mine)
     finally:
         t_sdk.close()
+
+    # 2b. Directory indexing where graph MERGE fails AFTER durable journal append still notifies committed session.
+    f_dir = tmp_path / "r20_proj_fail"
+    f_corpus = f_dir / "corpus"
+    f_corpus.mkdir(parents=True)
+    (f_corpus / "s.md").write_text("---\nsessionId: 0\ntitle: ProjFail\n---\nAlice: Hello.\n", encoding="utf-8")
+    f_log = f_dir / "f.jsonl"
+    f_sdk = http.TortoiseSDK(db_path=str(f_dir / "f.db"), event_log_path=str(f_log))
+    try:
+        f_proj = f_sdk._get_proj()
+        orig_fg = f_proj.g
+
+        class _FailEventMergeGraph:
+            def __getattr__(self, name):
+                return getattr(orig_fg, name)
+
+            def query(self, q, *a, **kw):
+                if "MERGE (e:Event {id:$eid})" in q:
+                    raise RuntimeError("projection unavailable")
+                return orig_fg.query(q, *a, **kw)
+
+        monkeypatch.setattr(f_proj, "g", _FailEventMergeGraph())
+        f_events: list[dict] = []
+        ep.set_ep_write_hook(lambda e: (f_events.append(e), {"action": "allow", "scope_id": "alpha"})[1])
+        with pytest.raises(RuntimeError, match="projection unavailable"):
+            f_sdk._mine_corpus(str(f_corpus), extract_entities=False)
+        assert "session_0" in f_log.read_text()
+        assert [(e["item_id"], e["target_scope_id"]) for e in f_events if e["event"] == "item_written"] == [
+            ("session_0", "alpha"),
+        ]
+    finally:
+        f_sdk.close()
 
     # 3. Partial directory failure (second file raises ValueError on 87-bit int) still reports first committed session.
     p_dir = tmp_path / "r19_partial"

@@ -20330,15 +20330,16 @@ class TortoiseSDK:
             with self._open_pg_record() as conn:
                 hit_key: str | None = None
                 if isinstance(key, str) and key.strip():
+                    key_terms = list(_key_seek_terms(key))
                     with conn.cursor() as cur:
                         cur.execute(
                             "SELECT node_key FROM public.point "
                             "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
-                            "AND props->>'key' = %s "
+                            "AND (props->>'key' = ANY(%s) OR btrim(props->>'key') = ANY(%s)) "
                             "AND (is_operator IS NULL OR is_operator = false) "
                             "AND (op_type IS NULL OR is_operator = false) "
                             "LIMIT 1",
-                            (org_id, graph_id, pointKind, key),
+                            (org_id, graph_id, pointKind, key_terms, key_terms),
                         )
                         row = cur.fetchone()
                     if row and isinstance(row[0], str):
@@ -20381,8 +20382,10 @@ class TortoiseSDK:
             snap.setdefault("id", pid_val)
             candidates.append((pid_val, snap))
         if isinstance(key, str) and key.strip():
+            key_terms = set(_key_seek_terms(key))
             for pid_val, snap in candidates:
-                if snap.get("key") == key:
+                stored_key = snap.get("key")
+                if isinstance(stored_key, str) and (stored_key in key_terms or stored_key.strip() in key_terms):
                     return pid_val, snap
         if key_only:
             return None
@@ -23900,7 +23903,8 @@ class TortoiseSDK:
     def _event_raw_write_door(self, proj, statement: str, *,
                               event_id: str, props: dict,
                               event_kind: str | None = None,
-                              embedding=None, lane: str) -> bool:
+                              embedding=None, lane: str,
+                              _on_committed: Callable[[], None] | None = None) -> bool:
         """THE live-write door for an ``:Event`` written with RAW CYPHER.
 
         §17.1's rule is "writes go to the truth first, then project".
@@ -24105,12 +24109,17 @@ class TortoiseSDK:
         embedding = None
         if _derived_mirror_required("event"):
             embedding = caller_vector
-        if self._journal_event_raw_write(
-                event_id, props, graph=getattr(proj, "g", None),
-                event_kind=event_kind, embedding=embedding) is False:
+        _journal_res = self._journal_event_raw_write(
+            event_id, props, graph=getattr(proj, "g", None),
+            event_kind=event_kind, embedding=embedding)
+        if _journal_res is False:
             # `_emit_event` already logged + counted the failure (#4240); the
             # refusal to fold is this door's half of the contract.
             return False
+        _notified = False
+        if _journal_res is True and _on_committed is not None:
+            _on_committed()
+            _notified = True
         # `$embedding` is always supplied: `set_embedding_clause` references it
         # unconditionally (a missing param is a query error, not a null), and
         # an unused param is inert on a statement that has no vector clause.
@@ -24118,6 +24127,8 @@ class TortoiseSDK:
                         "embedding": embedding}
         with _live_write_scope(lane):
             proj.g.query(statement, params=query_params)
+        if not _notified and _on_committed is not None:
+            _on_committed()
         return True
 
     def _journal_event_raw_write(self, event_id: str, props: dict, *,
@@ -59704,6 +59715,15 @@ class TortoiseSDK:
                             )
                         # #9122 (§17.1): journal the new session Event before
                         # the handle write (see `_event_raw_write_door`).
+                        _session_in_record = (
+                            bool(self._lookup_nodes_in_record([event_id], labels=("Event",)))
+                            if _on_session_committed is not None else False
+                        )
+                        _commit_cb = (
+                            None
+                            if (_on_session_committed is None or _session_in_record)
+                            else (lambda _r=rel_path, _e=event_id: _on_session_committed(_r, _e))
+                        )
                         try:
                             _written = self._event_raw_write_door(
                                 proj,
@@ -59713,6 +59733,7 @@ class TortoiseSDK:
                                 event_id=event_id, props=props,
                                 event_kind=eventKind, embedding=embedding,
                                 lane="ingest_corpus",
+                                _on_committed=_commit_cb,
                             )
                         except UnapprovedKindNamespace as _refused:
                             _record_failure(rel_path, f"refused: {_refused}",
@@ -59724,8 +59745,6 @@ class TortoiseSDK:
                                 "journal append failed — the :Event write was "
                                 "not committed", retryable=True)
                             continue
-                        if _on_session_committed is not None:
-                            _on_session_committed(rel_path, event_id)
                         ingested += 1
                         completed_files.append(rel_path)
                         # Connect issue/PR references to Objects

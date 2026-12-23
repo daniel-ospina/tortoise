@@ -1357,7 +1357,7 @@ def mine_corpus_with_sdk(
     from .session_indexer import _FM_RE
     proj = sdk._get_proj()
     errors: list[dict] = []
-    files: list[Path] = []
+    files: list[tuple[Path, str]] = []
     scanned: list[str] = []  # every *.md found by the walk (sessions count)
     pre_indexed: set[str] = set()
     _frontmatter_of: dict[str, dict] = {}
