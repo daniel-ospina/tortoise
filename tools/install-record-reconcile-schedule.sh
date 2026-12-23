@@ -199,6 +199,14 @@ _cron_word() {
     printf "'%s'" "$(printf '%s' "${1//%/\\%}" | sed "s/'/'\\\\''/g")"
 }
 
+# Mask the record DSN inside a rendered/read-back cron line: the line carries
+# `TORTOISE_RECORD_DSN=...`, and `--status` reads it back from the crontab —
+# the header promises the secret is never printed. The greedy span swallows the
+# quoted value up to the interpreter that follows it.
+_redact_cron_dsn() {
+    sed "s/TORTOISE_RECORD_DSN=.*' '\([^']*\)' -m tortoise record-reconcile/TORTOISE_RECORD_DSN='<REDACTED>' '\1' -m tortoise record-reconcile/"
+}
+
 # ── the login account's home (launchctl acts on gui/<uid>, not $HOME) ──────
 _login_home() {
     local user
@@ -290,6 +298,25 @@ install_preflight() {
     if ! "$PYTHON_BIN" -c 'import psycopg2' 2>/dev/null; then
         echo "ERROR: refusing to install: '$PYTHON_BIN' cannot import psycopg2." >&2
         echo "       record-reconcile would exit 2 on every fire; install the postgres extra." >&2
+        return 2
+    fi
+    # A non-empty DSN is not a USABLE one: `record_dsn` (the module the verb
+    # itself calls) refuses a non-Postgres scheme, whitespace, and a hostless
+    # URI, so a bad value installs a job that exits 2 on every fire. Probe with
+    # the module that OWNS the rule; the value travels on stdin, never argv.
+    local dsn_probe
+    if ! dsn_probe="$(printf '%s' "$RECORD_DSN" | (
+            cd "$REPO" && "$PYTHON_BIN" -c '
+import sys
+from tortoise.record_writer import record_dsn
+try:
+    record_dsn(sys.stdin.read())
+except Exception as exc:
+    print(exc, file=sys.stderr)
+    raise SystemExit(1)
+' ) 2>&1)"; then
+        echo "ERROR: refusing to install: the record DSN is not usable." >&2
+        [ -n "$dsn_probe" ] && printf '%s\n' "$dsn_probe" | sed 's/^/       /' >&2
         return 2
     fi
     JOB_PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -497,10 +524,12 @@ install_linux() {
     else
         printf '%s\n%s\n' "$CRON_MARKER" "$new_line" | $CRONTAB_CMD - || return 1
     fi
+    local shown
+    shown="$(printf '%s\n' "$new_line" | _redact_cron_dsn)"
     if grep -qF "$CRON_MARKER" <<<"$current"; then
-        echo "updated cron entry: $new_line"
+        echo "updated cron entry: $shown"
     else
-        echo "installed cron entry: $new_line"
+        echo "installed cron entry: $shown"
     fi
     return 0
 }
@@ -538,8 +567,9 @@ status() {
             ;;
         Linux)
             if { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -qF "$CRON_MARKER"; then
-                echo "installed  : cron entry present (this IS the job — read it):"
-                { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -F "$CRON_MARKER" -A1
+                echo "installed  : cron entry present (this IS the job — read it, DSN masked):"
+                { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -F "$CRON_MARKER" -A1 \
+                    | _redact_cron_dsn
             else
                 echo "installed  : NOT installed (no $CRON_MARKER in crontab)"
             fi

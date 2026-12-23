@@ -218,6 +218,15 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert f"--graph '{GRAPH}'" in line2, line2
     assert f"--cache-graph '{CACHE_GRAPH}'" in line2, line2
     assert Path(sb["home"] / ".pi" / "agent" / "state").is_dir()
+    # The install echo and `--status` (which reads the job back from the
+    # crontab) must mask the record DSN the schedule line carries.
+    assert DSN not in res.stdout and DSN not in res.stderr, res.stdout
+    assert DSN not in res2.stdout and DSN not in res2.stderr, res2.stdout
+    st = _run(sb, "--status")
+    assert st.returncode == 0, (st.stdout, st.stderr)
+    assert " -m tortoise record-reconcile " in st.stdout, st.stdout
+    assert DSN not in st.stdout and DSN not in st.stderr, st.stdout
+    assert "<REDACTED>" in st.stdout, st.stdout
 
 
 def test_darwin_reinstall_is_idempotent_and_uninstall_removes_the_plist(tmp_path):
@@ -419,6 +428,24 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
     assert res3.returncode == 2 and "psycopg2" in res3.stderr, (res3.stdout, res3.stderr)
     assert not sb3["launchctl_log"].exists()
 
+    # A non-empty DSN of the wrong shape (no postgres scheme, whitespace, no
+    # host) installs a job that exits 2 on every fire — the same "job that can
+    # only fail" class as the probes above, so it is refused too.
+    sb4 = _sandbox(tmp_path / "bad-dsn")
+    bad = tmp_path / "bad-dsn" / "py-rejects-dsn"
+    _write_stub(
+        bad.parent, "py-rejects-dsn",
+        '#!/usr/bin/env bash\n'
+        'case "$*" in *record_dsn*) echo "must start with postgresql://" >&2; exit 1 ;; esac\n'
+        'exit 0\n',
+    )
+    sb4["env"]["PYTHON_BIN"] = str(bad)
+    res4 = _install(sb4, tmp_path / "bad-dsn" / "agents")
+    assert res4.returncode == 2 and "postgresql://" in res4.stderr, (
+        res4.stdout, res4.stderr)
+    assert not sb4["launchctl_log"].exists()
+    assert not (tmp_path / "bad-dsn" / "agents" / PLIST_NAME).exists()
+
 
 def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):
     """``&``/``<`` in paths or the DSN must render a well-formed plist that
@@ -446,7 +473,8 @@ def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):
 
 def test_linux_cron_command_executes_with_spaced_paths_and_env(tmp_path):
     """cron runs the line through ``/bin/sh -c``; a space in the checkout path
-    or DSN must not split argv, and the DSN must reach the process via env.
+    or shell metacharacters in the DSN must not split argv, and the DSN must
+    reach the process via env.
 
     Executes the emitted command exactly as cron's shell would and asserts the
     argv the interpreter actually receives.
@@ -470,7 +498,8 @@ def test_linux_cron_command_executes_with_spaced_paths_and_env(tmp_path):
         f'printf "%s" "${{TORTOISE_RECORD_DSN:-}}" > {dsn_file}\n',
     )
     sb["env"]["PYTHON_BIN"] = str(sb["bindir"] / "recorder")
-    sb["env"]["RECORD_RECONCILE_RECORD_DSN"] = "postgresql://u:p w@db/r"
+    spaced_dsn = "postgresql://u:p&w@db/r?sslmode=require"
+    sb["env"]["RECORD_RECONCILE_RECORD_DSN"] = spaced_dsn
     res = _run(sb)
     assert res.returncode == 0, (res.stdout, res.stderr)
     line = _cron_schedule_line(sb)
@@ -482,4 +511,4 @@ def test_linux_cron_command_executes_with_spaced_paths_and_env(tmp_path):
         "--db", DB, "--org", ORG, "--graph", GRAPH,
         "--cache-graph", CACHE_GRAPH,
     ]
-    assert dsn_file.read_text(encoding="utf-8") == "postgresql://u:p w@db/r"
+    assert dsn_file.read_text(encoding="utf-8") == spaced_dsn
