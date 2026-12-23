@@ -754,11 +754,77 @@ class GitHubIndexer:
         the endpoint layer catches and degrades to an empty list (the
         selector still renders its default branch, never a 500).
         """
+        from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
+
         client = await self._get_client()
-        branches: list[str] = []
-        url: str | None = (
-            f"{_GITHUB_API}/repos/{repo}/branches?per_page=100")
-        while url:
+        first_url = f"{_GITHUB_API}/repos/{repo}/branches?per_page=100"
+        r = await self._get(client, first_url)
+        if r.status_code != 200:
+            raise GitHubFetchError(
+                f"GitHub branch list failed for {repo} ({r.status_code})")
+        branches: list[str] = [b.get("name") for b in r.json() if b.get("name")]
+        links = GitHubIndexer._link_header_urls(r.headers.get("Link", ""))
+        next_url = links.get("next")
+        last_url = links.get("last")
+        last_page: int | None = None
+        if next_url and last_url:
+            raw_last = parse_qs(urlparse(last_url).query).get("page", [None])[0]
+            if raw_last is not None:
+                try:
+                    last_page = int(raw_last)
+                except ValueError:
+                    last_page = None
+        if next_url and last_page is not None and 2 <= last_page <= 200:
+            parts = urlsplit(next_url)
+            base_q = [
+                (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True)
+                if k != "page"
+            ]
+            page_urls = [
+                urlunsplit((
+                    parts.scheme,
+                    parts.netloc,
+                    parts.path,
+                    urlencode([*base_q, ("page", str(page))]),
+                    parts.fragment,
+                ))
+                for page in range(2, last_page + 1)
+            ]
+            sem = asyncio.Semaphore(8)
+
+            async def _fetch_page(page_url: str) -> list[str]:
+                async with sem:
+                    pr = await self._get(client, page_url)
+                    if pr.status_code != 200:
+                        raise GitHubFetchError(
+                            f"GitHub branch list failed for {repo} ({pr.status_code})")
+                    return [b.get("name") for b in pr.json() if b.get("name")]
+
+            tasks = [asyncio.create_task(_fetch_page(u)) for u in page_urls]
+            try:
+                pages_branches = await asyncio.gather(*tasks)
+            except BaseException:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            for page_branches in pages_branches:
+                branches.extend(page_branches)
+            return branches
+        def _url_key(u: str) -> tuple[str, str, str, tuple[tuple[str, str], ...]]:
+            sp = urlsplit(u)
+            qs = parse_qsl(sp.query, keep_blank_values=True)
+            if not any(k == "page" for k, _ in qs):
+                qs.append(("page", "1"))
+            return (sp.scheme, sp.netloc, sp.path, tuple(sorted(qs)))
+
+        seen_urls: set[tuple[str, str, str, tuple[tuple[str, str], ...]]] = {
+            _url_key(first_url)
+        }
+        url: str | None = next_url
+        while url and _url_key(url) not in seen_urls:
+            seen_urls.add(_url_key(url))
             r = await self._get(client, url)
             if r.status_code != 200:
                 raise GitHubFetchError(

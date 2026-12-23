@@ -2722,6 +2722,173 @@ def test_list_branches_returns_names(sdk):
         loop.close()
 
 
+def test_list_branches_parallel_pagination_preserves_order(sdk):
+    """Multi-page branch listings with rel="last" fetch pages 2..last concurrently
+    and return branch names in page order."""
+    import asyncio
+
+    import httpx
+
+    from tortoise.indexer.github_indexer import GitHubIndexer
+
+    active = 0
+    max_active = 0
+    seen_pages: list[str] = []
+
+    class _PagedBranchesTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            nonlocal active, max_active
+            page = request.url.params.get("page", "1")
+            seen_pages.append(page)
+            if page == "1":
+                link = (
+                    '<https://api.github.com/repos/acme/repo1/branches?per_page=100&page=2>; rel="next", '
+                    '<https://api.github.com/repos/acme/repo1/branches?per_page=100&page=4>; rel="last"'
+                )
+                return httpx.Response(
+                    200,
+                    json=[{"name": "p1-a"}, {"name": "p1-b"}],
+                    headers={"Link": link},
+                    request=request,
+                )
+            active += 1
+            max_active = max(max_active, active)
+            try:
+                await asyncio.sleep(0.05)
+                return httpx.Response(
+                    200,
+                    json=[{"name": f"p{page}-a"}, {"name": f"p{page}-b"}],
+                    request=request,
+                )
+            finally:
+                active -= 1
+
+    indexer = GitHubIndexer(
+        "fake-token",
+        httpx_client=httpx.AsyncClient(transport=_PagedBranchesTransport()),
+    )
+    loop = asyncio.new_event_loop()
+    try:
+        branches = loop.run_until_complete(indexer.list_branches("acme/repo1"))
+    finally:
+        loop.run_until_complete(indexer._close())
+        loop.close()
+
+    assert branches == [
+        "p1-a", "p1-b", "p2-a", "p2-b", "p3-a", "p3-b", "p4-a", "p4-b",
+    ]
+    assert sorted(seen_pages) == ["1", "2", "3", "4"]
+    assert max_active >= 2
+
+
+def test_list_branches_parallel_page_error_raises(sdk):
+    """A non-200 on any concurrent page raises GitHubFetchError (no partial list)
+    and cancels all remaining sibling tasks before returning."""
+    import asyncio
+
+    import httpx
+
+    from tortoise.indexer.github_indexer import GitHubFetchError, GitHubIndexer
+
+    active = 0
+    seen_pages: list[str] = []
+
+    class _FailPage3Transport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            nonlocal active
+            page = request.url.params.get("page", "1")
+            seen_pages.append(page)
+            if page == "1":
+                link = (
+                    '<https://api.github.com/repos/acme/repo1/branches?per_page=100&page=2>; rel="next", '
+                    '<https://api.github.com/repos/acme/repo1/branches?per_page=100&page=12>; rel="last"'
+                )
+                return httpx.Response(
+                    200,
+                    json=[{"name": "p1"}],
+                    headers={"Link": link},
+                    request=request,
+                )
+            if page == "3":
+                return httpx.Response(404, json={"message": "Not Found"}, request=request)
+            active += 1
+            try:
+                await asyncio.sleep(5)
+                return httpx.Response(200, json=[{"name": f"p{page}"}], request=request)
+            finally:
+                active -= 1
+
+    indexer = GitHubIndexer(
+        "fake-token",
+        httpx_client=httpx.AsyncClient(transport=_FailPage3Transport()),
+    )
+
+    async def _run():
+        with pytest.raises(GitHubFetchError):
+            await indexer.list_branches("acme/repo1")
+        me = asyncio.current_task()
+        return [t for t in asyncio.all_tasks() if t is not me and not t.done()]
+
+    loop = asyncio.new_event_loop()
+    try:
+        pending = loop.run_until_complete(_run())
+    finally:
+        loop.run_until_complete(indexer._close())
+        loop.close()
+
+    assert pending == []
+    assert active == 0
+    assert "12" not in seen_pages
+
+
+def test_list_branches_sequential_fallback_without_last_link(sdk):
+    """Without rel="last", pagination falls back sequentially with cycle protection."""
+    import asyncio
+
+    import httpx
+
+    from tortoise.indexer.github_indexer import GitHubIndexer
+
+    calls: list[str] = []
+
+    class _SeqTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request):
+            page = request.url.params.get("page", "1")
+            calls.append(page)
+            if page == "1":
+                return httpx.Response(
+                    200,
+                    json=[{"name": "p1"}],
+                    headers={
+                        "Link": '<https://api.github.com/repos/acme/repo1/branches?per_page=100&page=2>; rel="next"'
+                    },
+                    request=request,
+                )
+            # Point back to page 1 to verify cycle guard stops cleanly.
+            return httpx.Response(
+                200,
+                json=[{"name": "p2"}],
+                headers={
+                    "Link": '<https://api.github.com/repos/acme/repo1/branches?per_page=100&page=1>; rel="next"'
+                },
+                request=request,
+            )
+
+    indexer = GitHubIndexer(
+        "fake-token",
+        httpx_client=httpx.AsyncClient(transport=_SeqTransport()),
+    )
+    loop = asyncio.new_event_loop()
+    try:
+        branches = loop.run_until_complete(indexer.list_branches("acme/repo1"))
+    finally:
+        loop.run_until_complete(indexer._close())
+        loop.close()
+
+    assert branches == ["p1", "p2"]
+    assert calls == ["1", "2"]
+
+
 def test_quota_break_stamps_truncated_cursor(sdk):
     """P2: a quota-interrupted run stamps the cursor `truncated` so the
     next run stays in DRAIN mode — the unprocessed tail is never silently

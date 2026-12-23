@@ -18031,7 +18031,7 @@ class PointResponse(BaseModel):
 class OrgInfoResponse(BaseModel):
     org_id: str
     tier: str
-    max_users: int
+    max_users: int | None
     max_graphs: int | None
     # #3874: the org's API-key allowance — exposed so the keys surface can
     # state "you get N keys" BEFORE the create call refuses at the cap.
@@ -59909,6 +59909,9 @@ async def github_repos(org: dict = Depends(get_current_org_session_ungated)):  #
     return payload
 
 
+_GITHUB_BRANCHES_FETCH_TIMEOUT_S = 6.0
+
+
 @app.get("/v1/onboarding/github/branches")
 async def github_branches(repo: str,
                           org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
@@ -59952,16 +59955,30 @@ async def github_branches(repo: str,
         raise HTTPException(status_code=400, detail="Invalid repo name")
     from tortoise.indexer.github_indexer import GitHubIndexer
     indexer = GitHubIndexer(token)
-    branches = []
-    default_branch = None
+
+    async def _fetch_branches() -> list[str]:
+        try:
+            return await asyncio.wait_for(
+                indexer.list_branches(f"{gh_org}/{repo}"),
+                timeout=_GITHUB_BRANCHES_FETCH_TIMEOUT_S,
+            )
+        except Exception:
+            return []  # review P2-4: list/timeout failure degrades to empty (safe for shouldResetBranch)
+
+    async def _fetch_default() -> str | None:
+        try:
+            return await asyncio.wait_for(
+                indexer.default_branch(f"{gh_org}/{repo}"),
+                timeout=_GITHUB_BRANCHES_FETCH_TIMEOUT_S,
+            )
+        except Exception:
+            return None  # review P2-4: default unknown is non-fatal
+
     try:
-        branches = await indexer.list_branches(f"{gh_org}/{repo}")
-    except Exception:
-        branches = []  # review P2-4: list failure degrades to empty
-    try:
-        default_branch = await indexer.default_branch(f"{gh_org}/{repo}")
-    except Exception:
-        default_branch = None  # review P2-4: default unknown is non-fatal
+        branches, default_branch = await asyncio.gather(
+            _fetch_branches(),
+            _fetch_default(),
+        )
     finally:
         await indexer._close()
     return {"connected": True, "org": gh_org, "repo": repo,
