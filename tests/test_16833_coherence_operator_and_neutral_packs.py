@@ -800,6 +800,28 @@ def test_find_live_binary_operator_entity_mutated_scoping(tmp_path, monkeypatch)
         assert sdk._find_live_binary_operator(
             "coherence", prov, cons, label="serves", direction="->", semantics="serves"
         ) is None
+
+        # Codex R4-F1: OperatorAdded -> PointInvalidated -> OperatorAdded (omitting
+        # `outdated`, or carrying `outdated: None`) must preserve invalidation.
+        base_pt = {
+            "id": op_id,
+            "is_operator": True,
+            "op_type": "coherence",
+            "label": "serves",
+            "direction": "->",
+            "status": "live",
+            "operator": {"inputs": [prov, cons]},
+        }
+        for reemit_pt in (dict(base_pt), {**base_pt, "outdated": None}):
+            ev_log.write_text(
+                json.dumps({"type": "OperatorAdded", "point": base_pt}) + "\n"
+                + json.dumps({"type": "PointInvalidated", "id": op_id}) + "\n"
+                + json.dumps({"type": "OperatorAdded", "point": reemit_pt}) + "\n",
+                encoding="utf-8",
+            )
+            assert sdk._find_live_binary_operator(
+                "coherence", prov, cons, label="serves", direction="->", semantics="serves"
+            ) is None, reemit_pt
     finally:
         sdk.close()
 

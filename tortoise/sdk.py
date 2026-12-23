@@ -48619,8 +48619,8 @@ class TortoiseSDK:
 
         import json as _json
 
-        op_nodes: dict[str, dict[str, Any]] = {}
-        mutated_ops: dict[str, dict[str, Any]] = {}
+        op_state: dict[str, dict[str, Any]] = {}
+        created_ops: set[str] = set()
         deleted_ids: set[str] = set()
         _op_fields = ("op_type", "label", "direction", "status", "outdated", "isClosed", "pipelineSlot")
         _create_tokens = (
@@ -48637,7 +48637,7 @@ class TortoiseSDK:
             if not raw_b:
                 continue
             if (not any(tok in raw_b for tok in _create_tokens)
-                    and ((not op_nodes and not cached_ids)
+                    and ((not op_state and not cached_ids)
                          or not any(tok in raw_b for tok in _mutate_tokens))):
                 continue
             try:
@@ -48661,61 +48661,52 @@ class TortoiseSDK:
                     else pt_dict.get("inputs")
                 )
                 if is_op:
+                    # #16297 review 7: a creation re-emit MERGEs non-null props
+                    # onto the prior state (matching canonical replay at
+                    # sdk.py:19990-19998), preserving prior mutations such as
+                    # `outdated=True`.
                     deleted_ids.discard(pid)
-                    mutated_ops.pop(pid, None)
-                    prev = op_nodes.get(pid)
-                    if prev is None:
-                        op_nodes[pid] = {
-                            "op_type": pt_dict.get("op_type"),
-                            "label": pt_dict.get("label"),
-                            "direction": pt_dict.get("direction"),
-                            "status": pt_dict.get("status"),
-                            "outdated": pt_dict.get("outdated"),
-                            "isClosed": pt_dict.get("isClosed"),
-                            "pipelineSlot": pt_dict.get("pipelineSlot"),
-                            "inputs": [str(x) for x in raw_inputs]
-                            if isinstance(raw_inputs, (list, tuple)) else [],
-                        }
-                    else:
-                        for k in _op_fields:
-                            if k in pt_dict:
-                                prev[k] = pt_dict[k]
-                        if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
-                            prev["inputs"] = [str(x) for x in raw_inputs]
+                    created_ops.add(pid)
+                    cur = op_state.setdefault(pid, {})
+                    for k in _op_fields:
+                        if pt_dict.get(k) is not None:
+                            cur[k] = pt_dict[k]
+                    if isinstance(raw_inputs, (list, tuple)) and raw_inputs:
+                        cur["inputs"] = [str(x) for x in raw_inputs]
                 elif etype == "OperatorPromoted":
-                    patch = mutated_ops.setdefault(pid, {})
+                    cur = op_state.setdefault(pid, {})
                     for k in ("status", "outdated", "isClosed", "pipelineSlot"):
-                        if k in pt_dict:
-                            patch[k] = pt_dict[k]
+                        if pt_dict.get(k) is not None:
+                            cur[k] = pt_dict[k]
                     if "status" not in pt_dict:
-                        patch["status"] = "live"
+                        cur["status"] = "live"
             elif etype in ("PointRevised", "OperatorAnnotated"):
                 pid = ev.get("id")
                 if isinstance(pid, str):
-                    patch = mutated_ops.setdefault(pid, {})
+                    cur = op_state.setdefault(pid, {})
                     for k in _op_fields:
                         if k in ev:
-                            patch[k] = ev[k]
+                            cur[k] = ev[k]
             elif etype == "PointRetracted":
                 pid = ev.get("id")
                 if isinstance(pid, str):
-                    mutated_ops.setdefault(pid, {})["status"] = "retracted"
+                    op_state.setdefault(pid, {})["status"] = "retracted"
             elif etype == "PointSuperseded":
                 pid = ev.get("id")
                 if isinstance(pid, str):
-                    patch = mutated_ops.setdefault(pid, {})
-                    patch["status"] = "superseded"
-                    patch["outdated"] = True
+                    cur = op_state.setdefault(pid, {})
+                    cur["status"] = "superseded"
+                    cur["outdated"] = True
             elif etype == "PointInvalidated":
                 pid = ev.get("id")
                 if isinstance(pid, str):
-                    mutated_ops.setdefault(pid, {})["outdated"] = True
+                    op_state.setdefault(pid, {})["outdated"] = True
             elif etype == "PointsMerged":
                 for mid in ev.get("merge_ids") or ():
                     if isinstance(mid, str):
                         deleted_ids.add(mid)
-                        op_nodes.pop(mid, None)
-                        mutated_ops.pop(mid, None)
+                        created_ops.discard(mid)
+                        op_state.pop(mid, None)
             elif etype == "EntityMutated":
                 nid = ev.get("id")
                 if isinstance(nid, str) and nid:
@@ -48734,29 +48725,25 @@ class TortoiseSDK:
                         _is_canonical = _canonical_lbl in _CANONICAL_ENTITY_LABELS
                         if not _is_canonical or _canonical_lbl == "Point":
                             deleted_ids.add(nid)
-                            op_nodes.pop(nid, None)
-                            mutated_ops.pop(nid, None)
+                            created_ops.discard(nid)
+                            op_state.pop(nid, None)
                     elif (
                         op in _ENTITY_MUTATION_STATE_OPS
                         and _canonical_lbl == "Point"
                         and isinstance(ev.get("state"), dict)
                     ):
                         # #16297 review 7: state ops are kind-scoped (Point only).
-                        patch = mutated_ops.setdefault(nid, {})
+                        cur = op_state.setdefault(nid, {})
                         for k in _op_fields:
                             if k in ev["state"]:
-                                patch[k] = ev["state"][k]
+                                cur[k] = ev["state"][k]
 
         wanted_inputs = [str(source_id), str(target_id)]
         live_matches: set[str] = set()
         for cid in cached_ids:
             if cid in deleted_ids:
                 continue
-            state: dict[str, Any] = {}
-            if cid in op_nodes:
-                state.update(op_nodes[cid])
-            if cid in mutated_ops:
-                state.update(mutated_ops[cid])
+            state = op_state.get(cid)
             if state:
                 if is_terminal_status(
                     state.get("status"), bool(state.get("outdated")),
@@ -48776,10 +48763,10 @@ class TortoiseSDK:
                     continue
             live_matches.add(cid)
 
-        for pid, base in op_nodes.items():
+        for pid in created_ops:
             if pid in deleted_ids:
                 continue
-            st = {**base, **(mutated_ops.get(pid) or {})}
+            st = op_state.get(pid) or {}
             if st.get("op_type") != op_type:
                 continue
             if st.get("inputs") != wanted_inputs:
