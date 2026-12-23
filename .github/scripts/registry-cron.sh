@@ -1303,13 +1303,14 @@ ride_along_state_default() {
   printf '%s' '{"version":1,"consecutive_skips":0,"first_skipped_at":null,"last_skipped_at":null,"last_skip_status":null,"last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
 }
 ride_along_state_validate() { # body -> normalized JSON on stdout; rc 1 invalid
-  printf '%s' "${1:-}" | jq -ce '
-    if type != "object" then error("not object")
-    elif ((.consecutive_skips // null) | type) != "number" then error("bad counter")
-    elif (.consecutive_skips | floor) != .consecutive_skips then error("non-integer counter")
-    elif .consecutive_skips < 0 then error("negative counter")
-    elif .consecutive_skips > 1000000 then error("counter out of range")
-    else .
+  printf '%s' "${1:-}" | jq -sce '
+    if length != 1 then error("not exactly one JSON value")
+    elif (.[0] | type) != "object" then error("not object")
+    elif ((.[0].consecutive_skips // null) | type) != "number" then error("bad counter")
+    elif ((.[0].consecutive_skips | floor) != .[0].consecutive_skips) then error("non-integer counter")
+    elif .[0].consecutive_skips < 0 then error("negative counter")
+    elif .[0].consecutive_skips > 1000000 then error("counter out of range")
+    else .[0]
     end' 2>/dev/null
 }
 ride_along_state_read() { # -> normalized JSON; rc 0 ok, 1 ABSENT, 2 UNREADABLE
@@ -1382,7 +1383,7 @@ ride_along_record_skip() { # <sweep_status_safe>
   if [ "$count" -ge "$RIDE_ALONG_MAX_SKIP_RUNS" ]; then
     first="$(redact_truncate "$(printf '%s' "$new" | jq -r '.first_skipped_at // "unknown"')" 64)"
     last="$(redact_truncate "$(printf '%s' "$new" | jq -r '.last_confirmed_at // "never recorded"')" 64)"
-    body="the hourly purge (erasure) and reconcile (revocation) ride-alongs have been skipped for ${count} consecutive hourly run(s) — reason: erasure/revocation ride-alongs skipped. Sweep status on this run: ${status_safe}; the skip streak began at ${first}; latest skip at ${now}. Last confirmed both-legs success: ${last}. A green sweep run is NOT evidence that erasure or revocation ran. This incident stays open until both legs actually execute and succeed (purge HTTP 200 status=ok AND reconcile a completed 2xx), when the skip counter resets and this incident auto-resolves."
+    body="the hourly purge (erasure) and reconcile (revocation) ride-alongs have been skipped for ${count} consecutive hourly run(s) — reason: erasure/revocation ride-alongs skipped. Sweep status on this run: ${status_safe}; the skip streak began at ${first}; latest skip at ${now}. Last confirmed both-legs success: ${last}. A green sweep run is NOT evidence that erasure or revocation ran. This incident stays open until both legs actually execute and succeed (purge HTTP 200 status=ok AND reconcile a completed 2xx); on that run the incident auto-resolves, and the skip counter resets when the state object is readable and writable."
     log "ride-along skip threshold reached (${count} >= ${RIDE_ALONG_MAX_SKIP_RUNS}) — filing/deduping RIDE_ALONG_UNVERIFIED (job red)"
     file_alert RIDE_ALONG_UNVERIFIED "[DR] RIDE_ALONG_UNVERIFIED — erasure/revocation ride-alongs skipped for ${count} runs" "$body" ""
   fi

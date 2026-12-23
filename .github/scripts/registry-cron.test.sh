@@ -6412,6 +6412,19 @@ assert_eq "$RC" 1 "160. an out-of-range skip counter is CORRUPT and reds the run
 assert_contains "$OUT" "UNREADABLE/CORRUPT" "160. the out-of-range counter is named corrupt, not compared"
 assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. an out-of-range counter is not rewritten"
 
+# Two concatenated JSON objects are also corrupt: jq without slurp would accept
+# the first and emit both, letting a success rewrite a multi-object state file.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+export STUB_RIDE_ALONG_STATE=$'{"version":1,"consecutive_skips":2}\n{"version":1,"consecutive_skips":3}'
+run_driver
+assert_eq "$RC" 1 "160. two concatenated state objects are CORRUPT and red the run"
+assert_contains "$OUT" "UNREADABLE/CORRUPT" "160. the multi-value state is named corrupt"
+assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "160. a multi-value state is not rewritten"
+
 # A confirmed both-leg success whose state write FAILS still resolves on this
 # run's own leg evidence, but must not claim a counter reset that did not persist.
 reset_case
