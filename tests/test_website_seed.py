@@ -509,7 +509,8 @@ def test_direct_ingest_visibility_filters_anchors_and_proposals(monkeypatch, tmp
         sdk.close()
 
 
-def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, tmp_path):
+@pytest.mark.parametrize("spelling", ["Acme Tools", "ACME TOOLS"])
+def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, tmp_path, spelling):
     monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
     monkeypatch.setattr(sdk_mod, "_V2SessionMock", _WebsiteMockModel)
     routes = {
@@ -563,11 +564,11 @@ def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, t
         assert product_props[0][0] == "product-strategy:product"
 
         first = "Acme Tools helps operations teams fix Slow handoffs with one Shared workspace."
-        second = "Acme Tools costs $25 a month."
+        second = f"{spelling} costs $25 a month."
         monkeypatch.setattr(sdk_mod, "_V2SessionMock", _model_with(
-            [{"name": "Acme Tools", "kind": "product-strategy:product", "lifecycle": "created"}],
+            [{"name": spelling, "kind": "product-strategy:product", "lifecycle": "created"}],
             [{"content": second, "quote": second, "pointKind": "statement",
-              "about_entities": ["Acme Tools"]}],
+              "about_entities": [spelling]}],
         ))
         seed.ingest_crawled_pages(sdk, [
             (seed.CrawledPageRef("https://example.com/prices"),
@@ -1973,6 +1974,15 @@ def test_site_products_keep_their_own_prices_after_replay(monkeypatch, tmp_path,
                 "RETURN p.name, s.content, s.quote, d.url"
             ).result_set
             assert sorted(map(tuple, prices)) == sorted(expected)
+            drafts = read(
+                "MATCH (p:Object)-[:realises]->(v:Object {proposedBy:'website_seed'}) "
+                "RETURN p.id, p.name, v.id, v.quote, v.sourceUrl"
+            ).result_set
+            assert len(drafts) == 1
+            product_id, label, vp_id, quote, url = drafts[0]
+            assert (product_id, vp_id) == (proposal_id, draft["id"])
+            assert label in quote
+            assert url == "https://atlas.example.com/" + label.split()[-1].lower()
 
             assert read("MATCH (p:Object {websiteSeedCanonical:true}) "
                         "RETURN p.id").result_set == [[proposal_id]]
@@ -1983,6 +1993,10 @@ def test_site_products_keep_their_own_prices_after_replay(monkeypatch, tmp_path,
                 result = seed.ingest_crawled_pages(sdk, group)
                 proposal = result["proposals"]["product"]
                 assert proposal["name"] in {"Atlas Mail", "Atlas Chat"}
+                draft = result["proposals"]["value_proposition"]
+                assert draft is not None
+                assert proposal["name"] in draft["quote"]
+                assert proposal["source_url"] == draft["source_url"]
                 if proposal_id is None:
                     proposal_id = proposal["id"]
                 assert proposal["id"] == proposal_id
@@ -2192,6 +2206,7 @@ def test_commercial_tier_is_not_a_feature_but_its_price_stays_with_the_product(m
 @pytest.mark.parametrize(("body", "producer", "owned"), [
     ("We make Tempo.", None, True),
     ("Rain: «We make Tempo.»", None, False),
+    ("Guest: «We make Tempo.»", None, False),
     ("Rain: «We make Tempo. Try it today.»", None, False),
     ('Rain: "More details. We make Tempo. Buy it."', None, False),
     ("Rain<blockquote>We make Tempo.</blockquote>", None, False),
@@ -2205,7 +2220,8 @@ def test_first_person_ownership_depends_on_the_speaker(monkeypatch, tmp_path, bo
     html = f"<html><title>Atlas</title><body>{body}<p>{price}</p></body></html>"
     page = seed.extract_readable_text(html.encode(), content_type="text/html", base_url=url)
     items = [{"name": "Tempo", "kind": "product-strategy:product", "lifecycle": "created",
-              "site_role": "product", "site_quote": "We make Tempo.",
+              "site_role": "product",
+              "site_quote": "«We make Tempo.»" if body.startswith("Guest:") else "We make Tempo.",
               "site_owner": "We", "site_voice": True}]
     relations = []
     if producer:
@@ -2223,5 +2239,100 @@ def test_first_person_ownership_depends_on_the_speaker(monkeypatch, tmp_path, bo
                     "RETURN o.name").result_set == ([["Atlas"]] if owned else [])
         assert read("MATCH (p:Point)-[:extractedFrom]->(s:Source) WHERE p.content=$text "
                     "RETURN p.quote, s.url", params={"text": price}).result_set == [[price, url]]
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize(("batch", "price_first", "existing_owner"), [
+    (False, False, False), (True, False, False), (False, True, False), (True, True, False),
+    (False, True, True),
+])
+def test_price_page_is_neutral_about_ownership(monkeypatch, tmp_path, batch, price_first, existing_owner):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    price = "Quill costs $20 per month."
+    claim = "Atlas makes Quill."
+    pages = [
+        (seed.CrawledPageRef("https://atlas.example.com/" + path), seed.ParsedPage("Atlas", text, ()))
+        for path, text in [("price", price), ("product", claim)]
+    ]
+    if not price_first:
+        pages.reverse()
+
+    class Model(_WebsiteMockModel):
+        def complete(self, *, system, user, max_tokens=None):
+            if "ENTITY RESOLUTION" in system:
+                return _new_names(user)
+            text = price if price in user else claim
+            mapper = _model_with(
+                [{"name": "Quill", "kind": "product-strategy:product", "lifecycle": "created",
+                  "site_role": "unknown" if text == price else "product",
+                  "site_quote": text, "site_owner": None if text == price else "Atlas"}],
+                [{"content": text, "quote": text, "pointKind": "statement",
+                  "about_entities": ["Quill"]}],
+            )
+            return mapper().complete(system=system, user=user)
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", Model)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "cross.db"), event_log_path=str(tmp_path / "cross.jsonl"))
+    try:
+        def check():
+            read = sdk._get_proj().g.ro_query
+            assert read("MATCH (p:Object {objectKind:'product-strategy:product'}) "
+                        "OPTIONAL MATCH (p)-[:ownedBy]->(o) RETURN p.id, p.name, o.id").result_set == [
+                [product, "Quill", owner]
+            ]
+            assert read("MATCH (s:Point)-[:aboutObject]->(p:Object) WHERE s.quote = $q "
+                        "RETURN p.id, s.content", params={"q": price}).result_set == [[product, price]]
+
+        for i, group in enumerate([pages] if batch else [[p] for p in pages]):
+            result = seed.ingest_crawled_pages(sdk, group)
+            if i == 0:
+                product = result["proposals"]["product"]["id"]
+                owner = result["anchors"]["organization"]["id"]
+                if existing_owner:
+                    owner = sdk.create_entity("subject", "Rain", subjectKind="organization")["node"]["id"]
+                    sdk.link_entities("ownedBy", product, owner)
+        if existing_owner:
+            assert any("existing product owner" in w for w in result["warnings"])
+        check()
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        check()
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("case", ["guest", "external", "namesake"])
+def test_ownership_evidence_stays_with_its_source(monkeypatch, tmp_path, case):
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    home = "https://atlas.example.com/"
+    source = "https://rain.example.com/" if case == "guest" else home
+    name = "Atlas" if case == "namesake" else "Quill"
+    text = {"namesake": "Atlas makes Atlas.", "external": "Rain makes Quill.",
+            "guest": "We make Quill."}[case]
+    model = _model_with(
+        [{"name": name, "kind": "product-strategy:product", "lifecycle": "created",
+          "site_role": "external" if case == "external" else "product", "site_quote": text,
+          "site_owner": {"namesake": "Atlas", "external": "Rain", "guest": "We"}[case],
+          "site_voice": case == "guest"}],
+        [{"content": text, "quote": text, "pointKind": "statement", "about_entities": [name]}],
+    )
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", model)
+    sdk = TortoiseSDK(db_path=str(tmp_path / "sites.db"), event_log_path=str(tmp_path / "sites.jsonl"))
+    try:
+        if case == "external":
+            existing = sdk.create_entity("object", name, objectKind="product-strategy:product",
+                                         sourceUrl="https://rain.example.com/")["node"]["id"]
+        page = seed.CrawledPageRef(source), seed.ParsedPage("Atlas", text, ())
+        for _ in range(2):
+            result = seed.ingest_crawled_pages(sdk, [page], homepage_url=home, org_name="Atlas")
+            read = sdk._get_proj().g.ro_query
+            if case == "external":
+                assert result["proposals"]["product"] is None
+                assert read("MATCH (p:Object {id:$id}) RETURN p.sourceUrl",
+                            params={"id": existing}).result_set == [["https://rain.example.com/"]]
+            assert read("MATCH (p:Object {objectKind:'product-strategy:product'})-[:ownedBy]->(o) "
+                        "RETURN p.name, o.name, o.id").result_set == (
+                [["Atlas", "Atlas", result["anchors"]["organization"]["id"]]] if case == "namesake" else []
+            )
     finally:
         sdk.close()

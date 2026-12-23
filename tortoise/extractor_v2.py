@@ -27112,7 +27112,10 @@ def _collect_site_roles(piece: dict, text: str, roles: dict[str, tuple[str, str,
         if kind not in {"product", "unclassified"}:
             continue
         if role == "product":
-            context = _fold_piece_name(quote).replace(name, " ")
+            # A company can name a product after itself. In that case only
+            # remove one occurrence so a separate owner mention can remain.
+            count = 1 if _fold_piece_name(owner) == name else -1
+            context = _fold_piece_name(quote).replace(name, " ", count)
             if (not isinstance(owner, str) or not owner.strip()
                     or _mention_span(context, _fold_piece_name(owner)) is None):
                 role = "unknown"
@@ -27122,12 +27125,14 @@ def _collect_site_roles(piece: dict, text: str, roles: dict[str, tuple[str, str,
         if owner and not first_person:
             subjects.add(_fold_piece_name(owner))
         if role == "product" and len(subjects) > 1:
-            role = "unknown"
+            role = "conflict"
         subject = next(iter(subjects), "") if role == "product" else ""
         speech = quote if first_person and role == "product" else ""
         previous = roles.get(name)
-        if previous and previous[:2] != (role, subject):
-            roles[name] = ("unknown", "", "")
+        if previous and role == "unknown":
+            continue
+        if previous and previous[0] != "unknown" and previous[:2] != (role, subject):
+            roles[name] = ("conflict", "", "")
         else:
             roles[name] = (role, subject, speech)
 

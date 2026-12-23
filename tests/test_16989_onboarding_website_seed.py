@@ -699,6 +699,67 @@ def test_endpoint_seeds_website_and_returns_preview(seed_client, monkeypatch):
     cross_org = client.get(started["status_url"])
     assert cross_org.status_code == 404
 
+def test_seed_job_checks_owners_across_pages_after_redirect(seed_client, monkeypatch):
+    client, _ = seed_client
+    monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+    site = "https://www.atlas.example.com/"
+    pages = [
+        (seed.CrawledPageRef(site), seed.ParsedPage("Atlas", "Atlas makes Quill. Atlas makes Ink.", ())),
+        (seed.CrawledPageRef(site + "news"), seed.ParsedPage("Atlas", "Rain makes Quill.", ())),
+    ]
+    monkeypatch.setattr(seed_routes, "crawl_website_pages", lambda **kw: (pages, []))
+
+    class Model(_SeedMockModel):
+        def complete(self, *, system, user, max_tokens=None):
+            if "ENTITY RESOLUTION" in system:
+                return json.dumps({"resolutions": [], "new": ["Quill"]})
+            partner = "Rain makes Quill." in user
+            owner = "Rain" if partner else "Atlas"
+            doc = json.loads(super().complete(system=system, user=user))
+            doc["entities"], doc["points"] = [], []
+            for name in (["Quill"] if partner else ["Quill", "Ink"]):
+                claim = f"{owner} makes {name}."
+                doc["entities"].append({
+                    "name": name, "kind": "product-strategy:product", "lifecycle": "created",
+                    "site_role": "external" if partner else "product",
+                    "site_quote": claim, "site_owner": owner,
+                })
+                doc["points"].append({"content": claim, "pointKind": "statement",
+                                      "about_entities": [name], "quote": claim})
+            return json.dumps(doc)
+
+    monkeypatch.setattr(sdk_mod, "_V2SessionMock", Model)
+    saved = []
+    open_sdk = seed_routes._data_sdk_for_route
+
+    async def observe(*args, **kwargs):
+        sdk = await open_sdk(*args, **kwargs)
+        close = sdk.close
+
+        def read_then_close():
+            try:
+                saved.extend(sdk._get_proj().g.ro_query(
+                    "MATCH (p:Object {objectKind:'product-strategy:product'})-[:ownedBy]->(o) "
+                    "RETURN p.name, o.name"
+                ).result_set)
+            finally:
+                close()
+
+        monkeypatch.setattr(sdk, "close", read_then_close)
+        return sdk
+
+    monkeypatch.setattr(seed_routes, "_data_sdk_for_route", observe)
+    started = client.post("/v1/onboarding/seed-website",
+                          json={"url": "https://atlas.example.com/", "max_pages": 2})
+    assert started.status_code == 202, started.text
+    done = _poll_seed_job(client, started.json()["job_id"], timeout_s=60)
+    assert done.status_code == 200, done.text
+    result = done.json()["result"]
+    assert len(result["seeded_pages"]) == 2
+    assert saved == [["Ink", "Atlas"]]
+    assert any("Conflicting product ownership" in w for w in result["warnings"])
+
+
 def test_preview_visibility_filter_recomputes_counts_for_filtered_poller():
     result = {
         "seeded_pages": [{"url": "https://example.com/", "title": "Acme", "source_id": "s1"}],
@@ -929,7 +990,8 @@ def test_endpoint_poll_visibility_filters_from_full_entity_buckets(
     visibility filter counts hidden entities past the 25-item preview cap."""
     client, _org_state = seed_client
     monkeypatch.setattr(
-        seed_routes, "crawl_website_pages", lambda **_kw: ([("page", "parsed")], [])
+        seed_routes, "crawl_website_pages",
+        lambda **_kw: ([(seed.CrawledPageRef("https://example.com/"), "parsed")], [])
     )
     total = seed.MAX_PREVIEW_ENTITIES + 5
     entity_ids = [f"ent-{i:03d}" for i in range(total)]
