@@ -60922,20 +60922,56 @@ class TortoiseSDK:
                             _expanded_goal_kinds.append(_sp)
                 if _expanded_goal_kinds:
                     _raw_goals = _commitments.enumerate_live_commitments(
-                        proj.g, kinds=_expanded_goal_kinds, limit=25, timeout_ms=800,
+                        proj.g, kinds=_expanded_goal_kinds, limit=50, timeout_ms=800,
                     )
+                    # Also ensure high-level `goal`/`strategy` rows aren't crowded out of
+                    # the top-50 window by recent low-level `plan` churn (live-v4 pattern).
+                    _top_level_kinds: list[str] = []
+                    for _ck in ("goal", "strategy"):
+                        for _sp in self._read_filter_kinds(_ck):
+                            if _sp not in _top_level_kinds:
+                                _top_level_kinds.append(_sp)
+                    if _top_level_kinds:
+                        _seen_gids = {r.get("id") for r in _raw_goals if r.get("id")}
+                        for _gr in _commitments.enumerate_live_commitments(
+                            proj.g, kinds=_top_level_kinds, limit=40, timeout_ms=500,
+                        ):
+                            _gid = _gr.get("id")
+                            if _gid and _gid not in _seen_gids:
+                                _raw_goals.append(_gr)
+                                _seen_gids.add(_gid)
                     if vis is not None:
                         _raw_goals = [
                             r for r in _raw_goals
                             if _is_id_visible(r.get("id"), vis)
                         ]
-                    _raw_goals.sort(
-                        key=lambda r: (
-                            r.get("objectKind") or "",
-                            r.get("name") or "",
-                            r.get("id") or "",
-                        )
-                    )
+                    # Rank by ontology commitment level (goal > strategy > target > plan)
+                    # and live graph connectivity degree DESC so core company goals beat
+                    # isolated alphabetical artifacts ("first Goal", "F1 tiny fix").
+                    _goal_degrees: dict[str, int] = {}
+                    _cand_gids = [r["id"] for r in _raw_goals if r.get("id")]
+                    if _cand_gids:
+                        try:
+                            _deg_rows = _g_query(
+                                "UNWIND $ids AS nid "
+                                "MATCH (o:Object {id: nid}) "
+                                "OPTIONAL MATCH (o)-[r]-() "
+                                "RETURN o.id, count(r)",
+                                params={"ids": _cand_gids},
+                            ).result_set
+                            for _dr in _deg_rows or ():
+                                if _dr and _dr[0]:
+                                    _goal_degrees[_dr[0]] = int(_dr[1] or 0)
+                        except Exception:
+                            _goal_degrees = {}
+
+                    def _goal_rank_key(r: dict) -> tuple:
+                        rk = (r.get("objectKind") or "").split(":")[-1].lower()
+                        tier = {"goal": 0, "objective": 0, "strategy": 1, "target": 2, "plan": 3}.get(rk, 4)
+                        deg = _goal_degrees.get(r.get("id") or "", 0)
+                        return (tier, -deg, r.get("name") or "", r.get("id") or "")
+
+                    _raw_goals.sort(key=_goal_rank_key)
                     active_goals = [
                         {
                             "id": r.get("id") or "",
