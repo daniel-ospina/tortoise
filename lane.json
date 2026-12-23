@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w1-12949-reconcile-defaults.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/12949-reconcile-null-defaults"
+    },
+    {
+      "kind": "sha",
+      "value": "6781fc83350bb199b16ae239b080402d82c13ebd"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w1-12949-reconcile-defaults"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 1422,
+  "ended_at": 1798038259,
+  "exit_code": 0,
+  "heartbeat_at": 1798038259,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-w1-12949-reconcile-defaults-1798036837-p3897905-d2d51f11",
+  "lease_until": 1798042459,
+  "pid": 3897905,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798036837,
+  "state": "DONE",
+  "tag": "w1-12949-reconcile-defaults",
+  "worktree": "/home/cmux/tortoise/.worktrees/w1-12949-reconcile-defaults"
+}
