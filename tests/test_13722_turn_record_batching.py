@@ -208,6 +208,20 @@ def test_large_content_turns_cap_point_batch_by_text_budget():
         f"{_SESSION}_t{i}" for i in range(20)
     ]
 
+    # Exact 32,000-char boundary (catches 31_999 / 32_001 / >= vs >).
+    for lengths, expected in (((16_000, 16_000), [2]), ((16_000, 16_001), [1, 1])):
+        boundary = _carrier(2)
+        boundary["turns"][0]["content"] = "b" * lengths[0]
+        boundary["turns"][1]["content"] = "b" * lengths[1]
+        b_stmts = rp.replay_plan([boundary], org_id=_ORG, graph_id=_GRAPH)
+        b_points = [s for s in b_stmts
+                    if s.sql.startswith("INSERT INTO public.point")]
+        assert [_row_count(s) for s in b_points] == expected, (
+            lengths, [_row_count(s) for s in b_points])
+        assert [k for s in b_points for k in _node_keys(s)] == [
+            f"{_SESSION}_t0", f"{_SESSION}_t1",
+        ]
+
     # A single oversized turn still emits alone without looping or dropping.
     oversized = _carrier(2)
     oversized["turns"][0]["content"] = "y" * 50_000
