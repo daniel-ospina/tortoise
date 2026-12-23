@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w-16310-entity-created-at.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16310-preserve-entity-created-at"
+    },
+    {
+      "kind": "sha",
+      "value": "e23d21807e216e7f4d10debfaa149f40381dd1fe"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w-16310-entity-created-at"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 566,
+  "ended_at": 1798052868,
+  "exit_code": 0,
+  "heartbeat_at": 1798052868,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-w-16310-entity-created-at-1798052302-p4185163-c7c4dbee",
+  "lease_until": 1798057068,
+  "pid": 4185163,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798052302,
+  "state": "DONE",
+  "tag": "w-16310-entity-created-at",
+  "worktree": "/home/cmux/tortoise/.worktrees/w-16310-entity-created-at"
+}
