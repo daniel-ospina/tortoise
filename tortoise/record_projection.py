@@ -5092,6 +5092,10 @@ def _upsert_statement(
     # change it. Keep the matching inference too. A supplied concept
     # or a revised document genre remains independent.
     def assignment(column: str) -> str:
+        if column == "created_at" and node.table in ("object", "subject", "session"):
+            # First creation time is first-wins on the live fold
+            # (`coalesce(existing, incoming)`); adopt only when a legacy/stub row lacks it.
+            return f"created_at = COALESCE({node.table}.created_at, EXCLUDED.created_at)"
         if node.table == "source":
             if document and column == "document_kind" and isinstance(col_values[column], _SqlExpr):
                 return "document_kind = COALESCE(source.document_kind, EXCLUDED.document_kind)"
