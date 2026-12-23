@@ -67,10 +67,11 @@ def test_background_spawn_sites_run_unbound_and_resolve_full_budget(monkeypatch)
         def mark_handed_off(self) -> None:
             pass
 
-    async def _report(_result) -> None:
-        seen.setdefault(
-            "capture_completion", _snapshot()
-        )
+    async def _report_unarmed(_result) -> None:
+        seen["capture_completion_unarmed"] = _snapshot()
+
+    async def _report_attempt(_result) -> None:
+        seen["capture_completion_attempt"] = _snapshot()
 
     async def _extraction() -> str:
         return "ok"
@@ -111,11 +112,11 @@ def test_background_spawn_sites_run_unbound_and_resolve_full_budget(monkeypatch)
             dream = asyncio.create_task(
                 ha._dream_worker("org-17133", "org-17133"))
             ha._schedule_capture_completion(
-                asyncio.ensure_future(_extraction()), _report, _Slot(),
+                asyncio.ensure_future(_extraction()), _report_unarmed, _Slot(),
                 None, "s-17133", None,
             )
             ha._schedule_capture_completion(
-                asyncio.ensure_future(_extraction()), _report, _Slot(),
+                asyncio.ensure_future(_extraction()), _report_attempt, _Slot(),
                 None, "s-17133", {}, attempt=_Attempt(),
             )
             docs = asyncio.create_task(
@@ -139,8 +140,9 @@ def test_background_spawn_sites_run_unbound_and_resolve_full_budget(monkeypatch)
     asyncio.run(scenario())
 
     assert set(seen) == {
-        "dream", "capture_completion", "index:org-17133",
-        "index:org-17133-idx", "intake_drain", "intake_item",
+        "dream", "capture_completion_unarmed", "capture_completion_attempt",
+        "index:org-17133", "index:org-17133-idx", "intake_drain",
+        "intake_item",
     }
     for site, observed in seen.items():
         assert observed["stages"] is None, f"{site} inherited a request timeline"
