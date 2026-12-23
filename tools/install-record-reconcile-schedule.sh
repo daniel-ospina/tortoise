@@ -125,6 +125,11 @@ ORG="${RECORD_RECONCILE_ORG:-}"
 GRAPH="${RECORD_RECONCILE_GRAPH:-}"
 CACHE_GRAPH="${RECORD_RECONCILE_CACHE_GRAPH:-}"
 RECORD_DSN="${RECORD_RECONCILE_RECORD_DSN:-${TORTOISE_RECORD_DSN:-}}"
+if [ -n "${RECORD_RECONCILE_RECORD_DSN:-}" ]; then
+    DSN_SURFACE="RECORD_RECONCILE_RECORD_DSN"
+else
+    DSN_SURFACE="TORTOISE_RECORD_DSN"
+fi
 INTERVAL="${RECORD_RECONCILE_INTERVAL:-3600}"
 TIMEOUT_MS="${RECORD_RECONCILE_TIMEOUT_MS:-}"
 
@@ -199,55 +204,75 @@ _cron_word() {
     printf "'%s'" "$(printf '%s' "${1//%/\\%}" | sed "s/'/'\\\\''/g")"
 }
 
-# Mask the record DSN inside a rendered/read-back cron line: the line carries
+# Mask the record DSN inside rendered/read-back cron lines: each carries
 # `TORTOISE_RECORD_DSN=...`, and `--status` reads it back from the crontab —
-# the header promises the secret is never printed. Walk the line as shell
-# words so a token inside an operator-controlled quoted value (REPO, HOME,
-# a scope flag, the interpreter or log path) is never mistaken for the
-# assignment, and replace only that value's quoted word so the interpreter
-# after it stays visible.
+# the header promises the secret is never printed. Walk the lines as shell
+# words with a quote state that persists across lines (a legacy value carrying
+# a newline splits its quoted word): a token inside an operator-controlled
+# quoted value is never mistaken for the assignment, only the DSN's quoted
+# word is replaced so the interpreter after it stays visible, and the walk
+# continues across a split value until its quote closes. With a marker
+# argument, prints the marker line and its job's lines only (stopping once
+# the job's quoting is balanced); without one, masks every input line.
 _redact_cron_dsn() {
-    awk '
-        function redact(line,   n, i, c, inq, w, j, sp) {
-            n = length(line); i = 1; inq = 0
+    awk -v marker="${1:-}" '
+        BEGIN { inq = 0; masking = 0; waiting = 0; job = 0 }
+        function mask_line(line,   n, i, c, out, w, sp) {
+            n = length(line); out = ""; i = 1
             while (i <= n) {
                 c = substr(line, i, 1)
-                if (inq) {
+                if (masking == 1) {
                     if (c == "\047") {
                         if (substr(line, i, 4) == "\047\\\047\047") { i += 4; continue }
+                        masking = 0
+                    }
+                    i++
+                    continue
+                }
+                if (inq == 1) {
+                    out = out c
+                    if (c == "\047") {
+                        if (substr(line, i, 4) == "\047\\\047\047") {
+                            out = out substr(line, i + 1, 3)
+                            i += 4
+                            continue
+                        }
                         inq = 0
                     }
                     i++
                     continue
                 }
-                if (c == "\047") { inq = 1; i++; continue }
+                if (c == "\047") { inq = 1; out = out c; i++; continue }
                 if ((i == 1 || substr(line, i - 1, 1) == " ") && substr(line, i, 20) == "TORTOISE_RECORD_DSN=") {
                     w = i + 20
+                    out = out substr(line, i, 20) "\047<REDACTED>\047"
                     if (substr(line, w, 1) == "\047") {
-                        j = w + 1
-                        while (j <= n) {
-                            if (substr(line, j, 1) == "\047") {
-                                if (substr(line, j, 4) == "\047\\\047\047") { j += 4; continue }
-                                break
-                            }
-                            j++
-                        }
-                        if (j > n) j = n
-                    } else {
-                        sp = index(substr(line, w), " ")
-                        j = (sp > 0) ? w + sp - 2 : n
+                        masking = 1
+                        i = w + 1
+                        continue
                     }
-                    return substr(line, 1, w - 1) "\047<REDACTED>\047" substr(line, j + 1)
+                    sp = index(substr(line, w), " ")
+                    i = (sp > 0) ? w + sp - 1 : n + 1
+                    continue
                 }
+                out = out c
                 i++
             }
-            if (index(line, "://") > 0 && index(line, " -m tortoise record-reconcile") > 0) {
-                # A DSN split across lines by a legacy value carrying a newline
-                return "<REDACTED>" substr(line, index(line, " -m tortoise record-reconcile"))
-            }
-            return line
+            return out
         }
-        { print redact($0) }'
+        {
+            if (marker != "") {
+                if (waiting == 1) { waiting = 0; job = 1 }
+                else if (job == 0) {
+                    if ($0 == marker) { print; waiting = 1 }
+                    next
+                }
+            }
+            out = mask_line($0)
+            if (out != "") print out
+            if (marker != "" && masking == 0 && inq == 0) job = 0
+            if (marker == "") { inq = 0; masking = 0 }
+        }'
 }
 
 # ── the login account's home (launchctl acts on gui/<uid>, not $HOME) ──────
@@ -350,12 +375,12 @@ install_preflight() {
     # environment, never in argv.
     local dsn_probe
     if ! dsn_probe="$(
-            cd "$REPO" && _RR_DSN_PROBE="$RECORD_DSN" "$PYTHON_BIN" -c '
+            cd "$REPO" && _RR_DSN_PROBE="$RECORD_DSN" _RR_DSN_SURFACE="$DSN_SURFACE" "$PYTHON_BIN" -c '
 import os, sys
 from tortoise.record_writer import record_dsn
 try:
     raw = os.environ.get("_RR_DSN_PROBE", "")
-    if record_dsn(raw) is None:
+    if record_dsn(raw, surface=os.environ.get("_RR_DSN_SURFACE") or None) is None:
         raise ValueError("the record DSN is blank")
     if raw != raw.strip():
         raise ValueError("the record DSN has leading or trailing whitespace")
@@ -617,33 +642,7 @@ status() {
         Linux)
             if { $CRONTAB_CMD -l 2>/dev/null || true; } | grep -qF "$CRON_MARKER"; then
                 echo "installed  : cron entry present (this IS the job — read it, DSN masked):"
-                # Print the marker line and its schedule line, plus one
-                # continuation line when the schedule line ends inside a quoted
-                # word (a legacy DSN carrying a newline splits it in two).
-                # Quote balance uses `_cron_word`'s `'\''` escaping, so an
-                # apostrophe in a path is not counted as an open quote.
-                { $CRONTAB_CMD -l 2>/dev/null || true; } | awk -v m="$CRON_MARKER" '
-                    function unbalanced(line,   n, i, c, inq) {
-                        n = length(line); i = 1; inq = 0
-                        while (i <= n) {
-                            c = substr(line, i, 1)
-                            if (inq) {
-                                if (c == "\047") {
-                                    if (substr(line, i, 4) == "\047\\\047\047") { i += 4; continue }
-                                    inq = 0
-                                }
-                                i++
-                                continue
-                            }
-                            if (c == "\047") inq = 1
-                            i++
-                        }
-                        return inq
-                    }
-                    $0 == m { print; after = 1; next }
-                    after == 1 { print; after = unbalanced($0) ? 2 : 0; next }
-                    after == 2 { print; after = 0 }
-                ' | _redact_cron_dsn
+                { $CRONTAB_CMD -l 2>/dev/null || true; } | _redact_cron_dsn "$CRON_MARKER"
             else
                 echo "installed  : NOT installed (no $CRON_MARKER in crontab)"
             fi
@@ -698,8 +697,8 @@ while [ "$_i" -lt "${#ARGS[@]}" ]; do
         --graph=*) GRAPH="${_arg#--graph=}" ;;
         --cache-graph) _i=$((_i+1)); [ "$_i" -lt "${#ARGS[@]}" ] || { echo "ERROR: --cache-graph needs a value" >&2; exit 2; }; CACHE_GRAPH="${ARGS[$_i]}" ;;
         --cache-graph=*) CACHE_GRAPH="${_arg#--cache-graph=}" ;;
-        --record-dsn) _i=$((_i+1)); [ "$_i" -lt "${#ARGS[@]}" ] || { echo "ERROR: --record-dsn needs a value" >&2; exit 2; }; RECORD_DSN="${ARGS[$_i]}" ;;
-        --record-dsn=*) RECORD_DSN="${_arg#--record-dsn=}" ;;
+        --record-dsn) _i=$((_i+1)); [ "$_i" -lt "${#ARGS[@]}" ] || { echo "ERROR: --record-dsn needs a value" >&2; exit 2; }; RECORD_DSN="${ARGS[$_i]}"; DSN_SURFACE="--record-dsn" ;;
+        --record-dsn=*) RECORD_DSN="${_arg#--record-dsn=}"; DSN_SURFACE="--record-dsn" ;;
         --interval) _i=$((_i+1)); [ "$_i" -lt "${#ARGS[@]}" ] || { echo "ERROR: --interval needs a value" >&2; exit 2; }; INTERVAL="${ARGS[$_i]}" ;;
         --interval=*) INTERVAL="${_arg#--interval=}" ;;
         --timeout-ms) _i=$((_i+1)); [ "$_i" -lt "${#ARGS[@]}" ] || { echo "ERROR: --timeout-ms needs a value" >&2; exit 2; }; TIMEOUT_MS="${ARGS[$_i]}" ;;

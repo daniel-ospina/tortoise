@@ -287,14 +287,16 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
 
     # A legacy install whose cron line carried a newline-bearing DSN splits
     # across two crontab lines; `--status` must still show the job with the
-    # secret masked on BOTH lines (the first line carries no verb token).
+    # secret masked on BOTH lines (the first line carries no verb token) and
+    # must stop at the job (never print an unrelated following entry).
     sb4 = _sandbox(tmp_path / "legacy", uname="Linux")
     sb4["crontab_store"].write_text(
         f"{MARKER}\n"
         f"0 * * * * cd '{sb4['repo']}' && PATH='/usr/bin:/bin' HOME='{sb4['home']}' "
         f"TORTOISE_RECORD_DSN='{DSN}\n"
         f"' '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
-        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb4['log']}' 2>&1\n",
+        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb4['log']}' 2>&1\n"
+        "# OTHER-JOB 42\n",
         encoding="utf-8",
     )
     st4 = _run(sb4, "--status")
@@ -302,6 +304,39 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert DSN not in st4.stdout and DSN not in st4.stderr, st4.stdout
     assert " -m tortoise record-reconcile " in st4.stdout, st4.stdout
     assert "<REDACTED>" in st4.stdout, st4.stdout
+    assert "OTHER-JOB" not in st4.stdout, st4.stdout
+
+    # A three-line legacy split must not leak its middle fragment.
+    sb5 = _sandbox(tmp_path / "legacy3", uname="Linux")
+    sb5["crontab_store"].write_text(
+        f"{MARKER}\n"
+        f"0 * * * * cd '{sb5['repo']}' && PATH='/usr/bin:/bin' HOME='{sb5['home']}' "
+        "TORTOISE_RECORD_DSN='postgresql://record_user:s3cr3t\n"
+        "MIDDLE-SECRET-PART@db.example/record\n"
+        f"' '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
+        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb5['log']}' 2>&1\n"
+        "# OTHER-JOB 43\n",
+        encoding="utf-8",
+    )
+    st5 = _run(sb5, "--status")
+    assert st5.returncode == 0, (st5.stdout, st5.stderr)
+    assert "s3cr3t" not in st5.stdout and "MIDDLE-SECRET-PART" not in st5.stdout, st5.stdout
+    assert " -m tortoise record-reconcile " in st5.stdout, st5.stdout
+    assert "OTHER-JOB" not in st5.stdout, st5.stdout
+
+    # A valid DSN containing an apostrophe (`'\''`-escaped by `_cron_word`) is
+    # a balanced line: `--status` must not mistake it for a split and print
+    # the next crontab entry.
+    sb6 = _sandbox(tmp_path / "apos-dsn", uname="Linux")
+    apos_dsn = "postgresql://record_user:s3cr3t'pw@db.example/record"
+    sb6["env"]["RECORD_RECONCILE_RECORD_DSN"] = apos_dsn
+    assert _run(sb6).returncode == 0
+    with open(sb6["crontab_store"], "a", encoding="utf-8") as fh:
+        fh.write("0 3 * * * /home/me/OTHER-JOB-APOS.sh >> /home/me/o.log 2>&1\n")
+    st6 = _run(sb6, "--status")
+    assert st6.returncode == 0, (st6.stdout, st6.stderr)
+    assert "s3cr3t" not in st6.stdout and "s3cr3t" not in st6.stderr, st6.stdout
+    assert "OTHER-JOB-APOS" not in st6.stdout, st6.stdout
 
 def test_darwin_reinstall_is_idempotent_and_uninstall_removes_the_plist(tmp_path):
     """A byte-identical re-render skips the reload; ``--uninstall`` bootouts
@@ -514,12 +549,13 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
     (sb4["repo"] / "tortoise" / "record_writer.py").write_text(
         "class RecordWriteError(Exception):\n"
         "    pass\n\n\n"
-        "def record_dsn(raw=None):\n"
+        "def record_dsn(raw=None, *, surface=None):\n"
         '    dsn = "" if raw is None else str(raw).strip()\n'
         "    if not dsn:\n"
         "        return None\n"
         '    if not dsn.startswith(("postgresql://", "postgres://")):\n'
-        "        raise RecordWriteError(\"must start with postgresql:// or postgres://\")\n"
+        "        raise RecordWriteError(\n"
+        '            f"{surface or \'TORTOISE_RECORD_DSN\'} must start with postgresql:// or postgres://")\n'
         '    host = dsn.split("://", 1)[1].split("/", 1)[0].rsplit("@", 1)[-1]\n'
         "    if not host:\n"
         "        raise RecordWriteError(\"names no host\")\n"
@@ -552,6 +588,18 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
         assert not (tmp_path / "bad-dsn" / "agents" / PLIST_NAME).exists()
     sb4["env"]["RECORD_RECONCILE_RECORD_DSN"] = DSN
     assert _install(sb4, tmp_path / "bad-dsn" / "agents").returncode == 0
+
+    # The refusal names the variable the operator actually set, not the
+    # fallback (`record_dsn(surface=...)`).
+    sb4["env"]["RECORD_RECONCILE_RECORD_DSN"] = "not-a-dsn"
+    res5 = _install(sb4, tmp_path / "bad-dsn" / "agents")
+    assert "RECORD_RECONCILE_RECORD_DSN must start with postgresql://" in res5.stderr, (
+        res5.stdout, res5.stderr)
+    assert "TORTOISE_RECORD_DSN" not in res5.stderr, res5.stderr
+    sb4["env"].pop("RECORD_RECONCILE_RECORD_DSN", None)
+    res6 = _run(sb4, "--record-dsn", "not-a-dsn")
+    assert "--record-dsn must start with postgresql://" in res6.stderr, (
+        res6.stdout, res6.stderr)
 
 
 def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):
