@@ -265,6 +265,48 @@ async def test_queued_read_cancellation_closes_sdk_once_and_never_runs_it(monkey
 
 
 @pytest.mark.asyncio
+async def test_cancellation_during_cleanup_still_ends_cancelled(monkeypatch):
+    close_started = threading.Event()
+    release_close = threading.Event()
+
+    class _Sdk:
+        closed = 0
+
+        def close(self):
+            self.closed += 1
+            close_started.set()
+            release_close.wait(3.0)
+
+    sdk = _Sdk()
+
+    async def _sdk_for(*_args, **_kwargs):
+        return sdk
+
+    async def _fails_after_claim(fn, *, op):
+        fn()
+        raise ValueError("boom")
+
+    def _boom(_sdk):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(smr, "_data_sdk_for_route", _sdk_for)
+    monkeypatch.setattr(ha, "_read_offload", _fails_after_claim)
+
+    with read_stages.request_stages(read_stages.begin()):
+        task = asyncio.create_task(smr._run_read({}, _boom, op="sense_making.decisions"))
+        deadline = time.monotonic() + 3.0
+        while not close_started.is_set() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert close_started.is_set(), "cleanup never started"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    release_close.set()
+    assert sdk.closed == 1
+
+
+@pytest.mark.asyncio
 async def test_cancelled_running_read_retrieves_late_failure_class_only(
         monkeypatch, caplog):
     timeline = read_stages.begin()

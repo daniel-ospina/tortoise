@@ -788,7 +788,12 @@ async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> 
     async def _close_before_claim():
         try:
             await asyncio.shield(asyncio.to_thread(_close_unless_claimed))
-        except BaseException:
+        except asyncio.CancelledError:
+            # Best-effort close, then let the cancellation propagate so a
+            # disconnected caller's task still ends cancelled.
+            _close_unless_claimed()
+            raise
+        except Exception:
             _close_unless_claimed()
 
     _mark_read_stage(STAGE_SENSE_QUERY)
