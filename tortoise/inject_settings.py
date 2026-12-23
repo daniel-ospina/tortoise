@@ -55,7 +55,7 @@ SENSITIVITY_PRESETS: dict[str, dict[str, float | int]] = {
 VALID_SENSITIVITIES: tuple[str, ...] = ("quiet", "balanced")
 
 VALID_VISIBILITIES: tuple[str, ...] = ("silent", "marker")
-MARKER_SUPPORTED_HARNESSES: frozenset[str] = frozenset({"claude", "pi"})
+MARKER_SUPPORTED_HARNESSES: frozenset[str] = frozenset({"claude", "pi", "antigravity"})
 
 DEFAULT_MODE = "both"
 DEFAULT_SENSITIVITY = "balanced"

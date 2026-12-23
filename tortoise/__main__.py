@@ -7315,7 +7315,7 @@ def _cmd_volunteer(args) -> int:
 
 
 def _cmd_inject(args) -> int:
-    """`tortoise inject status|on|off|set` — manage local automatic memory injection settings (#15816).
+    """`tortoise inject status|on|off|set|verify` — manage & verify automatic memory injection (#15816).
 
     Decoupled from `tortoise record`: writes only the ``inject`` section of
     ``~/.tortoise/settings.json``.
@@ -7354,7 +7354,228 @@ def _cmd_inject(args) -> int:
             print(f"  repo settings:  {resolved.repo_settings_path} ({status_str})")
         print(f"  user settings:  {resolved.user_settings_path or f'{default_settings_path()} (defaults)'}")
         print("  server ceiling: Organization/Graph policy in Dashboard → Settings → Data sources")
+        print("  verify live:    tortoise inject verify")
         return 0
+
+    if sub == "verify":
+        import time as _time
+        import urllib.error as _uerr
+        import urllib.request as _ureq
+
+        from tortoise import hook_install as _hi
+        from tortoise.capture_install import CAPTURE_SEAM as _CAPTURE_SEAM
+
+        resolved = resolve_inject_settings(harness=harness, cwd=cwd)
+        check_harnesses = [resolved.harness] if resolved.harness else list(_CAPTURE_SEAM.keys())
+        harness_states: dict[str, dict[str, object]] = {}
+        home_dir = Path.home()
+        for h_name in check_harnesses:
+            try:
+                layout = _hi.get_layout(h_name)
+                if layout is None:
+                    root = _hi.artifact_install_scope(h_name, home_dir)
+                    findings = _hi.detect_artifact_install(root, h_name)
+                    installed = not any(
+                        getattr(f, "kind", "").startswith("missing") for f in findings
+                    )
+                else:
+                    root = _hi.default_root(layout, home_dir)
+                    installed = _hi.is_installed(root, h_name)
+                    if not installed and getattr(layout, "workspace_subdir", None) and cwd:
+                        ws_root = _hi.workspace_scope_root(layout, Path(cwd))
+                        if _hi.is_installed(ws_root, h_name):
+                            root = ws_root
+                            installed = True
+                    findings = _hi.detect_install(root, harness=h_name) if installed else []
+                blocking = [
+                    getattr(f, "kind", str(f))
+                    for f in findings
+                    if getattr(f, "blocking", False)
+                ]
+                state = (
+                    "not_installed"
+                    if not installed
+                    else ("drifted" if blocking else "current")
+                )
+                harness_states[h_name] = {
+                    "root": str(root),
+                    "state": state,
+                    "installed": installed,
+                    "contract_version": _hi.contract_version_for(h_name),
+                    **({"findings": blocking} if blocking else {}),
+                }
+            except Exception as _he:
+                harness_states[h_name] = {"state": "error", "installed": False, "error": str(_he)}
+
+        api_key = None
+        api_url = None
+        config_error = None
+        try:
+            _cfg_path, _cfg, api_key, api_url = _resolve_config_path(
+                include_env=False, global_only=True,
+            )
+        except _ConfigError as _ce:
+            config_error = str(_ce)
+
+        target_mode = "hosted" if api_key else "local"
+        base_url = (api_url or "https://api.premiselabs.co").rstrip("/") if api_key else None
+        digest_check: dict[str, object] = {"ok": False}
+        turn_check: dict[str, object] = {"ok": False}
+
+        if api_key and base_url:
+            headers = {
+                "Authorization": f"Bearer {api_key}",
+                "Accept": "application/json",
+                "User-Agent": "tortoise-inject-verify/1",
+            }
+            # 1. Live GET /v1/context?intent=auto (SessionStart digest)
+            t0 = _time.perf_counter()
+            try:
+                req = _ureq.Request(f"{base_url}/v1/context?intent=auto", headers=headers, method="GET")
+                with _ureq.urlopen(req, timeout=8) as resp:
+                    d_data = _json.loads(resp.read().decode("utf-8"))
+                d_ms = round((_time.perf_counter() - t0) * 1000.0, 1)
+                digest_check = {
+                    "ok": True,
+                    "ms": d_ms,
+                    "policy_disabled": bool(d_data.get("policy_disabled")),
+                    "goals": len(d_data.get("active_goals") or []),
+                    "decisions": len(d_data.get("recent_decisions") or []),
+                    "disputes": len(d_data.get("active_disputes") or []),
+                    "refs": len(d_data.get("surfaced_ids") or []),
+                    "chars": len(d_data.get("digest_block") or ""),
+                }
+            except (_uerr.HTTPError, _uerr.URLError, TimeoutError, ValueError, OSError) as _exc:
+                digest_check = {
+                    "ok": False,
+                    "ms": round((_time.perf_counter() - t0) * 1000.0, 1),
+                    "error": str(_exc)[:200],
+                }
+
+            # 2. Live POST /v1/context (per-turn volunteer reflex, read-only probe)
+            t1 = _time.perf_counter()
+            try:
+                payload = _json.dumps({
+                    "window": [{"role": "user", "content": "What are our active goals and recent decisions?"}],
+                    "max_pointers": resolved.max_pointers,
+                    "min_confidence": resolved.min_confidence,
+                    "why": True,
+                    "intent": "auto",
+                }).encode("utf-8")
+                req2 = _ureq.Request(
+                    f"{base_url}/v1/context",
+                    data=payload,
+                    headers={**headers, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with _ureq.urlopen(req2, timeout=8) as resp2:
+                    v_data = _json.loads(resp2.read().decode("utf-8"))
+                v_ms = round((_time.perf_counter() - t1) * 1000.0, 1)
+                degraded = v_data.get("degraded_reason")
+                turn_check = {
+                    "ok": degraded is None,
+                    "ms": v_ms,
+                    "degraded_reason": degraded,
+                    "policy_disabled": bool(v_data.get("policy_disabled")),
+                    "pointers": len(v_data.get("pointers") or []),
+                    "chars": len(v_data.get("block") or ""),
+                }
+            except (_uerr.HTTPError, _uerr.URLError, TimeoutError, ValueError, OSError) as _exc:
+                turn_check = {
+                    "ok": False,
+                    "ms": round((_time.perf_counter() - t1) * 1000.0, 1),
+                    "error": str(_exc)[:200],
+                }
+        else:
+            # Local embedded mode probe
+            try:
+                from tortoise.sdk import TortoiseSDK as _LocalSDK
+                sdk = _LocalSDK(getattr(args, "db", None))
+                try:
+                    t0 = _time.perf_counter()
+                    d_data = sdk._session_context()
+                    digest_check = {
+                        "ok": True,
+                        "ms": round((_time.perf_counter() - t0) * 1000.0, 1),
+                        "goals": len(d_data.get("active_goals") or []),
+                        "decisions": len(d_data.get("recent_decisions") or []),
+                        "disputes": len(d_data.get("active_disputes") or []),
+                        "refs": len(d_data.get("surfaced_ids") or []),
+                        "chars": len(d_data.get("digest_block") or ""),
+                    }
+                    t1 = _time.perf_counter()
+                    v_data = sdk._volunteer_context(
+                        [{"role": "user", "content": "What are our active goals and recent decisions?"}],
+                        max_pointers=resolved.max_pointers,
+                        min_confidence=resolved.min_confidence,
+                        why=True,
+                    )
+                    degraded = v_data.get("degraded_reason")
+                    turn_check = {
+                        "ok": degraded is None,
+                        "ms": round((_time.perf_counter() - t1) * 1000.0, 1),
+                        "degraded_reason": degraded,
+                        "pointers": len(v_data.get("pointers") or []),
+                        "chars": len(v_data.get("block") or ""),
+                    }
+                finally:
+                    sdk.close()
+            except Exception as _exc:
+                digest_check = {"ok": False, "error": str(_exc)[:200]}
+                turn_check = {"ok": False, "error": str(_exc)[:200]}
+
+        hook_ok = (
+            bool(harness_states.get(resolved.harness, {}).get("installed"))
+            if resolved.harness
+            else any(bool(v.get("installed")) for v in harness_states.values())
+        )
+        overall_ok = (
+            config_error is None
+            and bool(digest_check.get("ok"))
+            and bool(turn_check.get("ok"))
+            and (hook_ok or resolved.mode == "off")
+        )
+        report = {
+            "ok": overall_ok,
+            "target": target_mode,
+            "api_url": base_url,
+            "config_error": config_error,
+            "settings": resolved.to_dict(),
+            "harnesses": harness_states,
+            "session_digest": digest_check,
+            "per_turn_recall": turn_check,
+        }
+        if getattr(args, "json", False):
+            print(_json.dumps(report, indent=2))
+            return 0 if overall_ok else 1
+
+        print(f"Tortoise memory injection verify ({target_mode}{f' — {base_url}' if base_url else ''})")
+        print(f"  mode:           {resolved.mode} (sensitivity={resolved.sensitivity}, visibility={resolved.visibility_note})")
+        if resolved.disabled_by_env:
+            print(f"  kill switch:    ACTIVE via {resolved.disabled_by_env}")
+        if config_error:
+            print(f"  credentials:    FAIL ({config_error})")
+        installed_names = [h for h, st in harness_states.items() if st.get("installed")]
+        print(f"  hooks:          {'OK (' + ', '.join(installed_names) + ')' if installed_names else 'NONE installed (run `tortoise install <harness>`)'}")
+        d_status = "OK" if digest_check.get("ok") else "FAIL"
+        if digest_check.get("policy_disabled"):
+            d_detail = "disabled by server policy ceiling"
+        elif digest_check.get("ok"):
+            d_detail = f"{digest_check.get('ms')}ms | {digest_check.get('goals')} goals, {digest_check.get('decisions')} decisions, {digest_check.get('disputes')} disputes"
+        else:
+            d_detail = str(digest_check.get("error") or "unavailable")
+        print(f"  session-start:  {d_status} ({d_detail})")
+        v_status = "OK" if turn_check.get("ok") else "FAIL"
+        if turn_check.get("policy_disabled"):
+            v_detail = "disabled by server policy ceiling"
+        elif turn_check.get("ok"):
+            v_detail = f"{turn_check.get('ms')}ms | {turn_check.get('pointers')} pointers, degraded=none"
+        else:
+            v_detail = f"{turn_check.get('ms', '?')}ms | degraded={turn_check.get('degraded_reason') or turn_check.get('error')}"
+        print(f"  per-turn push:  {v_status} ({v_detail})")
+        if resolved.visibility == "silent":
+            print("  tip:            run `tortoise inject set --visibility marker` to show inline memory badges where supported")
+        return 0 if overall_ok else 1
 
     if sub == "on":
         mode = getattr(args, "mode", None) or "both"
@@ -7417,7 +7638,7 @@ def _cmd_inject(args) -> int:
         )
         return 0
 
-    print("Usage: tortoise inject {status|on|off|set}", file=_sys.stderr)
+    print("Usage: tortoise inject {status|on|off|set|verify}", file=_sys.stderr)
     return 1
 
 
@@ -7557,7 +7778,7 @@ def _cmd_install_antigravity(args) -> int:
             # an InstallResult, not a traceback raised here at the call site.
             result = remove_capture(
                 harness, root=Path(workspace),
-                dry_run=dry_run, scope=h_scope)
+                dry_run=dry_run, scope=h_scope, include_inject=True)
             for action in result.actions:
                 print(action)
             if not result.ok:
@@ -7720,6 +7941,12 @@ def _cmd_install_antigravity(args) -> int:
         )
         stop_cmd = "tortoise record off --harness antigravity"
     print(scope_note)
+    print(
+        "Automatic memory injection (`SessionStart` digest + `PreInvocation` "
+        "per-turn recall) is wired and enabled by default (#15816). Run "
+        "`tortoise inject verify --harness antigravity` to test live recall, "
+        "`tortoise inject set --visibility marker` to show inline memory badges, "
+        "or `tortoise inject off --harness antigravity` to mute it.")
     print(
         "Capture is opt-in on this machine: without "
         f"{CAPTURE_OPT_IN_ENV}=1 in the shell that launches Antigravity the "
@@ -21877,6 +22104,14 @@ def main(argv: list[str] | None = None) -> int:
                          help="Project directory for effective status output")
     inj_set.add_argument("--json", action="store_true",
                          help="Emit machine-readable JSON")
+    inj_verify = inj_sp.add_parser(
+        "verify", help="Verify installed hooks and live /v1/context memory injection health")
+    inj_verify.add_argument("--harness", default=None,
+                            help="Verify a specific harness (e.g. claude, codex, antigravity)")
+    inj_verify.add_argument("--dir", default=None,
+                            help="Project directory to inspect for .tortoise-settings.json")
+    inj_verify.add_argument("--json", action="store_true",
+                            help="Emit machine-readable JSON")
     # tortoise list-sources
     ls = sp.add_parser("list-sources", help="List all Sources with point counts")  # noqa: F841
     # tortoise decide --input <json|yaml>

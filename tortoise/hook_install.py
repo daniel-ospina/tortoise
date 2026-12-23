@@ -1020,7 +1020,17 @@ def _antigravity_layout() -> HarnessLayout:
                 "tortoise-session-start.sh", "SessionStart", None,
                 "hooks/tortoise-session-start.sh",
                 source_subdir="antigravity-hooks", source_name="session-start.sh",
-                capability="capture",
+                capability="both",
+            ),
+            # #15820: per-turn automatic memory injection on Antigravity
+            # PreInvocation (strictly gated on invocationNum == 0 inside the
+            # hook so mid-turn tool loops incur zero graph calls).
+            HookScriptSpec(
+                "volunteer-turn.sh", "PreInvocation", None,
+                "hooks/volunteer-turn.sh",
+                source_subdir="antigravity-hooks", source_name="volunteer-turn.sh",
+                capability="inject",
+                optional_on_upgrade=True,
             ),
         ),
     )

@@ -52,6 +52,7 @@ from tortoise.sdk import _INGEST_NO_EXTRACTOR_WARNING
 from tortoise.sdk import (  # noqa: F401  (b13-last-door restore dependencies)
     INGEST_GRANULARITIES, INGEST_PROMOTION_POLICIES, _first_non_draft_status,
 )
+from tortoise import ep_visibility as _ep
 from tortoise import monitoring
 # #9494: the loaded-module snapshot — used by `_safe` so a symbol failure on a
 # STALE process is answered with the measurement instead of a symbol name.
@@ -592,6 +593,7 @@ def _hold_mcp_dispatch_after_request(task, *, surface: str | None = None,
             outcome = _mcp_auth.abandoned_task_outcome(
                 t, result_is_failure=lambda r: _mcp_result_is_failure(
                     r, safe_failures))
+            error_class = _mcp_auth.abandoned_task_error_class(t)
             meta = _mcp_auth.wait_bound_outcome_meta(t)
             surface_name = (meta.get("surface")
                             or monitoring.WAIT_BOUND_SURFACE_MCP)
@@ -605,16 +607,20 @@ def _hold_mcp_dispatch_after_request(task, *, surface: str | None = None,
                     surface_name, outcome, tool=tool or route)
             except Exception:
                 _log.warning("mcp wait-bound outcome count failed", exc_info=True)
+            error_suffix = (f" error_class={error_class}"
+                            if error_class is not None else "")
             with contextlib.suppress(Exception):
                 _log.info(
                     "wait-bound abandoned dispatch outcome: surface=%s "
                     "outcome=%s tool=%s route=%s org_id=%s "
-                    "idempotency_fingerprint=%s",
-                    surface_name, outcome, tool, route, org, fp)
+                    "idempotency_fingerprint=%s%s",
+                    surface_name, outcome, tool, route, org, fp,
+                    error_suffix)
             try:
                 _emit_mcp_wait_bound_outcome_off_loop(
                     org, tool, outcome, idempotency_fingerprint=fp,
-                    route_path=route, method=meth)
+                    route_path=route, method=meth,
+                    error_class=error_class)
             except Exception:
                 _log.debug("mcp wait-bound outcome telemetry emit failed",
                            exc_info=True)
@@ -716,7 +722,8 @@ def _emit_mcp_wait_bound_outcome_off_loop(org_id: str, tool_name: str,
                                           outcome: str, *,
                                           idempotency_fingerprint: str = "",
                                           route_path: str = "/mcp",
-                                          method: str = "POST") -> None:
+                                          method: str = "POST",
+                                          error_class: str | None = None) -> None:
     """Schedule the shared abandoned-outcome writer OFF the event loop (#13173).
 
     Mirrors ``_emit_mcp_wait_bound_breach_off_loop``: the lazy import of
@@ -732,7 +739,7 @@ def _emit_mcp_wait_bound_outcome_off_loop(org_id: str, tool_name: str,
             from tortoise import hosted_api as _ha
             _ha._emit_wait_bound_outcome(
                 org_id, safe_route, method or "POST", outcome,
-                tool_name=safe_name or None,
+                tool_name=safe_name or None, error_class=error_class,
                 idempotency_fingerprint=idempotency_fingerprint)
         except Exception:
             _log.debug("mcp wait-bound outcome telemetry emit failed",
@@ -2169,6 +2176,8 @@ async def _await_under_mcp_wait_bound(name: str, arguments, *, version,
     from tortoise.read_stages import stage_view as _read_stage_view
     from tortoise.read_stages import stage_wire_view as _read_stage_wire_view
     stages_view = _read_stage_view()
+    if stages_view is not None and not stages_view.get("error_class"):
+        stages_view["error_class"] = "TimeoutError"
     wire_stages = _read_stage_wire_view()
     # #3834 F-2 / #9762: RE-READ the flag here, not only at entry. The entry
     # short-circuit only sees a refusal that already happened; a transport that
@@ -4464,7 +4473,7 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
         return _gated_body(*args, **kwargs)
 
     def _gated_body(*args, **kwargs):
-        _op_name = getattr(fn, "__name__", "write")
+        _op_name = _prepare_gated_operator_kwargs(fn, kwargs)
         try:
             from tortoise.supabase_control import org_row_read_memo
             _memo_cm = org_row_read_memo()
@@ -4528,16 +4537,21 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
             # here matches the write-op metering below (`if org_id:`) and the
             # writer's own exemption contract.
             _offload = _mcp_post_write_offload_active(org_id) if org_id else False
+            write = fn
+            if _ep.get_ep_write_hook() is not None and _op_name in _GOVERNED_MCP_WRITE_OPS:
+                def write(*a, **kw):
+                    return _governed_mcp_write(fn, _op_name, a, kw)
+
             _write_t0 = _time.perf_counter()
             if org_id:
                 try:
                     if _offload:
                         with _embed_metering.defer_sync_flush(), \
                                 _spend_on_meted_raise_13829(org_id, _truth_carried):
-                            result = fn(*args, **kwargs)
+                            result = write(*args, **kwargs)
                     else:
                         with _spend_on_meted_raise_13829(org_id, _truth_carried):
-                            result = fn(*args, **kwargs)
+                            result = write(*args, **kwargs)
                 except BaseException:
                     monitoring.record_write_stage(
                         "write", _time.perf_counter() - _write_t0,
@@ -4545,7 +4559,7 @@ def _quota_gated(fn, resource: str = "points", abuse_weight=None,
                     raise
             else:
                 try:
-                    result = fn(*args, **kwargs)
+                    result = write(*args, **kwargs)
                 except BaseException:
                     monitoring.record_write_stage(
                         "write", _time.perf_counter() - _write_t0,
@@ -4882,6 +4896,101 @@ def _is_hosted_mcp() -> bool:
             and _current_org_id.get() not in (None, "", SELFHOST_ORG_ID))
 
 
+_GOVERNED_MCP_ENTITY_OPS = frozenset({
+    "create_entity", "_create_point", "_diary_write",
+    "_create_subject", "_create_object", "_create_event", "_create_document",
+})
+_GOVERNED_MCP_WRITE_OPS = _GOVERNED_MCP_ENTITY_OPS | frozenset({
+    "ingest_knowledge", "write_question", "record_decision",
+})
+
+
+def _mcp_write_refusal(exc):
+    if isinstance(exc, _ep.EPWriteQuarantinedError):
+        return _SafeError(exc.as_dict())
+    return _SafeError({"error": "Write denied by policy.", "status": 403})
+
+
+def _governed_mcp_write(fn, operation, args, kwargs):
+    """Run inside the authenticated, quota-checked write worker.
+
+    The session and checkpoint writers report individual IDs at persistence.
+    Decision receipts contain both new IDs and references to existing items.
+    Only report newly written items.
+    """
+    if operation == "ingest_knowledge":
+        # Authorize the reference and persisted metadata before fetching or
+        # decoding. The SDK checks the actual document and reports new points
+        # at creation. Receipt IDs also include existing points and must never
+        # be used for scoping.
+        reference = kwargs.get("url") or kwargs.get("content_base64")
+        if kwargs.get("filename") and kwargs.get("text"):
+            # Inline tables are condensed to a brief before document ingestion.
+            reference = kwargs["text"]
+        if reference:
+            meta = {
+                k: kwargs[k]
+                for k in ("title", "source_url", "doc_id", "source_kind", "document_kind", "date", "domain", "topics", "summary")
+                if kwargs.get(k) not in (None, "", [])
+            }
+            pre_text = (
+                f"{reference}\n{json.dumps(meta, ensure_ascii=False, sort_keys=True, default=str)}"
+                if meta else reference
+            )
+            _ep.check_ep_write(pre_text)
+        return fn(*args, **kwargs)
+    elif operation == "mine_conversation":
+        meta = {}
+        if len(args) >= 2 and args[1] not in (None, ""):
+            meta["source_id"] = args[1]
+        for k, v in kwargs.items():
+            if k != "on_point_written" and v is not None and v != "" and v != [] and v != {}:
+                meta[k] = v
+        content = (
+            f"{args[0]}\n{json.dumps(meta, ensure_ascii=False, sort_keys=True, default=str)}"
+            if meta else args[0]
+        )
+    elif operation == "record_decision" and len(args) >= 4 and args[3]:
+        content = args[3]
+    else:
+        content = json.dumps({"args": args, **kwargs}, ensure_ascii=False, sort_keys=True, default=str)
+
+    target = _ep.check_ep_write(content)
+
+    reported: set[str] = set()
+
+    def report_point(item_id):
+        if item_id in reported:
+            return
+        reported.add(item_id)
+        _ep.notify_ep_write("item_written", item_id=item_id, content=content,
+                            target_scope_id=target)
+
+    if operation == "mine_conversation":
+        # The transcript receipt contains a count, not the extracted point IDs.
+        kwargs["on_point_written"] = report_point
+    if operation in ("write_question", "record_decision") or operation in _GOVERNED_MCP_ENTITY_OPS:
+        token = _ep._QUESTION_EVIDENCE_WRITER.set(report_point)
+        try:
+            receipt = fn(*args, **kwargs)
+        finally:
+            _ep._QUESTION_EVIDENCE_WRITER.reset(token)
+    else:
+        receipt = fn(*args, **kwargs)
+    if (
+        operation != "mine_conversation"
+        and operation not in _GOVERNED_MCP_ENTITY_OPS
+        and isinstance(receipt, dict)
+        and not isinstance(receipt, _SafeError)
+    ):
+        ids = [receipt.get(key) for key in ("id", "decision_id", "event_id")]
+        for key in ("point_ids", "event_ids"):
+            ids.extend(receipt.get(key) or [])
+        for item_id in dict.fromkeys(i for i in ids if isinstance(i, str) and i):
+            report_point(item_id)
+    return receipt
+
+
 def _safe(fn, *args, **kwargs):
     """Call fn; return an _SafeError on exception instead of raising.
 
@@ -4923,6 +5032,8 @@ def _safe(fn, *args, **kwargs):
     try:
         result = fn(*args, **kwargs)
         return result
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _mcp_write_refusal(exc)
     except _QueryOmitted:
         # #16154: a private omission from an already-refused exchange is not an
         # SDK failure — never record an error/fault for it.
@@ -11493,7 +11604,12 @@ def tortoise_mine_conversations(transcript: str | None = None,
         return _SafeError({
             "error": "mine setup failed - the miner could not be initialised; "
                      "the cause is in the server log"})
-    return _safe(mine_conversation, transcript, source_id, api,
+    if _ep.get_ep_write_hook() is not None:
+        def mine(*args, **kwargs):
+            return _governed_mcp_write(mine_conversation, "mine_conversation", args, kwargs)
+    else:
+        mine = mine_conversation
+    return _safe(mine, transcript, source_id, api,
                  extract_entities=extract_entities,
                  content_dedup=content_dedup,
                  session_date=session_date,
@@ -13017,6 +13133,8 @@ def tortoise_session_capture(conversation: list[dict],
             raise
         finally:
             slot.release()
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _mcp_write_refusal(exc)
     except _HTTPException as e:
         # ⛔ #16026 — THE SPLIT IS THE FIX. A `HTTPException` is a refusal WE
         # raised, so its status and detail are ours, and only its 402 is a quota
@@ -14993,12 +15111,43 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
                 target_ids = parsed[0]
             else:
                 to_id = parsed[0]
-    return _REGISTERED_LINK_ENTITIES(
-        relation, from_id, to_id, target_ids=target_ids, operator=operator,
-        direction=direction, semantics=semantics, confidence=confidence,
-        weight=weight, label=label, batch_id=batch_id,
-        entity_label=entity_label, source_kind=source_kind,
-        promote_source=promote_source, idempotency_key=idempotency_key)
+    _dir_tok = _LINK_ENTITIES_RAW_DIRECTION.set(direction)
+    try:
+        return _REGISTERED_LINK_ENTITIES(
+            relation, from_id, to_id, target_ids=target_ids, operator=operator,
+            direction=direction, semantics=semantics, confidence=confidence,
+            weight=weight, label=label, batch_id=batch_id,
+            entity_label=entity_label, source_kind=source_kind,
+            promote_source=promote_source, idempotency_key=idempotency_key)
+    finally:
+        _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
+
+
+_LINK_ENTITIES_RAW_DIRECTION_UNSET = object()
+_LINK_ENTITIES_RAW_DIRECTION: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "_link_entities_raw_direction", default=_LINK_ENTITIES_RAW_DIRECTION_UNSET,
+)
+
+
+def _prepare_gated_operator_kwargs(fn: Any, kwargs: dict[str, Any]) -> str:
+    """Restore raw caller ``direction`` before ``_create_operator`` runs.
+
+    The frozen registered ``tortoise_link_entities`` operator arm passes
+    ``direction=direction or "bidirectional"``, collapsing omitted ``None`` and
+    explicit ``""`` onto ``"bidirectional"``. When the post-registration wrapper
+    or FastMCP wire dispatch recorded the raw caller ``direction``, restore
+    ``_UNSET_DIRECTION`` (for ``None``) or the exact explicit value so
+    ``_create_operator`` enforces explicit direction constraints on ``serves``
+    without modifying the frozen registered handler.
+    """
+    op_name = getattr(fn, "__name__", "write")
+    if op_name == "_create_operator" and "direction" in kwargs:
+        raw_dir = _LINK_ENTITIES_RAW_DIRECTION.get()
+        if raw_dir is not _LINK_ENTITIES_RAW_DIRECTION_UNSET:
+            from tortoise.sdk import _UNSET_DIRECTION
+
+            kwargs["direction"] = _UNSET_DIRECTION if raw_dir is None else raw_dir
+    return op_name
 
 # #9494: baseline the WHOLE startup graph at startup, and hash it (`deep=True`,
 # ~36 ms for this repo's 6 MB startup graph — invisible at boot). `monitoring`
@@ -15874,10 +16023,11 @@ async def _dispatch_with_ui_enrichment(
         _switch_graph_ep_visibility,
         bind_request_ep_visibility,
         get_ep_visibility_resolver,
+        get_ep_write_hook,
     )
 
     _vis_cm: contextlib.AbstractContextManager = contextlib.nullcontext()
-    if get_ep_visibility_resolver() is not None:
+    if get_ep_visibility_resolver() is not None or get_ep_write_hook() is not None:
         from tortoise import monitoring as _mon
         from tortoise.sdk import _current_actor_user_id
 
@@ -15931,9 +16081,20 @@ async def _dispatch_with_ui_enrichment_inner(
 ):
     from tortoise.mcp_auth import org_sdk_memo
 
-    with org_sdk_memo():
-        res = await _original_call_tool(
-            name, arguments, version=version, run_middleware=True)
+    _dir_tok = (
+        _LINK_ENTITIES_RAW_DIRECTION.set(
+            arguments.get("direction") if isinstance(arguments, dict) else None
+        )
+        if name == "tortoise_link_entities"
+        else None
+    )
+    try:
+        with org_sdk_memo():
+            res = await _original_call_tool(
+                name, arguments, version=version, run_middleware=True)
+    finally:
+        if _dir_tok is not None:
+            _LINK_ENTITIES_RAW_DIRECTION.reset(_dir_tok)
     if name not in _UI_ENRICHED_TOOLS:
         return res
     if not isinstance(res, ToolResult) or type(res).__name__ == "InputRequiredToolResult":

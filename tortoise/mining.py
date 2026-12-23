@@ -19,6 +19,8 @@ from __future__ import annotations  # noqa: I001
 
 import logging
 import re
+import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from typing import Any
@@ -51,6 +53,22 @@ from .entity_resolver import normalize_entity_name as _matching_key
 
 
 logger = logging.getLogger(__name__)
+_MINED_EVENT_LOCK = threading.Lock()
+
+
+def _event_recorded_ids(log) -> set[str]:
+    """Collect EventRecorded event IDs from an event log (nested or flat)."""
+    ids: set[str] = set()
+    if log is None or not hasattr(log, "read_all"):
+        return ids
+    for rec in log.read_all():
+        if rec.get("type") == "EventRecorded":
+            ev_obj = rec.get("event") if isinstance(rec.get("event"), dict) else {}
+            for key in ("eventId", "id"):
+                val = ev_obj.get(key) or rec.get(key)
+                if isinstance(val, str) and val:
+                    ids.add(val)
+    return ids
 
 
 # ── Phase-4 EP-safe batch commit (#785, epic 2026-08-09-insight-mining-p2p4) ──
@@ -250,6 +268,7 @@ class ConversationMiner:
         dedup_threshold: float = 0.84,
         session_date: str | None = None,
         sdk=None,
+        on_point_written: Callable[[str], None] | None = None,
     ) -> dict:
         """Run extraction pipeline on a conversation transcript.
 
@@ -290,24 +309,108 @@ class ConversationMiner:
         batch_id = batch_id or ulid()
 
         # 1. Run extractor: Points + IMPL/NAND operators
-        extractor = self._make_extractor()
-        extractor.run(transcript, source_id, api)
+        log = getattr(api, "log", None)
+        log_durable = log is not None and bool(getattr(log, "durable", True))
+        proj = getattr(api, "projection", None)
+        applied_point_ids: list[str] = []
+        applied_event_ids: set[str] = set()
+        _obs_token = None
+        if on_point_written is not None:
+            # A durable log can contain earlier extractions of this source.
+            # Scope the read-back to the points this call actually writes.
+            api.current_run = ulid()
+            if not log_durable:
+                from tortoise import live_write as _live_write
 
-        # 2. Collect what was just produced by reading back from the log
-        points, operators = self._collect_recent(api, source_id)
+                def _observe_scratch_fold(ev: dict) -> None:
+                    if isinstance(ev, dict):
+                        et = ev.get("type")
+                        if et == "PointAdded":
+                            pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
+                            pid = pt.get("id") or ev.get("id")
+                            if isinstance(pid, str) and pid and pid not in applied_point_ids:
+                                applied_point_ids.append(pid)
+                        elif et == "EventRecorded":
+                            ev_obj = ev.get("event") if isinstance(ev.get("event"), dict) else {}
+                            eid = ev_obj.get("eventId") or ev_obj.get("id") or ev.get("eventId") or ev.get("id")
+                            if isinstance(eid, str) and eid:
+                                applied_event_ids.add(eid)
 
-        # 3. Derive session-level EventRecorded events
-        events = self._derive_events(
-            transcript, source_id, points, operators,
-            participants=participants,
-            started_at=started_at,
-        )
+                _obs_token = _live_write._CACHE_FOLD_OBSERVER.set(_observe_scratch_fold)
+        try:
+            extractor = self._make_extractor()
+            try:
+                extractor.run(transcript, source_id, api)
+            finally:
+                if on_point_written is not None:
+                    if log_durable:
+                        committed_points, _ = self._collect_recent(api, source_id)
+                        for point in committed_points:
+                            if point.get("id"):
+                                on_point_written(point["id"])
+                    else:
+                        for pid in applied_point_ids:
+                            on_point_written(pid)
 
-        # 4. Emit events via API log + projection
-        event_ids = []
-        for ev in events:
-            event_ids.append(ev["eventId"])
-            self._emit_event(api, ev)
+            # 2. Collect what was just produced by reading back from the log
+            points, operators = self._collect_recent(api, source_id)
+
+            # 3. Derive session-level EventRecorded events
+            events = self._derive_events(
+                transcript, source_id, points, operators,
+                participants=participants,
+                started_at=started_at,
+            )
+
+            # 4. Emit events via API log + projection. Serialize the existence
+            # check + emit so concurrent miners never both report the same event
+            # as newly created, and recognize both nested (`event.eventId`/`id`)
+            # and flat canonical `EventRecorded` log entries.
+            event_ids = []
+            new_event_ids: list[str] = []
+            if on_point_written is not None and events:
+                candidate_ids = [ev["eventId"] for ev in events if ev.get("eventId")]
+                try:
+                    with _MINED_EVENT_LOCK:
+                        existing_event_ids = _event_recorded_ids(log) if log_durable else set()
+                        if candidate_ids and proj is not None:
+                            res = proj.g.query(
+                                "MATCH (e:Event) WHERE e.eventId IN $ids RETURN e.eventId",
+                                params={"ids": candidate_ids},
+                            )
+                            for row in res.result_set:
+                                if row and isinstance(row[0], str):
+                                    existing_event_ids.add(row[0])
+                        for ev in events:
+                            eid = ev["eventId"]
+                            event_ids.append(eid)
+                            try:
+                                self._emit_event(api, ev)
+                            except Exception:
+                                persisted = (
+                                    (log_durable and eid in _event_recorded_ids(log))
+                                    or (not log_durable and eid in applied_event_ids)
+                                )
+                                if persisted and eid not in existing_event_ids:
+                                    existing_event_ids.add(eid)
+                                    new_event_ids.append(eid)
+                                raise
+                            persisted = log_durable or (eid in applied_event_ids)
+                            if persisted and eid not in existing_event_ids:
+                                existing_event_ids.add(eid)
+                                new_event_ids.append(eid)
+                finally:
+                    for eid in new_event_ids:
+                        on_point_written(eid)
+            else:
+                for ev in events:
+                    event_ids.append(ev["eventId"])
+                    self._emit_event(api, ev)
+        finally:
+            if _obs_token is not None:
+                from tortoise import live_write as _live_write
+
+                _live_write._CACHE_FOLD_OBSERVER.reset(_obs_token)
 
         # 5. Phase-2 entity extraction + Object reification (W-1, DE2E-1)
         entities: list[dict] = []
@@ -1106,6 +1209,7 @@ def mine_conversation(
     dedup_threshold: float | None = None,
     session_date: str | None = None,
     sdk=None,
+    on_point_written: Callable[[str], None] | None = None,
 ) -> dict:
     """Convenience: mine a conversation transcript → Events + Points + Objects.
 
@@ -1134,6 +1238,7 @@ def mine_conversation(
                       content_dedup=content_dedup,
                       dedup_threshold=dedup_threshold,
                       session_date=session_date,
+                      on_point_written=on_point_written,
                       sdk=sdk)
 
 
@@ -1252,7 +1357,7 @@ def mine_corpus_with_sdk(
     from .session_indexer import _FM_RE
     proj = sdk._get_proj()
     errors: list[dict] = []
-    files: list[Path] = []
+    files: list[tuple[Path, str]] = []
     scanned: list[str] = []  # every *.md found by the walk (sessions count)
     pre_indexed: set[str] = set()
     _frontmatter_of: dict[str, dict] = {}
@@ -1281,6 +1386,10 @@ def mine_corpus_with_sdk(
                 parsed = _yaml.safe_load(m.group(1))
                 if isinstance(parsed, dict):
                     frontmatter = parsed
+                    for _k in ("format", "version", "title",
+                               "sessionId", "session_id", "agent"):
+                        if _k in frontmatter and frontmatter[_k] is not None:
+                            frontmatter[_k] = str(frontmatter[_k])
             except Exception:
                 pass
         _frontmatter_of[rel] = frontmatter
@@ -1311,11 +1420,43 @@ def mine_corpus_with_sdk(
         if (rows and rows[0] and rows[0][0] == file_hash
                 and rows[0][1] == file_hash):
             pre_indexed.add(rel)
-        files.append(fp)
+        files.append((fp, text))
+
+    from . import ep_visibility as _ep
+
+    file_scopes: dict[str, tuple[str, str | None]] = {}
+    if _ep.get_ep_write_hook() is not None:
+        for fp, text in files:
+            rel = str(fp)
+            if rel in pre_indexed:
+                continue
+            frontmatter = _frontmatter_of.get(rel, {})
+            session_id = frontmatter.get("sessionId") or frontmatter.get("session_id") \
+                or f"file_{fp.stem}"
+            if _primary_sessions.get(session_id, rel) != rel:
+                continue
+            file_scopes[rel] = (text, _ep.check_ep_write(text))
+
+    _ingest_kwargs: dict[str, Any] = {}
+    if _ep.get_ep_write_hook() is not None:
+        _ingest_kwargs["_prefetched_texts"] = {
+            rel: text for rel, (text, _) in file_scopes.items()
+        }
+
+        def _notify_committed_session(rel_path: str, event_id: str) -> None:
+            if rel_path not in file_scopes:
+                return
+            _ftext, _fscope = file_scopes[rel_path]
+            _ep.notify_ep_write(
+                "item_written", item_id=event_id, content=_ftext,
+                target_scope_id=_fscope,
+            )
+
+        _ingest_kwargs["_on_session_committed"] = _notify_committed_session
 
     ingest = sdk._ingest_corpus(
         directory, eventKind="AgentSession", extract_metadata=False,
-        progress_file=progress_file,
+        progress_file=progress_file, **_ingest_kwargs,
     )
 
     # ── Event-log routing (DE2E-review): mine through the SDK's own event
@@ -1341,15 +1482,11 @@ def mine_corpus_with_sdk(
 
     miner = ConversationMiner(model)
     entities = objects = dedup_hits = drafts = 0
-    for fp in files:
+    for fp, prefetched_text in files:
         rel = str(fp)
         if rel in pre_indexed:
             continue  # unchanged re-run — ingest reported it as skipped
-        try:
-            text = fp.read_text(encoding="utf-8")
-        except Exception as e:
-            errors.append({"file": rel, "error": str(e), "retryable": False})
-            continue
+        text = file_scopes[rel][0] if rel in file_scopes else prefetched_text
         frontmatter = _frontmatter_of.get(rel, {})
         session_id = frontmatter.get("sessionId") or frontmatter.get("session_id") \
             or f"file_{fp.stem}"
@@ -1370,12 +1507,33 @@ def mine_corpus_with_sdk(
                 session_date = fm.get("date") or fm.get("startedAt")
             except Exception:
                 session_date = None
+            _on_written = None
+            if rel in file_scopes:
+                _ftext, _fscope = file_scopes[rel]
+                _seen_file_items: set[str] = set()
+
+                def _on_written(
+                    item_id: str,
+                    *,
+                    _t: str = _ftext,
+                    _s: str | None = _fscope,
+                    _seen: set[str] = _seen_file_items,
+                ) -> None:
+                    if not item_id or item_id in _seen:
+                        return
+                    _seen.add(item_id)
+                    _ep.notify_ep_write(
+                        "item_written", item_id=item_id, content=_t,
+                        target_scope_id=_s,
+                    )
+
             res = miner.mine(text, f"session_{session_id}", api,
                              extract_entities=extract_entities,
                              participants=ConversationMiner._extract_participants(text),
                              content_dedup=content_dedup,
                              dedup_threshold=dedup_threshold,
                              session_date=session_date,
+                             on_point_written=_on_written,
                              sdk=sdk)
             entities += res["entities"]
             objects += res["objects"]

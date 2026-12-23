@@ -1378,6 +1378,18 @@ surfaces:
   # as the stdlib-shadow guard (a named-surface match replaces the `core`
   # fallback, and the fixture that breaks it can arrive with any PR's diff).
   - test_9127_freshness_fixture_guard.py
+  # #14318: the empty-means-unset URI census and the TORTOISE_DB_URI
+  # mutation-declaration guard (REGISTERED with `core`/`onboarding`/`eval`) scan
+  # `tests/**` and `tools/longmem_eval/**`. `tests/_child_imports.py` is an
+  # EXACT SOURCE_PATTERNS `api` entry (#16339), and a named-surface match
+  # REPLACES the `core` fallback in `select()`, so a change to that file alone
+  # selected `api` and skipped the census it covers (the
+  # #1349/#2938/#4367 silent-drop class). Measured:
+  # `select(["tests/_child_imports.py"], "pull_request", manifest)` ->
+  # surfaces `["api"]`, guard ABSENT before this row. The ratchet
+  # (`test_empty_default_uri_census_is_registered_on_every_surface_it_covers`)
+  # enumerates every in-scope file rather than sampling a representative set.
+  - test_uri_env_mutations_declared.py
   - test_11092_sentry_loop_stall.py
   # #13665: the Sentry STARTUP seam. DUAL-REGISTERED, and the two rows cover
   # DIFFERENT halves — stating which is which matters, because the first cut of
@@ -2486,6 +2498,11 @@ surfaces:
   # `tortoise/hosted_api.py`/`tortoise/mcp_server.py` (→ `api`) while the
   # counter family lives in `tortoise/monitoring.py` (→ `core`).
   - test_13173_wait_bound_outcomes.py
+  # #17072: hosted decisions-list timeout attribution, disconnect cleanup and
+  # the large-tenant ordering fixture. DUAL with `core`: the route/seam and
+  # outcome telemetry live in `tortoise/hosted_api.py` (→ `api`), while
+  # `sense_making.py` / `read_stages.py` fall through to `core`.
+  - test_17072_sense_making_decisions_timeout.py
   # #13173 step 2: optional write-surface idempotency keys on the MCP point/
   # link doors and the hosted + selfhost REST `POST /v1/points` route. Dual
   # `api` + `core`: the doors and REST handlers live in `tortoise/hosted_api.py`
@@ -4323,11 +4340,13 @@ surfaces:
   - test_12211_entity_mutation_label_str_subclass.py
   - test_13722_part_b_offload.py
   - test_13722_skos_seed_batching.py
+  - test_13722_turn_record_batching.py
   - test_13990_storage_capstone.py
   - test_14691_wave2_paraphrase_fold.py
   - test_14691_wave2_prb_provenance_links.py
   - test_14691_wave3_t1_t2_dedup.py
   - test_14712_record_capture_intake.py
+  - test_15094_lost_write_alarm.py
   - test_15094_skos_seed_savepoint.py
   - test_15903_memory_consolidation.py
   - test_16154_sentry_off_loop.py
@@ -4416,7 +4435,13 @@ surfaces:
   - test_16971_fts_bloat_compaction.py
   - test_16987_spine_kind_hygiene.py
   - test_16988_sense_making_projection_status.py
+  # #17072: DUAL with `api` (see the row beside test_13173_wait_bound_outcomes).
+  - test_17072_sense_making_decisions_timeout.py
   - test_16989_onboarding_website_seed.py
+  - test_17013_ep_visibility_offload.py
+  - test_17082_query_embed_budget.py
+  - test_17082_sense_making_fast_paths.py
+  - test_17106_billing_usage_meters.py
   - test_1843_github_issue_extraction.py
   - test_8653_event_about_entities.py
   - test_9710_source_on_create_parity.py
@@ -4427,6 +4452,7 @@ surfaces:
   - test_ci_cache_restore_bounds_14515.py
   - test_codex_cursor_session_start_probe.py
   - test_codex_plugin_bundle.py
+  - test_ep_write_hook_and_permission_migration.py
   - test_epistemic_properties.py
   - test_event_parity_and_measurement_ep_isolation.py
   - test_fix_python_runpath.py
@@ -4711,6 +4737,7 @@ surfaces:
   - test_w3a_business_spine_ui.py
   - test_w3b3_decision_verbs_and_work_promotion.py
   - test_w3d_spine_focus_and_auto_judgement.py
+  - test_website_seed.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).
@@ -7279,6 +7306,10 @@ surfaces:
   # the file, where the leg gate (#9551) fails the job on ANY skip — which is
   # what makes the armed run real rather than absent.
   - test_7879_record_chain.py
+  # #7879 — every tenant-table Postgres read in `TortoiseSDK` runs under
+  # `_scoped_pg_record(org_id)`. Hermetic (RLS-enforcing fake cursor + an AST
+  # allow-list guard over `tortoise/sdk.py`), so `core` is its home.
+  - test_7879_scoped_pg_record_reads.py
   # The LIVE half: parity on a real Postgres and S9 with the cache copy
   # destroyed. It needs BOTH stores (`TORTOISE_DB_URI` + `TEST_RECORD_DB_URI`)
   # and no CI job provides both, so it SKIPS VISIBLY (per-test `pytest.skip`,
@@ -15498,6 +15529,7 @@ durations:
   test_16229_raw_turns_state_status.py: 2.0  # new in #16229, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16916_token_budget_chunking.py: 2.0  # new in #16916, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_16978_session_ep_visibility.py: 2.0  # new in #16978, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
+  test_13722_turn_record_batching.py: 2.0  # new in #13722, flat DEFAULT_FAST_WEIGHT until a push-to-main junit sweep measures it
   test_11609_p12_query_destination.py: 0.8  # new in #11609 lane P12. The #3400/#4348 trap applies: a file a PR ADDS cannot carry a CI junit reading yet (the refresher samples push-to-main runs only), so this is a flat weight, NOT a local timing — this map forbids a local number as a SHARD-LAYOUT input (#2818/#3419). The row must EXIST, not merely default ("a default is not a reading"): the `api` registration above is what puts the file in `fast_pool()`, and `--integrity` stays green either way. What the weight covers is assertion-bound and small: `inspect.signature` reads, the registry and pointer maps, a pure `RETIRED_USE_INSTEAD` walk, and file reads of the census doc and the served skills — no graph is opened and the SDK is a two-method stub. `tools/ci_timing.py --refresh-durations` replaces this value from the first push-to-main junit sweep that includes the file. ⛔ No case count is quoted on purpose — it moves with every review round, and `tools/ci_selection.py --integrity` is the authority. — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.3
   test_5058_provider_silent_cost.py: 0.6  # new in #5058 (this PR); The row must EXIST, not merely default ("a default is not a reading"): the `core`/`api`/`eval` registrations above are what put the file in `fast_pool()`, and the file is also named in `tests/test_ci_selection.py::ROWED_BY_THIS_FOLD` so that entry-rule pin can see it. `tools/ci_timing.py --refresh-durations` replaces it from the first push-to-main junit sweep that includes the file. What the weight covers, hermetic (no DB, no graph, no docker, no network, no model call, no provider key — pure functions over the committed table plus an adapter stub at the production adapter's attribute contract): the priced call (table + version stamped, and the total equal to the committed entry's own arithmetic over hit/miss/completion tokens), the declared-unknown call (`cost_usd is None`, `cost_source: "unknown"`, `calls_without_cost > 0`), the M2 capture sink forwarding the cache split (reds on the sink before that fix), the rejected-token arm that must not price from a surviving field, the #3824 F2 `unattributed` row and the honest all-zero capture, and the per-call-vs-aggregate rounding bound. ⛔ No local seconds figure and no CASE COUNT are quoted on purpose — a figure beside a weight re-stales against the run it came from, and the count moves whenever a review round adds a pin (`tools/ci_selection.py --integrity` is the authority) — ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 0.4
   test_15138_graph_topology.py: 0.1  # new in #15138 (the ONE graph-locator resolver), flat DEFAULT_FAST_WEIGHT until a sweep measures it; the row must EXIST because the `core` registration puts the file in `fast_pool()` and `--integrity` stays green over an absent row — ci-timing junit-census+top-15 2026-12-07 (run 47714672133); was 2.0
@@ -18330,6 +18362,11 @@ durations:
   # armed leg is `test-record-postgres`. No local seconds figure is written
   # here on purpose — `tools/ci_timing.py --refresh-durations` re-derives it.
   test_15103_update_knowledge_record_parity.py: 2.0
+  # #17072: flat DEFAULT_FAST_WEIGHT for a file this PR adds; dual-registered
+  # api + core. Hermetic embedded graph via tmp_path (no docker, no network,
+  # no model call). `tools/ci_timing.py --refresh-durations` replaces it from
+  # the first push-to-main junit sweep. No local seconds or case count quoted.
+  test_17072_sense_making_decisions_timeout.py: 2.0
 # ── THE NON-GATING LANE (`on_demand:`) ──
 #
 # A file listed here RUNS but does not GATE: it is excluded from every pre-merge

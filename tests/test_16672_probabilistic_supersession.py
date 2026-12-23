@@ -257,11 +257,11 @@ def test_eval_track3_authority_hooks_lock_in_restore_and_perm_d7_non_interferenc
 
     org_state = {
         "org": {
-            "org_id": "team-w2c2",
+            "org_id": "test_team_w2c2",
             "key_id": "key-w2c2",
             "tier": "pro",
             "graph_id": None,
-            "graph_namespace": "team-w2c2",
+            "graph_namespace": "test_team_w2c2",
             "scopes": ["graphs:read", "graphs:write"],
             "legacy_full_access": True,
             "membership_role": "owner",
@@ -286,7 +286,7 @@ def test_eval_track3_authority_hooks_lock_in_restore_and_perm_d7_non_interferenc
     app.dependency_overrides[get_current_org_session_ungated] = _override_org
     client = TestClient(app)
 
-    sdk = TortoiseSDK(db_path=db_file, namespace="team-w2c2")
+    sdk = TortoiseSDK(db_path=db_file, namespace="test_team_w2c2")
     try:
         old_id, _ = _seed_established_spine_object(sdk, "Core Ledger v1")
         cand_id = sdk.create_entity("object", "Core Ledger v2", objectKind="core:Product", status="live")["node"]["id"]

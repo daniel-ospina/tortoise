@@ -1979,14 +1979,16 @@ def declared_meanings(
     ``(fromKind, toKind)`` match that misses an alias would find no declaration
     and silently fall back to the one-way default — trading a hypothetical
     ambiguity for a real wrong direction. Measured on the shipped catalog
-    (``_get_registry().list_relations()``, 36 rows), FOUR predicates are declared
-    more than once — ``addresses`` ×6, ``contains`` ×2, ``targets`` ×2,
-    ``assignedTo`` ×2 — and the predicate-only lookup is exact on today's catalog
-    because all rows of each agree on their effective direction (``->``, ``<->``,
-    ``->``, ``->``). ⛔ The residual this lookup does NOT resolve is named rather
-    than denied: a predicate whose sibling rows diverge in sense or direction is
-    answered by whichever row resolves first, so giving ONE of the six
-    ``addresses`` rows a different sense applies it to all six. (An earlier
+    (``_get_registry().list_relations()``), several predicates are declared more
+    than once (``addresses`` among them), and the exact multiplicities are NOT
+    restated here — they move with every pack declaration; re-derive them from
+    ``_get_registry().list_relations()`` (the graded live declared population is
+    ``docs/evidence/11083/pack-relation-census.json``, and the shape pins are in
+    ``tests/test_11656_endpoint_kind_binding_scope.py``). ⛔ The residual this
+    lookup does NOT resolve is named rather than denied: a predicate whose
+    sibling rows diverge in sense or direction is answered by whichever row
+    resolves first, so giving ONE ``addresses`` row a different sense applies it
+    to ALL ``addresses`` rows. (An earlier
     version of this paragraph claimed the case did not exist at all and named
     ``assignedTo`` as a row that could never reach the direct writer; both were
     false against the shipped manifests — it carries ``mechanism: IMPL`` and

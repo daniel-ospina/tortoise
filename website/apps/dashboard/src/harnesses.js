@@ -170,11 +170,12 @@ export const HARNESS_CAPTURE_SEAM = {
   // and the one the version contract grades — the same relation OpenClaw's
   // entry file has above.
   hermes: 'tortoise/hermes-plugin/__init__.py',
-  // #15607 stage 2: Antigravity's seam is a PAIR of shell hooks registered from
-  // its own `hooks.json` — `Stop` files the session, `SessionStart` fires the
-  // install probe. The declared artifact is the CAPTURE half's script, the same
-  // relation `cursor` above has to its session-end hook; the two are graded as
-  // ONE install-contract generation.
+  // #15607 + #15820: Antigravity's seam is shell hooks registered from its own
+  // `hooks.json` — `SessionStart` injects the memory digest + fires the install
+  // probe, `PreInvocation` runs per-turn memory recall, and `Stop` files the
+  // session. The declared artifact is the CAPTURE half's script, the same
+  // relation `cursor` above has to its session-end hook; all three are graded
+  // as ONE install-contract generation.
   antigravity: 'tortoise/antigravity-hooks/session-end.sh',
 }
 

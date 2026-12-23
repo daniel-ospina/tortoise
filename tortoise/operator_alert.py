@@ -46,6 +46,7 @@ from tortoise.incident_kinds import (
     KIND_ALLOWANCE_CAP_UNENFORCEABLE,
     KIND_BILLING_NOTIFY_REFUSED,
     KIND_PROVIDER_BILLING_EXHAUSTED,
+    KIND_RECORD_WRITES_LOST,
     KIND_UNMETERED_INCREMENT,
 )
 
@@ -124,6 +125,12 @@ BILLING_NOTIFY_REFUSED_KIND = KIND_BILLING_NOTIFY_REFUSED
 #: incident body is durable and an exception MESSAGE is attacker-influenceable
 #: text.
 PROVIDER_BILLING_EXHAUSTED_KIND = KIND_PROVIDER_BILLING_EXHAUSTED
+
+#: The incident KIND for a record write counted `lost` (#15094 item 3).
+#: Subject-less (platform-scoped): the record store is shared, so one incident
+#: covers the deployment. Detail is a bounded, message-free vocabulary —
+#: ``reason`` and ``cause`` only; never a tenant, graph, row or exception text.
+RECORD_WRITES_LOST_KIND = KIND_RECORD_WRITES_LOST
 
 #: Repeat-suppression windows (seconds). A recorded incident holds the long
 #: window; an attempt that recorded NOTHING re-arms on the short one, so a
@@ -268,6 +275,30 @@ def alert_unmetered_increment(lane: str, org_id: str | None,
     with contextlib.suppress(Exception):  # the alert must never raise
         alert_operator(UNMETERED_INCREMENT_KIND, org_id,
                        {"lane": lane, "error_type": type(error).__name__})
+
+
+def alert_record_writes_lost(reason: str, cause: str | None = None) -> None:
+    """Dispatch the ``RECORD_WRITES_LOST`` incident. Never raises.
+
+    Called on the single counter writer (:func:`monitoring.record_record_write_failure`)
+    the moment a refusal is classified ``lost`` — the class with no journal
+    line, so nothing can replay it. Alerting at the EVENT (not by folding a
+    cumulative counter at zero) is what makes the alarm both rate-shaped and
+    non-resetting: a process restart clears the in-process counter but cannot
+    clear the AlertStore dedup object, so the next lost write adopts the open
+    incident instead of re-filing or hiding it.
+
+    The detail is a closed, bounded vocabulary — the refusal ``reason`` token
+    and the driver ``cause`` token (already ``ClassName[/SQLSTATE]`` or bounded
+    class text from :func:`monitoring.record_write_failure_cause`) — because
+    the incident body is durable and published. No tenant, graph, row content,
+    exception message or other caller value ever reaches it.
+    """
+    with contextlib.suppress(Exception):  # the alert must never raise
+        detail = {"reason": str(reason or "unknown")[:64]}
+        if cause:
+            detail["cause"] = str(cause)[:96]
+        alert_operator(RECORD_WRITES_LOST_KIND, "", detail)
 
 
 def alert_allowance_cap_unenforceable(dimension: str, org_id: str | None,

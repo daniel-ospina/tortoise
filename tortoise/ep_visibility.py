@@ -1,4 +1,4 @@
-"""Policy-agnostic caller-visibility helpers for EP read surfaces (#16596).
+"""Policy-agnostic caller visibility and write notifications for EP surfaces (#16596).
 
 Tortoise's locked shared-EP model computes a single ``confidence_mean`` per
 claim revision while read surfaces filter caller-visible edges and suppress
@@ -167,6 +167,150 @@ _REQUEST_VISIBILITY_FRAME: ContextVar[_RequestVisibilityFrame | None] = ContextV
     default=None,
 )
 
+EPWriteHook = Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
+_WRITE_HOOK: EPWriteHook | None = None
+_WRITE_CONTEXT: ContextVar[Mapping[str, Any] | None] = ContextVar(
+    "tortoise_ep_write_context", default=None,
+)
+# The public question receipt intentionally combines new and linked evidence.
+# Let the SDK report new evidence before that distinction is lost.
+_QUESTION_EVIDENCE_WRITER: ContextVar[Callable[[str], None] | None] = ContextVar(
+    "tortoise_question_evidence_writer", default=None,
+)
+_WRITE_FIELDS = ("org_id", "user_id", "key_id", "graph_id", "graph_namespace", "scopes", "surface")
+
+
+class EPWriteQuarantinedError(RuntimeError):
+    """A host retained a proposed write for review before persistence."""
+
+    def __init__(self, quarantine_id: str | None, reason: str, target_scope_id: str | None):
+        super().__init__(reason)
+        self.quarantine_id = quarantine_id
+        self.reason = reason
+        self.target_scope_id = target_scope_id
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"status": "quarantined", "quarantine_id": self.quarantine_id, "reason": self.reason}
+
+
+class EPWriteDeniedError(PermissionError):
+    """A host refused the proposed write before persistence."""
+
+
+def set_ep_write_hook(hook: EPWriteHook | None) -> None:
+    """Register a synchronous host callback at startup, or clear it with None."""
+    if hook is not None and not callable(hook):
+        raise TypeError("ep write hook must be callable or None")
+    global _WRITE_HOOK
+    _WRITE_HOOK = hook
+
+
+def get_ep_write_hook() -> EPWriteHook | None:
+    return _WRITE_HOOK
+
+
+def _write_context(context: Mapping[str, Any]) -> dict[str, Any]:
+    # Keep the requested scope distinct from a host-selected default. Never
+    # forward credentials or the request's mutable headers.
+    result = {key: context.get(key) for key in _WRITE_FIELDS}
+    headers = context.get("headers") or {}
+    scope = headers.get("x-tortoise-scope", headers.get("X-Tortoise-Scope"))
+    result["headers"] = {"x-tortoise-scope": scope} if scope is not None else {}
+    result["target_scope_id"] = scope or context.get("target_scope_id")
+    return result
+
+
+@contextmanager
+def _ep_write_scope(context: Mapping[str, Any] | None):
+    if _WRITE_HOOK is None:
+        yield
+        return
+    token = _WRITE_CONTEXT.set(_write_context(context) if context else None)
+    try:
+        yield
+    finally:
+        _WRITE_CONTEXT.reset(token)
+
+
+def _current_write_context() -> dict[str, Any]:
+    """Serializable caller metadata for a deferred write, without credentials."""
+    return dict(_WRITE_CONTEXT.get() or {})
+
+
+@contextmanager
+def bind_ep_point_writer(
+    content: str,
+    target_scope_id: str | None,
+    *,
+    active: bool = True,
+):
+    """Bind a once-only persistence-boundary callback for a point write."""
+    if not active:
+        yield lambda _item_id: None
+        return
+    reported: set[str] = set()
+
+    def _report(item_id: str) -> None:
+        if not item_id or item_id in reported:
+            return
+        reported.add(item_id)
+        notify_ep_write(
+            "item_written",
+            item_id=item_id,
+            content=content,
+            target_scope_id=target_scope_id,
+        )
+
+    token = _QUESTION_EVIDENCE_WRITER.set(_report)
+    try:
+        yield _report
+    finally:
+        _QUESTION_EVIDENCE_WRITER.reset(token)
+
+
+def check_ep_write(content: str) -> str | None:
+    """Return any host-selected scope for the matching item_written event."""
+    result = notify_ep_write("pre_write", content=content)
+    return (result.get("target_scope_id") or result.get("scope_id")) if result else None
+
+
+def notify_ep_write(
+    event: str, *, item_id: str | None = None, content: str | None = None,
+    target_scope_id: str | None = None, extra: Mapping[str, Any] | None = None,
+) -> Mapping[str, Any] | None:
+    """Check a proposed write or report a persisted item to the registered host.
+
+    Only pre_write can refuse a write. Post-write failures are logged and
+    cannot roll back a committed item. Hosts needing retries own their delivery.
+    """
+    hook = _WRITE_HOOK
+    if hook is None:
+        return None
+    context = _WRITE_CONTEXT.get() or {}
+    target = target_scope_id if target_scope_id is not None else context.get("target_scope_id")
+    try:
+        result = hook({**context, "headers": dict(context.get("headers") or {}),
+                       "event": event, "item_id": item_id, "content": content,
+                       "target_scope_id": target, "extra": extra})
+    except Exception as exc:
+        if event != "item_written":
+            raise
+        # The write has committed. Raising here would release idempotency
+        # claims and invite a duplicate on retry. Keep hook payloads out of logs.
+        logger.error("EP item_written notification failed (%s)", type(exc).__name__)
+        return None
+    if event == "pre_write" and result is not None:
+        action = result.get("action", "allow")
+        if action == "quarantine":
+            raise EPWriteQuarantinedError(
+                result.get("quarantine_id"), result.get("reason") or "Write quarantined",
+                result.get("target_scope_id") or result.get("scope_id") or target,
+            )
+        if action != "allow":
+            raise EPWriteDeniedError(result.get("reason") or "Write denied")
+    return result
+
+
 VisibilityResolver = Callable[[Mapping[str, Any]], AbstractSet[str] | None]
 
 _VISIBILITY_RESOLVER_LOCK = threading.Lock()
@@ -264,6 +408,8 @@ async def _resolve_request_visible_ids_offload(
     Any offload failure (saturation, timeout, context-copy failure) fails
     closed to ``frozenset()`` — never open to ``None`` and never a raise.
     """
+    if _VISIBILITY_RESOLVER is None:
+        return None
     from tortoise.monitoring import confine_context
 
     frame = _REQUEST_VISIBILITY_FRAME.get()
@@ -369,7 +515,9 @@ def bind_request_ep_visibility(
     else:
         resolved = pre_resolved
     bound = _narrow_visibility(ambient, resolved)
-    with ep_visibility_scope(bound):
+    with ep_visibility_scope(bound), _ep_write_scope(
+        _merge_request_context(_REQUEST_VISIBILITY_FRAME.get(), context) if _WRITE_HOOK else None
+    ):
         yield bound
 
 
@@ -408,7 +556,7 @@ def _request_ep_visibility_frame(
             finally:
                 _REQUEST_VISIBILITY_FRAME.reset(frame_token)
     else:
-        with ep_visibility_scope(outer):
+        with ep_visibility_scope(outer), _ep_write_scope(None):
             frame_token = _REQUEST_VISIBILITY_FRAME.set(
                 _RequestVisibilityFrame(
                     outer_visible_ids=outer,
@@ -474,14 +622,26 @@ def _rebind_authenticated_ep_visibility(
 ) -> frozenset[str] | None:
     """Bind post-auth caller visibility on the active request context.
 
-    Fast-path no-op when no visibility resolver is registered. Inside an active
+    Fast-path no-op when neither hook is registered. Inside an active
     :func:`_request_ep_visibility_frame`, preserves/updates request-level
     metadata on the frame, marks the frame authenticated so subsequent re-binds
     can only narrow (never widen), and resets both ContextVars on request exit.
     """
-    if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
-        return current_ep_visibility_scope()
     frame = _REQUEST_VISIBILITY_FRAME.get()
+    if _WRITE_HOOK is not None:
+        effective = _merge_request_context(frame, context)
+        prior = _WRITE_CONTEXT.get()
+        # Shared SDK helpers can rebind using just a tenant, including during
+        # MCP dispatch and queued capture. Preserve the authenticated actor.
+        if (prior and not context.get("path") and not context.get("headers")
+                and prior.get("org_id") == context.get("org_id")):
+            write_context = {**prior, "graph_id": context.get("graph_id"),
+                             "graph_namespace": context.get("graph_namespace")}
+        else:
+            write_context = _write_context(effective)
+        _WRITE_CONTEXT.set(write_context)
+    if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None and _WRITE_HOOK is None:
+        return current_ep_visibility_scope()
     bound = _resolve_authenticated_ep_visibility(
         context, pre_resolved=pre_resolved
     )
@@ -536,7 +696,8 @@ def _switch_graph_ep_visibility(
        ContextVars in ``finally:``.
     """
     if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
-        yield current_ep_visibility_scope()
+        with _ep_write_scope(_merge_request_context(_REQUEST_VISIBILITY_FRAME.get(), context)):
+            yield current_ep_visibility_scope()
         return
     frame = _REQUEST_VISIBILITY_FRAME.get()
     if pre_resolved is _UNSET:
@@ -564,7 +725,8 @@ def _switch_graph_ep_visibility(
         )
     )
     try:
-        yield effective
+        with _ep_write_scope(_merge_request_context(frame, context)):
+            yield effective
     finally:
         _REQUEST_VISIBILITY_FRAME.reset(frame_token)
         _CURRENT_VISIBLE_IDS.reset(vis_token)

@@ -4744,23 +4744,30 @@ def _hermes_cache_is_ours(cache: Path, *, ours_proven: bool) -> bool:
 
 def _remove_layout_seam(harness: str, root: Path, *,
                         dry_run: bool,
-                        home: Path | None = None) -> InstallResult:
+                        home: Path | None = None,
+                        include_inject: bool = False) -> InstallResult:
     """Stop capture for a layout-backed seam (claude / codex / cursor / antigravity).
 
-    #15816 bidirectional decoupling: removes ONLY ``capability == "capture"``
-    scripts and registrations. ``capability == "inject"`` (``volunteer-turn.sh``)
-    and ``capability == "both"`` scripts (Claude and Cursor
-    ``session-start.sh``) stay installed so automatic memory injection
-    continues working; for ``capability == "both"`` scripts, sets
-    ``capture.harnesses.<harness> = false`` in ``~/.tortoise/settings.json``.
+    #15816 bidirectional decoupling: by default (``include_inject=False``),
+    removes ONLY ``capability == "capture"`` scripts and registrations.
+    ``capability == "inject"`` (``volunteer-turn.sh``) and ``capability == "both"``
+    scripts (Claude, Cursor, Antigravity ``session-start.sh``) stay installed so
+    automatic memory injection continues working; for ``capability == "both"``
+    scripts, sets ``capture.harnesses.<harness> = false`` in
+    ``~/.tortoise/settings.json``. Full uninstall passes ``include_inject=True``
+    to remove all layout scripts and registrations cleanly.
     """
     layout = hook_install.get_layout(harness)
     hooks_dir = layout.hooks_root(root)
     settings_path = layout.settings_path(root)
     assert settings_path is not None
 
-    capture_specs = [s for s in layout.scripts if s.capability == "capture"]
-    both_specs = [s for s in layout.scripts if s.capability == "both"]
+    if include_inject:
+        capture_specs = list(layout.scripts)
+        both_specs = []
+    else:
+        capture_specs = [s for s in layout.scripts if s.capability == "capture"]
+        both_specs = [s for s in layout.scripts if s.capability == "both"]
 
     for target in (*[hooks_dir / name
                      for spec in capture_specs
@@ -5105,7 +5112,8 @@ def _disable_plugin_capture(harness: str, plugin_entry: Path, home: Path, *,
 def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
                    home: str | os.PathLike[str] | None = None,
                    dry_run: bool = False,
-                   scope: str | None = None) -> InstallResult:
+                   scope: str | None = None,
+                   include_inject: bool = False) -> InstallResult:
     """Stop recording this harness on THIS machine (``tortoise record off``)."""
     if harness not in RECORD_SEAMS:
         if harness in ("codexDesktop", "codex-desktop"):
@@ -5144,7 +5152,8 @@ def remove_capture(harness: str, *, root: str | os.PathLike[str] = ".",
         else:
             resolved_root = hook_install.default_root(layout, resolved_home)
         return _remove_layout_seam(
-            harness, resolved_root, dry_run=dry_run, home=resolved_home)
+            harness, resolved_root, dry_run=dry_run, home=resolved_home,
+            include_inject=include_inject)
     except MemoryError:
         raise
     except Exception as e:

@@ -201,6 +201,26 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
     "test_13990_storage_capstone.py": [
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
     ],
+    # #14318: the session-delete record-turn file's `hosted` fixture builds its
+    # TestClient and SDK over a TEMP embedded store at `TORTOISE_DB_PATH`
+    # (`_ha._make_sdk(namespace=ORG_ID)` resolves the ambient env): an ambient
+    # docker URI would divert the graph onto the shared server and the
+    # turn-erasure assertions would grade somebody else's data. The delenv IS
+    # the LANE SWITCH (DELIBERATE_EMBEDDED_LANE), `monkeypatch`-scoped so no
+    # lane state leaks.
+    "test_10297_deleted_session_record_turns.py": [
+        r'monkeypatch\.delenv\(\s*"TORTOISE_DB_URI",\s*raising=False\)',
+    ],
+    # #14318: the MCP/REST write-isolation file's two fixtures force the
+    # EMBEDDED lane by blanking `TORTOISE_DB_URI` ("" is the repo's documented
+    # empty-means-unset spelling) alongside a TEMP `TORTOISE_DB_PATH`. Both
+    # suites stub only the graph SDK/record seam and assert over that throwaway
+    # store; an ambient docker URI would divert them onto the shared graph and
+    # defeat the write-isolation assertions. DELIBERATE_EMBEDDED_LANE intent,
+    # `monkeypatch`-scoped so no lane state leaks.
+    "test_16804_p0_mcp_write_isolation.py": [
+        r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI",\s*""\)',
+    ],
     # #12855: the stored-rows rewrite drives `main` against a TEMP embedded DB and
     # a TEMP journal — a URI redirect would fold the run onto the shared server
     # graph and the tool would rewrite somebody else's data. The delenv IS the

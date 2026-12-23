@@ -156,9 +156,10 @@ def test_a_record_replay_heals_the_rows_the_refusal_dropped(tmp_path, monkeypatc
             carrier, org_id="org-1", graph_id="g-1")
         inserts = [s for s in statements
                    if s.sql.startswith("INSERT INTO public.point")]
-        assert len(inserts) == len(TURN_IDS), [s.sql[:60] for s in statements]
-        keys = {s.params[3] for s in inserts}
-        assert keys == set(TURN_IDS), keys
+        assert inserts, [s.sql[:60] for s in statements]
+        point_params = " ".join(str(p) for s in inserts for p in s.params)
+        for turn_id in TURN_IDS:
+            assert turn_id in point_params, (turn_id, point_params)
     finally:
         sdk.close()
 

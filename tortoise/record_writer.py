@@ -219,6 +219,18 @@ from .env_truthy import env_flag
 
 _logger = logging.getLogger(__name__)
 
+
+def _record_write_substage(stage: str, started: float, *,
+                           outcome: str = "ok") -> None:
+    """Best-effort per-substage timing inside `record_write` (#13722)."""
+    try:
+        from . import monitoring
+        monitoring.record_write_stage(
+            stage, time.perf_counter() - started,
+            op="record_writer.write", outcome=outcome)
+    except Exception:
+        pass
+
 __all__ = [
     "CONNECT_TIMEOUT_SECONDS",
     "LIVE_WRITE_BREAKER_SECONDS",
@@ -2345,6 +2357,8 @@ class RecordWriter:
         # derive, i.e. two rebuild routes that can disagree after an embedder
         # rotation.)
         derived: dict[int, Mapping[str, Any]] = {}
+        _derive_t0 = time.perf_counter()
+        _derive_outcome = "ok"
         try:
             for index, record in enumerate(records):
                 won = _derive_record_embeddings_cached(index, record)
@@ -2359,21 +2373,29 @@ class RecordWriter:
                         "record embedding not derived (%s): %s",
                         won.skipped, record.get("type"))
         except Exception as exc:
+            _derive_outcome = "error"
             raise RecordWriteError(
                 f"the record write failed after {len(records)} journal "
                 f"record(s) were materialized from position {first_seq} "
                 f"({type(exc).__name__}: {_bounded_cause(exc)})"
             ) from exc
+        finally:
+            _record_write_substage(
+                "record_derive", _derive_t0, outcome=_derive_outcome)
 
         opened: Any | None = None
         target = conn
         if target is None:
             opener = self.connect or _default_connect
+            _connect_t0 = time.perf_counter()
+            _connect_outcome = "ok"
             try:
                 target = opener(dsn)
             except RecordWriteError:
+                _connect_outcome = "error"
                 raise
             except Exception as exc:
+                _connect_outcome = "error"
                 # Armed-but-unreachable MUST NOT read as unarmed (decision 3),
                 # and it is its OWN class so the live door can bound the cost of
                 # a dead record (`LIVE_WRITE_BREAKER_SECONDS`).
@@ -2381,6 +2403,9 @@ class RecordWriter:
                     f"the record is armed but its connection could not be "
                     f"opened ({type(exc).__name__})"
                 ) from exc
+            finally:
+                _record_write_substage(
+                    "record_connect", _connect_t0, outcome=_connect_outcome)
             opened = target
 
         try:
@@ -2551,12 +2576,21 @@ class RecordWriter:
                             op="live_write.write", outcome=seed_outcome)
                     except Exception:
                         pass
-            report = record_projection.replay(
-                records, target, org_id=org_id, graph_id=graph_id,
-                start_seq=first_seq, position=position, allocate=allocate,
-                carried_positions=carried_positions,
-                derived=derived or None,
-            )
+            _replay_t0 = time.perf_counter()
+            _replay_outcome = "ok"
+            try:
+                report = record_projection.replay(
+                    records, target, org_id=org_id, graph_id=graph_id,
+                    start_seq=first_seq, position=position, allocate=allocate,
+                    carried_positions=carried_positions,
+                    derived=derived or None,
+                )
+            except BaseException:
+                _replay_outcome = "error"
+                raise
+            finally:
+                _record_write_substage(
+                    "record_replay", _replay_t0, outcome=_replay_outcome)
             if mark_on_success and seeded_cache_key:
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 
@@ -5280,13 +5314,23 @@ def write_live_record(record: Mapping[str, Any], *,
         # write — all three production sites pass a real `seq` from `log.append`
         # — while the wiring gate blessed the body. So the arm passes the one
         # value the plan accepts and reports the ALLOCATED block back.
-        write = _write_records_with_retry(
-            record, org_id=org_id, graph_id=graph_id,
-            position=True if allocate else seq is not None,
-            first_seq=(1 if allocate
-                       else (seq if seq is not None else 1)),
-            defer_seed_mark=True,
-            allocate=allocate, lost=journal_skipped)
+        _attempt_t0 = time.perf_counter()
+        _attempt_outcome = "ok"
+        try:
+            write = _write_records_with_retry(
+                record, org_id=org_id, graph_id=graph_id,
+                position=True if allocate else seq is not None,
+                first_seq=(1 if allocate
+                           else (seq if seq is not None else 1)),
+                defer_seed_mark=True,
+                allocate=allocate, lost=journal_skipped)
+        except BaseException:
+            _attempt_outcome = "error"
+            raise
+        finally:
+            _record_write_substage(
+                "record_write_attempt", _attempt_t0,
+                outcome=_attempt_outcome)
         _close_live_breaker()
         connection = write.connection
         # ⛔ THE CUTOVER INVARIANT (#12894): while BOTH allocators exist they must
@@ -5483,7 +5527,16 @@ def write_live_record(record: Mapping[str, Any], *,
                 )
                 return _refused("write_failed", seq)
         if connection is not None:
-            connection.commit()
+            _commit_t0 = time.perf_counter()
+            _commit_outcome = "ok"
+            try:
+                connection.commit()
+            except BaseException:
+                _commit_outcome = "error"
+                raise
+            finally:
+                _record_write_substage(
+                    "record_commit", _commit_t0, outcome=_commit_outcome)
             if getattr(write, "seed_cache_key", ""):
                 from .skos_type_seeder import mark_record_type_schemes_seeded
 

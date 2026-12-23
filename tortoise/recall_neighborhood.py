@@ -51,9 +51,14 @@ UNTRUSTED_CLOSE_MARKER = "<!-- end retrieved brain context -->"
 #: Structural prefixes of a pointer's sublines — shared by renderer & trimmer so
 #: untrusted content on the pointer line can never mimic a drop-stage target.
 RELATIONS_PREFIX = "  · relations: "
+CONTEXT_PREFIX = "  · context: "
 ASSESSMENT_PREFIX = "  · assessment: "
 DIG_DEEPER_PREFIX = "  · inspect: "
 SOURCE_PREFIX = "  · from source: "
+
+#: Connected ontology links (goal cascade / linked decision / in-flight work)
+#: rendered per pointer on the progressive-disclosure context subline.
+MAX_ONTOLOGY_LINKS_PER_POINTER = 2
 
 #: Direction words, so the block reads as business logic rather than as a list.
 _DIRECTION_WORD = {"outgoing": "→", "incoming": "←"}
@@ -243,29 +248,39 @@ def _assessment_summary(block: dict | None) -> str:
     return one_line(" — ".join(parts), max_chars=SUBLINE_MAX_CHARS)
 
 
-def _dig_deeper_call(block: dict | None, fallback_bare_id: str = "") -> str:
+def _dig_deeper_call(
+    block: dict | None,
+    fallback_bare_id: str = "",
+    *,
+    has_ontology_links: bool = False,
+) -> str:
     """Render a canonical MCP follow-up call using a validated bare entity ID.
 
     Reads `why.py`'s real `"target"` key (with fallback to `"target_id"` and
     `fallback_bare_id`), and omits rather than clipping mid-ID if the resulting
-    call would exceed `INSPECT_MAX_CHARS`.
+    call would exceed `INSPECT_MAX_CHARS`. When an entity carries connected
+    1-hop ontology links (goal cascade, linked decision, or in-flight work) but
+    no explicit `why.dig_deeper` hint, emits a canonical `tortoise_explore_connections`
+    entry point on `fallback_bare_id` so the agent can traverse deeper.
     """
-    if not block:
+    hints = (block or {}).get("dig_deeper") or []
+    if hints and isinstance(hints[0], dict):
+        hint = hints[0]
+        raw_target = (
+            hint.get("target")
+            or hint.get("target_id")
+            or fallback_bare_id
+            or ""
+        )
+        reason = one_line(hint.get("reason") or hint.get("kind") or "", max_chars=32).lower()
+    elif has_ontology_links and fallback_bare_id:
+        raw_target = fallback_bare_id
+        reason = "connections"
+    else:
         return ""
-    hints = block.get("dig_deeper") or []
-    if not hints or not isinstance(hints[0], dict):
-        return ""
-    hint = hints[0]
-    raw_target = (
-        hint.get("target")
-        or hint.get("target_id")
-        or fallback_bare_id
-        or ""
-    )
     bare_id = one_line(raw_target, max_chars=128)
     if not bare_id or not BARE_ENTITY_ID_RE.match(bare_id):
         return ""
-    reason = one_line(hint.get("reason") or hint.get("kind") or "", max_chars=32).lower()
     if reason in ("superseded", "successor", "detail", "details", "entity"):
         call = f"tortoise_get_entity(id='{bare_id}')"
     else:
@@ -276,17 +291,28 @@ def _dig_deeper_call(block: dict | None, fallback_bare_id: str = "") -> str:
 
 
 def neighborhood(block: dict | None, quote: str | None, *,
-                 max_relations: int = MAX_RELATIONS_PER_POINTER) -> dict:
-    """One pointer's expansion: relations, assessment, dig_deeper, and source excerpt."""
+                 max_relations: int = MAX_RELATIONS_PER_POINTER,
+                 ontology_links: list[dict] | None = None) -> dict:
+    """One pointer's expansion: relations, ontology links, assessment, dig_deeper, and source excerpt."""
     bare_id = (block or {}).get("point_id") or ""
+    links = [
+        lk for lk in (ontology_links or [])
+        if isinstance(lk, dict) and (lk.get("text") or lk.get("id"))
+    ][:MAX_ONTOLOGY_LINKS_PER_POINTER]
     out: dict = {
         "relations": relations_from_block(block, limit=max_relations),
         "source": quote or "",
     }
+    if links:
+        out["ontology_links"] = links
     assess = _assessment_summary(block)
     if assess:
         out["assessment"] = assess
-    inspect_call = _dig_deeper_call(block, fallback_bare_id=bare_id)
+    inspect_call = _dig_deeper_call(
+        block,
+        fallback_bare_id=bare_id,
+        has_ontology_links=bool(links),
+    )
     if inspect_call:
         out["dig_deeper"] = inspect_call
     return out
@@ -315,6 +341,21 @@ def render_pointer_lines(ptr: dict, hood: dict) -> list[str]:
                 f"\"{detail}\"{suffix}"
                 + (f" — rejected: {mitigation}" if mitigation else ""))
         lines.append(RELATIONS_PREFIX + "; ".join(rendered))
+    ont_links = hood.get("ontology_links") or []
+    if ont_links:
+        rendered_links: list[str] = []
+        for lk in ont_links:
+            arrow = _DIRECTION_WORD.get(lk.get("direction") or "", "→")
+            edge = one_line(lk.get("edge") or "related", max_chars=32) or "related"
+            role = one_line(lk.get("role") or "", max_chars=24)
+            text = one_line(lk.get("text") or lk.get("id") or "", max_chars=110)
+            etype = one_line(lk.get("entity_type") or "object", max_chars=16) or "object"
+            lid = one_line(lk.get("id") or "", max_chars=128)
+            ref = f" ({etype}/{lid})" if lid else ""
+            prefix_tag = f"[{role}] " if role else ""
+            rendered_links.append(f'{prefix_tag}{edge} {arrow} "{text}"{ref}')
+        if rendered_links:
+            lines.append(CONTEXT_PREFIX + "; ".join(rendered_links))
     assessment = one_line(hood.get("assessment"), max_chars=SUBLINE_MAX_CHARS)
     if assessment:
         lines.append(f"{ASSESSMENT_PREFIX}{assessment}")
@@ -361,11 +402,12 @@ def trim_to_budget(header: list[str], bullets: list[list[str]], *,
     work = [list(b) for b in bullets]
     stage_prefix = {
         "source": SOURCE_PREFIX,
+        "context": CONTEXT_PREFIX,
         "dig_deeper": DIG_DEEPER_PREFIX,
         "assessment": ASSESSMENT_PREFIX,
         "relations": RELATIONS_PREFIX,
     }
-    for stage in ("source", "dig_deeper", "assessment", "relations", "bullet"):
+    for stage in ("source", "context", "dig_deeper", "assessment", "relations", "bullet"):
         for i in range(len(work) - 1, -1, -1):
             fits, assembled = _fits(work)
             if fits:

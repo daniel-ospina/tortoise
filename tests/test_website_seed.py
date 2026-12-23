@@ -253,7 +253,7 @@ def test_org_id_namespace_is_used_for_created_anchor_and_reused_on_reseed(
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "org.db"),
         event_log_path=str(tmp_path / "org.jsonl"),
-        namespace="org-9",
+        namespace="test_org_9",
     )
     try:
         result = seed.seed_website_spine(
@@ -268,7 +268,7 @@ def test_org_id_namespace_is_used_for_created_anchor_and_reused_on_reseed(
             "MATCH (s:Subject {subjectKind: 'organization'}) RETURN s.id, s.org_id"
         ).result_set
         assert len(org_rows) == 1
-        assert org_rows[0][1] == "org-9"
+        assert org_rows[0][1] == "test_org_9"
         assert result["anchors"]["organization"]["id"] == org_rows[0][0]
     finally:
         sdk.close()

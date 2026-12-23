@@ -288,9 +288,8 @@ def compute_status(
       listing did not answer),
       state PRESENT
     degraded, cache MISS        ``stale`` (cache-miss;      ``stale``
-      (no cached reading)       no age claim, no open)     (opens STALE —
-                                                           the #9937 residual
-                                                           is per-graph only)
+      (no cached reading)       no age claim, no open)     (same: no age
+                                                           claim, no open)
     confirmed, no state,        ``never``                  ``never``
       no archive
     confirmed, state PRESENT,   ``backup_set_missing``     ``backup_set_missing``
@@ -1312,6 +1311,8 @@ class BackupWatcher:
                 prev_per_team=prev_per_team,
                 census_confirmed=census_confirmed,
                 newest_ts_by_org=newest_by_org,
+                newest_ts_by_graph=graph_newest,
+                graph_r2_ok=graph_r2_ok,
                 now=now,
                 simulate_age=simulate_age,
             )
@@ -1459,7 +1460,7 @@ class BackupWatcher:
             # the DRIVER's per-tenant filings, which did carry a measured age and
             # were pooled by #4994).
             # ⚠️ ``detail`` is passed as a third positional argument ONLY where a
-            # payload exists (the per-org STALE arm), so an alert store must
+            # payload exists (the STALE arms, per-org and per-graph), so an alert store must
             # accept it on ``open_incident``; a 2-argument double raises into the
             # ``except Exception`` below and silently drops that leg.
             if detail is None:
@@ -1486,7 +1487,8 @@ class BackupWatcher:
     def _stale_evidence(self, org: str, newest: datetime | None,
                         now: datetime | None,
                         simulate_age: datetime | None = None,
-                        r2_confirmed: bool = False) -> dict[str, Any]:
+                        r2_confirmed: bool = False, *,
+                        graph: bool = False) -> dict[str, Any]:
         """The diagnostic payload for a STALE filing (#5047).
 
         STALE's close condition is an AGE claim, so the measured age and the
@@ -1499,8 +1501,9 @@ class BackupWatcher:
         The payload states ONLY what was measured, because a payload is exactly
         the wrong place to be approximate — a triager acts on it:
 
-        * ``newest`` is the newest DEFAULT-graph archive the poll had — measured
-          now, or (on a degraded poll) the last CONFIRMED measurement it kept.
+        * ``newest`` is the newest archive the poll had (the org's default graph,
+          or one custom graph for the per-graph arm) — measured now, or (on a
+          degraded poll) the last CONFIRMED measurement it kept.
         * no ``newest is None`` filing is produced any more. Since #9938 the
           CONFIRMED "state present, no default archive" absence is its OWN class
           (``backup_set_missing``) with its own payload
@@ -1517,12 +1520,12 @@ class BackupWatcher:
         """
         try:
             return self._stale_evidence_inner(
-                org, newest, now, simulate_age, r2_confirmed)
+                org, newest, now, simulate_age, r2_confirmed, graph=graph)
         except Exception:  # a payload must never abort the alert drive
             logger.exception("could not build STALE evidence for %r", org)
             return {"subject": org, "stale_threshold_min": self._stale_min}
 
-    def _stale_closes_when(self, lead: str) -> str:
+    def _stale_closes_when(self, lead: str, *, graph: bool = False) -> str:
         """``lead`` is the branch-specific recovery, then EVERY shipped arm.
 
         Composed in ONE place on purpose: the previous shape let a branch assign
@@ -1556,6 +1559,13 @@ class BackupWatcher:
         "clear now" lever, and then one poll does.
         """
         window = resolve_streak_for(KIND_STALE)
+        if graph:
+            return (
+                f"{lead} ALSO: the graph leaves the control-plane surface "
+                "(universe-shrink: the subject is gone). Each is held for "
+                f"{window} consecutive confirming poll(s) before it is applied"
+                + (", so a single poll never clears this."
+                   if window > 1 else "."))
         return (
             f"{lead} ALSO: the org's class changes to NEVER_BACKED_UP / "
             "METADATA_LOST / BACKUP_SET_MISSING — that arm closes this one AND "
@@ -1581,16 +1591,22 @@ class BackupWatcher:
     def _stale_evidence_inner(self, org: str, newest: datetime | None,
                               now: datetime | None,
                               simulate_age: datetime | None,
-                              r2_confirmed: bool) -> dict[str, Any]:
+                              r2_confirmed: bool, *,
+                              graph: bool = False) -> dict[str, Any]:
         evidence: dict[str, Any] = {
             "subject": org,
             "stale_threshold_min": self._stale_min,
         }
         fresh_arm = (
-            "a default-graph archive is MEASURED no older than "
-            f"{self._stale_min}m under this org's R2 prefix (the `ok` arm — an "
-            "archive that merely REAPPEARS does not close it: the reading must "
-            "be fresh)")
+            ("a backup manifest for this graph is MEASURED no older than "
+             f"{self._stale_min}m under this graph's R2 prefix (the `ok` arm — a "
+             "manifest that merely REAPPEARS does not close it: the reading "
+             "must be fresh)")
+            if graph else
+            ("a default-graph archive is MEASURED no older than "
+             f"{self._stale_min}m under this org's R2 prefix (the `ok` arm — an "
+             "archive that merely REAPPEARS does not close it: the reading must "
+             "be fresh)"))
         if newest is not None:
             evidence["newest_default_archive"] = newest.isoformat()
             if now is not None:
@@ -1650,7 +1666,8 @@ class BackupWatcher:
                     "the drill ends (the `ops/simulate` object is deleted, "
                     "refreshed or expires) AND the real archive above is itself "
                     f"measured no older than {self._stale_min}m — if that "
-                    "archive is stale too, this stays open FOR THAT REASON:",)
+                    "archive is stale too, this stays open FOR THAT REASON:",
+                    graph=graph)
             elif not r2_confirmed:
                 # A degraded poll keeps the last CONFIRMED measurement, so this
                 # timestamp is real but is not necessarily the newest: a newer
@@ -1666,13 +1683,18 @@ class BackupWatcher:
                     "archive may exist unobserved (#3658: a degraded read is not "
                     "a fresh one).")
                 evidence["closes_when"] = self._stale_closes_when(
-                    f"{fresh_arm}:")
+                    f"{fresh_arm}:", graph=graph)
             else:
                 evidence["measurement"] = (
-                    "a CONFIRMED listing found this org's newest default-graph "
-                    "archive older than the staleness threshold — a MEASURED "
-                    "age, not a cache miss.")
-                evidence["closes_when"] = self._stale_closes_when(f"{fresh_arm}:")
+                    ("a CONFIRMED listing found this graph's newest archive "
+                     "older than the staleness threshold — a MEASURED age, not "
+                     "a cache miss.")
+                    if graph else
+                    ("a CONFIRMED listing found this org's newest default-graph "
+                     "archive older than the staleness threshold — a MEASURED "
+                     "age, not a cache miss."))
+                evidence["closes_when"] = self._stale_closes_when(
+                    f"{fresh_arm}:", graph=graph)
         else:
             # ``newest is None`` — unreachable from ``_drive_alerts`` TWO ways,
             # and both are load-bearing:
@@ -1805,6 +1827,8 @@ class BackupWatcher:
                       prev_per_team: set[str] | None = None,
                       census_confirmed: bool = False,
                       newest_ts_by_org: dict[str, datetime] | None = None,
+                      newest_ts_by_graph: dict[str, datetime] | None = None,
+                      graph_r2_ok: bool | None = None,
                       now: datetime | None = None,
                       simulate_age: datetime | None = None) -> None:
         """#3031: drive the alert store — fail-soft, never at the heartbeat's expense.
@@ -2023,11 +2047,25 @@ class BackupWatcher:
                 # Resolving there would clear a real DRIVER_DOWN and re-file it on
                 # recovery (final-cycle review P2).
                 self._alert_leg("resolve_incident", KIND_DRIVER_DOWN)
+            graph_confirmed = (
+                r2_confirmed if graph_r2_ok is None else bool(graph_r2_ok))
             for key, state in status.get("per_graph", {}).items():
                 if state == "never":
                     self._alert_leg("open_incident", KIND_NEVER_BACKED_UP, key)
                 elif state == "stale":
-                    self._alert_leg("open_incident", KIND_STALE, key)
+                    # #9937 per-graph twin: an UNMEASURED ``stale`` (a degraded
+                    # cache miss) is not an age claim — opening STALE off it
+                    # files a fresh issue per graph per R2 blip. Gate on the
+                    # same measurement test as the per-org arm, and carry the
+                    # measured payload on the filing.
+                    newest = (newest_ts_by_graph or {}).get(key)
+                    if graph_confirmed or newest is not None:
+                        self._alert_leg(
+                            "open_incident", KIND_STALE, key,
+                            detail=self._stale_evidence(
+                                key, newest, now, None, graph_confirmed,
+                                graph=True),
+                        )
                 elif state == "stamp_missing":
                     self._alert_leg("open_incident", KIND_METADATA_LOST, key)
                 elif state == "backup_set_missing":

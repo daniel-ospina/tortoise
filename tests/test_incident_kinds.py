@@ -98,6 +98,8 @@ FROZEN_KIND_STRINGS = frozenset({
     "ABUSE_FLAG_RAISED", "abuse_review_needed",
     "abuse_suspended", "BILLING_NOTIFY_REFUSED", "PROVIDER_BILLING_EXHAUSTED",
     "BILLING_SEND_FAILED", "INVITE_SEND_FAILED",
+    # #15094 item 3: the durable alarm for a record write counted `lost`.
+    "RECORD_WRITES_LOST",
 })
 
 #: Exact-kind string literals outside the registry that are NOT incident

@@ -34,6 +34,8 @@ import threading
 import time
 from pathlib import Path
 
+from tortoise.env_truthy import FALSY
+
 _logger = logging.getLogger("tortoise.llm_trace")
 
 MODE_ENV = "TORTOISE_LLM_TRACE"
@@ -69,7 +71,7 @@ def _warned_invalid(raw: str) -> None:
 def trace_mode() -> str:
     """The active mode: ``off`` | ``metadata`` | ``full`` (fail-closed)."""
     raw = (os.environ.get(MODE_ENV) or "").strip().lower()
-    if not raw or raw in ("off", "0", "false", "no"):
+    if not raw or raw in FALSY:
         return "off"
     if raw in MODES:
         return raw

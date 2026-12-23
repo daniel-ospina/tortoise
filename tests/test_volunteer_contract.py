@@ -423,3 +423,99 @@ def test_extract_candidates_courtesy_and_intent():
     ])
     assert "pricing" not in mixed["query_text"]
     assert "terms" in mixed["query_text"]
+
+
+def test_stage35_one_sided_nand_criteria_do_not_starve_settled_decisions(monkeypatch):
+    """Five one-sided NAND-only points (impl_count=0, contested=False, mean=0.52)
+    must not fill every Stage 3.5 finalist slot and starve settled decisions or
+    :Event/:Object hits when Stage 4 later rejects the one-sided points."""
+    from tortoise import volunteer as vol
+
+    fake_points = [
+        {
+            "id": f"pt_crit_{i}",
+            "content": f"Criterion {i} (Permissions Architecture): safety constraint",
+            "point_kind": "statement",
+            "status": "live",
+            "ep": {
+                "confidence_mean": 0.5238,
+                "ep_state": "measured",
+                "evidence": {"impl_count": 0, "nand_count": 5 + i, "total": 5 + i},
+                "contention": 1.0,
+                "contested": False,
+                "has_ep": True,
+                "measured": True,
+                "baseline": False,
+            },
+        }
+        for i in range(6)
+    ]
+    settled_point = {
+        "id": "pt_settled_perm",
+        "content": "Permissions architecture uses tenant-scoped RBAC with fail-closed gates",
+        "point_kind": "statement",
+        "status": "live",
+        "ep": {
+            "confidence_mean": 0.91,
+            "ep_state": "measured",
+            "evidence": {"impl_count": 4, "nand_count": 0, "total": 4},
+            "contention": 0.0,
+            "contested": False,
+            "has_ep": True,
+            "measured": True,
+            "baseline": False,
+        },
+    }
+    fake_events = [
+        {
+            "id": "ev_perm_decision",
+            "name": "Permissions architecture decision: tenant-scoped RBAC",
+            "eventKind": "decision",
+            "entity_type": "event",
+            "_entity_type": "event",
+            "status": "live",
+        }
+    ]
+
+    def fake_search(query, *, entity_type="point", **kwargs):
+        if entity_type == "point":
+            return [*fake_points, settled_point]
+        if entity_type == "event":
+            return fake_events
+        return []
+
+    def fake_why(proj, ids, **kwargs):
+        out = {}
+        for pid in ids:
+            if pid == "pt_settled_perm":
+                out[pid] = _gate_block(0.91, variance=0.01, with_nand=False)
+                out[pid]["point_id"] = pid
+            elif pid == "ev_perm_decision":
+                out[pid] = {
+                    "point_id": pid,
+                    "support_chain": [],
+                    "ep": {"confidence_mean": None, "contested": False, "has_ep": False, "ep_state": "absent"},
+                    "supersession": {"status": "live"},
+                }
+            else:
+                # One-sided criterion: no high-severity NAND, impl_count=0 -> fails Stage 4
+                out[pid] = {
+                    "point_id": pid,
+                    "support_chain": [],
+                    "ep": {"confidence_mean": 0.5238, "contested": False, "has_ep": True, "ep_state": "measured"},
+                    "conflicts": {"contested": False, "nands": [{"point_id": "pt_other", "content_snippet": "other"}]},
+                    "supersession": {"status": "live"},
+                }
+        return out
+
+    monkeypatch.setattr(vol, "assemble_why_blocks", fake_why)
+    res = vol.run_volunteer_pipeline(
+        None,
+        [{"role": "user", "content": "What decisions did we make about permissions architecture?"}],
+        why=True,
+        _search_fn=fake_search,
+    )
+    assert res["degraded_reason"] is None
+    surfaced_ids = {p["id"] for p in res["pointers"]}
+    assert "ev_perm_decision" in surfaced_ids
+    assert "pt_settled_perm" in surfaced_ids

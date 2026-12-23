@@ -27,7 +27,7 @@ function jsonResponse(body, status = 200) {
 }
 
 describe('WebsiteSeedStep', () => {
-  test('valid URL seed shows the calm preview and opens the Business Spine', async () => {
+  test('valid URL seed shows the calm preview and opens the Business Map', async () => {
     let resolveFetch
     const pending = new Promise((resolve) => { resolveFetch = resolve })
     const fetchMock = vi.fn()
@@ -72,7 +72,7 @@ describe('WebsiteSeedStep', () => {
         'We mapped 1 product, 3 pain points, 4 features, and 2 customer segments from your site.',
       ),
     ).toBeTruthy())
-    const cta = screen.getByRole('link', { name: /Open Business Spine/i })
+    const cta = screen.getByRole('link', { name: /Open Business Map/i })
     expect(cta.getAttribute('href')).toBe('#/map/spine')
     fireEvent.click(cta)
     expect(onOpenSpine).toHaveBeenCalledTimes(1)

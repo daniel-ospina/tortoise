@@ -277,6 +277,13 @@ KIND_BILLING_SEND_FAILED = "BILLING_SEND_FAILED"
 #: #3631 sibling: the transactional invite/OTP send leg failed. Same gap as
 #: ``BILLING_SEND_FAILED`` — emitted, previously untriaged.
 KIND_INVITE_SEND_FAILED = "INVITE_SEND_FAILED"
+#: #15094 item 3: a record write was counted `lost` (no journal line exists, so
+#: no replay can heal it). Filed once per outage on the first lost write and
+#: deduped across process restarts by the R2 create-once sentinel — the durable
+#: alarm the per-process `/health` counters cannot be, because they reset on
+#: restart. Subject-less (platform-scoped): the record store is shared, so one
+#: incident covers the deployment.
+KIND_RECORD_WRITES_LOST = "RECORD_WRITES_LOST"
 
 #: The grandfathered pre-convention spellings. A kind added from #4780 onward
 #: must be SCREAMING_CASE; these two predate the convention and are frozen as
@@ -483,6 +490,15 @@ SPECS: dict[str, KindSpec] = {
     KIND_INVITE_SEND_FAILED: _spec(
         WRITER_UNSPECIFIED, manual_close=True,
         meaning="the transactional invite/OTP send leg failed (#3631)"),
+    # #15094 item 3: the record's LOST counter moved. Subject-less because the
+    # record store is a shared substrate (one incident per outage, never one per
+    # tenant). `manual_close` is deliberate: `lost` is a cumulative per-process
+    # counter, and a healthy sibling process's writes do not prove the shared
+    # record recovered, so no single writer's probe covers recovery.
+    KIND_RECORD_WRITES_LOST: _spec(
+        WRITER_UNSPECIFIED, manual_close=True,
+        meaning="an armed record write was counted lost — no journal line "
+                "exists, so nothing can replay it (#15094)"),
 }
 
 #: name -> value for every ``KIND_*`` constant in this module. Derived from the
