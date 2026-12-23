@@ -2130,3 +2130,51 @@ def test_the_coverage_sql_costs_one_aggregate_and_not_a_second_read():
                 and getattr(node.func, "attr", None) == "execute"]
     assert len(executes) == 1, ast.unparse(func)
     assert "<=>" not in ast.unparse(func), "the verification ran a kNN"
+
+
+def test_bounded_coverage_probe_caps_at_graph_vectors_or_one(monkeypatch):
+    """#17203: latency-bounded coverage() uses LIMIT max(graph_vectors, 1);
+    timeout_ms=None preserves the exact unbounded count."""
+    scope = record_vector._Scope(*_SCOPE)
+
+    # (a) timeout_ms=500, graph_vectors=0, non-empty record -> verified, NOT trivial
+    cur = _stub_record(monkeypatch, count=1, rows=[])
+    verdict = record_vector.coverage("object", scope, graph_vectors=0, timeout_ms=500)
+    assert verdict.verified is True and verdict.trivial is False
+    assert "at least 1 vector(s)" in verdict.reason, verdict.reason
+    sql, params = cur.statements[-1]
+    assert "LIMIT %s" in sql and "embedding_vec IS NOT NULL" in sql, sql
+    assert params == (*_SCOPE, 1), params
+
+    # (b) timeout_ms=500, graph_vectors=0, empty record -> verified AND trivial
+    cur = _stub_record(monkeypatch, count=0, rows=[])
+    verdict = record_vector.coverage("operator", scope, graph_vectors=0, timeout_ms=500)
+    assert verdict.verified is True and verdict.trivial is True
+    assert "the count measured 0 vector(s)" in verdict.reason, verdict.reason
+    sql, params = cur.statements[-1]
+    assert "LIMIT %s" in sql and "is_operator IS TRUE" in sql, sql
+    assert params == (*_SCOPE, 1), params
+
+    # (c) timeout_ms=500, graph_vectors=4, shortfall=3 -> unverified, exact shortfall
+    cur = _stub_record(monkeypatch, count=3, rows=[])
+    verdict = record_vector.coverage("object", scope, graph_vectors=4, timeout_ms=500)
+    assert verdict.verified is False and verdict.trivial is False
+    assert verdict.record_vectors == 3
+    assert "at least" not in verdict.reason, verdict.reason
+    assert cur.statements[-1][1] == (*_SCOPE, 4)
+
+    # (d) timeout_ms=500, graph_vectors=4, record returns 4 -> verified, bounded wording
+    cur = _stub_record(monkeypatch, count=4, rows=[])
+    verdict = record_vector.coverage("object", scope, graph_vectors=4, timeout_ms=500)
+    assert verdict.verified is True and verdict.trivial is False
+    assert "at least 4 vector(s)" in verdict.reason, verdict.reason
+    assert cur.statements[-1][1] == (*_SCOPE, 4)
+
+    # (e) timeout_ms=None (offline/CLI) -> exact unbounded count(*) with no LIMIT
+    cur = _stub_record(monkeypatch, count=42, rows=[])
+    verdict = record_vector.coverage("object", scope, graph_vectors=4, timeout_ms=None)
+    assert verdict.verified is True and verdict.record_vectors == 42
+    assert "at least" not in verdict.reason, verdict.reason
+    sql, params = cur.statements[-1]
+    assert "LIMIT" not in sql, sql
+    assert params == _SCOPE, params

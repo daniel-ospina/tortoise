@@ -945,8 +945,10 @@ def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
                            graph_vectors=None,
                            reason="the graph's vector count could not be measured")
     else:
-        record_vectors = _record_vector_count(label, scope, record_dsn=record_dsn,
-                                              timeout_ms=timeout_ms)
+        at_least = max(int(graph_vectors), 1) if timeout_ms is not None else None
+        record_vectors = _record_vector_count(
+            label, scope, record_dsn=record_dsn, timeout_ms=timeout_ms,
+            at_least=at_least)
         if record_vectors is None:
             verdict = Coverage(label=label, verified=False, record_vectors=None,
                                graph_vectors=graph_vectors,
@@ -976,7 +978,9 @@ def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
             # then write). Past tense plus "measured" dates the number, which is
             # what the TRIVIALLY trace's own measurement-time framing
             # (`searcher()`'s `if verdict.trivial` block) already promises.
-            reason = (f"the count measured {record_vectors} vector(s) in the "
+            bounded = at_least is not None and record_vectors >= at_least
+            count_phrase = f"at least {record_vectors}" if bounded else str(record_vectors)
+            reason = (f"the count measured {count_phrase} vector(s) in the "
                       f"record for {label} against {graph_vectors} in the graph")
             if graph_kind_filter(label):
                 # ⛔ `operator` IS NOT A GAP TO BACKFILL, AND BOTH COUNTS SAY SO
@@ -1036,8 +1040,18 @@ def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
 
 def _record_vector_count(label: str, scope: _Scope, *,
                          record_dsn: str | None,
-                         timeout_ms: int | None) -> int | None:
+                         timeout_ms: int | None,
+                         at_least: int | None = None) -> int | None:
     """How many rows of ``label`` carry a usable record vector? One aggregate.
+
+    ``at_least`` caps the aggregate with ``LIMIT max(at_least, 1)`` (#17203) so
+    latency-bounded request reads (``timeout_ms is not None``) prove
+    ``record_vectors >= graph_vectors`` and distinguish empty ``0/0`` from
+    non-empty ``>=1 / 0`` without scanning the entire table inside the read
+    budget (measured on ``live-v4``: ``2.1s -> 36.8 ms`` object,
+    ``0.7s -> 13.1 ms`` event, ``5.1s -> 16.0 ms`` point). Offline/CLI callers
+    passing ``timeout_ms=None`` (e.g. ``tools/claim_dense_leg_13732.py``) pass
+    ``at_least=None`` and keep the exact full count.
 
     ``None`` for every failure, never ``0``: a count that could not be taken is
     not evidence of an empty table, and reporting it as one would be the exact
@@ -1083,8 +1097,8 @@ def _record_vector_count(label: str, scope: _Scope, *,
     try:
         cur = scope_connection(conn, scope.org_id)
         try:
-            sql = (
-                f"SELECT count(*) FROM public.{table} AS t "
+            where_sql = (
+                f"FROM public.{table} AS t "
                 "WHERE t.org_id = %s AND t.graph_id = %s "
                 "  AND t.embedding_vec IS NOT NULL")
             if kind_filter:
@@ -1092,8 +1106,18 @@ def _record_vector_count(label: str, scope: _Scope, *,
                 # predicates are written against the unqualified columns of the
                 # one table in the statement (`document_kind IS NULL`,
                 # `(is_operator IS TRUE OR op_type IS NOT NULL)`).
-                sql += f" AND {kind_filter}"
-            cur.execute(sql, (scope.org_id, scope.graph_id))
+                where_sql += f" AND {kind_filter}"
+            if at_least is not None:
+                cap = max(1, int(at_least))
+                sql = (
+                    f"SELECT count(*) FROM "
+                    f"(SELECT 1 {where_sql} LIMIT %s) AS _cov_bound"
+                )
+                params: tuple[Any, ...] = (scope.org_id, scope.graph_id, cap)
+            else:
+                sql = f"SELECT count(*) {where_sql}"
+                params = (scope.org_id, scope.graph_id)
+            cur.execute(sql, params)
             row = cur.fetchone()
             return int(row[0]) if row else None
         finally:
