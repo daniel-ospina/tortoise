@@ -50261,9 +50261,10 @@ class TortoiseSDK:
                                 _merged_labels[_veid] = _menu_lbl[_veid]
                         _scenario_overlay["nodes"] = _merged_nodes
                         _scenario_overlay["labels"] = _merged_labels
-            # #16990: resolve freshly sourced Points' tier priors in memory;
-            # persist=False keeps the scenario arm strictly read-only. Probe
-            # first so a decision with no sourced evidence pays one read only.
+            # #16990: resolve freshly sourced Points' tier priors in memory via
+            # the pure derivation; the scenario arm stays strictly read-only.
+            # Probe first so a decision with no sourced evidence pays one read
+            # only.
             _need_inherit = proj.g.ro_query(
                 "MATCH (n:Point) WHERE n.id IN $ids "
                 "AND (n.is_operator IS NULL OR n.is_operator = false) "
@@ -50276,8 +50277,8 @@ class TortoiseSDK:
                 params={"ids": interior},
             ).result_set
             _inherited_priors = (
-                self._apply_source_inheritance(
-                    point_ids=[r[0] for r in _need_inherit], persist=False)
+                self._derive_source_inheritance(
+                    point_ids=[r[0] for r in _need_inherit])[0]
                 if _need_inherit else {})
             scenario = self._get_ep().scenario(
                 interior, _overlay=_scenario_overlay,
@@ -56178,7 +56179,66 @@ class TortoiseSDK:
                                    recompute_interval: float | None = None,
                                    *, point_ids: set[str] | list[str] | None = None,
                                    persist: bool = True) -> dict[str, tuple[float, float]]:
-        """Apply source credibility (tier → Beta prior) to Points via extractedFrom.
+        """Persist source credibility (tier → Beta prior) priors on Points (#398).
+
+        The derivation is :meth:`_derive_source_inheritance` — a pure read that
+        returns the priors and the actions a persisting run owes. This wrapper
+        applies those actions when ``persist`` is true and returns ``{}``;
+        ``persist=False`` is the #16990 dry run, returning the derived map and
+        touching nothing.
+        """
+        derived, reverted_ids, computed, touched, now = (
+            self._derive_source_inheritance(
+                recency_decay=recency_decay,
+                recompute_interval=recompute_interval,
+                point_ids=point_ids,
+            )
+        )
+        if not persist:
+            return derived
+        proj = self._get_proj()
+        for pid in reverted_ids:
+            # #11702: `n.confidence` is the baseline's mirror and reads are
+            # mirror-first, so the clear must carry it or a neutral claim keeps a
+            # stale confidence with no pair behind it.
+            reverted = proj.g.query(
+                "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
+                "n.baseline_set, n.baseline_source, n.inherited_at, "
+                # #13207: the record's own names for an author-set prior go with
+                # the token they annotate; leaving them behind would carry a pair
+                # whose source is gone, the half-triple the baseline constraint
+                # refuses.
+                "n.baseline_alpha, n.baseline_beta, "
+                "n.posterior_alpha, n.posterior_beta, n.confidence "
+                "RETURN count(n)",
+                params={"id": pid},
+            ).result_set
+            # #2884 D3/FIX-3: a rebuild must replay the CLEAR, and the
+            # `RETURN count(n)` binds the journal to the committed rows.
+            if self._event_log_path and reverted and reverted[0][0]:
+                self._emit_event(
+                    "ConfidenceChanged", id=pid,
+                    posterior_alpha=None, posterior_beta=None,
+                    confidence=None)
+            # Clear the stale prior from the in-memory evidence cache (#652).
+            self._evidence.pop(pid, None)
+            self._mark_dirty([pid])
+        for pid, (alpha, beta) in computed.items():
+            self._set_point_baseline(
+                pid, alpha, beta, source=BASELINE_SOURCE_INHERITED)
+            self._touch_inherited_at(pid, now)
+        for pid in touched:
+            # Refresh the gate stamp so epsilon-unchanged points settle after
+            # one pass.
+            self._touch_inherited_at(pid, now)
+        return {}
+
+    def _derive_source_inheritance(self, recency_decay: float | None = None,
+                                   recompute_interval: float | None = None,
+                                   *, point_ids: set[str] | list[str] | None = None,
+                                   ) -> tuple[dict[str, tuple[float, float]], list[str],
+                                              dict[str, tuple[float, float]], list[str], Any]:
+        """Derive source credibility (tier → Beta prior) priors for Points (#398).
 
         Issue #398 — log-scale multi-source aggregation (replaces
         highest-tier-wins) through the real graph path:
@@ -56271,21 +56331,18 @@ class TortoiseSDK:
           - Assessment points (pointKind='assessment') are excluded — they are
             evidence ABOUT sources, not extracted FROM them.
 
-        Two READ-ONLY levers (#16990), both additive to the write path above:
-
-          - ``point_ids`` scopes all three arms (row query, revert pass, write
-            loop) to the named ``:Point`` ids, so a per-claim caller pays for
-            one claim instead of a graph scan. ``None`` keeps the whole-graph
-            sweep.
-          - ``persist=False`` is a DRY RUN: every derived prior is returned in
-            the ``{point_id: (alpha, beta)}`` map instead of written (no
-            ``_set_point_baseline``, no ``inherited_at`` refresh) and the revert
-            pass is skipped, so nothing in the call mutates the graph. The
-            freeze guard, epsilon guard and ``inherited_at`` time gate are the
-            same ones the write path uses, so a dry run derives the priors a
-            persisting run would. ``tortoise/ep.py``'s non-persisting
-            ``scenario()`` arm takes that map as its ``_evidence`` argument.
-            ``persist=True`` (the default) returns an empty map.
+        READ-ONLY BY CONSTRUCTION (#16990): this method reads through
+        ``ro_query`` only and returns ``(derived, reverted_ids, computed,
+        touched, now)``. ``derived`` maps every point with a derived prior to
+        ``(alpha, beta)`` (reverted points as neutral ``(1.0, 1.0)``); the other
+        collections are the actions :meth:`_apply_source_inheritance` persists.
+        ``point_ids`` scopes all three arms (row query, revert pass, write
+        loop) to the named ``:Point`` ids, so a per-claim caller pays for one
+        claim instead of a graph scan. The freeze guard, epsilon guard and
+        ``inherited_at`` time gate are the same ones the write path uses, so
+        the derived priors match what a persisting run would write.
+        ``tortoise/ep.py``'s non-persisting ``scenario()`` arm takes the
+        ``derived`` map as its ``_evidence`` argument.
         """
         import os  # noqa: I001
         from datetime import datetime, timezone
@@ -56313,15 +56370,17 @@ class TortoiseSDK:
         if point_ids is not None:
             target_ids = [pid for pid in point_ids if pid is not None]
             if not target_ids:
-                return {}
+                return {}, [], {}, [], datetime.now(timezone.utc)  # noqa: UP017
         derived: dict[str, tuple[float, float]] = {}
+        reverted_ids: list[str] = []
+        computed: dict[str, tuple[float, float]] = {}
+        touched: list[str] = []
         proj = self._get_proj()
         now = datetime.now(timezone.utc)  # noqa: UP017
         from collections import defaultdict
 
         def _read(cypher: str, params: dict):
-            q = proj.g.query if persist else proj.g.ro_query
-            return q(cypher, params=params).result_set
+            return proj.g.ro_query(cypher, params=params).result_set
 
         # The query is BROADENED to every sourced point, not only the
         # inherit-eligible ones: a `set-by-author` authored-assertion baseline
@@ -56604,57 +56663,10 @@ class TortoiseSDK:
                     age = recompute_interval + 1
                 if age < recompute_interval:
                     continue  # within interval and not dirty-marked → keep
-            if not persist:
-                derived[pid] = (1.0, 1.0)
-                continue
-            reverted = proj.g.query(
-                "MATCH (n:Point {id:$id}) REMOVE n.ep_alpha, n.ep_beta, "
-                "n.baseline_set, n.baseline_source, n.inherited_at, "
-                # #13207: the record's own names for an author-set prior go with
-                # the token they annotate. Leaving them behind would make the
-                # reverted node carry a pair whose source is gone — the exact
-                # half-triple `chk_point_baseline_complete` exists to refuse —
-                # and a later snapshot would journal it as one.
-                "n.baseline_alpha, n.baseline_beta, "
-                "n.posterior_alpha, n.posterior_beta, n.confidence "
-                "RETURN count(n)",
-                params={"id": pid},
-            ).result_set
-            # #2884 D3/FIX-3: the revert REMOVEs the posteriors LIVE, so a
-            # rebuild must replay the CLEAR (the belief keys carried here;
-            # `confidence` INCLUDED — #11702 cycle 31). `RETURN count(n)` binds
-            # the journal to the committed rows — a missing Point removed
-            # nothing and journals nothing.
-            #
-            # ⛔ `n.confidence` is NOT optional here, and "`confidence` is
-            # untouched" was true only before #11702. The inherited baseline
-            # now stamps the MIRROR through `set_point_baseline`
-            # (``n.confidence = $c``), and every read is mirror-first, so a
-            # revert that removed the pair and left the mirror turned a claim
-            # the writer deliberately returned to NEUTRAL into a permanent
-            # `confidence_mean` with no pair behind it — on every surface, for
-            # ever, and the journal reproduced it because the record carried no
-            # `confidence` either. The revert's own WHERE already requires
-            # `baseline_source='inherited-from-source' AND n.credibility IS
-            # NULL`, so there is no AUTHORED prior to preserve: an
-            # unconditional clear is the correct reading.
-            # SCOPE (honest, #2884 A4): the REMOVE also clears `ep_alpha`,
-            # `ep_beta`, `baseline_set`, `baseline_source` and `inherited_at`,
-            # and none of those five is journaled (see the note in
-            # `set_point_baseline` — same residual, same reason).
-            if self._event_log_path and reverted and reverted[0][0]:
-                self._emit_event(
-                    "ConfidenceChanged", id=pid,
-                    posterior_alpha=None, posterior_beta=None,
-                    confidence=None)
-            # Clear the stale prior from in-memory evidence cache (#652).
-            # set_point_baseline writes (alpha, beta) into self._evidence
-            # unconditionally, and _hydrate_evidence is additive-only — so
-            # the stale entry survives the graph-level remove and gets
-            # re-applied by ep.run(evidence=self._evidence).
-            self._evidence.pop(pid, None)
-            self._mark_dirty([pid])
+            derived[pid] = (1.0, 1.0)
+            reverted_ids.append(pid)
 
+        reverted_set = set(reverted_ids)
         for pid in set(point_sources) | set(point_extra_support) | set(author_word):
             sources = point_sources.get(pid, [])
             # Fetch the point's current baseline marker state
@@ -56682,6 +56694,11 @@ class TortoiseSDK:
             if not row:
                 continue
             bl_src, inherited_at, cur_a, cur_b, bl_set, _decide_default = row[0]
+            if pid in reverted_set:
+                # The persisting path clears this row in its revert pass; read it
+                # as the cleared state so the derivation matches that result.
+                bl_src, inherited_at, cur_a, cur_b, bl_set, _decide_default = (
+                    None, None, 1.0, 1.0, False, False)
 
             # #2199/#844: an EXPLICIT ``set_point_baseline`` / system-default
             # baseline is FROZEN against source recomputation, and a legacy
@@ -56810,20 +56827,13 @@ class TortoiseSDK:
             # Epsilon guard: skip identical rewrites (no dirty churn).
             if is_inherited and abs(alpha - cur_a) < 1e-9 * max(1.0, abs(alpha)) \
                     and abs(beta - cur_b) < 1e-9 * max(1.0, abs(beta)):
-                if persist:
-                    # Refresh the gate stamp so dirty points settle after one pass.
-                    self._touch_inherited_at(pid, now)
-                else:
-                    derived[pid] = (alpha, beta)
+                derived[pid] = (alpha, beta)
+                touched.append(pid)
                 continue
 
-            if persist:
-                self._set_point_baseline(
-                    pid, alpha, beta, source=BASELINE_SOURCE_INHERITED)
-                self._touch_inherited_at(pid, now)
-            else:
-                derived[pid] = (alpha, beta)
-        return derived
+            derived[pid] = (alpha, beta)
+            computed[pid] = (alpha, beta)
+        return derived, reverted_ids, computed, touched, now
 
     def _touch_inherited_at(self, point_id: str, now) -> None:
         """Stamp the per-point inheritance gate timestamp (graph-persisted)."""
