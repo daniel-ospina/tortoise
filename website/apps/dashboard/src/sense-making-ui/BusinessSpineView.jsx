@@ -335,9 +335,6 @@ export function BusinessSpineView({
           </div>
         )}
 
-        <p className="sm-dim">
-          Tortoise builds this map automatically as your connected AI agents work — you can also interact with it directly here.
-        </p>
         {websiteStatus === 'loading' && (
           <div className="sm-card sm-loading-card" role="status">
             <span className="sm-spinner" aria-hidden="true" />
