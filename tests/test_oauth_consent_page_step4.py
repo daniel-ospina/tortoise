@@ -2435,8 +2435,10 @@ def test_the_unprovisioned_bounce_WARNS_ONCE_instead_of_once_per_request(
     monkeypatch.delenv("CONSENT_TOKEN_SECRET", raising=False)
     monkeypatch.delenv("CONSENT_TOKEN_KEYS", raising=False)
 
+    flow = {"state": "state-xyz", "client_id": "client-abc",
+            "redirect_uri": "https://client.example/cb"}
     with caplog.at_level(logging.DEBUG, logger="tortoise.oauth"):
-        emitted = [oauth_mod._mint_consent_attempt_key() for _ in range(3)]
+        emitted = [oauth_mod._mint_consent_attempt_key(**flow) for _ in range(3)]
 
     records = [r for r in caplog.records if r.name == "tortoise.oauth"]
     warnings = [r for r in records if r.levelno == logging.WARNING]
@@ -2452,13 +2454,13 @@ def test_the_unprovisioned_bounce_WARNS_ONCE_instead_of_once_per_request(
         f"the fallback stopped emitting a key-shaped value: {emitted}")
 
     # …and a DIFFERENT fault is NOT folded into the latch above.
-    def _a_different_fault() -> str:
+    def _a_different_fault(**_kwargs) -> str:
         raise ValueError("a DIFFERENT provisioning fault")
 
     caplog.clear()
     monkeypatch.setattr("tortoise.consent_token.mint_attempt_key", _a_different_fault)
     with caplog.at_level(logging.DEBUG, logger="tortoise.oauth"):
-        oauth_mod._mint_consent_attempt_key()
+        oauth_mod._mint_consent_attempt_key(**flow)
     levels = [r.levelno for r in caplog.records if r.name == "tortoise.oauth"]
     assert levels == [logging.WARNING], (
         "a SECOND, different fault was suppressed by the first one's latch — the warning is keyed "

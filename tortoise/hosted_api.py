@@ -67115,6 +67115,7 @@ async def oauth_authorize(request: Request):
         OAuthError,
         canonical_redirect_target,
         consent_app_origin,
+        consent_attempt_flow,
         consent_bounce_url,
         consent_page_html,
         presented_consent_attempt_key,
@@ -67243,8 +67244,11 @@ async def oauth_authorize(request: Request):
     # page rendered and `start.ts` bound the row to the guessable one-character key
     # `" "`.
     if not presented_consent_attempt_key(request.url.query):
+        # #10865: the bounce's attempt key MAC binds this flow's state/client_id/redirect_uri
+        # (`attempt_key|v2|`), so the key is minted for the exact transaction being bounced.
+        flow = consent_attempt_flow(request.url.query)
         return RedirectResponse(
-            consent_bounce_url(app_origin, request.url.query), status_code=302)
+            consent_bounce_url(app_origin, request.url.query, flow=flow), status_code=302)
     from tortoise.consent_token import consent_token_secret_problem
     secret_problem = consent_token_secret_problem()
     if secret_problem is not None:

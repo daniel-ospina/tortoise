@@ -31,7 +31,7 @@ shipped ones.
 
 WHAT THIS FILE PINS, AND WHAT IT DOES NOT (#10487 residual)
 -----------------------------------------------------------
-The PRESENTATION half is now delivered (#10884/#10865 arm B): `/api/consent/start` renders a page
+The PRESENTATION half is now delivered (#10865 arm B): `/api/consent/start` renders a page
 for every REFUSAL arm instead of raw JSON, with the status unchanged and the machine reason in
 `x-consent-refusal` — `test_every_REFUSAL_arm_of_the_carriage_is_a_page_and_keeps_its_status`
 enumerates ALL of them, not the four either issue names by line. Two `json(...)` returns survive on
@@ -41,15 +41,15 @@ the `400 invalid_request` caller error, and the terminal `200` flow state (#1086
 different contract).
 
 The STORE FAULT ITSELF is still unfixed, and that is a different question from its face. Which
-store call raises, and why, is **not determinable from outside** (#10487's body said so; #10884
+store call raises, and why, is **not determinable from outside** (#10487's body said so; #10865
 records it), so naming it honestly still needs the Pages Function logs
 (`wrangler pages deployment tail`). A lane without those logs would be guessing at the store's
-failure mode, so the CONDITION stays tracked OPEN on #10884 rather than guessed at — and the mint
+failure mode, so the CONDITION stays tracked OPEN on #10865 rather than guessed at — and the mint
 leg (`token.ts`) legitimately keeps answering JSON for it, because that route is called by the AS
 page's `fetch()` and the page — not the visitor — is its reader; the page renders the human copy
 there (`showError(...)` + its retry button). #10487 (whose title names the raw-JSON arm) and its
 keyless-re-entry sibling
-are retired by the fold that lands this hop, so #10884 — not the closed thread — is the OPEN
+are retired by the fold that lands this hop, so #10865 — not the closed thread — is the OPEN
 home; `tortoise/oauth.py` points at it from both residual docstrings.
 """
 
@@ -85,6 +85,7 @@ _PARAMS = {
     "state": "state-xyz",
     "scope": "mcp",
 }
+_FLOW = {k: _PARAMS[k] for k in ("state", "client_id", "redirect_uri")}
 
 # A `resource` (RFC 8707) audience in a NON-http scheme. It is a real destination the page could be
 # talked into carrying and one the `http://`/`https://` origin assertion cannot see, which is why it
@@ -531,16 +532,22 @@ if (scenario === "mint_no_session" || scenario === "mint_no_attempt" || scenario
   out.status = cases[0].status;
   out.body = cases[0].body;
 } else if (scenario === "attempt_key") {
-  // #10794 — the SIGNED attempt key, across the two halves in BOTH directions. The Python half mints
-  // (the AS does), the TypeScript half verifies (the app does), and the reverse is checked too
-  // because BOTH halves mint: `start` has to invent a signed key when it is handed none, or the
-  // next leg of the same flow would refuse it.
+  // #10794 / #10865 — the SIGNED attempt key, across the two halves in BOTH directions. The Python
+  // half mints (the AS does), the TypeScript half verifies (the app does), and the reverse is
+  // checked too because BOTH halves mint: `start` has to invent a signed key when it is handed
+  // none, or the next leg of the same flow would refuse it. Every MAC input includes the flow's
+  // canonicalized state/client_id/redirect_uri (`attempt_key|v2|`).
   const bridge = await import(CONSENT + "/../../_shared/auth/consent-bridge.ts");
   out.cases = [];
-  for (const [label, value] of Object.entries(opts.values || {})) {
-    out.cases.push({ label, verified: await bridge.verifyAttemptKey(env({}), value) });
+  for (const spec of opts.cases || []) {
+    out.cases.push({
+      label: spec.label,
+      verified: await bridge.verifyAttemptKey(env({}), spec.value, spec.flow),
+    });
   }
-  out.minted = await bridge.mintAttemptKey(env({}));
+  out.minted = opts.flow ? await bridge.mintAttemptKey(env({}), opts.flow) : null;
+  out.paddedMinted = opts.paddedFlow
+    ? await bridge.mintAttemptKey(env({}), opts.paddedFlow) : null;
 } else if (scenario === "key_set") {
   // #10794 — the KEY-SET PARSER, on both halves, over the same table of env shapes. The two
   // implementations are separate code in separate languages and they decide WHICH BYTES a kid
@@ -594,7 +601,7 @@ if (scenario === "mint_no_session" || scenario === "mint_no_attempt" || scenario
   out.status = res.status;
   out.location = res.headers.get("Location");
   out.contentType = res.headers.get("Content-Type");
-  // #10884/#10865 arm B: the machine reason moved out of the BODY and into a header, because the
+  // #10865 arm B: the machine reason moved out of the BODY and into a header, because the
   // body is now a page a person reads. Both are captured, and `bodyText` is kept RAW so a test can
   // prove the body is not JSON at all rather than proving it fails to parse as some object shape.
   out.refusal = res.headers.get("x-consent-refusal");
@@ -823,13 +830,13 @@ console.log("RESULT " + JSON.stringify(out));
 """
 
 
-# ── the refusal PAGE contract (#10884 / #10865 arm B) ───────────────────────
+# ── the refusal PAGE contract (#10865 arm B) ───────────────────────
 
 
 def _assert_refusal_page(out: dict, reason: str, status: int) -> None:
     """A REFUSAL of the carriage is a PAGE — with the status and the reason UNCHANGED.
 
-    #10884 (the `503` store arms) and #10865 arm B (the `403`) are one root: `start` answered a
+    #10865 (the `503` store arms) and #10865 arm B (the `403`) are one root: `start` answered a
     browser with `json({error, reason})`, so a person saw a JSON blob on a blank page with no way
     forward. "REFUSAL" is the load-bearing word: `start.ts` still returns JSON from the `400`
     caller error and the terminal `200` flow state, so this helper does NOT assert that every hard
@@ -855,7 +862,7 @@ def _assert_refusal_page(out: dict, reason: str, status: int) -> None:
     assert ctype.startswith("text/html"), (
         f"{reason}: the visitor is served {ctype!r}, not a page: {out.get('bodyText')!r}")
     assert out["body"] is None, (
-        f"{reason}: the body is STILL JSON ({out['body']!r}) — this is the defect #10884/#10865 "
+        f"{reason}: the body is STILL JSON ({out['body']!r}) — this is the defect #10865 "
         "were filed for")
     body = out["bodyText"]
     assert body.lstrip().lower().startswith("<!doctype html"), (
@@ -938,7 +945,7 @@ def _assert_refusal_page(out: dict, reason: str, status: int) -> None:
         _RESOURCE,
         # a `scope` no copy edit can produce, so the row's greenness is not a coincidence of casing
         _SCOPE_SENTINEL,
-        # the attempt keys the arms present (the one credential, #10487/#10884)
+        # the attempt keys the arms present (the one credential, #10487/#10865)
         "b-attempt-key",
         "ak-guessed",
         # the param NAMES too: cheap, and it pins that the page never prints a query skeleton
@@ -949,7 +956,7 @@ def _assert_refusal_page(out: dict, reason: str, status: int) -> None:
     ):
         assert echoed not in body, (
             f"{reason}: the page ECHOES {echoed!r} from the request — the copy is compile-time "
-            "constants only (#10884/#13671): an echoed value is a destination or a credential "
+            "constants only (#10865/#13671): an echoed value is a destination or a credential "
             "this page can be talked into carrying")
 
 
@@ -2096,7 +2103,7 @@ _FOREIGN_OWNED_ROW = [{
 
 
 @pytest.mark.parametrize(("scenario", "opts", "reason", "status"), [
-    # #10884 — the store arms. Three DISTINCT faults reach three distinct code paths (the write
+    # #10865 — the store arms. Three DISTINCT faults reach three distinct code paths (the write
     # raising, a DDL failure propagating, the binding being ABSENT), and the decision arm is a
     # fourth: a session READ that faults answers `unavailable` rather than `no_session`, and that
     # path must never redirect (#3485). Nothing pinned that arm's response before.
@@ -2128,7 +2135,7 @@ _FOREIGN_OWNED_ROW = [{
 def test_every_REFUSAL_arm_of_the_carriage_is_a_page_and_keeps_its_status(
     scenario: str, opts: dict, reason: str, status: int,
 ) -> None:
-    """#10884 + #10865 arm B, one root, ONE assertion: EVERY REFUSAL is a page.
+    """#10865 arm B, one root, ONE assertion: EVERY REFUSAL is a page.
 
     The four `json({error, reason})` bodies were the defect: a person in a browser got a JSON blob
     and no way forward. Pinning only the arms the issues name by line would let the NEXT refusal
@@ -2216,7 +2223,7 @@ def test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left() -> None
     """The class, not the instances: a NEW refusal added as `json(...)` reds here.
 
     The parametrised test enumerates the arms that exist TODAY. That is the right shape for
-    behaviour, and the wrong shape for the defect: the root of #10884/#10865 is "a hard failure of
+    behaviour, and the wrong shape for the defect: the root of #10865 is "a hard failure of
     this route was never given a face", so the next failure someone adds to `start.ts` would ship as
     JSON again with every arm-specific test still green — nobody would have written an arm for it
     yet. This guard counts the SHAPES instead, so the two numbers can only move together:
@@ -2231,7 +2238,7 @@ def test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left() -> None
         navigation-only (`src/authBounce.js` admits it to `APP_RETURN_ROUTES`) and the AS never
         bounds `state`, so a `state` past this route's 512-char bound gets the `400` on a blank
         page. Neither is changed here — a caller-visible JSON body is a contract, so retiring one
-        is an owner decision — and both are recorded OPEN on #10884/#10865. The terminal arm's
+        is an owner decision — and both are recorded OPEN on #10865. The terminal arm's
         comment no longer claims a page exists (#10865's owner ruling).
     """
     src = (CONSENT_DIR / "start.ts").read_text(encoding="utf-8")
@@ -2239,11 +2246,11 @@ def test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left() -> None
     jsons = re.findall(r"return json\(", src)
     assert len(pages) == 5, (
         f"`start.ts` renders {len(pages)} refusal page(s), not 5 — a refusal arm moved back to a "
-        "machine body, or a new one was added without a face (#10884/#10865)")
+        "machine body, or a new one was added without a face (#10865)")
     assert len(jsons) == 2, (
         f"`start.ts` returns JSON from {len(jsons)} place(s), not the 2 accounted for — a hard "
         "failure of the carriage is being answered with a JSON body again; render it with "
-        "`consentRefusalPage(...)` and keep the status (#10884/#10865)")
+        "`consentRefusalPage(...)` and keep the status (#10865)")
 
 
 # ⛔ The DENIAL this PR exists to keep out of the contract artifacts: "every hard failure is a
@@ -2601,8 +2608,8 @@ def _key_from(location: str | None) -> str:
     return keys[0]
 
 
-def _as_minted_key(monkeypatch) -> str:
-    """A SIGNED attempt key (#10794), minted the way the AS mints it.
+def _as_minted_key(monkeypatch, params: dict[str, str] | None = None) -> str:
+    """A SIGNED attempt key (#10794 / #10865), minted the way the AS mints it.
 
     ⛔ THE SECRET IS THE ONE THE DRIVER'S ENV HOLDS (`_TEST_SECRET`), and that is the point: the key
     is verified by the app half under node, so a key minted here with any other bytes would be
@@ -2614,8 +2621,12 @@ def _as_minted_key(monkeypatch) -> str:
     monkeypatch.setenv("CONSENT_TOKEN_SECRET", _TEST_SECRET)
     monkeypatch.delenv("CONSENT_TOKEN_KEYS", raising=False)
     monkeypatch.delenv("CONSENT_TOKEN_CURRENT_KID", raising=False)
-    minted = consent_token.mint_attempt_key()
-    assert consent_token.verify_attempt_key(minted) is not None, (
+    flow = params or _PARAMS
+    minted = consent_token.mint_attempt_key(
+        state=flow["state"], client_id=flow["client_id"], redirect_uri=flow["redirect_uri"])
+    assert consent_token.verify_attempt_key(
+        minted, state=flow["state"], client_id=flow["client_id"],
+        redirect_uri=flow["redirect_uri"]) is not None, (
         f"the fixture minted a key the PYTHON half will not verify: {minted!r}")
     return minted
 
@@ -2999,7 +3010,7 @@ def test_the_store_fault_residual_names_a_home_this_fold_does_not_close() -> Non
 
     Both consent legs still EMIT `consent_store_unavailable` when a store fault
     raises. ⚠️ Read the biconditional for what it actually holds: it is the ARM
-    that is still emitted, not the raw body. Since #10884/#10865 arm B the
+    that is still emitted, not the raw body. Since #10865 arm B the
     `start` leg renders that arm as a PAGE (`x-consent-refusal: …`, asserted by
     `test_every_REFUSAL_arm_of_the_carriage_is_a_page_and_keeps_its_status`),
     and the mint leg (`token.ts`) still answers JSON — deliberately, because the
@@ -3009,7 +3020,7 @@ def test_the_store_fault_residual_names_a_home_this_fold_does_not_close() -> Non
 
     That arm was recorded on #10487 — which this fold CLOSES — so after landing
     the residual was reachable only by someone who already knew to read a closed
-    issue's comments. Its open home is #10884, filed from that review.
+    issue's comments. Its open home is #10865, filed from that review.
 
     The assertion is a BICONDITIONAL so the guard cannot rot into a tautology either way:
 
@@ -3027,13 +3038,13 @@ def test_the_store_fault_residual_names_a_home_this_fold_does_not_close() -> Non
         "consent_store_unavailable" in path.read_text(encoding="utf-8")
         for path in routes
     )
-    declared = "tracked OPEN on #10884" in (__doc__ or "")
+    declared = "tracked OPEN on #10865" in (__doc__ or "")
 
     assert arm_present == declared, (
         "the store-fault residual and its declared home disagree (#10487 is closed by "
-        f"this fold; its open home is #10884): arm_still_emitted={arm_present}, "
+        f"this fold; its open home is #10865): arm_still_emitted={arm_present}, "
         f"docstring_names_the_open_home={declared}. If the arm is present, keep the "
-        "#10884 paragraph in this module docstring; if it was fixed, DELETE the "
+        "#10865 paragraph in this module docstring; if it was fixed, DELETE the "
         "paragraph instead of re-pointing it."
     )
 
@@ -3065,8 +3076,8 @@ def test_the_whitespace_attempt_key_residual_is_CLOSED_and_says_so(monkeypatch) 
         and "const attemptKey = presentedKey || newAttemptKey();" in start_ts
     )
     gated_by_a_mac = (
-        "const verifiedPresented = await verifyAttemptKey(env, presentedKey);" in start_ts
-        and "await mintedAttemptKey(env)" in start_ts
+        "const verifiedPresented = await verifyAttemptKey(env, presentedKey, flow);" in start_ts
+        and "await mintedAttemptKey(env, flow)" in start_ts
     )
     assert not adopts_verbatim, (
         "start.ts still adopts a presented attempt key WITHOUT verifying it — that is the #10794 "
@@ -3113,7 +3124,7 @@ def test_the_bridge_record_does_not_claim_the_entry_leg_ever_stopped_minting() -
     `start` is handed no key, or a key it cannot verify, it mints one (`mintedAttemptKey`, now SIGNED
     so the NEXT leg of the same flow accepts it — an unsigned replacement would be refused by the very
     check this change adds, rebuilding the #10487 dead end). That IS the residual: a caller can begin
-    a flow holding a key only it has, the first-mover dead end tracked on #10884/#10865. A record that
+    a flow holding a key only it has, the first-mover dead end tracked on #10865. A record that
     denied it would make the residual read narrower than it is.
 
     BICONDITIONAL, re-stated for the new code shape: while the fallback mint exists the record MUST
@@ -3122,7 +3133,7 @@ def test_the_bridge_record_does_not_claim_the_entry_leg_ever_stopped_minting() -
     start_ts = (CONSENT_DIR / "start.ts").read_text(encoding="utf-8")
     mints_when_handed_none = (
         'const presentedKey = url.searchParams.get(ATTEMPT_KEY_PARAM) ?? "";' in start_ts
-        and "await mintedAttemptKey(env)" in start_ts
+        and "await mintedAttemptKey(env, flow)" in start_ts
     )
 
     doc = (
@@ -3131,9 +3142,9 @@ def test_the_bridge_record_does_not_claim_the_entry_leg_ever_stopped_minting() -
 
     assert "the entry leg no longer" not in doc, (
         "the bridge record claims the ENTRY leg stopped minting an attempt key, but `start.ts` "
-        "still mints one (`await mintedAttemptKey(env)`) when it is handed none or cannot verify "
+        "still mints one (`await mintedAttemptKey(env, flow)`) when it is handed none or cannot verify "
         "what it was handed. Restore the qualifier — the entry leg mints one when it is handed none "
-        "(the direct-to-`start` residual on #10884/#10865) — instead of stating an absolute the "
+        "(the direct-to-`start` residual on #10865) — instead of stating an absolute the "
         "code falsifies.")
 
     declares_the_residual = (
@@ -3491,7 +3502,9 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
     when it is handed none or something unverifiable. A one-sided change to the MAC input or to the
     value's format makes exactly one of these directions fail — silently, since an unverifiable key
     is replaced rather than refused — so the pair is compared here rather than each half against
-    itself.
+    itself. Since #10865 the MAC also binds the canonicalized flow: a key minted for flow A must
+    NOT verify for flow B, padded fields must canonicalize identically, and delimiter collisions
+    must not alias.
     """
     from tortoise import consent_token
 
@@ -3499,19 +3512,11 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
     monkeypatch.delenv("CONSENT_TOKEN_KEYS", raising=False)
     monkeypatch.delenv("CONSENT_TOKEN_CURRENT_KID", raising=False)
 
-    as_minted = consent_token.mint_attempt_key()
+    flow_a = dict(_FLOW)
+    flow_b = dict(_FLOW, state="state-other")
+    as_minted = consent_token.mint_attempt_key(**flow_a)
     random_part = as_minted.split(".")[1]
     chosen = "b" * 43
-    # ⛔ THE MUTATION MUST BE A REAL ONE, AND THE READING THAT MATTERS IS BYTES. The MAC is 43
-    # base64url chars for 32 bytes, so the LAST character carries only 4 significant bits and its
-    # low 2 are padding: an encoder that emitted them non-zero (or a value minted by anything but
-    # `_b64url_encode`) makes `…[:-3] + "AAA"` a different STRING that decodes to the IDENTICAL
-    # signature — `verifyAttemptKey` correctly accepts it, and the arm below reds a correct tree.
-    # Mutating position 0 changes the first 6 bits of the MAC's first byte under EVERY encoding, so
-    # the mutation cannot be a no-op by construction; the decoded-bytes assertion below is what
-    # makes that a MEASUREMENT rather than a claim about the encoder. (Same class, and the same
-    # remedy, as `test_oauth_consent_bridge.py::test_a_TAMPERED_attempt_key_is_refused`, where
-    # `…[:-1] + "A"` collided once in 16.)
     mac = as_minted.rsplit(".", 1)[1]
     flipped = ("A" if mac[0] != "A" else "B") + mac[1:]
     forged_mac = as_minted[:-len(mac)] + flipped
@@ -3521,8 +3526,36 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
         "the test's own mutation decoded to the SAME 32 bytes — the MAC comparison would accept it "
         "and the assertion below would red a correct tree")
 
-    out = _run("attempt_key", values={"as_minted": as_minted, "chosen": chosen,
-                                      "empty": "", "forged_mac": forged_mac})
+    # Padded flow fields: minted with whitespace, verified with the unpadded equivalents (and the
+    # reverse direction below), proving the two languages trim identically instead of dead-ending.
+    padded_flow = dict(flow_a, state="  state-xyz\n", client_id="\tclient-abc ",
+                       redirect_uri=" https://client.example/cb ")
+    padded_minted = consent_token.mint_attempt_key(**padded_flow)
+
+    # Delimiter-collision pair: naive `|` joining would make these two canonical strings identical.
+    collide_a = {"state": "a|b", "client_id": "c", "redirect_uri": "https://client.example/cb"}
+    collide_b = {"state": "a", "client_id": "b|c", "redirect_uri": "https://client.example/cb"}
+    collide_minted = consent_token.mint_attempt_key(**collide_a)
+
+    # Legacy v1 key: MAC over `attempt_key|v1|<random>` only.
+    import hashlib
+    import hmac
+    v1_mac = hmac.new(_TEST_SECRET.encode(), ("attempt_key|v1|" + random_part).encode(),
+                      hashlib.sha256).digest()
+    v1_key = "consent-1." + random_part + "." + consent_token._b64url_encode(v1_mac)
+    assert consent_token.verify_attempt_key(v1_key, **flow_a) is None, (
+        "a legacy v1 key still verified under v2 — it must be treated as absent/re-minted")
+
+    out = _run("attempt_key", cases=[
+        {"label": "as_minted", "value": as_minted, "flow": flow_a},
+        {"label": "chosen", "value": chosen, "flow": flow_a},
+        {"label": "empty", "value": "", "flow": flow_a},
+        {"label": "forged_mac", "value": forged_mac, "flow": flow_a},
+        {"label": "replay_other_flow", "value": as_minted, "flow": flow_b},
+        {"label": "padded_flow", "value": padded_minted, "flow": flow_a},
+        {"label": "delimiter_collision", "value": collide_minted, "flow": collide_b},
+        {"label": "legacy_v1", "value": v1_key, "flow": flow_a},
+    ], flow=flow_a, paddedFlow=padded_flow)
     got = {c["label"]: c["verified"] for c in out["cases"]}
     assert got["as_minted"] == random_part, (
         "the app half did not verify a key the AS half minted — every AS bounce key would be "
@@ -3531,11 +3564,104 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
     assert got["empty"] is None, got
     assert got["forged_mac"] is None, (
         "a key whose MAC was edited still verified — the MAC is not being compared")
+    assert got["replay_other_flow"] is None, (
+        "flow A's key verified on flow B — the MAC is not bound to the flow parameters (#10865)")
+    assert got["padded_flow"] == padded_minted.split(".")[1], (
+        "padded client_id/state did not canonicalize to the same bytes across Python and "
+        "TypeScript — a padded flow would silently dead-end (#10487 class)")
+    assert got["delimiter_collision"] is None, (
+        "two different flows collided under delimiter concatenation — the MAC input is not "
+        "unambiguously length-prefixed")
+    assert got["legacy_v1"] is None, (
+        "a legacy v1 key verified under v2 — older keys must be treated as absent/re-minted")
 
-    # …and the OTHER direction: a key the APP minted must verify on the AS half.
+    # …and the OTHER direction: a key the APP minted must verify on the AS half, for the same flow.
     assert out["minted"], out
     app_minted = out["minted"]
-    assert consent_token.verify_attempt_key(app_minted) is not None, (
+    assert consent_token.verify_attempt_key(app_minted, **flow_a) is not None, (
         "the app half minted a key the AS half cannot verify — the entry leg's own replacement value "
         "would be refused on the very next leg of the same flow")
+    assert consent_token.verify_attempt_key(app_minted, **flow_b) is None, (
+        "a key the app minted verified on a different flow")
     assert len(app_minted.split(".")[1]) >= 43, app_minted
+    assert out["paddedMinted"], out
+    assert consent_token.verify_attempt_key(out["paddedMinted"], **flow_a) is not None, (
+        "a key the app minted from padded flow fields did not verify on the unpadded flow")
+
+
+def test_a_flow_A_key_replayed_on_flow_B_is_rejected_and_re_minted(monkeypatch) -> None:
+    """#10865: the start route re-mints an AS key minted for a DIFFERENT flow.
+
+    The MAC now covers state/client_id/redirect_uri, so presenting flow A's key on flow B must fail
+    verification and fall back to the safe path: mint a fresh key for flow B and key the row on it.
+    """
+    import hashlib
+
+    monkeypatch.setenv("CONSENT_TOKEN_SECRET", _TEST_SECRET)
+    monkeypatch.delenv("CONSENT_TOKEN_KEYS", raising=False)
+    monkeypatch.delenv("CONSENT_TOKEN_CURRENT_KID", raising=False)
+    flow_a = dict(_PARAMS, state="state-from-A")
+    flow_b = dict(_PARAMS, state="state-from-B")
+    key_a = _as_minted_key(monkeypatch, params=flow_a)
+
+    out = _run("start_cold_browser", params=dict(flow_b, attempt_key=key_a))
+    assert out["status"] == 302, out
+    minted = _key_from(out["location"])
+    assert minted != key_a, (
+        "flow A's attempt key was adopted on flow B — a caller could replay an AS-minted key onto "
+        "another flow (#10865)")
+    assert out["attempts"][0]["attempt_key_hash"] == hashlib.sha256(
+        minted.encode()).hexdigest(), (
+        "flow B's row was not keyed on the replacement key — the visitor's return leg would 403")
+
+
+def test_a_LEGACY_v1_attempt_key_is_treated_as_absent_and_re_minted(monkeypatch) -> None:
+    """An old `attempt_key|v1|` key (MAC over random part only) is absent on entry, never adopted."""
+    import hashlib
+    import hmac
+
+    monkeypatch.setenv("CONSENT_TOKEN_SECRET", _TEST_SECRET)
+    monkeypatch.delenv("CONSENT_TOKEN_KEYS", raising=False)
+    monkeypatch.delenv("CONSENT_TOKEN_CURRENT_KID", raising=False)
+    from tortoise import consent_token
+
+    random_part = "r" * 43
+    v1_mac = hmac.new(_TEST_SECRET.encode(), ("attempt_key|v1|" + random_part).encode(),
+                      hashlib.sha256).digest()
+    v1_key = "consent-1." + random_part + "." + consent_token._b64url_encode(v1_mac)
+
+    out = _run("start_cold_browser", params=dict(_PARAMS, attempt_key=v1_key))
+    assert out["status"] == 302, out
+    minted = _key_from(out["location"])
+    assert minted != v1_key, (
+        "a legacy v1 attempt key was adopted — v1 keys must be treated as absent/re-minted")
+    assert out["attempts"][0]["attempt_key_hash"] == hashlib.sha256(
+        minted.encode()).hexdigest(), "the row was not keyed on the v2 replacement key"
+
+
+def test_a_PADDED_flow_bounce_key_canonicalizes_to_the_same_mac_through_start(monkeypatch) -> None:
+    """Padded client_id/state must not dead-end: Python's bounce MAC and TS verification agree.
+
+    `start.ts` trims `client_id` but forwards `state` raw; both halves canonicalize all three flow
+    fields with the same trim before the length-prefixed MAC, so the AS-minted key still verifies
+    and is ADOPTED rather than silently replaced.
+    """
+    import urllib.parse
+
+    from tortoise.oauth import consent_bounce_url
+
+    monkeypatch.setenv("CONSENT_TOKEN_SECRET", _TEST_SECRET)
+    monkeypatch.delenv("CONSENT_TOKEN_KEYS", raising=False)
+    monkeypatch.delenv("CONSENT_TOKEN_CURRENT_KID", raising=False)
+    padded = dict(_PARAMS, client_id=" client-abc ", state=" state-xyz ")
+    emitted = consent_bounce_url("https://app.premiselabs.co", urllib.parse.urlencode(padded))
+    inner_url = urllib.parse.parse_qs(urllib.parse.urlsplit(emitted).query)["next"][0]
+    inner_q = urllib.parse.parse_qs(urllib.parse.urlsplit(inner_url).query, keep_blank_values=True)
+    as_key = inner_q["attempt_key"][0]
+    params = {k: v[0] for k, v in inner_q.items()}
+
+    cold = _run("start_cold_browser", params=params)
+    assert cold["status"] == 302, cold
+    assert _key_from(cold["location"]) == as_key, (
+        "the padded bounce key was replaced instead of adopted — Python and TypeScript "
+        "canonicalized the flow fields differently (silent dead-end)")

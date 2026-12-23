@@ -27,7 +27,7 @@
  *    (#3485/#3503) instead of looping. The carrier is `consent_retry=1` on the return target
  *    (`CONSENT_RETRY_PARAM`), deliberately NOT `stale=1`.
  *  - **A store fault is a 503, never a redirect** (property 3).
- *  - **Every REFUSAL is a PAGE, not a JSON blob** (#10884, #10865 arm B). All five refusal arms
+ *  - **Every REFUSAL is a PAGE, not a JSON blob** (#10865, #10865 arm B). All five refusal arms
  *    below answer `consentRefusalPage(...)`: the status is unchanged (`403` stays `403`, `503`
  *    stays `503`, which is what the deliberate 403 exemption is carried by), the machine reason
  *    moves to the `x-consent-refusal` header, and the body is prose a visitor can act on. The
@@ -41,7 +41,7 @@
  *    so the person in the browser is a reader of both. The `400`'s message is worded for the caller
  *    that BUILT the URL, but a browser can land on it — `state` over the 512-char bound below is
  *    refused with it, and the AS does not bound `state` at all (`tortoise/oauth.py` validates its
- *    presence, never its length). Both arms therefore stay OPEN residuals on #10884/#10865 rather
+ *    presence, never its length). Both arms therefore stay OPEN residuals on #10865 rather
  *    than changed here: retiring a body a caller may read is a contract change (an owner decision),
  *    not a presentation fix.
  *
@@ -216,7 +216,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     // log line is the one place the operator can learn WHICH binding is wrong — the same reasoning
     // as the store-fault log below, and the reason this must not be a bare 500.
     console.error("CONSENT_AS_ORIGIN is not an absolute http(s) origin", env.CONSENT_AS_ORIGIN);
-    // A console.error line names the binding; the VISITOR gets a page (#10884). Before this, the
+    // A console.error line names the binding; the VISITOR gets a page (#10865). Before this, the
     // public consent entry answered a browser with `{"error":"unavailable",…}` on a blank page.
     return consentRefusalPage("as_origin_misconfigured", 503);
   }
@@ -283,13 +283,19 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   // well-formed 43-character CHOSEN key verifies nowhere.
   //
   // An unverifiable key is ABSENT, never fatal — the entry leg must still work for a caller that
-  // holds nothing, and for a value minted by a sibling deployment whose key set this one lacks.
-  // The replacement is SIGNED (`mintedAttemptKey`), because an unsigned one would be refused by
-  // this very check on the next leg of the same flow — the #10487 dead end, rebuilt.
+  // holds nothing, for a value minted by a sibling deployment whose key set this one lacks, and for
+  // a legacy `v1` key (whose MAC covered only the random part, #10865). The replacement is SIGNED
+  // (`mintedAttemptKey`), because an unsigned one would be refused by this very check on the next
+  // leg of the same flow — the #10487 dead end, rebuilt.
+  const flow = {
+    state: validated.state,
+    client_id: validated.client_id,
+    redirect_uri: validated.redirect_uri,
+  };
   const presentedKey = url.searchParams.get(ATTEMPT_KEY_PARAM) ?? "";
-  const verifiedPresented = await verifyAttemptKey(env, presentedKey);
+  const verifiedPresented = await verifyAttemptKey(env, presentedKey, flow);
   const attemptKey = verifiedPresented === null
-    ? await mintedAttemptKey(env)
+    ? await mintedAttemptKey(env, flow)
     : presentedKey;
   let ownsFlow = false;
   if (env.SESSIONS) {
@@ -316,7 +322,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       // consent arm dark with every route answering the same 503 and nothing anywhere to act on.
       console.error("consent attempt write failed", e);
       // ⛔ A store fault is still a TYPED 503 and still never a redirect (property 3) — only its
-      // BODY changed, from JSON to the page a person can act on (#10884). The machine reason is not
+      // BODY changed, from JSON to the page a person can act on (#10865). The machine reason is not
       // lost: it is the `x-consent-refusal` response header.
       return consentRefusalPage("consent_store_unavailable", 503);
     }

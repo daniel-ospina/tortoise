@@ -2772,12 +2772,29 @@ CONSENT_TOKEN_HEADER = "X-Consent-Token"
 _unprovisioned_faults_warned: set[str] = set()
 
 
-def _mint_consent_attempt_key() -> str:
-    """A SIGNED attempt key for this hop (§9 step 4, #10794) — or an unsigned fallback.
+def consent_attempt_flow(query: str) -> dict[str, str]:
+    """The flow fields the attempt key's v2 MAC binds, from a query string's FIRST value each.
+
+    Matches the readers on the other half: `/api/consent/start` reads the same first values via
+    `URLSearchParams.get`, and the MAC canonicalizes them identically in both languages (#10865).
+    A missing field is `""` so the signer still has a deterministic byte string; a caller that
+    omitted a required authorize param is refused by validation, not by the MAC.
+    """
+    parsed = parse_qs(query, keep_blank_values=True) if query else {}
+    return {
+        name: (parsed.get(name) or [""])[0]
+        for name in ("state", "client_id", "redirect_uri")
+    }
+
+
+def _mint_consent_attempt_key(*, state: str, client_id: str, redirect_uri: str) -> str:
+    """A SIGNED attempt key for this hop (§9 step 4, #10794 / #10865) — or an unsigned fallback.
 
     The key must be one the app half can prove the AS minted, or a caller could choose a flow's key
     by presenting its own (`start.ts` adopts only what verifies). `mint_attempt_key` is the Python
-    half of that value; the app half mints the SAME shape when it is handed none.
+    half of that value; the app half mints the SAME shape when it is handed none. The MAC binds the
+    canonicalized `state`/`client_id`/`redirect_uri` of this flow (`attempt_key|v2|`), so a key
+    minted for one flow cannot be replayed onto another (#10865).
 
     ⛔ THE FALLBACK IS UNSIGNED ON PURPOSE, and it is the pre-#10794 behaviour rather than a
     half-measure: this hop runs BEFORE the consent arm's own provisioning check (an unauthenticated
@@ -2796,7 +2813,7 @@ def _mint_consent_attempt_key() -> str:
     """
     from tortoise.consent_token import mint_attempt_key
     try:
-        return mint_attempt_key()
+        return mint_attempt_key(state=state, client_id=client_id, redirect_uri=redirect_uri)
     except ValueError as exc:
         fault = str(exc)
         first_of_its_kind = fault not in _unprovisioned_faults_warned
@@ -2885,9 +2902,8 @@ def presented_consent_attempt_key(query: str) -> str:
 
     What remains OPEN is the MINT arm, not the adoption arm: the entry leg still
     invents a key when it is handed none, so a caller can begin a flow with a key
-    only it holds and the first-mover dead end survives. Tracked on #10884 and
-    #10865, both filed OPEN — point a reader there, not at a closed thread and not
-    at this docstring.
+    only it holds and the first-mover dead end survives. Tracked on #10865 — point
+    a reader there, not at a closed thread and not at this docstring.
     """
     values = parse_qs(query, keep_blank_values=True).get(
         CONSENT_ATTEMPT_KEY_PARAM, [])
@@ -2937,7 +2953,8 @@ def consent_app_origin() -> str | None:
     return None
 
 
-def consent_bounce_url(app_origin: str, raw_query: str) -> str:
+def consent_bounce_url(app_origin: str, raw_query: str, *,
+                       flow: dict[str, str] | None = None) -> str:
     """The app-owned sign-in leg for an authorize request this server will not
     render: ``{app}/auth?next=/api/consent/start?{raw}``.
 
@@ -2984,7 +3001,7 @@ def consent_bounce_url(app_origin: str, raw_query: str) -> str:
       random part is what keeps two bounces of one flow from sharing a value.
       So a KEYLESS re-entry AFTER the row exists mints a DIFFERENT key and is
       refused exactly as before — #10487's remaining hole, deliberately not
-      closed in this lane (its OPEN home is #10884, filed rather than left in a
+      closed in this lane (its OPEN home is #10865, filed rather than left in a
       closed thread): closing it needs a key an unauthenticated re-entry
       can re-derive (an HMAC over the authorize request), which trades an
       unguessable carrier for a forgeable one. That is a decision, not a review
@@ -3030,6 +3047,7 @@ def consent_bounce_url(app_origin: str, raw_query: str) -> str:
     # Every OTHER segment is passed through verbatim and in order — see the `+`/`%20` note above;
     # only `attempt_key` is re-encoded, and its value is an opaque token, so `urlencode` is the
     # identity there.
+    mint_flow = flow if flow is not None else consent_attempt_flow(raw_query)
     out: list[str] = []
     presented = ""
     for segment in (raw_query.split("&") if raw_query else []):
@@ -3043,7 +3061,10 @@ def consent_bounce_url(app_origin: str, raw_query: str) -> str:
         presented = decoded
         out.append(urlencode({CONSENT_ATTEMPT_KEY_PARAM: presented}))
     if not presented:
-        out.append(urlencode({CONSENT_ATTEMPT_KEY_PARAM: _mint_consent_attempt_key()}))
+        out.append(urlencode({CONSENT_ATTEMPT_KEY_PARAM: _mint_consent_attempt_key(
+            state=mint_flow.get("state", ""),
+            client_id=mint_flow.get("client_id", ""),
+            redirect_uri=mint_flow.get("redirect_uri", ""))}))
     inner = CONSENT_START_PATH + (("?" + "&".join(out)) if out else "")
     return (app_origin.rstrip("/") + CONSENT_SIGNIN_PATH + "?"
             + urlencode({"next": inner}))

@@ -173,10 +173,21 @@ both bypassable, which is worth recording because each looked complete:
   gating the fill alone re-opened the hole through the mint.
 
 The delivered rule is that **the flow belongs to a browser, not to whoever knows the `state`**:
-the attempt key is 32 random bytes **plus a MAC over them under the current consent key, with its
-`kid` carried in the value** (#10794), minted by the **AS on the `GET /oauth/authorize` bounce leg**
-(`consent_bounce_url`, and by `/api/consent/start` when it is handed none) and **ADOPTED** by
-`/api/consent/start` on the insert **only when that MAC verifies** (`start.ts::verifyAttemptKey`).
+the attempt key is 32 random bytes **plus a MAC over them and the flow's `state`/`client_id`/
+`redirect_uri` under the current consent key, with its `kid` carried in the value** (#10794,
+#10865), minted by the **AS on the `GET /oauth/authorize` bounce leg** (`consent_bounce_url`, and
+by `/api/consent/start` when it is handed none) and **ADOPTED** by `/api/consent/start` on the
+insert **only when that MAC verifies** (`start.ts::verifyAttemptKey`).
+
+**What the v2 MAC binds (`attempt_key|v2|`, #10865).** The MAC input is the domain string plus four
+length-prefixed UTF-8 byte strings — the random part, then the canonicalized `state`, `client_id`,
+and `redirect_uri` — each encoded as `<byte-length>:<bytes>`. The length prefix makes field
+boundaries unambiguous (delimiter-collision inputs such as `state="a|b", client_id="c"` vs
+`state="a", client_id="b|c"` cannot alias). Both halves canonicalize with the same whitespace set
+(JavaScript's `String.prototype.trim` set, written out explicitly in Python so the two agree on the
+edges). A key minted for flow A therefore fails verification on flow B and is treated as absent
+(re-minted). Keys minted under the old `v1` domain — which covered only the random part — are also
+treated as absent/re-minted on entry, the same safe fallback as any unverifiable value.
 
 **Why the MAC is the rule and not a shape check.** RFC 9126 §2 requires a flow reference to be
 unpredictable, single-use, expiring and **not client-chosen**; RFC 9700 asks an AS to detect
@@ -190,7 +201,7 @@ is #10865, and it is unchanged here.
 
 Adoption is the normal path, not a guarantee: **the entry leg still mints one when it is handed none**
 — a request presented STRAIGHT to `/api/consent/start`, bypassing the AS (`start.ts` →
-`mintedAttemptKey`; tracked OPEN on #10884/#10865) — so the AS can only ever ADOPT a key it handed
+`mintedAttemptKey`; tracked OPEN on #10865) — so the AS can only ever ADOPT a key it handed
 out on the bounce (or one this deployment signed), never constrain what a direct caller invents.
 ⚠️ A rotation now also has to keep the two halves on the same key set for the length of this
 window — see the rotation cost in §2.3. The row stores **only the key's SHA-256**, and the raw key rides the `selfPath` **return
@@ -214,7 +225,7 @@ request). Reloading the SAME url does NOT recover: it is refused (`403 flow_not_
 `302` then the same `403` when cold) until that row expires. Recovery is a NEW authorize request — a new
 `state` from the caller.
 
-### How a hard failure is PRESENTED (not decided) — #10884 / #10865 arm B
+### How a hard failure is PRESENTED (not decided) — #10865 arm B
 
 The refusal above, and every `503` this route can answer, is a **page**, not a JSON body
 (`functions/_shared/auth/consent-refusal.ts`). Presentation only, and the difference matters to a
@@ -236,7 +247,7 @@ reader of the security rule:
   echoed from the query string, `default-src 'none'`, `no-referrer`, `no-store`. Its URL carries
   `attempt_key` and `state` on the legs that reach it.
 
-The store fault ITSELF is still unfixed and still tracked OPEN on #10884: which store call raises is
+The store fault ITSELF is still unfixed and still tracked OPEN on #10865: which store call raises is
 not determinable from outside, and naming it needs the Pages Function logs
 (`wrangler pages deployment tail`). Do not read the page as evidence that the fault was diagnosed.
 
