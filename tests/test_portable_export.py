@@ -681,7 +681,6 @@ def _seed_sdk_graph(sdk: TortoiseSDK) -> tuple[str, str]:
 def test_cli_export_jsonld_encrypted_0600_and_decrypt_roundtrip(
     tmp_path, capsys, monkeypatch
 ):
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     monkeypatch.delenv("TORTOISE_BACKUP_KEY", raising=False)
 
     db_path = str(tmp_path / "cli_enc.db")
@@ -774,7 +773,6 @@ def test_cli_export_jsonld_encrypted_0600_and_decrypt_roundtrip(
 def test_cli_export_turtle_no_encrypt_and_no_redact(
     tmp_path, capsys, monkeypatch
 ):
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     db_path = str(tmp_path / "cli_plain.db")
     sdk = TortoiseSDK(db_path=db_path)
     try:
@@ -802,7 +800,6 @@ def test_cli_export_turtle_no_encrypt_and_no_redact(
 
 def test_cli_export_redaction_defaults_by_format(tmp_path, capsys, monkeypatch):
     """Redaction is for PUBLICATION; the DR/logical dump restores faithfully."""
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     monkeypatch.delenv("TORTOISE_BACKUP_KEY", raising=False)
     secret_row = "postgres://admin:pw-do-not-scrub-me@db:5432/prod"
     db_path = str(tmp_path / "redaction.db")
@@ -1562,7 +1559,6 @@ def test_cli_tortoise_export_keeps_the_dr_artifact_unredacted_by_default(
     keeps its pre-#15704 unredacted default while the portable formats redact by
     default; ``--redact`` / ``--no-redact`` override either way.
     """
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     db_path = str(tmp_path / "cli_dr_default.db")
     sdk = TortoiseSDK(db_path=db_path)
     try:
@@ -1622,7 +1618,6 @@ def test_cli_export_closes_each_handle_once_when_the_dump_fails(
     from tortoise import export as export_mod
     from tortoise.projection import FalkorProjection
 
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     db_path = str(tmp_path / "cli_close.db")
     sdk = TortoiseSDK(db_path=db_path)
     try:
@@ -2297,7 +2292,6 @@ def test_hosted_tortoise_export_refuses_a_tenant_that_is_not_the_authenticated_o
 
 def test_cli_export_refuses_a_half_specified_record_target(tmp_path, capsys, monkeypatch):
     """`--org-id` alone must not silently export the LOCAL graph instead."""
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     db_path = str(tmp_path / "half.db")
     sdk = TortoiseSDK(db_path=db_path)
     try:
@@ -2561,7 +2555,6 @@ def test_cli_export_decrypt_reads_the_key_from_the_environment(
     history. Every arm in this file passed ``--key``, so the recommended route — the
     one an operator following ``--help`` will use — was untested (review P3).
     """
-    monkeypatch.delenv("TORTOISE_DB_URI", raising=False)
     monkeypatch.delenv("TORTOISE_BACKUP_KEY", raising=False)
 
     db_path = str(tmp_path / "cli_envkey.db")
