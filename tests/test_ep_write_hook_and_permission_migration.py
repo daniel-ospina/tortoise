@@ -2214,6 +2214,77 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
     finally:
         tag_sdk.close()
 
+    # R26-1 & R26-2: Capped tagged retries stay idempotent (zero bogus fallback Concept IDs) and
+    # repairing two distinct capped points sharing the same tag binds each strictly to its own Concept ID.
+    r26_dir = tmp_path / "r26_capped_tags"
+    r26_dir.mkdir()
+    r26_log = r26_dir / "r26.jsonl"
+    r26_sdk = http.TortoiseSDK(db_path=str(r26_dir / "r26.db"), event_log_path=str(r26_log))
+    try:
+        r26_proj = r26_sdk._get_proj()
+        r26_sdk._ensure_type_schemes_seeded()
+        ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
+        with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+            p1_a = r26_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "r26-k1", "content": "R26 claim 1", "tags": ["shared-r26"]}]},
+                granularity="granular",
+            )
+            p1_b = r26_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "r26-k1", "content": "R26 claim 1", "tags": ["shared-r26"]}]},
+                granularity="granular",
+            )
+            p2_a = r26_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "r26-k2", "content": "R26 claim 2", "tags": ["shared-r26"]}]},
+                granularity="granular",
+            )
+        assert p1_b["deduped"]["points"] == 1 and p1_b["ids"]["points"] == p1_a["ids"]["points"]
+        p1_id, p2_id = p1_a["ids"]["points"][0], p2_a["ids"]["points"][0]
+        assert p1_id != p2_id
+
+        r26_sdk._ingest(
+            {"points": [{"kind": "statement", "key": "r26-k1", "content": "R26 claim 1", "tags": ["shared-r26"]}]},
+            granularity="granular",
+        )
+        r26_sdk._ingest(
+            {"points": [{"kind": "statement", "key": "r26-k2", "content": "R26 claim 2", "tags": ["shared-r26"]}]},
+            granularity="granular",
+        )
+
+        r26_rows = [json.loads(line) for line in r26_log.read_text().splitlines() if line.strip()]
+        r26_et = [
+            (r["entity_id"], r["concept_id"])
+            for r in r26_rows
+            if r.get("type") == "EntityTagged" and r.get("entity_label") == "Point"
+        ]
+        assert len(r26_et) == 2
+        created_cids = {
+            r["id"] for r in r26_rows if r.get("type") == "ConceptCreated"
+        }
+        assert all(cid in created_cids for _, cid in r26_et)
+
+        r26_plan = record_projection.replay_plan(r26_rows, org_id="org_r26", graph_id="g_r26")
+        r26_tagged_stmts = [
+            st for st in r26_plan
+            if "INSERT INTO public.relation" in st.sql and "'TAGGED'" in st.sql
+        ]
+        assert len(r26_tagged_stmts) == 2
+
+        graph_pairs = {
+            (r[0], r[1])
+            for r in r26_proj.g.query(
+                "MATCH (n:Point)-[:TAGGED]->(c:Concept) RETURN n.id, c.id",
+            ).result_set
+        }
+        assert graph_pairs == set(r26_et)
+        for pid_chk in (p1_id, p2_id):
+            pt_tags = r26_proj.g.query(
+                "MATCH (n:Point {id: $id}) RETURN n.tags",
+                params={"id": pid_chk},
+            ).result_set[0][0]
+            assert pt_tags == ["shared-r26"]
+    finally:
+        r26_sdk.close()
+
     # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
     t_dir = tmp_path / "r19_toctou"
     corpus = t_dir / "corpus"

@@ -19040,7 +19040,7 @@ class TortoiseSDK:
                 )
                 tagged_cids = [r[0] for r in cur.fetchall() if r and isinstance(r[0], str)]
                 needed_cids_pg: set[str] = set(tagged_cids)
-                if tag_norms:
+                if not needed_cids_pg and tag_norms:
                     norm_list = sorted(tag_norms)
                     cur.execute(
                         "SELECT node_key FROM public.concept "
@@ -19158,9 +19158,10 @@ class TortoiseSDK:
                             tagged_events.pop(cid, None)
 
             needed_cids: set[str] = set(tagged_events.keys())
-            for norm in tag_norms:
-                for cid in concept_by_norm.get(norm, ()):
-                    needed_cids.add(cid)
+            if not needed_cids:
+                for norm in tag_norms:
+                    for cid in concept_by_norm.get(norm, ()):
+                        needed_cids.add(cid)
 
             if needed_cids:
                 needed_sids: set[str] = set()
@@ -26281,7 +26282,7 @@ class TortoiseSDK:
                 estimated=True if _cache_denial.estimated else None,
             )
         if _cache_denial is not None:
-            if isinstance(_cp_tags_for_sync, (list, tuple)) and _cp_tags_for_sync:
+            if not _repaired_from_record and isinstance(_cp_tags_for_sync, (list, tuple)) and _cp_tags_for_sync:
                 # #16498: PointAdded and SKOS Concepts already landed in the
                 # truth store; journal EntityTagged so public.relation('TAGGED')
                 # lands in Postgres even while the FalkorDB cache fold is skipped.
@@ -26352,9 +26353,20 @@ class TortoiseSDK:
                     _replayed_tag_events = self._replay_record_skos_for_point(
                         proj, pid, _repair_pt,
                     )
-                    proj.apply({"type": "PointAdded", "point": _repair_pt})
-                    for _et_ev in _replayed_tag_events:
-                        proj.apply(_et_ev)
+                    if _replayed_tag_events:
+                        _repair_pt_no_tags = {
+                            k: v for k, v in _repair_pt.items() if k != "tags"
+                        }
+                        proj.apply({"type": "PointAdded", "point": _repair_pt_no_tags})
+                        if "tags" in _repair_pt and _repair_pt["tags"] is not None:
+                            proj.g.query(
+                                "MATCH (n:Point {id: $id}) SET n.tags = $tags",
+                                params={"id": pid, "tags": _repair_pt["tags"]},
+                            )
+                        for _et_ev in _replayed_tag_events:
+                            proj.apply(_et_ev)
+                    else:
+                        proj.apply({"type": "PointAdded", "point": _repair_pt})
             if props.get("extractedFrom"):
                 _ef = props["extractedFrom"]
                 _supplied = (
