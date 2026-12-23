@@ -181,6 +181,17 @@ ROUTED_NAMESPACES: dict[str, dict[str, str]] = {
     # ONE entry, not two: the dedupe that removed the duplicate key must keep a
     # declaration, because the literal is still in the module (#9895 review).
     "test_9664_capstone_connector_to_record.py": {"registry": "prod-coupled"},
+    # #9066: every `namespace="registry"` site in this module seeds or edits the
+    # Team control-plane row the production resolver reads (`resolve_org_limits`,
+    # hosted quota gates, `get_current_org`'s REGISTRY branch via
+    # `_make_sdk(namespace="registry")`). The literal IS the namespace PROD code
+    # resolves, so a `test_*` rename would seed a graph the resolver never reads
+    # and the quota/onboarding assertions would pass over nothing — the
+    # `prod-coupled` class. Every DB is `tmp_path`-bound, so the shared-graph
+    # hazard is closed by the redirect's per-path derivation, not by a rename.
+    # MEASURED: without this row the module's `registry` literals red
+    # `test_namespace_literals_guard_passing_or_routed`.
+    "test_1843_github_issue_extraction.py": {"registry": "prod-coupled"},
     # 2026-08-28 merge-reconciliation: #1785/#1816 files use the 'registry'
     # literal (session/extraction tests) — routed so the markers gate passes
     # repo-wide.

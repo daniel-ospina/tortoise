@@ -253,7 +253,7 @@ def test_org_id_namespace_is_used_for_created_anchor_and_reused_on_reseed(
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "org.db"),
         event_log_path=str(tmp_path / "org.jsonl"),
-        namespace="org-9",
+        namespace="test_org_9",
     )
     try:
         result = seed.seed_website_spine(
@@ -268,7 +268,7 @@ def test_org_id_namespace_is_used_for_created_anchor_and_reused_on_reseed(
             "MATCH (s:Subject {subjectKind: 'organization'}) RETURN s.id, s.org_id"
         ).result_set
         assert len(org_rows) == 1
-        assert org_rows[0][1] == "org-9"
+        assert org_rows[0][1] == "test_org_9"
         assert result["anchors"]["organization"]["id"] == org_rows[0][0]
     finally:
         sdk.close()
@@ -283,7 +283,7 @@ def test_identity_mismatch_does_not_adopt_another_org_or_person(monkeypatch, tmp
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "ident.db"),
         event_log_path=str(tmp_path / "ident.jsonl"),
-        namespace="org-target",
+        namespace="test_org_target",
     )
     try:
         other_org = sdk.create_entity(
@@ -422,12 +422,12 @@ def test_route_per_page_call_shape_reuses_org_and_only_homepage_proposes(
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "route.db"),
         event_log_path=str(tmp_path / "route.jsonl"),
-        namespace="org-route",
+        namespace="test_org_route",
     )
     token = _current_actor_user_id.set("user-route")
     try:
         org = sdk.create_entity(
-            "subject", "Acme Org", subjectKind="organization", org_id="org-route"
+            "subject", "Acme Org", subjectKind="organization", org_id="test_org_route"
         )["node"]
         person = sdk.create_entity(
             "subject", "Route User", subjectKind="naturalPerson", user_id="user-route"
@@ -507,7 +507,7 @@ def test_same_name_holders_are_never_overwritten_by_seed_creation(monkeypatch, t
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "collide.db"),
         event_log_path=str(tmp_path / "collide.jsonl"),
-        namespace="org-target",
+        namespace="test_org_target",
     )
     try:
         other_org = sdk.create_entity(
@@ -1704,11 +1704,11 @@ def test_anchor_person_gets_stated_role_from_team_page(monkeypatch, tmp_path):
     sdk = TortoiseSDK(
         db_path=str(tmp_path / "anchorrole.db"),
         event_log_path=str(tmp_path / "anchorrole.jsonl"),
-        namespace="org-route",
+        namespace="test_org_route",
     )
     try:
         org = sdk.create_entity(
-            "subject", "Acme", subjectKind="organization", org_id="org-route"
+            "subject", "Acme", subjectKind="organization", org_id="test_org_route"
         )["node"]
         person = sdk.create_entity(
             "subject", "Alex Rivera", subjectKind="naturalPerson", user_id="u-1"
