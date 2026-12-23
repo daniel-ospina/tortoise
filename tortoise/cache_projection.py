@@ -329,6 +329,7 @@ __all__ = [
     "declaration_for",
     "declaration_is_sound",
     "declared_key",
+    "derive_supersession_relations",
     "episodic_source_declined_properties",
     "episodic_source_prose_properties",
     "fold_on_create_derived_default",
@@ -4902,6 +4903,68 @@ def _restore_source_history(
             source_edits["skos:SourceEdit:legacy:" + identity.undated_alias] = None
 
 
+def derive_supersession_relations(
+    nodes: Iterable[RecordNode],
+    relations: Iterable[RecordRelation] = (),
+) -> tuple[RecordRelation, ...]:
+    """Add the `CORRECTS` edge a `PointSuperseded` row implies, without a write.
+
+    `PointSuperseded` stores the successor in `public.point.props->>'superseded_by'`
+    and writes no `public.relation` row, so a record-sourced rebuild lost the
+    edge the live graph and journal replay both carry (#16303). The property is
+    the record's canonical successor link (the same carrier the supersede-chain
+    walk reads), so deriving the relation from it repairs both new and already
+    written rows with no backfill.
+
+    Direction matches the graph: `(new:Point)-[:CORRECTS]->(old:Point)`. A
+    relation is emitted only when BOTH endpoints are `:Point` nodes in this
+    view (never a cross-scope, deleted, or missing successor), the row's own
+    state says it was superseded (`status == 'superseded'` from
+    `PointSuperseded`, or `outdated is True` from `PointInvalidated` — the
+    two record mutations that mint `CORRECTS`), and no explicit relation for
+    the pair already exists. The state gate keeps an open-set
+    `superseded_by` prop written on a live point from fabricating an edge the
+    live graph and journal replay do not have. Pure and idempotent: safe to
+    apply in `read_record_view` and again at the rebuild seam for a directly
+    built view.
+    """
+    nodes_t = tuple(nodes)
+    rels_t = tuple(relations)
+    point_keys = {n.key for n in nodes_t if n.label == "Point"}
+    if not point_keys:
+        return rels_t
+    seen = {
+        (r.rel_type, r.src_label, r.src_key, r.tgt_label, r.tgt_key)
+        for r in rels_t
+    }
+    derived: list[RecordRelation] = []
+    for node in nodes_t:
+        if node.label != "Point":
+            continue
+        if (node.props.get("status") != "superseded"
+                and node.props.get("outdated") is not True):
+            continue
+        successor = node.props.get("superseded_by")
+        if not isinstance(successor, str) or not successor:
+            continue
+        if successor == node.key or successor not in point_keys:
+            continue
+        key = ("CORRECTS", "Point", successor, "Point", node.key)
+        if key in seen:
+            continue
+        seen.add(key)
+        derived.append(RecordRelation(
+            rel_type="CORRECTS",
+            src_label="Point", src_key=successor,
+            tgt_label="Point", tgt_key=node.key,
+            idx=0, props={},
+        ))
+    if not derived:
+        return rels_t
+    derived.sort(key=lambda r: (r.src_key, r.tgt_key))
+    return (*rels_t, *derived)
+
+
 def read_record_view(conn: Any, *, org_id: str, graph_id: str,
                      labels: Iterable[str] = tuple(NODE_TABLES)) -> RecordView:
     """Read the record's node and relation state for ONE scope.
@@ -5029,12 +5092,13 @@ def read_record_view(conn: Any, *, org_id: str, graph_id: str,
         session_delivery_pins, session_state_pins = _session_binding_pins(
             cur, org_id, graph_id, present_sessions,
         )
+    folded_nodes = apply_event_stream_folds(nodes, events)
     return RecordView(
         source_edits=source_edits,
         session_delivery_pins=session_delivery_pins,
         session_state_pins=session_state_pins,
-        nodes=apply_event_stream_folds(nodes, events),
-        relations=tuple(relations),
+        nodes=folded_nodes,
+        relations=derive_supersession_relations(folded_nodes, relations),
         lifecycle_events=events,
         skos_schemes=skos["schemes"],
         skos_concepts=skos["concepts"],
