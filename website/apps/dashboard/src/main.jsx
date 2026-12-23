@@ -37,6 +37,7 @@ import { HARNESS_POLL, makeBoundedPoller } from './wizardPoll.js'
 // (captureRowsDom.test.jsx, #14907) can render them; main.jsx cannot be imported
 // by a test (it mounts the whole application at module scope).
 import { HarnessStatusCard } from './harnessStatusCard.jsx'
+import { useNavOverflowFade } from './navOverflowFade.js'
 import { OrganizationLoading } from './OrganizationLoading.jsx'
 import { startOnboardingWebsite, useOnboardingWebsite } from './onboardingWebsite.js'
 import { validateWebsiteSeedInput } from './websiteSeed.js'
@@ -1681,6 +1682,7 @@ function Dashboard({ initialHash, onAccountChange }) {
   // #1280 (P0, mirrored from fix/1280): banner state MUST live inside the
   // component — a module-top-level useState crashes the whole bundle.
   const [banner, setBanner] = React.useState('')
+  const { navRef, fading: navFadesRight } = useNavOverflowFade()
   // #1765: identity inventory (login methods + banner) — session-gated
   const [identityInv, setIdentityInv] = React.useState(null)
   const [identityLoading, setIdentityLoading] = React.useState(false)
@@ -12595,7 +12597,7 @@ function claimIntentInFlight() {
       )}
       <header className="dash-header">
         <div className="logo">Tortoise</div>
-        <nav>
+        <nav ref={navRef} className={navFadesRight ? 'nav-fade-right' : undefined}>
           <button className={tab === 'overview' ? 'active' : ''} onClick={() => { goTab('overview'); setSelectedSessionId(null); setSessionDetail(null); }}>Overview</button>
           <button className={tab === 'map' ? 'active' : ''} data-tab="map" onClick={() => goTab('map')}>Map</button>
           <button className={tab === 'keys' ? 'active' : ''} data-tab="keys" onClick={() => { goTab('keys'); setSelectedSessionId(null); setSessionDetail(null); }}>API Keys</button>
