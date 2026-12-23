@@ -3196,6 +3196,10 @@ def record_record_write_failure(reason: str, *,
     Called from ``TortoiseSDK._emit_event``'s record hook and from
     ``record_writer.write_live_record``, whose swallow is deliberate for the
     same reason the journal append's is: the capture already committed.
+
+    A ``lost`` refusal also dispatches the durable ``RECORD_WRITES_LOST``
+    incident through ``operator_alert`` (#15094 item 3); the event — not a fold
+    over the cumulative counter — is what makes the alarm survive a restart.
     """
     durability = record_write_durability(lost)
     RECORD_WRITE_FAILURE_COUNT.labels(reason=reason, durability=durability).inc()
@@ -3213,6 +3217,15 @@ def record_record_write_failure(reason: str, *,
     global _RECORD_LAST_REFUSAL
     _RECORD_LAST_REFUSAL = (time.monotonic(), reason, durability,
                             cause[:RECORD_FAILURE_CAUSE_LIMIT] if cause else None)
+    # #15094 item 3: the durable, non-resetting alarm for the class nothing can
+    # heal. Fire on the EVENT (the per-process counter resets on restart and
+    # can never fold to zero), throttled and deduped by the shared alert path.
+    # Suppressed so an alert-plane failure can never mask the refusal count.
+    if durability == RECORD_WRITE_DURABILITY_LOST:
+        with contextlib.suppress(Exception):
+            from . import operator_alert
+
+            operator_alert.alert_record_writes_lost(reason, cause)
 
 
 def record_last_refusal() -> tuple[float, str, str, str | None] | None:

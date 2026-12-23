@@ -4328,6 +4328,7 @@ surfaces:
   - test_14691_wave2_prb_provenance_links.py
   - test_14691_wave3_t1_t2_dedup.py
   - test_14712_record_capture_intake.py
+  - test_15094_lost_write_alarm.py
   - test_15094_skos_seed_savepoint.py
   - test_15903_memory_consolidation.py
   - test_16154_sentry_off_loop.py
