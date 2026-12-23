@@ -436,15 +436,22 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
     _write_stub(
         bad.parent, "py-rejects-dsn",
         '#!/usr/bin/env bash\n'
-        'case "$*" in *record_dsn*) echo "must start with postgresql://" >&2; exit 1 ;; esac\n'
+        'case "$*" in\n'
+        '  *record_dsn*)\n'
+        '    v="$(cat)"\n'
+        '    case "$v" in *postgresql://*|*postgres://*) exit 0 ;; esac\n'
+        '    echo "must start with postgresql:// or postgres://" >&2; exit 1 ;;\n'
+        'esac\n'
         'exit 0\n',
     )
     sb4["env"]["PYTHON_BIN"] = str(bad)
-    res4 = _install(sb4, tmp_path / "bad-dsn" / "agents")
-    assert res4.returncode == 2 and "postgresql://" in res4.stderr, (
-        res4.stdout, res4.stderr)
-    assert not sb4["launchctl_log"].exists()
-    assert not (tmp_path / "bad-dsn" / "agents" / PLIST_NAME).exists()
+    for bad_dsn in ("not-a-dsn", "   "):
+        sb4["env"]["RECORD_RECONCILE_RECORD_DSN"] = bad_dsn
+        res4 = _install(sb4, tmp_path / "bad-dsn" / "agents")
+        assert res4.returncode == 2 and "postgresql://" in res4.stderr, (
+            bad_dsn, res4.stdout, res4.stderr)
+        assert not sb4["launchctl_log"].exists()
+        assert not (tmp_path / "bad-dsn" / "agents" / PLIST_NAME).exists()
 
 
 def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):

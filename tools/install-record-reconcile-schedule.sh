@@ -310,7 +310,8 @@ install_preflight() {
 import sys
 from tortoise.record_writer import record_dsn
 try:
-    record_dsn(sys.stdin.read())
+    if record_dsn(sys.stdin.read()) is None:
+        raise ValueError("the record DSN is blank")
 except Exception as exc:
     print(exc, file=sys.stderr)
     raise SystemExit(1)
