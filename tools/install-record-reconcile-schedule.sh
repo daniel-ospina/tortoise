@@ -163,41 +163,43 @@ validate_interval() {
 # strips `--cache-graph`, so `' '` would install as an unstated flag.
 _is_blank() { [ -z "${1//[[:space:]]/}" ]; }
 
-# Drop our installed schedule from a crontab listing: the marker line, the
-# physical line after it (a legacy split value pushed the verb onto a second
-# line — that first line carries the secret but neither marker nor verb), and
-# any stray line carrying the verb.
-_filter_our_entries() {
-    awk -v m="$CRON_MARKER" '
-        index($0, m) > 0 { skip = 1; next }
-        skip { skip = 0; next }
-        index($0, "tortoise record-reconcile") > 0 { next }
-        { print }
-    '
-}
-
 # cron's minute step is only 0-59, so `*/N` with N >= 60 silently means hourly;
 # render whole-hour intervals in the hour field and warn when cron cannot
-# express the interval exactly.
+# express the interval exactly (minutes must divide 60, hours must divide 24).
 cron_schedule_field() {
     local interval="$INTERVAL" minutes hours
     minutes=$(( 10#$interval / 60 ))
     [ "$minutes" -lt 1 ] && minutes=1
+    if [ $(( 10#$interval % 60 )) -ne 0 ]; then
+        echo "WARNING: cron takes RECORD_RECONCILE_INTERVAL in whole minutes; ${interval}s floors to ${minutes} min" >&2
+    fi
     if [ "$minutes" -lt 60 ]; then
-        if [ $(( 10#$interval % 60 )) -ne 0 ]; then
-            echo "WARNING: cron takes RECORD_RECONCILE_INTERVAL in whole minutes; ${interval}s floors to ${minutes} min" >&2
+        if [ $(( 60 % minutes )) -ne 0 ]; then
+            echo "WARNING: cron minute field cannot express every ${minutes} min evenly; */${minutes} fires at the minutes it names (max gap ${minutes} min)" >&2
         fi
         printf '*/%s * * * *' "$minutes"
-    elif [ $(( minutes % 60 )) -eq 0 ] && [ $(( minutes / 60 )) -le 23 ]; then
-        hours=$(( minutes / 60 ))
+        return 0
+    fi
+    if [ $(( minutes % 60 )) -ne 0 ]; then
+        echo "WARNING: cron cannot express RECORD_RECONCILE_INTERVAL ${interval}s exactly (${minutes} min is not whole hours); scheduling hourly at minute 0" >&2
+        printf '0 * * * *'
+        return 0
+    fi
+    hours=$(( minutes / 60 ))
+    if [ "$hours" -eq 24 ]; then
+        printf '0 0 * * *'
+    elif [ "$hours" -lt 24 ] && [ $(( 24 % hours )) -eq 0 ]; then
         if [ "$hours" -eq 1 ]; then
             printf '0 * * * *'
         else
             printf '0 */%s * * *' "$hours"
         fi
-    else
-        echo "WARNING: cron cannot express RECORD_RECONCILE_INTERVAL ${interval}s exactly (${minutes} min); scheduling hourly at minute 0" >&2
+    elif [ "$hours" -lt 24 ]; then
+        echo "WARNING: cron hour field cannot express every ${hours}h evenly (${interval}s); scheduling hourly at minute 0" >&2
         printf '0 * * * *'
+    else
+        echo "WARNING: cron cannot express RECORD_RECONCILE_INTERVAL ${interval}s (${minutes} min); scheduling daily at 00:00" >&2
+        printf '0 0 * * *'
     fi
 }
 
@@ -228,12 +230,21 @@ _cron_word() {
 # a newline splits its quoted word): a token inside an operator-controlled
 # quoted value is never mistaken for the assignment, only the DSN's quoted
 # word is replaced so the interpreter after it stays visible, and the walk
-# continues across a split value until its quote closes. With a marker
-# argument, prints the marker line and its job's lines only (stopping once
-# the job's quoting is balanced); without one, masks every input line.
+# continues across a split value until its quote closes, and only ever treats
+# a marker's job block as ours when the line after the marker looks like the
+# job (a legacy fragment carries the assignment; orphaned markers do not).
+# Modes:
+#   _redact_cron_dsn                     mask every input line
+#   _redact_cron_dsn MARKER              print MARKER + its masked job lines
+#   _redact_cron_dsn --drop MARKER       print every line EXCEPT MARKER's job
 _redact_cron_dsn() {
-    awk -v marker="${1:-}" '
+    local mode="print"
+    if [ "${1:-}" = "--drop" ]; then mode="drop"; shift; fi
+    awk -v marker="${1:-}" -v mode="$mode" '
         BEGIN { inq = 0; masking = 0; waiting = 0; job = 0 }
+        function job_shape(line) {
+            return index(line, "TORTOISE_RECORD_DSN=") > 0 || index(line, "record-reconcile") > 0
+        }
         function mask_line(line,   n, i, c, out, w, sp) {
             n = length(line); out = ""; i = 1
             while (i <= n) {
@@ -278,17 +289,52 @@ _redact_cron_dsn() {
             return out
         }
         {
-            if (marker != "") {
-                if (waiting == 1) { waiting = 0; job = 1 }
-                else if (job == 0) {
-                    if ($0 == marker) { print; waiting = 1 }
+            if (mode == "drop") {
+                if (waiting == 1) {
+                    waiting = 0
+                    if (job_shape($0)) {
+                        masking = 0; inq = 0
+                        mask_line($0)
+                        job = 1
+                        if (masking == 0 && inq == 0) job = 0
+                        next
+                    }
+                    print
                     next
                 }
+                if (job == 1) {
+                    mask_line($0)
+                    if (masking == 0 && inq == 0) job = 0
+                    next
+                }
+                if ($0 == marker) { waiting = 1; next }
+                print
+                next
+            }
+            if (marker != "") {
+                if (waiting == 1) {
+                    waiting = 0
+                    if (job_shape($0)) {
+                        masking = 0; inq = 0
+                        out = mask_line($0)
+                        if (out != "") print out
+                        job = 1
+                        if (masking == 0 && inq == 0) job = 0
+                    }
+                    next
+                }
+                if (job == 1) {
+                    out = mask_line($0)
+                    if (out != "") print out
+                    if (masking == 0 && inq == 0) job = 0
+                    next
+                }
+                if ($0 == marker) { print; waiting = 1 }
+                next
             }
             out = mask_line($0)
             if (out != "") print out
-            if (marker != "" && masking == 0 && inq == 0) job = 0
-            if (marker == "") { inq = 0; masking = 0 }
+            inq = 0; masking = 0
         }'
 }
 
@@ -615,7 +661,7 @@ install_linux() {
     local current new_line filtered
     current="$($CRONTAB_CMD -l 2>/dev/null || true)"
     new_line="$(cron_line | tail -1)"
-    filtered="$(printf '%s\n' "$current" | _filter_our_entries)"
+    filtered="$(printf '%s\n' "$current" | _redact_cron_dsn --drop "$CRON_MARKER")"
     if [ -n "$filtered" ]; then
         printf '%s\n%s\n%s\n' "$filtered" "$CRON_MARKER" "$new_line" \
             | $CRONTAB_CMD - || return 1
@@ -687,7 +733,7 @@ uninstall() {
         Linux)
             local current filtered
             current="$($CRONTAB_CMD -l 2>/dev/null || true)"
-            filtered="$(printf '%s\n' "$current" | _filter_our_entries)"
+            filtered="$(printf '%s\n' "$current" | _redact_cron_dsn --drop "$CRON_MARKER")"
             if [ -n "$filtered" ]; then
                 printf '%s\n' "$filtered" | $CRONTAB_CMD - || return 1
             else

@@ -306,6 +306,20 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert "<REDACTED>" in st4.stdout, st4.stdout
     assert "OTHER-JOB" not in st4.stdout, st4.stdout
 
+    # --uninstall removes the WHOLE split entry (both fragments, so no live
+    # malformed job or raw DSN prefix survives) and keeps unrelated entries;
+    # a re-install replaces it with one job line.
+    legacy_text = sb4["crontab_store"].read_text(encoding="utf-8")
+    assert _run(sb4, "--uninstall").returncode == 0
+    gone = sb4["crontab_store"].read_text(encoding="utf-8")
+    assert DSN not in gone and "TORTOISE_RECORD_DSN" not in gone, gone
+    assert "OTHER-JOB 42" in gone, gone
+    sb4["crontab_store"].write_text(legacy_text, encoding="utf-8")
+    assert _run(sb4).returncode == 0
+    reinstalled = sb4["crontab_store"].read_text(encoding="utf-8")
+    assert reinstalled.count(DSN) == 1 and MARKER in reinstalled, reinstalled
+    assert "OTHER-JOB 42" in reinstalled, reinstalled
+
     # A three-line legacy split must not leak its middle fragment.
     sb5 = _sandbox(tmp_path / "legacy3", uname="Linux")
     sb5["crontab_store"].write_text(
@@ -337,6 +351,21 @@ def test_linux_cron_line_and_interval_flag(tmp_path):
     assert st6.returncode == 0, (st6.stdout, st6.stderr)
     assert "s3cr3t" not in st6.stdout and "s3cr3t" not in st6.stderr, st6.stdout
     assert "OTHER-JOB-APOS" not in st6.stdout, st6.stdout
+
+    # cron can only express intervals whose minutes divide 60 / hours divide
+    # 24 evenly; render those exactly and WARN when it cannot.
+    for interval, prefix, warns in (
+        ("2400", "*/40 * * * *", True),   # 40 min: uneven minute step
+        ("3601", "0 * * * *", True),       # sub-minute remainder
+        ("86400", "0 0 * * *", False),     # daily is expressible
+        ("82800", "0 * * * *", True),     # 23h: uneven hour step
+    ):
+        sb["env"]["RECORD_RECONCILE_INTERVAL"] = interval
+        r = _run(sb)
+        assert r.returncode == 0, (interval, r.stdout, r.stderr)
+        assert _cron_schedule_line(sb).startswith(prefix + " "), (
+            interval, _cron_schedule_line(sb))
+        assert ("WARNING" in r.stderr) == warns, (interval, r.stderr)
 
 def test_darwin_reinstall_is_idempotent_and_uninstall_removes_the_plist(tmp_path):
     """A byte-identical re-render skips the reload; ``--uninstall`` bootouts
@@ -389,6 +418,34 @@ def test_linux_reinstall_and_uninstall_preserve_other_cron_entries(tmp_path):
     res_only = _run(sb2, "--uninstall")
     assert res_only.returncode == 0, (res_only.stdout, res_only.stderr)
     assert sb2["crontab_store"].read_text(encoding="utf-8").strip() == ""
+
+    # A user's own markerless record-reconcile entry (or comment) must
+    # survive both install and uninstall — the filter removes only the
+    # marker and ITS job block.
+    sb3 = _sandbox(tmp_path / "ownjob", uname="Linux")
+    own = ("0 5 * * * cd /my/own && python -m tortoise record-reconcile "
+           "--db docker://x --org o --graph g --cache-graph cg")
+    sb3["crontab_store"].write_text(own + "\n# mine\n", encoding="utf-8")
+    assert _run(sb3).returncode == 0
+    text3 = sb3["crontab_store"].read_text(encoding="utf-8")
+    assert text3.count(own) == 1 and MARKER in text3, text3
+    assert _run(sb3, "--uninstall").returncode == 0
+    text3 = sb3["crontab_store"].read_text(encoding="utf-8")
+    assert text3.count(own) == 1 and MARKER not in text3, text3
+
+    # An orphaned marker (job line gone) must not make --status print the
+    # next unrelated entry, and --uninstall must keep that entry.
+    sb4 = _sandbox(tmp_path / "orphan", uname="Linux")
+    sb4["crontab_store"].write_text(
+        f"{MARKER}\n"
+        "0 3 * * * /usr/local/bin/unrelated --token 'SECRET-UNRELATED'\n",
+        encoding="utf-8")
+    sto = _run(sb4, "--status")
+    assert sto.returncode == 0, (sto.stdout, sto.stderr)
+    assert "SECRET-UNRELATED" not in sto.stdout, sto.stdout
+    assert _run(sb4, "--uninstall").returncode == 0
+    texto = sb4["crontab_store"].read_text(encoding="utf-8")
+    assert "SECRET-UNRELATED" in texto and MARKER not in texto, texto
 
 
 def test_missing_required_scope_env_is_refused_before_any_write(tmp_path):
@@ -614,6 +671,11 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
     res6 = _run(sb4, "--record-dsn", "not-a-dsn")
     assert "--record-dsn must start with postgresql://" in res6.stderr, (
         res6.stdout, res6.stderr)
+    sb4["env"]["TORTOISE_RECORD_DSN"] = "not-a-dsn"
+    res7 = _run(sb4)
+    assert "TORTOISE_RECORD_DSN must start with postgresql://" in res7.stderr, (
+        res7.stdout, res7.stderr)
+    assert "RECORD_RECONCILE_RECORD_DSN" not in res7.stderr, res7.stderr
 
     # A log directory that cannot be created means the job can never run
     # (launchd opens StandardOutPath before exec; cron's shell fails the
