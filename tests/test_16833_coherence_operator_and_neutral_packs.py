@@ -4493,3 +4493,295 @@ def test_r13f11_merged_carrier_aliases_do_not_consume_survivor_alias_cap(sdk_fac
             sdk2._ingest(bundle2)
     finally:
         sdk2.close()
+
+
+def test_r14f1_outdated_merge_survivor_does_not_contaminate_direct_lookup(sdk_factory):
+    """PR #17128 R14-F1: outdated merge survivors stay ineligible for direct lookup."""
+    from tortoise.exceptions import BundleValidationError
+
+    for surv_props, label in (
+        ("outdated:true", "outdated_flag"),
+        ("status:'outdated'", "status_outdated"),
+    ):
+        sdk = sdk_factory()
+        try:
+            sdk._get_proj().g.query(
+                "CREATE (:Object {id:'old', name:'OldName', resolved_from:'surv'}), "
+                f"      (:Object {{id:'surv', name:'Tooling', {surv_props}}}), "
+                "       (:Object {id:'open', name:'Tooling'})"
+            )
+            bundle = _r13_entity_conflict_bundle(
+                [
+                    {"ref": "b", "type": "object", "name": "OldName"},
+                    {"ref": "c", "type": "object", "name": "Tooling"},
+                ],
+                to_a="open",
+                to_b="c",
+            )
+            viols = sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                label, viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        finally:
+            sdk.close()
+
+    # Alias added via carrier onto an outdated survivor must not pollute direct alias lookup.
+    sdk_al = sdk_factory()
+    try:
+        sdk_al._get_proj().g.query(
+            "CREATE (:Object {id:'old', name:'OldName', resolved_from:'surv'}), "
+            "       (:Object {id:'surv', name:'Tooling', outdated:true}), "
+            "       (:Object {id:'open', name:'Tooling'})"
+        )
+        bundle_al = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "OldName", "aliases": ["hammer"]},
+                {"ref": "c", "type": "object", "name": "hammer"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert sdk_al._validate_bundle(bundle_al) == []
+        res_al = sdk_al._ingest(bundle_al)
+        assert res_al["created"]["connections"] == 2 and res_al["deduped"]["connections"] == 0, (
+            res_al,
+        )
+        assert len(set(res_al["ids"]["connections"])) == 2, res_al
+    finally:
+        sdk_al.close()
+
+
+def test_r14f2_paraphrase_window_tie_break_and_null_demotion_parity(sdk_factory):
+    """PR #17128 R14-F2: paraphrase windows break timestamp ties deterministically and survive demotion."""
+    from tortoise.exceptions import BundleValidationError
+
+    claim_text = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+    paraphrase_text = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+    # Exact Codex reproduction: p0..p130 with NULL updatedAt, claim on p119, noise2 updated.
+    sdk = sdk_factory()
+    try:
+        g = sdk._get_proj().g
+        g.query(
+            "CREATE (:Point {id:'older', pointKind:'statement', "
+            "content:'old', updatedAt:'2000-01-01'})"
+        )
+        g.query(
+            "UNWIND range(0,130) AS i "
+            "CREATE (:Point {"
+            "  id:'p'+tostring(i), pointKind:'statement', "
+            "  content:CASE WHEN i=119 THEN $c ELSE 'noise'+tostring(i) END"
+            "})",
+            params={"c": claim_text},
+        )
+        bundle = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "noise2", "key": "updated-key"},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": "p119", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+    # Demotion headroom: rank-121 NULL-updatedAt node enters top-120 after rank-1 gets updatedAt.
+    ordered_ids = sorted((f"p{i}" for i in range(131)), reverse=True)
+    top_id = ordered_ids[0]
+    rank_121_id = ordered_ids[120]
+    sdk2 = sdk_factory()
+    try:
+        g2 = sdk2._get_proj().g
+        g2.query(
+            "CREATE (:Point {id:'older', pointKind:'statement', "
+            "content:'old', updatedAt:'2000-01-01'})"
+        )
+        g2.query(
+            "UNWIND range(0,130) AS i "
+            "CREATE (:Point {"
+            "  id:'p'+tostring(i), pointKind:'statement', "
+            "  content:CASE WHEN ('p'+tostring(i))=$cid THEN $c ELSE 'noise'+tostring(i) END"
+            "})",
+            params={"cid": rank_121_id, "c": claim_text},
+        )
+        top_content = g2.ro_query(
+            "MATCH (n:Point {id: $id}) RETURN n.content",
+            params={"id": top_id},
+        ).result_set[0][0]
+        bundle2 = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": top_content, "key": "updated-key"},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": rank_121_id, "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols2 = sdk2._validate_bundle(bundle2)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols2), (
+            top_id, rank_121_id, viols2,
+        )
+        with pytest.raises(BundleValidationError):
+            sdk2._ingest(bundle2)
+    finally:
+        sdk2.close()
+
+
+def test_r14f3_resolved_from_cycles_match_writer_pass2_endpoint(sdk_factory):
+    """PR #17128 R14-F3: cycles mirror resolve_or_mint's two-pass resolved_from walk."""
+    from tortoise.exceptions import BundleValidationError
+
+    for n_nodes, expected_id in ((2, "e0"), (3, "e1"), (19, "e17")):
+        sdk = sdk_factory()
+        try:
+            g = sdk._get_proj().g
+            for i in range(n_nodes):
+                nxt = f"e{(i + 1) % n_nodes}"
+                g.query(
+                    "CREATE (:Object {id: $id, name: $name, resolved_from: $nxt})",
+                    params={"id": f"e{i}", "name": f"Name{i}", "nxt": nxt},
+                )
+            bundle = _r13_entity_conflict_bundle(
+                [{"ref": "c", "type": "object", "name": "Name0"}],
+                to_a=expected_id,
+                to_b="c",
+            )
+            viols = sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                n_nodes, expected_id, viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        finally:
+            sdk.close()
+
+    # Two references into a 2-cycle (Name0 -> e0, Name1 -> e1) must not falsely conflict.
+    sdk_pair = sdk_factory()
+    try:
+        sdk_pair._get_proj().g.query(
+            "CREATE (:Object {id:'e0', name:'Name0', resolved_from:'e1'}), "
+            "       (:Object {id:'e1', name:'Name1', resolved_from:'e0'})"
+        )
+        bundle_pair = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "Name0"},
+                {"ref": "c", "type": "object", "name": "Name1"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert sdk_pair._validate_bundle(bundle_pair) == []
+        res_pair = sdk_pair._ingest(bundle_pair)
+        assert res_pair["created"]["connections"] == 2 and res_pair["deduped"]["connections"] == 0, (
+            res_pair,
+        )
+    finally:
+        sdk_pair.close()
+
+
+def test_r14f4_alias_only_idless_holder_mints_with_explicit_canonical_name(sdk_factory):
+    """PR #17128 R14-F4: alias-only id-less holder is not adopted and new mint keeps canonical_name."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._get_proj().g.query("CREATE (:Object {name:'Tooling', aliases:['hammer']})")
+        bundle = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "hammer", "canonical_name": "other name"},
+                {"ref": "c", "type": "object", "name": "other name"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+    finally:
+        sdk.close()
+
+    # Subsequent reference to 'Tooling' adopts the untouched id-less node separately from 'b'.
+    sdk2 = sdk_factory()
+    try:
+        sdk2._get_proj().g.query("CREATE (:Object {name:'Tooling', aliases:['hammer']})")
+        bundle2 = _r13_entity_conflict_bundle(
+            [
+                {"ref": "b", "type": "object", "name": "hammer", "canonical_name": "other name"},
+                {"ref": "c", "type": "object", "name": "Tooling"},
+            ],
+            to_a="b",
+            to_b="c",
+        )
+        assert sdk2._validate_bundle(bundle2) == []
+        res2 = sdk2._ingest(bundle2)
+        assert res2["created"]["connections"] == 2 and res2["deduped"]["connections"] == 0, res2
+    finally:
+        sdk2.close()
+
+
+def test_r14f5_exact_serves_lookup_batches_graphevent_queries_o1(sdk_factory):
+    """PR #17128 R14-F5: exact serves lookup issues one batched GraphEvent query regardless of N."""
+    from unittest.mock import patch
+
+    counts: dict[int, int] = {}
+    for n in (1, 4, 12):
+        sdk = sdk_factory()
+        try:
+            sdk._create_point("statement", "Alpha node", id="aa", dedup=False)
+            sdk._create_point("statement", "Beta node", id="bb", dedup=False)
+            g = sdk._get_proj().g
+            for i in range(n):
+                cid = f"cc-{i}"
+                sdk._create_point("statement", f"Gamma {i}", id=cid, dedup=False)
+                oid = sdk._create_operator(
+                    "coherence", "aa", ["bb", cid], label="serves", direction="->",
+                )["id"]
+                g.query(
+                    "MATCH (o:Point {id: $oid})-[r]->(t) WHERE r.idx = 2 DELETE r",
+                    params={"oid": oid},
+                )
+                g.query(
+                    "MATCH (t)-[r:INPUT]->(o:Point {id: $oid}) WHERE r.idx = 2 DELETE r",
+                    params={"oid": oid},
+                )
+            ge_calls: list[str] = []
+            real_ro = type(g).ro_query
+
+            def _spy_ro(self, q, _ge=ge_calls, _real_ro=real_ro, **kwargs):
+                if "GraphEvent" in q:
+                    _ge.append(q)
+                return _real_ro(self, q, **kwargs)
+
+            with patch.object(type(g), "ro_query", _spy_ro):
+                hit = sdk._find_operator("coherence", ["aa", "bb"], label="serves")
+            assert hit is None, (n, hit)
+            counts[n] = len(ge_calls)
+
+            # With an extra complete binary operator, exact hit still uses 1 GraphEvent query.
+            bin_oid = sdk._create_operator(
+                "coherence", "aa", ["bb"], label="serves", direction="->",
+            )["id"]
+            ge_calls.clear()
+            with patch.object(type(g), "ro_query", _spy_ro):
+                hit2 = sdk._find_operator("coherence", ["aa", "bb"], label="serves")
+            assert hit2 is not None and hit2["id"] == bin_oid and hit2["kind"] == "exact", (n, hit2)
+            assert len(ge_calls) == 1, (n, ge_calls)
+        finally:
+            sdk.close()
+    assert counts[1] == counts[4] == counts[12] == 1, counts

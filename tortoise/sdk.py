@@ -47231,6 +47231,9 @@ class TortoiseSDK:
         )
         paraphrase_rows: list[Any] = []
         paraphrase_cap = int(CLAIM_CANDIDATE_BUDGET * 8)
+        paraphrase_preload_limit = paraphrase_cap + sum(
+            1 for p in parsed_points if p["folds"]
+        )
         if paraphrase_kinds and not has_fold_kind_or_content_mutation:
             paraphrase_rows = list(
                 proj.g.ro_query(
@@ -47238,14 +47241,14 @@ class TortoiseSDK:
                     "WHERE (n.is_operator IS NULL OR n.is_operator = false) "
                     "AND (n.op_type IS NULL OR n.is_operator = false) "
                     "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
-                    "WITH n ORDER BY n.updatedAt DESC "
+                    "WITH n ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC "
                     "WITH n.pointKind AS pk, "
                     "collect([ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                     "n.status, n.aliases, n.updatedAt, n.outdated])[0..$limit] AS top_rows "
                     "UNWIND top_rows AS row "
                     "RETURN row[0], row[1], row[2], row[3], row[4], row[5], "
                     "row[6], row[7], row[8], row[9]",
-                    params={"kinds": paraphrase_kinds, "limit": paraphrase_cap},
+                    params={"kinds": paraphrase_kinds, "limit": paraphrase_preload_limit},
                 ).result_set
             )
         elif paraphrase_kinds:
@@ -47257,7 +47260,7 @@ class TortoiseSDK:
                     "AND n.pointKind IN $kinds AND n.content IS NOT NULL "
                     "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content, "
                     "n.status, n.aliases, n.updatedAt, n.outdated "
-                    "ORDER BY n.updatedAt DESC",
+                    "ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC",
                     params={"kinds": paraphrase_kinds},
                 ).result_set
             )
@@ -47496,6 +47499,8 @@ class TortoiseSDK:
                 else []
             )
             cand_id = pid if isinstance(pid, str) and pid else ""
+            id_ord = (1, "") if pid is None else (0, str(pid))
+            nid_ord = (0, int(internal_nid))
             node_paraphrase[tok] = [
                 raw_content if isinstance(raw_content, str) else None,
                 str(raw_status or "").strip().lower(),
@@ -47503,6 +47508,8 @@ class TortoiseSDK:
                 (2, "") if raw_updated_at is None else (0, str(raw_updated_at)),
                 cand_id,
                 bool(raw_outdated),
+                id_ord,
+                nid_ord,
             ]
             _set_node_state(tok, norm_kind, norm_sk, g_ch, g_has_hash)
 
@@ -47663,17 +47670,32 @@ class TortoiseSDK:
                 and explicit_id is None
                 and content.strip()
             ):
-                scored_cands: list[tuple[tuple[int, str], tuple[str, Any], list[Any]]] = []
+                scored_cands: list[
+                    tuple[
+                        tuple[tuple[int, str], tuple[int, str], tuple[int, int]],
+                        tuple[str, Any],
+                        list[Any],
+                    ]
+                ] = []
                 for cand_tok, para in node_paraphrase.items():
                     if node_state[cand_tok][0] != pkind or para[0] is None:
                         continue
-                    scored_cands.append((para[3], cand_tok, para))
+                    scored_cands.append(((para[3], para[6], para[7]), cand_tok, para))
                 if scored_cands:
                     scored_cands.sort(key=lambda entry: entry[0], reverse=True)
                     cand_rows: list[dict[str, Any]] = []
                     cand_tok_by_id: dict[str, tuple[str, Any]] = {}
                     for _, cand_tok, para in scored_cands[:paraphrase_cap]:
-                        raw_c, st_low, al_list, _upd_ord, cand_id, _is_outdated = para
+                        (
+                            raw_c,
+                            st_low,
+                            al_list,
+                            _upd_ord,
+                            cand_id,
+                            _is_outdated,
+                            _id_ord,
+                            _nid_ord,
+                        ) = para
                         if not raw_c or not cand_id or st_low in _TERMINAL_STATUSES:
                             continue
                         row_dict: dict[str, Any] = {
@@ -47758,6 +47780,8 @@ class TortoiseSDK:
                     (1, f"{idx:012d}"),
                     cand_id,
                     False,
+                    (0, cand_id),
+                    (1, idx),
                 ]
                 _set_node_state(token, mkind, stored_key_mint, ch, True)
 
@@ -47885,6 +47909,22 @@ class TortoiseSDK:
             ent_canon_value: dict[tuple[str, str], Any] = {}
             ent_aliases: dict[tuple[str, str], Any] = {}
             ent_token_resolved: dict[tuple[str, str], tuple[str, str]] = {}
+            hop_nodes_by_label: dict[
+                str, dict[str, tuple[str | None, Any, Any, Any, Any, Any, Any, Any]]
+            ] = {"Object": {}, "Subject": {}}
+            ent_direct_ineligible: set[tuple[str, str]] = set()
+
+            def _follow_hop(ent_lbl: str, start_id: str) -> str:
+                nodes = hop_nodes_by_label[ent_lbl]
+                cur = start_id
+                seen_hops: set[str] = {start_id}
+                while True:
+                    info = nodes.get(cur)
+                    nxt_h = info[0] if info is not None else None
+                    if not nxt_h or nxt_h in seen_hops:
+                        return cur
+                    cur = nxt_h
+                    seen_hops.add(cur)
 
             for ent_label in ("Object", "Subject"):
                 sp_list = sorted(spellings_by_label.get(ent_label, ()))
@@ -47918,9 +47958,7 @@ class TortoiseSDK:
                         params={"spellings": sp_list, "folded": fd_list},
                     ).result_set
 
-                hop_nodes: dict[
-                    str, tuple[str | None, Any, Any, Any, Any, Any, Any, Any]
-                ] = {}
+                hop_nodes = hop_nodes_by_label[ent_label]
                 fetched_hop_ids: set[str] = set()
                 frontier = sorted({
                     str(r[5])
@@ -47979,6 +48017,12 @@ class TortoiseSDK:
                         if nxt and nxt not in fetched_hop_ids:
                             next_frontier.append(nxt)
                     frontier = next_frontier
+                for _nid, _cid, _cname, _ccanon, _caliases, _cref in raw_ent_rows:
+                    if isinstance(_cid, str) and _cid and _cref and str(_cref) != _cid:
+                        hop_nodes.setdefault(
+                            _cid,
+                            (str(_cref), None, False, False, None, _cname, _ccanon, _caliases),
+                        )
 
                 by_name = ent_by_name[ent_label]
                 by_canon = ent_by_canon[ent_label]
@@ -48006,16 +48050,7 @@ class TortoiseSDK:
                     elif isinstance(cid, str) and cid:
                         survivor_id = cid
                         if cref and str(cref) != cid:
-                            cur = cid
-                            seen_hops: set[str] = {cid}
-                            nxt_hop: str | None = str(cref)
-                            while nxt_hop and nxt_hop not in seen_hops:
-                                cur = nxt_hop
-                                seen_hops.add(cur)
-                                info = hop_nodes.get(cur)
-                                if info is None:
-                                    break
-                                nxt_hop = info[0]
+                            cur = _follow_hop(ent_label, cid)
                             info = hop_nodes.get(cur)
                             if info is None:
                                 continue
@@ -48026,24 +48061,18 @@ class TortoiseSDK:
                         tok = ("id", survivor_id)
                         ent_token_resolved[tok] = tok
                         if survivor_id != cid:
-                            _n, _hs, _ho, _hcl, _hsl, s_name, s_canon, s_aliases = (
+                            _n, s_st, s_outd, s_closed, s_slot, _s_name, s_canon, s_aliases = (
                                 hop_nodes[survivor_id]
                             )
+                            if _is_entity_terminal(s_st, s_outd, s_closed, s_slot):
+                                ent_direct_ineligible.add(tok)
                             ent_canon_value.setdefault(tok, s_canon)
-                            if isinstance(s_name, str) and s_name:
-                                by_name.setdefault(s_name, set()).add(tok)
-                            if isinstance(s_canon, str) and s_canon:
-                                by_canon.setdefault(s_canon, set()).add(tok)
                             if tok not in ent_aliases:
                                 ent_aliases[tok] = (
                                     list(s_aliases)
                                     if isinstance(s_aliases, (list, tuple))
                                     else s_aliases
                                 )
-                                if isinstance(s_aliases, (list, tuple)):
-                                    for _a in s_aliases:
-                                        if isinstance(_a, str):
-                                            own_by_alias.setdefault(_a, set()).add(tok)
                             if isinstance(cname, str) and cname:
                                 by_name.setdefault(cname, set()).add(tok)
                             if isinstance(ccanon, str) and ccanon:
@@ -48082,6 +48111,39 @@ class TortoiseSDK:
                 own_by_alias = ent_own_by_alias[ent_label]
                 carrier_by_alias = ent_carrier_by_alias[ent_label]
 
+                def _mint_fresh_entity(
+                    _ent_label: str = ent_label,
+                    _ent_idx: int = ent_idx,
+                    _write_cn: Any = write_cn,
+                    _is_terminal_mint: bool = is_terminal_mint,
+                    _name: str = name,
+                    _incoming_aliases: Any = incoming_aliases,
+                    _ref: Any = ref,
+                    _by_name: dict[str, set[tuple[str, str]]] = by_name,
+                    _by_canon: dict[str, set[tuple[str, str]]] = by_canon,
+                    _own_by_alias: dict[str, set[tuple[str, str]]] = own_by_alias,
+                ) -> None:
+                    mint_tok = ("entity_mint", f"{_ent_label}:{_ent_idx}")
+                    ent_token_resolved[mint_tok] = mint_tok
+                    ent_canon_value[mint_tok] = _write_cn
+                    if not _is_terminal_mint:
+                        _by_name.setdefault(_name, set()).add(mint_tok)
+                        if isinstance(_write_cn, str) and _write_cn:
+                            _by_canon.setdefault(_write_cn, set()).add(mint_tok)
+                        if _incoming_aliases:
+                            _mint_al = union_entity_aliases(
+                                (),
+                                _incoming_aliases,
+                                canonical_name=_name,
+                                filter_generic=False,
+                            )
+                            if _mint_al:
+                                ent_aliases[mint_tok] = _mint_al
+                                for _a in _mint_al:
+                                    _own_by_alias.setdefault(_a, set()).add(mint_tok)
+                    if isinstance(_ref, str) and _ref and _ref in names:
+                        out[_ref] = mint_tok
+
                 holders: set[tuple[str, str]] = set()
                 holders.update(by_name.get(name, ()))
                 if folded:
@@ -48094,18 +48156,56 @@ class TortoiseSDK:
                 if len(holders) == 1:
                     hit_tok = next(iter(holders))
                     if ent_token_resolved[hit_tok][0] == "idless":
+                        adopt_matches = hit_tok in by_name.get(name, ()) or (
+                            bool(folded)
+                            and (
+                                hit_tok in by_name.get(folded, ())
+                                or hit_tok in by_canon.get(name, ())
+                                or hit_tok in by_canon.get(folded, ())
+                            )
+                        )
+                        if not adopt_matches:
+                            _mint_fresh_entity()
+                            continue
                         adopted_tok = ("entity_mint", f"{ent_label}:{ent_idx}")
                         ent_token_resolved[hit_tok] = adopted_tok
                         if ent_canon_value.get(hit_tok) is None:
                             ent_canon_value[hit_tok] = folded
                             if isinstance(folded, str) and folded:
                                 by_canon.setdefault(folded, set()).add(hit_tok)
-                    if ent_canon_value.get(hit_tok) is None and write_cn is not None:
-                        ent_canon_value[hit_tok] = write_cn
-                        if isinstance(write_cn, str) and write_cn:
-                            by_canon.setdefault(write_cn, set()).add(hit_tok)
+                        write_tok = hit_tok
+                        lookup_tok = hit_tok
+                    elif hit_tok[0] == "id":
+                        final_id = _follow_hop(ent_label, hit_tok[1])
+                        write_tok = ("id", final_id)
+                        ent_token_resolved.setdefault(write_tok, write_tok)
+                        if final_id != hit_tok[1]:
+                            hinfo = hop_nodes_by_label[ent_label].get(final_id)
+                            if hinfo is not None:
+                                _hnxt, hst, hout, his_closed, hslot, _hn, hcanon, haliases = hinfo
+                                ent_canon_value.setdefault(write_tok, hcanon)
+                                if write_tok not in ent_aliases:
+                                    ent_aliases[write_tok] = (
+                                        list(haliases)
+                                        if isinstance(haliases, (list, tuple))
+                                        else haliases
+                                    )
+                                if _is_entity_terminal(hst, hout, his_closed, hslot):
+                                    ent_direct_ineligible.add(write_tok)
+                        lookup_tok = ("id", _follow_hop(ent_label, final_id))
+                    else:
+                        write_tok = hit_tok
+                        lookup_tok = hit_tok
+                    if ent_canon_value.get(write_tok) is None and write_cn is not None:
+                        ent_canon_value[write_tok] = write_cn
+                        if (
+                            write_tok not in ent_direct_ineligible
+                            and isinstance(write_cn, str)
+                            and write_cn
+                        ):
+                            by_canon.setdefault(write_cn, set()).add(lookup_tok)
                     if incoming_aliases:
-                        _prev_al = ent_aliases.get(hit_tok)
+                        _prev_al = ent_aliases.get(write_tok)
                         _merged_al = union_entity_aliases(
                             _prev_al,
                             incoming_aliases,
@@ -48118,35 +48218,17 @@ class TortoiseSDK:
                                     if isinstance(_old_a, str):
                                         _b = own_by_alias.get(_old_a)
                                         if _b is not None:
-                                            _b.discard(hit_tok)
+                                            _b.discard(lookup_tok)
                                             if not _b:
                                                 del own_by_alias[_old_a]
-                            ent_aliases[hit_tok] = _merged_al
-                            for _a in _merged_al:
-                                own_by_alias.setdefault(_a, set()).add(hit_tok)
+                            ent_aliases[write_tok] = _merged_al
+                            if write_tok not in ent_direct_ineligible:
+                                for _a in _merged_al:
+                                    own_by_alias.setdefault(_a, set()).add(lookup_tok)
                     if isinstance(ref, str) and ref and ref in names:
-                        out[ref] = ent_token_resolved[hit_tok]
+                        out[ref] = ent_token_resolved[write_tok]
                 elif len(holders) == 0:
-                    mint_tok = ("entity_mint", f"{ent_label}:{ent_idx}")
-                    ent_token_resolved[mint_tok] = mint_tok
-                    ent_canon_value[mint_tok] = write_cn
-                    if not is_terminal_mint:
-                        by_name.setdefault(name, set()).add(mint_tok)
-                        if isinstance(write_cn, str) and write_cn:
-                            by_canon.setdefault(write_cn, set()).add(mint_tok)
-                        if incoming_aliases:
-                            _mint_al = union_entity_aliases(
-                                (),
-                                incoming_aliases,
-                                canonical_name=name,
-                                filter_generic=False,
-                            )
-                            if _mint_al:
-                                ent_aliases[mint_tok] = _mint_al
-                                for _a in _mint_al:
-                                    own_by_alias.setdefault(_a, set()).add(mint_tok)
-                    if isinstance(ref, str) and ref and ref in names:
-                        out[ref] = mint_tok
+                    _mint_fresh_entity()
 
         source_items = bundle.get("sources") or []
         wanted_source_urls = sorted({
@@ -51095,44 +51177,61 @@ class TortoiseSDK:
                                   for note in _declaration_notes]
         return result
 
-    def _committed_operator_inputs(
-        self, proj, operator_id: str, edge_rel: str
-    ) -> list[str] | None:
-        """Return the committed intended input list for ``operator_id``, or ``None``.
+    def _committed_operator_inputs_batch(
+        self, proj, operator_ids: list[str], edge_rel: str
+    ) -> dict[str, list[str]]:
+        """Batch-return committed intended input lists keyed by operator ID.
 
         Reads Postgres ``public.relation`` when a Postgres record scope is armed,
         then FalkorDB ``:GraphEvent`` ``OperatorAdded`` payloads, then the JSONL
-        rebuild journal. Returns ``None`` only when no durable record exists.
+        rebuild journal. Omits IDs with no durable record.
         """
         import json as _json
 
+        unique_ids: list[str] = []
+        seen_ids: set[str] = set()
+        for raw_oid in operator_ids:
+            if isinstance(raw_oid, str) and raw_oid and raw_oid not in seen_ids:
+                seen_ids.add(raw_oid)
+                unique_ids.append(raw_oid)
+        if not unique_ids:
+            return {}
+
+        resolved: dict[str, list[str]] = {}
         pg_scope = self._pg_record_scope()
         if pg_scope is not None:
             org_id, graph_id = pg_scope
             with self._scoped_pg_record(org_id) as (_conn, cur):
                 cur.execute(
-                    "SELECT idx, tgt_key FROM public.relation "
+                    "SELECT src_key, idx, tgt_key FROM public.relation "
                     "WHERE org_id = %s AND graph_id = %s "
-                    "  AND src_label = 'Point' AND src_key = %s "
+                    "  AND src_label = 'Point' AND src_key = ANY(%s) "
                     "  AND rel_type = %s "
-                    "ORDER BY idx ASC",
-                    (org_id, graph_id, operator_id, edge_rel),
+                    "ORDER BY src_key ASC, idx ASC",
+                    (org_id, graph_id, unique_ids, edge_rel),
                 )
                 pg_rows = cur.fetchall()
-            if (
-                pg_rows
-                and all(
+            grouped: dict[str, list[tuple[Any, Any]]] = {}
+            for src_key, r_idx, tgt_key in pg_rows:
+                if isinstance(src_key, str):
+                    grouped.setdefault(src_key, []).append((r_idx, tgt_key))
+            for oid, rows_for_oid in grouped.items():
+                if rows_for_oid and all(
                     isinstance(r[0], int) and r[0] == pos and isinstance(r[1], str)
-                    for pos, r in enumerate(pg_rows)
-                )
-            ):
-                return [str(r[1]) for r in pg_rows]
+                    for pos, r in enumerate(rows_for_oid)
+                ):
+                    resolved[oid] = [str(r[1]) for r in rows_for_oid]
+
+        missing = [oid for oid in unique_ids if oid not in resolved]
+        if not missing:
+            return resolved
+        missing_set = set(missing)
 
         ge_rows = proj.g.ro_query(
             "MATCH (e:GraphEvent {type: 'OperatorAdded'}) "
-            "WHERE e.payload CONTAINS $oid "
+            "WHERE any(oid IN $oids WHERE e.payload CONTAINS oid) "
             "RETURN e.payload ORDER BY e.seq DESC",
-            params={"oid": operator_id},
+            params={"oids": missing},
         ).result_set
         for ge_row in ge_rows:
             raw_payload = ge_row[0] if ge_row else None
@@ -51142,19 +51241,25 @@ class TortoiseSDK:
                 data = _json.loads(raw_payload)
             except ValueError:
                 continue
+            if not isinstance(data, dict):
+                continue
+            d_id = data.get("id")
             if (
-                isinstance(data, dict)
-                and data.get("id") == operator_id
+                isinstance(d_id, str)
+                and d_id in missing_set
                 and isinstance(data.get("source_id"), str)
                 and isinstance(data.get("target_ids"), list)
                 and all(isinstance(t, str) for t in data["target_ids"])
             ):
-                return [data["source_id"], *data["target_ids"]]
+                resolved[d_id] = [data["source_id"], *data["target_ids"]]
+                missing_set.discard(d_id)
+                if not missing_set:
+                    return resolved
 
-        oid_bytes = operator_id.encode("utf-8")
-        found_inputs: list[str] | None = None
+        missing_bytes = [oid.encode("utf-8") for oid in missing_set]
+        found_jsonl: dict[str, list[str]] = {}
         for raw_bytes in self._iter_journal_lines():
-            if oid_bytes not in raw_bytes and b"\\u" not in raw_bytes:
+            if b"\\u" not in raw_bytes and not any(b in raw_bytes for b in missing_bytes):
                 continue
             raw_b = raw_bytes.strip()
             if not raw_b:
@@ -51166,13 +51271,30 @@ class TortoiseSDK:
             if not isinstance(ev, dict) or ev.get("type") != "OperatorAdded":
                 continue
             pt = ev.get("point")
-            if not isinstance(pt, dict) or pt.get("id") != operator_id:
+            if not isinstance(pt, dict):
+                continue
+            pt_id = pt.get("id")
+            if not (isinstance(pt_id, str) and pt_id in missing_set):
                 continue
             op_meta = pt.get("operator")
             op_inputs = op_meta.get("inputs") if isinstance(op_meta, dict) else None
             if isinstance(op_inputs, list) and all(isinstance(t, str) for t in op_inputs):
-                found_inputs = list(op_inputs)
-        return found_inputs
+                found_jsonl[pt_id] = list(op_inputs)
+        resolved.update(found_jsonl)
+        return resolved
+
+    def _committed_operator_inputs(
+        self, proj, operator_id: str, edge_rel: str
+    ) -> list[str] | None:
+        """Return the committed intended input list for ``operator_id``, or ``None``.
+
+        Reads Postgres ``public.relation`` when a Postgres record scope is armed,
+        then FalkorDB ``:GraphEvent`` ``OperatorAdded`` payloads, then the JSONL
+        rebuild journal. Returns ``None`` only when no durable record exists.
+        """
+        return self._committed_operator_inputs_batch(
+            proj, [operator_id], edge_rel
+        ).get(operator_id)
 
     def _find_operator(self, op_type: str, inputs: list[str],
                        label: str | None = None,
@@ -51426,8 +51548,11 @@ class TortoiseSDK:
         ).result_set
         if rows:
             if _is_serves:
+                _committed_map = self._committed_operator_inputs_batch(
+                    proj, [r[0] for r in rows], edge_rel
+                )
                 for _oid, _ost in rows:
-                    _committed = self._committed_operator_inputs(proj, _oid, edge_rel)
+                    _committed = _committed_map.get(_oid)
                     if _committed is not None and not _serves_committed_matches(_committed, _slots):
                         continue
                     return {"id": _oid, "status": _ost,
@@ -51538,6 +51663,9 @@ class TortoiseSDK:
         if _is_serves and prows:
             expected_inputs = list(inputs)
             expected_slots = {(slot_i, inp_id) for slot_i, inp_id in enumerate(expected_inputs)}
+            _partial_committed_map = self._committed_operator_inputs_batch(
+                proj, [r[0] for r in prows], edge_rel
+            )
             cand_entries = []
             for r in prows:
                 written_slots = r[3]
@@ -51545,7 +51673,7 @@ class TortoiseSDK:
                     {pair[0] for pair in written_slots if isinstance(pair, (list, tuple)) and len(pair) == 2}
                 ):
                     continue
-                committed = self._committed_operator_inputs(proj, r[0], edge_rel)
+                committed = _partial_committed_map.get(r[0])
                 if committed is not None:
                     if not _serves_committed_matches(committed, expected_inputs):
                         continue
@@ -60689,7 +60817,7 @@ class TortoiseSDK:
             "MATCH (n:Point) WHERE " + " AND ".join(clauses)
             + " AND n.content IS NOT NULL"
             + " RETURN n.id, n.content, n.content_hash, n.status, n.aliases"
-            + " ORDER BY n.updatedAt DESC LIMIT $limit",
+            + " ORDER BY n.updatedAt DESC, n.id DESC, ID(n) DESC LIMIT $limit",
             params=params,
         ).result_set
         out: list[dict] = []
