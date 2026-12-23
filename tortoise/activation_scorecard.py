@@ -371,8 +371,9 @@ FUNNEL_QUERY = (
 # targets have a line number LARGER than the execution site (37761 … 99999) and
 # those are the ones that shift; **518** have a number smaller than it (26 … 36679)
 # and cannot move. (533 distinct targets in all — every target is below or
-# above the derived site; this comment no longer cites the site's own line, so no
-# figure here moves when the site does. NEVER re-take these by hand — that is how
+# above the derived site; this comment no longer cites the site's own line, so a
+# site move only re-splits these counts when it crosses another cite target. NEVER
+# re-take these by hand — that is how
 # they went wrong twice. `uv run python tools/hosted_api_cite_census.py --refresh`
 # re-states every figure in this note AND the list-helper's in one command when a
 # cite appears or disappears, and ``--check`` (run nightly on main by

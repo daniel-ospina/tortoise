@@ -17,25 +17,22 @@ census has one command:
 The pivot is DERIVED, never pinned (#12101): one pattern finds the
 `query(LIFETIME_MEMORY_QUERY)` execution site(s) in `tortoise/hosted_api.py`, and
 `derive_pivot()` fails closed unless there is exactly ONE. The notes name that
-site by symbol rather than by an absolute line, so inserting or removing lines
-above it moves the pivot with the code and leaves the stated figures untouched.
+site by symbol rather than by an absolute line, so a site move stales no stated
+pivot cite; only a move that crosses another cite target re-splits the ABOVE and
+BELOW counts.
 
 ⛔ `--refresh`, never a hand-paste: copying four figures out of a printout into two
 prose notes by hand is the operation that produced the wrong count twice. One
 command rewrites all of them, through the SAME narrow sentence patterns `--check`
 reads, and the run REFUSES (exit 2, writing nothing) when a note's sentence was
 re-worded — so a re-pointed note is reported, never silently skipped. Both verbs
-converge as a FIXPOINT: re-writing a note's own pivot cite retires one cite target
-and adds another, which changes the population the figures describe, so the command
-re-measures until the tree and the notes agree.
+converge as a FIXPOINT: `--refresh` re-measures and rewrites until a pass changes
+nothing, so the tree and the notes agree on exit.
 
-⛔ EVERY figure a note states must have a capture group here, including the PIVOT
-wherever it is spelled. The scorecard note spells the pivot THREE times (the
-`hosted_api.py:<pivot>` cite, the `LARGER than <pivot>` bound of the ABOVE range,
-and `the remainder is <pivot> itself`); a digit run matched but NOT captured is a
-figure no verb can compare or rewrite, so `--check` would report the note clean
-while `--refresh` left it self-contradictory — measured, and the reason the ABOVE
-range row captures its pivot (#11576 review, P2).
+⛔ EVERY figure a note states must have a capture group here: a digit run matched
+but NOT captured is a figure no verb can compare or rewrite, so `--check` would
+report the note clean while `--refresh` left it self-contradictory (#11576 review,
+P2).
 
 ⛔ A figure the census cannot measure (an EMPTY side of the pivot, where `census`
 returns `None`) is a REFUSAL, never a write: stringifying `None` into the prose
@@ -46,8 +43,9 @@ Do NOT assert the population in a fast-suite test: it belongs to EVERY tracked f
 so a test that compared it to prose would red unrelated PRs (measured: ~1 commit in
 30 adds a `hosted_api.py:<N>` citation). The test in
 `tests/test_demo_session_read_exclusion_8290.py` pins only what this PR owns: that
-the two notes agree with each other and with the arithmetic, and that the pivot cite
-really is the `LIFETIME_MEMORY_QUERY` execution site. `--check` is therefore wired
+the two notes agree with each other and with the arithmetic, and that the derived
+pivot is the `LIFETIME_MEMORY_QUERY` execution site and the note names it by
+symbol. `--check` is therefore wired
 into the NIGHTLY main-health report and not into a per-PR check —
 `.github/workflows/main-health-nightly.yml` says why in its own comment.
 
@@ -133,8 +131,6 @@ class PivotDerivationError(RuntimeError):
 
 _SCORECARD = "tortoise/activation_scorecard.py"
 _HOSTED = "tortoise/hosted_api.py"
-_TEST = "tests/test_demo_session_read_exclusion_8290.py"
-_CENSUS = "tools/hosted_api_cite_census.py"
 _EVIDENCE_13094 = "docs/evidence/13094-graphevent/README.md"
 
 #: `(label, path, pattern, figure keys)` — the sentence each figure lives in, and
@@ -403,8 +399,8 @@ def _sweep(measured: dict, refresh: bool) -> int:
         if text != sources[path]:
             (REPO / path).write_text(text, encoding="utf-8")
             changed += 1
-    # 1, not 0: the rewrite CHANGED THE POPULATION it just measured (see the module
-    # docstring), so a correct pass can still leave figures describing the old tree.
+    # 1, not 0: the caller re-measures after a rewrite so the exit code describes
+    # the re-measured tree, not the pre-rewrite one.
     print(f"hosted_api_cite_census: rewrote {changed} file(s); re-measuring")
     return 1
 
@@ -442,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
                 rc = _sweep(census(sites[0]), refresh=args.refresh)
                 if rc != 1 or not args.refresh:
                     return rc
-                print("  ... re-measuring: a rewritten figure can move a cite target")
+                print("  ... re-measuring after the rewrite")
             print("hosted_api_cite_census: the notes did not converge in 4 passes — a "
                   "rewrite is feeding a pattern it re-measures", file=sys.stderr)
             return 1

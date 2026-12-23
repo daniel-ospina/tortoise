@@ -749,12 +749,12 @@ def test_the_hosted_api_cite_notes_state_one_measurement_and_the_pivot():
     assert pivot_is_the_lifetime_site(pivot, repo=_REPO_ROOT), (
         f"hosted_api.py:{pivot} is not the LIFETIME_MEMORY_QUERY site — "
         f"derive_pivot() returned {pivot} over {lifetime_query_sites(_REPO_ROOT)}")
-    assert "LIFETIME_MEMORY_QUERY" in scorecard, (
-        "the scorecard note must reference the LIFETIME_MEMORY_QUERY symbol the "
-        "derived pivot names")
-    assert f"hosted_api.py:{pivot}" not in scorecard, (
-        "the scorecard note pins the pivot as a literal line — that is the "
-        "rot this test exists to catch (#12101); name the site by symbol")
+    assert "query(LIFETIME_MEMORY_QUERY)" in scorecard, (
+        "the scorecard note must name the LIFETIME_MEMORY_QUERY execution site by "
+        "symbol — the module's own definition of the constant does not count")
+    assert re.search(r"hosted_api\.py:\d+", scorecard) is None, (
+        "the scorecard note pins a hosted_api.py line as a literal cite — that is "
+        "the rot this test exists to catch (#12101); name the site by symbol")
 
     # the census command is the notes' stated remedy, so it must work and must not
     # collapse to nothing (that, and only that, about the population is pinned here)
