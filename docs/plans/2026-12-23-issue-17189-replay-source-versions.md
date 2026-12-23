@@ -16,6 +16,8 @@ created: 2026-12-23
 **Goal:** Rebuild a statement's recorded sources and versions in journal order.
 **Architecture:** Keep the two-pass graph reconstruction. Use the same per-file chronology and conditional field reporting that replay uses for other point properties.
 
+## Implementation plan
+
 ### Scope + Plan — #17189
 
 1. **Confirmed problem.** Two synthetic journals lost five of six recorded version pairs. The call at `tortoise/projection/__init__.py:18365` restores creation snapshots first. The promotion at `:18870` then overwrites them. High confidence from tracing actual writes and restoring all six pairs on both replays by withholding only the stale property. Reject the approach if it changes later promotions or source links or still loses version pairs.
@@ -62,6 +64,7 @@ Run isolated SDK and projection integration tests on disposable graphs, includin
 The first review identified the missing reset of the primary reference. The second identified a promotion that creates the surviving statement before the next Add. The third found no issues with the revised checks.
 
 ### Review Scope Contract
+
 **Class:** code
 
 - R1 Earlier promotion clobbers later evidence → assert exact scalar, full ref list, version pairs and source edge anchors after repeated rebuild.
