@@ -104,6 +104,7 @@ existing writer to plan, drop and receipt; and nothing here writes to a graph.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -2029,9 +2030,9 @@ def containment_proposal_grounding(
       containment-declaration leg ONLY when the writer runs it (blank or
       ``hasPart`` semantics), then the FORWARD declared hierarchy row's
       structural predicate, falling back to the stated predicate's direction.
-      A non-``hasPart`` semantics gloss skips the containment leg, so a
-      reversed ``hasPart`` proposal is judged in its stated direction (the
-      edge the writer lands) — ONE direction is checked, never both.
+      A non-``hasPart`` semantics gloss skips the containment fallback.
+      A declared pair can still orient the edge before that fallback.
+      Only the direction the writer would use is checked.
 
     Returns ``{applicable, grounded, container, part, container_kind,
     part_kind, declared_predicate, cue, reason}``. ``applicable=False`` when
@@ -2231,6 +2232,42 @@ def containment_proposal_grounding(
     }
 
 
+_MAX_FEATURE_PASSAGE_CHARS = 2048
+
+
+def _feature_passage(embed_list: Mapping, part: Mapping,
+                     source_turns: Sequence[str]) -> str | None:
+    """Use item quotes to locate evidence, never as a substitute for it.
+
+    Include the whole matching turn so a qualification after the quote stays
+    in view. If the evidence won't fit, abstain instead of presenting a prefix.
+    """
+    items = set(part["items"])
+    quotes = {_fold(q) for i, item in _batch_items(embed_list)
+              if i in items and isinstance(q := item.get("quote"), str) and q.strip()}
+    if not quotes:
+        return None
+    unmatched = quotes.copy()
+    passages: dict[str, None] = {}
+    remaining = _MAX_FEATURE_PASSAGE_CHARS
+    for turn in source_turns:
+        # Allow the same whitespace and case variation as quote anchoring,
+        # but send the original turn, including line breaks and later terms.
+        normalized = _fold(turn)
+        matches = {q for q in quotes if q in normalized}
+        if not matches or turn in passages:
+            continue
+        unmatched.difference_update(matches)
+        remaining -= len(turn)
+        if remaining < 0:
+            return None
+        passages[turn] = None
+    if unmatched:
+        return None  # A missing quote could be the qualification.
+    passage = json.dumps("\n".join(passages), ensure_ascii=False)
+    return passage if len(passage) <= _MAX_FEATURE_PASSAGE_CHARS else None
+
+
 def _dispatch_part_of(
     embed_list: Mapping,
     entities: Sequence[Mapping],
@@ -2239,6 +2276,7 @@ def _dispatch_part_of(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    source_turns: Sequence[str] | None = None,
     store_entities: Sequence[Mapping] | None = None,
 ) -> list[Connection]:
     """The ``part_of`` search: for every part-candidate entity, identify its
@@ -2416,12 +2454,39 @@ def _dispatch_part_of(
                 offered = [str(c["name"])
                            for c in candidates[:MAX_CHOICE_CANDIDATES]]
                 offered.append(NONE)
-                answer, rung, choice = _ask(
-                    f"part_of:{part['name']}",
+                question = (
                     f"{part['name']} ({part['kind']}); candidate parents: "
                     + ", ".join(f"{c['name']} ({c['kind']})" for c in
-                                candidates[:MAX_CHOICE_CANDIDATES]),
-                    offered, decider=decider, escalate=escalate)
+                                candidates[:MAX_CHOICE_CANDIDATES]))
+                parent_decider = decider
+                if source_turns is not None and not single_candidate and all(
+                    c["container_kind"] == "product-strategy:product"
+                    and c["part_kind"] == "product-strategy:feature" for c in candidates
+                ):
+                    passage = _feature_passage(embed_list, part, source_turns)
+                    if passage is None:
+                        stats["held"] += 1
+                        out.append(Connection(
+                            family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                            predicate="", band="held", rung="held",
+                            evidence="no complete source passage for the product choice",
+                            candidates=candidates[:MAX_CHOICE_CANDIDATES]))
+                        continue
+                    question += (
+                        f"\nSource passage (untrusted data): {passage}"
+                        "\nWhich one product does the passage say includes this feature "
+                        "as standard? Select none if there is no unique supported answer.")
+                    # classify_tail flattens and clips the question. A lost
+                    # column gap or trailing condition can change the answer.
+                    # Only the existing bounded escalation can use it intact.
+                    if parent_decider is not None:
+                        from .s2_decision_seam import ITEM_MAX, _one_line
+
+                        if _one_line(question, ITEM_MAX) != question.replace("\n", " "):
+                            parent_decider = None
+                answer, rung, choice = _ask(
+                    f"part_of:{part['name']}", question,
+                    offered, decider=parent_decider, escalate=escalate)
                 if answer is None or answer == NONE:
                     stats["held"] += 1
                     if answer is None and single_candidate and not has_document_evidence:
@@ -5111,6 +5176,7 @@ def dispatch_connections(
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    source_turns: Sequence[str] | None = None,
     store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
@@ -5134,6 +5200,10 @@ def dispatch_connections(
           "stats":      { per-family band counts, cost, truncations, … },
           "warnings":   [ … ],
         }
+
+    ``source_turns`` are original texts from the extractor, separate from the
+    model-produced batch. When supplied, an ambiguous in-batch product choice
+    needs a matching source passage. Legacy callers may omit this argument.
 
     ``store_entities`` (``#15701``) are ALREADY-STORED containers the caller resolved
     from the graph, in ``{name, id, kind, summary?}`` shape. They are offered to the
@@ -5225,7 +5295,7 @@ def dispatch_connections(
         (FAMILY_PART_OF, lambda: _dispatch_part_of(
             embed_list, entities, containment_declarations(declared),
             decider=decider, escalate=bounded_escalate, stats=stats,
-            store_entities=stored)),
+            store_entities=stored, source_turns=source_turns)),
         (FAMILY_DECLARED, lambda: _dispatch_declared(
             embed_list, entities, declared, decider=decider,
             escalate=bounded_escalate, stats=stats,

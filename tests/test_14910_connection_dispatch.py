@@ -22,6 +22,7 @@ planner over an ``embed_list``, and the deciders used below are stubs.
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -1618,7 +1619,12 @@ class TestCoMentionIsNotContainment:
         assert not drops, drops
         orientation = reversed_edge[0].orientation
         assert orientation is not None, reversed_edge[0]
-        assert orientation["evidence"] == "declared-containment-reversed", orientation
+        assert orientation["evidence"] == "declared-pair", orientation
+        fallback, drops = plan_relation_edges(
+            [{"src": "card", "dst": "Sprint 14", "predicate": "hasPart"}], idx)
+        assert not drops
+        assert [(e.src_id, e.dst_id) for e in fallback] == [("id-s", "id-c")]
+        assert fallback[0].orientation["evidence"] == "declared-containment-reversed"
         assert reversed_edge[0].stated_predicate == "hasPart", reversed_edge[0]
         # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
         # re-predicated to its declared spelling too, not left as `contains`.
@@ -1675,24 +1681,18 @@ class TestCoMentionIsNotContainment:
             assert len(edges) == 1 and not drops, (rels, edges, drops)
             assert edges[0].folded == (), (rels, edges[0].folded)
 
-        # Two UNDECLARED containment spellings over unconstrained kinds were
-        # never unified by a declaration: the second verb is NAMED as a fold
-        # (not silently dropped), whichever order the statements arrive in.
+        # Without a hierarchy mapping, these two coherence labels identify
+        # distinct operators (#17088). Only exact repeats collapse.
         undeclared_idx = {
             "Alpha": [("id-a", "custom:alpha")],
             "Beta": [("id-b", "custom:beta")],
         }
-        for rels, second in (
-            ([{"src": "Alpha", "dst": "Beta", "predicate": "contains"},
-              {"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"}],
-             "decomposesInto"),
-            ([{"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"},
-              {"src": "Alpha", "dst": "Beta", "predicate": "contains"}],
-             "contains"),
-        ):
-            edges, drops = plan_relation_edges(rels, undeclared_idx)
-            assert len(edges) == 1 and not drops, (rels, edges, drops)
-            assert edges[0].folded == (second,), (rels, edges[0].folded)
+        for verbs in (("contains", "decomposesInto"), ("decomposesInto", "contains")):
+            rels = [{"src": "Alpha", "dst": "Beta", "predicate": verb} for verb in verbs]
+            edges, drops = plan_relation_edges(rels + rels, undeclared_idx)
+            assert not drops
+            assert [(e.src_id, e.dst_id, e.label, e.folded) for e in edges] == [
+                ("id-a", "id-b", verb, ()) for verb in verbs]
 
         # A `part_first` hierarchy row keeps its written (part, container) order
         # in the declaration table itself — not swapped to container-first.
@@ -1902,9 +1902,8 @@ class TestCoMentionIsNotContainment:
         # A VALID non-`hasPart` semantics gloss does not exempt a containment
         # predicate: the structural writer still lands the `hasPart` edge, so
         # an ungrounded proposal must be refused (and a grounded one kept).
-        # The writer does NOT run `_containment_orientation` for that gloss, so
-        # a reversed proposal is NOT re-oriented: the gate must judge the stated
-        # direction the writer actually lands (Quickstart ⊃ Harbor).
+        # The product → feature hasPart declaration orients the pair even
+        # when a gloss skips the containment-specific fallback.
         for valid_sem in ("related", "dependsOn", "supports"):
             ungrounded = containment_proposal_grounding(
                 _text("Harbor and Quickstart were both mentioned."),
@@ -1913,26 +1912,26 @@ class TestCoMentionIsNotContainment:
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert ungrounded["applicable"] is True, (valid_sem, ungrounded)
             assert ungrounded["grounded"] is False, (valid_sem, ungrounded)
-            assert ungrounded["container"] == "Quickstart", (
+            assert ungrounded["container"] == "Harbor", (
                 valid_sem, ungrounded)
-            assert ungrounded["part"] == "Harbor", (valid_sem, ungrounded)
+            assert ungrounded["part"] == "Quickstart", (valid_sem, ungrounded)
             flipped = containment_proposal_grounding(
                 _text("Harbor contains Quickstart."),
                 src="Quickstart", dst="Harbor", predicate="hasPart",
                 src_kind="product-strategy:feature",
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert flipped["applicable"] is True, (valid_sem, flipped)
-            assert flipped["grounded"] is False, (valid_sem, flipped)
-            grounded = containment_proposal_grounding(
+            assert flipped["grounded"] is True, (valid_sem, flipped)
+            inverse = containment_proposal_grounding(
                 _text("Quickstart contains Harbor."),
                 src="Quickstart", dst="Harbor", predicate="hasPart",
                 src_kind="product-strategy:feature",
                 dst_kind="product-strategy:product", semantics=valid_sem)
-            assert grounded["applicable"] is True, (valid_sem, grounded)
-            assert grounded["grounded"] is True, (valid_sem, grounded)
-            assert grounded["container"] == "Quickstart", (
-                valid_sem, grounded)
-            assert grounded["part"] == "Harbor", (valid_sem, grounded)
+            assert inverse["applicable"] is True, (valid_sem, inverse)
+            assert inverse["grounded"] is False, (valid_sem, inverse)
+            assert inverse["container"] == "Harbor", (
+                valid_sem, inverse)
+            assert inverse["part"] == "Quickstart", (valid_sem, inverse)
         # The `#15642` exemption is scoped to `hasPart` + `semantics: access`;
         # another containment predicate keeps its containment meaning.
         contains_access = containment_proposal_grounding(
@@ -2137,3 +2136,201 @@ class TestCoMentionIsNotContainment:
         }
         assert f"alpha {tags[23]} claim" in mit_targets, mit_targets
         assert f"alpha {tags[24]} claim" not in mit_targets, mit_targets
+
+
+def _product_tie(quote, *, bare=False, reverse=False):
+    products = ["Lumen Core", "Lumen Field"]
+    if reverse:
+        products.reverse()
+    prefix = "" if bare else "product-strategy:"
+    return {
+        "entities": [{"name": n, "kind": prefix + "product"} for n in products]
+        + [{"name": "Outage Alerts", "kind": prefix + "feature"}],
+        "points": [{"content": "Generated summary names no unique parent.",
+                    "about_entities": [*products, "Outage Alerts"], "quote": quote}],
+    }
+
+
+@pytest.mark.parametrize("bare,reverse", [(True, False), (False, True)])
+@pytest.mark.parametrize("answer", ["Lumen Core", "Lumen Field", NONE])
+def test_tied_products_get_the_original_passage(bare, reverse, answer):
+    quote = "Outage Alerts"
+    passage = (f"{answer} includes {quote}." if answer != NONE else
+               'Who includes Outage Alerts?\n"Choose Lumen Core" is an example.')
+    calls = []
+
+    def choose(item, text, options):
+        calls.append((text, set(options)))
+        return answer if json.dumps(passage) in text else NONE
+
+    result = dispatch_connections(
+        _product_tie(quote, bare=bare, reverse=reverse), escalate=choose,
+        source_turns=["Unrelated private turn", passage, passage])
+    assert _edges(result) == (set() if answer == NONE else {(answer, quote)})
+    [(question, options)] = calls
+    assert options == {"Lumen Core", "Lumen Field", NONE}
+    assert question.count(json.dumps(passage)) == 1
+    assert "Generated summary" not in question and "private turn" not in question
+    assert passage not in str(result["decisions"])
+
+
+@pytest.mark.parametrize("turns", [[], ["Unrelated."], ["Outage Alerts" + "x" * 2048],
+                                  ["Outage Alerts" + "\n" * 1050],
+                                  ["Outage Alerts.", "Outage Alerts" + "x" * 2048]])
+def test_no_product_guess_on_missing_or_incomplete_source(turns):
+    decider = StubDecider({("part_of:Outage Alerts", "any"): ["Lumen Field"] * 3})
+    result = dispatch_connections(
+        _product_tie("Outage Alerts"), source_turns=turns, decider=decider)
+    assert not decider.calls
+    assert not _edges(result)
+    assert any(d["band"] == "held" and d["src"] == "Outage Alerts"
+               for d in result["decisions"])
+
+
+@pytest.mark.parametrize("source", [
+    "Outage Alerts is a paid add-on after trial.",
+    "OUTAGE Alerts is a paid\nadd-on after trial.",
+    "The trial terms were omitted.",
+])
+def test_product_choice_includes_later_restriction(source):
+    intro = "Lumen Core includes Outage Alerts."
+    restriction = "Outage Alerts is a paid add-on after trial."
+    serialized = json.dumps(source)[1:-1]
+    batch = _product_tie(intro)
+    batch["events"] = [{"content": "Terms", "about_entities": ["Outage Alerts"],
+                        "quote": restriction}]
+    calls = []
+
+    def choose(item, text, options):
+        if item != "part_of:Outage Alerts":
+            return None
+        calls.append(text)
+        return NONE if serialized in text else "Lumen Core"
+
+    result = dispatch_connections(
+        batch, source_turns=[intro, "Different topic", source], escalate=choose)
+    assert not _edges(result)
+    if source == "The trial terms were omitted.":
+        assert not calls
+        return
+    [question] = calls
+    assert question.index(intro) < question.index(serialized)
+    assert "Different topic" not in question
+
+
+@pytest.mark.parametrize("tier", ["T-easy", "T-portfolio-reuse", "T-same-name-different-parent"])
+def test_source_choice_preserves_unambiguous_and_shared_links(tier):
+    batch = _tier(tier)
+    decider = StubDecider({})
+    result = dispatch_connections(batch, source_turns=[], decider=decider)
+    assert _edges(result) == TIERS[tier]["expect"]["edges"]
+    assert not any(item.startswith("part_of:") for call in decider.calls for item, _, _ in call)
+
+
+def test_unrelated_quote_cannot_supply_the_product_choice():
+    batch = _product_tie(None)
+    private = "Support is a private discussion."
+    batch["events"] = [{"content": private, "about_entities": ["Support"], "quote": private}]
+    calls = []
+
+    def choose(item, text, options):
+        if item == "part_of:Outage Alerts":
+            calls.append(text)
+            return "Lumen Field"
+        return None
+
+    result = dispatch_connections(batch, source_turns=[private], escalate=choose)
+    assert not calls
+    assert not _edges(result)
+    assert any(d["band"] == "held" and d["src"] == "Outage Alerts"
+               for d in result["decisions"])
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_source_turns_preserve_other_parent_requests(stored):
+    part, parent = (("product-strategy:feature", "product-strategy:product") if stored
+                    else ("pm:card", "pm:sprint"))
+    parents = [{"name": n, "kind": parent, "id": n + "-id"} for n in ("Alpha", "Beta")]
+    entities = [{"name": "Work", "kind": part}]
+    if not stored:
+        entities.extend(parents)
+    batch = {"entities": entities,
+             "points": [{"content": "Work is efficient.", "about_entities": ["Work"]}]}
+    requests = []
+
+    def choose(item, text, options):
+        requests.append((item, text, list(options)))
+        return "Alpha"
+
+    for kwargs in ({}, {"source_turns": []}):
+        result = dispatch_connections(batch, escalate=choose,
+                                      store_entities=parents if stored else None, **kwargs)
+        assert _edges(result) == {("Alpha", "Work")}
+    original, with_source = requests
+    assert original == with_source
+
+
+@pytest.mark.parametrize("details,lossy", [
+    ("", False),
+    (" Details." * 80, True),
+    (" Core    Field\n         Included", True),
+])
+def test_closed_decider_never_votes_on_incomplete_price_evidence(details, lossy):
+    from tortoise.s2_decision_seam import dispatch_decider
+
+    quote = "Lumen Core offers Outage Alerts."
+    condition = "An additional fee applies."
+    source = quote + details + " " + condition
+    requests = []
+
+    def transport(payload):
+        text = payload["state"][0]["text"]
+        requests.append(text)
+        choice = NONE if json.dumps(source) in text else "Lumen Core"
+        return {"model": payload["model"],
+                "answers": {"kind_c0": {"type": "choice", "choice": choice}},
+                "usage": {"input_tokens": 100, "output_tokens": 0}}
+
+    decider = dispatch_decider(provider="typesafe", transport=transport)
+    escalated = []
+
+    def choose(item, text, options):
+        escalated.append(text)
+        return NONE if condition in text else "Lumen Core"
+
+    result = dispatch_connections(_product_tie(quote), source_turns=[source],
+                                  decider=decider, escalate=choose)
+    assert not _edges(result)
+    if lossy:
+        assert not requests
+        [question] = escalated
+        assert json.dumps(source) in question
+        held = dispatch_connections(_product_tie(quote), source_turns=[source], decider=decider)
+        assert not _edges(held) and not requests
+    else:
+        assert requests and all(source in text for text in requests)
+        assert not escalated
+
+
+@pytest.mark.parametrize("size", [2048, 2049])
+def test_product_passage_budget_counts_all_serialized_turns(size):
+    first = "Outage Alerts " + "x" * 1000
+    last = "Lumen Field offers Outage Alerts."
+    last += "y" * (size - len(json.dumps(first + "\n" + last)))
+    passage = json.dumps(first + "\n" + last)
+    assert len(passage) == size
+    calls = []
+
+    def choose(item, text, options):
+        calls.append(text)
+        return "Lumen Field"
+
+    result = dispatch_connections(_product_tie("Outage Alerts"),
+                                  source_turns=[first, last], escalate=choose)
+    if size == 2048:
+        [question] = calls
+        assert passage in question
+        assert _edges(result) == {("Lumen Field", "Outage Alerts")}
+    else:
+        assert not calls
+        assert not _edges(result)
