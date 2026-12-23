@@ -1378,6 +1378,18 @@ surfaces:
   # as the stdlib-shadow guard (a named-surface match replaces the `core`
   # fallback, and the fixture that breaks it can arrive with any PR's diff).
   - test_9127_freshness_fixture_guard.py
+  # #14318: the empty-means-unset URI census and the TORTOISE_DB_URI
+  # mutation-declaration guard (REGISTERED with `core`/`onboarding`/`eval`) scan
+  # `tests/**` and `tools/longmem_eval/**`. `tests/_child_imports.py` is an
+  # EXACT SOURCE_PATTERNS `api` entry (#16339), and a named-surface match
+  # REPLACES the `core` fallback in `select()`, so a change to that file alone
+  # selected `api` and skipped the census it covers (the
+  # #1349/#2938/#4367 silent-drop class). Measured:
+  # `select(["tests/_child_imports.py"], "pull_request", manifest)` ->
+  # surfaces `["api"]`, guard ABSENT before this row. The ratchet
+  # (`test_empty_default_uri_census_is_registered_on_every_surface_it_covers`)
+  # enumerates every in-scope file rather than sampling a representative set.
+  - test_uri_env_mutations_declared.py
   - test_11092_sentry_loop_stall.py
   # #13665: the Sentry STARTUP seam. DUAL-REGISTERED, and the two rows cover
   # DIFFERENT halves — stating which is which matters, because the first cut of
