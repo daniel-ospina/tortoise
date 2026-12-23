@@ -18718,29 +18718,33 @@ class FalkorProjection(
                       else last_kind_id_by_source)
             return seq < last_raw_kind_by_source.get(key, -1), seq < writes.get(key, -1)
 
+        def later_source_writes(rid: str, seq: int) -> dict[str, int]:
+            # Both snapshots and state edits run after the hoisted Adds.
+            # A fold supersedes only fields it actually wrote in this file.
+            src = event_source[seq]
+            if src is None:
+                return {}
+            key = (("Point", rid), src)
+            return {field: write for field in source_fields
+                    if (write := last_prov_write_by_source.get((key, field), -1)) > seq}
+
         def promotion_source_overrides(rid: str, seq: int) -> dict:
             # A promotion can itself recreate a Point before a later Add,
             # so only a subsequent hard delete ends its lifetime.
             if _hard_delete_suppresses(hard_delete_seqs, rid, "Point", seq):
                 return dict.fromkeys(source_fields)
-            src = event_source[seq]
             overrides = {}
-            if src is not None:
-                key = (("Point", rid), src)
-                for field in source_fields:
-                    write = last_prov_write_by_source.get((key, field), -1)
-                    if write <= seq:
-                        continue
-                    # None leaves an already installed value alone. A fold
-                    # lost to deletion must supply its actual value, using
-                    # its own intact refs to filter the version pairs.
-                    fold = pending_fold_sources.get(write)
-                    if fold is None:
-                        overrides[field] = None
-                    elif field == "sourceVersionTransit":
-                        overrides[field] = _point_source_transit(fold)
-                    else:
-                        overrides[field] = fold[field]
+            for field, write in later_source_writes(rid, seq).items():
+                # None leaves an already installed value alone. A fold
+                # lost to deletion must supply its actual value, using
+                # its own intact refs to filter the version pairs.
+                fold = pending_fold_sources.get(write)
+                if fold is None:
+                    overrides[field] = None
+                elif field == "sourceVersionTransit":
+                    overrides[field] = _point_source_transit(fold)
+                else:
+                    overrides[field] = fold[field]
             return overrides
 
         def replay_kind_fields(
@@ -19085,6 +19089,11 @@ class FalkorProjection(
                             rid, seq, ev["state"], ev.get("_skos_inferred"), state_patch=True)
                         if not patch and ev["state"]:
                             continue
+                        # Even a fully superseded source patch must reach
+                        # the target check. An edit after deletion is invalid.
+                        if not source_fields.isdisjoint(patch):
+                            for field in later_source_writes(rid, seq):
+                                patch.pop(field, None)
                         ev = {**ev, "state": patch}
                         if inferred is not None:
                             ev["_skos_inferred"] = inferred

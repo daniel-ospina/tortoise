@@ -623,6 +623,62 @@ def test_replay_keeps_evidence_folded_into_a_promoted_recreation(prov, event_typ
             assert _edge_version(proj, pid, DOC) == "new"
 
 
+@pytest.mark.parametrize("event_type", ["PointPromoted", "OperatorPromoted"])
+def test_replay_scopes_point_state_edits_to_each_source_write(prov, event_type):
+    """A state edit can precede or follow a fold without changing unrelated fields."""
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    pairs = [[DOC, "first"], [DOC2, "second"]]
+    expected = {}
+    for pid in ("before", "between", "after", "partial"):
+        point = {"id": pid, "content": pid}
+        log.append({"type": "PointAdded", "point": point})
+        edit = {"type": "EntityMutated", "op": "revise", "label": "Point", "id": pid,
+                "state": {"extractedFrom": DOC2, "extractedFromAll": [DOC2],
+                          "sourceVersionTransit": [[DOC2, "edited"]], "reviewNote": pid}}
+        promote = {"type": event_type, "point": {**point, "extractedFrom": DOC}}
+        fields = {"extractedFromAll": [DOC, DOC2], "sourceVersionTransit": pairs}
+        if pid != "partial":
+            fields["extractedFrom"] = DOC
+        fold = {"type": "PointAdded", "point": {**point, **fields, "evidence_fold": True}}
+        if pid == "before":
+            order = (edit, promote, fold)
+        elif pid == "after":
+            order = (promote, fold, edit)
+        else:
+            order = (promote, edit, fold)
+        for event in order:
+            log.append(event)
+        expected[pid] = ([DOC2, [DOC2], [[DOC2, "edited"]]] if pid == "after" else
+                         [DOC2 if pid == "partial" else DOC, [DOC, DOC2], pairs])
+
+    for _ in range(2):
+        proj = _rebuilt(sdk, events)
+        for pid, row in expected.items():
+            assert _rebuilt_sources(proj, pid) == [row], pid
+            assert proj.g.ro_query(
+                "MATCH (p:Point {id:$id}) RETURN p.reviewNote", params={"id": pid}
+            ).result_set == [[pid]]
+
+
+def test_later_source_fold_cannot_hide_an_edit_to_a_deleted_point(prov):
+    from tortoise.projection.nonfolded import NonFoldedEventsError
+
+    sdk, events, log_path = prov
+    log = EventLog(str(log_path))
+    point = {"id": "missing", "content": "deleted before edit"}
+    log.append({"type": "PointAdded", "point": point})
+    log.append({"type": "EntityMutated", "op": "delete", "label": "Point", "id": "missing"})
+    log.append({"type": "EntityMutated", "op": "revise", "label": "Point", "id": "missing",
+                "state": {"extractedFrom": DOC}})
+    log.append({"type": "PointPromoted", "point": {**point, "extractedFrom": DOC2}})
+    log.append({"type": "PointAdded", "point": {
+        **point, "evidence_fold": True, "extractedFrom": DOC2}})
+
+    with pytest.raises(NonFoldedEventsError, match="state-op-miss"):
+        _rebuilt(sdk, events)
+
+
 # ── fail-closed rejects on every tenant write surface ──────────────────────
 
 
