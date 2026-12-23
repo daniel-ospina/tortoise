@@ -23691,6 +23691,7 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     "than written unconfirmed (#14198/#15834)")
             _cd = dispatch_connections(
                 complete_list, decider=_s3_decider, escalate=_s3_escalate,
+                source_turns=[edu["text"] for edu in edus],
                 store_entities=_store_parents or None)
             if _s3_escalate_stats:
                 _cd_stats = _cd.setdefault("stats", {})

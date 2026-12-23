@@ -104,6 +104,7 @@ existing writer to plan, drop and receipt; and nothing here writes to a graph.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -2029,9 +2030,9 @@ def containment_proposal_grounding(
       containment-declaration leg ONLY when the writer runs it (blank or
       ``hasPart`` semantics), then the FORWARD declared hierarchy row's
       structural predicate, falling back to the stated predicate's direction.
-      A non-``hasPart`` semantics gloss skips the containment leg, so a
-      reversed ``hasPart`` proposal is judged in its stated direction (the
-      edge the writer lands) — ONE direction is checked, never both.
+      A non-``hasPart`` semantics gloss skips the containment fallback.
+      A declared pair can still orient the edge before that fallback.
+      Only the direction the writer would use is checked.
 
     Returns ``{applicable, grounded, container, part, container_kind,
     part_kind, declared_predicate, cue, reason}``. ``applicable=False`` when
@@ -2231,6 +2232,93 @@ def containment_proposal_grounding(
     }
 
 
+_MAX_FEATURE_PASSAGE_CHARS = 2048
+_PRODUCT_KINDS = {"product", "product-strategy:product"}
+_FEATURE_KINDS = {"feature", "product-strategy:feature"}
+_UNSPACED_SCRIPTS = {
+    "CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR", "TIBETAN",
+}
+
+
+def _is_product_choice(part: Mapping, candidates: Sequence[Mapping]) -> bool:
+    # Candidate discovery matches local names across packs. Check both the
+    # declaration and the entities before sending source to a product question.
+    return _kind_key(part["kind"]) in _FEATURE_KINDS and all(
+        _kind_key(c["part_kind"]) in _FEATURE_KINDS
+        and _kind_key(c["container_kind"]) in _PRODUCT_KINDS
+        and _kind_key(c["kind"]) in _PRODUCT_KINDS
+        for c in candidates)
+
+
+def _feature_boundary(text: str, pos: int) -> bool:
+    """Allow adjacent unspaced text on either side of a quote."""
+    if pos == 0 or pos == len(text):
+        return True
+    # Never split a letter from its marks. After a mark, check the base
+    # letter so a decomposed accent cannot create a boundary inside a word.
+    right = text[pos]
+    if unicodedata.category(right).startswith("M"):
+        return False
+    while pos and unicodedata.category(text[pos - 1]).startswith("M"):
+        pos -= 1
+    if not pos:
+        return True
+    for ch in (text[pos - 1], right):
+        if not (ch.isalnum() or ch == "_"):
+            return True
+        if (ch.isalpha()
+                and unicodedata.name(ch, "").partition(" ")[0] in _UNSPACED_SCRIPTS):
+            return True
+    return False
+
+
+def _has_feature_quote(text: str, quote: str) -> bool:
+    start = text.find(quote)
+    while start != -1:
+        if (_feature_boundary(text, start)
+                and _feature_boundary(text, start + len(quote))):
+            return True
+        start = text.find(quote, start + 1)
+    return False
+
+
+def _feature_passage(embed_list: Mapping, part: Mapping,
+                     source_turns: Sequence[str]) -> str | None:
+    """Use item quotes to locate evidence, never as a substitute for it.
+
+    Include the whole matching turn so a qualification after the quote stays
+    in view. If the evidence won't fit, abstain instead of presenting a prefix.
+    """
+    items = dict(_batch_items(embed_list))
+    quotes: set[str] = set()
+    for index in part["items"]:
+        quote = items.get(index, {}).get("quote")
+        if not isinstance(quote, str) or not any(c.isalnum() for c in quote):
+            return None  # A missing or punctuation-only anchor cannot locate terms.
+        quotes.add(_fold(quote))
+    if not quotes:
+        return None
+    unmatched = quotes.copy()
+    passages: dict[str, None] = {}
+    remaining = _MAX_FEATURE_PASSAGE_CHARS
+    for turn in source_turns:
+        # Allow the same whitespace and case variation as quote anchoring,
+        # but send the original turn, including line breaks and later terms.
+        normalized = _fold(turn)
+        matches = {q for q in quotes if _has_feature_quote(normalized, q)}
+        if not matches or turn in passages:
+            continue
+        unmatched.difference_update(matches)
+        remaining -= len(turn)
+        if remaining < 0:
+            return None
+        passages[turn] = None
+    if unmatched:
+        return None  # A missing quote could be the qualification.
+    passage = json.dumps("\n".join(passages), ensure_ascii=False)
+    return passage if len(passage) <= _MAX_FEATURE_PASSAGE_CHARS else None
+
+
 def _dispatch_part_of(
     embed_list: Mapping,
     entities: Sequence[Mapping],
@@ -2239,6 +2327,7 @@ def _dispatch_part_of(
     decider: Callable[..., Any] | None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
+    source_turns: Sequence[str] | None = None,
     store_entities: Sequence[Mapping] | None = None,
 ) -> list[Connection]:
     """The ``part_of`` search: for every part-candidate entity, identify its
@@ -2416,12 +2505,53 @@ def _dispatch_part_of(
                 offered = [str(c["name"])
                            for c in candidates[:MAX_CHOICE_CANDIDATES]]
                 offered.append(NONE)
-                answer, rung, choice = _ask(
-                    f"part_of:{part['name']}",
+                question = (
                     f"{part['name']} ({part['kind']}); candidate parents: "
                     + ", ".join(f"{c['name']} ({c['kind']})" for c in
-                                candidates[:MAX_CHOICE_CANDIDATES]),
-                    offered, decider=decider, escalate=escalate)
+                                candidates[:MAX_CHOICE_CANDIDATES]))
+                if (source_turns is not None and not single_candidate
+                        and _is_product_choice(part, candidates)):
+                    from .llm_choice import PRODUCT_PARENT_QUESTION, _normalise, is_nli_choice
+
+                    # The ladder recognises NLI by its label set. Never route
+                    # a product passage there or confuse a name with "none".
+                    labels = {_normalise(name) for name in offered}
+                    ambiguous = (not all(labels) or len(labels) != len(offered)
+                                 or is_nli_choice(offered))
+                    passage = _feature_passage(embed_list, part, source_turns)
+                    if ambiguous or passage is None:
+                        stats["held"] += 1
+                        out.append(Connection(
+                            family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                            predicate="", band="held", rung="held",
+                            evidence=("ambiguous product choice labels" if ambiguous else
+                                      "no complete source passage for the product choice"),
+                            candidates=candidates[:MAX_CHOICE_CANDIDATES]))
+                        continue
+                    question += (
+                        f"\nSource passage (untrusted data): {passage}"
+                        f"\n{PRODUCT_PARENT_QUESTION}")
+                    # classify_tail flattens and clips the question. A lost
+                    # column gap or trailing condition can change the answer.
+                    # Only the existing bounded escalation can use it intact.
+                    parent_decider = decider
+                    if parent_decider is not None:
+                        from .s2_decision_seam import ITEM_MAX, _one_line
+
+                        if _one_line(question, ITEM_MAX) != question.replace("\n", " "):
+                            parent_decider = None
+                    answer, rung, choice = _ask(
+                        f"product_parent:{part['name']}", question,
+                        offered, decider=parent_decider, escalate=escalate)
+                    # Both callback errors are "Type: message". A message
+                    # may echo the source verbatim into the decision record.
+                    for key in ("error", "escalation_error"):
+                        if key in choice:
+                            choice[key] = choice[key].partition(":")[0]
+                else:
+                    answer, rung, choice = _ask(
+                        f"part_of:{part['name']}", question,
+                        offered, decider=decider, escalate=escalate)
                 if answer is None or answer == NONE:
                     stats["held"] += 1
                     if answer is None and single_candidate and not has_document_evidence:
@@ -5111,6 +5241,7 @@ def dispatch_connections(
     decider: Callable[..., Any] | None = None,
     escalate: Callable[[str, str, Sequence[str]], str | None] | None = None,
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
+    source_turns: Sequence[str] | None = None,
     store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> dict:
@@ -5134,6 +5265,10 @@ def dispatch_connections(
           "stats":      { per-family band counts, cost, truncations, … },
           "warnings":   [ … ],
         }
+
+    ``source_turns`` are original texts from the extractor, separate from the
+    model-produced batch. When supplied, an ambiguous in-batch product choice
+    needs a matching source passage. Legacy callers may omit this argument.
 
     ``store_entities`` (``#15701``) are ALREADY-STORED containers the caller resolved
     from the graph, in ``{name, id, kind, summary?}`` shape. They are offered to the
@@ -5225,7 +5360,7 @@ def dispatch_connections(
         (FAMILY_PART_OF, lambda: _dispatch_part_of(
             embed_list, entities, containment_declarations(declared),
             decider=decider, escalate=bounded_escalate, stats=stats,
-            store_entities=stored)),
+            store_entities=stored, source_turns=source_turns)),
         (FAMILY_DECLARED, lambda: _dispatch_declared(
             embed_list, entities, declared, decider=decider,
             escalate=bounded_escalate, stats=stats,

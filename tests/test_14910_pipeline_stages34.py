@@ -25,6 +25,12 @@ import json
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_parent_decider(monkeypatch):
+    """Only the explicit opt-in test may arm the optional network rung."""
+    monkeypatch.delenv("TORTOISE_S3_DISPATCH_JEV", raising=False)
+
+
 @pytest.fixture()
 def sdk(tmp_path):
     """A private store on this test's own temp dir — never a shared graph."""
@@ -350,7 +356,9 @@ def test_the_jev_rung_is_unarmed_by_default_and_armable(sdk, monkeypatch):
     escalate" is the state observed here; the ARMED default has its own arms in
     `test_15629_eval_mechanism_param.py`."""
     import tortoise.extractor_v2 as ev2
+    from tortoise import s2_decision_seam
 
+    monkeypatch.setattr(s2_decision_seam, "is_available", lambda: False)
     assert ev2._s3_dispatch_jev_enabled() is False
     monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
     assert ev2._s3_dispatch_jev_enabled() is True
@@ -549,11 +557,8 @@ def test_grounded_non_containment_predicate_over_hierarchy_kinds_is_kept(
 
 def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
         sdk, monkeypatch, tmp_path):
-    """P2 parity: a valid non-`hasPart` semantics gloss skips the writer's
-    `_containment_orientation`, so a reversed proposal over
-    feature -> product lands the STATED edge `Quickstart --hasPart--> Harbor`.
-    The gate must orient the same way: flipped evidence is refused, and
-    stated-direction evidence is grounded and lands that same edge."""
+    """The declared hasPart pair orients even a related gloss product-first.
+    Require evidence in that direction and reject the inverse."""
     flipped_sentence = "Harbor contains Quickstart."
     flipped = _capture_with(
         sdk, monkeypatch,
@@ -566,9 +571,9 @@ def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
     assert flipped.get("errors") == [], flipped.get("errors")
     frg = flipped["relation_grounding"]
     assert frg["containment_proposals"] == 1, frg
-    assert frg["containment_refused"] == 1, frg
-    assert frg["containment_kept"] == 0, frg
-    assert ("Quickstart", "Harbor") not in _containment_edges(sdk)
+    assert frg["containment_refused"] == 0, frg
+    assert frg["containment_kept"] == 1, frg
+    assert _containment_edges(sdk) == {("Harbor", "Quickstart")}
 
     from tortoise.sdk import TortoiseSDK
 
@@ -585,9 +590,9 @@ def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
     assert stated.get("errors") == [], stated.get("errors")
     srg = stated["relation_grounding"]
     assert srg["containment_proposals"] == 1, srg
-    assert srg["containment_kept"] == 1, srg
-    assert srg["containment_refused"] == 0, srg
-    assert _containment_edges(stated_sdk) == {("Quickstart", "Harbor")}
+    assert srg["containment_kept"] == 0, srg
+    assert srg["containment_refused"] == 1, srg
+    assert _containment_edges(stated_sdk) == set()
 
 
 def test_malformed_relations_are_not_counted_as_containment_proposals(
@@ -691,7 +696,9 @@ def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demot
     assert res.get("errors") == [], res.get("errors")
     demoted = {e["name"] for e in res["admission"]["demoted"]
                if e.get("section") == "entities"}
-    assert "The Harbor" in demoted, res["admission"]["demoted"]
+    # Resolution can fold the article before admission. Either spelling
+    # must be demoted, and no other entity should be demoted.
+    assert demoted in ({"Harbor"}, {"The Harbor"}), res["admission"]["demoted"]
     assert _containment_edges(sdk) == set()
     rg = res["relation_grounding"]
     assert rg["applied"] is True, rg
@@ -1004,3 +1011,42 @@ def test_non_containment_relation_survives_and_grounding_is_idempotent(
     assert _containment_edges(sdk) == set()
     sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
     assert _containment_edges(sdk) == set()
+
+
+@pytest.mark.parametrize("owner", ["Lumen Core", "Lumen Field"])
+def test_product_choice_survives_writing_and_rebuild(monkeypatch, tmp_path, owner):
+    import tortoise.llm_choice as llm_choice
+    from tortoise.sdk import TortoiseSDK
+
+    sdk = TortoiseSDK(db_path=str(tmp_path / "journal.db"),
+                      event_log_path=str(tmp_path / "events.jsonl"))
+
+    products = ["Lumen Core", "Lumen Field"]
+    feature = "Outage Alerts"
+    quote = "Lumen Core and Lumen Field are products."
+    source = f"{quote} Only {owner} includes {feature}."
+    embed = {
+        "entities": [{"name": p, "kind": "product-strategy:product"} for p in products]
+        + [{"name": feature, "kind": "product-strategy:feature"}],
+        "points": [{"content": "Lumen Core and Lumen Field discuss Outage Alerts.",
+                    "pointKind": "statement", "about_entities": [*products, feature],
+                    "quote": quote}],
+        "events": [], "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+    calls = []
+
+    class ChoiceModel:
+        def complete(self, *, system, user, max_tokens):
+            calls.append((system, user))
+            return owner if source in user and "as standard" in system else "none"
+
+    slot = llm_choice.as_escalate(model=ChoiceModel())
+    monkeypatch.setenv("TORTOISE_S3_DISPATCH_ESCALATE", "1")
+    monkeypatch.setattr(llm_choice, "as_escalate", lambda **kwargs: slot)
+    res = _capture_with(sdk, monkeypatch, embed, [{"role": "user", "content": source}])
+    assert res.get("errors") == [], res.get("errors")
+    assert _containment_edges(sdk) == {(owner, feature)}, calls
+    assert len(calls) == 1
+    sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+    assert _containment_edges(sdk) == {(owner, feature)}
