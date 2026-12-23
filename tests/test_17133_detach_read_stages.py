@@ -2,9 +2,8 @@
 
 WaitBoundMiddleware binds a per-request ``ReadStages(t0)`` for data traffic.
 Background tasks spawned from a request handler inherit that context, so an
-aged request clamps every later query embed to the 0.05 s floor. These tests
-pin both halves: detached background work resolves the full interactive
-budget, while foreground request work still clamps on the aged timeline.
+aged request clamps every later query embed to the 0.05 s floor. A foreground
+aged request must still clamp; the background spawn sites must not.
 """
 from __future__ import annotations
 
@@ -22,67 +21,70 @@ def _aged_timeline(age_s: float = 15.0) -> rs.ReadStages:
     return rs.begin(time.monotonic() - age_s)
 
 
-def test_detached_background_task_resolves_full_query_embed_budget():
-    aged = _aged_timeline()
-
-    async def detached_via_context_manager(observed: dict) -> None:
-        observed["cm_stages"] = rs.current_stages()
-        observed["cm_budget"] = embed_seam.resolve_query_embed_budget_s()
-
-    async def detached_via_helper(observed: dict) -> None:
-        rs.detach_request_stages()
-        observed["fn_stages"] = rs.current_stages()
-        observed["fn_budget"] = embed_seam.resolve_query_embed_budget_s()
-
-    async def scenario() -> dict:
-        observed: dict = {}
-        with rs.request_stages(aged):
-            # Foreground: an aged timeline clamps the query embed to the floor.
-            assert rs.current_stages() is aged
-            assert embed_seam.resolve_query_embed_budget_s() == pytest.approx(
-                embed_seam.QUERY_EMBED_BUDGET_FLOOR_S
-            )
-
-            with rs.request_stages(None):
-                assert rs.current_stages() is None
-                cm_task = asyncio.create_task(
-                    detached_via_context_manager(observed)
-                )
-            fn_task = asyncio.create_task(detached_via_helper(observed))
-            await asyncio.gather(cm_task, fn_task)
-
-            # Neither child disturbed the request's own binding.
-            assert rs.current_stages() is aged
-        return observed
-
-    observed = asyncio.run(scenario())
-    assert observed["cm_stages"] is None
-    assert observed["fn_stages"] is None
-    assert observed["cm_budget"] == embed_seam.QUERY_EMBED_BUDGET_S
-    assert observed["fn_budget"] == embed_seam.QUERY_EMBED_BUDGET_S
+def _snapshot() -> dict:
+    return {
+        "stages": rs.current_stages(),
+        "budget": embed_seam.resolve_query_embed_budget_s(),
+    }
 
 
-def test_dream_worker_clears_inherited_request_stages(monkeypatch):
-    seen: dict = {}
+def test_foreground_aged_timeline_still_clamps_the_query_embed_budget():
+    with rs.request_stages(_aged_timeline()):
+        assert rs.current_stages() is not None
+        assert embed_seam.resolve_query_embed_budget_s() == pytest.approx(
+            embed_seam.QUERY_EMBED_BUDGET_FLOOR_S
+        )
+
+
+def test_background_spawn_sites_run_unbound_and_resolve_full_budget(monkeypatch):
+    """Each spawn site reachable from a request handler detaches the timeline."""
+    seen: dict[str, dict] = {}
 
     class _RecordingQueue:
         def empty(self) -> bool:
-            seen["stages"] = rs.current_stages()
-            seen["budget"] = embed_seam.resolve_query_embed_budget_s()
+            seen["dream"] = _snapshot()
             return True
+
+    class _Slot:
+        def complete_tail(self) -> None:
+            pass
+
+        def worker_bound(self) -> bool:
+            return True
+
+    async def _report(_result) -> None:
+        seen["capture_completion"] = _snapshot()
+
+    async def _extraction() -> str:
+        return "ok"
+
+    async def _creds(_org_id):
+        seen["docs_index"] = _snapshot()
+        return None, None  # unconnected -> the job records failure and returns
 
     monkeypatch.setitem(ha._DREAM_QUEUES, "org-17133", _RecordingQueue())
     monkeypatch.setattr(ha, "_DREAM_DEBOUNCE_S", 0.0)
+    monkeypatch.setattr(ha, "_github_credentials_off_loop", _creds)
 
     async def scenario() -> None:
-        with rs.request_stages(_aged_timeline()):
-            assert embed_seam.resolve_query_embed_budget_s() == pytest.approx(
-                embed_seam.QUERY_EMBED_BUDGET_FLOOR_S
+        aged = _aged_timeline()
+        with rs.request_stages(aged):
+            dream = asyncio.create_task(ha._dream_worker("org-17133", "org-17133"))
+            ha._schedule_capture_completion(
+                asyncio.ensure_future(_extraction()), _report, _Slot(),
+                None, "s-17133", None,
             )
-            await asyncio.create_task(
-                ha._dream_worker("org-17133", "org-17133")
+            docs = asyncio.create_task(
+                ha._run_docs_indexing("job-17133", "org-17133", "org-17133", None)
             )
+            await asyncio.gather(dream, docs)
+            await asyncio.gather(*list(ha._CAPTURE_TAIL_TASKS), return_exceptions=True)
+            # The request's own binding is untouched by its background work.
+            assert rs.current_stages() is aged
 
     asyncio.run(scenario())
-    assert seen["stages"] is None
-    assert seen["budget"] == embed_seam.QUERY_EMBED_BUDGET_S
+
+    assert set(seen) == {"dream", "capture_completion", "docs_index"}
+    for site, observed in seen.items():
+        assert observed["stages"] is None, f"{site} inherited a request timeline"
+        assert observed["budget"] == embed_seam.QUERY_EMBED_BUDGET_S, site

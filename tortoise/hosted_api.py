@@ -31507,9 +31507,13 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # `capture_write` timed beside it — on the MCP lane too, where no phase is
         # ever written. Gating the mark with the phase write left the inline lanes
         # reporting the extraction as part of the write.
+        _mark_capture_stage(STAGE_CAPTURE_EXTRACT)
+        # Detach AFTER the mark: `mark` writes to the bound timeline (the
+        # request's, shared with the spawned task's context copy), so detaching
+        # first would drop the `capture_extract` attribution the comment above
+        # promises on the deferred lane.
         if detach_stages:
             _detach_request_stages()
-        _mark_capture_stage(STAGE_CAPTURE_EXTRACT)
         tenant_vocab_warning: str | None = None
         # #14232: `extracted` is INITIALISED INSIDE the coroutine because it is
         # also ASSIGNED inside it (the m2/v2 branches). A name assigned anywhere
@@ -60118,6 +60122,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         hosted_job_failure,
     )
     from tortoise.indexer.github_indexer import _INDEX_EXECUTOR, GitHubFetchError, GitHubIndexer
+    _detach_request_stages()
     # P2: generation/owner token stamped at mint. A liveness-evicted entry
     # (presumed-dead, replaced by a newer run) must not let THIS run keep
     # writing status — it aborts silently at the next status-write or
@@ -61477,6 +61482,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         GitHubDocsIndexer,
     )
     from tortoise.indexer.github_indexer import GitHubFetchError
+    _detach_request_stages()
     # P2: generation/owner token stamped at mint (see _run_indexing).
     owner = _INDEX_JOB_OWNERS.get(job_id)
 

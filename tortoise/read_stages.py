@@ -949,7 +949,7 @@ def current_stages() -> ReadStages | None:
 
 
 @contextlib.contextmanager
-def request_stages(stages: ReadStages | None):
+def request_stages(stages: ReadStages):
     """Bind ``stages`` for the duration of the block, restoring on exit.
 
     Entered by the transport seam AROUND the creation of the handler task, so
@@ -957,11 +957,6 @@ def request_stages(stages: ReadStages | None):
     ``monitoring.confine_context``, ``asyncio.to_thread``) — inherits the
     reference. Exiting restores the previous value so a bound timeline cannot
     leak into the next request the same context serves.
-
-    ``None`` is accepted so a spawn site can detach a background task from the
-    request's timeline around ``asyncio.create_task``: ``with
-    request_stages(None): task = asyncio.create_task(...)`` gives the child an
-    unbound context while the request keeps its own binding.
     """
     token = _stages.set(stages)
     try:
