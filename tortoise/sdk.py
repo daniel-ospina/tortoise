@@ -19999,6 +19999,7 @@ class TortoiseSDK:
             "_skos_inferred",
         }
         replayed: dict[tuple[str, str], dict] = {}
+        label_set = set(labels)
         # #16297 review 9: slot-keyed Source replay. One slot per logical Source
         # with every id/url/canonical-url alias bound to it, so partial
         # SourceVersioned records, canonical-addressed mutations and URL
@@ -20109,7 +20110,7 @@ class TortoiseSDK:
                     replayed.pop(("Point", mid), None)
             elif etype == "ObjectRegistered":
                 oid = ev.get("id")
-                if isinstance(oid, str) and oid in want:
+                if "Object" in label_set and isinstance(oid, str) and (want is None or oid in want):
                     _key = ("Object", oid)
                     _props = {k: v for k, v in ev.items()
                               if k not in _envelope and v is not None}
@@ -20120,7 +20121,7 @@ class TortoiseSDK:
                     )
             elif etype == "SubjectAdded":
                 sid = ev.get("id")
-                if isinstance(sid, str) and sid in want:
+                if "Subject" in label_set and isinstance(sid, str) and (want is None or sid in want):
                     _key = ("Subject", sid)
                     _props = {k: v for k, v in ev.items()
                               if k not in _envelope and v is not None}
@@ -20130,10 +20131,12 @@ class TortoiseSDK:
                         if _key in replayed else dict(_props)
                     )
             elif etype == "EventRecorded":
+                if "Event" not in label_set:
+                    continue
                 src_ev = ev.get("event") if isinstance(ev.get("event"), dict) else ev
                 eid = src_ev.get("id") or src_ev.get("eventId")
                 ev_id = src_ev.get("eventId") or eid
-                matched = [k for k in (eid, ev_id) if isinstance(k, str) and k in want]
+                matched = [k for k in (eid, ev_id) if isinstance(k, str) and (want is None or k in want)]
                 if matched:
                     # #16297 review 6: a re-emit MERGES onto the prior Event
                     # (non-null keys only, a `None` deleting nothing in a MERGE)
@@ -20279,7 +20282,6 @@ class TortoiseSDK:
                                     else:
                                         merged[_sk] = _sv
                                 replayed[_uk] = merged
-        label_set = set(labels)
         if "Source" in label_set:
             for _q in sorted(want or ()):
                 _q_canon = _canon_src(_q)
@@ -20335,11 +20337,11 @@ class TortoiseSDK:
                         cur.execute(
                             "SELECT node_key FROM public.point "
                             "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
-                            "AND (props->>'key' = ANY(%s) OR btrim(props->>'key') = ANY(%s)) "
+                            "AND (props->>'key' = ANY(%s) OR btrim(props->>'key', %s) = ANY(%s)) "
                             "AND (is_operator IS NULL OR is_operator = false) "
                             "AND (op_type IS NULL OR is_operator = false) "
                             "LIMIT 1",
-                            (org_id, graph_id, pointKind, key_terms, key_terms),
+                            (org_id, graph_id, pointKind, key_terms, _KEY_INDEX_TRIM_SET, key_terms),
                         )
                         row = cur.fetchone()
                     if row and isinstance(row[0], str):
@@ -20385,7 +20387,9 @@ class TortoiseSDK:
             key_terms = set(_key_seek_terms(key))
             for pid_val, snap in candidates:
                 stored_key = snap.get("key")
-                if isinstance(stored_key, str) and (stored_key in key_terms or stored_key.strip() in key_terms):
+                if isinstance(stored_key, str) and (
+                    stored_key in key_terms or _key_seek_term(stored_key) in key_terms
+                ):
                     return pid_val, snap
         if key_only:
             return None

@@ -1933,6 +1933,10 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
     k_dir.mkdir()
     k_sdk = http.TortoiseSDK(db_path=str(k_dir / "k.db"), event_log_path=str(k_dir / "k.jsonl"))
     try:
+        # Seed Subject, Object, and Event into the same JSONL journal (mixed journal).
+        k_sdk._create_subject("Alice")
+        k_sdk._create_object("Plan")
+        k_sdk._create_event("Meet", "meeting")
         ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
         red = k_sdk._create_point("statement", "Red is best", key="red", dedup=True)
         denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")
@@ -1940,10 +1944,65 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             blue = k_sdk._create_point("statement", "Blue is best", key="blue", dedup=True)
             third = k_sdk._create_point("statement", "Red is best", key="blue", dedup=True)
             padded = k_sdk._create_point("statement", "Red is best", key="  blue  ", dedup=True)
+            tab_pt = k_sdk._create_point("statement", "Tab claim", key="\ttabkey\t", dedup=True)
+            tab_hit = k_sdk._create_point("statement", "Tab other", key="tabkey", dedup=True)
         assert third["id"] == blue["id"] != red["id"]
         assert third["folded_into"] == blue["id"]
         assert padded["id"] == blue["id"] != red["id"]
         assert padded["folded_into"] == blue["id"]
+        assert tab_hit["id"] == tab_pt["id"]
+        assert tab_hit["folded_into"] == tab_pt["id"]
+
+        # NBSP-padded key stays distinct from plain key under JSONL over-cap dedup (two IDs + two notifications).
+        nbsp_events: list[dict] = []
+        ep.set_ep_write_hook(
+            lambda e: (
+                nbsp_events.append(e),
+                {"action": "allow", "scope_id": "s1" if "NBSP claim" in (e.get("content") or "") else "s2"},
+            )[1],
+        )
+        with cache_fold_denial_scope(denial):
+            with ep.bind_ep_point_writer("NBSP claim", "s1"):
+                n1 = k_sdk._create_point("statement", "NBSP claim", key="\u00a0nkey\u00a0", dedup=True)
+            with ep.bind_ep_point_writer("Plain claim", "s2"):
+                n2 = k_sdk._create_point("statement", "Plain claim", key="nkey", dedup=True)
+        assert n1["id"] != n2["id"]
+        assert not n2.get("folded_into")
+        assert [(e["item_id"], e["target_scope_id"]) for e in nbsp_events if e["event"] == "item_written"] == [
+            (n1["id"], "s1"),
+            (n2["id"], "s2"),
+        ]
+
+        # Postgres key query binds the explicit 6-char _KEY_INDEX_TRIM_SET to btrim().
+        from contextlib import nullcontext
+
+        from tortoise.sdk import _KEY_INDEX_TRIM_SET
+
+        executed: list[tuple[str, tuple]] = []
+
+        class _FakeCur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def execute(self, sql, params):
+                executed.append((sql, params))
+
+            def fetchone(self):
+                return None
+
+        class _FakeConn:
+            def cursor(self):
+                return _FakeCur()
+
+        monkeypatch.setattr(k_sdk, "_pg_record_scope", lambda: ("org1", "g1"))
+        monkeypatch.setattr(k_sdk, "_open_pg_record", lambda: nullcontext(_FakeConn()))
+        assert k_sdk._resolve_record_dedup_hit("x", pointKind="statement", key="tabkey", key_only=True) is None
+        assert len(executed) == 1
+        assert "btrim(props->>'key', %s)" in executed[0][0]
+        assert executed[0][1][4] == _KEY_INDEX_TRIM_SET
     finally:
         k_sdk.close()
 
