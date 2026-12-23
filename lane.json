@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-p1-impl-14318-uri-mutations-1798002484-p1677248-f2ae8938",
+  "_sha": "ddf66f4eff1f54a2fc6b8868d4dda541d760b932",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p1-impl-14318-uri-mutations.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/14318-uri-env-mutations-declared"
+    },
+    {
+      "kind": "sha",
+      "value": "1c1cb0affccd57670942d4fad261cbb522b3a085"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p1-impl-14318-uri-mutations"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 925,
+  "ended_at": 1798003409,
+  "exit_code": 0,
+  "heartbeat_at": 1798003409,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-p1-impl-14318-uri-mutations-1798002484-p1677248-f2ae8938",
+  "lease_until": 1798007609,
+  "pid": 1677248,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798002484,
+  "state": "DONE",
+  "tag": "p1-impl-14318-uri-mutations",
+  "worktree": "/home/cmux/tortoise/.worktrees/p1-impl-14318-uri-mutations"
+}
