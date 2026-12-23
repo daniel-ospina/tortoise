@@ -1602,8 +1602,35 @@ async def post_relations_link(
         pred in ("coherence", "serves", "mutuallySupportive", "mutuallyExclusive", "supports", "refutes")
         or is_pack_coherence_op
     )
+    label_canon = (
+        (canonical_predicate(req.label) or req.label)
+        if req.label is not None
+        else None
+    )
+    _label_is_serves = (
+        isinstance(label_canon, str) and label_canon.strip().lower() == "serves"
+    )
+    is_serves_link = pred == "serves" or _label_is_serves
+    _req_direction = req.direction
+    if is_serves_link and _req_direction is not None:
+        from .sdk import ACCEPTED_DIRECTION_VALUES, canonical_direction
+
+        _serves_dir = (
+            canonical_direction(_req_direction)
+            if _req_direction in ACCEPTED_DIRECTION_VALUES
+            else None
+        )
+        if _serves_dir != "->":
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Relation 'serves' pins direction to '->' (provider -> consumer), "
+                    f"got {req.direction!r}."
+                ),
+            )
+        _req_direction = "->"
     declared_direction = _declared_direction_for(pred)
-    if req.direction is not None and declared_direction and req.direction != declared_direction:
+    if _req_direction is not None and declared_direction and _req_direction != declared_direction:
         raise HTTPException(
             status_code=422,
             detail=f"Relation {pred!r} declares direction {declared_direction!r}; "
@@ -1619,9 +1646,9 @@ async def post_relations_link(
         declared=plan_meaning,
         declared_direction=declared_direction,
     )
-    if req.direction is not None:
+    if _req_direction is not None:
         declared_resolved_direction = resolved_direction
-        resolved_direction = req.direction
+        resolved_direction = _req_direction
     else:
         declared_resolved_direction = resolved_direction
 
@@ -1636,7 +1663,6 @@ async def post_relations_link(
             expected_mech = plan_mechs[0]
         else:
             expected_mech = {"IMPL": "IMPL", "NAND": "NAND"}.get(pred)
-        label_canon = canonical_predicate(req.label) or req.label
         label_plan = declared_write_plan(label_canon)
         label_mechs = tuple(label_plan.get("mechanisms") or ()) if label_plan else ()
         label_mech = label_mechs[0] if label_mechs else {
@@ -1675,20 +1701,12 @@ async def post_relations_link(
         if req.confidence is not None or req.weight is not None:
             raise HTTPException(status_code=422, detail="Coherence relations do not accept confidence or weight.")
         if pred == "serves" and req.label is not None:
-            _norm_label = str(req.label).strip()
+            _norm_label = str(label_canon).strip()
             if _norm_label and _norm_label.lower() != "serves":
                 raise HTTPException(
                     status_code=422,
                     detail=f"Relation 'serves' requires label 'serves' (or omitted), got {req.label!r}.",
                 )
-        if pred == "serves" and req.direction is not None and resolved_direction not in ("->", "unidirectional"):
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"Relation 'serves' pins direction to '->' (provider -> consumer), "
-                    f"got {req.direction!r}."
-                ),
-            )
     elif is_structural and not req.operator:
         if req.label is not None or req.confidence is not None or req.weight is not None:
             raise HTTPException(
@@ -1782,7 +1800,7 @@ async def post_relations_link(
             elif pred == "serves":
                 res = _link_with_visibility(
                     sdk, visibility, "serves", from_id, to_id,
-                    label="serves", direction=resolved_direction,
+                    label="serves", direction=_req_direction,
                 )
                 op_id = res.get("id") if isinstance(res, dict) and res.get("is_operator") else None
             elif is_structural and not req.operator:

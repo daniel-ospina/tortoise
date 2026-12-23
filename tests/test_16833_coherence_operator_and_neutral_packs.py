@@ -1227,29 +1227,59 @@ def test_template_manifest_and_census_coherence_alignment():
 
 def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, tmp_path, monkeypatch):
     """Codex R11-F1, R11-F2 & R11-F3: pinned serves direction, canonical operator descriptor, capture operator_ids."""
+    # R11-F1 / R12 P2-1, P2-3, P2-4: serves pins direction='->' across SDK,
+    # _create_operator (incl. mismatched op_type and label-only serves), MCP
+    # list/operator=True arms, and FastMCP wire dispatch.
+    import asyncio
     import json
     from unittest.mock import patch
 
     from tortoise import mcp_server as ms
     from tortoise.relation_write import apply_relation_edges
 
-    # R11-F1: serves pins direction='->' across SDK and MCP operator dispatch
     sdk = sdk_factory()
+    token = ms._transport_mode.set("stdio")
+    monkeypatch.setattr(ms, "_is_dev_mode", lambda: True)
+    monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
     try:
         prov = sdk._create_object("Dir Prov", "product-strategy:component")["id"]
         cons = sdk._create_object("Dir Cons", "product-strategy:component")["id"]
-        for bad_dir in ("<-", "<->", "-", "bidirectional"):
+        bad_dirs = ("<-", "<->", "-", "bidirectional", "")
+        for bad_dir in bad_dirs:
             with pytest.raises(ValueError, match="pins direction to '->'"):
                 sdk.link_entities("serves", prov, cons, direction=bad_dir)
-        for bad_dir in ("<-", "<->", "-"):
+            with pytest.raises(ValueError, match="pins direction to '->'"):
+                sdk.link_entities("coherence", prov, cons, label="serves", direction=bad_dir)
             with pytest.raises(ValueError, match="pins direction to '->'"):
                 sdk._create_operator("coherence", prov, [cons], semantics="serves", direction=bad_dir)
-        with patch.object(ms, "_get_org_sdk", return_value=sdk):
-            for bad_dir in ("<-", "<->", "-"):
-                list_res = ms.tortoise_link_entities("serves", prov, [cons], direction=bad_dir)
-                assert isinstance(list_res, dict) and "error" in list_res, (bad_dir, list_res)
-                op_res = ms.tortoise_link_entities("serves", prov, cons, operator=True, direction=bad_dir)
-                assert isinstance(op_res, dict) and "error" in op_res, (bad_dir, op_res)
+            with pytest.raises(ValueError, match="pins direction to '->'"):
+                sdk._create_operator("coherence", prov, [cons], label="serves", direction=bad_dir)
+        for mismatch_op in ("IMPL", "NAND"):
+            with pytest.raises(ValueError, match="pins direction to '->'"):
+                sdk._create_operator(
+                    mismatch_op, prov, [cons], semantics="serves", direction="bidirectional"
+                )
+        for bad_dir in bad_dirs:
+            for rel, kw in (("serves", {}), ("coherence", {"label": "serves"})):
+                list_res = ms.tortoise_link_entities(rel, prov, [cons], direction=bad_dir, **kw)
+                assert isinstance(list_res, ms._SafeError), (rel, bad_dir, list_res)
+                assert "pins direction to '->'" in str(list_res.get("error", "")), (rel, bad_dir, list_res)
+                if bad_dir == "":
+                    assert "got direction=''" in str(list_res.get("error", "")), (rel, list_res)
+                op_res = ms.tortoise_link_entities(
+                    rel, prov, cons, operator=True, direction=bad_dir, **kw
+                )
+                assert isinstance(op_res, ms._SafeError), (rel, bad_dir, op_res)
+                assert "pins direction to '->'" in str(op_res.get("error", "")), (rel, bad_dir, op_res)
+                if bad_dir == "":
+                    assert "got direction=''" in str(op_res.get("error", "")), (rel, op_res)
+
+        ok_omitted = sdk._create_operator("coherence", prov, [cons], semantics="serves")
+        assert (
+            ok_omitted.get("is_operator") is True
+            and ok_omitted.get("direction") == "->"
+            and ok_omitted.get("direction_basis") == "semantics"
+        ), ok_omitted
 
         ok_res = sdk.link_entities("serves", prov, cons, direction="unidirectional")
         assert (
@@ -1257,8 +1287,1130 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             and ok_res.get("direction") == "->"
             and ok_res.get("direction_basis") == "explicit"
         ), ok_res
+
+        ok_lbl = sdk.link_entities("coherence", prov, cons, label="serves", direction="unidirectional")
+        assert (
+            ok_lbl.get("is_operator") is True
+            and ok_lbl.get("label") == "serves"
+            and ok_lbl.get("direction") == "->"
+            and ok_lbl.get("direction_basis") == "explicit"
+        ), ok_lbl
+
+        mcp_list_ok = ms.tortoise_link_entities("serves", prov, [cons])
+        assert (
+            isinstance(mcp_list_ok, dict)
+            and mcp_list_ok.get("id")
+            and mcp_list_ok.get("direction") == "->"
+            and mcp_list_ok.get("direction_basis") == "semantics"
+        ), mcp_list_ok
+
+        mcp_op_ok = ms.tortoise_link_entities(
+            "serves", prov, cons, operator=True, direction="unidirectional"
+        )
+        assert (
+            isinstance(mcp_op_ok, dict)
+            and mcp_op_ok.get("id")
+            and mcp_op_ok.get("direction") == "->"
+            and mcp_op_ok.get("direction_basis") == "explicit"
+        ), mcp_op_ok
+
+        wire_ok = asyncio.run(
+            ms._dispatch_with_ui_enrichment_inner(
+                "tortoise_link_entities",
+                {"relation": "serves", "from_id": prov, "to_id": [cons]},
+            )
+        )
+        wire_ok_payload = getattr(wire_ok, "structured_content", wire_ok)
+        assert isinstance(wire_ok_payload, dict) and wire_ok_payload.get("id"), wire_ok_payload
+        assert wire_ok_payload.get("direction") == "->", wire_ok_payload
+        assert wire_ok_payload.get("direction_basis") == "semantics", wire_ok_payload
+
+        for bad_wire_dir in ("bidirectional", ""):
+            wire_bad = asyncio.run(
+                ms._dispatch_with_ui_enrichment_inner(
+                    "tortoise_link_entities",
+                    {
+                        "relation": "serves",
+                        "from_id": prov,
+                        "to_id": [cons],
+                        "direction": bad_wire_dir,
+                    },
+                )
+            )
+            wire_bad_payload = getattr(wire_bad, "structured_content", wire_bad)
+            assert "pins direction to '->'" in str(wire_bad_payload), (
+                bad_wire_dir,
+                wire_bad_payload,
+            )
+            if bad_wire_dir == "":
+                assert "got direction=''" in str(wire_bad_payload), wire_bad_payload
+
+        # Finding 5: positive omitted-direction and explicit None controls for
+        # label-only IMPL and NAND carrying label='serves'.
+        nand_prov = sdk._create_object("Dir NAND Prov", "product-strategy:component")["id"]
+        nand_cons = sdk._create_object("Dir NAND Cons", "product-strategy:component")["id"]
+        for op_kind, p_id, c_id in (("IMPL", prov, cons), ("NAND", nand_prov, nand_cons)):
+            for dir_arg in ("omit", None):
+                kwargs_dir = {} if dir_arg == "omit" else {"direction": None}
+                lbl_res = sdk._create_operator(
+                    op_kind, p_id, [c_id], label="serves", **kwargs_dir
+                )
+                assert (
+                    lbl_res.get("is_operator") is True
+                    and lbl_res.get("label") == "serves"
+                    and lbl_res.get("direction") == "->"
+                ), (op_kind, dir_arg, lbl_res)
+
+        # Finding 3: conflicting semantic meanings cannot override serves' '->'.
+        for bad_call in (
+            lambda: sdk.link_entities("mutuallySupportive", prov, cons, label="serves"),
+            lambda: sdk.link_entities("mutuallyExclusive", prov, cons, label="serves"),
+            lambda: sdk._create_operator(
+                "coherence", prov, [cons], label="serves", semantics="produces"
+            ),
+            lambda: sdk._create_operator(
+                "coherence", prov, [cons], label="serves", semantics="related"
+            ),
+            lambda: sdk._create_operator(
+                "coherence", prov, [cons], label="serves", semantics="opposes"
+            ),
+        ):
+            with pytest.raises(ValueError, match="pins direction to '->'"):
+                bad_call()
+        for bad_wire_args in (
+            {"relation": "mutuallySupportive", "from_id": prov, "to_id": [cons], "label": "serves"},
+            {
+                "relation": "coherence",
+                "from_id": prov,
+                "to_id": [cons],
+                "label": "serves",
+                "semantics": "produces",
+            },
+        ):
+            bad_sem_wire = asyncio.run(
+                ms._dispatch_with_ui_enrichment_inner(
+                    "tortoise_link_entities", bad_wire_args
+                )
+            )
+            bad_sem_payload = getattr(bad_sem_wire, "structured_content", bad_sem_wire)
+            assert "pins direction to '->'" in str(bad_sem_payload), (
+                bad_wire_args,
+                bad_sem_payload,
+            )
     finally:
+        ms._transport_mode.reset(token)
         sdk.close()
+
+    # PR #17128 Findings 1 & 2: Phase-1 ingest validation rejects invalid serves
+    # before writing entities, and reified IMPL + label='serves' dedups on retry.
+    from tortoise.exceptions import BundleValidationError
+
+    ing_sdk = sdk_factory()
+    try:
+        for bad_conn_extra, expected_msg in (
+            ({"operator": "coherence", "label": "serves", "direction": "<->"}, "pins direction to '->'"),
+            ({"operator": "coherence", "label": "serves", "direction": "bidirectional"}, "pins direction to '->'"),
+            ({"operator": "coherence", "semantics": "serves", "label": "providesPlatform"}, "requires label='serves'"),
+            ({"operator": "coherence", "label": "serves", "semantics": "produces"}, "conflicting with semantics='produces'"),
+            ({"operator": "coherence", "label": "serves", "semantics": "opposes"}, "conflicting with semantics='opposes'"),
+            ({"operator": "IMPL", "reify": True, "label": "serves", "semantics": " produces "}, "conflicting with semantics=' produces '"),
+            ({"operator": "IMPL", "reify": True, "label": "serves", "semantics": " opposes "}, "conflicting with semantics=' opposes '"),
+        ):
+            bad_bundle = {
+                "entities": [
+                    {"ref": "alpha", "type": "object", "name": "Ing Alpha", "objectKind": "product-strategy:component"},
+                    {"ref": "beta", "type": "object", "name": "Ing Beta", "objectKind": "product-strategy:component"},
+                ],
+                "connections": [
+                    {"from": "alpha", "to": "beta", **bad_conn_extra}
+                ],
+            }
+            viols = ing_sdk._validate_bundle(bad_bundle)
+            assert any(expected_msg in str(v.get("message", "")) for v in viols), (
+                bad_conn_extra,
+                expected_msg,
+                viols,
+            )
+            with pytest.raises(BundleValidationError):
+                ing_sdk._ingest(bad_bundle)
+            g_ing = ing_sdk._get_proj().g
+            assert g_ing.ro_query("MATCH (n:Object) RETURN count(n)").result_set[0][0] == 0
+            assert g_ing.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 0
+
+        dedup_bundle = {
+            "entities": [
+                {"ref": "alpha", "type": "object", "name": "Dedup Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "beta", "type": "object", "name": "Dedup Beta", "objectKind": "product-strategy:component"},
+            ],
+            "connections": [
+                {
+                    "from": "alpha",
+                    "to": "beta",
+                    "operator": "IMPL",
+                    "reify": True,
+                    "label": "serves",
+                }
+            ],
+        }
+        r1 = ing_sdk._ingest(dedup_bundle)
+        assert r1["created"]["connections"] == 1 and r1["deduped"]["connections"] == 0, r1
+        op_id_1 = r1["ids"]["connections"][0]
+        alpha_id = r1["ids"]["refs"]["alpha"]
+        beta_id = r1["ids"]["refs"]["beta"]
+        g_ing = ing_sdk._get_proj().g
+        op_props = g_ing.ro_query(
+            "MATCH (o:Point {id: $oid}) RETURN o.label, o.direction",
+            params={"oid": op_id_1},
+        ).result_set
+        assert op_props == [["serves", "->"]], op_props
+
+        r2 = ing_sdk._ingest(dedup_bundle)
+        assert r2["created"]["connections"] == 0 and r2["deduped"]["connections"] == 1, r2
+        assert r2["ids"]["connections"][0] == op_id_1, (r1, r2)
+        assert g_ing.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 1
+
+        # PR #17128 R2 Finding 1: reversed serves (B -> A) must NOT dedup onto A -> B,
+        # and partial-absorb must require the same idx=0 provider slot.
+        rev_bundle = {
+            "entities": [
+                {"ref": "alpha", "type": "object", "name": "Dedup Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "beta", "type": "object", "name": "Dedup Beta", "objectKind": "product-strategy:component"},
+            ],
+            "connections": [
+                {
+                    "from": "beta",
+                    "to": "alpha",
+                    "operator": "IMPL",
+                    "reify": True,
+                    "label": "serves",
+                }
+            ],
+        }
+        r_rev = ing_sdk._ingest(rev_bundle)
+        assert r_rev["created"]["connections"] == 1 and r_rev["deduped"]["connections"] == 0, r_rev
+        op_id_rev = r_rev["ids"]["connections"][0]
+        assert op_id_rev != op_id_1, (r1, r_rev)
+        assert g_ing.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 2
+        src_1 = g_ing.ro_query(
+            "MATCH (o:Point {id: $oid})-[:IMPL {idx: 0}]->(t) RETURN t.id",
+            params={"oid": op_id_1},
+        ).result_set
+        src_rev = g_ing.ro_query(
+            "MATCH (o:Point {id: $oid})-[:IMPL {idx: 0}]->(t) RETURN t.id",
+            params={"oid": op_id_rev},
+        ).result_set
+        assert src_1 == [[alpha_id]], src_1
+        assert src_rev == [[beta_id]], src_rev
+
+        p_alpha = ing_sdk._create_object("Partial Alpha", "product-strategy:component")["id"]
+        p_beta = ing_sdk._create_object("Partial Beta", "product-strategy:component")["id"]
+        p_gamma = ing_sdk._create_object("Partial Gamma", "product-strategy:component")["id"]
+        g_ing.query(
+            "MATCH (a:Object {id: $aid}) "
+            "CREATE (o:Point {id: 'op-partial-serves', is_operator: true, op_type: 'IMPL', "
+            "label: 'serves', direction: '->', status: 'draft'})-[:IMPL {idx: 0}]->(a), "
+            "(a)-[:INPUT {idx: 0}]->(o)",
+            params={"aid": p_alpha},
+        )
+        assert (
+            ing_sdk._find_operator("IMPL", [p_beta, p_alpha, p_gamma], label="serves", direction=None)
+            is None
+        )
+        same_prov_partial = ing_sdk._find_operator(
+            "IMPL", [p_alpha, p_beta, p_gamma], label="serves", direction=None
+        )
+        assert (
+            isinstance(same_prov_partial, dict)
+            and same_prov_partial.get("kind") == "partial"
+            and same_prov_partial.get("id") == "op-partial-serves"
+        ), same_prov_partial
+
+        # PR #17128 R2 Finding 2: semantics-only serves in ingest propagates label/semantics
+        # and deduplicates cleanly on retry.
+        sem_bundle = {
+            "entities": [
+                {"ref": "sem_alpha", "type": "object", "name": "Sem Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "sem_beta", "type": "object", "name": "Sem Beta", "objectKind": "product-strategy:component"},
+            ],
+            "connections": [
+                {
+                    "from": "sem_alpha",
+                    "to": "sem_beta",
+                    "operator": "IMPL",
+                    "reify": True,
+                    "semantics": "serves",
+                }
+            ],
+        }
+        rs1 = ing_sdk._ingest(sem_bundle)
+        assert rs1["created"]["connections"] == 1 and rs1["deduped"]["connections"] == 0, rs1
+        sem_op_id = rs1["ids"]["connections"][0]
+        sem_props = g_ing.ro_query(
+            "MATCH (o:Point {id: $oid}) RETURN o.label, o.direction, o.direction_basis",
+            params={"oid": sem_op_id},
+        ).result_set
+        assert sem_props == [["serves", "->", "semantics"]], sem_props
+
+        rs2 = ing_sdk._ingest(sem_bundle)
+        assert rs2["created"]["connections"] == 0 and rs2["deduped"]["connections"] == 1, rs2
+        assert rs2["ids"]["connections"][0] == sem_op_id, (rs1, rs2)
+    finally:
+        ing_sdk.close()
+
+    # PR #17128 R3 Finding 2: same-bundle duplicate and reversed-pair validation
+    # uses canonicalized serves label/direction parity with Phase-2 ingest.
+    sb_sdk = sdk_factory()
+    try:
+        g_sb = sb_sdk._get_proj().g
+        rev_same_bundle = {
+            "entities": [
+                {"ref": "sb_a", "type": "object", "name": "SB Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "sb_b", "type": "object", "name": "SB Beta", "objectKind": "product-strategy:component"},
+            ],
+            "connections": [
+                {"from": "sb_a", "to": "sb_b", "operator": "IMPL", "reify": True, "label": "serves"},
+                {"from": "sb_b", "to": "sb_a", "operator": "IMPL", "reify": True, "label": "serves"},
+            ],
+        }
+        assert sb_sdk._validate_bundle(rev_same_bundle) == []
+        rsb = sb_sdk._ingest(rev_same_bundle)
+        assert rsb["created"]["connections"] == 2 and rsb["deduped"]["connections"] == 0, rsb
+        op_sb_1, op_sb_2 = rsb["ids"]["connections"]
+        assert op_sb_1 != op_sb_2
+        sb_a_id = rsb["ids"]["refs"]["sb_a"]
+        sb_b_id = rsb["ids"]["refs"]["sb_b"]
+        sb_dir_rows = g_sb.ro_query(
+            "MATCH (o:Point {id: $oid})-[:IMPL {idx: 0}]->(t) RETURN o.direction, t.id",
+            params={"oid": op_sb_1},
+        ).result_set
+        sb_dir_rows_2 = g_sb.ro_query(
+            "MATCH (o:Point {id: $oid})-[:IMPL {idx: 0}]->(t) RETURN o.direction, t.id",
+            params={"oid": op_sb_2},
+        ).result_set
+        assert sb_dir_rows == [["->", sb_a_id]], sb_dir_rows
+        assert sb_dir_rows_2 == [["->", sb_b_id]], sb_dir_rows_2
+
+        equiv_bundle = {
+            "entities": [
+                {"ref": "eq_a", "type": "object", "name": "EQ Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "eq_b", "type": "object", "name": "EQ Beta", "objectKind": "product-strategy:component"},
+            ],
+            "connections": [
+                {"from": "eq_a", "to": "eq_b", "operator": "IMPL", "reify": True, "label": "serves"},
+                {"from": "eq_a", "to": "eq_b", "operator": "IMPL", "reify": True, "label": "serves", "direction": "->"},
+                {"from": "eq_a", "to": "eq_b", "operator": "IMPL", "reify": True, "label": "serves", "direction": "unidirectional"},
+                {"from": "eq_a", "to": "eq_b", "operator": "IMPL", "reify": True, "semantics": "serves"},
+            ],
+        }
+        assert sb_sdk._validate_bundle(equiv_bundle) == []
+        req = sb_sdk._ingest(equiv_bundle)
+        assert req["created"]["connections"] == 1 and req["deduped"]["connections"] == 3, req
+
+        conflict_unlabeled_bundle = {
+            "entities": [
+                {"ref": "cu_a", "type": "object", "name": "CU Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "cu_b", "type": "object", "name": "CU Beta", "objectKind": "product-strategy:component"},
+            ],
+            "connections": [
+                {"from": "cu_a", "to": "cu_b", "operator": "IMPL", "reify": True, "semantics": "serves"},
+                {"from": "cu_a", "to": "cu_b", "operator": "IMPL", "reify": True},
+            ],
+        }
+        cu_viols = sb_sdk._validate_bundle(conflict_unlabeled_bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in cu_viols), cu_viols
+        with pytest.raises(BundleValidationError):
+            sb_sdk._ingest(conflict_unlabeled_bundle)
+
+        conflict_blank_mit_bundle = {
+            "entities": [
+                {"ref": "cm_a", "type": "object", "name": "CM Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "cm_b", "type": "object", "name": "CM Beta", "objectKind": "product-strategy:component"},
+            ],
+            "connections": [
+                {
+                    "from": "cm_a",
+                    "to": "cm_b",
+                    "operator": "IMPL",
+                    "reify": True,
+                    "semantics": "serves",
+                    "label": "",
+                    "mitigation": {"strength": 0.5, "reason": "first"},
+                },
+                {
+                    "from": "cm_a",
+                    "to": "cm_b",
+                    "operator": "IMPL",
+                    "reify": True,
+                    "semantics": "serves",
+                    "label": " ",
+                    "mitigation": {"strength": 0.5, "reason": "second"},
+                },
+            ],
+        }
+        cm_viols = sb_sdk._validate_bundle(conflict_blank_mit_bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in cm_viols), cm_viols
+        with pytest.raises(BundleValidationError):
+            sb_sdk._ingest(conflict_blank_mit_bundle)
+    finally:
+        sb_sdk.close()
+
+    # PR #17128 R4 Finding 1: blank label supplied alongside semantics='serves'
+    # must never fall back to matching an unrelated blank-labelled operator.
+    r4_c_blank = {
+        "from": "r4_a",
+        "to": "r4_b",
+        "operator": "coherence",
+        "label": " ",
+        "mitigation": {"strength": 0.5, "reason": "first"},
+    }
+    r4_c_serves = {
+        "from": "r4_a",
+        "to": "r4_b",
+        "operator": "coherence",
+        "label": " ",
+        "semantics": "serves",
+        "mitigation": {"strength": 0.5, "reason": "second"},
+    }
+    for ordered_conns in ([r4_c_blank, r4_c_serves], [r4_c_serves, r4_c_blank]):
+        r4_sdk = sdk_factory()
+        try:
+            r4_bundle = {
+                "entities": [
+                    {"ref": "r4_a", "type": "object", "name": "R4 Alpha", "objectKind": "product-strategy:component"},
+                    {"ref": "r4_b", "type": "object", "name": "R4 Beta", "objectKind": "product-strategy:component"},
+                ],
+                "connections": ordered_conns,
+            }
+            assert r4_sdk._validate_bundle(r4_bundle) == []
+            r4_res = r4_sdk._ingest(r4_bundle)
+            assert r4_res["created"]["connections"] == 2 and r4_res["deduped"]["connections"] == 0, r4_res
+            r4_oids = r4_res["ids"]["connections"]
+            assert len(set(r4_oids)) == 2, r4_oids
+            g_r4 = r4_sdk._get_proj().g
+            rows = g_r4.ro_query(
+                "MATCH (o:Point {is_operator: true})-[:mitigated_by]->(m:Point) "
+                "RETURN o.label, o.direction, m.content ORDER BY o.label"
+            ).result_set
+            assert len(rows) == 2, rows
+            assert rows[0][0] == " " and rows[0][2] == "[MITIGATION] first", rows
+            assert rows[1] == ["serves", "->", "[MITIGATION] second"], rows
+            assert (
+                g_r4.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0]
+                == 2
+            )
+        finally:
+            r4_sdk.close()
+
+    # PR #17128 R4 Finding 2: normalize scalar, singleton-list, repeated, and
+    # reordered target lists before duplicate and reversed-pair validation.
+    r4_f2_sdk = sdk_factory()
+    try:
+        g_r4_f2 = r4_f2_sdk._get_proj().g
+        r4_entities = [
+            {"ref": "t_a", "type": "object", "name": "T Alpha", "objectKind": "product-strategy:component"},
+            {"ref": "t_b", "type": "object", "name": "T Beta", "objectKind": "product-strategy:component"},
+            {"ref": "t_c", "type": "object", "name": "T Gamma", "objectKind": "product-strategy:component"},
+        ]
+        for to_a, to_b in (
+            ("t_b", ["t_b"]),
+            ("t_b", ["t_b", "t_b"]),
+            (["t_b", "t_c"], ["t_c", "t_b"]),
+        ):
+            ca = {
+                "from": "t_a",
+                "to": to_a,
+                "operator": "IMPL",
+                "reify": True,
+                "semantics": "serves",
+                "label": "",
+                "mitigation": {"strength": 0.5, "reason": "first"},
+            }
+            cb = {
+                "from": "t_a",
+                "to": to_b,
+                "operator": "IMPL",
+                "reify": True,
+                "semantics": "serves",
+                "label": " ",
+                "mitigation": {"strength": 0.5, "reason": "second"},
+            }
+            for pair in ([ca, cb], [cb, ca]):
+                dup_bundle = {"entities": r4_entities, "connections": pair}
+                viols = r4_f2_sdk._validate_bundle(dup_bundle)
+                assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                    pair,
+                    viols,
+                )
+                with pytest.raises(BundleValidationError):
+                    r4_f2_sdk._ingest(dup_bundle)
+                assert g_r4_f2.ro_query("MATCH (n:Object) RETURN count(n)").result_set[0][0] == 0
+                assert (
+                    g_r4_f2.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0]
+                    == 0
+                )
+
+        rev_bi_singleton = {
+            "entities": r4_entities[:2],
+            "connections": [
+                {"from": "t_a", "to": "t_b", "operator": "IMPL", "reify": True},
+                {"from": "t_b", "to": ["t_a"], "operator": "IMPL", "reify": True},
+            ],
+        }
+        rbi_viols = r4_f2_sdk._validate_bundle(rev_bi_singleton)
+        assert any("reversed-pair" in str(v.get("message", "")) for v in rbi_viols), rbi_viols
+        with pytest.raises(BundleValidationError):
+            r4_f2_sdk._ingest(rev_bi_singleton)
+        assert g_r4_f2.ro_query("MATCH (n:Object) RETURN count(n)").result_set[0][0] == 0
+        assert g_r4_f2.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 0
+
+        rev_serves_singleton = {
+            "entities": r4_entities[:2],
+            "connections": [
+                {"from": "t_a", "to": "t_b", "operator": "IMPL", "reify": True, "label": "serves"},
+                {"from": "t_b", "to": ["t_a"], "operator": "IMPL", "reify": True, "label": "serves"},
+            ],
+        }
+        assert r4_f2_sdk._validate_bundle(rev_serves_singleton) == []
+        rss = r4_f2_sdk._ingest(rev_serves_singleton)
+        assert rss["created"]["connections"] == 2 and rss["deduped"]["connections"] == 0, rss
+        assert len(set(rss["ids"]["connections"])) == 2, rss
+    finally:
+        r4_f2_sdk.close()
+
+    # PR #17128 R5 Finding 1: resolve aliased point/entity/existing-id refs
+    # before Phase-1 duplicate comparison so conflicting connections never
+    # bypass validation and overwrite each other in Phase 2.
+    r5_f1_cases = [
+        (
+            "points_alias_targets",
+            [
+                {"ref": "a", "kind": "statement", "content": "one"},
+                {"ref": "b", "kind": "statement", "content": "two"},
+                {"ref": "c", "kind": "statement", "content": "two"},
+            ],
+            [],
+            {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "label": "  ",
+             "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "a", "to": ["b", "c"], "operator": "IMPL", "reify": True,
+             "semantics": "serves", "label": " ",
+             "mitigation": {"strength": 0.5, "reason": "why"}},
+        ),
+        (
+            "points_alias_sources",
+            [
+                {"ref": "a1", "kind": "statement", "content": "one"},
+                {"ref": "a2", "kind": "statement", "content": "one"},
+                {"ref": "b", "kind": "statement", "content": "two"},
+            ],
+            [],
+            {"from": "a1", "to": "b", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "label": "  ",
+             "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "a2", "to": "b", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "label": " ",
+             "mitigation": {"strength": 0.5, "reason": "why"}},
+        ),
+        (
+            "entities_alias_targets",
+            [],
+            [
+                {"ref": "ea", "type": "object", "name": "R5 Alpha", "objectKind": "product-strategy:component"},
+                {"ref": "eb", "type": "object", "name": "R5 Beta", "objectKind": "product-strategy:component"},
+                {"ref": "ec", "type": "object", "name": "R5 Beta", "objectKind": "product-strategy:component"},
+            ],
+            {"from": "ea", "to": "eb", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "label": "  ",
+             "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "ea", "to": ["eb", "ec"], "operator": "IMPL", "reify": True,
+             "semantics": "serves", "label": " ",
+             "mitigation": {"strength": 0.5, "reason": "why"}},
+        ),
+    ]
+    for case_name, pts, ents, c1, c2 in r5_f1_cases:
+        for pair in ([c1, c2], [c2, c1]):
+            r5_sdk = sdk_factory()
+            try:
+                bundle = {"connections": pair}
+                if pts:
+                    bundle["points"] = pts
+                if ents:
+                    bundle["entities"] = ents
+                viols = r5_sdk._validate_bundle(bundle)
+                assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                    case_name, pair, viols,
+                )
+                with pytest.raises(BundleValidationError):
+                    r5_sdk._ingest(bundle)
+                g_r5 = r5_sdk._get_proj().g
+                assert g_r5.ro_query("MATCH (p:Point) RETURN count(p)").result_set[0][0] == 0
+                assert g_r5.ro_query("MATCH (o:Object) RETURN count(o)").result_set[0][0] == 0
+            finally:
+                r5_sdk.close()
+
+    for reverse_order in (False, True):
+        r5_ex_sdk = sdk_factory()
+        try:
+            existing_b_id = r5_ex_sdk._create_point("statement", "two", status="live")["id"]
+            c_id = {
+                "from": "a", "to": existing_b_id, "operator": "IMPL", "reify": True,
+                "semantics": "serves", "label": "  ",
+                "mitigation": {"strength": 0.2, "reason": "why"},
+            }
+            c_ref = {
+                "from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                "semantics": "serves", "label": " ",
+                "mitigation": {"strength": 0.5, "reason": "why"},
+            }
+            bundle = {
+                "points": [
+                    {"ref": "a", "kind": "statement", "content": "one"},
+                    {"ref": "b", "kind": "statement", "content": "two"},
+                ],
+                "connections": [c_ref, c_id] if reverse_order else [c_id, c_ref],
+            }
+            viols = r5_ex_sdk._validate_bundle(bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+            with pytest.raises(BundleValidationError):
+                r5_ex_sdk._ingest(bundle)
+            g_ex = r5_ex_sdk._get_proj().g
+            assert g_ex.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 0
+        finally:
+            r5_ex_sdk.close()
+
+    # PR #17128 R5 Finding 2: a complete smaller operator must never be absorbed
+    # as an interrupted larger write within the same bundle or against a
+    # sibling connection, while genuine interrupted partials still absorb.
+    r5_f2_entities = [
+        {"ref": "oa", "type": "object", "name": "R5F2 Alpha", "objectKind": "product-strategy:component"},
+        {"ref": "ob", "type": "object", "name": "R5F2 Beta", "objectKind": "product-strategy:component"},
+        {"ref": "oc", "type": "object", "name": "R5F2 Gamma", "objectKind": "product-strategy:component"},
+    ]
+    r5_c_small = {
+        "from": "oa", "to": "ob", "operator": "IMPL", "reify": True,
+        "semantics": "serves", "label": "  ",
+        "mitigation": {"strength": 0.2, "reason": "why"},
+    }
+    r5_c_large = {
+        "from": "oa", "to": ["ob", "oc"], "operator": "IMPL", "reify": True,
+        "semantics": "serves", "label": " ",
+        "mitigation": {"strength": 0.5, "reason": "why"},
+    }
+    for ordered in ([r5_c_small, r5_c_large], [r5_c_large, r5_c_small]):
+        r5_f2_sdk = sdk_factory()
+        try:
+            b = {"entities": r5_f2_entities, "connections": ordered}
+            assert r5_f2_sdk._validate_bundle(b) == []
+            res1 = r5_f2_sdk._ingest(b)
+            assert res1["created"]["connections"] == 2 and res1["deduped"]["connections"] == 0, res1
+            first_ids = list(res1["ids"]["connections"])
+            assert len(set(first_ids)) == 2, first_ids
+
+            res2 = r5_f2_sdk._ingest(b)
+            res3 = r5_f2_sdk._ingest(b)
+            assert res2["created"]["connections"] == 0 and res2["deduped"]["connections"] == 2, res2
+            assert res3["created"]["connections"] == 0 and res3["deduped"]["connections"] == 2, res3
+            assert res2["ids"]["connections"] == first_ids
+            assert res3["ids"]["connections"] == first_ids
+
+            g_f2 = r5_f2_sdk._get_proj().g
+            rows = g_f2.ro_query(
+                "MATCH (o:Point {is_operator: true})-[:mitigated_by]->(m:Point) "
+                "OPTIONAL MATCH (o)-[:IMPL]->(t) "
+                "RETURN o.id, m.mitigation_strength, count(DISTINCT t.id) "
+                "ORDER BY count(DISTINCT t.id)"
+            ).result_set
+            assert len(rows) == 2, rows
+            assert rows[0][1] == pytest.approx(0.2) and rows[0][2] == 2, rows
+            assert rows[1][1] == pytest.approx(0.5) and rows[1][2] == 3, rows
+        finally:
+            r5_f2_sdk.close()
+
+    # Pre-existing complete smaller operator is NOT absorbed by larger sibling
+    r5_pre_sdk = sdk_factory()
+    try:
+        pre_res = r5_pre_sdk._ingest({"entities": r5_f2_entities[:2], "connections": [r5_c_small]})
+        pre_small_id = pre_res["ids"]["connections"][0]
+        both_res = r5_pre_sdk._ingest(
+            {"entities": r5_f2_entities, "connections": [r5_c_large, r5_c_small]}
+        )
+        assert both_res["created"]["connections"] == 1 and both_res["deduped"]["connections"] == 1, both_res
+        large_id, dedup_small_id = both_res["ids"]["connections"]
+        assert dedup_small_id == pre_small_id
+        assert large_id != pre_small_id
+    finally:
+        r5_pre_sdk.close()
+
+    # Genuine interrupted partial (single idx=0 edge, no sibling smaller connection) still absorbs
+    r5_part_sdk = sdk_factory()
+    try:
+        pa = r5_part_sdk._create_object("Part Alpha", "product-strategy:component")["id"]
+        pb = r5_part_sdk._create_object("Part Beta", "product-strategy:component")["id"]
+        pc = r5_part_sdk._create_object("Part Gamma", "product-strategy:component")["id"]
+        g_part = r5_part_sdk._get_proj().g
+        g_part.query(
+            "MATCH (a:Object {id: $aid}) "
+            "CREATE (o:Point {id: 'op-genuine-partial-serves', is_operator: true, op_type: 'IMPL', "
+            "label: 'serves', direction: '->', status: 'draft'})-[:IMPL {idx: 0}]->(a), "
+            "(a)-[:INPUT {idx: 0}]->(o)",
+            params={"aid": pa},
+        )
+        part_res = r5_part_sdk._ingest({
+            "connections": [
+                {"from": pa, "to": [pb, pc], "operator": "IMPL", "reify": True, "semantics": "serves"}
+            ]
+        })
+        assert part_res["created"]["connections"] == 0 and part_res["deduped"]["connections"] == 1, part_res
+        assert part_res["ids"]["connections"] == ["op-genuine-partial-serves"], part_res
+        assert any("operator_absorb_completed:op-genuine-partial-serves:" in w for w in part_res["warnings"]), part_res
+    finally:
+        r5_part_sdk.close()
+
+    # PR #17128 R6 Finding 1: replay point key/content resolution in bundle
+    # order (including keys acquired earlier in the bundle and key adoption onto
+    # keyless content hits) before accepting a pre-bundle content landing.
+    for key_style in ("top", "nested"):
+        for reverse_pair in (False, True):
+            r6_k_sdk = sdk_factory()
+            try:
+                old_id = r6_k_sdk._create_point("statement", "old", status="live")["id"]
+                b_item = {"ref": "b", "kind": "statement", "content": "two"}
+                c_item = {"ref": "c", "kind": "statement", "content": "old"}
+                if key_style == "top":
+                    b_item["key"] = "K"
+                    c_item["key"] = "K"
+                else:
+                    b_item["props"] = {"key": "K"}
+                    c_item["props"] = {"key": "K"}
+                conns_conflict = [
+                    {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ]
+                if reverse_pair:
+                    conns_conflict.reverse()
+                conflict_bundle = {
+                    "points": [
+                        {"ref": "a", "kind": "statement", "content": "one"},
+                        b_item,
+                        c_item,
+                    ],
+                    "connections": conns_conflict,
+                }
+                viols = r6_k_sdk._validate_bundle(conflict_bundle)
+                assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                    key_style, reverse_pair, viols,
+                )
+                with pytest.raises(BundleValidationError):
+                    r6_k_sdk._ingest(conflict_bundle)
+                g_k = r6_k_sdk._get_proj().g
+                assert g_k.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 0
+
+                distinct_bundle = {
+                    "points": [
+                        {"ref": "a", "kind": "statement", "content": "one"},
+                        b_item,
+                        c_item,
+                    ],
+                    "connections": [
+                        {"from": "a", "to": old_id, "operator": "IMPL", "reify": True,
+                         "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                        {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                         "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                    ],
+                }
+                assert r6_k_sdk._validate_bundle(distinct_bundle) == []
+                dres = r6_k_sdk._ingest(distinct_bundle)
+                assert dres["created"]["connections"] == 2 and dres["deduped"]["connections"] == 0, dres
+                assert len(set(dres["ids"]["connections"])) == 2, dres
+            finally:
+                r6_k_sdk.close()
+
+    # Key adoption onto a keyless existing content hit
+    r6_adopt_sdk = sdk_factory()
+    try:
+        old_keyless_id = r6_adopt_sdk._create_point("statement", "old", status="live")["id"]
+        adopt_pts = [
+            {"ref": "a", "kind": "statement", "content": "one"},
+            {"ref": "b", "kind": "statement", "content": "old", "key": "K"},
+            {"ref": "c", "kind": "statement", "content": "fresh", "key": "K"},
+        ]
+        for other_target in (old_keyless_id, "b"):
+            adopt_bundle = {
+                "points": adopt_pts,
+                "connections": [
+                    {"from": "a", "to": other_target, "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            av = r6_adopt_sdk._validate_bundle(adopt_bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in av), (
+                other_target, av,
+            )
+            with pytest.raises(BundleValidationError):
+                r6_adopt_sdk._ingest(adopt_bundle)
+        g_ad = r6_adopt_sdk._get_proj().g
+        assert g_ad.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 0
+    finally:
+        r6_adopt_sdk.close()
+
+    # PR #17128 R6 Finding 2: a completed smaller operator from an earlier
+    # batch must not be absorbed by a separate larger bundle.
+    for op_spec in ({"operator": "coherence"}, {"operator": "IMPL", "reify": True}):
+        r6_b_sdk = sdk_factory()
+        try:
+            b1 = {
+                "entities": [
+                    {"ref": "ba", "type": "object", "name": "R6B Alpha", "objectKind": "product-strategy:component"},
+                    {"ref": "bb", "type": "object", "name": "R6B Beta", "objectKind": "product-strategy:component"},
+                    {"ref": "bc", "type": "object", "name": "R6B Gamma", "objectKind": "product-strategy:component"},
+                ],
+                "connections": [
+                    {"from": "ba", "to": "bb", **op_spec,
+                     "label": "serves", "semantics": "serves", "direction": "->",
+                     "mitigation": {"strength": 0.2, "reason": "why"}},
+                ],
+            }
+            res_b1 = r6_b_sdk._ingest(b1)
+            assert res_b1["created"]["connections"] == 1, res_b1
+            op_1 = res_b1["ids"]["connections"][0]
+
+            b2 = {
+                "entities": b1["entities"],
+                "connections": [
+                    {"from": "ba", "to": ["bb", "bc"], **op_spec,
+                     "label": "serves", "semantics": "serves",
+                     "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            res_b2 = r6_b_sdk._ingest(b2)
+            assert res_b2["created"]["connections"] == 1 and res_b2["deduped"]["connections"] == 0, res_b2
+            assert not any("operator_absorb_completed" in w for w in res_b2["warnings"]), res_b2
+            op_2 = res_b2["ids"]["connections"][0]
+            assert op_2 != op_1
+
+            g_b = r6_b_sdk._get_proj().g
+            b_rows = g_b.ro_query(
+                "MATCH (o:Point {is_operator: true})-[:mitigated_by]->(m:Point) "
+                "OPTIONAL MATCH (o)-[:IMPL]->(t) "
+                "RETURN o.id, m.mitigation_strength, count(DISTINCT t.id)"
+            ).result_set
+            by_id = {r[0]: (r[1], r[2]) for r in b_rows}
+            assert by_id[op_1][0] == pytest.approx(0.2) and by_id[op_1][1] == 2, by_id
+            assert by_id[op_2][0] == pytest.approx(0.5) and by_id[op_2][1] == 3, by_id
+
+            for _ in range(2):
+                res_rep = r6_b_sdk._ingest(b2)
+                assert res_rep["created"]["connections"] == 0 and res_rep["deduped"]["connections"] == 1, res_rep
+                assert res_rep["ids"]["connections"] == [op_2], res_rep
+        finally:
+            r6_b_sdk.close()
+
+    # PR #17128 R6 Finding 3: unhashable label values must not crash sibling
+    # lookup key construction after Phase-1 returns [].
+    for bad_label in ([], {}):
+        r6_l_sdk = sdk_factory()
+        try:
+            lbl_bundle = {
+                "points": [
+                    {"ref": "la", "kind": "statement", "content": "one"},
+                    {"ref": "lb", "kind": "statement", "content": "two"},
+                ],
+                "connections": [
+                    {"from": "la", "to": "lb", "operator": "IMPL", "reify": True, "label": bad_label}
+                ],
+            }
+            assert r6_l_sdk._validate_bundle(lbl_bundle) == []
+            lres = r6_l_sdk._ingest(lbl_bundle)
+            assert lres["created"]["connections"] == 1, lres
+        finally:
+            r6_l_sdk.close()
+
+    # PR #17128 R7 Finding 1: whitespace-only stored keys block key adoption
+    # (both in-bundle and pre-existing), and an explicit empty key on a content
+    # fold clears the stored key in replay state.
+    for r7_f1_mode in ("in_bundle_ws", "existing_ws", "empty_key_clear"):
+        r7_k_sdk = sdk_factory()
+        try:
+            if r7_f1_mode == "in_bundle_ws":
+                pts = [
+                    {"ref": "a", "content": "one"},
+                    {"content": "old", "key": "  "},
+                    {"ref": "b", "content": "old", "key": "K"},
+                    {"ref": "c", "content": "new", "key": "K"},
+                    {"ref": "d", "content": "new"},
+                ]
+            elif r7_f1_mode == "existing_ws":
+                r7_k_sdk._create_point("statement", "old", key="  ", status="live")
+                pts = [
+                    {"ref": "a", "content": "one"},
+                    {"ref": "b", "content": "old", "key": "K"},
+                    {"ref": "c", "content": "new", "key": "K"},
+                    {"ref": "d", "content": "new"},
+                ]
+            else:
+                pts = [
+                    {"ref": "a", "content": "one"},
+                    {"ref": "b", "content": "old", "key": "K"},
+                    {"content": "old", "key": ""},
+                    {"ref": "c", "content": "new", "key": "K"},
+                    {"ref": "d", "content": "new"},
+                ]
+            r7_f1_bundle = {
+                "points": pts,
+                "connections": [
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "d", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols = r7_k_sdk._validate_bundle(r7_f1_bundle)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                r7_f1_mode, viols,
+            )
+            with pytest.raises(BundleValidationError):
+                r7_k_sdk._ingest(r7_f1_bundle)
+            g_r7k = r7_k_sdk._get_proj().g
+            assert g_r7k.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 0
+        finally:
+            r7_k_sdk.close()
+
+    # PR #17128 R7 Finding 2: content-fold pointKind mutation migrates key and
+    # content ownership, and non-string pointKind preserves the None sentinel.
+    r7_pk_sdk = sdk_factory()
+    try:
+        r7_pk_conflict = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "content": "old", "key": "K"},
+                {"content": "old", "pointKind": "observation"},
+                {"ref": "c", "content": "new", "kind": "observation", "key": "K"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        pk_viols = r7_pk_sdk._validate_bundle(r7_pk_conflict)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in pk_viols), pk_viols
+        with pytest.raises(BundleValidationError):
+            r7_pk_sdk._ingest(r7_pk_conflict)
+        g_pk = r7_pk_sdk._get_proj().g
+        assert g_pk.ro_query("MATCH (o:Point {is_operator: true}) RETURN count(o)").result_set[0][0] == 0
+
+        r7_non_str_pk = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "content": "old", "key": "K", "pointKind": 42},
+                {"ref": "c", "content": "new", "key": "K"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert r7_pk_sdk._validate_bundle(r7_non_str_pk) == []
+        ns_res = r7_pk_sdk._ingest(r7_non_str_pk)
+        assert ns_res["created"]["connections"] == 2 and ns_res["deduped"]["connections"] == 0, ns_res
+        assert len(set(ns_res["ids"]["connections"])) == 2, ns_res
+    finally:
+        r7_pk_sdk.close()
+
+    # PR #17128 R7 Finding 3: anonymous mint tokens never collide with caller refs.
+    r7_anon_sdk = sdk_factory()
+    try:
+        r7_anon_bundle = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"content": "new"},
+                {"ref": "__anon_pt_1", "content": "old", "key": "K"},
+                {"ref": "c", "content": "new"},
+            ],
+            "connections": [
+                {"from": "a", "to": "__anon_pt_1", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert r7_anon_sdk._validate_bundle(r7_anon_bundle) == []
+        an_res = r7_anon_sdk._ingest(r7_anon_bundle)
+        assert an_res["created"]["connections"] == 2 and an_res["deduped"]["connections"] == 0, an_res
+        assert len(set(an_res["ids"]["connections"])) == 2, an_res
+    finally:
+        r7_anon_sdk.close()
+
+    # PR #17128 R8 Finding 1: point_kind aliases (top-level, nested, and
+    # intervening content/key folds) normalize via the writer's own pipeline.
+    r8_f1_cases = [
+        (
+            "top_mint",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "content": "old", "key": "K", "point_kind": "observation"},
+                {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
+            ],
+        ),
+        (
+            "nested_mint",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "content": "old", "key": "K", "props": {"point_kind": "observation"}},
+                {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
+            ],
+        ),
+        (
+            "content_fold",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "content": "old", "key": "K"},
+                {"content": "old", "point_kind": "observation"},
+                {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
+            ],
+        ),
+        (
+            "key_fold",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "content": "old", "key": "K"},
+                {"content": "other", "key": "K", "point_kind": "observation"},
+                {"ref": "c", "content": "new", "key": "K", "kind": "observation"},
+            ],
+        ),
+    ]
+    for mode, pts in r8_f1_cases:
+        r8_pk_sdk = sdk_factory()
+        try:
+            b = {
+                "points": pts,
+                "connections": [
+                    {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols = r8_pk_sdk._validate_bundle(b)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                mode, viols,
+            )
+            with pytest.raises(BundleValidationError):
+                r8_pk_sdk._ingest(b)
+            assert r8_pk_sdk._get_proj().g.ro_query(
+                "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+            ).result_set[0][0] == 0
+        finally:
+            r8_pk_sdk.close()
+
+    # PR #17128 R8 Finding 2: ownership migration preserves surviving holders
+    # while leaving both-holders-remain inverse order intact.
+    for mode, pts, expect_conflict in (
+        (
+            "key_migration",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
+                {"ref": "x", "content": "second", "key": "K", "pointKind": "observation"},
+                {"kind": "observation", "content": "old", "pointKind": "statement"},
+                {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
+            ],
+            True,
+        ),
+        (
+            "key_both_remain",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "kind": "observation", "content": "old", "key": "K"},
+                {"ref": "x", "content": "second", "key": "K", "pointKind": "observation"},
+                {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
+            ],
+            False,
+        ),
+        (
+            "content_migration",
+            [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "kind": "observation", "content": "same"},
+                {"ref": "x", "content": "same", "pointKind": "observation"},
+                {"kind": "observation", "content": "same", "pointKind": "statement"},
+                {"ref": "c", "kind": "observation", "content": "same"},
+            ],
+            True,
+        ),
+    ):
+        r8_h_sdk = sdk_factory()
+        try:
+            b = {
+                "points": pts,
+                "connections": [
+                    {"from": "a", "to": "x", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols = r8_h_sdk._validate_bundle(b)
+            if expect_conflict:
+                assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), (
+                    mode, viols,
+                )
+                with pytest.raises(BundleValidationError):
+                    r8_h_sdk._ingest(b)
+                assert r8_h_sdk._get_proj().g.ro_query(
+                    "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+                ).result_set[0][0] == 0
+            else:
+                assert viols == [], (mode, viols)
+                res_inv = r8_h_sdk._ingest(b)
+                assert res_inv["created"]["connections"] == 2 and res_inv["deduped"]["connections"] == 0, res_inv
+                assert len(set(res_inv["ids"]["connections"])) == 2, res_inv
+        finally:
+            r8_h_sdk.close()
+
+    # PR #17128 R8 Finding 3: journal kinds never deduplicate in replay.
+    for jkind in ("diary", "assessment"):
+        r8_j_sdk = sdk_factory()
+        try:
+            jb = {
+                "points": [
+                    {"ref": "a", "content": "one"},
+                    {"ref": "b", "kind": jkind, "content": "same"},
+                    {"ref": "c", "kind": jkind, "content": "same"},
+                ],
+                "connections": [
+                    {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            assert r8_j_sdk._validate_bundle(jb) == []
+            jres = r8_j_sdk._ingest(jb)
+            assert jres["created"]["connections"] == 2 and jres["deduped"]["connections"] == 0, (
+                jkind, jres,
+            )
+            assert len(set(jres["ids"]["connections"])) == 2, (jkind, jres)
+            g_j = r8_j_sdk._get_proj().g
+            assert g_j.ro_query(
+                "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+            ).result_set[0][0] == 2
+            strengths = sorted(
+                r[0] for r in g_j.ro_query(
+                    "MATCH (o:Point {is_operator: true})-[:mitigated_by]->(m:Point) "
+                    "RETURN m.mitigation_strength"
+                ).result_set
+            )
+            assert strengths == [pytest.approx(0.2), pytest.approx(0.5)], (jkind, strengths)
+        finally:
+            r8_j_sdk.close()
 
     # R11-F2: canonical _operator_descriptor rules on JSONL deduplication
     ev_log = tmp_path / "r11_descriptor.jsonl"
@@ -1381,7 +2533,10 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
                 "events": [],
                 "operators": [],
             },
-            "relations": [{"src": "Cap Prov", "dst": "Cap Cons", "predicate": "serves"}],
+            "relations": [
+                {"src": "Cap Prov", "dst": "Cap Cons", "predicate": "serves"},
+                {"src": "Cap Prov", "dst": "Cap Cons", "predicate": "related"},
+            ],
             "errors": [],
             "warnings": [],
             "stats": {},
@@ -1396,10 +2551,985 @@ def test_serves_direction_descriptor_parity_and_capture_provenance(sdk_factory, 
             )
         rw1 = meta1["relation_write"]["edges"][0]
         assert rw1["created"] is True
-        assert rw1["operator_id"] in meta1["operator_ids"], meta1
+        assert meta1["operator_ids"] == [rw1["operator_id"]], meta1
         rw2 = meta2["relation_write"]["edges"][0]
         assert rw2["operator_id"] == rw1["operator_id"]
         assert rw2["created"] is False
         assert meta2["operator_ids"] == [], meta2
     finally:
         cap_sdk.close()
+
+
+def test_r9f1_surviving_content_holder_and_hash_tiering(sdk_factory):
+    """PR #17128 R9-F1: content lookup loads surviving holders and preserves hash tiering."""
+    from tortoise.exceptions import BundleValidationError
+
+    # Case 1: two hash-bearing pre-existing holders; migrating the winner exposes survivor.
+    sdk1 = sdk_factory()
+    try:
+        p_a = sdk1._create_point("observation", "same", id="r9f1_a", dedup=False)
+        p_b = sdk1._create_point("observation", "same", id="r9f1_b", dedup=False)
+        assert p_a["id"] == "r9f1_a" and p_b["id"] == "r9f1_b"
+        assert sdk1._find_point_by_content("same", pointKind="observation") == "r9f1_a"
+        assert sdk1._find_point_by_content("same", pointKind="observation", _all=True) == (
+            ["r9f1_a", "r9f1_b"],
+            [],
+        )
+        bundle = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"kind": "observation", "content": "same", "pointKind": "statement"},
+                {"ref": "c", "kind": "observation", "content": "same"},
+            ],
+            "connections": [
+                {"from": "a", "to": "r9f1_b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk1._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk1._ingest(bundle)
+        assert sdk1._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk1.close()
+
+    # Case 2: hash-bearing r9f1_z outranks hash-less r9f1_a until r9f1_z migrates away.
+    sdk2 = sdk_factory()
+    try:
+        sdk2._create_point("observation", "same-tier", id="r9f1_z", dedup=False)
+        sdk2._create_point("observation", "same-tier", id="r9f1_a", dedup=False)
+        sdk2._get_proj().g.query(
+            "MATCH (n:Point {id:'r9f1_a'}) REMOVE n.content_hash"
+        )
+        assert sdk2._find_point_by_content("same-tier", pointKind="observation") == "r9f1_z"
+        assert sdk2._find_point_by_content("same-tier", pointKind="observation", _all=True) == (
+            ["r9f1_z"],
+            ["r9f1_a"],
+        )
+
+        # Before migration: hash-bearing r9f1_z wins despite r9f1_a < r9f1_z.
+        pre_mig_conflict = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "c", "kind": "observation", "content": "same-tier"},
+            ],
+            "connections": [
+                {"from": "a", "to": "r9f1_z", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_pre = sdk2._validate_bundle(pre_mig_conflict)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_pre), (
+            viols_pre,
+        )
+
+        pre_mig_distinct = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "c", "kind": "observation", "content": "same-tier"},
+            ],
+            "connections": [
+                {"from": "a", "to": "r9f1_a", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert sdk2._validate_bundle(pre_mig_distinct) == []
+
+        # After migrating r9f1_z to statement: hash-less r9f1_a becomes the fallback winner.
+        post_mig_conflict = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"kind": "observation", "content": "same-tier", "pointKind": "statement"},
+                {"ref": "c", "kind": "observation", "content": "same-tier"},
+            ],
+            "connections": [
+                {"from": "a", "to": "r9f1_a", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_post = sdk2._validate_bundle(post_mig_conflict)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_post), (
+            viols_post,
+        )
+        with pytest.raises(BundleValidationError):
+            sdk2._ingest(post_mig_conflict)
+        assert sdk2._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk2.close()
+
+
+@pytest.mark.parametrize(
+    ("b_id", "y_id", "winner_id", "loser_id"),
+    [
+        ("r9f2_a", "r9f2_z", "r9f2_a", "r9f2_z"),
+        ("r9f2_z", "r9f2_a", "r9f2_a", "r9f2_z"),
+    ],
+)
+def test_r9f2_discovery_order_independence(sdk_factory, b_id, y_id, winner_id, loser_id):
+    """PR #17128 R9-F2: holder selection follows n.id ASC regardless of discovery order."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "migrate-me", id=y_id, key="K", dedup=False)
+        sdk._create_point("observation", "stay", id=b_id, key="K", dedup=False)
+
+        pts = [
+            {"ref": "a", "content": "one"},
+            {"kind": "statement", "content": "migrate-me", "pointKind": "observation"},
+            {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
+        ]
+        conflict_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": winner_id, "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(conflict_bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(conflict_bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+
+        distinct_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": loser_id, "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert sdk._validate_bundle(distinct_bundle) == []
+        res = sdk._ingest(distinct_bundle)
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+        assert len(set(res["ids"]["connections"])) == 2, res
+    finally:
+        sdk.close()
+
+
+def test_r9f3_same_value_update_stability(sdk_factory):
+    """PR #17128 R9-F3: same-value pointKind/key reassertion never flips winning holder."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("observation", "same", id="r9f3_a", key="K", dedup=False)
+        sdk._create_point("observation", "same", id="r9f3_b", key="K", dedup=False)
+
+        pts = [
+            {"ref": "a", "content": "one"},
+            {"kind": "observation", "content": "same", "key": "K", "pointKind": "observation"},
+            {"ref": "c", "kind": "observation", "content": "same", "key": "K"},
+        ]
+        conflict_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": "r9f3_a", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(conflict_bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(conflict_bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+
+        distinct_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": "r9f3_b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert sdk._validate_bundle(distinct_bundle) == []
+        res = sdk._ingest(distinct_bundle)
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+        assert len(set(res["ids"]["connections"])) == 2, res
+        assert res["ids"]["refs"]["c"] == "r9f3_a", res
+    finally:
+        sdk.close()
+
+
+def test_r9_monotonic_ulid_and_custom_id_order(sdk_factory):
+    """PR #17128 R9: ulid() is strictly monotonic and matches replay vs custom IDs."""
+    import re
+
+    from tortoise.exceptions import BundleValidationError
+    from tortoise.ids import ulid
+
+    pat = re.compile(r"^[0-9a-f]+-[0-9a-f]{12}$")
+    prev = ulid()
+    draws = [ulid() for _ in range(64)]
+    assert prev < draws[0]
+    assert all(pat.match(u) for u in [prev, *draws])
+    assert all(draws[i] < draws[i + 1] for i in range(len(draws) - 1))
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "move-custom", id="pt_r9_custom", key="K", dedup=False)
+        pts = [
+            {"ref": "a", "content": "one"},
+            {"ref": "m", "kind": "observation", "content": "fresh-obs", "key": "K"},
+            {"kind": "statement", "content": "move-custom", "pointKind": "observation"},
+            {"ref": "c", "kind": "observation", "content": "lookup-k", "key": "K"},
+        ]
+        conflict_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": "m", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(conflict_bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(conflict_bundle)
+
+        distinct_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": "pt_r9_custom", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert sdk._validate_bundle(distinct_bundle) == []
+        res = sdk._ingest(distinct_bundle)
+        assert res["ids"]["refs"]["m"] < "pt_r9_custom"
+        assert res["ids"]["refs"]["c"] == res["ids"]["refs"]["m"]
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+        assert len(set(res["ids"]["connections"])) == 2, res
+    finally:
+        sdk.close()
+
+
+def test_r10f1_reserved_mint_id_survives_clock_advance(sdk_factory, monkeypatch):
+    """PR #17128 R10-F1: Phase 2 reuses Phase-1 reserved mint IDs even after clock advances."""
+    from tortoise import ids as ids_mod
+    from tortoise.exceptions import BundleValidationError
+
+    orig_ms, orig_rand = ids_mod._ULID_LAST_MS, ids_mod._ULID_LAST_RAND
+    clock = [1_800_000_000.0]
+    existing_id = f"{int(clock[0] * 1000) + 1:x}-ffffffffffff"
+    monkeypatch.setattr(ids_mod.time, "time", lambda: clock[0])
+    ids_mod._ULID_LAST_MS = -1
+    ids_mod._ULID_LAST_RAND = -1
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "move-existing", id=existing_id, key="K", dedup=False)
+        pts = [
+            {"ref": "a", "content": "one"},
+            {"ref": "m", "kind": "observation", "content": "fresh-obs", "key": "K"},
+            {"kind": "statement", "content": "move-existing", "pointKind": "observation"},
+            {"ref": "c", "kind": "observation", "content": "lookup-k", "key": "K"},
+        ]
+        conflict_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": "m", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(conflict_bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(conflict_bundle)
+
+        distinct_bundle = {
+            "points": pts,
+            "connections": [
+                {"from": "a", "to": existing_id, "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        real_validate = sdk._validate_bundle
+
+        def _validate_then_tick(*args, **kwargs):
+            out = real_validate(*args, **kwargs)
+            # Advance clock past existing_id before Phase 2 creates points.
+            clock[0] += 0.005
+            return out
+
+        monkeypatch.setattr(sdk, "_validate_bundle", _validate_then_tick)
+        res = sdk._ingest(distinct_bundle)
+        assert res["ids"]["refs"]["m"] < existing_id
+        assert res["ids"]["refs"]["c"] == res["ids"]["refs"]["m"]
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+        assert len(set(res["ids"]["connections"])) == 2, res
+    finally:
+        sdk.close()
+        ids_mod._ULID_LAST_MS = orig_ms
+        ids_mod._ULID_LAST_RAND = orig_rand
+
+
+def test_r10f2_duplicate_explicit_mint_id_rejected_and_fold_allowed(sdk_factory):
+    """PR #17128 R10-F2: colliding explicit mint IDs are refused; idempotent folds succeed."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("observation", "old", id="dual", key="K", dedup=False)
+        colliding_graph = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "id": "dual", "content": "new", "key": "L"},
+                {"content": "new", "pointKind": "decision"},
+                {"ref": "c", "kind": "decision", "content": "fresh", "key": "K"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(colliding_graph)
+        assert any("explicit id" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(colliding_graph)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+
+        colliding_in_bundle = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "id": "dup_local", "content": "first"},
+                {"ref": "c", "id": "dup_local", "content": "second"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_local = sdk._validate_bundle(colliding_in_bundle)
+        assert any("explicit id" in str(v.get("message", "")) for v in viols_local), viols_local
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(colliding_in_bundle)
+
+        # Legitimate idempotent fold onto the existing node carrying explicit id="dual" passes.
+        fold_ok = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "kind": "observation", "id": "dual", "content": "old", "key": "K"},
+                {"ref": "c", "content": "other"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert sdk._validate_bundle(fold_ok) == []
+        res = sdk._ingest(fold_ok)
+        assert res["ids"]["refs"]["b"] == "dual"
+    finally:
+        sdk.close()
+
+
+def test_r10f3_replay_lookup_errors_propagate_fail_closed(sdk_factory, monkeypatch):
+    """PR #17128 R10-F3: graph query failures inside replay never silently return []."""
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "same", id="old_pt")
+        bundle = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "c", "content": "same"},
+            ],
+            "connections": [
+                {"from": "a", "to": "old_pt", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        proj = sdk._get_proj()
+        real_query = type(proj.g).query
+
+        def _boom(self, q, **kwargs):
+            if "RETURN ID(n), n.id, n.pointKind, n.key, n.content_hash, n.content" in q:
+                raise TimeoutError("simulated lookup timeout")
+            return real_query(self, q, **kwargs)
+
+        monkeypatch.setattr(type(proj.g), "query", _boom)
+        with pytest.raises(TimeoutError, match="simulated lookup timeout"):
+            sdk._validate_bundle(bundle)
+    finally:
+        sdk.close()
+
+
+def test_r10f4_padded_keys_match_writer_with_and_without_key_index(sdk_factory):
+    """PR #17128 R10-F4: padded-key matching mirrors index presence in both phases."""
+    from tortoise.exceptions import BundleValidationError
+
+    bundle = {
+        "points": [
+            {"ref": "a", "content": "one"},
+            {"ref": "b", "content": "old"},
+            {"ref": "x", "content": "extra", "key": " K "},
+            {"ref": "c", "content": "old", "key": "K"},
+        ],
+        "connections": [
+            {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+        ],
+    }
+
+    # With operational Point(key) index: " K " matches "K" so c folds onto x (distinct from b).
+    sdk_idx = sdk_factory()
+    try:
+        assert sdk_idx._validate_bundle(bundle) == []
+        res = sdk_idx._ingest(bundle)
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+        assert len(set(res["ids"]["connections"])) == 2, res
+    finally:
+        sdk_idx.close()
+
+    # Without Point(key) index: label scan misses " K " so c folds onto b by content (conflict).
+    sdk_noidx = sdk_factory()
+    try:
+        sdk_noidx._get_proj().g.query("DROP INDEX ON :Point(key)")
+        viols = sdk_noidx._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk_noidx._ingest(bundle)
+        assert sdk_noidx._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk_noidx.close()
+
+
+def test_r10f5_connection_bearing_bundle_query_count_is_o1(sdk_factory):
+    """PR #17128 R10-F5/R11: _validate_bundle query count stays O(1) with late refs."""
+    from unittest.mock import patch
+
+    sdk = sdk_factory()
+    try:
+        def _count(bundle):
+            proj = sdk._get_proj()
+            calls = []
+            real_q = type(proj.g).query
+            real_ro = type(proj.g).ro_query
+
+            def _spy_q(self, q, **kwargs):
+                calls.append(("query", q))
+                return real_q(self, q, **kwargs)
+
+            def _spy_ro(self, q, **kwargs):
+                calls.append(("ro_query", q))
+                return real_ro(self, q, **kwargs)
+
+            with patch.object(type(proj.g), "query", _spy_q), patch.object(
+                type(proj.g), "ro_query", _spy_ro
+            ):
+                assert sdk._validate_bundle(bundle) == []
+            return len(calls)
+
+        conns = [
+            {"from": "r0", "to": "r1", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "r0", "to": "r2", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+        ]
+        b3 = {
+            "points": [{"ref": f"r{i}", "content": f"pt-{i}"} for i in range(3)],
+            "connections": conns,
+        }
+        b200_early = {
+            "points": (
+                [{"ref": f"r{i}", "content": f"pt-{i}"} for i in range(3)]
+                + [{"content": f"pad-{i}"} for i in range(197)]
+            ),
+            "connections": conns,
+        }
+        b200_late = {
+            "points": (
+                [{"content": f"pad-{i}"} for i in range(197)]
+                + [{"ref": f"r{i}", "content": f"pt-{i}"} for i in range(3)]
+            ),
+            "connections": conns,
+        }
+        q3 = _count(b3)
+        q200_early = _count(b200_early)
+        q200_late = _count(b200_late)
+        assert q200_early == q3, (q3, q200_early)
+        assert q200_late == q3, (q3, q200_late)
+
+        ent_conns = [
+            {"from": "e0", "to": "e1", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+            {"from": "e0", "to": "e2", "operator": "IMPL", "reify": True,
+             "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+        ]
+        e3 = {
+            "entities": [
+                {"ref": f"e{i}", "type": "object", "name": f"Obj Ref {i}"}
+                for i in range(3)
+            ],
+            "connections": ent_conns,
+        }
+        e50_late = {
+            "entities": (
+                [{"type": "object", "name": f"Unref Obj {i}"} for i in range(50)]
+                + [
+                    {"ref": f"e{i}", "type": "object", "name": f"Obj Ref {i}"}
+                    for i in range(3)
+                ]
+            ),
+            "connections": ent_conns,
+        }
+        def _count_identities(bundle, names):
+            proj = sdk._get_proj()
+            calls = []
+            real_q = type(proj.g).query
+            real_ro = type(proj.g).ro_query
+
+            def _spy_q(self, q, **kwargs):
+                calls.append(("query", q))
+                return real_q(self, q, **kwargs)
+
+            def _spy_ro(self, q, **kwargs):
+                calls.append(("ro_query", q))
+                return real_ro(self, q, **kwargs)
+
+            with patch.object(type(proj.g), "query", _spy_q), patch.object(
+                type(proj.g), "ro_query", _spy_ro
+            ):
+                sdk._bundle_endpoint_identities(bundle, names)
+            return len(calls)
+
+        qe3 = _count_identities(e3, {"e0", "e1", "e2"})
+        qe50_late = _count_identities(e50_late, {"e0", "e1", "e2"})
+        assert qe50_late == qe3, (qe3, qe50_late)
+    finally:
+        sdk.close()
+
+
+def test_r10f6_identical_aliased_self_loop_dedups_cleanly(sdk_factory):
+    """PR #17128 R10-F6: identical aliased self-loops are not reversed-pair contradictions."""
+    sdk = sdk_factory()
+    try:
+        bundle = {
+            "points": [
+                {"ref": "x", "content": "same"},
+                {"ref": "y", "content": "same"},
+            ],
+            "connections": [
+                {"from": "x", "to": "y", "operator": "IMPL", "reify": True},
+                {"from": "x", "to": "y", "operator": "IMPL", "reify": True},
+            ],
+        }
+        assert sdk._validate_bundle(bundle) == []
+        res = sdk._ingest(bundle)
+        assert len(res["ids"]["connections"]) == 2
+        assert res["ids"]["connections"][0] == res["ids"]["connections"][1]
+    finally:
+        sdk.close()
+
+
+def test_r10f7_ulid_fork_safety(monkeypatch):
+    """PR #17128 R10-F7: ulid() resets lock and generator state in forked children."""
+    import os
+    import signal
+    import threading
+
+    from tortoise import ids as ids_mod
+
+    if not hasattr(os, "fork"):
+        pytest.skip("os.fork unavailable")
+
+    orig_ms, orig_rand = ids_mod._ULID_LAST_MS, ids_mod._ULID_LAST_RAND
+    monkeypatch.setattr(ids_mod.time, "time", lambda: 1_900_000_000.0)
+    try:
+        _ = ids_mod.ulid()
+        r_fd, w_fd = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            os.close(r_fd)
+            try:
+                child_id = ids_mod.ulid()
+                os.write(w_fd, child_id.encode("ascii"))
+                os.close(w_fd)
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        os.close(w_fd)
+        parent_id = ids_mod.ulid()
+        child_id = os.read(r_fd, 128).decode("ascii")
+        os.close(r_fd)
+        _, status = os.waitpid(pid, 0)
+        assert status == 0
+        assert child_id and parent_id != child_id
+
+        locked = threading.Event()
+        release = threading.Event()
+
+        def _hold_lock():
+            with ids_mod._ULID_LOCK:
+                locked.set()
+                release.wait(timeout=5)
+
+        t = threading.Thread(target=_hold_lock)
+        t.start()
+        assert locked.wait(timeout=2)
+        r_fd2, w_fd2 = os.pipe()
+        pid2 = os.fork()
+        if pid2 == 0:
+            os.close(r_fd2)
+            signal.alarm(2)
+            try:
+                cid = ids_mod.ulid()
+                os.write(w_fd2, cid.encode("ascii"))
+                os.close(w_fd2)
+                os._exit(0)
+            except BaseException:
+                os._exit(1)
+        os.close(w_fd2)
+        release.set()
+        t.join(timeout=5)
+        cid2 = os.read(r_fd2, 128).decode("ascii")
+        os.close(r_fd2)
+        _, status2 = os.waitpid(pid2, 0)
+        assert status2 == 0
+        assert cid2
+    finally:
+        ids_mod._ULID_LAST_MS = orig_ms
+        ids_mod._ULID_LAST_RAND = orig_rand
+
+
+def test_r11f1_reserved_id_refused_across_all_doors(sdk_factory, monkeypatch):
+    """PR #17128 R11-F1: _reserved_id is refused across MCP, public SDK, and nested bundles."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk)
+
+        # MCP point-creation door refuses _reserved_id and writes nothing.
+        mcp_res = ms.tortoise_create_entity(
+            "point", "forged via mcp", props={"_reserved_id": "forged_mcp_id"}
+        )
+        assert "error" in mcp_res, mcp_res
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (n:Point {id: 'forged_mcp_id'}) RETURN count(n)"
+        ).result_set[0][0] == 0
+
+        # Public SDK create_entity door refuses _reserved_id.
+        with pytest.raises(ValueError, match="_reserved_id"):
+            sdk.create_entity("point", "forged via sdk", _reserved_id="forged_sdk_id")
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (n:Point {id: 'forged_sdk_id'}) RETURN count(n)"
+        ).result_set[0][0] == 0
+
+        # Bundle top-level, nested props, and double-nested props all fail Phase 1.
+        for label, item in (
+            ("top", {"content": "b1", "_reserved_id": "forged_b1"}),
+            ("nested", {"content": "b2", "props": {"_reserved_id": "forged_b2"}}),
+            (
+                "double_nested",
+                {"content": "b3", "props": {"props": {"_reserved_id": "forged_b3"}}},
+            ),
+        ):
+            bundle = {"points": [item]}
+            viols = sdk._validate_bundle(bundle)
+            assert any("_reserved_id" in str(v.get("message", "")) for v in viols), (
+                label, viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (n:Point) WHERE n.content IN ['b1','b2','b3'] RETURN count(n)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_r11f2_explicit_id_collision_validated_across_whole_bundle(sdk_factory):
+    """PR #17128 R11-F2: explicit-ID collisions are caught regardless of conn count."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        # 2 connections + unreferenced 4th point colliding with b's explicit id.
+        b_two = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "id": "dup", "content": "two"},
+                {"ref": "c", "content": "three"},
+                {"id": "dup", "content": "four"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        v_two = sdk._validate_bundle(b_two)
+        assert any("explicit id" in str(v.get("message", "")) for v in v_two), v_two
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(b_two)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (n:Point {id: 'dup'}) RETURN count(n)"
+        ).result_set[0][0] == 0
+
+        # 1 connection + colliding explicit IDs.
+        b_one = {
+            "points": [
+                {"ref": "a", "content": "one"},
+                {"ref": "b", "id": "dup1", "content": "two"},
+                {"id": "dup1", "content": "three"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves"},
+            ],
+        }
+        v_one = sdk._validate_bundle(b_one)
+        assert any("explicit id" in str(v.get("message", "")) for v in v_one), v_one
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(b_one)
+
+        # 0 connections + colliding explicit ID against pre-existing graph node.
+        sdk._create_point("statement", "existing-zero", id="existing_zero", dedup=False)
+        b_zero_collide = {
+            "points": [{"id": "existing_zero", "content": "brand-new-content"}],
+        }
+        v_zero = sdk._validate_bundle(b_zero_collide)
+        assert any("explicit id" in str(v.get("message", "")) for v in v_zero), v_zero
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(b_zero_collide)
+
+        # 0 connections + legitimate idempotent explicit-ID fold succeeds.
+        b_zero_fold = {
+            "points": [{"id": "existing_zero", "content": "existing-zero"}],
+        }
+        assert sdk._validate_bundle(b_zero_fold) == []
+        res = sdk._ingest(b_zero_fold)
+        assert res["ids"]["points"] == ["existing_zero"]
+    finally:
+        sdk.close()
+
+
+def test_r11f3_physical_sibling_fanout_loads_unseen_siblings(sdk_factory):
+    """PR #17128 R11-F3: unseen physical siblings sharing a folded id update in replay."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        sdk._create_point("statement", "statement content", id="dual", dedup=False)
+        sdk._create_point("observation", "unmentioned", id="dual", dedup=False)
+        bundle = {
+            "points": [
+                {"ref": "a", "content": "anchor"},
+                {"ref": "b", "kind": "statement", "content": "statement content", "key": "K"},
+                {"ref": "c", "kind": "observation", "content": "new", "key": "K"},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
+
+
+def test_r11f4_paraphrase_folds_caught_in_connection_conflict_detection(sdk_factory):
+    """PR #17128 R11-F4: authored paraphrase folds are reflected before conflict checks."""
+    from tortoise.exceptions import BundleValidationError
+
+    text_b = "Our cash buffer is 31,000 pounds and is committed to the March payments."
+    text_c = "The 31,000 pound cash buffer is committed to March supplier payments."
+
+    sdk = sdk_factory()
+    try:
+        conflict_bundle = {
+            "points": [
+                {"ref": "a", "content": "anchor"},
+                {"ref": "b", "content": text_b},
+                {"ref": "c", "content": text_c},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols = sdk._validate_bundle(conflict_bundle)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols), viols
+        with pytest.raises(BundleValidationError):
+            sdk._ingest(conflict_bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (o:Point {is_operator: true}) RETURN count(o)"
+        ).result_set[0][0] == 0
+
+        # Explicit-ID exclusion preserves distinct points (writer never paraphrases explicit IDs).
+        explicit_bundle = {
+            "points": [
+                {"ref": "a", "content": "anchor"},
+                {"ref": "b", "content": text_b},
+                {"ref": "c", "id": "explicit_no_paraphrase", "content": text_c},
+            ],
+            "connections": [
+                {"from": "a", "to": "b", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        assert sdk._validate_bundle(explicit_bundle) == []
+        res = sdk._ingest(explicit_bundle)
+        assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, res
+        assert len(set(res["ids"]["connections"])) == 2, res
+    finally:
+        sdk.close()
+
+
+def test_r11f5_standalone_serves_operator_preserved_against_partial_absorb(sdk_factory):
+    """PR #17128 R11-F5: completed standalone serves operators are never partially absorbed."""
+    for targets in (["cc", "bb"], ["bb", "cc"]):
+        sdk = sdk_factory()
+        try:
+            sdk._create_point("statement", "Alpha node", id="aa", dedup=False)
+            sdk._create_point("statement", "Beta node", id="bb", dedup=False)
+            sdk._create_point("statement", "Gamma node", id="cc", dedup=False)
+            linked = sdk.link_entities("serves", "aa", "bb")
+            orig_oid = linked["id"]
+            g = sdk._get_proj().g
+            orig_before = sorted(
+                (r[0], r[1])
+                for r in g.ro_query(
+                    "MATCH (o:Point {id: $oid})-[r]->(t) "
+                    "WHERE type(r) <> 'mitigated_by' "
+                    "RETURN r.idx, t.id",
+                    params={"oid": orig_oid},
+                ).result_set
+            )
+            assert orig_before == [(0, "aa"), (1, "bb")], orig_before
+
+            res = sdk._ingest({
+                "connections": [{
+                    "from": "aa",
+                    "to": targets,
+                    "operator": "coherence",
+                    "semantics": "serves",
+                }],
+            })
+            assert res["created"]["connections"] == 1 and res["deduped"]["connections"] == 0, (
+                targets, res,
+            )
+            new_oid = res["ids"]["connections"][0]
+            assert new_oid != orig_oid
+
+            orig_after = sorted(
+                (r[0], r[1])
+                for r in g.ro_query(
+                    "MATCH (o:Point {id: $oid})-[r]->(t) "
+                    "WHERE type(r) <> 'mitigated_by' "
+                    "RETURN r.idx, t.id",
+                    params={"oid": orig_oid},
+                ).result_set
+            )
+            assert orig_after == [(0, "aa"), (1, "bb")], (targets, orig_after)
+
+            new_edges = sorted(
+                (r[0], r[1])
+                for r in g.ro_query(
+                    "MATCH (o:Point {id: $oid})-[r]->(t) "
+                    "WHERE type(r) <> 'mitigated_by' "
+                    "RETURN r.idx, t.id",
+                    params={"oid": new_oid},
+                ).result_set
+            )
+            assert new_edges == [(0, "aa"), (1, targets[0]), (2, targets[1])], (
+                targets, new_edges,
+            )
+        finally:
+            sdk.close()
+
+
+def test_r11f6_non_string_explicit_ids_rejected_cleanly_at_phase1(sdk_factory):
+    """PR #17128 R11-F6: non-string explicit point IDs fail aggregated Phase-1 validation."""
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = sdk_factory()
+    try:
+        for label, item in (
+            ("list", {"ref": "b", "id": [], "content": "x"}),
+            ("dict", {"ref": "b", "id": {}, "content": "x"}),
+            ("int", {"ref": "b", "id": 3, "content": "x"}),
+            ("nested_int", {"ref": "b", "content": "x", "props": {"id": 3}}),
+        ):
+            bundle = {
+                "points": [
+                    {"ref": "a", "content": "anchor"},
+                    item,
+                    {"ref": "c", "content": "other"},
+                ],
+                "connections": [
+                    {"from": "a", "to": ["b"], "operator": "IMPL", "reify": True,
+                     "semantics": "serves"},
+                    {"from": "a", "to": ["c"], "operator": "IMPL", "reify": True,
+                     "semantics": "serves"},
+                ],
+            }
+            viols = sdk._validate_bundle(bundle)
+            assert any("id must be a string" in str(v.get("message", "")) for v in viols), (
+                label, viols,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk._ingest(bundle)
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (n:Point) WHERE n.content IN ['anchor','x','other'] RETURN count(n)"
+        ).result_set[0][0] == 0
+    finally:
+        sdk.close()
