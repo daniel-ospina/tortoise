@@ -55,9 +55,9 @@ const NARROW_MIN_INITIAL_ZOOM = 0.8
 // (clipped). Pick the column count that best fits the 1280×800 canvas room
 // instead, keeping every card legible in a horizontal grid. On narrow viewports
 // two columns fit the phone width at a readable zoom and top-align naturally.
-function layoutCompactBlueprintGrid(kinds, containerWidth = 1180) {
+function layoutCompactBlueprintGrid(kinds, viewportWidth = 1180) {
   const n = kinds.length
-  const narrow = Number(containerWidth) <= NARROW_LAYOUT_WIDTH
+  const narrow = Number(viewportWidth) <= NARROW_LAYOUT_WIDTH
   const cardW = narrow ? GRID_NARROW_CARD_W : GRID_CARD_W
   const gap = narrow ? GRID_NARROW_GAP : GRID_GAP
   const pad = narrow ? GRID_NARROW_PAD : GRID_PAD
@@ -183,7 +183,6 @@ export function BusinessModelMap({
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState('')
   const viewportWidth = useViewportWidth()
-  const narrowCompactBlueprint = viewType === 'blueprint' && viewportWidth <= NARROW_LAYOUT_WIDTH
 
   const focalEntityId = neighborhood?.entity?.id || null
   const activeKindSlug = instancesPayload?.kind?.canonical_kind || null
@@ -241,6 +240,17 @@ export function BusinessModelMap({
     return out
   }, [rawBlueprintKinds])
 
+  const usesCompactBlueprintGrid = useMemo(() => {
+    if (viewType !== 'blueprint') return false
+    const blueprintEdges = blueprint?.edges || []
+    const isUnpopulatedReference =
+      (Number(blueprint?.total_entities || 0) === 0 ||
+        visibleKinds.every((k) => k?.is_empty || Number(k?.count || 0) === 0)) &&
+      blueprintEdges.length === 0
+    return isUnpopulatedReference && visibleKinds.length > 8 && visibleKinds.every((k) => k?.canonical_kind)
+  }, [viewType, blueprint?.edges, blueprint?.total_entities, visibleKinds])
+  const narrowCompactBlueprint = usesCompactBlueprintGrid && viewportWidth <= NARROW_LAYOUT_WIDTH
+
   const layout = useMemo(() => {
     if (viewType === 'instances') {
       return layoutModelInstances({
@@ -258,11 +268,7 @@ export function BusinessModelMap({
       })
     }
     const blueprintEdges = blueprint?.edges || []
-    const isUnpopulatedReference =
-      (Number(blueprint?.total_entities || 0) === 0 ||
-        visibleKinds.every((k) => k?.is_empty || Number(k?.count || 0) === 0))
-      && blueprintEdges.length === 0
-    if (isUnpopulatedReference && visibleKinds.length > 8 && visibleKinds.every((k) => k?.canonical_kind)) {
+    if (usesCompactBlueprintGrid) {
       return layoutCompactBlueprintGrid(visibleKinds, viewportWidth)
     }
     return layoutModelBlueprint({
@@ -279,9 +285,9 @@ export function BusinessModelMap({
     neighborhood?.edges,
     visibleKinds,
     blueprint?.edges,
-    blueprint?.total_entities,
     showFeedback,
     viewportWidth,
+    usesCompactBlueprintGrid,
   ])
 
   const layoutNodes = useMemo(() => layout?.nodes || [], [layout?.nodes])

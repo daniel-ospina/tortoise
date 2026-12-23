@@ -1679,6 +1679,33 @@ describe('MapView', () => {
     }
   })
 
+  test('#17143: narrow viewport leaves a populated Data Model layout and zoom unchanged', () => {
+    const originalWidth = window.innerWidth
+    const kinds = Array.from({ length: 30 }, (_, i) => ({
+      canonical_kind: `core:concept${i}`,
+      kind_label: `Concept ${i}`,
+      family: 'offering',
+      count: 3,
+      layer: 'Object',
+      pack: 'core',
+      is_empty: false,
+    }))
+    const blueprint = { total_entities: 90, kinds, edges: [] }
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
+      const wide = render(<BusinessModelMap viewType="blueprint" blueprint={blueprint} includeEmpty />)
+      const wideTransform = wide.container.querySelector('.sm-world').style.transform
+      cleanup()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+      const narrow = render(<BusinessModelMap viewType="blueprint" blueprint={blueprint} includeEmpty />)
+      const narrowTransform = narrow.container.querySelector('.sm-world').style.transform
+      expect(narrowTransform).toBe(wideTransform)
+      expect(narrowTransform).not.toContain('scale(0.8)')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth })
+    }
+  })
+
   test('BusinessModelMap subtitle shows entity count when populated and unpopulated copy when empty', () => {
     const populated = {
       total_entities: 11437,
