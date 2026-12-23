@@ -965,6 +965,19 @@ def request_stages(stages: ReadStages):
         _stages.reset(token)
 
 
+def detach_request_stages() -> None:
+    """Clear the timeline bound to THIS task's context, without restoring.
+
+    For a background coroutine that may have been spawned from a request
+    handler: the task owns a copy of the context, so clearing here leaves the
+    spawning request's binding intact while this task and everything it hands
+    off to (``asyncio.to_thread``, ``_submit_off_loop``) read as unbound and
+    resolve the full :data:`~tortoise.embed_seam.QUERY_EMBED_BUDGET_S` rather
+    than an inherited request deadline.
+    """
+    _stages.set(None)
+
+
 def begin(started_at: float | None = None) -> ReadStages:
     """Construct a timeline without binding it (the seam binds it itself)."""
     return ReadStages(started_at)

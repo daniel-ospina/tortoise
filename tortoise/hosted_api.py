@@ -594,6 +594,9 @@ from tortoise.read_stages import (  # noqa: E402 — grouped with the capture se
     STAGE_CAPTURE_WRITE,
 )
 from tortoise.read_stages import (  # noqa: E402 — grouped with the capture seam
+    detach_request_stages as _detach_request_stages,
+)
+from tortoise.read_stages import (  # noqa: E402 — grouped with the capture seam
     mark as _mark_capture_stage,
 )
 from tortoise.write_verb import (  # noqa: E402 — the ACK's envelope
@@ -1211,6 +1214,7 @@ def _schedule_capture_completion(task, report, slot, proj, session_id,
     """
     if attempt is None:
         async def _finish() -> None:
+            _detach_request_stages()
             try:
                 await report(await task)
             finally:
@@ -1220,6 +1224,7 @@ def _schedule_capture_completion(task, report, slot, proj, session_id,
             # #14280: the attempt's completion callback owns slot completion,
             # cleanup ordering and pre-start cancellation; the coroutine only
             # performs the work.
+            _detach_request_stages()
             await report(await task)
 
     follow = asyncio.create_task(_finish())
@@ -4151,6 +4156,7 @@ async def _capture_intake_drain(org: dict, graph: str | None, key: str, *,
     `rearm()` then puts it back after a backoff, because those verdicts are
     conditions of the ORG that change (#14707 review P1-b).
     """
+    _detach_request_stages()
     item_budget: int | None = None
     trickle_claimed = False
     remaining = _CAPTURE_INTAKE_FALKOR_OVERLOAD_BACKOFF.remaining()
@@ -4387,6 +4393,7 @@ async def _capture_intake_run_item(org: dict, key: str, item, slot: _CaptureSlot
 
 async def _capture_intake_process_item(org: dict, key: str, item, slot: _CaptureSlot) -> None:
     """Only this task settles its claim, however long extraction takes."""
+    _detach_request_stages()
     try:
         # ⛔ THE BODY COMES FROM THE STAGED FILE, NOT FROM THE ROW (#14707
         # review P1-a). The row carries a pointer and a `content_sha256`;
@@ -9253,6 +9260,7 @@ async def _dream_worker(org_id: str, key: str | None = None) -> None:
 
     C5: key carries the graph (org_id, or org_id::<graph_namespace> for a
     custom graph) — the drain opens the DIRTY graph, never the default."""
+    _detach_request_stages()
     if key is None:
         key = org_id
     q = _DREAM_QUEUES.get(key)
@@ -31592,7 +31600,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
     _capture_phase_view = {"phase": "queued", "armed": False}
     attempt = None
 
-    async def _extract_capture() -> dict:  # the extraction lane
+    async def _extract_capture(*, detach_stages: bool = False) -> dict:  # the extraction lane
         """The post-record half of a capture: extract, then report what happened.
 
         Runs INLINE on the lanes that do not extract (today's behaviour, today's
@@ -31619,6 +31627,12 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         # ever written. Gating the mark with the phase write left the inline lanes
         # reporting the extraction as part of the write.
         _mark_capture_stage(STAGE_CAPTURE_EXTRACT)
+        # Detach AFTER the mark: `mark` writes to the bound timeline (the
+        # request's, shared with the spawned task's context copy), so detaching
+        # first would drop the `capture_extract` attribution the comment above
+        # promises on the deferred lane.
+        if detach_stages:
+            _detach_request_stages()
         tenant_vocab_warning: str | None = None
         # #14232: `extracted` is INITIALISED INSIDE the coroutine because it is
         # also ASSIGNED inside it (the m2/v2 branches). A name assigned anywhere
@@ -33528,7 +33542,7 @@ async def _capture_session_impl(body: SessionRequest, request: Request | None,
         slot.hand_off()
         slot.tail_pending()
 
-        task = asyncio.create_task(_extract_capture())
+        task = asyncio.create_task(_extract_capture(detach_stages=True))
         # A `create_task` future that nothing references can be garbage-collected
         # mid-flight; the registry is the only thing that keeps it alive, and it is
         # how a shutdown can name what it is waiting on.
@@ -60291,6 +60305,7 @@ async def _run_indexing(job_id: str, org_id: str, org: str,
         hosted_job_failure,
     )
     from tortoise.indexer.github_indexer import _INDEX_EXECUTOR, GitHubFetchError, GitHubIndexer
+    _detach_request_stages()
     # P2: generation/owner token stamped at mint. A liveness-evicted entry
     # (presumed-dead, replaced by a newer run) must not let THIS run keep
     # writing status — it aborts silently at the next status-write or
@@ -61650,6 +61665,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         GitHubDocsIndexer,
     )
     from tortoise.indexer.github_indexer import GitHubFetchError
+    _detach_request_stages()
     # P2: generation/owner token stamped at mint (see _run_indexing).
     owner = _INDEX_JOB_OWNERS.get(job_id)
 
