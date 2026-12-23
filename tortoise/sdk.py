@@ -12751,10 +12751,11 @@ def _is_canonical_entity_id(s: str) -> bool:
 def _wire_point_about_entities(proj, source_id: str, names) -> int:
     """Mint a Point's `aboutEntities` links LIVE through the canonical producer.
 
-    The journaled PointAdded snapshot already re-derives these edges on rebuild;
-    wiring them live through `create_about_edge` makes the LIVE graph match
-    that rebuild AND emits the same `DirectEdgeCreated` carrier for record
-    projection. Returns the number of edges whose mint reported success.
+    Wiring them live through `create_about_edge` makes the LIVE graph match
+    rebuild: the emitted `DirectEdgeCreated` carrier pins rel/target for
+    pass-2b (and record projection), instead of rebuild re-running the name
+    cascade against a different graph (#9833). Returns the number of edges
+    whose mint reported success.
     """
     if not isinstance(names, (list, tuple)):
         return 0

@@ -20938,6 +20938,25 @@ class FalkorProjection(
                 self._replay_session_deleted_seq[_dsid] = max(
                     self._replay_session_deleted_seq.get(_dsid, -1), _dseq)
         operator_created_seq: dict[str, int] = {}
+        # #9833: Point ids with pinned DirectEdgeCreated about* descriptors.
+        # Pass-2 snapshot replay must not re-run the name cascade for those
+        # Points — the descriptor already pins rel/target, and re-resolving
+        # against the final graph can contradict it (live != rebuild).
+        pinned_about_by_point: dict[str, list[tuple[str, str, str]]] = {}
+        for _dseq, _dev in direct_edge_created_events:
+            _drel = _dev.get("edge_type")
+            _dsrc = _dev.get("src")
+            if (not isinstance(_drel, str) or not _drel.startswith("about")
+                    or not isinstance(_dsrc, str)):
+                continue
+            _dsl = _dev.get("source_label") or _dev.get("src_label")
+            if _dsl not in (None, "Point"):
+                continue
+            _dtl = _dev.get("target_label") or _dev.get("tgt_label")
+            _dtgt = _dev.get("tgt")
+            pinned_about_by_point.setdefault(_dsrc, []).append(
+                (_drel, _dtl if isinstance(_dtl, str) else "",
+                 _dtgt if isinstance(_dtgt, str) else ""))
         for seq, raw_ev in enumerate(events):
             # #7951 R2-P1: the Source-mint observer records the seq of the
             # record whose edges are being re-derived now.
@@ -20994,10 +21013,17 @@ class FalkorProjection(
                 # same lane pass 1a does — otherwise the half a `PointAdded`
                 # payload reaches here would still ride the replay permit.
                 with _fold_lane_for_event(seq, event_source):
+                    # A superseded Point keeps the legacy snapshot-fallback
+                    # behaviour: pass-2b's structural delete-leg cleans the
+                    # old-side resurrection for new journals, while a pre-fix
+                    # journal (no repoint descriptor) still shows it.
                     self._upsert_point_edges(
                         p, contains_session=raw_contains_session,
                         deferred_refs=deferred_refs.get(seq),
-                        sync_tags=False)
+                        sync_tags=False,
+                        pinned_about=(
+                            None if p["id"] in supersede_last
+                            else pinned_about_by_point.get(p["id"])))
 
         # ── Pass 2 entity-link sweep (#3664) ──────────────────────────────
         # Fold each deferred EntityLinked record into its idempotent about*

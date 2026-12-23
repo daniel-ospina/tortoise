@@ -176,3 +176,128 @@ def test_repeat_create_and_empty_about_entities_write_nothing_new(tmp_path):
         assert len(_direct(journal)) == before
     finally:
         sdk.close()
+
+
+def _edge_rows(sdk, pid: str) -> set[tuple[str, str, str, str]]:
+    rows = sdk._get_proj().g.query(
+        "MATCH (p:Point {id:$p})-[r]->(t) "
+        "WHERE type(r) STARTS WITH 'about' "
+        "RETURN type(r), labels(t)[0], coalesce(t.id, t.url, ''), "
+        "coalesce(t.name, t.url, '')",
+        params={"p": pid},
+    ).result_set
+    return {(r[0], r[1], str(r[2]), str(r[3])) for r in rows}
+
+
+def _rebuild(tmp_path, journal, name):
+    rebuilt = TortoiseSDK(str(tmp_path / f"{name}.db"),
+                          event_log_path=str(journal))
+    rebuilt._test_guard = lambda: None
+    rebuilt._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+    return rebuilt
+
+
+def test_snake_case_about_entities_survives_rebuild(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "live.db"), event_log_path=str(journal))
+    try:
+        sdk._test_guard = lambda: None
+        res = sdk.create_entity(
+            "point", "snake case about claim 9833",
+            about_entities=["Brand New Snake"],
+        )
+        pid = res["node"]["id"]
+        live = _edge_rows(sdk, pid)
+        assert live == {("aboutSubject", "Subject", "Brand New Snake",
+                         "Brand New Snake")}, live
+    finally:
+        sdk.close()
+
+    rebuilt = _rebuild(tmp_path, journal, "rebuilt")
+    try:
+        assert _edge_rows(rebuilt, pid) == live
+    finally:
+        rebuilt.close()
+
+
+def test_point_added_replay_trusts_pinned_subject_stub(tmp_path):
+    """Repro A: point aboutEntities=["Widget"] before any Widget exists."""
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "live.db"), event_log_path=str(journal))
+    try:
+        sdk._test_guard = lambda: None
+        res = sdk.create_entity(
+            "point", "repro A pinned stub 9833", aboutEntities=["Widget"],
+        )
+        pid = res["node"]["id"]
+        assert _edge_rows(sdk, pid) == {
+            ("aboutSubject", "Subject", "Widget", "Widget")}
+        sdk.create_entity("object", "Widget", objectKind="product")
+        live = _edge_rows(sdk, pid)
+        assert live == {("aboutSubject", "Subject", "Widget", "Widget")}, live
+    finally:
+        sdk.close()
+
+    rebuilt = _rebuild(tmp_path, journal, "rebuilt")
+    try:
+        assert _edge_rows(rebuilt, pid) == live
+    finally:
+        rebuilt.close()
+
+
+def test_point_added_replay_trusts_pinned_object_target(tmp_path):
+    """Repro B: Object Gadget first, then later a Subject with the same name."""
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "live.db"), event_log_path=str(journal))
+    try:
+        sdk._test_guard = lambda: None
+        obj = sdk.create_entity(
+            "object", "Gadget", objectKind="product",
+        )["node"]
+        res = sdk.create_entity(
+            "point", "repro B pinned object 9833", aboutEntities=["Gadget"],
+        )
+        pid = res["node"]["id"]
+        assert _edge_rows(sdk, pid) == {
+            ("aboutObject", "Object", obj["id"], "Gadget")}
+        sdk._create_subject("Gadget", "org")
+        live = _edge_rows(sdk, pid)
+        assert live == {("aboutObject", "Object", obj["id"], "Gadget")}, live
+    finally:
+        sdk.close()
+
+    rebuilt = _rebuild(tmp_path, journal, "rebuilt")
+    try:
+        assert _edge_rows(rebuilt, pid) == live
+        assert all(row[0] != "aboutSubject"
+                   for row in _edge_rows(rebuilt, pid))
+    finally:
+        rebuilt.close()
+
+
+def test_legacy_point_added_without_descriptor_keeps_snapshot_fallback(tmp_path):
+    journal = tmp_path / "journal.jsonl"
+    sdk = TortoiseSDK(str(tmp_path / "live.db"), event_log_path=str(journal))
+    try:
+        sdk._test_guard = lambda: None
+        res = sdk.create_entity(
+            "point", "legacy snapshot fallback 9833",
+            aboutEntities=["Legacy Only Name"],
+        )
+        pid = res["node"]["id"]
+    finally:
+        sdk.close()
+
+    legacy = [
+        json.loads(line) for line in journal.read_text().splitlines()
+        if line.strip()
+        and not (json.loads(line).get("type") == "DirectEdgeCreated"
+                 and json.loads(line).get("edge_type", "").startswith("about"))
+    ]
+    journal.write_text("".join(json.dumps(r) + "\n" for r in legacy))
+    rebuilt = _rebuild(tmp_path, journal, "rebuilt")
+    try:
+        assert ("aboutSubject", "Subject", "Legacy Only Name",
+                "Legacy Only Name") in _edge_rows(rebuilt, pid)
+    finally:
+        rebuilt.close()

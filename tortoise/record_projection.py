@@ -6558,15 +6558,15 @@ _STRUCTURAL_REL_LABELS: dict[str, str] = {
 #: is validated against this map before it reaches SQL.
 #:
 #: ⛔ `Source` IS A MEMBER, addressed by its `id` (#15702 slice 2 / #15735).
-#: It is NOT an epistemic label and it is deliberately not in
-#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` — that set answers a DIFFERENT
-#: question (which labels pass-2b's `DirectEdgeCreated` sweep can probe by
-#: `id`) — but a `:Source` IS addressable on this route: `public.source.node_key`
-#: is its `id` (`chk_source_node_key_is_contract_key`), which is the property
-#: the graph's replay arm matches (a pre-#15735 descriptor carrying a `url`
-#: still resolves when that url IS the row's id). Reading the id sweep's
-#: boundary as this family's boundary is what made the earlier revision decline
-#: the descriptor and leave the row behind while live moved the edge.
+#: It is NOT an epistemic label, but it IS in
+#: :data:`RECORD_ADDRESSABLE_EDGE_LABELS` (#9833): pass-2b's
+#: `DirectEdgeCreated` sweep probes `(*EPISTEMIC_LABELS, "Source")` by `id`, and
+#: `public.source.node_key` is its `id` (`chk_source_node_key_is_contract_key`),
+#: which is the property the graph's replay arm matches (a pre-#15735 descriptor
+#: carrying a `url` still resolves when that url IS the row's id). Reading the
+#: old epistemic-only sweep boundary as this family's boundary is what made the
+#: earlier revision decline the descriptor and leave the row behind while live
+#: moved the edge.
 _ID_ADDRESSED_STRUCTURAL_RELS: frozenset[str] = frozenset(
     {"aboutAction", "wasDerivedFrom"})
 _ID_ADDRESSED_TARGET_ADDRESSING: dict[str, str] = {

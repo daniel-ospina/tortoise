@@ -4354,7 +4354,8 @@ class _EntityHandlers:
 
     def _upsert_point_edges(self, p: dict, contains_session: str | None = None, *,
                             deferred_refs: list | None = None,
-                            sync_tags: bool = True) -> None:
+                            sync_tags: bool = True,
+                            pinned_about: list[tuple[str, str, str]] | None = None) -> None:
         """Wire all Point edges (provenance + about + operator + session).
 
         Single source of truth for Point edge parity between apply() and
@@ -4413,11 +4414,33 @@ class _EntityHandlers:
         # draft of this comment cited three and missed two).
         if isinstance(contains_session, str) and contains_session:
             self._link_session(contains_session, p["id"])
-        # aboutEntities → per-type about edges (Ontology v2.1 Phase 1)
-        about = p.get("aboutEntities")
+        # aboutEntities → per-type about edges (Ontology v2.1 Phase 1).
+        # Keep the snake_case spelling for legacy journals (#9833). When pass-2b
+        # has pinned DirectEdgeCreated about-descriptors for this Point, replay
+        # must NOT re-run the name cascade against the final graph — that would
+        # contradict the pinned rel/target (live != rebuild). The only endpoint
+        # live minted without a creation record is the name-keyed Subject stub,
+        # so restore that from the snapshot mention when the descriptor names it.
+        about = p.get("aboutEntities") or p.get("about_entities")
         if about and isinstance(about, list):
-            for entity_name in about:
-                self._create_about_edges(p["id"], str(entity_name))
+            if pinned_about:
+                from .edges import _mint_subject_stub
+
+                about_names = {str(n) for n in about if isinstance(n, str)}
+                for _rel, _label, _tgt in pinned_about:
+                    if _label != "Subject" or not isinstance(_tgt, str):
+                        continue
+                    if _tgt not in about_names:
+                        continue
+                    exists = self.g.query(
+                        "MATCH (s:Subject {id:$id}) RETURN 1 LIMIT 1",
+                        params={"id": _tgt},
+                    ).result_set
+                    if not exists:
+                        _mint_subject_stub(self.g, _tgt)
+            else:
+                for entity_name in about:
+                    self._create_about_edges(p["id"], str(entity_name))
         # #2897 (OD-4 disposition #3856 — ADOPT): the `:Tag`/`TAGGED` half — a
         # SNAPSHOT-DERIVABLE edge of exactly the kind #2489 established for
         # `extractedFrom`/`about*`: the point property determines the edge, so
