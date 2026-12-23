@@ -232,7 +232,7 @@ def test_assemble_and_write_path_orient_ownership_and_preserve_access_over_conta
     )
     assert ws_drops == [] and len(ws_edges) == 1
     assert (ws_edges[0].label, ws_edges[0].predicate, ws_edges[0].src_id, ws_edges[0].dst_id) == (
-        "partOfSprint", "IMPL", "iter-7", "task-billing",
+        "partOfSprint", "coherence", "iter-7", "task-billing",
     )
     assert ws_edges[0].orientation["evidence"] == "declared-containment-reversed"
 

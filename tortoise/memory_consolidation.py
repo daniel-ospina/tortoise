@@ -616,6 +616,23 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
                 adj[a_str].add(b_str)
                 adj[b_str].add(a_str)
                 edge_count += 1
+        op_rows = proj.g.ro_query(
+            "MATCH (a:Object)-[:INPUT]->(op:Point)-[:IMPL|NAND]->(b:Object) "
+            "WHERE a.id IN $ids AND b.id IN $ids AND a.id <> b.id "
+            "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+            "AND NOT (coalesce(op.status, 'live') IN ['superseded', 'retracted', 'archived', 'deleted', 'deprecated']) "
+            "RETURN DISTINCT a.id, b.id, op.id",
+            params={"ids": sorted(spine_ids)},
+        ).result_set
+        seen_ops: set[tuple[str, str, str]] = set()
+        for aid, bid, op_id in op_rows:
+            a_str, b_str = str(aid), str(bid)
+            op_key = (min(a_str, b_str), max(a_str, b_str), str(op_id or ""))
+            if a_str in adj and b_str in adj and op_key not in seen_ops:
+                seen_ops.add(op_key)
+                adj[a_str].add(b_str)
+                adj[b_str].add(a_str)
+                edge_count += 1
 
     # Largest connected component via BFS
     visited: set[str] = set()
@@ -648,6 +665,8 @@ def measure_spine_connectedness(sdk: Any) -> dict[str, Any]:
         "MATCH (p:Point) "
         "WHERE NOT (coalesce(p.status, 'live') IN ['superseded', 'retracted', 'archived', 'deleted']) "
         "AND coalesce(p.pointKind, '') <> 'operator' "
+        "AND (p.is_operator IS NULL OR p.is_operator = false) "
+        "AND p.op_type IS NULL "
         "OPTIONAL MATCH (p)-[:aboutObject|aboutSubject]->(e) "
         "RETURN count(DISTINCT p), count(DISTINCT CASE WHEN e IS NOT NULL THEN p END)",
     ).result_set
@@ -1186,11 +1205,30 @@ def _load_graph_snapshot(
             if b_s in neighbors:
                 neighbors[b_s].add(a_s)
 
+        op_edge_rows = proj.g.ro_query(
+            "MATCH (a:Object)-[:INPUT]->(op:Point)-[:IMPL|NAND]->(b:Object) "
+            "WHERE a.id IN $ids AND b.id IN $ids AND a.id <> b.id "
+            "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+            "AND NOT (coalesce(op.status, 'live') IN ['superseded', 'retracted', 'archived', 'deleted', 'deprecated']) "
+            "RETURN DISTINCT a.id, b.id",
+            params={"ids": obj_ids},
+        ).result_set
+        for aid, bid in op_edge_rows:
+            a_s, b_s = str(aid), str(bid)
+            existing_pairs.add((a_s, b_s))
+            existing_pairs.add((b_s, a_s))
+            if a_s in neighbors:
+                neighbors[a_s].add(b_s)
+            if b_s in neighbors:
+                neighbors[b_s].add(a_s)
+
     # Unlinked corroborated Points
     point_rows = proj.g.ro_query(
         "MATCH (p:Point) "
         "WHERE NOT (coalesce(p.status, 'live') IN ['superseded', 'retracted', 'archived', 'deleted']) "
         "AND coalesce(p.pointKind, '') <> 'operator' "
+        "AND (p.is_operator IS NULL OR p.is_operator = false) "
+        "AND p.op_type IS NULL "
         "AND NOT (p)-[:aboutObject|aboutSubject]->() "
         "OPTIONAL MATCH (p)-[:references|extractedFrom]->(s:Source) "
         "RETURN p.id, coalesce(p.content, p.statement, p.text, p.name, p.title), "

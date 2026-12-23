@@ -38316,6 +38316,8 @@ class TortoiseSDK:
                 "0.30-0.44 => x0.625, 0.45-0.50 => x0.50); prefer "
                 "charge=/magnitude= for the closed pair."
             )
+        if isinstance(op_type, str) and op_type.upper() == "COHERENCE":
+            op_type = "coherence"
         if op_type not in ("IMPL", "NAND", "coherence", "composedOf",
                            "decomposesInto", "contains", "wraps"):
             raise ValueError(

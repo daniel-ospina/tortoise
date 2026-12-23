@@ -9233,11 +9233,7 @@ def tortoise_link_entities(relation: str, from_id: str, to_id: Any = None, *,
         door_meaning = (_meaning_by_fold.get(relation.lower())
                         if isinstance(relation, str) else None)
         if door_meaning is None:
-            op_type = (
-                "coherence"
-                if isinstance(relation, str) and relation.upper() == "COHERENCE"
-                else relation
-            )
+            op_type = relation
         else:
             if semantics is not None and semantics != door_meaning:
                 return _SafeError({"error": (

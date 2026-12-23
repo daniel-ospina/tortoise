@@ -108,23 +108,35 @@ def test_16833_link_entities_coherence_sdk_and_mcp(sdk_factory, monkeypatch):
     finally:
         sdk.close()
 
+    sdk_mcp = sdk_factory()
     token = ms._transport_mode.set("stdio")
     monkeypatch.setattr(ms, "_is_dev_mode", lambda: True)
+    monkeypatch.setattr(ms, "_get_org_sdk", lambda: sdk_mcp)
     try:
         for spelling in ("coherence", "COHERENCE"):
-            calls: list[tuple] = []
+            for target_kind in ("scalar", "list"):
+                a = sdk_mcp._create_point(
+                    "statement", f"mcp cond {spelling} {target_kind}", dedup=False
+                )["id"]
+                b = sdk_mcp._create_point(
+                    "statement", f"mcp dep {spelling} {target_kind}", dedup=False
+                )["id"]
+                target = b if target_kind == "scalar" else [b]
+                out = ms.tortoise_link_entities(spelling, a, target)
+                assert isinstance(out, dict) and out.get("id"), (spelling, target_kind, out)
+                rows = _op_row(sdk_mcp, a, b)
+                assert len(rows) == 1, (spelling, target_kind, rows)
+                assert rows[0][1] == "coherence"
+                assert rows[0][3] == "->"
 
-            def _rec(_self, *args, _calls=calls, **kwargs):
-                _calls.append((args, kwargs))
-                return {"id": "op-coh"}
-
-            monkeypatch.setattr(TortoiseSDK, "_create_operator", _rec, raising=True)
-            monkeypatch.setattr(ms, "_get_org_sdk", lambda: TortoiseSDK.__new__(TortoiseSDK))
-            out = ms.tortoise_link_entities(spelling, "src-1", ["dst-1"])
-            assert out == {"id": "op-coh"}
-            assert len(calls) == 1 and calls[0][0] == ("coherence", "src-1", ["dst-1"]), calls
+        mx = sdk_mcp._create_point("statement", "mcp cond false", dedup=False)["id"]
+        my = sdk_mcp._create_point("statement", "mcp dep false", dedup=False)["id"]
+        refused = ms.tortoise_link_entities("coherence", mx, my, operator=False)
+        assert isinstance(refused, ms._SafeError), refused
+        assert "coherence" in str(refused.get("error", "")), refused
     finally:
         ms._transport_mode.reset(token)
+        sdk_mcp.close()
 
 
 def test_serves_coherence_ep_downside_only_and_mitigable(sdk_factory):

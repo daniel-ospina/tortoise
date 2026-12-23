@@ -413,10 +413,10 @@ class TestDevManifest:
         # of the problem-family delta need a content pin (subset form so
         # future benign dev relations don't churn this test).
         dev = registry.get_pack("dev")
-        rels = {(r["predicate"], r["fromKind"], r["toKind"], r["mechanism"])
+        rels = {(r["predicate"], r["fromKind"], r["toKind"], r.get("mechanism"))
                 for r in dev.relations}
         assert {
-            ("hasPart", "dev:theme", "dev:epic", "IMPL"),
+            ("hasPart", "dev:theme", "dev:epic", "coherence"),
             ("causes", "dev:bug", "dev:incident", "IMPL"),
             ("fixes", "dev:pullRequest", "dev:bug", "IMPL"),
             ("addresses", "dev:issue", "dev:incident", "IMPL"),

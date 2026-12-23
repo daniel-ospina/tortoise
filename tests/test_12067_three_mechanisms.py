@@ -1712,18 +1712,27 @@ def test_a_STRUCTURAL_verb_declaring_coherence_KEEPS_its_edge():
 
     index = {"A": [("id-a", "subject")], "B": [("id-b", "subject")]}
 
-    # With operator-minting carriage (#12067 / #16956), `coherence` verbs —
-    # both pack-declared (`gatedBy`) and structural-named (`dependsOn`,
-    # `hasPart`) — plan onto `RELATION_OPERATOR` carrying `coherence` and the
-    # original verb as `label`.
-    for predicate in ("gatedBy", "dependsOn", "hasPart"):
+    # With operator-minting carriage (#12067 / #16956), non-structural
+    # `coherence` pack verbs (`gatedBy`) plan onto `RELATION_OPERATOR` carrying
+    # `coherence` and the original verb as `label`, while bare structural
+    # `dependsOn` and `hasPart` keep their structural edges (`mechanism=None`).
+    edges, drops = plan_relation_edges(
+        [{"src": "A", "dst": "B", "predicate": "gatedBy"}],
+        index, registry=_OneRelationRegistry())
+    assert not drops, drops
+    assert len(edges) == 1, edges
+    assert (edges[0].predicate, edges[0].write_path, edges[0].mechanism, edges[0].label) == (
+        "coherence", RELATION_OPERATOR, "coherence", "gatedBy"
+    ), edges[0]
+
+    for predicate in ("dependsOn", "hasPart"):
         edges, drops = plan_relation_edges(
             [{"src": "A", "dst": "B", "predicate": predicate}],
             index, registry=_OneRelationRegistry())
         assert not drops, (predicate, drops)
         assert len(edges) == 1, (predicate, edges)
-        assert (edges[0].predicate, edges[0].write_path, edges[0].mechanism, edges[0].label) == (
-            "coherence", RELATION_OPERATOR, "coherence", predicate
+        assert (edges[0].predicate, edges[0].write_path, edges[0].mechanism) == (
+            predicate, "structural", None
         ), (predicate, edges[0])
 
 

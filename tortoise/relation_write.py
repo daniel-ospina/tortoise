@@ -293,6 +293,16 @@ _OPERATOR_MECHANISMS = ("coherence",)
 #: All mechanisms this relation writer can carry.
 _CARRIABLE_MECHANISMS = _DIRECT_MECHANISMS + _OPERATOR_MECHANISMS
 
+#: Structural predicates whose Canonical Ontology v3.50 §8 ruling
+#: (`D3.3b-A`, #16956) requires minting a mitigable `coherence` operator
+#: rather than a bare structural edge (`serves`). `hasPart` and `dependsOn`
+#: stay on the structural arm on the bare narrative path (matching
+#: `plan_hierarchy_edges` and `sdk.link_entities` without `operator=True`),
+#: while non-structural `coherence` pack verbs (`gatedBy`, `blocks`,
+#: `decomposesInto`, `partOfSprint`, `constrainedBy`, `boundedBy`, …)
+#: reach the operator arm below.
+_OPERATOR_FIRST_PREDICATES = frozenset({"serves"})
+
 #: ⛔ THE DIRECTION FALLBACK FOR A STATED RELATION WHOSE MEANING DECLARES NONE.
 #: ``create_direct_edge`` defaults a direction ABSENT to ``bidirectional`` for
 #: IMPL (CYCLE-25), so an IMPL edge written without one propagates belief back
@@ -665,7 +675,7 @@ def _declared_mechanism_for(predicate: str, semantics: str | None,
     "declares nothing" apart from "declares something the bare-edge leg cannot
     carry yet".
     """
-    if predicate in _DIRECT_MECHANISMS:
+    if predicate in _CARRIABLE_MECHANISMS:
         return predicate
     try:
         found = declared_mechanisms(label=predicate, semantics=semantics,
@@ -2020,31 +2030,8 @@ def plan_relation_edges(
                         f"mechanism, so nothing is written and nothing is "
                         f"inferred in its place")))
             continue
-        if mechanism in _OPERATOR_MECHANISMS:
-            # Operator-minting carriage for `coherence` (Canonical Ontology
-            # v3.50 §8 / D3.3b-A / #12067): `serves`, `dependsOn`, `hasPart`,
-            # and pack-declared `coherence` verbs mint a mitigable operator
-            # Point instead of a bare edge.
-            label = predicate if predicate not in _OPERATOR_MECHANISMS else None
-            if label is None and semantics and semantics != mechanism:
-                label = semantics
-            key = (mechanism, label, src_id, dst_id)
-            if key in operator_at:
-                continue
-            operator_at[key] = len(edges)
-            edges.append(RelationEdge(
-                src_id=src_id, dst_id=dst_id, predicate=mechanism,
-                write_path=RELATION_OPERATOR, declared_by=None,
-                stated_predicate=stated_predicate, mechanism=mechanism,
-                label=label, src_name=src, dst_name=dst,
-                orientation=orientation, qualifier=qualifier,
-                meaning=_relation_meaning(predicate, semantics),
-                direction=_direction_for(
-                    label, predicate, semantics,
-                    _declared_meaning_for(predicate, registry),
-                    _declared_direction_for(predicate, registry)) or "->"))
-            continue
-        if RELATION_STRUCTURAL in paths and predicate in _VALID_EDGE_PREDICATES:
+        if (RELATION_STRUCTURAL in paths and predicate in _VALID_EDGE_PREDICATES
+                and predicate not in _OPERATOR_FIRST_PREDICATES):
             # ⛔ THE STRUCTURAL ARM KEEPS THE EDGE AND RECORDS NOTHING (#12067
             # review rounds 14 and 15). Round 14 made it DROP a verb whose
             # declaration is uncarriable; round 15 measured two reasons that is
@@ -2096,6 +2083,31 @@ def plan_relation_edges(
                 src_name=src, dst_name=dst, orientation=orientation,
                 qualifier=qualifier,
                 meaning=_relation_meaning(predicate, semantics)))
+            continue
+        if mechanism in _OPERATOR_MECHANISMS:
+            # Operator-minting carriage for `coherence` (Canonical Ontology
+            # v3.50 §8 / D3.3b-A / #12067): `serves`, `"coherence"`, and
+            # non-structural pack-declared `coherence` verbs (`gatedBy`,
+            # `blocks`, `decomposesInto`, `partOfSprint`, `constrainedBy`, …)
+            # mint a mitigable operator Point instead of a bare edge.
+            label = predicate if predicate not in _OPERATOR_MECHANISMS else None
+            if label is None and semantics and semantics != mechanism:
+                label = semantics
+            key = (mechanism, label, src_id, dst_id)
+            if key in operator_at:
+                continue
+            operator_at[key] = len(edges)
+            edges.append(RelationEdge(
+                src_id=src_id, dst_id=dst_id, predicate=mechanism,
+                write_path=RELATION_OPERATOR, declared_by=None,
+                stated_predicate=stated_predicate, mechanism=mechanism,
+                label=label, src_name=src, dst_name=dst,
+                orientation=orientation, qualifier=qualifier,
+                meaning=_relation_meaning(predicate, semantics),
+                direction=_direction_for(
+                    label, predicate, semantics,
+                    _declared_meaning_for(predicate, registry),
+                    _declared_direction_for(predicate, registry)) or "->"))
             continue
         if mechanism in _DIRECT_MECHANISMS:
             # The operator-less half of the declared mechanism. The MEANING

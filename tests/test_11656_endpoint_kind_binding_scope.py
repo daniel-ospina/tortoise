@@ -349,8 +349,16 @@ class TestTheInventoryTheScopeCites:
         is what reddened main. What must hold is the invariant: no kind-bearing relation rides a
         mechanism outside the core set.
         """
-        mechanisms = Counter(r.get("mechanism") for r in _kind_bearing(_declared_relations()))
-        assert set(mechanisms) <= {"IMPL", "NAND"}, mechanisms
+        from tortoise.pack_registry import SEMANTICS_MECHANISMS
+        from tortoise.projection.edges import STRUCTURAL_WRITE_PREDICATES
+
+        bearing = _kind_bearing(_declared_relations())
+        mechanisms = Counter(r.get("mechanism") for r in bearing)
+        assert set(mechanisms) <= {"IMPL", "NAND", "coherence", None}, mechanisms
+        for r in bearing:
+            if r.get("mechanism") is None:
+                assert r["predicate"] in STRUCTURAL_WRITE_PREDICATES, r
+                assert r.get("semantics") not in SEMANTICS_MECHANISMS, r
 
     def test_the_routing_the_gate_choice_rests_on(self):
         """Which write paths each declaration binds — the number the brief's §2.1 write-path table calls for.
@@ -385,7 +393,13 @@ class TestTheInventoryTheScopeCites:
         assert set(structural) == {
             "authoredBy", "dependsOn", "hasPart", "managedBy", "ownedBy",
             "produces", "realises", "related", "serves"}, sorted(set(structural))
-        assert all("operator" in relation_write_paths(r) for r in bearing), "every one rides the operator path"
+        assert all(bool(relation_write_paths(r)) for r in bearing), (
+            "every kind-bearing declaration binds at least one write path"
+        )
+        for r in bearing:
+            paths = relation_write_paths(r)
+            if "operator" not in paths:
+                assert r.get("mechanism") is None and "structural" in paths, (r, paths)
 
     def test_haspart_is_declared_as_a_predicate_not_only_as_a_semantics_value(self):
         """⛔ The review's P1: revision 1 claimed "4 packs, 4 different pairs".

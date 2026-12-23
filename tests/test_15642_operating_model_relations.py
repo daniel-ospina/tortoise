@@ -564,13 +564,12 @@ def test_the_writer_qualifier_rule_is_keyed_on_the_MEANING_not_the_verb():
     edges, qual_drops = plan_relation_edges(
         [dict(stated, qualifier="read")], index)
     assert not qual_drops, [d.reason for d in qual_drops]
-    assert [(e.predicate, e.label, e.write_path, e.qualifier) for e in edges] == [
-        ("coherence", "hasPart", RELATION_OPERATOR, "read")
-    ], edges
+    assert [(e.predicate, e.qualifier) for e in edges] == [("hasPart", "read")], (
+        edges)
 
     # The write half: PLANNED does not mean WRITTEN. The re-predicated verb takes
-    # no qualifier, so the writer refuses rather than mint `coherence` / `hasPart`
-    # while the qualifier silently falls off the edge.
+    # no qualifier, so the writer refuses rather than mint `hasPart` while the
+    # qualifier silently falls off the edge.
     calls: list[str] = []
 
     class _Sdk:
@@ -811,9 +810,8 @@ def test_a_REFUSED_serves_does_not_take_its_inverse_with_it():
     inverse = {"src": "billing", "dst": "ops", "predicate": "dependsOn"}
     for order in ([inverse, refused_serves], [refused_serves, inverse]):
         edges, drops = plan_relation_edges(list(order), idx)
-        assert [(e.predicate, e.label, e.write_path) for e in edges] == [
-            ("coherence", "dependsOn", RELATION_OPERATOR)
-        ], [(e.predicate, e.label, e.src_name, e.dst_name) for e in edges]
+        assert [e.predicate for e in edges] == ["dependsOn"], [
+            (e.predicate, e.src_name, e.dst_name) for e in edges]
         assert len(drops) == 1, [d.reason for d in drops]
         assert "INVERSE SPELLING" not in drops[0].reason, drops[0].reason
         # The one refusal is the `serves`'s own, and it names the qualifier.
@@ -869,10 +867,8 @@ def test_a_RE_PREDICATED_or_FOLDED_serves_still_suppresses_its_inverse():
     edges, drops = plan_relation_edges(
         [{"src": "epic", "dst": "issue", "predicate": "hasPart"}, inverse],
         idx)
-    assert [(e.predicate, e.label, e.stated_predicate) for e in edges] == [
-        ("hasPart", None, "hasPart"),
-        ("coherence", "dependsOn", "dependsOn"),
-    ], [(e.predicate, e.label, e.stated_predicate) for e in edges]
+    assert [e.predicate for e in edges] == ["hasPart", "dependsOn"], [
+        (e.predicate, e.stated_predicate) for e in edges]
     assert not drops, [d.reason for d in drops]
 
 
@@ -891,9 +887,7 @@ def test_dependson_still_writes_a_prerequisite_and_says_so():
     edges, drops = plan_relation_edges(
         [{"src": "deploy", "dst": "build", "predicate": "dependsOn"}], idx)
     assert not drops, [d.reason for d in drops]
-    assert [(e.predicate, e.label, e.write_path) for e in edges] == [
-        ("coherence", "dependsOn", RELATION_OPERATOR)
-    ]
+    assert [e.predicate for e in edges] == ["dependsOn"]
 
     gloss = SEMANTICS_DESCRIPTIONS["dependsOn"]
     assert "PREREQUISITE" in gloss, gloss

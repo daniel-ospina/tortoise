@@ -379,9 +379,14 @@ def test_the_pack_declared_verb_is_writable(sdk):
                             epic["node"]["id"], issue["node"]["id"])
 
     assert out["relation_write"]["predicate"] == "decomposesInto"
-    assert out["relation_write"]["mechanism"] == "IMPL"
-    assert _edges(sdk, epic["node"]["id"], issue["node"]["id"]) == [
-        ["IMPL", "decomposesInto", "bidirectional"]]
+    assert out["relation_write"]["mechanism"] == "coherence"
+    assert out["relation_write"]["path"] == "create_operator"
+    op_rows = sdk._get_proj().g.query(
+        "MATCH (a {id:$a})-[:INPUT {idx: 0}]->(op:Point {is_operator: true})-[:IMPL {idx: 1}]->(b {id:$b}) "
+        "RETURN op.op_type, op.label, op.direction",
+        params={"a": epic["node"]["id"], "b": issue["node"]["id"]},
+    ).result_set
+    assert op_rows == [["coherence", "decomposesInto", "<-"]], op_rows
 
 
 def test_omitting_the_relation_infers_the_one_declared_verb(sdk):

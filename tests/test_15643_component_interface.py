@@ -185,11 +185,12 @@ class TestTheNewKindsAreConnectable:
         realises = by_pair[("product-strategy:component",
                             "product-strategy:capability")]
         assert realises["semantics"] == "realises"
-        assert realises["mechanism"] == "IMPL"
+        assert "mechanism" not in realises
 
         part = by_pair[("product-strategy:component",
                         "product-strategy:interface")]
         assert part["semantics"] == "hasPart"
+        assert part["mechanism"] == "coherence"
 
         # …and every kind each row names is DECLARED, so the census cannot record
         # either new kind as `dangling` (declared, and named by no relation).
