@@ -4417,6 +4417,10 @@ surfaces:
   - test_16987_spine_kind_hygiene.py
   - test_16988_sense_making_projection_status.py
   - test_16989_onboarding_website_seed.py
+  - test_17013_ep_visibility_offload.py
+  - test_17082_query_embed_budget.py
+  - test_17082_sense_making_fast_paths.py
+  - test_17106_billing_usage_meters.py
   - test_1843_github_issue_extraction.py
   - test_8653_event_about_entities.py
   - test_9710_source_on_create_parity.py
@@ -4427,6 +4431,7 @@ surfaces:
   - test_ci_cache_restore_bounds_14515.py
   - test_codex_cursor_session_start_probe.py
   - test_codex_plugin_bundle.py
+  - test_ep_write_hook_and_permission_migration.py
   - test_epistemic_properties.py
   - test_event_parity_and_measurement_ep_isolation.py
   - test_fix_python_runpath.py
@@ -4711,6 +4716,7 @@ surfaces:
   - test_w3a_business_spine_ui.py
   - test_w3b3_decision_verbs_and_work_promotion.py
   - test_w3d_spine_focus_and_auto_judgement.py
+  - test_website_seed.py
 
   # #14592 Phase A: the REST read parity suite (`/v1/objects`, `/v1/subjects`,
   # `/v1/sources`, `/v1/entities/{id}/relations`, `/v1/entities/{id}/belief`).

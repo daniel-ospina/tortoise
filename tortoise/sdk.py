@@ -46,6 +46,7 @@ from time import monotonic as _monotonic
 from typing import Any, ClassVar
 
 from . import bulk_ops, derived_embedding
+from . import ep_visibility as _ep
 from .domain_loader import known_kinds, register_kind
 # #9572: the "nothing was named" predicate for the identity doors, ONE home
 # shared with the hosted REST/commit doors and the eval lane (stdlib-only leaf,
@@ -4018,6 +4019,9 @@ def _write_capture_turns(
     turn_offset: int = 0,
     prior_turn_max_index: int = -1,
     prior_graph_turns: list[tuple[str, int | None]] | None = None,
+    prior_record_turns: dict[str, Any] | None = None,
+    existing_turn_ids: set[str] | frozenset[str] | None = None,
+    on_turn_persisted: Callable[[int, str, str], None] | None = None,
     embedding_texts: list[str] | None = None,
     cache_fold_denial: Any = None,
 ) -> int:
@@ -4331,6 +4335,11 @@ def _write_capture_turns(
             what="capture turn batch write",
         ).result_set
         stored = {r[0]: (r[1], r[2], r[3]) for r in (_rows or [])}
+        if on_turn_persisted is not None:
+            _existing = existing_turn_ids or frozenset()
+            for _i, _row in enumerate(turn_rows):
+                if _row["id"] not in _existing:
+                    on_turn_persisted(_i, _row["id"], turn_texts[_i])
 
     if _record_first:
         # ── WHAT THE RECORD'S WRITE *LEAVES* (#5004 round-3, #10000 review P1) ──
@@ -4375,8 +4384,11 @@ def _write_capture_turns(
         _prior: dict[str, Any] = {}
         _prior_unknown = False
         if turn_rows:
-            _read = _record_prior_vectors(
-                sdk, session_id, [row["id"] for row in turn_rows])
+            if prior_record_turns is not None:
+                _read = prior_record_turns
+            else:
+                _read = _record_prior_vectors(
+                    sdk, session_id, [row["id"] for row in turn_rows])
             _prior_unknown = _read is None
             _prior = _read or {}
         # ── THE RECORD LANE MUST BE ABLE TO REMOVE `embeddingText` (#10523
@@ -4880,6 +4892,11 @@ def _write_capture_turns(
 
         _unrecorded = [i for i, _row in enumerate(turn_rows)
                        if not _landed(_record_outcome.get(_row["id"]))]
+        if on_turn_persisted is not None:
+            _existing = existing_turn_ids or frozenset()
+            for _i, _row in enumerate(turn_rows):
+                if _landed(_record_outcome.get(_row["id"])) and _row["id"] not in _existing:
+                    on_turn_persisted(_i, _row["id"], turn_texts[_i])
         if _unrecorded:
             # ⛔ THESE TURNS' GRAPH WRITE **IS** THEIR STORE, and their rows carry the vector
             # (`#13971` review P1, arm 2). The row loop above blanks `emb` on exactly one arm —
@@ -4931,6 +4948,12 @@ def _write_capture_turns(
             # graph-held lane emits, carrying the values the write LEFT.
             _left = {_r[0]: (_r[1], _r[2], _r[3])
                      for _r in (_fallback_rows or [])}
+            if on_turn_persisted is not None:
+                _existing = existing_turn_ids or frozenset()
+                for _i in _unrecorded:
+                    _rid = turn_rows[_i]["id"]
+                    if _rid not in _existing:
+                        on_turn_persisted(_i, _rid, turn_texts[_i])
             for _i in _unrecorded:
                 _record = _turn_records[_i]
                 _snapshot = dict(_record["point"])
@@ -5052,6 +5075,7 @@ def _write_session_and_turns(
     texts_and_counts: tuple[list[str], dict[str, int]] | None = None,
     session_existed: bool = True,
     on_session_merged: Callable[[dict], None] | None = None,
+    on_turn_persisted: Callable[[int, str, str], None] | None = None,
     cache_fold_denial: Any = None,
 ) -> dict:
     """The ONE shared Session + turn store writer (#3551).
@@ -5311,6 +5335,58 @@ def _write_session_and_turns(
     # Pinned, so this cannot change silently, by
     # `tests/test_9206_apply_first_lane.py::
     # test_an_orphan_record_wins_the_replay_fold_attribution_measured`.
+    _write_hook_active = _ep.get_ep_write_hook() is not None
+    turn_ids = [_capture_turn_id(session_id, i, turn_offset)
+                for i in range(turn_count)]
+    prior_turn_max_index = -1
+    prior_graph_turns: list[tuple[str, int | None]] = []
+    prior_read_failed = False
+    if session_existed:
+        try:
+            _prior = proj.g.query(
+                "MATCH (s:Session {id:$sid}) "
+                "OPTIONAL MATCH (s)-[:CONTAINS]->(t:Point) "
+                "WHERE t.is_episodic = true AND t.pointKind = 'event' "
+                "AND t.id STARTS WITH $prefix "
+                "RETURN s.turn_max_index, s.turn_count, collect(t.id)",
+                params={"sid": session_id,
+                        "prefix": f"{session_id}_t"}).result_set
+            if _prior:
+                prior_turn_max_index = _prior_mark_index(_prior[0][0],
+                                                         _prior[0][1])
+                prior_graph_turns = _split_graph_turn_ids(session_id,
+                                                          _prior[0][2])
+        except Exception:
+            if _write_hook_active:
+                raise
+            # Fail toward deleting NOTHING rather than toward a bad range: a
+            # failed read leaves the mark at -1 and no witness, which sweeps no
+            # id — the same conservative direction the turn-id parse guard takes
+            # ("never delete where we cannot place it"). ⚠️ It costs ONE cycle,
+            # not the residue: the witness is derived from the NODES, so the next
+            # capture that can read re-derives the bound and sweeps. That is the
+            # property main's monotone-up mark had and this restores.
+            prior_turn_max_index = -1
+            prior_graph_turns = []
+            prior_read_failed = True
+    existing_turn_ids = {tid for tid, _ in prior_graph_turns}
+    _prior_record_turns: dict[str, Any] | None = None
+    if _write_hook_active and turn_ids:
+        from tortoise.record_writer import record_holds_turns
+
+        _rec_log = sdk._get_event_log()
+        _rec_first = record_holds_turns(
+            journal_configured=_rec_log is not None,
+            durable=(_rec_log is not None) and getattr(_rec_log, "durable", True),
+            tenant=getattr(sdk, "_record_tenant", None),
+        )
+        if _rec_first or sdk._pg_record_scope() is not None:
+            _prior_record_turns = _record_prior_vectors(sdk, session_id, turn_ids)
+            if _prior_record_turns is None:
+                raise RuntimeError(
+                    "Cannot determine prior record turns while write governance hook is active"
+                )
+            existing_turn_ids |= set(_prior_record_turns.keys())
     sdk._emit_event("SessionRecorded", **session_record)
     # #7405 (audit G8): the `:Session` MERGE rides the bounded write retry.
     # Before this a rebuild's per-query abort raised out of this writer BEFORE
@@ -5351,33 +5427,6 @@ def _write_session_and_turns(
     #     pattern — the same shape `activation_scorecard.FUNNEL_QUERY` uses), so
     #     the collection carries TURN points only and a session with none
     #     collects `[]`.
-    prior_turn_max_index = -1
-    prior_graph_turns: list[tuple[str, int | None]] = []
-    if session_existed:
-        try:
-            _prior = proj.g.query(
-                "MATCH (s:Session {id:$sid}) "
-                "OPTIONAL MATCH (s)-[:CONTAINS]->(t:Point) "
-                "WHERE t.is_episodic = true AND t.pointKind = 'event' "
-                "AND t.id STARTS WITH $prefix "
-                "RETURN s.turn_max_index, s.turn_count, collect(t.id)",
-                params={"sid": session_id,
-                        "prefix": f"{session_id}_t"}).result_set
-            if _prior:
-                prior_turn_max_index = _prior_mark_index(_prior[0][0],
-                                                         _prior[0][1])
-                prior_graph_turns = _split_graph_turn_ids(session_id,
-                                                          _prior[0][2])
-        except Exception:
-            # Fail toward deleting NOTHING rather than toward a bad range: a
-            # failed read leaves the mark at -1 and no witness, which sweeps no
-            # id — the same conservative direction the turn-id parse guard takes
-            # ("never delete where we cannot place it"). ⚠️ It costs ONE cycle,
-            # not the residue: the witness is derived from the NODES, so the next
-            # capture that can read re-derives the bound and sweeps. That is the
-            # property main's monotone-up mark had and this restores.
-            prior_turn_max_index = -1
-            prior_graph_turns = []
     sdk._graph_write_with_retry(
         lambda: proj.g.query(
             f"MERGE (s:Session {{id:$sid}}) SET {', '.join(merge_sets)}",
@@ -5440,13 +5489,21 @@ def _write_session_and_turns(
         session_existed=session_existed, turn_offset=turn_offset,
         prior_turn_max_index=prior_turn_max_index,
         prior_graph_turns=prior_graph_turns,
+        prior_record_turns=_prior_record_turns,
+        existing_turn_ids=existing_turn_ids,
+        on_turn_persisted=on_turn_persisted,
         embedding_texts=embedding_texts,
         cache_fold_denial=cache_fold_denial,
         texts_and_counts=(turn_texts, redaction_counts))
+    new_turn_ids = (
+        frozenset()
+        if (session_existed and prior_read_failed)
+        else frozenset(tid for tid in turn_ids if tid not in existing_turn_ids)
+    )
     return {
         "turn_count": turn_count,
-        "turn_ids": [_capture_turn_id(session_id, i, turn_offset)
-                     for i in range(turn_count)],
+        "turn_ids": turn_ids,
+        "new_turn_ids": new_turn_ids,
         "turn_texts": turn_texts,
         "redaction_counts": redaction_counts,
         "redacted_total": redacted_total,
@@ -19879,8 +19936,8 @@ class TortoiseSDK:
         ``_lookup_nodes_in_record`` used (``record_serve.read_node`` / the Source
         url lookup / the JSONL event log).
         """
-        want = {str(i) for i in ids if isinstance(i, str) and i}
-        if not want:
+        want = None if ids is None else {str(i) for i in ids if isinstance(i, str) and i}
+        if want is not None and not want:
             return {}
         found: dict[tuple[str, str], dict] = {}
         # 1. Postgres record (authoritative + fail-closed when armed + tenant
@@ -19891,7 +19948,7 @@ class TortoiseSDK:
             from . import record_serve
 
             with self._open_pg_record() as conn:
-                for nid in sorted(want):
+                for nid in sorted(want or ()):
                     for label in labels:
                         props = record_serve.read_node(
                             conn,
@@ -19985,7 +20042,7 @@ class TortoiseSDK:
                 pt = ev.get("point")
                 if isinstance(pt, dict):
                     pid = pt.get("id")
-                    if isinstance(pid, str) and pid in want:
+                    if isinstance(pid, str) and (want is None or pid in want):
                         _key = ("Point", pid)
                         _props = {k: v for k, v in pt.items()
                                   if k != "operator" and v is not None}
@@ -20224,7 +20281,7 @@ class TortoiseSDK:
                                 replayed[_uk] = merged
         label_set = set(labels)
         if "Source" in label_set:
-            for _q in sorted(want):
+            for _q in sorted(want or ()):
                 _q_canon = _canon_src(_q)
                 _q_keys = {
                     k for k in (_q, _q_canon)
@@ -20255,6 +20312,84 @@ class TortoiseSDK:
                 if lbl in label_set:
                     found[(lbl, nid)] = props
         return found
+
+    def _resolve_record_dedup_hit(
+        self,
+        content: str,
+        *,
+        pointKind: str,
+        key: str | None = None,
+    ) -> tuple[str, dict] | None:
+        """Resolve key-first then content dedup from the authoritative truth store."""
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            from . import record_serve
+
+            with self._open_pg_record() as conn:
+                hit_key: str | None = None
+                if isinstance(key, str) and key.strip():
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT node_key FROM public.point "
+                            "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
+                            "AND props->>'key' = %s "
+                            "AND (is_operator IS NULL OR is_operator = false) "
+                            "AND (op_type IS NULL OR is_operator = false) "
+                            "LIMIT 1",
+                            (org_id, graph_id, pointKind, key),
+                        )
+                        row = cur.fetchone()
+                    if row and isinstance(row[0], str):
+                        hit_key = row[0]
+                if hit_key is None:
+                    with conn.cursor() as cur:
+                        cur.execute(
+                            "SELECT node_key FROM public.point "
+                            "WHERE org_id = %s AND graph_id = %s AND point_kind = %s "
+                            "AND content = %s "
+                            "AND (is_operator IS NULL OR is_operator = false) "
+                            "AND (op_type IS NULL OR is_operator = false) "
+                            "LIMIT 1",
+                            (org_id, graph_id, pointKind, content),
+                        )
+                        row = cur.fetchone()
+                    if row and isinstance(row[0], str):
+                        hit_key = row[0]
+                if hit_key is None:
+                    return None
+                snap = record_serve.read_node(
+                    conn, org_id=org_id, graph_id=graph_id, label="Point", key=hit_key,
+                )
+                if not isinstance(snap, dict):
+                    return None
+                snap = dict(snap)
+                snap.setdefault("id", hit_key)
+                return hit_key, snap
+        if not getattr(self, "_event_log_path", None):
+            return None
+        replayed = self._lookup_nodes_by_label_in_record(None, labels=("Point",))
+        candidates: list[tuple[str, dict]] = []
+        for (_lbl, pid_val), rec_props in replayed.items():
+            is_op = rec_props.get("is_operator")
+            if is_op is True or (rec_props.get("op_type") is not None and is_op is not False):
+                continue
+            if (rec_props.get("pointKind") or rec_props.get("kind")) != pointKind:
+                continue
+            snap = dict(rec_props)
+            snap.setdefault("id", pid_val)
+            candidates.append((pid_val, snap))
+        if isinstance(key, str) and key.strip():
+            for pid_val, snap in candidates:
+                if snap.get("key") == key:
+                    return pid_val, snap
+        ch = _content_hash(content)
+        for pid_val, snap in candidates:
+            cur_content = snap.get("content")
+            cur_hash = _content_hash(cur_content) if isinstance(cur_content, str) else snap.get("content_hash")
+            if cur_content == content or cur_hash == ch:
+                return pid_val, snap
+        return None
 
     def _truth_store_value_rows(self, node_id: str, *,
                                 labels: tuple[str, ...],
@@ -24608,6 +24743,31 @@ class TortoiseSDK:
         # test_the_diary_arm_mints_a_new_entry_each_time_as_the_door_did`.
         if kind in _JOURNAL_KINDS:
             dedup = False
+        _repaired_from_record = False
+        _repaired_snapshot: dict | None = None
+        if explicit_id is not None and (
+            _ep.get_ep_write_hook() is not None
+            or _ep._QUESTION_EVIDENCE_WRITER.get() is not None
+        ):
+            _by_id = self._lookup_nodes_in_record([explicit_id], labels=("Point",))
+            if explicit_id in _by_id:
+                _repaired_snapshot = dict(_by_id[explicit_id][1])
+                _repaired_snapshot.setdefault("id", explicit_id)
+                _rec_content = _repaired_snapshot.get("content")
+                _rec_kind = _repaired_snapshot.get("pointKind") or _repaired_snapshot.get("kind")
+                if (
+                    (_rec_content is not None and _rec_content != content)
+                    or (_rec_kind is not None and _rec_kind != kind)
+                ):
+                    raise ValueError(
+                        f"create_point: id={explicit_id!r} already exists in record "
+                        "with different content or kind"
+                    )
+                if not dedup or not proj.g.query(
+                    "MATCH (n:Point {id: $id}) RETURN n.id LIMIT 1",
+                    params={"id": explicit_id},
+                ).result_set:
+                    _repaired_from_record = True
         #: #15700: service advisories a MINT must still carry (`possible_update`
         #: on an authored value revision, `possible_duplicate` when the
         #: adjudicator was unavailable). Declared here so the create path's
@@ -24691,7 +24851,7 @@ class TortoiseSDK:
         _nested_claim_class = props.pop(_claim_class.PROP, None)
         _claim_class_value = _claim_class.validate(
             claim_class if claim_class is not None else _nested_claim_class)
-        if dedup:
+        if dedup and not _repaired_from_record:
             # P1 #49: dedup by content_hash + pointKind (NOT context, which is
             # no longer written). The A10 hash-less content+kind fallback now
             # rides the shared ``_find_point_by_content`` helper (#2892) so
@@ -24773,7 +24933,33 @@ class TortoiseSDK:
             # writer (`test_battery_setup.py::
             # TestEquivalence::test_batch_equals_naive`). An id-bearing re-write is
             # the idempotency case, and the exact leg above already serves it.
-            if not existing_id and explicit_id is None:
+            if (
+                not existing_id
+                and (
+                    _ep.get_ep_write_hook() is not None
+                    or _ep._QUESTION_EVIDENCE_WRITER.get() is not None
+                )
+                and (
+                    self._has_unprojected_jsonl_writes()
+                    or self._pg_record_scope() is not None
+                )
+            ):
+                _rec_hit = self._resolve_record_dedup_hit(
+                    content,
+                    pointKind=kind,
+                    key=_supplied_key if _has_key else None,
+                )
+                if (
+                    _rec_hit is not None
+                    and explicit_id is not None
+                    and _rec_hit[0] != explicit_id
+                    and not _dedup_asked
+                ):
+                    _rec_hit = None
+                if _rec_hit is not None:
+                    _, _repaired_snapshot = _rec_hit
+                    _repaired_from_record = True
+            if not existing_id and not _repaired_from_record and explicit_id is None:
                 _paraphrase = self._resolve_authored_paraphrase(
                     content, kind, exclude_id=explicit_id)
                 if _paraphrase is not None:
@@ -25447,7 +25633,9 @@ class TortoiseSDK:
             )
 
         # Issue #52 — warn when caller passes an explicit non-ULID id
-        if explicit_id is not None:
+        if _repaired_from_record and _repaired_snapshot is not None:
+            pid = _repaired_snapshot["id"]
+        elif explicit_id is not None:
             if not _is_ulid(explicit_id):
                 _logger.warning(
                     "create_point received non-ULID id=%r — canonical format is "
@@ -25795,27 +25983,34 @@ class TortoiseSDK:
         _cp_concept_map: dict = {}
         _cp_tags_for_sync = tags
         _cp_committed_skos: list[dict] = []
-        if isinstance(tags, (list, tuple)):
-            if _pre_resolved_tags is not None:
-                _cp_concept_map, _cp_skos_events = _pre_resolved_tags
-            else:
-                _cp_concept_map, _cp_skos_events = self._resolve_tags_for_sync(proj, tags)
-            # #15782 + #13829: journal SKOS events before PointAdded, deferring graph fold
-            # until after _cache_denial checks below so cache-denied writes mutate zero graph state.
-            _cp_committed_skos, _cp_failed_cids = self._commit_skos_tag_events(
-                proj, _cp_skos_events, fold_in_graph=False,
-            )
-            if _cp_failed_cids:
-                _cp_tags_for_sync, _cp_concept_map = self._exclude_failed_concept_tags(
-                    tags, _cp_concept_map, _cp_failed_cids,
+        if not _repaired_from_record:
+            if isinstance(tags, (list, tuple)):
+                if _pre_resolved_tags is not None:
+                    _cp_concept_map, _cp_skos_events = _pre_resolved_tags
+                else:
+                    _cp_concept_map, _cp_skos_events = self._resolve_tags_for_sync(proj, tags)
+                # #15782 + #13829: journal SKOS events before PointAdded, deferring graph fold
+                # until after _cache_denial checks below so cache-denied writes mutate zero graph state.
+                _cp_committed_skos, _cp_failed_cids = self._commit_skos_tag_events(
+                    proj, _cp_skos_events, fold_in_graph=False,
                 )
-        _record_committed = self._emit_event(
-            "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
-            point=_intended, write_sink=(_ws := []),
-            _skos_inferred=_inferred_type_axes(props, _intended))
-        if _record_committed is False:
-            from .live_write import raise_write_not_landed
-            raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
+                if _cp_failed_cids:
+                    _cp_tags_for_sync, _cp_concept_map = self._exclude_failed_concept_tags(
+                        tags, _cp_concept_map, _cp_failed_cids,
+                    )
+            _record_committed = self._emit_event(
+                "PointAdded", {"id": pid, "kind": kind, "content_hash": ch},
+                point=_intended, write_sink=(_ws := []),
+                _skos_inferred=_inferred_type_axes(props, _intended))
+            if _record_committed is False:
+                from .live_write import raise_write_not_landed
+                raise_write_not_landed(pid, getattr(proj, "graph_name", None), _ws)
+            if _record_committed is True:
+                _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                if _pt_report is not None and pid:
+                    _pt_report(pid)
+        else:
+            _record_committed = True
         # #7951 §17.1: the cache write runs inside the live-write scope — the
         # door declares itself to the guard, and every statement below runs
         # strictly AFTER the append above. Since #9124 the declaration is
@@ -25899,6 +26094,22 @@ class TortoiseSDK:
                 "The journal and the record hold the write; the point is served "
                 "from the record until a replay folds it.",
                 pid, getattr(_cache_denial, "detail", _cache_denial))
+            if not _repaired_from_record:
+                _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                if _pt_report is not None and pid:
+                    _pt_report(pid)
+        elif _repaired_from_record:
+            _existing_g = proj.g.query(
+                "MATCH (n:Point {id: $id}) RETURN n.id LIMIT 1",
+                params={"id": pid},
+            ).result_set
+            if not _existing_g:
+                from .projection import _replay_write_scope
+
+                _repair_pt = dict(_repaired_snapshot or {})
+                _repair_pt.setdefault("id", pid)
+                with _replay_write_scope():
+                    proj.apply({"type": "PointAdded", "point": _repair_pt})
         else:
             if (isinstance(props.get("kindConceptId") or _pt_kcid, str)
                     or props.get("extractedFrom")):
@@ -25913,6 +26124,9 @@ class TortoiseSDK:
                     ),
                     what="create_point CREATE(:Point)",
                 )
+                _pt_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                if _pt_report is not None and pid:
+                    _pt_report(pid)
                 _eff_pt_kcid = props.get("kindConceptId") or _pt_kcid
                 if isinstance(_eff_pt_kcid, str) and _eff_pt_kcid.strip():
                     if props.get("kindConceptId"):
@@ -26061,8 +26275,11 @@ class TortoiseSDK:
         # `search_keys` alias, which only ever reaches the CACHE (#8933): a
         # replay re-derives it from `content`, and the cache row this arm would
         # have read does not exist to hold it either.
-        _snapshot = (dict(_intended) if _cache_denial is not None
-                     else self._get_point(pid))
+        _snapshot = (
+            dict(_repaired_snapshot) if (_cache_denial is not None and _repaired_from_record and _repaired_snapshot is not None)
+            else dict(_intended) if _cache_denial is not None
+            else self._get_point(pid)
+        )
         if not _snapshot:
             from .exceptions import WriteNotLandedError
             raise WriteNotLandedError(pid, getattr(proj, "graph_name", None),
@@ -26117,7 +26334,7 @@ class TortoiseSDK:
         # was unavailable). Done AFTER the journaled snapshot is built, so the
         # note is transient exactly like the other three.
         if _source_change_notices or _provenance_notes or _layer_advice \
-                or _dedup_advisory:
+                or _dedup_advisory or _repaired_from_record:
             # #5516 / #8171 / #9964: all three are TRANSIENT — they ride the
             # write result the writer sees, on a COPY, so the journaled snapshot
             # above and every later `get_point` stay free of them. A write that
@@ -26126,6 +26343,8 @@ class TortoiseSDK:
                 _provenance_notes, _layer_advice, _dedup_advisory))
             if _source_change_notices:
                 _extra["source_change_notices"] = _source_change_notices
+            if _repaired_from_record:
+                _extra["folded_into"] = pid
             return _with_end_receipt({**_snapshot, **_extra}, _end_receipt)
         return _with_end_receipt(_snapshot, _end_receipt)
     # ── Resolution helper (Issue #52) ──
@@ -27919,7 +28138,19 @@ class TortoiseSDK:
         from tortoise.projection import fold, split
 
         log = _InMemoryEventLog()
-        api = EventAPI(log, initiated_by="extractor", agent_id=extractor.version,
+
+        api_type = EventAPI
+        if _ep.get_ep_write_hook() is not None:
+            class CaptureEventAPI(EventAPI):
+                def add_point(self, content, provenance, **fields):
+                    target = _ep.check_ep_write(content)
+                    pid = super().add_point(content, provenance, **fields)
+                    _ep.notify_ep_write("item_written", item_id=pid, content=content,
+                                        target_scope_id=target)
+                    return pid
+
+            api_type = CaptureEventAPI
+        api = api_type(log, initiated_by="extractor", agent_id=extractor.version,
                        projection=self._get_proj())
         source_id = f"session:{session_id}"
         # P1 #1529 (D4): no extraction-stage exception escapes the seam — a
@@ -27930,6 +28161,8 @@ class TortoiseSDK:
         errors: list[str] = []
         try:
             extractor.run(transcript, source_id, api)
+        except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError):
+            raise
         except Exception as e:
             errors.append(f"{type(e).__name__}: {e}")
 
@@ -28614,6 +28847,34 @@ class TortoiseSDK:
                 "relation_grounding": out.get("relation_grounding") or {},
             }
         payload = out.get("payload") or {}
+        # Check the complete extraction before writing any of its entities
+        # or points. A model can produce sensitive text absent from the input.
+        proposed_points = payload.get("points") or []
+        point_scopes = None
+        if _ep.get_ep_write_hook() is not None:
+            import json as _json
+
+            _non_point = {
+                k: v for k, v in payload.items()
+                if k != "points" and v is not None and v != "" and v != [] and v != {}
+            }
+            if _non_point:
+                _ep.check_ep_write(
+                    _json.dumps(_non_point, ensure_ascii=False, sort_keys=True, default=str)
+                )
+            _base_claim_keys = {"id", "content", "pointKind", "kind", "status"}
+            point_scopes = []
+            for pt in proposed_points:
+                _pt_content = str(pt.get("content", "")).strip()
+                _pt_extra = {
+                    k: v for k, v in pt.items()
+                    if k not in _base_claim_keys and v is not None and v != "" and v != [] and v != {}
+                }
+                _pt_text = (
+                    f"{_pt_content}\n{_json.dumps(_pt_extra, ensure_ascii=False, sort_keys=True, default=str)}"
+                    if _pt_extra else _pt_content
+                )
+                point_scopes.append(_ep.check_ep_write(_pt_text))
         # #5516: the write-time source-change notices produced by THIS capture's
         # point writes. Aggregated here (a dict key, not a warning string) so the
         # capture RECEIPT carries the structured notice — otherwise the notice
@@ -28944,7 +29205,7 @@ class TortoiseSDK:
         #: point, created or resolved: a dedup hit writes nothing but must not
         #: report differently from the create that preceded it.
         money_drops: dict[str, int] = {}
-        for pt in payload.get("points", []) or []:
+        for point_index, pt in enumerate(proposed_points):
             pid = str(pt.get("id", "")).strip()
             content = str(pt.get("content", "")).strip()
             if not pid or not content:
@@ -29131,27 +29392,40 @@ class TortoiseSDK:
                             f"for '{content[:60]}' (§4.7: an absent start is "
                             "reported, never invented)")
 
-                    _created = self._create_point(
-                        kind, content,
-                        id=pid, dedup=True, session_id=point_session_id,
-                        is_episodic=False, status="draft",
-                        # #1350/#16034: link the extracted point to its real
-                        # source — the original document URL in document mode,
-                        # the session Source otherwise.
-                        extractedFrom=source_key,
-                        # #2813: persist the whitelisted passthrough fields on
-                        # the node (the `_CAPTURE_PASSTHROUGH_PROPS` E3 fields
-                        # quote/when/search_keys/source_turn_id plus the E4
-                        # span_start/span_end) — exactly the fields the response
-                        # read-back advertises — plus #3945's `validFrom` when
-                        # `when` supplied it. `validFrom` is deliberately NOT in
-                        # that whitelist, so the response never advertises it.
-                        **create_props,
-                    )
+                    with _ep.bind_ep_point_writer(
+                        content,
+                        point_scopes[point_index] if point_scopes is not None else None,
+                        active=point_scopes is not None,
+                    ) as _report_extracted_point:
+                        _created = self._create_point(
+                            kind, content,
+                            id=pid, dedup=True, session_id=point_session_id,
+                            is_episodic=False, status="draft",
+                            # #1350/#16034: link the extracted point to its real
+                            # source — the original document URL in document mode,
+                            # the session Source otherwise.
+                            extractedFrom=source_key,
+                            # #2813: persist the whitelisted passthrough fields on
+                            # the node (the `_CAPTURE_PASSTHROUGH_PROPS` E3 fields
+                            # quote/when/search_keys/source_turn_id plus the E4
+                            # span_start/span_end) — exactly the fields the response
+                            # read-back advertises — plus #3945's `validFrom` when
+                            # `when` supplied it. `validFrom` is deliberately NOT in
+                            # that whitelist, so the response never advertises it.
+                            **create_props,
+                        )
                     # #5516: a fresh create may have found the session Source
                     # changed since it was last read — carry its notice to the
                     # capture receipt. A dedup hit (the other branch) writes no
                     # edge, so it contributes nothing.
+                    # A concurrent write can win between the lookup and the
+                    # locked create. Respect the writer's actual resolution.
+                    if _created.get("folded_into"):
+                        resolved = _created["id"]
+                        created_here = False
+                        dedup = DEDUP_CONTENT_HASH_HIT
+                    elif point_scopes is not None:
+                        _report_extracted_point(_created["id"])
                     source_change_notices.extend(
                         _created.get("source_change_notices") or [])
                 pid = resolved
@@ -46719,6 +46993,34 @@ class TortoiseSDK:
             from .exceptions import BundleValidationError
             raise BundleValidationError(violations)
 
+        # Preflight every point before even a Source can be committed. Report
+        # each successful write below since a later item can still fail.
+        point_scopes = None
+        if _ep.get_ep_write_hook() is not None:
+            import json as _json
+
+            non_point = {
+                k: v for k, v in bundle.items()
+                if k != "points" and v is not None and v != "" and v != [] and v != {}
+            }
+            if non_point or not (bundle.get("points") or []):
+                _ep.check_ep_write(
+                    _json.dumps(non_point, ensure_ascii=False, sort_keys=True, default=str)
+                    if non_point else ""
+                )
+            _base_pt_keys = {"content", "kind", "pointKind", "ref", "status", "dedup"}
+            point_scopes = []
+            for pt in bundle.get("points") or []:
+                extra_pt = {
+                    k: v for k, v in pt.items()
+                    if k not in _base_pt_keys and v is not None and v != "" and v != [] and v != {}
+                }
+                pt_text = (
+                    f"{pt['content']}\n{_json.dumps(extra_pt, ensure_ascii=False, sort_keys=True, default=str)}"
+                    if extra_pt else pt["content"]
+                )
+                point_scopes.append(_ep.check_ep_write(pt_text))
+
         proj = self._get_proj()
         # §4.2 (A4): deterministic content-derived batch_id over the canonical
         # serialization of the RESOLVED bundle (refs expanded, NFC-normalized,
@@ -47002,8 +47304,34 @@ class TortoiseSDK:
             # (docs/INGEST_CONTRACT.md — empty for a bare statement point),
             # so forcing the draft in place would report a status the caller
             # never passed.
-            point = self._create_point(kind, content, dedup=True, **write_item)
+            _bundle_reported: set[str] = set()
+            _bundle_target = point_scopes[i] if point_scopes is not None else None
+
+            def _report_bundle_point(
+                written_id: str,
+                *,
+                _seen: set[str] = _bundle_reported,
+                _text: str = content,
+                _scope: str | None = _bundle_target,
+            ) -> None:
+                if written_id in _seen:
+                    return
+                _seen.add(written_id)
+                _ep.notify_ep_write("item_written", item_id=written_id, content=_text,
+                                    target_scope_id=_scope)
+
+            _btok = (
+                _ep._QUESTION_EVIDENCE_WRITER.set(_report_bundle_point)
+                if point_scopes is not None else None
+            )
+            try:
+                point = self._create_point(kind, content, dedup=True, **write_item)
+            finally:
+                if _btok is not None:
+                    _ep._QUESTION_EVIDENCE_WRITER.reset(_btok)
             pid = point["id"]
+            if point_scopes is not None and not existed and not point.get("folded_into"):
+                _report_bundle_point(pid)
             if ref:
                 _register_ref(ref, pid, "points")
             ids["points"].append(pid)
@@ -47016,14 +47344,15 @@ class TortoiseSDK:
             # vs no-op (a point already stamped with a DIFFERENT batch_id keeps
             # it — dedup never rewrites provenance).
             self._stamp_batch_id(pid, batch_id, content_hash=_content_hash(content))
-            if existed:
+            _was_deduped = bool(existed or point.get("folded_into"))
+            if _was_deduped:
                 deduped["points"] += 1
             else:
                 created["points"] += 1
             if results is not None:
                 results.append({"section": "points", "index": i, "ref": ref,
                                 "item": item, "result": point,
-                                "deduped": bool(existed)})
+                                "deduped": _was_deduped})
 
         # ── 3. Entities (subject/object resolve-or-mint on the name;
         # event/document append) ─
@@ -49697,12 +50026,23 @@ class TortoiseSDK:
                     "a statement string to mint")
 
         # 1. The OPTION entities.
+        _question_report = _ep._QUESTION_EVIDENCE_WRITER.get()
         _created_opt_label: str | None = None
         if option_entities is None:
             option_ids = []
             for label in labels:
-                node = self._create_object(
-                    label, objectKind=DEFAULT_OPTION_KIND, status="draft")
+                opt_res = self.create_entity(
+                    "object", label, objectKind=DEFAULT_OPTION_KIND, status="draft",
+                )
+                node = self._flat_entity_result(opt_res)
+                _opt_outcome = (opt_res.get("identity") or {}).get("outcome")
+                if (
+                    _question_report is not None
+                    and not opt_res.get("folded_into")
+                    and not node.get("folded_into")
+                    and _opt_outcome != "resolved"
+                ):
+                    _question_report(node["id"])
                 option_ids.append(node["id"])
             _created_opt_label = "Object"
         chosen_id = option_ids[choice] if choice is not None else None
@@ -49720,6 +50060,8 @@ class TortoiseSDK:
             status="live",
         )
         decision_id = decision.get("eventId") or decision["id"]
+        if _question_report is not None:
+            _question_report(decision_id)
 
         # 3. The MENU — one participation edge per option.
         for oid in option_ids:
@@ -49791,6 +50133,9 @@ class TortoiseSDK:
             ev_text = (payload if isinstance(payload, str)
                        else str(payload.get("text")))
             ev_point = self._create_point("statement", ev_text)
+            report = _ep._QUESTION_EVIDENCE_WRITER.get()
+            if report is not None and not ev_point.get("folded_into"):
+                report(ev_point["id"])
             evidence_ids.append(ev_point["id"])
             self._create_operator(mechanism, ev_point["id"], [target_id])
         criteria_targets = (
@@ -50114,6 +50459,9 @@ class TortoiseSDK:
             eventStatus="indexed",
         )
         event_id = event["eventId"]
+        _approval_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+        if _approval_report is not None:
+            _approval_report(event_id)
         # Wire provenance: approver performs; uses artifact; aboutPoint each claim.
         if _cache_denial is not None:
             _prov_edges: list[tuple[str, str, str, str, str]] = [
@@ -58683,13 +59031,39 @@ class TortoiseSDK:
 
         duplicates += len(to_check) - len(to_file)
 
-        for item, ch in to_file:
-            p = self._create_point(
-                "checkpoint-item", item["content"],
-                wing=item.get("wing", ""),
-                room=item.get("room", ""),
-                content_hash=ch,
-            )
+        # The checkpoint receipt has counts only. Report each actual ID here.
+        if _ep.get_ep_write_hook() is not None:
+            import json as _json
+
+            targets = []
+            for item, _ in to_file:
+                extra = {
+                    k: v for k, v in item.items()
+                    if k != "content" and v is not None and v != "" and v != [] and v != {}
+                }
+                if agent_name and agent_name != "checkpoint":
+                    extra["agent_name"] = agent_name
+                check_text = (
+                    f"{item['content']}\n{_json.dumps(extra, ensure_ascii=False, sort_keys=True, default=str)}"
+                    if extra else item["content"]
+                )
+                targets.append(_ep.check_ep_write(check_text))
+        else:
+            targets = None
+        for i, (item, ch) in enumerate(to_file):
+            with _ep.bind_ep_point_writer(
+                item["content"],
+                targets[i] if targets is not None else None,
+                active=targets is not None,
+            ) as _report_cp:
+                p = self._create_point(
+                    "checkpoint-item", item["content"],
+                    wing=item.get("wing", ""),
+                    room=item.get("room", ""),
+                    content_hash=ch,
+                )
+            if targets is not None and not p.get("folded_into"):
+                _report_cp(p["id"])
             # GAP-07 (partially closed by #432 _emit_event — graph mutations
             # now emit :GraphEvent; this EventRecorded path is session-capture
             # provenance and stays separate).
@@ -71546,7 +71920,8 @@ class TortoiseSDK:
                        _defer_cache_apply: bool = False,
                        _release_entity_lock=None,
                        _provenance_source_url: str | None = None,
-                       _provenance_source_kind: str | None = None) -> dict | tuple[dict, object]:
+                       _provenance_source_kind: str | None = None,
+                       _notify_ep_committed: bool = False) -> dict | tuple[dict, object]:
         """Generic entity creation. Applies to graph via projection
         (FalkorDB); SDK-created Events additionally journal EventRecorded
         via ``_emit_event`` (#2061); SDK-created Objects journal
@@ -72013,6 +72388,10 @@ class TortoiseSDK:
                         operation=f"create_{label.lower()}")
                 if _ce_committed is not True:
                     _raise_cache_fold_quota_exceeded(_ce_cache_denial)
+                if _notify_ep_committed:
+                    _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                    if _entity_report is not None and id_val:
+                        _entity_report(id_val)
                 if (event_type != "SourceCreated"
                         and "tags" in props
                         and isinstance(_ce_tags_for_sync, (list, tuple))):
@@ -72096,11 +72475,19 @@ class TortoiseSDK:
                         emitted=_sd_ok,
                     )
                     _strict_pre_emitted = True
+                    if _notify_ep_committed:
+                        _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                        if _entity_report is not None and id_val:
+                            _entity_report(id_val)
 
             def _apply_entity_to_cache() -> dict | tuple[dict, object]:
                 with self._record_tenant_scope(), _live_write_scope("create_entity"):
                     apply_result = proj.apply(
                         {**event, "_skos_inferred": inferred} if inferred else event)
+                if _notify_ep_committed:
+                    _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                    if _entity_report is not None and id_val:
+                        _entity_report(id_val)
                 # #16804: the graph fold has made the holder visible — release
                 # the per-(label,name) create lock BEFORE the slow journal /
                 # Postgres-record write below, so a capture worker parked in
@@ -77649,7 +78036,8 @@ class TortoiseSDK:
                         _entity_door_props(
                             "subjectKind", name, _with_folded_entity_name(name, props)),
                         "SubjectAdded", is_episodic=is_episodic,
-                        _release_entity_lock=_subject_lock.release)
+                        _release_entity_lock=_subject_lock.release,
+                        _notify_ep_committed=_subject_created)
                 finally:
                     _subject_lock.release()
             if _role_holder is not None:
@@ -77806,7 +78194,8 @@ class TortoiseSDK:
                             "objectKind", name, _with_folded_entity_name(name, props)),
                         "ObjectRegistered", is_episodic=is_episodic,
                         _status_lands=_status_lands,
-                        _release_entity_lock=_obj_lock.release)
+                        _release_entity_lock=_obj_lock.release,
+                        _notify_ep_committed=_obj_created)
                 finally:
                     _obj_lock.release()
         elif t == "event":
@@ -78111,7 +78500,11 @@ class TortoiseSDK:
                     _defer_cache_apply=True,
                     _provenance_source_url=_provenance_source_url,
                     _provenance_source_kind=_provenance_source_kind,
+                    _notify_ep_committed=True,
                 )
+                _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                if _entity_report is not None and eid:
+                    _entity_report(eid)
                 for _rel_or_link, _val in _about_writes:
                     if not isinstance(_rel_or_link, dict) and isinstance(_val, str):
                         _tlabel = _REL_LABELS.get(_rel_or_link)
@@ -78169,7 +78562,11 @@ class TortoiseSDK:
                     is_episodic=is_episodic,
                     _journal_extra={"aboutLinks": about_links} if about_links else None,
                     _provenance_source_url=_provenance_source_url,
-                    _provenance_source_kind=_provenance_source_kind)
+                    _provenance_source_kind=_provenance_source_kind,
+                    _notify_ep_committed=True)
+                _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                if _entity_report is not None and eid:
+                    _entity_report(eid)
                 # The writes use the SAME resolution the record was built from: an
                 # id-resolved link re-enters `_wire_about_value` (unchanged), and a
                 # name-path link is written from its pinned link + the internal id
@@ -78225,7 +78622,8 @@ class TortoiseSDK:
             did = self._ulid()
             node = self._create_entity("Document", did, {
                 "title": name, "documentKind": documentKind, **props},
-                "DocumentCreated", is_episodic=is_episodic)
+                "DocumentCreated", is_episodic=is_episodic,
+                _notify_ep_committed=True)
         elif t == "point" or t == "diary":
             # ONE branch, not two: the arms differ in NOTHING here — the door's own
             # `dedup` semantics are replayed inside `_absorbed_point_write` from the
@@ -78277,6 +78675,11 @@ class TortoiseSDK:
         # did. It is recorded on #8171 rather than claimed fixed here — this
         # comment must NOT read as a replay-safety guarantee for the document
         # edge, because there is none yet.
+        _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+        if _entity_report is not None and (_identity or {}).get("outcome") != "resolved":
+            _created_eid = node.get("id") or node.get("eventId")
+            if isinstance(_created_eid, str) and _created_eid:
+                _entity_report(_created_eid)
         _prov_ref = props.get("extractedFrom")
         _prov_label = self._ENTITY_SOURCE_LABELS.get(t)
         if _prov_ref and _prov_label and _scope_denial is None:
@@ -79331,6 +79734,9 @@ class TortoiseSDK:
                           "dedup was not requested on this write"),
             }
         _point_identity["id"] = _point_identity.get("id") or point.get("id")
+        _point_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+        if _point_report is not None and not point.get("folded_into") and point.get("id"):
+            _point_report(point["id"])
         return self._absorbed_point_result(
             point, name, guard, identity=_point_identity,
             provenance=self._wire_inline_source(
@@ -82050,7 +82456,13 @@ class TortoiseSDK:
 
         with _cache_fold_denial_scope() as _doc_denial:
             did = self._ulid()
-            result = self._create_entity("Document", did, {"title": title, "documentKind": documentKind, **props}, "DocumentCreated")
+            result = self._create_entity(
+                "Document", did, {"title": title, "documentKind": documentKind, **props},
+                "DocumentCreated", _notify_ep_committed=True,
+            )
+            _doc_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+            if _doc_report is not None and did:
+                _doc_report(did)
             # #394: provenance parity with create_point — link the document Source
             # → Source via extractedFrom (Ontology v3.3) when the caller passes a
             # source ref. D10: the entity label is Source (a document is a :Source).
@@ -85612,6 +86024,31 @@ class TortoiseSDK:
                 "by section and ingest each part"
             )
 
+        # All document carriers converge here, including fetched URLs and
+        # decoded files. Check the readable text and persisted metadata before
+        # registering a Source.
+        if _ep.get_ep_write_hook() is not None:
+            import json as _json
+
+            _doc_meta = {
+                k: v for k, v in (
+                    ("title", title),
+                    ("source_url", source_url),
+                    ("doc_id", doc_id),
+                    ("source_kind", source_kind if source_kind != "document" else None),
+                    ("document_kind", document_kind),
+                    ("date", date),
+                    ("domain", domain),
+                    ("topics", topics),
+                    ("summary", summary),
+                )
+                if v is not None and v != "" and v != []
+            }
+            _doc_check = (
+                f"{text}\n{_json.dumps(_doc_meta, ensure_ascii=False, sort_keys=True, default=str)}"
+                if _doc_meta else text
+            )
+            _ep.check_ep_write(_doc_check)
         scrubbed_text, text_redactions = redact_secrets(text)
         redaction_count = sum(text_redactions.values())
 
