@@ -53887,6 +53887,10 @@ class TortoiseSDK:
                 "     OR n.ep_alpha IS NULL OR n.ep_beta IS NULL "
                 "     OR (n.baseline_source = 'inherited-from-source' "
                 "         AND n.inherited_at IS NULL)) "
+                # ⛔ `WITH n` IS LOAD-BEARING (#6976): on the canonical 6.0.1
+                # engine the following relationship MATCH drops the id
+                # predicate, so this probe would return OTHER points.
+                "WITH n "
                 "MATCH (n)-[:extractedFrom]->(:Source) "
                 "RETURN DISTINCT n.id",
                 params={"ids": interior},
