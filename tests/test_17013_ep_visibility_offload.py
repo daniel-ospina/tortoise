@@ -16,10 +16,14 @@ from tortoise.ep_visibility import (
     _rebind_authenticated_ep_visibility,
     _request_ep_visibility_frame,
     _switch_graph_ep_visibility,
+    bind_request_ep_visibility,
     current_ep_visibility_scope,
     ep_visibility_scope,
     get_ep_visibility_resolver,
+    get_ep_write_hook,
+    is_id_visible,
     set_ep_visibility_resolver,
+    set_ep_write_hook,
 )
 
 
@@ -546,6 +550,229 @@ async def test_pre_resolved_bindings_preserve_16596_invariants():
                 {"surface": "http", "authenticated": True, "org_id": "org_boom"}
             ) == frozenset()
             assert current_ep_visibility_scope() == frozenset()
+
+        # Explicit inner ep_visibility_scope entered before authentication MUST
+        # survive even when pre-auth fail-closed frozenset() collapses current
+        # to frozenset() and post-auth resolves to None or a wider set.
+        with _request_ep_visibility_frame(pre_ctx):
+            assert current_ep_visibility_scope() == frozenset()
+            with ep_visibility_scope({"only_a"}):
+                assert current_ep_visibility_scope() == frozenset()
+                bound_nonempty = _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_ok"}
+                )
+                assert bound_nonempty == frozenset({"only_a"})
+                assert current_ep_visibility_scope() == frozenset({"only_a"})
+                assert is_id_visible("only_a", current_ep_visibility_scope()) is True
+                assert is_id_visible("outside", current_ep_visibility_scope()) is False
+        with _request_ep_visibility_frame(pre_ctx), ep_visibility_scope({"only_a"}):
+            bound_wider = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                pre_resolved=frozenset({"only_a", "outside"}),
+            )
+            assert bound_wider == frozenset({"only_a"})
+        with _request_ep_visibility_frame(pre_ctx), ep_visibility_scope(frozenset()):
+            bound_empty = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_ok"}
+            )
+            assert bound_empty == frozenset()
+            assert is_id_visible("only_a", current_ep_visibility_scope()) is False
+        with (
+            _request_ep_visibility_frame(pre_ctx),
+            ep_visibility_scope({"a", "b"}),
+            ep_visibility_scope({"b", "c"}),
+        ):
+            bound_nested = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_ok"}
+            )
+            assert bound_nested == frozenset({"b"})
+
+        # Nested unrestricted bind_request_ep_visibility and ep_visibility_scope(None)
+        # must NOT promote ambient restrictions into an explicit ceiling, and exiting
+        # them after authentication must retain the authenticated grant (constrained
+        # by any remaining explicit ceiling) rather than restoring pre-auth empty.
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()):
+            with bind_request_ep_visibility(
+                {"surface": "http"}, pre_resolved=None
+            ):
+                bound_after_unrestricted = _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                    pre_resolved=frozenset({"a"}),
+                )
+                assert bound_after_unrestricted == frozenset({"a"})
+            assert current_ep_visibility_scope() == frozenset({"a"})
+            assert (
+                _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                    pre_resolved=frozenset({"a"}),
+                )
+                == frozenset({"a"})
+            )
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()):
+            with ep_visibility_scope(None):
+                assert (
+                    _rebind_authenticated_ep_visibility(
+                        {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                        pre_resolved=frozenset({"a"}),
+                    )
+                    == frozenset({"a"})
+                )
+            assert current_ep_visibility_scope() == frozenset({"a"})
+        with (
+            _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()),
+            ep_visibility_scope({"a", "b"}),
+        ):
+            with ep_visibility_scope({"a"}):
+                assert (
+                    _rebind_authenticated_ep_visibility(
+                        {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                        pre_resolved=frozenset({"a", "b", "c"}),
+                    )
+                    == frozenset({"a"})
+                )
+            # Exiting inner {"a"} restores auth {"a", "b", "c"} clipped by outer {"a", "b"}
+            assert current_ep_visibility_scope() == frozenset({"a", "b"})
+        with _request_ep_visibility_frame(
+            {**pre_ctx, "surface": "mcp_http", "authenticated": True},
+            pre_resolved=frozenset({"a"}),
+        ), bind_request_ep_visibility(
+            {"surface": "mcp_http"}, pre_resolved=None
+        ), _switch_graph_ep_visibility(
+            {"graph_id": "graph_b", "graph_namespace": "ns_b"},
+            pre_resolved=frozenset({"b"}),
+        ) as switched_b:
+            assert switched_b == frozenset({"b"})
+
+        # Exiting ep_visibility_scope(None) after authentication narrowed the
+        # active frame must NEVER restore unrestricted pre-auth visibility.
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=None):
+            with ep_visibility_scope(None):
+                bound_closed = _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_closed"},
+                    pre_resolved=frozenset(),
+                )
+                assert bound_closed == frozenset()
+            assert current_ep_visibility_scope() == frozenset()
+            assert is_id_visible("secret", current_ep_visibility_scope()) is False
+
+        # Temporary nested scopes entered under pre-auth None must NOT
+        # permanently shrink the authenticated grant after both scopes exit.
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=None):
+            with ep_visibility_scope({"a", "b"}):
+                with ep_visibility_scope({"a"}):
+                    assert (
+                        _rebind_authenticated_ep_visibility(
+                            {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                            pre_resolved=frozenset({"a", "b"}),
+                        )
+                        == frozenset({"a"})
+                    )
+                assert current_ep_visibility_scope() == frozenset({"a", "b"})
+            assert current_ep_visibility_scope() == frozenset({"a", "b"})
+            assert (
+                _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                    pre_resolved=frozenset({"a", "b"}),
+                )
+                == frozenset({"a", "b"})
+            )
+
+        # Pre-auth {a}, explicit inner scope {b}, auth grant {b}:
+        # resolver and rebind must agree ({b}), and a subsequent no-op
+        # ep_visibility_scope(None) must keep visibility unchanged ({b}).
+        with (
+            _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset({"a"})),
+            ep_visibility_scope({"b"}),
+        ):
+            assert current_ep_visibility_scope() == frozenset()
+            bound_disjoint = _rebind_authenticated_ep_visibility(
+                {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                pre_resolved=frozenset({"b"}),
+            )
+            assert bound_disjoint == frozenset({"b"})
+            assert current_ep_visibility_scope() == frozenset({"b"})
+            with ep_visibility_scope(None):
+                assert current_ep_visibility_scope() == frozenset({"b"})
+            assert current_ep_visibility_scope() == frozenset({"b"})
+
+        # Write-hook-only mode (no visibility resolver) with a pre-resolved
+        # empty request frame must NOT lose the restriction on scope exit.
+        prev_hook = get_ep_write_hook()
+        set_ep_visibility_resolver(None)
+        set_ep_write_hook(lambda _ctx: {"action": "allow"})
+        try:
+            with _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()):
+                with ep_visibility_scope(None):
+                    assert (
+                        _rebind_authenticated_ep_visibility(
+                            {"surface": "http", "authenticated": True, "org_id": "org_ok"}
+                        )
+                        == frozenset()
+                    )
+                assert current_ep_visibility_scope() == frozenset()
+                assert is_id_visible("secret", current_ep_visibility_scope()) is False
+        finally:
+            set_ep_write_hook(prev_hook)
+            set_ep_visibility_resolver(_resolver)
+        assert current_ep_visibility_scope() is None
+    finally:
+        set_ep_visibility_resolver(prev)
+
+
+@pytest.mark.asyncio
+async def test_ep_visibility_middleware_preserves_inner_scopes_on_unfiltered_auth():
+    """End-to-end EPVisibilityMiddleware check for pre-auth frozenset() -> auth None."""
+    prev = get_ep_visibility_resolver()
+
+    def _resolver(ctx):
+        if not ctx.get("authenticated"):
+            return frozenset()
+        return None
+
+    set_ep_visibility_resolver(_resolver)
+    observed: dict[str, tuple[frozenset[str] | None, bool, bool]] = {}
+
+    async def inner_app(scope, _receive, send):
+        path = scope["path"]
+        auth_ctx = {"surface": "http", "authenticated": True, "org_id": "org_ok"}
+        if path == "/unfiltered":
+            _rebind_authenticated_ep_visibility(auth_ctx)
+            cur = current_ep_visibility_scope()
+            observed[path] = (
+                cur,
+                is_id_visible("only_a", cur),
+                is_id_visible("outside", cur),
+            )
+        elif path == "/inner-nonempty":
+            with ep_visibility_scope({"only_a"}):
+                _rebind_authenticated_ep_visibility(auth_ctx)
+                cur = current_ep_visibility_scope()
+                observed[path] = (
+                    cur,
+                    is_id_visible("only_a", cur),
+                    is_id_visible("outside", cur),
+                )
+        elif path == "/inner-empty":
+            with ep_visibility_scope(frozenset()):
+                _rebind_authenticated_ep_visibility(auth_ctx)
+                cur = current_ep_visibility_scope()
+                observed[path] = (
+                    cur,
+                    is_id_visible("only_a", cur),
+                    is_id_visible("outside", cur),
+                )
+        resp = JSONResponse({"ok": True})
+        await resp(scope, _receive, send)
+
+    try:
+        mw = hosted_api.EPVisibilityMiddleware(inner_app)
+        await _asgi_call(mw, _http_scope("/unfiltered"))
+        await _asgi_call(mw, _http_scope("/inner-nonempty"))
+        await _asgi_call(mw, _http_scope("/inner-empty"))
+
+        assert observed["/unfiltered"] == (None, True, True)
+        assert observed["/inner-nonempty"] == (frozenset({"only_a"}), True, False)
+        assert observed["/inner-empty"] == (frozenset(), False, False)
         assert current_ep_visibility_scope() is None
     finally:
         set_ep_visibility_resolver(prev)
