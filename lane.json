@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/p0-impl-13722-sessions-wait.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/13722-sessions-wait-and-record-tail"
+    },
+    {
+      "kind": "sha",
+      "value": "f381d80ed5a2ff0553745fe9128702c0752600af"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/p0-impl-13722-sessions-wait"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 682,
+  "ended_at": 1798000687,
+  "exit_code": 0,
+  "heartbeat_at": 1798000687,
+  "host": "pi-cell-5",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-5.kbg-p0-impl-13722-sessions-wait-1798000005-p1420331-ad1b89d5",
+  "lease_until": 1798004887,
+  "pid": 1420331,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798000005,
+  "state": "DONE",
+  "tag": "p0-impl-13722-sessions-wait",
+  "worktree": "/home/cmux/tortoise/.worktrees/p0-impl-13722-sessions-wait"
+}
