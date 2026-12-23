@@ -6139,12 +6139,16 @@ is R2 (`supabase-deploy.yml`, `workflow_dispatch` only); the two
 schema↔producer disagreements are R4 — #9264's is **fixed in the tree**
 (`20261022000001`, live on the project once R2 applies it) and the one remaining
 tolerance is `point.search_keys` — and **the record's own backup is
-`record-backup`** (R9, §3.5): it reads this **same** `TORTOISE_RECORD_DSN` but
-**refuses a pooler host** (`record_backup.require_direct_dsn`, exit 2), because a
-dump/restore session loses its session state through a transaction pooler and the
-artifact can come out silently short — so invoke it with
-`--record-dsn <direct DSN>` (`db.<project-ref>.supabase.co:5432`), never the
-pooler value §"The value" prescribes for the app.
+`record-backup`** (R9, §3.5): it does **not** use the app-role
+`TORTOISE_RECORD_DSN` — arm `TORTOISE_RECORD_BACKUP_DSN` with a role that
+bypasses RLS (the table owner / `postgres`, or `service_role`) and a **direct**
+(non-pooler) host (`db.<project-ref>.supabase.co:5432`), never the pooler value
+§"The value" prescribes for the app. The verb refuses a pooler host
+(`record_backup.require_direct_dsn`, exit 2) — a dump/restore session loses its
+session state through a transaction pooler and the artifact can come out
+silently short — and refuses a role that cannot bypass RLS
+(`record_backup.require_bypassing_role`, exit 2), which includes the app role
+`tortoise_record_app`; see §3.5 preconditions 1-2.
 
 ### The record's connecting role (R6 decision, 2026-10-22, #9554)
 
