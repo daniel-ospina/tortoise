@@ -7,15 +7,16 @@
     uv run python tools/rewrite_object_status.py --execute --json
 
 Owner decision, on #12855 (2026-11-16): *"Rewrite the stored rows once."* That
-authorises dropping `outdated` from `assembly._RECALL_OBJECT_EXCLUDED_STATUSES`
+authorised dropping `outdated` from `assembly._RECALL_OBJECT_EXCLUDED_STATUSES`
 (the symbol, not a line number — the pointer to it had already drifted from
-`4383` to `4422` on this head, and a stale pointer is worse than none) — and the
-drop is only safe AFTER this tool has run,
-because the member is load-bearing for rows that already carry the word: the
+`4383` to `4422` on this head, and a stale pointer is worse than none) — after
+this tool measured 0 legacy rows for the target. The drop has now landed
+(`outdated` is no longer a member, and live-v4 preview measured 0 legacy
+`:Object` rows on 2026-12-23); this tool remains for any legacy graph that still
+holds the word, because the member was load-bearing for stored rows: the
 successor-existence probe treats an excluded successor as invisible
 (NAME-ONLY annotation), so removing the member flips such a row to a **verified
-successor link**. The member stays until no stored row needs it; this tool is
-what makes "no stored row needs it" true on a given graph.
+successor link**.
 
 WHY THIS IS A MIGRATION AND NOT A TIDYING
 ========================================
@@ -62,9 +63,9 @@ The absence of `--execute` is the preview; there is no `--dry-run`. Same shape a
 The preview prints the population **split by word** (`outdated` and `retracted`
 are different questions and are counted separately), the ids, and the rows this
 tool deliberately does NOT touch. A preview that reports **0 / 0** is a real
-result: it means no stored row needs the `assembly` member, and the member is
-dead weight on that graph (measured per graph — it is not a claim about any
-other). ⛔ UNLESS a marker names rows that are still not proven durable (a
+result: it means no stored row on that graph needs the rewrite (measured per
+graph — it is not a claim about any other). ⛔ UNLESS a marker names rows that
+are still not proven durable (a
 previous run may have left them LIVE-ONLY) or the read was truncated: those are
 printed, the 0/0 sentence is withheld, and the preview exits 1 — a read it could
 not complete is not a measurement. The proof is the journal's LAST status record
@@ -1380,9 +1381,8 @@ def render(rep: Report) -> str:
         if rep.total == 0 and not rep.truncated and not rep.pending:
             lines.append(
                 "  ⇒ 0 rows carry 'outdated' or 'retracted' on this graph. No rewrite "
-                "is needed, and `assembly._RECALL_OBJECT_EXCLUDED_STATUSES`'s "
-                "`outdated` member is dead weight HERE — the drop is a separate, "
-                "sequenced change (#12855 step 3).")
+                "is needed; the `outdated` member is dead weight HERE and has been "
+                "dropped from `assembly._RECALL_OBJECT_EXCLUDED_STATUSES` (#12855).")
         elif rep.pending and not blockers:
             # ⛔ NOT in `blockers`: a marker is not a refusal (`_refusal` does not
             # refuse it), so the refusal advice below would claim `--execute`

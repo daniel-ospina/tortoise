@@ -122,8 +122,7 @@ def _keep_expression(alias: str) -> str:
     parity test in ``tests/test_terminal_status_vocabulary.py`` already holds to
     ``_terminal_expression``. Passing the Object read-leg vocabulary here
     (``OBJECT_TERMINAL_STATUSES``, no ``outdated``) was WRONG and was caught in
-    review: a legacy ``status='outdated'`` Object — a shape ``assembly.py``
-    records as present in the canonical instance — was then CURRENT to this read
+    review: a legacy ``status='outdated'`` Object was then CURRENT to this read
     and ENDED to the ended read, i.e. the same record in both populations. The
     two reads are one determinant read from both sides, or they are two lists.
 

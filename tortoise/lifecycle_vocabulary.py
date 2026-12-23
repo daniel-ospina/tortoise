@@ -19,7 +19,8 @@ correct for every knowledge kind. The failure this door prevents is measured:
 reader's filter set was then the only thing standing between a junk word and a
 row that reads as CURRENT (``assembly._RECALL_OBJECT_EXCLUDED_STATUSES``
 carried ``outdated`` for exactly that reason — a read-side defence for a write
-door that did not validate).
+door that did not validate; #12855 dropped that member once this door closed
+and the stored rows were rewritten).
 
 THE FOUR OUTCOMES, IN THIS ORDER (``docs/ax/ax-principles.md`` §1–§2, §5; the
 shape is copied from ``tortoise/validity.py::read_caller_end`` /

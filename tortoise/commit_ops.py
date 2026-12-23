@@ -77,11 +77,11 @@ _logger = logging.getLogger(__name__)
 # DOOR and still false of the STORED population, which is the distinction the
 # exclusion above rests on.
 #
-# DELIBERATELY NOT the whole story: the render-time successor-existence probe
-# in assembly.py keeps its OWN wider set (``assembly._RECALL_OBJECT_EXCLUDED_STATUSES``
-# — adds ``outdated``, i.e. it treats an ``outdated``-status Object as
-# recall-excluded for the render probe, which this fold does not). Do not
-# unify the two blindly: they answer different questions.
+# The render-time successor-existence probe in assembly.py
+# (``assembly._RECALL_OBJECT_EXCLUDED_STATUSES``) dropped its former
+# ``outdated`` divergence in #12855 after the write door closed and the stored
+# rows were rewritten (live-v4 preview: 0 legacy rows), so it now aliases this
+# same canonical set.
 #
 # This is NOT ``TortoiseSDK.STATE_EXCLUDED_STATUS`` (a class attr missing
 # 'archived' and used for the POINT pool).

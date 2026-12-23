@@ -283,12 +283,13 @@ def test_a_retired_indicator_retires_the_state_derived_from_its_readings(sdk):
     ("indicator", "indicator-retired"),
     ("goal", "goal-retired"),
 ])
-def test_the_LEGACY_outdated_WORD_retires_an_input_like_the_recall_lane(sdk, retire, reason):
-    """`outdated` is the legacy supersede/invalidate WORD, and the RECALL lane
-    already treats it as stale: `assembly._RECALL_OBJECT_EXCLUDED_STATUSES` is
-    `commit_ops.OBJECT_TERMINAL_STATUSES | {"outdated"}`, frozen by
-    `tests/test_assembly_pure.py`, and this module's own ``invalidate()`` uses
-    `live.TERMINAL_EXCLUDED_STATUSES` on the claim for the same reason.
+def test_the_LEGACY_outdated_WORD_retires_an_input(sdk, retire, reason):
+    """`outdated` is the legacy supersede/invalidate WORD, and this arm keeps
+    treating it as stale even though the recall readers do not: #12855 dropped
+    `outdated` from `assembly._RECALL_OBJECT_EXCLUDED_STATUSES` (now equal to
+    `commit_ops.OBJECT_TERMINAL_STATUSES`), and this module's own ``invalidate()``
+    uses `live.TERMINAL_EXCLUDED_STATUSES` on the claim for the same staleness
+    reason.
 
     ⛔ Measured RED before this case existed: `_retirement` tested the narrower
     `commit_ops.OBJECT_TERMINAL_STATUSES`, which OMITS `outdated`, so an input
@@ -312,17 +313,17 @@ def test_the_LEGACY_outdated_WORD_retires_an_input_like_the_recall_lane(sdk, ret
          no door can produce the word.
 
     ⚠️ THE INVARIANT IS STALENESS, NOT READER UNANIMITY, and this docstring said the
-    opposite until a review falsified it against the source: the OBJECT family is
-    SPLIT about this word — the four retrieval legs and `sdk.recall_state` still
-    SERVE an `outdated` Object (`search_engine._status_vocab_for` passes
-    `OBJECT_TERMINAL_STATUSES` with `include_outdated_flag=False`; `commit_ops.py`
-    says it outright: *"'outdated' IS visible — it is not in the object vocabulary,
-    only in the POINT-terminal set"*). Retiring anyway is correct because a state
-    derived from an input carrying the legacy invalidate word is exactly the stale
-    conclusion #11926 exists to retire, and re-derivation mints a fresh claim —
-    nothing is lost. ⚠️ #11824 S0 changed the PRODUCER of that word, never this
-    reader: the split is still the read side's shape, and the population it
-    serves is now exactly the legacy rows this test writes out of band.
+    opposite until a review falsified it against the source: the OBJECT family
+    still SERVES an `outdated` Object (`search_engine._status_vocab_for` passes
+    `OBJECT_TERMINAL_STATUSES` with `include_outdated_flag=False`), and #12855
+    dropped the `assembly` recall-excluded member too, so this arm is now the
+    sole reader keeping the word terminal. Retiring anyway is correct because a
+    state derived from an input carrying the legacy invalidate word is exactly
+    the stale conclusion #11926 exists to retire, and re-derivation mints a
+    fresh claim — nothing is lost. ⚠️ #11824 S0 changed the PRODUCER of that
+    word, never this reader: the read side's shape is deliberate, and the
+    population it serves is now exactly the legacy rows this test writes out of
+    band.
     """
     i, t, g = _world(sdk, tag=f"legacy-outdated-{retire}")
     made = _judge(sdk, i, t, g)
@@ -3145,6 +3146,9 @@ def test_a_probe_that_cannot_run_is_REPORTED_on_its_goal_and_the_sweep_survives(
             if _GONE_PROBE in cypher:
                 raise RuntimeError("transient probe failure")
             return self._proj.g.query(cypher, params=params, **kwargs)
+
+        def ro_query(self, cypher, params=None, **kwargs):
+            return self._proj.g.ro_query(cypher, params=params, **kwargs)
 
     sdk.update_knowledge = recording
     sdk._get_proj = lambda: _ProbeBoom(real_get_proj())
