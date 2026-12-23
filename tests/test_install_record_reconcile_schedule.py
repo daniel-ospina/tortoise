@@ -415,6 +415,20 @@ def test_missing_required_scope_env_is_refused_before_any_write(tmp_path):
         assert not sb["launchctl_log"].exists(), f"{key}: refusal called launchctl"
         assert not (target / PLIST_NAME).exists(), f"{key}: refusal wrote a plist"
 
+    # A whitespace-only value is not a scope: the verb strips `--cache-graph`,
+    # so `' '` installs as an unstated flag and the job can only fail.
+    for key, needle in required.items():
+        if key == "RECORD_RECONCILE_RECORD_DSN":
+            continue  # the DSN probe refuses a blank value (tested elsewhere)
+        sb = _sandbox(tmp_path / f"blank-{key}")
+        sb["env"][key] = "   "
+        target = tmp_path / f"blank-{key}" / "agents"
+        res = _install(sb, target)
+        assert res.returncode == 2, (key, res.stdout, res.stderr)
+        assert needle in res.stderr, (key, res.stderr)
+        assert not sb["launchctl_log"].exists(), f"{key}: refusal called launchctl"
+        assert not (target / PLIST_NAME).exists(), f"{key}: refusal wrote a plist"
+
 
 def test_invalid_interval_and_timeout_are_refused_closed(tmp_path):
     """Non-numeric, zero and overflowing values are refused (exit 2), and an
@@ -601,6 +615,56 @@ def test_install_preflight_refuses_unrunnable_job(tmp_path):
     assert "--record-dsn must start with postgresql://" in res6.stderr, (
         res6.stdout, res6.stderr)
 
+    # A log directory that cannot be created means the job can never run
+    # (launchd opens StandardOutPath before exec; cron's shell fails the
+    # redirect) — refuse instead of installing a job that only fails.
+    for uname in ("Darwin", "Linux"):
+        sb_log = _sandbox(tmp_path / f"logdir-{uname}", uname=uname)
+        state = sb_log["home"] / ".pi" / "agent" / "state"
+        state.parent.mkdir(parents=True)
+        state.write_text("not a directory\n", encoding="utf-8")
+        target_log = tmp_path / f"logdir-{uname}" / "agents"
+        res_log = _install(sb_log, target_log)
+        assert res_log.returncode != 0, (uname, res_log.stdout, res_log.stderr)
+        assert not sb_log["launchctl_log"].exists(), uname
+        assert not (target_log / PLIST_NAME).exists(), uname
+        if uname == "Linux":
+            assert not sb_log["crontab_store"].exists(), res_log.stdout
+
+
+def test_linux_reinstall_and_uninstall_remove_a_legacy_split_entry(tmp_path):
+    """A legacy split entry (the DSN's newline pushed the verb onto the next
+    physical line) must be removed whole on re-install and on uninstall — its
+    first line carries the plaintext secret but neither marker nor verb.
+
+    Mutation: filter only marker/verb lines -> the orphan secret line survives.
+    """
+    sb = _sandbox(tmp_path, uname="Linux")
+    sb["crontab_store"].write_text(
+        "# keep me\n"
+        f"{MARKER}\n"
+        f"0 * * * * cd '{sb['repo']}' && PATH='/usr/bin:/bin' HOME='{sb['home']}' "
+        f"TORTOISE_RECORD_DSN='{DSN}\n"
+        f"' '/usr/bin/true' -m tortoise record-reconcile --db '{DB}' --org '{ORG}' "
+        f"--graph '{GRAPH}' --cache-graph '{CACHE_GRAPH}' >> '{sb['log']}' 2>&1\n",
+        encoding="utf-8",
+    )
+    res = _run(sb)
+    assert res.returncode == 0, (res.stdout, res.stderr)
+    text = sb["crontab_store"].read_text(encoding="utf-8")
+    assert text.count(MARKER) == 1, text
+    assert text.count(" -m tortoise record-reconcile ") == 1, text
+    assert text.count("TORTOISE_RECORD_DSN=") == 1, text
+    assert "# keep me" in text, text
+    assert "TORTOISE_RECORD_DSN='" + DSN + "\n" not in text, text
+
+    res_un = _run(sb, "--uninstall")
+    assert res_un.returncode == 0, (res_un.stdout, res_un.stderr)
+    text2 = sb["crontab_store"].read_text(encoding="utf-8")
+    assert DSN not in text2, text2
+    assert MARKER not in text2, text2
+    assert "record-reconcile" not in text2, text2
+    assert "# keep me" in text2, text2
 
 def test_darwin_plist_escapes_xml_in_paths_and_dsn(tmp_path):
     """``&``/``<`` in paths or the DSN must render a well-formed plist that

@@ -159,6 +159,23 @@ validate_interval() {
     _require_positive_int "$INTERVAL" "RECORD_RECONCILE_INTERVAL"
 }
 
+# A blank scope value (empty or whitespace-only) is not a scope: the verb
+# strips `--cache-graph`, so `' '` would install as an unstated flag.
+_is_blank() { [ -z "${1//[[:space:]]/}" ]; }
+
+# Drop our installed schedule from a crontab listing: the marker line, the
+# physical line after it (a legacy split value pushed the verb onto a second
+# line — that first line carries the secret but neither marker nor verb), and
+# any stray line carrying the verb.
+_filter_our_entries() {
+    awk -v m="$CRON_MARKER" '
+        index($0, m) > 0 { skip = 1; next }
+        skip { skip = 0; next }
+        index($0, "tortoise record-reconcile") > 0 { next }
+        { print }
+    '
+}
+
 # cron's minute step is only 0-59, so `*/N` with N >= 60 silently means hourly;
 # render whole-hour intervals in the hour field and warn when cron cannot
 # express the interval exactly.
@@ -307,19 +324,19 @@ require_standard_agents_dir() {
 
 # ── install preflight: never install a job that can only fail ──────────────
 install_preflight() {
-    if [ -z "$DB" ]; then
+    if _is_blank "$DB"; then
         echo "ERROR: refusing to install: RECORD_RECONCILE_DB (or --db) is required." >&2
         return 2
     fi
-    if [ -z "$ORG" ]; then
+    if _is_blank "$ORG"; then
         echo "ERROR: refusing to install: RECORD_RECONCILE_ORG (or --org) is required." >&2
         return 2
     fi
-    if [ -z "$GRAPH" ]; then
+    if _is_blank "$GRAPH"; then
         echo "ERROR: refusing to install: RECORD_RECONCILE_GRAPH (or --graph) is required." >&2
         return 2
     fi
-    if [ -z "$CACHE_GRAPH" ]; then
+    if _is_blank "$CACHE_GRAPH"; then
         echo "ERROR: refusing to install: RECORD_RECONCILE_CACHE_GRAPH (or --cache-graph) is required." >&2
         echo "       The cache graph is org_<org_id> or org_<org_id>_<graph_id>, not the" >&2
         echo "       record's --graph scope; the installer always names it explicitly." >&2
@@ -545,7 +562,11 @@ install_darwin() {
         echo "# DRY RUN — nothing written, nothing loaded. Target would be: $PLIST_PATH" >&2
         return 0
     fi
-    mkdir -p "$AGENTS_DIR" "$(dirname "$LOG_PATH")"
+    mkdir -p "$AGENTS_DIR" "$(dirname "$LOG_PATH")" || {
+        echo "ERROR: cannot create '$AGENTS_DIR' or '$(dirname "$LOG_PATH")'." >&2
+        echo "       launchd opens StandardOutPath before exec; without it the job cannot run." >&2
+        return 1
+    }
     local tmp
     tmp="$(mktemp)" || return 1
     render_plist > "$tmp"
@@ -586,12 +607,15 @@ install_linux() {
         echo "# DRY RUN — nothing written, no crontab change." >&2
         return 0
     fi
-    mkdir -p "$(dirname "$LOG_PATH")"
+    mkdir -p "$(dirname "$LOG_PATH")" || {
+        echo "ERROR: cannot create log directory '$(dirname "$LOG_PATH")'." >&2
+        echo "       cron's shell fails the log redirect without it, so the job cannot run." >&2
+        return 1
+    }
     local current new_line filtered
     current="$($CRONTAB_CMD -l 2>/dev/null || true)"
     new_line="$(cron_line | tail -1)"
-    filtered="$(printf '%s\n' "$current" \
-        | { grep -vF -e "$CRON_MARKER" -e "tortoise record-reconcile" || true; })"
+    filtered="$(printf '%s\n' "$current" | _filter_our_entries)"
     if [ -n "$filtered" ]; then
         printf '%s\n%s\n%s\n' "$filtered" "$CRON_MARKER" "$new_line" \
             | $CRONTAB_CMD - || return 1
@@ -663,8 +687,7 @@ uninstall() {
         Linux)
             local current filtered
             current="$($CRONTAB_CMD -l 2>/dev/null || true)"
-            filtered="$(printf '%s\n' "$current" \
-                | { grep -vF -e "$CRON_MARKER" -e "tortoise record-reconcile" || true; })"
+            filtered="$(printf '%s\n' "$current" | _filter_our_entries)"
             if [ -n "$filtered" ]; then
                 printf '%s\n' "$filtered" | $CRONTAB_CMD - || return 1
             else
