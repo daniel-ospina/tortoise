@@ -599,10 +599,31 @@ class Door:
 #: still requires BOTH the declared lane and a schema-bootstrap SHAPE, so an
 #: early DATA write (lane=None OR a non-DDL statement) stays in the cache-only
 #: population.
+_SCHEMA_IDENT = r"(?:`[^`;()]+`|[A-Za-z_]\w*)"
+_SCHEMA_PATTERN = (
+    r"(?:\(" + _SCHEMA_IDENT + r"\s*:\s*" + _SCHEMA_IDENT + r"\s*\)"
+    + r"|\(\s*\)\s*-\s*\[\s*" + _SCHEMA_IDENT + r"\s*:\s*" + _SCHEMA_IDENT
+    + r"\s*\]\s*-\s*\(\s*\))"
+)
+_SCHEMA_PROP_REF = _SCHEMA_IDENT + r"\s*\.\s*" + _SCHEMA_IDENT
+_SCHEMA_PROP_LIST = (
+    r"\(\s*" + _SCHEMA_PROP_REF
+    + r"(?:\s*,\s*" + _SCHEMA_PROP_REF + r")*\s*\)"
+)
+_SCHEMA_BARE_PROPS = (
+    r"\(\s*" + _SCHEMA_IDENT
+    + r"(?:\s*,\s*" + _SCHEMA_IDENT + r")*\s*\)"
+)
 _SCHEMA_DDL_WARMUP_RE = re.compile(
     r"^(?:"
-    r"(?:CREATE|DROP)\s+(?:VECTOR\s+|FULLTEXT\s+)?(?:INDEX|CONSTRAINT)\b"
-    r"(?!.*\b(?:CREATE|MERGE|DELETE|DETACH|SET|REMOVE)\b)[^;]*$"
+    r"(?:CREATE|DROP)\s+(?:VECTOR\s+|FULLTEXT\s+)?INDEX\b"
+    + r"(?:\s+FOR\s+" + _SCHEMA_PATTERN + r"\s+ON\s+" + _SCHEMA_PROP_LIST
+    + r"(?:\s+OPTIONS\s*\{[^;{}]*\})?"
+    + r"|\s+ON\s*:\s*" + _SCHEMA_IDENT + r"\s*" + _SCHEMA_BARE_PROPS + r")\s*$"
+    + r"|CREATE\s+CONSTRAINT\b\s+FOR\s+" + _SCHEMA_PATTERN
+    + r"\s+REQUIRE\s+" + _SCHEMA_PROP_REF
+    + r"\s+IS\s+(?:UNIQUE|NODE\s+KEY|NOT\s+NULL)\s*$"
+    + r"|DROP\s+CONSTRAINT\b\s+" + _SCHEMA_IDENT + r"\s*$"
     r"|CALL\s+`?db\.idx\.[A-Za-z0-9_.]*`?\([^;()]*\)\s*$"
     r"|MERGE\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*SET\s+\1\.v\s*=\s*true\s*$"
     r"|MATCH\s*\(\s*([A-Za-z_]\w*)\s*:\s*Meta\b[^)]*\)\s*DELETE\s+\2\s*$"
@@ -1282,6 +1303,11 @@ def test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup():
         "MATCH (m:Meta {key:$k}) DELETE m",
         "MATCH (n:Point {id:$id}) SET n.search_keys = $flat",
         "MATCH (n:Point {id:$id}) SET n.quote = $flat",
+        "DROP INDEX ON :Point(is_operator)",
+        "DROP INDEX ON :Point(id, pointKind, content_hash, is_operator, content)",
+        "DROP VECTOR INDEX FOR (p:Point) ON (p.embedding)",
+        "CREATE VECTOR INDEX FOR ()-[p:extractedFrom]-() ON (p.embedding) "
+        "OPTIONS {dimension: 384, similarityFunction: 'cosine'}",
     )
     for statement in production_shapes:
         entries[0] = Door("cache", lane="schema-ddl", statement=statement)
@@ -1296,6 +1322,21 @@ def test_D3_the_early_cache_floor_excludes_only_declared_schema_ddl_warmup():
         "MERGE (m:Meta {key:$k}) MATCH (p:Point {id:$id}) SET p.content = 'x'",
         "MERGE (m:Meta {key:$k}) SET m.v = true MATCH (p:Point) SET p.content = 'x'",
         "CREATE INDEX FOR (n:Point) ON (n.id) CREATE (:X {id:'behind-ddl'})",
+        "CREATE INDEX FOR (n:Point) ON (n.id) CALL apoc.cypher.doIt($q)",
+        "CREATE INDEX FOR (n:Point) ON (n.id) CALL apoc.cypher.runWrite($q)",
+        "CREATE INDEX FOR (n:Point) ON (n.id) CALL something.write()",
+        "CREATE INDEX FOR (n:Point) ON (n.id) "
+        "CALL db.idx.fulltext.createNodeIndex('Point','content')",
+        "CREATE CONSTRAINT FOR (n:Point) REQUIRE n.id IS UNIQUE "
+        "CALL apoc.cypher.doIt($q)",
+        "CREATE INDEX FOR (n:Point) ON (n.id) DROP INDEX ON :Point(x)",
+        "CREATE INDEX FOR (n:Point) ON (n.id) MATCH (p:Point) "
+        "CALL apoc.cypher.doIt($q)",
+        "CREATE INDEX FOR (n:Point) ON (n.id) FOREACH (x IN [1] | "
+        "CREATE (:Y {id:'foreach'}))",
+        "CREATE VECTOR INDEX FOR (p:Point) ON (p.embedding) "
+        "OPTIONS {dimension: 384, similarityFunction: 'cosine'} "
+        "CALL apoc.cypher.doIt($q)",
         "CREATE INDEX FOR (n:Point) ON (n.id); CREATE (:X {id:'x'})",
         "CREATE INDEX FOR (n:Point) ON (n.id); "
         "MATCH (p:Point) SET p.content = 'x'",
