@@ -6308,10 +6308,11 @@ assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":0' "158.
 assert_match "$(cat "$LOG")" 'AWS put-object body=.*"last_confirmed_at":"20[0-9][0-9]-' "158. the last confirmed success timestamp is persisted"
 assert_match "$OUT" "ride-along confirmed — both legs executed and succeeded" "158. the confirmation is logged"
 
-# ── 159. #11154: a skip or a PARTIAL leg failure never resolves/resets ──────
+# ── 159. #11154: a skip or a PARTIAL leg failure never resolves the incident ──
 # A skip gathers no leg evidence; a run where only one leg succeeds is NOT
-# erasure+revocation evidence (#4612 semantics). Neither may reset the counter
-# or close RIDE_ALONG_UNVERIFIED.
+# erasure+revocation evidence (#4612 semantics). Neither may close
+# RIDE_ALONG_UNVERIFIED. A partial run did NOT skip the legs, though, so it
+# breaks the consecutive-SKIP streak (counter reset to 0).
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
@@ -6337,8 +6338,10 @@ run_driver
 assert_eq "$RC" 1 "159. a partial leg failure is still RED (RECONCILE_FAILED)"
 assert_filed "$(cat "$LOG")" RECONCILE_FAILED "159. the failing leg files its own incident"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "159. a partial failure must NOT resolve RIDE_ALONG_UNVERIFIED"
-assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "159. a partial failure must not reset/overwrite the skip state"
-assert_contains "$OUT" "leaving the skip counter and RIDE_ALONG_UNVERIFIED unchanged" "159. the partial run says why it left them unchanged"
+assert_match "$(cat "$LOG")" 'AWS put-object key=ops/ride-along-state.json' "159. the non-skip run rewrites the skip state"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":0' "159. the non-skip run breaks the consecutive-skip streak (counter reset)"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"last_confirmed_at":null' "159. a partial failure does not claim a confirmed both-leg success"
+assert_contains "$OUT" "the skip streak is broken (counter reset); RIDE_ALONG_UNVERIFIED left unchanged" "159. the partial run says why the incident stays open"
 
 reset_case
 export R2_TEAMS=$'backups/teamA/'
@@ -6351,7 +6354,8 @@ export GH_ISSUE_RIDE_ALONG_UNVERIFIED=91
 run_driver
 assert_eq "$RC" 0 "159. purge queued behind a held lock is not a failure"
 assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "159. purge already_running is NOT erasure evidence — RIDE_ALONG_UNVERIFIED stays open"
-assert_not_match "$(cat "$LOG")" "AWS put-object key=ops/ride-along-state.json" "159. purge already_running must not reset the skip state"
+assert_match "$(cat "$LOG")" 'AWS put-object key=ops/ride-along-state.json' "159. the non-skip run rewrites the skip state"
+assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":0' "159. a non-skip run breaks the consecutive-skip streak (counter reset)"
 
 # ── 160. #11154: unreadable/corrupt/unwritable state fails HONESTLY ─────────
 # Never silently treat a read error as skips == 0: the run is RED, no fabricated
@@ -6420,6 +6424,7 @@ export STUB_RIDE_ALONG_STATE_PUT_FAIL=1
 run_driver
 assert_eq "$RC" 1 "160. an unwritable skip state makes the run RED"
 assert_contains "$OUT" "could NOT be written" "160. the state write failure is named loudly"
+assert_contains "$OUT" "InternalError" "160. the write failure carries the AWS cause, not just a generic message"
 assert_not_match "$(cat "$LOG")" "GH POST .*/issues \{" "160. a write failure below threshold invents no incident"
 
 reset_case

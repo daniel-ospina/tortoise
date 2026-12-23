@@ -1328,16 +1328,17 @@ ride_along_state_read() { # -> normalized JSON; rc 0 ok, 1 ABSENT, 2 UNREADABLE
   return 0
 }
 ride_along_state_write() { # json -> 0 persisted, 1 failed (loud)
-  local json="$1" tmp rc=0
+  local json="$1" tmp out rc=0 cause
   tmp="$(mktemp)"
   printf '%s\n' "$json" > "$tmp"
-  if ! aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
-      --key "$RIDE_ALONG_STATE_KEY" --body "$tmp" >/dev/null 2>&1; then
+  if ! out="$(aws s3api put-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
+      --key "$RIDE_ALONG_STATE_KEY" --body "$tmp" 2>&1)"; then
     rc=1
   fi
   rm -f "$tmp"
   if [ "$rc" != "0" ]; then
-    fail "ride-along state ${RIDE_ALONG_STATE_KEY} could NOT be written — the skip/success counter was not persisted"
+    cause="$(redact_truncate "${out:-}" 200)"
+    fail "ride-along state ${RIDE_ALONG_STATE_KEY} could NOT be written — the skip/success counter was not persisted (${cause:-no output})"
     return 1
   fi
   return 0
@@ -1387,13 +1388,14 @@ ride_along_record_skip() { # <sweep_status_safe>
   fi
 }
 ride_along_record_success() { # <purge_ok 0|1> <reconcile_ok 0|1>
-  local purge_ok="$1" rec_ok="$2" raw rc=0 state now new
-  if [ "$purge_ok" != "1" ] || [ "$rec_ok" != "1" ]; then
-    log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) — leaving the skip counter and RIDE_ALONG_UNVERIFIED unchanged (a partial/unconfirmed run is not erasure+revocation evidence)"
-    return 0
-  fi
+  local purge_ok="$1" rec_ok="$2" raw rc=0 state now new both=0
+  [ "$purge_ok" = "1" ] && [ "$rec_ok" = "1" ] && both=1
   if [ "${AWS_CLI_MISSING:-0}" = "1" ]; then
-    log "ride-along succeeded but its success state could NOT be persisted — the aws CLI is missing; skip counter NOT reset and RIDE_ALONG_UNVERIFIED left unchanged (the CLI-missing arm reds this run)"
+    if [ "$both" = "1" ]; then
+      log "ride-along succeeded but its success state could NOT be persisted — the aws CLI is missing; skip counter NOT reset and RIDE_ALONG_UNVERIFIED left unchanged (the CLI-missing arm reds this run)"
+    else
+      log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) and the aws CLI is missing — the skip counter and RIDE_ALONG_UNVERIFIED are left unchanged (the CLI-missing arm reds this run)"
+    fi
     return 0
   fi
   raw="$(ride_along_state_read)" || rc=$?
@@ -1402,11 +1404,32 @@ ride_along_record_success() { # <purge_ok 0|1> <reconcile_ok 0|1>
     0) state="$raw" ;;
     *)
       LOUD=1
-      log "ride-along succeeded but its state is UNREADABLE — NOT resetting the counter to 0 over an unreadable state; resolving on this run's own leg evidence instead"
-      resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip state was unreadable so its counter was not rewritten."
+      if [ "$both" = "1" ]; then
+        log "ride-along succeeded but its state is UNREADABLE — NOT resetting the counter to 0 over an unreadable state; resolving on this run's own leg evidence instead"
+        resolve_global RIDE_ALONG_UNVERIFIED "Resolved — both ride-along legs executed and succeeded (purge HTTP 200 status=ok; reconcile completed 2xx); the skip state was unreadable so its counter was not rewritten."
+      else
+        log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) and its state is UNREADABLE — NOT resetting the skip counter over an unreadable state; RIDE_ALONG_UNVERIFIED left unchanged"
+      fi
       return 0 ;;
   esac
   now="$(date -u +%FT%TZ)"
+  if [ "$both" != "1" ]; then
+    # The legs were NOT skipped on this run (the skip arm is the other branch),
+    # so the consecutive-SKIP streak is broken; the incident stays open because
+    # a partial run gathered no erasure+revocation evidence (#4612).
+    if ! new="$(printf '%s' "$state" | jq -c '
+        .consecutive_skips = 0
+        | .first_skipped_at = null' 2>/dev/null)"; then
+      fail "ride-along state could not be updated in memory"
+      LOUD=1
+      return 0
+    fi
+    if ! ride_along_state_write "$new"; then
+      LOUD=1
+    fi
+    log "ride-along did not fully succeed (purge_ok=${purge_ok} reconcile_ok=${rec_ok}) — the run was not a skip so the skip streak is broken (counter reset); RIDE_ALONG_UNVERIFIED left unchanged (a partial/unconfirmed run is not erasure+revocation evidence)"
+    return 0
+  fi
   if ! new="$(printf '%s' "$state" | jq -c --arg now "$now" '
       .consecutive_skips = 0
       | .first_skipped_at = null
