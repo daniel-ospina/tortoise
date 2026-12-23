@@ -1330,12 +1330,7 @@ def _scan(pattern, *, skip_set=False, skip_merge=False, require=None):
     review, not by this regex.
     """
     hits: dict[str, list[str]] = {}
-    for root, dirs, files in os.walk(TORTOISE_DIR):
-        # Readdir order is filesystem-dependent: the first undispositioned
-        # site a failure names must be the SAME one on every lane, or the
-        # #9984 signature gate reads a stable red as a new failure.
-        dirs.sort()
-        files.sort()
+    for root, _dirs, files in os.walk(TORTOISE_DIR):
         for fn in files:
             if not fn.endswith(".py"):
                 continue
