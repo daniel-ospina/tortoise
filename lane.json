@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-w-16333-doc-omitted-fields-1798052330-p3012540-49d35c04",
+  "_sha": "b94e11840a5456a38d2b5f02cfb0da4d58fb5e8d",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/w-16333-doc-omitted-fields.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/16333-preserve-document-fields-on-omit"
+    },
+    {
+      "kind": "sha",
+      "value": "e75ff6429415d2d17fc6674a564f62034d419c5d"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/w-16333-doc-omitted-fields"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 4200,
+  "duration_s": 975,
+  "ended_at": 1798053305,
+  "exit_code": 0,
+  "heartbeat_at": 1798053305,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-w-16333-doc-omitted-fields-1798052330-p3012540-49d35c04",
+  "lease_until": 1798057505,
+  "pid": 3012540,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798052330,
+  "state": "DONE",
+  "tag": "w-16333-doc-omitted-fields",
+  "worktree": "/home/cmux/tortoise/.worktrees/w-16333-doc-omitted-fields"
+}
