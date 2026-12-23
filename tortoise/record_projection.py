@@ -8560,7 +8560,7 @@ def _turn_row_statements(
             "its transcript")
     node = Node("point", "Point", "id")
     _node_table(node, columns)
-    statements: list[Statement] = []
+    rows: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
     for index, snapshot in enumerate(turns):
         if not isinstance(snapshot, Mapping):
             raise RecordProjectionError(
@@ -8576,13 +8576,163 @@ def _turn_row_statements(
         # COLUMN, never in `tail` (the tail is what `cache_projection` copies
         # back onto a node verbatim).
         col_values["cache_tier"] = RECORD_ONLY_TIER
-        statements.append(_identity_statement(org_id, graph_id, node, key))
-        statements.append(
-            _upsert_statement(org_id, graph_id, node, key, col_values, tail))
-        # AFTER the identity + row upsert: the session endpoint must already be
-        # in `node_identity` or the composite FK refuses the insert.
-        statements.extend(_envelope_relation_statements(
-            org_id, graph_id, record, TURNS_RECORD_TYPE, key, columns, refused))
+        rows.append((key, col_values, tail))
+    # Duplicate turn ids would otherwise hit ON CONFLICT twice inside one
+    # multi-row statement; the per-turn path preserves last-write-wins.
+    if len({key for key, _cv, _tail in rows}) != len(rows):
+        statements: list[Statement] = []
+        for key, col_values, tail in rows:
+            statements.append(_identity_statement(org_id, graph_id, node, key))
+            statements.append(
+                _upsert_statement(org_id, graph_id, node, key, col_values, tail))
+            statements.extend(_envelope_relation_statements(
+                org_id, graph_id, record, TURNS_RECORD_TYPE, key,
+                columns, refused))
+        return statements
+    statements = []
+    keys = [key for key, _cv, _tail in rows]
+    for start in range(0, len(keys), _TURN_IDENTITY_BATCH_SIZE):
+        statements.append(_batch_identity_statement(
+            org_id, graph_id, node,
+            keys[start:start + _TURN_IDENTITY_BATCH_SIZE]))
+    statements.extend(_batch_turn_rows_statements(
+        org_id, graph_id, node, rows))
+    # AFTER every identity + row upsert: the session endpoint must already be
+    # in `node_identity` and the turn rows in `public.point`.
+    statements.extend(_batch_turn_relation_statements(
+        org_id, graph_id, record, keys))
+    return statements
+
+
+#: Rows per batched turn statement (#13722). A carrier of 500 turns used to emit
+#: 1,501 statements (identity + row + relation per turn), so a single capture
+#: spent minutes in Postgres round trips at production latency.
+_TURN_ROW_BATCH_SIZE = 100
+_TURN_IDENTITY_BATCH_SIZE = 1000
+
+
+def _batch_identity_statement(
+    org_id: str, graph_id: str, node: Node, keys: list[str],
+) -> Statement:
+    return Statement(
+        "INSERT INTO public.node_identity "
+        "(org_id, graph_id, node_label, node_key) "
+        "SELECT %s, %s, %s, k FROM unnest(%s::text[]) AS k "
+        "ON CONFLICT (org_id, graph_id, node_label, node_key) DO NOTHING",
+        (org_id, graph_id, node.label, list(keys)),
+    )
+
+
+def _batch_turn_rows_statements(
+    org_id: str, graph_id: str, node: Node,
+    rows: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]],
+) -> list[Statement]:
+    """Batch the turn `public.point` upserts by column shape.
+
+    Rows are grouped by the columns they actually carry so an omitted optional
+    column keeps its existing row value instead of being overwritten with NULL.
+    """
+    groups: dict[tuple[tuple[str, ...], str], list[
+        tuple[str, Mapping[str, Any], Mapping[str, Any]]]] = {}
+    for key, col_values, tail in rows:
+        tail_expr = _merged_props(
+            "point", "point.props || EXCLUDED.props", col_values, tail)
+        sig = (tuple(col_values.keys()), tail_expr)
+        groups.setdefault(sig, []).append((key, col_values, tail))
+    statements: list[Statement] = []
+    for (col_names, tail_expr), group in groups.items():
+        updates = ", ".join(
+            f"{_node_column_sql(c)} = EXCLUDED.{_node_column_sql(c)}"
+            for c in col_names
+        )
+        updates += (", " if updates else "") + f"props = {tail_expr}"
+        for start in range(0, len(group), _TURN_ROW_BATCH_SIZE):
+            chunk = group[start:start + _TURN_ROW_BATCH_SIZE]
+            params: list[Any] = []
+            param_columns: list[str] = []
+            values_sql: list[str] = []
+            exact = True
+            for key, col_values, tail in chunk:
+                fragments: list[str] = []
+                for name, fragment, values in (
+                    ("org_id", "%s", [org_id]),
+                    ("graph_id", "%s", [graph_id]),
+                    ("node_label", "%s", [node.label]),
+                    ("node_key", *_render_value(key)),
+                ):
+                    fragments.append(fragment)
+                    params.extend(values)
+                    param_columns.extend([name] * len(values))
+                    if name == "node_key" and len(values) != 1:
+                        exact = False
+                for column in col_names:
+                    fragment, values = _render_value(
+                        _jsonb_or_scalar(column, col_values[column]))
+                    fragments.append(fragment)
+                    params.extend(values)
+                    param_columns.extend([column] * len(values))
+                    if len(values) != 1:
+                        exact = False
+                fragments.append("%s")
+                params.append(json.dumps(tail))
+                param_columns.append("props")
+                values_sql.append("(" + ", ".join(fragments) + ")")
+            columns_sql = ", ".join(map(_node_column_sql, [
+                "org_id", "graph_id", "node_label", "node_key",
+                *col_names, "props",
+            ]))
+            statements.append(Statement(
+                f"INSERT INTO public.point ({columns_sql}) "
+                f"VALUES {', '.join(values_sql)} "
+                "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET "
+                + updates,
+                tuple(params),
+                param_columns=tuple(param_columns),
+                columns=tuple(param_columns) if exact else None,
+            ))
+    return statements
+
+
+def _batch_turn_relation_statements(
+    org_id: str, graph_id: str, record: Mapping[str, Any], keys: list[str],
+) -> list[Statement]:
+    statements: list[Statement] = []
+    for rel_type_of, env_key, rel_type, src_label, tgt_label in _ENVELOPE_RELATIONS:
+        if rel_type_of != TURNS_RECORD_TYPE or tgt_label != "Point":
+            continue
+        source = record.get(env_key)
+        if not _writable_endpoint_id(source):
+            continue
+        src_table = _LABEL_TABLES.get(src_label)
+        tgt_table = _LABEL_TABLES.get(tgt_label)
+        if src_table is None or tgt_table is None:
+            raise RecordProjectionError(
+                f"edge endpoint names labels {src_label!r} -> {tgt_label!r}, "
+                f"which are not record node labels ({sorted(_LABEL_TABLES)})")
+        for start in range(0, len(keys), _TURN_ROW_BATCH_SIZE):
+            chunk = keys[start:start + _TURN_ROW_BATCH_SIZE]
+            statements.append(Statement(
+                "INSERT INTO public.relation "
+                "(org_id, graph_id, rel_type, src_label, src_key, "
+                "tgt_label, tgt_key, idx, props) "
+                "SELECT %s, %s, %s, %s, src.node_key, %s, tgt.node_key, "
+                "%s, %s::jsonb "
+                "FROM unnest(%s::text[]) AS t(tgt_key) "
+                f"JOIN public.{src_table} src "
+                "  ON src.org_id = %s AND src.graph_id = %s "
+                " AND src.node_key = %s "
+                f"JOIN public.{tgt_table} tgt "
+                "  ON tgt.org_id = %s AND tgt.graph_id = %s "
+                " AND tgt.node_key = t.tgt_key "
+                "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
+                "tgt_label, tgt_key, idx) DO UPDATE SET props = EXCLUDED.props",
+                (
+                    org_id, graph_id, rel_type, src_label, tgt_label, 0,
+                    json.dumps({}), list(chunk),
+                    org_id, graph_id, source,
+                    org_id, graph_id,
+                ),
+            ))
     return statements
 
 
