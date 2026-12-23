@@ -1269,6 +1269,40 @@ def abandoned_task_outcome(task, *, result_is_failure=None) -> str:
             return "failed"
 
 
+#: A bounded exception CLASS name for wait-bound telemetry. This is an
+#: allow-list of class-name shapes only — never an exception message, path,
+#: query or tenant datum (#17072).
+_ERROR_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def bounded_error_class(value: object) -> str | None:
+    """Return a publishable exception class name, else ``None``."""
+    if isinstance(value, BaseException):
+        value = type(value).__name__
+    if isinstance(value, str) and _ERROR_CLASS_RE.match(value):
+        return value
+    return None
+
+
+def abandoned_task_error_class(task) -> str | None:
+    """The bounded exception class of a settled abandoned task, or ``None``.
+
+    Reads the task exception (marking it retrieved) and returns only its class
+    name. Cancelled tasks report ``CancelledError``; a task that completed
+    normally (including a handled non-2xx HTTP response) reports ``None`` — its
+    handled failure has no exception class to report honestly.
+    """
+    try:
+        if task.cancelled():
+            return "CancelledError"
+        exc = task.exception()
+        if exc is not None:
+            return bounded_error_class(exc)
+    except BaseException:
+        return None
+    return None
+
+
 def _sanitize_for_log(value: str) -> str:
     """Escape the control characters that can forge a log line or an ANSI
     escape, for a log AND a telemetry sink (the sanitized form is passed to
@@ -2704,8 +2738,9 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             _request_ep_visibility_frame,
             _resolve_request_visible_ids_offload,
             get_ep_visibility_resolver,
+            get_ep_write_hook,
         )
-        if get_ep_visibility_resolver() is not None:
+        if get_ep_visibility_resolver() is not None or get_ep_write_hook() is not None:
             _scopes = org.get("scopes")
             _ep_vis_ctx = {
                 "surface": "mcp_http",

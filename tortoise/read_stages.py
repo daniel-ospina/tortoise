@@ -57,6 +57,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import math
+import re
 import threading
 import time
 
@@ -123,6 +124,19 @@ STAGE_EP_ANNOTATION = "ep_annotation"
 #: the rerank reads the graph, so a breach inside it is retrieval work that
 #: happened to run late, never "the annotation took ¬".
 STAGE_ORDERING = "ordering"
+
+#: #17072 — the hosted sense-making read timeline, in the order the route walks
+#: it. ``sense_access`` is auth/scope/graph-scope/visibility; ``sense_sdk_attach``
+#: is the per-request SDK open + projection attach; ``sense_query`` is the
+#: decision projection/query; ``sense_enrich`` is participation counts, choice
+#: journal and linked-goal enrichment. The shared ``response`` stage below is
+#: the serialization tail for this timeline too, so a breach there says the work
+#: was done and the answer is late.
+STAGE_SENSE_ACCESS = "sense_access"
+STAGE_SENSE_SDK_ATTACH = "sense_sdk_attach"
+STAGE_SENSE_QUERY = "sense_query"
+STAGE_SENSE_ENRICH = "sense_enrich"
+
 #: Every marked stage finished; the remaining time is response assembly. Also the
 #: terminal stage, so a breach that lands here says "the work is done, the answer
 #: is late" rather than blaming a stage that had already returned. It must be
@@ -165,6 +179,12 @@ STAGES: tuple[str, ...] = (
     STAGE_FUSION,
     STAGE_EP_ANNOTATION,
     STAGE_ORDERING,
+    # #17072: the sense-making read timeline's stages, before the shared
+    # terminal ``response`` stage so the read ordering stays intact.
+    STAGE_SENSE_ACCESS,
+    STAGE_SENSE_SDK_ATTACH,
+    STAGE_SENSE_QUERY,
+    STAGE_SENSE_ENRICH,
     STAGE_RESPONSE,
     # ── #14232: the CAPTURE path's stages ────────────────────────────────
     # Appended AFTER the read path's terminal stage on purpose: `response` ends
@@ -187,6 +207,21 @@ STAGES: tuple[str, ...] = (
 #: ``frozenset`` companion for membership tests at a call site that validates an
 #: inbound stage name (the analytics prop round-trip).
 STAGE_SET = frozenset(STAGES)
+
+#: A bounded, data-free exception CLASS name (``type(exc).__name__``) may ride
+#: the timeline for a failed read. The analytics sink is a flat top-level-key
+#: filter, so this is an allow-list of class-name shapes — never a message, path,
+#: query or tenant datum.
+_SAFE_ERROR_CLASS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def bounded_error_class(value: object) -> str | None:
+    """Return a publishable exception class name, else ``None``."""
+    if isinstance(value, BaseException):
+        value = type(value).__name__
+    if isinstance(value, str) and _SAFE_ERROR_CLASS_RE.match(value):
+        return value
+    return None
 
 #: The names in :data:`STAGES` that a caller may never MARK — they are DERIVED
 #: states this object computes, not stages a read path enters.
@@ -366,8 +401,8 @@ class ReadStages:
 
     __slots__ = ("_armed", "_encode_done_call_ms", "_encode_done_queue_ms",
                  "_encode_done_total_ms", "_encode_invalid", "_encode_op",
-                 "_encode_seen", "_last_part", "_lock", "_parts",
-                 "_parts_t0", "_spent", "_stage", "_stage_t0",
+                 "_encode_seen", "_error_class", "_last_part", "_lock",
+                 "_parts", "_parts_t0", "_spent", "_stage", "_stage_t0",
                  "_started_at")
 
     def __init__(self, started_at: float | None = None) -> None:
@@ -401,6 +436,7 @@ class ReadStages:
         self._encode_seen = False
         self._encode_invalid = False
         self._encode_op: _EncodeOperation | None = None
+        self._error_class: str | None = None
 
     # ── writing (the read path) ─────────────────────────────────────────────
 
@@ -485,6 +521,15 @@ class ReadStages:
             now = time.monotonic()
             self._close_part_unlocked(part, now)
             self._last_part = part
+
+    def note_error(self, exc: object) -> None:
+        """Record the bounded class name of a failed read (first wins)."""
+        name = bounded_error_class(exc)
+        if name is None:
+            return
+        with self._lock:
+            if self._error_class is None:
+                self._error_class = name
 
     def _close_part_unlocked(self, part: str, now: float) -> None:
         """Move the parts cursor to ``now``, banking the interval on ``part``.
@@ -896,7 +941,10 @@ class ReadStages:
             spent = _published(self._spent)
             parts = _published(self._parts) if self._armed else {}
             encode_timing = self._encode_timing_unlocked(cut)
+            error_class = self._error_class
         view = {"stage": stage, "stages_ms": spent}
+        if error_class is not None:
+            view["error_class"] = error_class
         if parts:
             # #10893 second cycle: the decomposition rides the SAME snapshot, so
             # the analytics row and the breach log line carry one shape. ABSENT
@@ -934,6 +982,8 @@ class ReadStages:
         # #16154: the encoding wait/call breakdown is private log detail too —
         # never a caller-visible field on the outer or inner refusal.
         view.pop(ENCODE_TIMING_KEY, None)
+        # #17072: the exception class is operator telemetry too, not a wire field.
+        view.pop("error_class", None)
         return view
 
 
@@ -965,6 +1015,19 @@ def request_stages(stages: ReadStages):
         _stages.reset(token)
 
 
+def detach_request_stages() -> None:
+    """Clear the timeline bound to THIS task's context, without restoring.
+
+    For a background coroutine that may have been spawned from a request
+    handler: the task owns a copy of the context, so clearing here leaves the
+    spawning request's binding intact while this task and everything it hands
+    off to (``asyncio.to_thread``, ``_submit_off_loop``) read as unbound and
+    resolve the full :data:`~tortoise.embed_seam.QUERY_EMBED_BUDGET_S` rather
+    than an inherited request deadline.
+    """
+    _stages.set(None)
+
+
 def begin(started_at: float | None = None) -> ReadStages:
     """Construct a timeline without binding it (the seam binds it itself)."""
     return ReadStages(started_at)
@@ -992,6 +1055,18 @@ def mark(stage: str) -> None:
     stages = _stages.get()
     if stages is not None:
         stages.mark(stage)
+
+
+def note_exception(exc: object) -> None:
+    """Record a failed read's bounded exception class on the bound timeline.
+
+    A no-op when nothing is bound; never raises. Only ``type(exc).__name__`` (or
+    a validated class-name string) is kept — no message, path or tenant datum.
+    """
+    stages = _stages.get()
+    if stages is not None:
+        with contextlib.suppress(Exception):
+            stages.note_error(exc)
 
 
 def current_encode_operation() -> _EncodeOperation | None:
@@ -1046,6 +1121,9 @@ def log_suffix(view: dict | None) -> str:
     # mechanisms that produce it need opposite fixes.
     parts = view.get("pre_handler_parts")
     suffix = "" if not parts else f" pre_handler_parts={parts}"
+    error_class = bounded_error_class(view.get("error_class"))
+    if error_class is not None:
+        suffix += f" error_class={error_class}"
     timing = view.get(ENCODE_TIMING_KEY)
     if isinstance(timing, dict):
         # Format only bounded numeric data from the fixed key set; a malformed

@@ -48,6 +48,20 @@ def _clean_trace(monkeypatch, tmp_path):
     llm_trace.reset_for_tests()
 
 
+def test_trace_mode_parses_closed_modes_and_fails_closed(monkeypatch):
+    monkeypatch.delenv("TORTOISE_LLM_TRACE", raising=False)
+    assert llm_trace.trace_mode() == "off"
+
+    for raw in ("metadata", " METADATA ", "full", "Full"):
+        monkeypatch.setenv("TORTOISE_LLM_TRACE", raw)
+        assert llm_trace.trace_mode() == raw.strip().lower(), raw
+
+    for raw in ("", "off", "0", "false", "no", "FALSE", " off ",
+                "1", "true", "yes", "on", "garbage"):
+        monkeypatch.setenv("TORTOISE_LLM_TRACE", raw)
+        assert llm_trace.trace_mode() == "off", raw
+
+
 def test_trace_off_by_default_stores_nothing(monkeypatch, tmp_path):
     _stub_post(monkeypatch)
     OpenRouterModel("m").complete(system="s", user="u")

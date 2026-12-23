@@ -1641,7 +1641,7 @@ describe('MapView', () => {
         is_empty: true,
       })),
     ]
-    render(<BusinessModelMap viewType="blueprint" blueprint={{ total_entities: 0, kinds, edges: [] }} includeEmpty />)
+    const { container } = render(<BusinessModelMap viewType="blueprint" blueprint={{ total_entities: 0, kinds, edges: [] }} includeEmpty />)
     expect(screen.getByRole('article', { name: 'API' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'DORA Metric' })).toBeTruthy()
     expect(screen.getByRole('article', { name: 'Issue · Dev' })).toBeTruthy()
@@ -1649,6 +1649,61 @@ describe('MapView', () => {
     const articles = screen.getAllByRole('article')
     expect(articles.length).toBe(51)
     expect(articles.every((el) => el.className.includes('sm-node-compact'))).toBe(true)
+    const cardHeader = window.getComputedStyle(container.querySelector('.sm-node-compact .sm-node-top'))
+    expect(cardHeader.flexDirection).toBe('column')
+  })
+
+  test('#17143: narrow viewport lays out the compact Data Model as two top-aligned columns', () => {
+    const originalWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+    try {
+      const kinds = Array.from({ length: 12 }, (_, i) => ({
+        canonical_kind: `core:concept${i}`,
+        kind_label: `Concept ${i}`,
+        family: 'offering',
+        count: 0,
+        layer: 'Object',
+        pack: 'core',
+        is_empty: true,
+      }))
+      const { container } = render(<BusinessModelMap viewType="blueprint" blueprint={{ total_entities: 0, kinds, edges: [] }} includeEmpty />)
+      const articles = screen.getAllByRole('article')
+      const lefts = [...new Set(articles.map((el) => el.style.left))]
+      expect(lefts).toHaveLength(2)
+      expect(articles[0].style.top).toBe('12px')
+      expect(articles[1].style.top).toBe('12px')
+      expect(articles[2].style.top).not.toBe('12px')
+      expect(container.querySelector('.sm-world').style.transform).toContain('scale(0.8)')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth })
+    }
+  })
+
+  test('#17143: narrow viewport leaves a populated Data Model layout and zoom unchanged', () => {
+    const originalWidth = window.innerWidth
+    const kinds = Array.from({ length: 30 }, (_, i) => ({
+      canonical_kind: `core:concept${i}`,
+      kind_label: `Concept ${i}`,
+      family: 'offering',
+      count: 3,
+      layer: 'Object',
+      pack: 'core',
+      is_empty: false,
+    }))
+    const blueprint = { total_entities: 90, kinds, edges: [] }
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
+      const wide = render(<BusinessModelMap viewType="blueprint" blueprint={blueprint} includeEmpty />)
+      const wideTransform = wide.container.querySelector('.sm-world').style.transform
+      cleanup()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+      const narrow = render(<BusinessModelMap viewType="blueprint" blueprint={blueprint} includeEmpty />)
+      const narrowTransform = narrow.container.querySelector('.sm-world').style.transform
+      expect(narrowTransform).toBe(wideTransform)
+      expect(narrowTransform).not.toContain('scale(0.8)')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: originalWidth })
+    }
   })
 
   test('BusinessModelMap subtitle shows entity count when populated and unpopulated copy when empty', () => {

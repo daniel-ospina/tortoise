@@ -7176,7 +7176,11 @@ _EXPECTED_INSTALL_CONTRACT = {"claude": 15, "codex": 8, "cursor": 11,
                              # probe now carries `--scope` + `--dir`, so the
                              # pair bumps together to carry the new behaviour
                              # to already-installed hosts.
-                             "antigravity": 3,
+                             # #15820 moved 3→4: wired live SessionStart digest
+                             # injection (`injectSteps`) and PreInvocation
+                             # per-turn recall (`volunteer-turn.sh`), so all
+                             # three Antigravity hooks bump together.
+                             "antigravity": 4,
                              "pi": 44}
 
 

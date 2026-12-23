@@ -25,7 +25,7 @@ export function WebsiteSeedStep({
   pollIntervalMs = undefined,
   pollTimeoutMs = undefined,
   showSkip = true,
-  ctaLabel = 'Open Business Spine',
+  ctaLabel = 'Open Business Map',
   onOpenSpine = null,
   onSeeded = null,
   onValuePropositionConfirmed = null,

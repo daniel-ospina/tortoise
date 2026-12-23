@@ -6194,6 +6194,87 @@ def test_the_public_capture_path_writes_the_epistemic_layer(capture_sdk,
         conn.close()
 
 
+def test_batched_turn_carrier_replays_mixed_shapes_against_postgres(tenant):
+    """#13722: the batched turns-carrier SQL executes on a real Postgres.
+
+    `tests/test_13722_turn_record_batching.py` replays into a recording fake, so
+    it never parses the multi-row `VALUES` upsert or the `unnest` relation join.
+    This leg runs both shapes (multi-turn, then a mixed-column-shape update)
+    through the server and asserts the resulting point/CONTAINS rows.
+    """
+    org, graph = tenant
+    sid = "sess-13722-real-pg"
+    turns = [
+        {"id": f"{sid}_t{i}", "content": f"turn {i}",
+         "pointKind": "event", "speaker": "user", "is_episodic": True,
+         "status": "draft", "createdAt": "2026-12-23T00:00:00Z",
+         "embedding": None}
+        for i in range(3)
+    ]
+    mixed = [
+        dict(turns[0]),
+        {k: v for k, v in turns[1].items()
+         if k not in ("status", "createdAt")},
+        dict(turns[2]),
+    ]
+    mixed[1]["content"] = "turn 1 updated"
+    with contextlib.closing(_record_db()) as admin:
+        _ensure_record_schema(admin)
+        _seed_tenant(admin, tenant)
+    with contextlib.closing(_record_replay_db()) as app, app:
+        record_projection.replay(
+            [{"type": "SessionRecorded", "id": sid, "turn_count": 3,
+              "ts": "2026-12-23T00:00:00Z"},
+             {"type": record_projection.TURNS_RECORD_TYPE,
+              "id": "carrier-13722-real-pg", "sessionId": sid,
+              "contains_session": sid, "turns": turns,
+              "ts": "2026-12-23T00:00:01Z"}],
+            app, org_id=org, graph_id=graph, position=False)
+        app.commit()
+        # A later mixed-shape carrier omits status/createdAt on one turn: the
+        # batched DO UPDATE SET must not NULL-clobber the stored values.
+        record_projection.replay(
+            [{"type": record_projection.TURNS_RECORD_TYPE,
+              "id": "carrier-13722-real-pg-2", "sessionId": sid,
+              "contains_session": sid, "turns": mixed,
+              "ts": "2026-12-23T00:00:02Z"}],
+            app, org_id=org, graph_id=graph, position=False)
+        app.commit()
+        # Same-shape duplicate ids exercise the per-turn fallback on the real
+        # server (one multi-row upsert would fail with SQLSTATE 21000).
+        dup_id = f"{sid}_t0"
+        duplicate = [
+            {**turns[0], "id": dup_id, "content": "duplicate first"},
+            {**turns[1], "id": dup_id, "content": "duplicate last"},
+        ]
+        record_projection.replay(
+            [{"type": record_projection.TURNS_RECORD_TYPE,
+              "id": "carrier-13722-real-pg-3", "sessionId": sid,
+              "contains_session": sid, "turns": duplicate,
+              "ts": "2026-12-23T00:00:03Z"}],
+            app, org_id=org, graph_id=graph, position=False)
+        app.commit()
+        with record_projection.scope_connection(app, org) as cur:
+            cur.execute(
+                "SELECT node_key, content, status, created_at, cache_tier "
+                "FROM public.point WHERE org_id=%s AND graph_id=%s "
+                "ORDER BY node_key", tenant)
+            rows = cur.fetchall()
+            cur.execute(
+                "SELECT src_key, tgt_key, rel_type FROM public.relation "
+                "WHERE org_id=%s AND graph_id=%s AND rel_type='CONTAINS' "
+                "ORDER BY tgt_key", tenant)
+            relations = cur.fetchall()
+    assert [r[0] for r in rows] == [f"{sid}_t{i}" for i in range(3)], rows
+    assert rows[0][1] == "duplicate last", rows
+    assert rows[1][1] == "turn 1 updated", rows
+    assert rows[1][2] == "draft" and rows[1][3] is not None, rows
+    assert all(r[4] == record_projection.RECORD_ONLY_TIER for r in rows), rows
+    assert relations == [
+        (sid, f"{sid}_t{i}", "CONTAINS") for i in range(3)
+    ], relations
+
+
 def test_a_failing_byte_meter_cannot_roll_back_a_record_write(monkeypatch, tenant):
     """A METERING fault must never destroy the write it measures (#12762/#12764).
 

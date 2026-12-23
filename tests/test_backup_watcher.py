@@ -756,6 +756,14 @@ def _seed_graph_state(storage, team: str, gid: str) -> None:
     )
 
 
+def _seed_partial_graph_archive(storage, team: str, gid: str) -> None:
+    """A per-graph MID-WRITE prefix: `dump.enc`, no `manifest.json` yet."""
+    ts = _ts(0.1)
+    key = (f"{ts.strftime('%Y%m%dT%H%M%S')}{ts.microsecond // 1000:03d}Z_"
+           f"{secrets.token_hex(4)}")
+    storage.upload(f"backups/{team}/{gid}/{key}/dump.enc", b"x")
+
+
 def test_newest_backup_ts_reads_legacy_flat_and_nested_default():
     """Team freshness = max over pre-#2313 flat dumps and the default graph's
     nested (``default`` segment) dumps; custom nested keys excluded."""
@@ -867,6 +875,138 @@ def test_watcher_custom_graph_removal_resolves_incidents():
     w._graphs_for = lambda t: []
     w.poll()
     assert ch.issues == {}
+
+
+
+
+def test_per_graph_newest_none_mid_write_never_opens_stale():
+    """#9937 per-graph twin: a CONFIRMED listing that finds no graph manifest is
+    an absence, not an age — a mid-write archive (`dump.enc` uploaded before
+    `manifest.json`, #5062) must never file STALE."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 0.5)
+    _seed_state(storage, "team_a")
+    _seed_partial_graph_archive(storage, "team_a", "g_mid_nostate")
+    _seed_partial_graph_archive(storage, "team_a", "g_mid_state")
+    _seed_graph_state(storage, "team_a", "g_mid_state")
+    w = _watcher(
+        storage, ch,
+        graph_provider=lambda t: ["g_mid_nostate", "g_mid_state"])
+    status = w.poll()
+    assert status["per_graph"]["team_a:g_mid_nostate"] == "never"
+    assert status["per_graph"]["team_a:g_mid_state"] == "backup_set_missing"
+    assert not any("STALE" in t for t in ch.issues.values()), ch.issues
+
+
+def test_a_degraded_poll_files_no_new_stale_for_an_unmeasured_graph():
+    """#9937 per-graph residual: on a degraded poll a cache-miss graph reads
+    `stale` (never fabricate NEVER_BACKED_UP off a blind surface), but opening
+    KIND_STALE off that unmeasured label files a NEW issue per graph per R2
+    blip. The outage's own kind still files; nothing is silenced."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 0.5)
+    _seed_state(storage, "team_a")
+    _seed_graph_archive(storage, "team_a", "g_known", 0.5)
+    _seed_graph_state(storage, "team_a", "g_known")
+    w = _watcher(storage, ch, graph_provider=lambda t: ["g_known"])
+    status = w.poll()
+    assert status["per_graph"]["team_a:g_known"] == "ok"
+    assert not ch.issues, ch.issues
+
+    w._storage = _R2Unreachable()
+    w._graphs_for = lambda t: ["g_known", "g_miss"]
+    status = w.poll()
+    assert status["per_graph"]["team_a:g_known"] == "ok"
+    assert status["per_graph"]["team_a:g_miss"] == "stale"
+    assert not any("STALE" in t for t in ch.issues.values()), ch.issues
+    assert list(ch.issues.values()) == ["[DR] R2_DOWN"], ch.issues
+
+
+def test_a_never_graph_does_not_flap_reopen_through_a_degraded_poll():
+    """#9937 item (d): a `never` graph passes through the degraded cache-miss
+    `stale` label and back to `never`. The SAME NEVER_BACKED_UP issue must stay
+    open and no STALE may be filed at any step."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 0.5)
+    _seed_state(storage, "team_a")
+    w = _watcher(storage, ch, graph_provider=lambda t: ["g_new"])
+    first = w.poll()
+    assert first["per_graph"]["team_a:g_new"] == "never"
+    never_ids = [n for n, t in ch.issues.items()
+                 if "NEVER_BACKED_UP — team_a:g_new" in t]
+    assert len(never_ids) == 1, ch.issues
+
+    w._storage = _R2Unreachable()
+    degraded = w.poll()
+    assert degraded["per_graph"]["team_a:g_new"] == "stale"
+    assert not any("STALE" in t for t in ch.issues.values()), ch.issues
+    assert never_ids[0] in ch.issues
+
+    w._storage = storage
+    recovered = w.poll()
+    assert recovered["per_graph"]["team_a:g_new"] == "never"
+    assert [n for n, t in ch.issues.items()
+            if "NEVER_BACKED_UP — team_a:g_new" in t] == never_ids
+    assert not any("STALE" in t for t in ch.issues.values()), ch.issues
+
+
+def test_a_measured_stale_graph_files_STALE_with_its_measured_age():
+    """The counterpart to the gate: a genuinely old measured graph manifest
+    still opens KIND_STALE and its body carries the measurement that justified
+    it (graph-scoped wording, no org class-change closers)."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 0.5)
+    _seed_state(storage, "team_a")
+    _seed_graph_archive(storage, "team_a", "g_x", 200)   # 12000m old
+    _seed_graph_state(storage, "team_a", "g_x")
+    w = _watcher(storage, ch, graph_provider=lambda t: ["g_x"])
+    status = w.poll()
+    assert status["per_graph"]["team_a:g_x"] == "stale"
+    stale = [(n, t) for n, t in ch.issues.items() if "STALE" in t]
+    assert len(stale) == 1, ch.issues
+    n, title = stale[0]
+    assert title == "[DR] STALE — team_a:g_x"
+    detail = json.loads(ch.bodies[n].split("```")[1])
+    assert detail["subject"] == "team_a:g_x"
+    assert detail["age_min"] == 12000, detail
+    assert detail["stale_threshold_min"] == 90, detail
+    assert detail["newest_default_archive"], detail
+    assert "CONFIRMED listing found this graph's newest archive" in detail["measurement"]
+    assert "a backup manifest for this graph is MEASURED no older than" in detail["closes_when"]
+    assert "universe-shrink: the subject is gone" in detail["closes_when"]
+    assert "the org's class changes" not in detail["closes_when"]
+
+
+def test_a_degraded_poll_after_a_fresh_graph_reading_files_the_upper_bound():
+    """The `or` in the per-graph open gate: a degraded poll with a CACHED
+    reading is still a measured age (upper bound), so it files — gating on
+    `graph_confirmed` alone would hide a graph that aged past the threshold
+    during an outage."""
+    ch = _Channels()
+    storage = MemoryStorage()
+    _seed_archive(storage, "team_a", 0.5)
+    _seed_state(storage, "team_a")
+    _seed_graph_archive(storage, "team_a", "g_x", 1)    # 60m at FIXED → ok
+    _seed_graph_state(storage, "team_a", "g_x")
+    w = _watcher(storage, ch, graph_provider=lambda t: ["g_x"])
+    assert w.poll()["per_graph"]["team_a:g_x"] == "ok"
+    assert not ch.issues, ch.issues
+
+    w._now = lambda: FIXED + timedelta(hours=2)          # cached reading now 180m
+    w._storage = _R2Unreachable()
+    status = w.poll()
+    assert status["per_graph"]["team_a:g_x"] == "stale"
+    stale = [(n, t) for n, t in ch.issues.items()
+             if t == "[DR] STALE — team_a:g_x"]
+    assert len(stale) == 1, ch.issues
+    detail = json.loads(ch.bodies[stale[0][0]].split("```")[1])
+    assert detail["age_min"] == 180, detail
+    assert detail["age_is_upper_bound"] is True, detail
+    assert "did NOT answer" in detail["measurement"], detail
 
 
 def test_watcher_degraded_never_fabrication_for_new_custom_graph():

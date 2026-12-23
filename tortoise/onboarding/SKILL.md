@@ -730,10 +730,15 @@ Both MCP config and hooks can be written by the product's own installer (`TORTOI
 ```bash
 # Writes mcpServers.tortoise into ~/.gemini/config/mcp_config.json (and
 # <dir>/.agents/mcp_config.json with default --scope both; pass --scope global
-# or --scope workspace to target one), plus the Stop/SessionStart hook pair in
+# or --scope workspace to target one), plus the SessionStart (digest + probe),
+# PreInvocation (per-turn memory recall), and Stop (capture) hooks in
 # ~/.gemini/config/hooks.json. It does NOT install the reusable skills; that is
 # the step below.
 tortoise install antigravity --dir .
+# Verify live automatic memory injection health (ON by default):
+tortoise inject verify --harness antigravity
+# Optional: show inline memory badges on turns where context is surfaced:
+tortoise inject set --visibility marker
 # The three reusable capabilities, into .agents/skills (Antigravity's
 # documented default workspace skill root; global skills live in ~/.gemini/config/skills/):
 curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness antigravity
@@ -760,10 +765,15 @@ and Antigravity documents no `${VAR}` indirection for `headers` — so
 The installer **merges, never overwrites**: an `mcpServers.tortoise` entry it
 cannot prove it wrote is refused by name, with what it found, and nothing in the
 config is touched. `hooks.json` is keyed by HOOK NAME, so our registration is a
-hook named `tortoise` holding `Stop` and `SessionStart` handlers — a foreign
-hook of that name is left exactly as it was, and our handlers are appended
-beside it. Then **restart Antigravity (or open a new conversation)** — hooks and
-MCP entries are read at conversation start. In Antigravity CLI you can inspect
+hook named `tortoise` holding `SessionStart`, `PreInvocation`, and `Stop`
+handlers — a foreign hook of that name is left exactly as it was, and our
+handlers are appended beside it. Automatic memory injection (`SessionStart`
+digest + `PreInvocation` per-turn recall, gated to `invocationNum == 0` so
+tool-loop calls are never re-injected) is enabled by default (`#15816`); run
+`tortoise inject verify --harness antigravity` to test live recall or
+`tortoise inject off --harness antigravity` to mute it. Then **restart
+Antigravity (or open a new conversation)** — hooks and MCP entries are read at
+conversation start. In Antigravity CLI you can inspect
 loaded hooks with `/hooks` and MCP servers with `/mcp`; in Antigravity App use
 **Plugins → Installed → MCP Servers** (labeled **Customizations** in earlier 2.x
 releases; if **MCP Servers** is hidden, switch **Settings → General → Interface

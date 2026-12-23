@@ -667,6 +667,28 @@ def _starts_inside_a_token(masked: str, i: int) -> bool:
     return prev == "." and not (i > 1 and masked[i - 2] == ".")
 
 
+#: Fast C-engine pre-filter for :func:`_numeric_literal_reason`.
+#: Since :func:`_mask_literals` only replaces characters with spaces (never
+#: creating digits or exponents), a statement with NO >=19-digit run (INT64_MAX
+#: is 9223372036854775807, 19 digits), NO scientific notation
+#: (``[0-9.][eE][+-]?[0-9]``), and NO >=300-zero decimal fraction
+#: (``\.[0]{300,}``) cannot possibly contain an out-of-domain integer or float.
+_SUSPECT_NUMERIC_RE = re.compile(
+    r"[0-9]{19,}|[0-9.][eE][+-]?[0-9]|\.[0]{300,}"
+)
+
+#: Compiled C-engine numeric literal scanner used by :func:`_numeric_literal_reason`.
+#: Matches openCypher's ``..`` range operator (skipped whole), hex literals
+#: (``0x...``, engine-checked), and decimal integer/float literals (including
+#: leading-dot floats like ``.5e-400`` and trailing-dot floats like ``1.`` while
+#: refusing to consume the first dot of ``..``).
+_NUMERIC_SCAN_RE = re.compile(
+    r"\.\."
+    r"|0[xX][0-9a-fA-F]+"
+    r"|(?:\.[0-9]+|[0-9]+(?:\.(?!\.)[0-9]*)?)(?:[eE][+-]?[0-9]+)?"
+)
+
+
 def _numeric_literal_reason(cypher: str) -> str | None:
     """The first statement-text number the store could not hold, else ``None``.
 
@@ -685,94 +707,48 @@ def _numeric_literal_reason(cypher: str) -> str | None:
     token. Hex (``0x1F``) is a literal the engine range-checks itself and is
     stepped over whole, so its hex digits are never read as a decimal run.
     """
+    if not isinstance(cypher, str) or _SUSPECT_NUMERIC_RE.search(cypher) is None:
+        return None
+    # Strip quoted strings and comments entirely in C (zero Python callbacks).
+    # Only if a suspect numeric pattern survives OUTSIDE quotes/comments do we
+    # compute the length-preserving mask needed for exact error offsets.
+    if _SUSPECT_NUMERIC_RE.search(_MASK_LITERALS_RE.sub(" ", cypher)) is None:
+        return None
     masked = _mask_literals(cypher)
-    i, n = 0, len(masked)
-    while i < n:
-        if masked[i] == "." and i + 1 < n and masked[i + 1] == ".":
+    n = len(masked)
+    for m in _NUMERIC_SCAN_RE.finditer(masked):
+        tok = m.group(0)
+        if tok == "..":
             # ``..`` — neither dot is a number and the token AFTER them is
             # fresh. Stepping over BOTH is load-bearing: leaving the walk on the
             # second dot let the digit run that follows be read as the fraction
             # of the token that ended at the first dot, so
             # ``x[0..9223372036854775808]`` was ADMITTED (P2, review
             # 2026-10-16).
-            i += 2
             continue
-        leading_dot = masked[i] == "."
-        if leading_dot:
-            if i + 1 >= n or not _is_ascii_digit(masked[i + 1]):
-                i += 1
-                continue
-        elif not _is_ascii_digit(masked[i]):
-            i += 1
-            continue
-        if i > 0 and _starts_inside_a_token(masked, i):
+        start = m.start()
+        if start > 0 and _starts_inside_a_token(masked, start):
             # The number is part of a token the walk already read from its own
-            # start, or it is a NAME. Consume the WHOLE digit run, never one
-            # character: advancing by one re-enters the run at its second digit
-            # and reads a SHORTER number (``$p12`` read ``2``; the same skip let
-            # a ``..`` bound through — P2, review 2026-10-16).
-            if leading_dot:
-                i += 1
-            else:
-                while i < n and _is_ascii_digit(masked[i]):
-                    i += 1
+            # start, or it is a NAME (``$p12``, ``n.v2``, ``Point2``).
             continue
-        start = i
-        j = i
-        while j < n and _is_ascii_digit(masked[j]):
-            j += 1
-        if (
-            not leading_dot
-            and masked[start] == "0"
-            and j == start + 1
-            and j + 1 < n
-            and masked[j] in "xX"
-        ):
-            k = j + 1
-            while k < n and masked[k] in "0123456789abcdefABCDEF":
-                k += 1
-            if k > j + 1:
-                i = k
-                continue
-        has_frac = leading_dot
-        has_exp = False
-        if (
-            j < n
-            and masked[j] == "."
-            and not (j + 1 < n and masked[j + 1] == ".")
-        ):
-            # A single ``.`` is a fraction; ``..`` is the range operator and
-            # must not be absorbed into the token before it, or the walk would
-            # be left sitting on the second dot.
-            k = j + 1
-            while k < n and _is_ascii_digit(masked[k]):
-                k += 1
-            has_frac = True
-            j = k
-        if j < n and masked[j] in "eE":
-            k = j + 1
-            if k < n and masked[k] in "+-":
-                k += 1
-            if k < n and _is_ascii_digit(masked[k]):
-                while k < n and _is_ascii_digit(masked[k]):
-                    k += 1
-                has_exp = True
-                j = k
-        if j < n and _is_ident_char(masked[j]):
+        if len(tok) > 2 and tok[0] == "0" and tok[1] in ("x", "X"):
+            # Hex literal — engine range-checks it directly.
+            continue
+        end = m.end()
+        if end < n and _is_ident_char(masked[end]):
             # A digit run with a letter on its tail (``1e`` with no exponent,
             # ``12abc``) is not a number this scan can read. It is not a silent
             # path either: the engine rejects such a token itself.
-            i = j + 1
             continue
+        is_float = "." in tok or "e" in tok or "E" in tok
         reason = _literal_domain_reason(
-            cypher[start:j],
+            cypher[start:end],
             start,
-            has_frac or has_exp,
+            is_float,
             _has_minus_sign_before(masked, start),
         )
         if reason:
             return reason
-        i = j
     return None
 
 
@@ -871,6 +847,30 @@ _CYPHER_RESERVED = frozenset({
 })
 
 
+#: Compiled C-engine literal/comment matcher for :func:`_mask_literals`.
+#: Disjoint inner branches guarantee O(n) scanning with zero backtracking:
+#: - single/double strings honor ``\\<any>`` escapes and doubled quotes;
+#: - backtick identifiers honor doubled backticks only (no backslash escape);
+#: - ``//`` line comments stop before ``\r``/``\n``;
+#: - ``/* ... */`` block comments run through ``*/`` or EOF;
+#: - unterminated quotes consume through EOF identically to ``_skip_cypher_quoted``.
+_MASK_LITERALS_RE = re.compile(
+    r"'(?:[^'\\]+|\\[\s\S]|''|\\$)*'?"
+    r'|"(?:[^"\\]+|\\[\s\S]|""|\\$)*"?'
+    r"|`(?:[^`]+|``)*`?"
+    r"|//[^\r\n]*"
+    r"|/\*[\s\S]*?(?:\*/|$)"
+)
+_MASK_NON_NL_RE = re.compile(r"[^\r\n]")
+
+
+def _blank_preserving_newlines(match: re.Match[str]) -> str:
+    text = match.group(0)
+    if "\n" not in text and "\r" not in text:
+        return " " * len(text)
+    return _MASK_NON_NL_RE.sub(" ", text)
+
+
 def _mask_literals(cypher: str) -> str:
     """Blank out every string/identifier literal and comment, keeping LENGTH.
 
@@ -883,28 +883,7 @@ def _mask_literals(cypher: str) -> str:
     """
     if not isinstance(cypher, str):
         return ""
-    out = list(cypher)
-    i, n = 0, len(cypher)
-    while i < n:
-        c = cypher[i]
-        if c in ("'", '"', "`"):
-            end = _skip_cypher_quoted(cypher, i, c)
-        elif c == "/" and i + 1 < n and cypher[i + 1] == "/":
-            stop = min(
-                [j for j in (cypher.find("\n", i + 2), cypher.find("\r", i + 2))
-                 if j != -1], default=-1)
-            end = n if stop == -1 else stop
-        elif c == "/" and i + 1 < n and cypher[i + 1] == "*":
-            close = cypher.find("*/", i + 2)
-            end = n if close == -1 else close + 2
-        else:
-            i += 1
-            continue
-        for j in range(i, end):
-            if out[j] not in ("\n", "\r"):
-                out[j] = " "
-        i = end
-    return "".join(out)
+    return _MASK_LITERALS_RE.sub(_blank_preserving_newlines, cypher)
 
 
 def _brace_depth(masked: str, index: int) -> int:

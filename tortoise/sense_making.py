@@ -67,6 +67,11 @@ from .pack_registry import (
     effective_direction,
 )
 from .projection.entities import publishable_payload
+from .read_stages import (
+    STAGE_SENSE_ENRICH,
+    STAGE_SENSE_QUERY,
+)
+from .read_stages import mark as _mark_read_stage
 from .search_engine import (
     EP_STATE_ABSENT,
     EP_STATE_BASELINE,
@@ -3534,6 +3539,7 @@ def list_sense_making_decisions(
     visibility: ReadVisibilityPolicy | None = None,
 ) -> dict[str, Any]:
     """List Decision Events, separating structured decisions from 0-option logged notes."""
+    _mark_read_stage(STAGE_SENSE_QUERY)
     proj = sdk._get_proj()
     g = proj.g
     registry = _safe_registry()
@@ -3552,9 +3558,12 @@ def list_sense_making_decisions(
     decision_props_map = _scalar_cypher_map(
         "e",
         (
-            "id", "eventId", "name", "title", "content",
-            "status", "outdated", "eventKind",
-            "startedAt", "endedAt", "createdAt",
+            # Only the fields this list actually reads: names/status for the
+            # row, eventKind/outdated/status for filtering, timestamps for
+            # ordering and lifecycle. `id`/`eventId` ride `did`; `title` and
+            # `content` are not part of the list item.
+            "name", "status", "outdated", "eventKind",
+            "startedAt", "endedAt",
         ),
     )
     rows = g.ro_query(
@@ -3581,6 +3590,7 @@ def list_sense_making_decisions(
         seen.add(did)
         candidates.append((did, props, finished))
 
+    _mark_read_stage(STAGE_SENSE_ENRICH)
     counts: dict[str, dict[str, int]] = {}
     choice_set_dids: set[str] = set()
     linked_goal_counts: dict[str, int] = {}

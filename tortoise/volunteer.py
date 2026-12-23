@@ -62,6 +62,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from .commitments import COMMITMENT_OBJECT_KINDS
 from .ep_visibility import is_id_visible, resolve_visible_ids
@@ -144,6 +145,51 @@ MAX_TURN_INDEX = 10000
 VALID_TURN_POLICIES = frozenset({"balanced", "guardrail_only"})
 _TYPED_PREFIX_RE = re.compile(r"^(point|object|event|subject)/(.+)$")
 _COMMITMENT_KIND_SET = frozenset(COMMITMENT_OBJECT_KINDS)
+
+#: Ontology-unified `:Object` kinds surfaced by per-turn memory injection:
+#: - Governance & commitments: goal, strategy, plan, target, decision, rule, standard, policy
+#: - Built capabilities & active/in-flight work (anti-duplication): feature, component,
+#:   capability, WorkItem, pullRequest, issue, epic, Project
+#: Bare noun-phrase / noisy artifacts (`artifact`, `document`, `code`, `bug`, `tool`)
+#: stay excluded to preserve CURATION-11469 noise resistance.
+VOLUNTEER_OBJECT_KINDS: tuple[str, ...] = (
+    *COMMITMENT_OBJECT_KINDS,
+    "decision",
+    "rule",
+    "standard",
+    "policy",
+    "feature",
+    "component",
+    "capability",
+    "WorkItem",
+    "pullRequest",
+    "issue",
+    "epic",
+    "Project",
+)
+_VOLUNTEER_OBJECT_KIND_SET = frozenset(k.lower() for k in VOLUNTEER_OBJECT_KINDS)
+
+#: Ontology edge types traversed in the bounded 1-hop progressive-disclosure expansion.
+_ONTOLOGY_LINK_EDGES: tuple[str, ...] = (
+    "serves",
+    "realises",
+    "hasPart",
+    "dependsOn",
+    "aboutObject",
+    "selectedIn",
+    "consideredIn",
+)
+_GOAL_CASCADE_KINDS = frozenset({
+    "goal", "objective", "strategy", "rule", "standard", "policy",
+    "valueproposition", "target",
+})
+_RELATED_WORK_KINDS = frozenset({
+    "pullrequest", "issue", "workitem", "feature", "component", "plan", "epic", "project",
+})
+
+#: Dense vector similarity floor that can satisfy `:Point` query relevance even
+#: when surface lexical overlap is sparse (paraphrase recall on live hybrid search).
+_DENSE_RELEVANCE_FLOOR = 0.58
 _LABEL_FOR_ENTITY_TYPE = {
     "point": "Point",
     "object": "Object",
@@ -359,6 +405,13 @@ _STOPWORDS = frozenset({
     "had", "not", "no", "yes", "so", "if", "then", "than", "too", "very",
     "just", "up", "out", "off", "over", "again", "more", "most", "some",
     "any", "also", "there", "here", "please", "let", "know", "get",
+    # Common 3-letter function/generic words excluded so `min_len=3` preserves
+    # domain acronyms (mcp, zdr, acl, api, dpa, pii, slo, ttl, wal, jwt, okr)
+    # without matching generic filler.
+    "all", "how", "who", "why", "new", "one", "two", "use", "via", "set",
+    "add", "run", "fix", "now", "way", "may", "per", "try", "see", "say",
+    "put", "own", "end", "yet", "bug", "her", "his", "him",
+    "got", "big", "old", "few", "far", "top", "non", "pre", "sub",
 })
 
 
@@ -462,7 +515,9 @@ _SUFFIX_RULES = (
     ("ation", "at"),
     ("ments", ""),
     ("ment", ""),
+    ("tions", ""),
     ("tion", ""),
+    ("sions", ""),
     ("sion", ""),
     ("ings", ""),
     ("ing", ""),
@@ -478,13 +533,25 @@ def _stem_token(word: str) -> str:
     """Lightweight deterministic English suffix normalizer for conflict relevance."""
     for suffix, repl in _SUFFIX_RULES:
         if word.endswith(suffix) and (len(word) - len(suffix) + len(repl)) >= 3:
+            if suffix == "es":
+                base = word[:-2]
+                # Only strip '-es' after sibilants (boxes/caches/matches/passes);
+                # silent-e plurals (rules/nodes/scopes/edges/files/gates/types)
+                # fall through to '-s' so 'rules' and 'rule' share one stem.
+                if not base.endswith(("s", "x", "z", "ch", "sh")):
+                    continue
             return word[: len(word) - len(suffix)] + repl
     return word
 
 
-def _significant_tokens(text: str | None, *, min_len: int = 4) -> set[str]:
+def _significant_tokens(text: str | None, *, min_len: int = 3) -> set[str]:
     """Lowercased, suffix-normalized content tokens (stopwords removed) — used for
-    deterministic re-mention and paraphrased conflict-relevance overlap checks."""
+    deterministic re-mention and paraphrased conflict-relevance overlap checks.
+
+    `min_len=3` preserves high-signal technical/domain acronyms (MCP, ZDR, ACL,
+    API, DPA, PII, SLO, TTL, WAL, JWT, OKR, RFC, ADR) while filtering common
+    3-letter English filler via `_STOPWORDS`.
+    """
     raw = _CAMEL_BOUNDARY_RE.sub(r"\1 \2", text or "").replace("_", " ").lower()
     out: set[str] = set()
     for w in re.findall(r"[a-z0-9']+", raw):
@@ -522,6 +589,268 @@ def _extract_contention_counts(
     nand_c = len(((block or {}).get("conflicts") or {}).get("nands") or [])
     total = impl_c + nand_c
     return impl_c, nand_c, (nand_c / total if total > 0 else 0.0)
+
+
+def _is_mitigation_point(text: str | None) -> bool:
+    """True for operator-attack mitigation modifier points (`[MITIGATION] ...`).
+
+    `mitigate_operator` stores mitigations as `:Point(pointKind='statement')`
+    with default baseline Beta(3,1) (mean 0.75). They belong inside their parent
+    decision's `why.tradeoffs`/`support_chain`, never volunteered standalone.
+    """
+    return bool(text and text.lstrip().startswith("[MITIGATION]"))
+
+
+def _kind_local_name(raw_kind: object) -> str:
+    if not isinstance(raw_kind, str):
+        return ""
+    k = raw_kind.strip()
+    return k.split(":", 1)[1] if ":" in k else k
+
+
+def _point_matches_window(
+    hit: dict,
+    *,
+    window_tokens: set[str],
+    content_tokens: set[str],
+    nand_tokens: set[str],
+    window_lower: str,
+    content_text: str,
+    is_dispute: bool = False,
+) -> bool:
+    """Principled query-relevance gate for `:Point` candidates.
+
+    Prevents high-confidence Points with only a single generic token overlap
+    (e.g. 'python' matching 'Tortoise CI pins Python 3.12' on an unrelated
+    coding prompt) from hijacking per-turn injection, while preserving short
+    1-2 token entity queries ('Widget Co'), strong dense vector matches, exact
+    entity-id mentions, and active disputes whose counterargument matches.
+    """
+    if not window_tokens:
+        return False
+    pid = (hit.get("id") or "").strip().lower()
+    if pid and len(pid) >= 6 and pid in window_lower:
+        return True
+    overlap = window_tokens & (content_tokens | nand_tokens if is_dispute else content_tokens)
+    min_req = 1 if len(window_tokens) <= 2 else 2
+    if len(overlap) >= min_req:
+        return True
+    # Allow strong dense vector semantic matches (real embeddings, never tfidf fallback).
+    src = hit.get("match_source") or ""
+    if src in ("vector", "rrf", "hybrid"):
+        sim = hit.get("similarity")
+        if isinstance(sim, (int, float)) and not isinstance(sim, bool) and float(sim) >= _DENSE_RELEVANCE_FLOOR:
+            return True
+    return False
+
+
+def _fetch_ontology_links(
+    proj,
+    selected: list[dict],
+    *,
+    visible_ids: frozenset[str] | None = None,
+) -> dict[str, list[dict]]:
+    """Bounded 1-hop read-only ontology expansion for progressive disclosure.
+
+    Runs ONE batch Cypher query over the selected anchor IDs (<= max_pointers)
+    to surface logically connected:
+      - `goal` / `rule` cascade (`serves`, `realises`, `hasPart`, `dependsOn`)
+      - linked `decision` / chosen option (`selectedIn`, `consideredIn`, `aboutObject`)
+      - built or in-flight `work` (`pullRequest`, `issue`, `WorkItem`, `feature`, `component`)
+    Fail-open: any graph/stub error returns `{}` without degrading the turn.
+    """
+    g = getattr(proj, "g", None) if proj is not None else None
+    if g is None or not selected:
+        return {}
+    anchor_ids = [c["id"] for c in selected if c.get("id")]
+    if not anchor_ids:
+        return {}
+    anchor_set = set(anchor_ids)
+    excl = list(VOLUNTEER_EXCLUDED_STATUS)
+    edges = list(_ONTOLOGY_LINK_EDGES)
+    q = (
+        "UNWIND $ids AS aid "
+        "MATCH (a)-[r]-(n) "
+        "WHERE (a.id = aid OR a.eventId = aid) "
+        "AND type(r) IN $edges "
+        "AND (n.status IS NULL OR NOT n.status IN $excl) "
+        "AND (n.isClosed IS NULL OR n.isClosed = false) "
+        "AND (n.outdated IS NULL OR n.outdated = false) "
+        "AND (n.is_operator IS NULL OR n.is_operator = false) "
+        "WITH aid, type(r) AS edge, "
+        "     CASE WHEN startNode(r) = a THEN 'outgoing' ELSE 'incoming' END AS dir, "
+        "     labels(n)[0] AS lbl, "
+        "     coalesce(n.id, n.eventId) AS nid, "
+        "     coalesce(n.objectKind, n.eventKind, n.pointKind, '') AS nkind, "
+        "     coalesce(n.name, n.subject, n.content, '') AS text "
+        "WHERE nid IS NOT NULL AND NOT nid IN $ids AND text <> '' "
+        "RETURN aid, edge, dir, lbl, nid, nkind, left(text, 140) "
+        "LIMIT 48"
+    )
+    try:
+        query_fn = getattr(g, "ro_query", None) or getattr(g, "query", None)
+        if query_fn is None:
+            return {}
+        rows = query_fn(q, params={"ids": anchor_ids, "edges": edges, "excl": excl}).result_set
+    except Exception as e:  # noqa: BLE001, RUF100 — fail-open expansion
+        logger.debug("volunteer 1-hop ontology expansion skipped: %s", e)
+        return {}
+
+    per_anchor: dict[str, dict[str, tuple[int, str, dict]]] = {}
+    for row in rows or ():
+        if not row or len(row) < 7:
+            continue
+        aid, edge, direction, lbl, nid, raw_kind, text = row[:7]
+        if not aid or not nid or nid in anchor_set:
+            continue
+        if visible_ids is not None and not is_id_visible(nid, visible_ids):
+            continue
+        if _is_mitigation_point(text):
+            continue
+        lk = _kind_local_name(raw_kind).lower()
+        lbl_low = (lbl or "Object").lower()
+        if lbl_low not in ("point", "object", "event", "subject"):
+            continue
+        # Classify into progressive-disclosure priority buckets:
+        # -1: top-level goal / objective / valueProposition
+        #  0: strategy / rule / standard / policy
+        #  1: active in-flight work (PR/issue/WorkItem)
+        #  2: chosen option (`selectedIn`) or connected decision (`consideredIn`/decision)
+        #  3: built feature / component / plan / project
+        if lk in ("goal", "objective", "valueproposition"):
+            bucket = -1
+            role = "goal"
+        elif lk in _GOAL_CASCADE_KINDS and (edge in ("serves", "realises", "dependsOn", "hasPart") or lbl_low == "object"):
+            bucket = 0
+            role = lk or "rule"
+        elif lk in ("pullrequest", "issue", "workitem"):
+            bucket = 1
+            role = "in-flight"
+        elif edge == "selectedIn":
+            bucket = 2
+            role = "chosen"
+        elif lk == "decision" or edge == "consideredIn":
+            bucket = 2
+            role = "decision"
+        elif lk in _RELATED_WORK_KINDS:
+            bucket = 3
+            role = "built" if lk in ("feature", "component") else lk
+        else:
+            continue
+        entry = {
+            "id": nid,
+            "entity_type": lbl_low,
+            "edge": edge,
+            "direction": direction,
+            "role": role,
+            "kind": lk,
+            "text": text,
+        }
+        # Prefer `selectedIn` ("chosen") over `consideredIn` when both edges link
+        # the same (anchor, neighbor) pair, and lower bucket over higher bucket.
+        rank_key = (bucket, 0 if edge == "selectedIn" else 1, nid)
+        slot = per_anchor.setdefault(aid, {})
+        prev = slot.get(nid)
+        if prev is None or rank_key < (prev[0], 0 if prev[2]["edge"] == "selectedIn" else 1, prev[1]):
+            slot[nid] = (bucket, nid, entry)
+
+    out: dict[str, list[dict]] = {}
+    # Check if any anchor has intermediate strategy/rule/feature links without a
+    # direct top-level goal (`goal`/`objective`/`valueproposition`): climb ONE
+    # extra bounded hop (`serves`/`realises`/`hasPart`) so leaf tasks surface
+    # their higher-level company goal cascade cleanly.
+    anchors_needing_goal: dict[str, list[str]] = {}
+    for aid, slot in per_anchor.items():
+        has_direct_goal = any(
+            ent["kind"] in ("goal", "objective", "valueproposition")
+            for _b, _nid, ent in slot.values()
+        )
+        if not has_direct_goal:
+            mid_ids = [
+                nid for _b, nid, ent in slot.values()
+                if ent["edge"] in ("serves", "realises", "hasPart", "dependsOn", "aboutObject")
+            ][:4]
+            if mid_ids:
+                anchors_needing_goal[aid] = mid_ids
+
+    if anchors_needing_goal:
+        all_mids = sorted({m for ms in anchors_needing_goal.values() for m in ms})
+        mid_to_anchors: dict[str, list[str]] = {}
+        for aid, ms in anchors_needing_goal.items():
+            for m in ms:
+                mid_to_anchors.setdefault(m, []).append(aid)
+        q2 = (
+            "UNWIND $mids AS mid "
+            "MATCH (m)-[r:serves|realises|hasPart]->(g:Object) "
+            "WHERE (m.id = mid OR m.eventId = mid) "
+            "AND (g.status IS NULL OR NOT g.status IN $excl) "
+            "AND (g.isClosed IS NULL OR g.isClosed = false) "
+            "AND (g.outdated IS NULL OR g.outdated = false) "
+            "AND g.id IS NOT NULL AND NOT g.id IN $anchors "
+            "RETURN mid, type(r), g.id, coalesce(g.objectKind, ''), left(coalesce(g.name, ''), 140) "
+            "LIMIT 24"
+        )
+        try:
+            grows = query_fn(
+                q2,
+                params={"mids": all_mids, "excl": excl, "anchors": anchor_ids},
+            ).result_set
+            for grow in grows or ():
+                if not grow or len(grow) < 5:
+                    continue
+                mid, gedge, gid, graw_kind, gtext = grow[:5]
+                if not gid or not gtext or gid in anchor_set:
+                    continue
+                if visible_ids is not None and not is_id_visible(gid, visible_ids):
+                    continue
+                glk = _kind_local_name(graw_kind).lower()
+                if glk not in ("goal", "objective", "valueproposition"):
+                    continue
+                for aid in mid_to_anchors.get(mid, ()):
+                    slot = per_anchor.setdefault(aid, {})
+                    if gid in slot:
+                        continue
+                    slot[gid] = (
+                        -1,
+                        gid,
+                        {
+                            "id": gid,
+                            "entity_type": "object",
+                            "edge": gedge,
+                            "direction": "outgoing",
+                            "role": "goal",
+                            "kind": glk,
+                            "text": gtext,
+                        },
+                    )
+        except Exception as e:  # noqa: BLE001, RUF100 — fail-open hop-2 climb
+            logger.debug("volunteer 2-hop goal climb skipped: %s", e)
+
+    for aid, slot in per_anchor.items():
+        items = sorted(
+            slot.values(),
+            key=lambda x: (x[0], 0 if x[2]["edge"] == "selectedIn" else 1, x[1]),
+        )
+        # Reserve diversity: up to 1 top-level goal (-1) + up to 1 actionable
+        # non-goal link (in-flight/decision/rule/built: 1, 2, 0, 3), max 2.
+        picked: list[dict] = []
+        picked_ids: set[str] = set()
+        for target_buckets in ((-1,), (1, 2, 0, 3)):
+            for b, nid, ent in items:
+                if b in target_buckets and nid not in picked_ids:
+                    picked.append(ent)
+                    picked_ids.add(nid)
+                    break
+        if len(picked) < 2:
+            for _b, nid, ent in items:
+                if len(picked) >= 2:
+                    break
+                if nid not in picked_ids:
+                    picked.append(ent)
+                    picked_ids.add(nid)
+        if picked:
+            out[aid] = picked
+    return out
 
 
 def _eligible(
@@ -964,43 +1293,12 @@ def run_volunteer_pipeline(
             sim = hit.get("similarity")
             return not isinstance(sim, (int, float)) or isinstance(sim, bool) or float(sim) <= 0.05
 
-        current_hits = [
-            h for h in search(
-                stage["query_text"], entity_type="point", limit=pool_limit,
-                exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
-            if not _is_zero_overlap_fallback(h)
-        ]
-        live_pool = [
-            h for h in current_hits
-            if h.get("id") and (h.get("content") or h.get("name"))
-            and (h.get("status") or "live") != DRAFT_STATUS
-            and (h.get("point_kind") or "") not in EXCLUDED_POOL_KINDS
-        ]
-        superseded_hits: list[dict] = []
-        if len(live_pool) < max_pointers:
-            arm_trace: list[dict] = []
-            arm_kwargs = dict(kwargs)
-            arm_kwargs["leg_trace"] = arm_trace
-            try:
-                superseded_hits = [
-                    h for h in search(
-                        stage["query_text"], entity_type="point", limit=pool_limit,
-                        exclude_status=["retracted", DRAFT_STATUS],
-                        include_terminal=True, **arm_kwargs)
-                    if not _is_zero_overlap_fallback(h)
-                ]
-            except Exception as e:  # noqa: BLE001, RUF100 — arm fail-open
-                logger.warning("volunteer supersession arm failed: %s", e)
-                superseded_hits = []
+        current_hits: list[dict] = []
+        object_hits: list[dict] = []
+        event_hits: list[dict] = []
 
-        # Bounded lexical-only :Object (commitments) & :Event (decisions) reads
-        # inside a 60ms soft fail-open budget, with isolated leg_trace=[] and
-        # family-kind validation (safe against Point-only `_search_fn` stubs).
         def _strip_kind(raw_kind: object) -> str:
-            if not isinstance(raw_kind, str):
-                return ""
-            k = raw_kind.strip()
-            return k.split(":", 1)[1] if ":" in k else k
+            return _kind_local_name(raw_kind)
 
         def _hit_is_position_terminal(hit: dict) -> bool:
             is_closed = hit.get("_is_closed")
@@ -1019,71 +1317,113 @@ def run_volunteer_pipeline(
                 stage_slot=slot,
             )
 
-        object_hits: list[dict] = []
-        event_hits: list[dict] = []
-        elapsed_ms = (time.monotonic() - t_start) * 1000.0
-        # Bound ONLY the optional lexical-only structural reads themselves by
-        # `_STRUCTURAL_READ_SOFT_BUDGET_MS` (while respecting the hard ceiling
-        # margin `SLO_MS * 6`, and always running when `live_pool` is empty so
-        # Object/Event-only topics are never starved by a slow Point miss).
-        if elapsed_ms < (SLO_MS * 6) or not live_pool:
-            t_struct = time.monotonic()
-            for _idx, (_etype, _target_list, _kinds_arg) in enumerate((
-                ("object", object_hits, tuple(COMMITMENT_OBJECT_KINDS)),
-                ("event", event_hits, ("decision",)),
-            )):
-                if _idx > 0 and (time.monotonic() - t_struct) * 1000.0 >= _STRUCTURAL_READ_SOFT_BUDGET_MS:
-                    break
-                struct_trace: list[dict] = []
-                struct_kwargs = dict(kwargs)
-                struct_kwargs["leg_trace"] = struct_trace
-                struct_kwargs["_lexical_only"] = True
-                struct_kwargs["_include_internal_meta"] = True
-                struct_kwargs["_kinds"] = _kinds_arg
-                try:
-                    raw_struct = search(
-                        stage["query_text"],
-                        entity_type=_etype,
-                        kind=None,
-                        limit=5,
-                        exclude_status=list(VOLUNTEER_EXCLUDED_STATUS),
-                        **struct_kwargs,
-                    )
-                except TypeError:
-                    # Hermetic test `_search_fn` stub that does not accept
-                    # private `_lexical_only`/`_kinds`/`_include_internal_meta`.
+        def _run_struct_leg(_etype: str, _kinds_arg: tuple[str, ...], _lim: int) -> list[dict]:
+            struct_trace: list[dict] = []
+            struct_kwargs = dict(kwargs)
+            struct_kwargs["leg_trace"] = struct_trace
+            struct_kwargs["_lexical_only"] = True
+            struct_kwargs["_include_internal_meta"] = True
+            struct_kwargs["_kinds"] = _kinds_arg
+            try:
+                raw_struct = search(
+                    stage["query_text"],
+                    entity_type=_etype,
+                    kind=None,
+                    limit=_lim,
+                    exclude_status=list(VOLUNTEER_EXCLUDED_STATUS),
+                    **struct_kwargs,
+                )
+            except TypeError:
+                return []
+            except Exception as e:  # noqa: BLE001, RUF100 — soft fail-open
+                logger.debug("volunteer %s lookup skipped: %s", _etype, e)
+                return []
+            accepted: list[dict] = []
+            for h in raw_struct or ():
+                if not isinstance(h, dict):
                     continue
-                except Exception as e:  # noqa: BLE001, RUF100 — soft fail-open
-                    logger.debug("volunteer %s lookup skipped: %s", _etype, e)
+                hid = h.get("id")
+                htext = h.get("content") or h.get("name") or ""
+                if not hid or not htext:
                     continue
-                for h in raw_struct or ():
-                    if not isinstance(h, dict):
-                        continue
-                    hid = h.get("id")
-                    htext = h.get("content") or h.get("name") or ""
-                    if not hid or not htext:
-                        continue
-                    if (h.get("status") or "live") == DRAFT_STATUS:
-                        continue
-                    if _hit_is_position_terminal(h):
-                        continue
-                    explicit_et = h.get("entity_type")
-                    hkind = _strip_kind(
-                        h.get("point_kind") or h.get("objectKind") or h.get("eventKind")
-                    )
-                    # Real SDK `_tortoise_fts_query(..., _include_internal_meta=True,
-                    # _kinds=...)` stamps `_entity_type` after pack-aware
-                    # `_read_filter_kinds` filtering (preserving pack-subclassed
-                    # commitment kinds like `okr:objective`). Custom `_search_fn`
-                    # test stubs without `_entity_type` undergo strict family-kind check.
-                    if h.get("_entity_type") != _etype:
-                        if _etype == "object":
-                            if explicit_et != "object" and hkind not in _COMMITMENT_KIND_SET:
-                                continue
-                        else:
-                            if explicit_et != "event" and hkind != "decision":
-                                continue
-                    _target_list.append(h)
+                if (h.get("status") or "live") == DRAFT_STATUS:
+                    continue
+                if _hit_is_position_terminal(h):
+                    continue
+                explicit_et = h.get("entity_type")
+                hkind = _strip_kind(
+                    h.get("point_kind") or h.get("objectKind") or h.get("eventKind")
+                ).lower()
+                if h.get("_entity_type") != _etype:
+                    if _etype == "object":
+                        if explicit_et != "object" and hkind not in _VOLUNTEER_OBJECT_KIND_SET:
+                            continue
+                    else:
+                        if explicit_et != "event" and hkind != "decision":
+                            continue
+                accepted.append(h)
+            return accepted
+
+        _remote_parallel = getattr(proj, "_is_embedded", True) is False and _search_fn is None
+        if _remote_parallel:
+            with ThreadPoolExecutor(max_workers=3) as _pool:
+                f_pt = _pool.submit(
+                    lambda: [
+                        h for h in search(
+                            stage["query_text"], entity_type="point", limit=pool_limit,
+                            exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+                        if not _is_zero_overlap_fallback(h)
+                    ]
+                )
+                f_obj = _pool.submit(_run_struct_leg, "object", VOLUNTEER_OBJECT_KINDS, 8)
+                f_evt = _pool.submit(_run_struct_leg, "event", ("decision",), 6)
+                current_hits = f_pt.result()
+                object_hits = f_obj.result()
+                event_hits = f_evt.result()
+        else:
+            current_hits = [
+                h for h in search(
+                    stage["query_text"], entity_type="point", limit=pool_limit,
+                    exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
+                if not _is_zero_overlap_fallback(h)
+            ]
+
+        live_pool = [
+            h for h in current_hits
+            if h.get("id") and (h.get("content") or h.get("name"))
+            and (h.get("status") or "live") != DRAFT_STATUS
+            and (h.get("point_kind") or "") not in EXCLUDED_POOL_KINDS
+            and not _is_mitigation_point(h.get("content") or h.get("name"))
+        ]
+        superseded_hits: list[dict] = []
+        if len(live_pool) < max_pointers:
+            arm_trace: list[dict] = []
+            arm_kwargs = dict(kwargs)
+            arm_kwargs["leg_trace"] = arm_trace
+            try:
+                superseded_hits = [
+                    h for h in search(
+                        stage["query_text"], entity_type="point", limit=pool_limit,
+                        exclude_status=["retracted", DRAFT_STATUS],
+                        include_terminal=True, **arm_kwargs)
+                    if not _is_zero_overlap_fallback(h)
+                    and not _is_mitigation_point(h.get("content") or h.get("name"))
+                ]
+            except Exception as e:  # noqa: BLE001, RUF100 — arm fail-open
+                logger.warning("volunteer supersession arm failed: %s", e)
+                superseded_hits = []
+
+        if not _remote_parallel:
+            elapsed_ms = (time.monotonic() - t_start) * 1000.0
+            has_real_point_hits = any(
+                h.get("match_source") not in ("tfidf", "tfidf_snapshot")
+                for h in live_pool
+            )
+            if elapsed_ms < (SLO_MS * 6) or not has_real_point_hits:
+                t_struct = time.monotonic()
+                object_hits = _run_struct_leg("object", VOLUNTEER_OBJECT_KINDS, 8)
+                if (time.monotonic() - t_struct) * 1000.0 < _STRUCTURAL_READ_SOFT_BUDGET_MS:
+                    event_hits = _run_struct_leg("event", ("decision",), 6)
 
         if not current_hits:
             breaker = _reason_from_trace(trace)
@@ -1238,7 +1578,11 @@ def run_volunteer_pipeline(
             hit = by_id[pid]
             if etype != "point":
                 content_text = hit.get("content") or hit.get("name") or ""
-                stem_hits = len(window_tokens & _significant_tokens(content_text))
+                kind_tok = _kind_local_name(
+                    hit.get("objectKind") or hit.get("eventKind") or hit.get("point_kind")
+                )
+                entity_tokens = _significant_tokens(f"{content_text} {kind_tok}")
+                stem_hits = len(window_tokens & entity_tokens)
                 exact_name = bool(
                     len(content_text.strip()) >= 4
                     and content_text.strip().lower() in window_lower
@@ -1251,6 +1595,8 @@ def run_volunteer_pipeline(
             if not isinstance(hit_ep, dict):
                 unannotated_points.append((rank, pid))
                 continue
+            content_text = hit.get("content") or hit.get("name") or ""
+            pt_tokens = _significant_tokens(content_text)
             raw_m = hit_ep.get("confidence_mean")
             try:
                 m_val = float(raw_m) if raw_m is not None else None
@@ -1258,6 +1604,7 @@ def run_volunteer_pipeline(
                 m_val = None
             ev_dict = hit_ep.get("evidence") or {}
             nand_c = int(ev_dict.get("nand_count") or 0) if isinstance(ev_dict, dict) else 0
+            impl_c = int(ev_dict.get("impl_count") or 0) if isinstance(ev_dict, dict) else 0
             is_cont = bool(hit_ep.get("contested"))
             pkind = hit.get("point_kind") or ""
             is_sup = pid in from_superseded_arm
@@ -1267,6 +1614,7 @@ def run_volunteer_pipeline(
                 and m_val is not None
                 and (is_cont or (0.15 <= m_val <= 0.85))
             )
+            two_sided_dispute = viable_dispute and (is_cont or impl_c >= 1)
             is_hv_unmeasured = (
                 not is_followup_turn
                 and m_val is None
@@ -1275,13 +1623,32 @@ def run_volunteer_pipeline(
             admit_pre = is_settled or viable_dispute or is_cont or is_hv_unmeasured or is_sup
             if not admit_pre:
                 continue
+            # Pre-screen off-topic non-dispute settled/unmeasured Points so single-token
+            # generic matches (e.g. 'python' on an unrelated coding turn) never consume
+            # finalist slots or trigger false fires. Disputes defer until Stage 4 once
+            # counterargument NAND tokens are materialized.
+            if not (viable_dispute or is_cont) and not _point_matches_window(
+                hit,
+                window_tokens=window_tokens,
+                content_tokens=pt_tokens,
+                nand_tokens=set(),
+                window_lower=window_lower,
+                content_text=content_text,
+                is_dispute=False,
+            ):
+                continue
             if is_sup:
                 pri = 4
-            elif viable_dispute:
+            elif two_sided_dispute:
                 pri = 0
             elif is_settled:
                 pri = 2
             elif is_hv_unmeasured:
+                pri = 3
+            elif viable_dispute:
+                # One-sided NAND (impl_count == 0, not contested) only clears Stage 4
+                # when a high-severity NAND exists; keep below Tier 1-2 so criteria/
+                # unverified NAND clusters cannot starve settled decisions or goals.
                 pri = 3
             else:
                 pri = 4  # NAND-less is_cont fallback (never starves Tier 0-3)
@@ -1289,9 +1656,25 @@ def run_volunteer_pipeline(
 
         finalist_cap = min(max_pointers + 2, 5)
         ranked_finalists.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
-        chosen_pairs: list[tuple[int, str]] = [
-            (r, pid) for _, _, r, pid in ranked_finalists[:finalist_cap]
-        ]
+        # Reserve tier diversity so a burst of candidates in a single priority
+        # bucket cannot fill every finalist slot and starve Tier 1 (:Object/:Event)
+        # or Tier 2 settled claims if some earlier candidates fail Stage 4.
+        chosen_pairs: list[tuple[int, str]] = []
+        deferred_pairs: list[tuple[int, str]] = []
+        tier_counts: dict[int, int] = {}
+        for pri, _, r, pid in ranked_finalists:
+            if len(chosen_pairs) >= finalist_cap:
+                break
+            if tier_counts.get(pri, 0) < max_pointers:
+                chosen_pairs.append((r, pid))
+                tier_counts[pri] = tier_counts.get(pri, 0) + 1
+            else:
+                deferred_pairs.append((r, pid))
+        if len(chosen_pairs) < finalist_cap:
+            for pair in deferred_pairs:
+                if len(chosen_pairs) >= finalist_cap:
+                    break
+                chosen_pairs.append(pair)
         # Keep un-annotated hermetic stubs bounded only by RESOLVE_POOL_MAX.
         chosen_ids_set = {pid for _, pid in chosen_pairs}
         for rank, pid in unannotated_points:
@@ -1387,7 +1770,15 @@ def run_volunteer_pipeline(
             content_text = hit.get("content") or hit.get("name") or ""
             nands = (block.get("conflicts") or {}).get("nands") or []
             challenged = bool(nands)
-            content_tokens = _significant_tokens(content_text)
+            kind_tok = (
+                _kind_local_name(
+                    hit.get("objectKind") or hit.get("eventKind") or hit.get("point_kind")
+                )
+                if etype != "point" else ""
+            )
+            content_tokens = _significant_tokens(
+                f"{content_text} {kind_tok}" if kind_tok else content_text
+            )
             nand_tokens = _significant_tokens(" ".join(
                 (n.get("content_snippet") or "") for n in nands))
             stem_hits = len(window_tokens & content_tokens)
@@ -1402,6 +1793,23 @@ def run_volunteer_pipeline(
             hit_ep = hit.get("ep") if isinstance(hit.get("ep"), dict) else None
             pkind = hit.get("point_kind") or ""
             is_compact_np = etype != "point"
+            # Enforce principled query relevance for `:Point` hits on real SDK
+            # searches (`hit_ep` annotated OR `tfidf`/`tfidf_snapshot` fallback);
+            # keep unannotated hermetic `_search_fn` test stubs unaffected.
+            _real_point_hit = (
+                hit_ep is not None
+                or hit.get("match_source") in ("tfidf", "tfidf_snapshot")
+            )
+            if etype == "point" and _real_point_hit and not _point_matches_window(
+                hit,
+                window_tokens=window_tokens,
+                content_tokens=content_tokens,
+                nand_tokens=nand_tokens,
+                window_lower=window_lower,
+                content_text=content_text,
+                is_dispute=bool(challenged or ep.get("contested")),
+            ):
+                continue
             if not _eligible(
                 block,
                 min_confidence=min_confidence,
@@ -1525,18 +1933,16 @@ def run_volunteer_pipeline(
             if why:
                 why_entries.append(why_entry(cand["block"]))
 
-        # ── Stage 7b: the NEIGHBOURHOOD (#14607). The why-block read above
-        # already holds each candidate's supports, NANDs and trade-offs, and the
-        # RESOLVE hit already carries the stored `quote` — so the whole expansion
-        # costs ZERO extra graph reads (⛔ a second query for `quote` was
-        # measured pushing the hosted reflex past its 300 ms ceiling into
-        # `degraded_reason: "timeout"`). What it buys is the depth the owner
-        # asked for: relations WITH their predicates, plus the excerpt the item
-        # came from. The budget that bounds it lives in `recall_neighborhood`.
+        # ── Stage 7b: the NEIGHBOURHOOD (#14607) + bounded 1-hop ontology
+        # expansion (goal cascade, linked decisions, built/in-flight work).
+        ont_links_by_id = _fetch_ontology_links(proj, selected, visible_ids=vis)
         neighborhoods: dict[str, dict] = {}
         for cand in selected:
             neighborhoods[cand["id"]] = neighborhood(
-                cand["block"], excerpt_from_hit(by_id.get(cand["id"])))
+                cand["block"],
+                excerpt_from_hit(by_id.get(cand["id"])),
+                ontology_links=ont_links_by_id.get(cand["id"]),
+            )
         return {
             "pointers": pointers,
             "why": why_entries,

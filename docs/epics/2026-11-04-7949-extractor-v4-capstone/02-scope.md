@@ -96,7 +96,7 @@ note **or a justified skip citing the brief**. Both are **justified skips**, cit
    a census reports **declared → writable → written** with the delta named. ⚠️ It was **missing from this pipeline's
    own artifacts** until 2026-11-07 (they were built on E1–E5 + A1–A5). Its *writable* column is `#11484`'s, its
    *written* column is the **wiring residual** (`extractor_v2` → `pack_hierarchy`) and is **never its bar** — the bar is
-   `unbound_and_unexplained = 0`, GREEN on both halves at registration, and the census's `written` column reads **8 direct / 33 mediated / 1 none**, i.e. 41 of 42 are CALLER-writable (`pm:onBoard` is deliberately declaration-only) and the gap is an **INVOCATION** — a wiring reason, **not** a pack-content one.
+   `unbound_and_unexplained = 0`, GREEN on both halves at registration, and at registration (`24e53f2b2256`) the census's `written` column read **8 direct / 33 mediated / 1 none**, i.e. 41 of 42 caller-writable (`pm:onBoard` is deliberately declaration-only) and the gap is an **INVOCATION** — a wiring reason, **not** a pack-content one. ⛔ Those are registration-time figures, not live counts: the live `written_counts` is in `docs/evidence/11083/pack-relation-census.json`.
 
 ### Out of Scope
 
