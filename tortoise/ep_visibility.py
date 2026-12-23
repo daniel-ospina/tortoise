@@ -605,8 +605,6 @@ def _resolve_authenticated_ep_visibility(
     if frame is not None and not frame.authenticated_bound:
         if current == frame.pre_auth_visible_ids:
             ceiling = frame.outer_visible_ids
-            if resolved is None and ceiling is None:
-                return current
             return _narrow_visibility(ceiling, resolved)
         return _narrow_visibility(
             _narrow_visibility(frame.outer_visible_ids, current),
