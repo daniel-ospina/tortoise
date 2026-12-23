@@ -52488,7 +52488,6 @@ class TortoiseSDK:
         specs = list(specs)
         if not specs and not deferred:
             return []
-        proj = self._get_proj()
         _probe_kinds: dict[str, str | None] = {}
         _probe_labels: dict[str, str] = {}
         probe = None
@@ -52496,6 +52495,7 @@ class TortoiseSDK:
         canonical_ids: dict[str, str] = {}
         results: list[dict] = []
         try:
+            proj = self._get_proj()
             if specs:
                 all_inputs: list[str] = []
                 for _op, src, tgts in specs:
@@ -52566,6 +52566,9 @@ class TortoiseSDK:
                          canonical_ids, _probe_kinds, _probe_labels)
 
             for op_type, src, tgts in specs:
+                # A denied cache fold makes `_create_operator` return before it
+                # marks or invalidates anything; the batch must not either.
+                _fold_denied = _has_pending_cache_fold_denial()
                 results.append(self._create_operator(
                     op_type, src, list(tgts),
                     _endpoint_probe=probe,
@@ -52574,6 +52577,8 @@ class TortoiseSDK:
                     _skip_invalidate=True,
                     _skip_readback=True,
                 ))
+                if _fold_denied:
+                    continue
                 _canon_inputs = ([canonical_ids.get(src, src)]
                                  + [canonical_ids.get(t, t) for t in tgts])
                 for _i in _canon_inputs:

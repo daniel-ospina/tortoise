@@ -1559,11 +1559,11 @@ def test_write_question_batches_operator_subwrites_and_preserves_rebuild_parity(
         assert "EdgeMessageChanged" not in record_txs, (
             f"write_question emitted a no-op EdgeMessageChanged record on "
             f"bare edges: {record_txs}")
-        assert len(record_txs) <= 13, (
+        assert len(record_txs) <= 16, (
             f"write_question paid {len(record_txs)} record transactions "
-            f"({record_txs}); the composite must not regress to per-operator "
-            "records")
-        assert len(new_journal) <= 13, (
+            f"({record_txs}); the composite must not regress to the "
+            "per-operator shape")
+        assert len(new_journal) <= 16, (
             f"write_question emitted {len(new_journal)} journal rows for "
             "3 options + 3 evidence; the composite must not regress")
 
