@@ -17045,9 +17045,9 @@ class FalkorProjection(
                             clean["content"] = (
                                 f"{props.get('op_type', 'IMPL')}"
                                 f"({', '.join(inputs)})")
-                    # Ensure pointKind is present (operators often lack it)
-                    if "pointKind" not in clean:
-                        clean["pointKind"] = ""
+                    # #12949: do not fabricate `pointKind` on a kindless
+                    # operator — the live node has no such property, and
+                    # `coalesce($pk, n.pointKind)` keeps it absent on replay.
                     # kindConceptId is a resolved value. Only the Meta pin
                     # records an assignment, even when a promotion copied it.
                     if pid in kind_pins:

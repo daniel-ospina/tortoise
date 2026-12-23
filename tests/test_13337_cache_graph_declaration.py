@@ -19,8 +19,7 @@ Measured end to end below, on a real Postgres record and a real FalkorDB
 ``_data_sdk`` write of an Object and an Event, then the reconciler on both names.
 
     org_<org>_<gid> (derived)   missing_in_cache=2   divergent   ← FALSE
-    org_<org>      (the FACT)   missing_in_cache=0   ← and one field mismatch
-                                on the Event, which is #12949's root, not this one
+    org_<org>      (the FACT)   missing_in_cache=0   clean (after #12949)
 
 WHAT THIS FILE PINS, in order:
 
@@ -63,9 +62,9 @@ gain a control-plane read (a per-write lookup would put a network call on the ho
 path, and ``cache_leg.note_tenant_graph``'s documented silence for the
 graph-id-less shape is correct until one exists); relocating an org's default
 graph off ``org_<org>`` is #10180's guarantee and an OWNER decision, not a lane's;
-and the Event ``field_mismatches`` on the fact-named graph is #12949's root
-(projection fidelity — the fold writes defaults the record leaves NULL), pinned
-there rather than folded in here.
+and the Event ``field_mismatches`` on the fact-named graph was #12949's root
+(projection fidelity — the fold wrote defaults the record left NULL), now closed
+by the record placement materializing the same create-time defaults.
 """
 from __future__ import annotations
 
@@ -1449,15 +1448,13 @@ def test_an_ORG_WIDE_object_write_reconciles_CLEAN_on_the_DECLARED_name(
 
 
 def test_an_ORG_WIDE_event_is_PRESENT_once_the_name_is_READ(monkeypatch, capsys):
-    """The EVENT shape — key presence, and the residual named.
+    """The EVENT shape — key presence, and the clean verdict once #12949 landed.
 
     ``missing_in_cache`` must be 0: the record row and the projected cache node
-    exist for the same write. The run is still ``divergent`` because of
-    ``field_mismatches`` on the Event — the fold writes ``classificationLevel``/
-    ``format``/``participants``/``startedAt`` defaults where the record holds
-    NULL. ⛔ That is #12949's root (projection fidelity), NOT a lost write, and it
-    is asserted here so a reader cannot mistake "divergent" for "absent"; it is
-    deliberately not folded into this change.
+    exist for the same write. The run is ``clean``: #12949 closed the six
+    Event field mismatches by having the record placement materialize the same
+    create-time defaults the live fold writes, so record-reconcile,
+    record-sourced rebuild and the live node carry one property map.
     """
     _both_stores()
 
@@ -1483,18 +1480,17 @@ def test_an_ORG_WIDE_event_is_PRESENT_once_the_name_is_READ(monkeypatch, capsys)
         # write path passes through).
         args.record_dsn = _record_app_dsn()
         args.org, args.graph = org, graph_id
-        cli._cmd_record_reconcile(args)
+        code = cli._cmd_record_reconcile(args)
     finally:
         _restore_control_plane(table)
     out = capsys.readouterr()
 
+    assert code == 0, f"the EVENT shape must reconcile clean: {out.out}"
     assert '"missing_in_cache": 0' in out.out, out.out
+    assert '"field_mismatches": 0' in out.out, out.out
+    assert '"verdict": "clean"' in out.out, out.out
     assert '"Object' not in out.out.split('"divergent_keys"')[1].split("]")[0], (
         f"the OBJECT must not be listed as divergent at all: {out.out}")
-    # the residual: an Event field mismatch (#12949), never a missing key
-    assert '"field_mismatches": 0' not in out.out, (
-        "if the fold's record-NULL defaults are ever fixed, this leg must be "
-        f"re-measured rather than silently re-read: {out.out}")
 
     # ── and the DERIVED spelling is the false divergence ────────────────────
     table = {}

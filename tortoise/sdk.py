@@ -23842,9 +23842,9 @@ class TortoiseSDK:
             # longer fabricates a label on top of it. (The display label is
             # derived at the point of display, `api._point`; nothing reads an
             # operator's content back off the node.)
-            # Similarly, operators may lack 'pointKind' — default to empty.
-            if "pointKind" not in clean:
-                clean["pointKind"] = ""
+            # #12949: an operator payload carries no `pointKind` and the live
+            # node has no such property; fabricating an empty one here gave the
+            # record a `point_kind` column the cache never held.
             event["point"] = clean
         if id is not None:
             event["id"] = id
@@ -62429,6 +62429,9 @@ class TortoiseSDK:
     
                         update_props = {
                             "name": _new_name,
+                            "subject": existing_props.get("subject") or "",
+                            "object": existing_props.get("object") or "",
+                            "participants": existing_props.get("participants") or [],
                             "keywords": merged_keywords,
                             "topics": _new_topics,
                             "file_hash": file_hash,
@@ -62563,6 +62566,12 @@ class TortoiseSDK:
                         props = {
                             "name": metadata.get("summary", name),
                             "eventKind": eventKind,
+                            # #12949: the same six create-time props the fold
+                            # writes, so the live node, the record row and a
+                            # record-sourced rebuild carry one property map.
+                            "subject": "",
+                            "object": "",
+                            "participants": [],
                             "session_id": session_id,
                             "agent": frontmatter.get("agent", "pi"),
                             "source_file": rel_path,
@@ -62672,6 +62681,12 @@ class TortoiseSDK:
                     # mirrored alias must ride `$props`.
                     "eventId": doc_id,
                     "classificationLevel": "internal",
+                    # #12949: the fold's Event create-time props, on the live
+                    # node and the journaled record alike.
+                    "subject": "",
+                    "object": "",
+                    "participants": [],
+                    "startedAt": "",
                     "file_hash": file_hash,
                 }
                 # #4647: the DEFAULT ingest branch (and the path the MCP
@@ -84745,6 +84760,11 @@ class TortoiseSDK:
             "eventStatus": "indexed",
             "classificationLevel": "internal",
             "format": "markdown",
+            # #12949: the fold's Event create-time props, on the live node and
+            # the journaled record alike.
+            "subject": "",
+            "object": "",
+            "participants": [],
         }
         # #4647: this writer reaches the store directly (the MERGE below takes
         # $props as raw parameters) AND journals the SAME dict verbatim, so an

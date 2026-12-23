@@ -802,6 +802,12 @@ def main():
                         }),
                         "eventStatus": "indexed",
                         "classificationLevel": "internal",
+                        # #12949: the fold's Event create-time props, on the
+                        # live node and the journaled record alike.
+                        "subject": "",
+                        "object": "",
+                        "participants": [],
+                        "format": "markdown",
                     }
                     # #9122 (§17.1): this CLI wrote `:Event` nodes straight at
                     # the projection's write handle with NO journal record, so

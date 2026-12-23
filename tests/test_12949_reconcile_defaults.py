@@ -1,0 +1,247 @@
+"""#12949 — live fold, record placement and record-sourced rebuild agree.
+
+A freshly-written tenant (Objects, Points, an IMPL Operator and an Event) used
+to report ``record-reconcile`` divergent forever:
+
+* the operator's ``operator`` edge descriptor sat in the record's open props
+  tail while the live fold encodes it as IMPL/INPUT edges and never writes the
+  property; ``pointKind`` was ``''`` in the record (a journal-seam synthesis)
+  and absent on the cache node;
+* ``_upsert_event`` wrote ``subject``/``object``/``startedAt``/``participants``/
+  ``classificationLevel``/``format`` defaults while the record columns stayed
+  NULL.
+
+The fix keeps the journal payload verbatim, materializes those create-time
+defaults in the record placement for Event, drops ``operator`` from the record
+props tail (the relation rows carry it) and stops synthesizing ``pointKind``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO_ROOT))
+
+RECORD_DB_ENV = "TEST_RECORD_DB_URI"
+
+
+# ── 1. record placement (store-free) ────────────────────────────────────────
+
+
+def test_event_record_placement_writes_the_folds_create_defaults():
+    """A minimal EventRecorded row carries the six fold defaults, not NULLs."""
+    from tortoise import record_projection as rp
+
+    stmts = rp.mutations_for(
+        {"type": "EventRecorded", "id": "e1", "eventId": "e1",
+         "eventKind": "meeting"},
+        org_id="o", graph_id="g",
+    )
+    upsert = next(s for s in stmts if "INSERT INTO public.event" in s.sql)
+    bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
+    assert bound["subject"] == ""
+    assert bound["object"] == ""
+    assert bound["started_at"] == ""
+    assert json.loads(bound["participants"]) == []
+    assert bound["classification_level"] == "internal"
+    assert bound["format"] == "jsonl"
+
+    stated = rp.mutations_for(
+        {"type": "EventRecorded", "id": "e2", "eventId": "e2",
+         "eventKind": "meeting", "subject": "alice", "format": "markdown"},
+        org_id="o", graph_id="g",
+    )
+    upsert2 = next(s for s in stated if "INSERT INTO public.event" in s.sql)
+    bound2 = dict(zip(upsert2.param_columns, upsert2.params, strict=True))
+    assert bound2["subject"] == "alice"
+    assert bound2["format"] == "markdown"
+
+
+def test_operator_record_placement_keeps_the_descriptor_out_of_the_props_tail():
+    """`operator` lives in relation rows, not in the node's props."""
+    from tortoise import record_projection as rp
+
+    stmts = rp.mutations_for(
+        {"type": "OperatorAdded",
+         "point": {"id": "op1", "is_operator": True, "op_type": "IMPL",
+                   "direction": "bidirectional", "status": "live",
+                   "operator": {"op_type": "IMPL", "inputs": ["a", "b"]}}},
+        org_id="o", graph_id="g",
+    )
+    upsert = next(s for s in stmts if "INSERT INTO public.point" in s.sql)
+    bound = dict(zip(upsert.param_columns, upsert.params, strict=True))
+    assert "point_kind" not in upsert.columns
+    assert "operator" not in json.loads(bound["props"])
+    rel_types = {
+        s.params[2] for s in stmts
+        if "INSERT INTO public.relation" in s.sql
+        and s.params[:2] == ("o", "g")
+    }
+    assert {"IMPL", "INPUT"} <= rel_types
+
+
+# ── 2. end-to-end round trip (both stores; skips without a record) ──────────
+
+
+def _both_stores() -> str:
+    dsn = (os.environ.get(RECORD_DB_ENV) or "").strip()
+    cache = (os.environ.get("TORTOISE_DB_URI") or "").strip()
+    if not dsn:
+        pytest.skip(f"{RECORD_DB_ENV} is not set — no record to reconcile")
+    if not cache:
+        pytest.fail(
+            f"{RECORD_DB_ENV} is set but TORTOISE_DB_URI is not — the record "
+            "was provisioned without the cache it is compared against")
+    try:
+        import psycopg2
+    except ImportError:
+        pytest.fail("both stores are provisioned but psycopg2 is not installed")
+    from tests.test_9078_record_written_by_production_path import (
+        _ensure_record_schema,
+    )
+
+    conn = psycopg2.connect(dsn)
+    conn.autocommit = True
+    try:
+        _ensure_record_schema(conn)
+    finally:
+        conn.close()
+    return dsn
+
+
+def _operator_edges(graph, operator_id: str) -> list[tuple]:
+    rows = graph.query(
+        "MATCH (o:Point {id:$oid})-[r:IMPL|INPUT]-(x) "
+        "RETURN type(r), coalesce(x.id, x.eventId, x.name), r.idx "
+        "ORDER BY type(r), r.idx, coalesce(x.id, x.eventId, x.name)",
+        params={"oid": operator_id},
+    ).result_set
+    return [tuple(r) for r in rows]
+
+
+def test_live_fold_reconcile_and_record_rebuild_agree(
+        monkeypatch, capsys, tmp_path):
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise import __main__ as cli
+    from tortoise import hosted_api
+    from tortoise.cache_projection import read_record_view
+    from tortoise.projection import FalkorProjection
+    from tortoise.record_reconcile import (
+        reconcile_record_and_cache,
+        record_key_map,
+        scan_cache_view,
+    )
+
+    owner_dsn = _both_stores()
+    app_dsn = _app_role_dsn(owner_dsn)
+    run = uuid.uuid4().hex[:8]
+    org = f"org12949{run}"
+    graph_id = f"g_12949{run}"
+    namespace = f"org_{org}"
+    rebuild_graph = f"test_12949_rebuild_{run}"
+
+    import psycopg2
+
+    conn = psycopg2.connect(owner_dsn)
+    conn.autocommit = True
+    with conn.cursor() as cur:
+        cur.execute("INSERT INTO public.organizations (id, name) VALUES (%s, %s)",
+                    (org, org))
+        cur.execute(
+            "INSERT INTO public.graphs (id, org_id, name, namespace) "
+            "VALUES (%s, %s, %s, %s)",
+            (graph_id, org, graph_id, namespace))
+    conn.close()
+
+    monkeypatch.setenv("TORTOISE_RECORD_DSN", app_dsn)
+    monkeypatch.setenv("TORTOISE_EVENT_LOG_BASE_DIR", str(tmp_path / "events"))
+    monkeypatch.delenv("TORTOISE_RECORD_ALLOCATE", raising=False)
+
+    sdk = hosted_api._make_sdk(graph_name=namespace)
+    sdk._bind_record_tenant(org, graph_id)
+    try:
+        o1 = sdk._create_object("alpha", objectKind="goal")
+        o2 = sdk._create_object("beta", objectKind="goal")
+        p1 = sdk._create_point("statement", "gamma content", is_episodic=False)
+        p2 = sdk._create_point("statement", "delta content", is_episodic=False)
+        op = sdk._create_operator("IMPL", o1["id"], [p1["id"]], "supports")
+        op2 = sdk._create_operator("IMPL", o2["id"], [p2["id"]],
+                                   "anythingUndeclared")
+        ev = sdk.create_entity("event", "launch", eventKind="meeting")
+    finally:
+        sdk.close()
+
+    # ── record-reconcile: the CLI verdict is clean ──────────────────────────
+    args = argparse.Namespace(
+        db=os.environ["TORTOISE_DB_URI"], record_dsn=app_dsn,
+        org=org, graph=graph_id, cache_graph=namespace,
+        timeout_ms=2000, json=True, journal=None,
+    )
+    code = cli._cmd_record_reconcile(args)
+    out = capsys.readouterr()
+    payload = json.loads(out.out)
+    assert code == 0, out.out
+    assert payload["verdict"] == "clean", out.out
+    assert payload["field_mismatches"] == 0, out.out
+    assert payload["divergent"] == 0, out.out
+    assert payload["missing_in_cache"] == 0, out.out
+    assert payload["extra_in_cache"] == 0, out.out
+
+    # ── the record row, the live cache and a record-sourced rebuild match ───
+    conn = cli._connect_record(app_dsn)
+    view = read_record_view(conn, org_id=org, graph_id=graph_id)
+    conn.close()
+    record = record_key_map(view)
+    op_key = f"Point:{op['id']}"
+    op2_key = f"Point:{op2['id']}"
+    ev_key = f"Event:{ev['node']['id']}"
+
+    assert "operator" not in record[op_key]
+    assert "pointKind" not in record[op_key]
+    assert "warnings" not in record[op2_key]
+    for prop in ("subject", "object", "startedAt", "participants",
+                 "classificationLevel", "format"):
+        assert prop in record[ev_key], record[ev_key]
+
+    live_proj = FalkorProjection.from_uri(
+        os.environ["TORTOISE_DB_URI"], graph_name=namespace)
+    try:
+        live_scan = scan_cache_view(live_proj.g)
+        live_nodes = live_scan.view
+        live_report = reconcile_record_and_cache(
+            record, live_nodes, placed=live_scan.placed)
+        assert live_report.verdict() == "clean"
+        assert live_report.report.field_mismatches == 0
+        assert live_nodes[op_key].get("pointKind") is None
+        assert "operator" not in live_nodes[op_key]
+        for prop in ("subject", "object", "startedAt", "participants",
+                     "classificationLevel", "format"):
+            assert live_nodes[ev_key][prop] == record[ev_key][prop]
+        live_edges = _operator_edges(live_proj.g, op["id"])
+
+        rebuilt_proj = FalkorProjection.from_uri(
+            os.environ["TORTOISE_DB_URI"], graph_name=rebuild_graph)
+        try:
+            rebuilt_proj.rebuild_from_record(view, confirm_destructive=True)
+            rebuilt_nodes = scan_cache_view(rebuilt_proj.g).view
+            for key in (f"Object:{o1['id']}", f"Object:{o2['id']}",
+                        f"Point:{p1['id']}", f"Point:{p2['id']}",
+                        op_key, op2_key, ev_key):
+                assert rebuilt_nodes[key] == record[key], key
+            assert "operator" not in rebuilt_nodes[op_key]
+            assert "pointKind" not in rebuilt_nodes[op_key]
+            assert _operator_edges(rebuilt_proj.g, op["id"]) == live_edges
+            assert _operator_edges(rebuilt_proj.g, op2["id"]) == \
+                _operator_edges(live_proj.g, op2["id"])
+        finally:
+            rebuilt_proj.close()
+    finally:
+        live_proj.close()
