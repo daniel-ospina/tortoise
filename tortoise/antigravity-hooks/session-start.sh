@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 3
-# Tortoise session capture for Google Antigravity — SessionStart hook (#15607).
+# tortoise-hook-version: 4
+# Tortoise session capture + memory injection for Google Antigravity — SessionStart hook (#15607, #15820).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
 # for this hook (see tortoise/hook_install.py): column-0, one per file, bumped
@@ -406,16 +406,45 @@ _record_breadcrumb() {
 }
 
 
-# Read NOTHING out of stdin and print NOTHING: the probe's argv carries the
-# harness, so this half only has to drain and discard the payload (the header
-# explains why it reads no field), and its stdout must stay clean because
-# `SessionStart` output is parsed as JSON (see the header).
-_probe() {
-  PAYLOAD="${TORTOISE_ANTIGRAVITY_PAYLOAD:-}"
-  [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || exit 0
-  # Nothing is read out of the payload (see the header): drain-and-discard.
-  rm -f "$PAYLOAD" 2>/dev/null || true
+_tortoise_inject_disabled() {
+  case "${TORTOISE_INJECT:-}" in
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) return 0 ;;
+  esac
+  case "${TORTOISE_VOLUNTEER_DISABLE:-}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) return 0 ;;
+  esac
+  return 1
+}
 
+_tortoise_antigravity_capture_enabled() {
+  # #15816 / #15820: bidirectional decoupling — `tortoise record off --harness antigravity`
+  # leaves session-start.sh installed for memory injection and sets
+  # capture.harnesses.antigravity=false in ~/.tortoise/settings.json so the
+  # capture probe is skipped while injection keeps running.
+  local cfg="${HOME:-/nonexistent}/.tortoise/settings.json"
+  if [ ! -f "$cfg" ]; then
+    return 0
+  fi
+  local py="${PYTHON_BIN:-$(command -v python3 2>/dev/null || true)}"
+  if [ -z "$py" ]; then
+    return 1
+  fi
+  "$py" -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json
+try:
+    d = json.loads(open(sys.argv[1], encoding="utf-8").read())
+    v = d.get("capture", {}).get("harnesses", {}).get("antigravity")
+    raise SystemExit(1 if v is False else 0)
+except SystemExit:
+    raise
+except Exception:
+    raise SystemExit(1)
+' "$cfg" 2>/dev/null
+}
+
+_resolve_tortoise() {
   TORTOISE_BIN="$(command -v tortoise || true)"
   if [ -n "$TORTOISE_BIN" ] && ! _tortoise_bin_qualifies "$TORTOISE_BIN"; then
     TORTOISE_BIN=""
@@ -433,28 +462,29 @@ _probe() {
      && _tortoise_bin_qualifies "$TORTOISE_MODULE/.venv/bin/tortoise"; then
     TORTOISE_BIN="$TORTOISE_MODULE/.venv/bin/tortoise"
   fi
+  PYTHON_BIN="${PYTHON_BIN:-$(_tortoise_dir_python "${TORTOISE_MODULE:-}" || true)}"
+}
+
+# Read NOTHING out of stdin and print NOTHING: the probe's argv carries the
+# harness, so this half only has to drain and discard the payload (the header
+# explains why it reads no field), and its stdout must stay clean because
+# `SessionStart` output is parsed as JSON (see the header).
+_probe() {
+  PAYLOAD="${TORTOISE_ANTIGRAVITY_PAYLOAD:-}"
+  [ -n "$PAYLOAD" ] && [ -f "$PAYLOAD" ] || exit 0
+  # Nothing is read out of the payload (see the header): drain-and-discard.
+  rm -f "$PAYLOAD" 2>/dev/null || true
+
+  _resolve_tortoise
+  if ! _tortoise_antigravity_capture_enabled; then
+    exit 0
+  fi
   if [ -z "$TORTOISE_BIN" ] && [ -z "$TORTOISE_MODULE" ]; then
     _record_breadcrumb antigravity \
       "the installed Antigravity SessionStart hook could not resolve a tortoise module dir or binary, so no install probe was recorded"
     exit 0
   fi
 
-  # ⛔ THE PROBE'S OUTPUT IS DISCARDED, NOT CAPTURED. It used to land in
-  # `_PROBE_ERR`, which nothing read — a variable that looked like a diagnostic
-  # channel and carried the notice of a failed probe nowhere. Both streams go
-  # to /dev/null: stdout because this half never writes to it, stderr because a
-  # failed beacon is not worth a user-visible line.
-  # #16076 (Slice 2b): the probe CARRIES its scope, so a workspace seam and a
-  # global seam stamp different rows. The seam root is the directory CONTAINING
-  # the hook's `hooks/` dir — `<repo>/.agents` for a workspace install,
-  # `~/.gemini/config` for a global one (two levels above this script) —
-  # RESOLVED FROM THE HOOK'S OWN PATH, never from the payload. The `.agents`
-  # name is checked on that path BEFORE any `cd`, so a seam dir that vanished
-  # cannot fall through and claim the machine-wide `global` scope over a
-  # workspace seam; and `global` is claimed ONLY for the layout's own home
-  # root (`$HOME/.gemini/config`). Any other / unclassifiable path keeps the
-  # legacy UNSCOPED probe — it never asserts a machine-wide scope it cannot
-  # prove.
   _HOOK_PATH="${BASH_SOURCE[0]}"
   _SEAM_NAME="$(basename "$(dirname "$(dirname "$_HOOK_PATH")")" 2>/dev/null || true)"
   _SEAM_ROOT="$(cd "$(dirname "$_HOOK_PATH")/.." 2>/dev/null && pwd || true)"
@@ -472,14 +502,11 @@ _probe() {
   if [ -n "$TORTOISE_BIN" ]; then
     "$TORTOISE_BIN" "${ARGS[@]}" >/dev/null 2>&1 || true
   else
-    PYTHON_BIN="${PYTHON_BIN:-$(_tortoise_dir_python "$TORTOISE_MODULE" || true)}"
     [ -n "$PYTHON_BIN" ] || exit 0
     "$PYTHON_BIN" -c \
       'import sys; sys.path[:] = [p for p in sys.path if p not in ("", ".")]; sys.path.insert(0, sys.argv[1]); from tortoise.__main__ import main; raise SystemExit(main(sys.argv[2:]))' \
       "$TORTOISE_MODULE" "${ARGS[@]}" >/dev/null 2>&1 || true
   fi
-  # A failed probe writes NOTHING: the row simply stays "no sessions yet", and
-  # a breadcrumb would be an install-INERT note about a best-effort beacon.
   exit 0
 }
 
@@ -487,11 +514,41 @@ if [ "${1:-}" = "--worker" ]; then
   _probe
 fi
 
-PAYLOAD="$(mktemp -t tortoise_antigravity_start.XXXXXX 2>/dev/null)" || exit 0
+PAYLOAD="$(mktemp -t tortoise_antigravity_start.XXXXXX 2>/dev/null)" || { printf '{"injectSteps": []}\n'; exit 0; }
 if [ -z "$PAYLOAD" ]; then
   PAYLOAD="${TMPDIR:-/tmp}/tortoise_antigravity_start.$$"
 fi
-cat > "$PAYLOAD" 2>/dev/null || { rm -f "$PAYLOAD" 2>/dev/null || true; exit 0; }
+cat > "$PAYLOAD" 2>/dev/null || { rm -f "$PAYLOAD" 2>/dev/null || true; printf '{"injectSteps": []}\n'; exit 0; }
+
+# Extract conversationId, rootConversationId, and cwd BEFORE spawning the
+# background probe worker (which unlinks $PAYLOAD).
+_PY_PARSE="$(command -v python3 2>/dev/null || true)"
+_CONV_ID=""
+_ROOT_CONV_ID=""
+_CWD=""
+if [ -s "$PAYLOAD" ] && [ -n "$_PY_PARSE" ]; then
+  _META="$("$_PY_PARSE" -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json
+try:
+    d = json.loads(open(sys.argv[1], encoding="utf-8", errors="replace").read())
+    if isinstance(d, dict):
+        cid = str(d.get("conversationId") or "").replace("\n", " ").replace("\t", " ")
+        rid = str(d.get("rootConversationId") or "").replace("\n", " ").replace("\t", " ")
+        cwd = str(d.get("cwd") or "").replace("\n", " ").replace("\t", " ")
+        if not cwd:
+            ws = d.get("workspacePaths")
+            if isinstance(ws, list) and ws and isinstance(ws[0], str):
+                cwd = ws[0].replace("\n", " ").replace("\t", " ")
+        print(f"{cid}\t{rid}\t{cwd}")
+except Exception:
+    pass
+' "$PAYLOAD" 2>/dev/null || true)"
+  if [ -n "$_META" ]; then
+    IFS=$'\t' read -r _CONV_ID _ROOT_CONV_ID _CWD <<< "$_META"
+  fi
+fi
 
 SELF="$0"
 case "$SELF" in
@@ -506,8 +563,66 @@ else
   rm -f "$PAYLOAD" 2>/dev/null || true
 fi
 
-# An EMPTY injection and nothing else — the documented output contract for this
-# event is JSON on stdout (docs: hooks "return output through stdout as JSON"),
-# so an empty stdout would be a parse question this seam does not need to pose.
-printf '{"injectSteps": []}\n'
+# ── Foreground SessionStart memory digest (#15820) ────────────────────────
+# Verified live Antigravity protojson contract (hooks.md):
+#   {"injectSteps": [{"systemMessage": {"systemMessage": "<digest>"}}]}
+# Skip on kill-switch or child subagents (conversationId != rootConversationId).
+if _tortoise_inject_disabled; then
+  printf '{"injectSteps": []}\n'
+  exit 0
+fi
+if [ -n "$_CONV_ID" ] && [ -n "$_ROOT_CONV_ID" ] && [ "$_CONV_ID" != "$_ROOT_CONV_ID" ]; then
+  printf '{"injectSteps": []}\n'
+  exit 0
+fi
+
+_resolve_tortoise
+if [ -z "$TORTOISE_BIN" ] && [ -z "$TORTOISE_MODULE" ]; then
+  printf '{"injectSteps": []}\n'
+  exit 0
+fi
+
+_CTX_ARGS=(context --auto --harness antigravity)
+if [ -n "$_CONV_ID" ]; then
+  _CTX_ARGS+=("--session-id=${_CONV_ID}")
+fi
+if [ -n "$_CWD" ] && [ -d "$_CWD" ]; then
+  _CTX_ARGS+=("--dir=${_CWD}")
+fi
+
+DIGEST=""
+if [ -n "$TORTOISE_BIN" ]; then
+  DIGEST="$("$TORTOISE_BIN" "${_CTX_ARGS[@]}" 2>/dev/null || true)"
+elif [ -n "$PYTHON_BIN" ] && [ -d "${TORTOISE_MODULE:-}/tortoise" ]; then
+  DIGEST="$("$PYTHON_BIN" -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+sys.path.insert(0, sys.argv[1])
+from tortoise.__main__ import main
+raise SystemExit(main(sys.argv[2:]))
+' "$TORTOISE_MODULE" "${_CTX_ARGS[@]}" 2>/dev/null || true)"
+fi
+
+if [ -z "$(printf '%s' "$DIGEST" | tr -d '[:space:]')" ]; then
+  printf '{"injectSteps": []}\n'
+  exit 0
+fi
+
+_EMIT_PY="${PYTHON_BIN:-$_PY_PARSE}"
+if [ -z "$_EMIT_PY" ]; then
+  printf '{"injectSteps": []}\n'
+  exit 0
+fi
+
+export TORTOISE_AGY_DIGEST="$DIGEST"
+"$_EMIT_PY" -c '
+import sys
+sys.path[:] = [p for p in sys.path if p not in ("", ".")]
+import json, os
+digest = os.environ.get("TORTOISE_AGY_DIGEST", "").strip()
+if not digest:
+    print(json.dumps({"injectSteps": []}))
+else:
+    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": digest}}]}))
+' 2>/dev/null || printf '{"injectSteps": []}\n'
 exit 0

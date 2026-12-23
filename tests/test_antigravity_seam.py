@@ -1180,8 +1180,17 @@ def test_removal_leaves_the_document_as_it_found_it(tmp_path):
         "enabled"] is True, "the install must re-arm the hook it owns"
 
     assert remove_capture("antigravity", home=home).ok
+    # #15816/#15820 decoupling: `record off` removes Stop capture only and
+    # leaves SessionStart + PreInvocation memory injection intact.
+    after_record_off = json.loads((root / "hooks.json").read_text())
+    assert "Stop" not in after_record_off.get("tortoise", {})
+    assert "SessionStart" in after_record_off.get("tortoise", {})
+    assert "PreInvocation" in after_record_off.get("tortoise", {})
+
+    # Full uninstall removes capture + inject hooks and leaves hooks.json empty.
+    assert remove_capture("antigravity", home=home, include_inject=True).ok
     assert json.loads((root / "hooks.json").read_text()) == {}, (
-        "the round trip must not leave an `enabled` flag we wrote behind")
+        "the full uninstall round trip must not leave an `enabled` flag we wrote behind")
 
 
 # ── the parser ────────────────────────────────────────────────────────────
@@ -2145,3 +2154,135 @@ def test_an_unresolvable_home_is_a_refusal_not_a_traceback(tmp_path):
             f"{argv} crashed on an unresolvable `--dir` user: " + combined[-400:])
         assert p.returncode == 1, (argv, p.returncode, p.stdout, p.stderr)
         assert "Could not determine home directory" in combined, (argv, combined)
+
+
+# ── #15820: live Antigravity SessionStart & PreInvocation memory injection ──
+
+
+def test_session_start_injects_digest_and_honors_kill_switches(tmp_path):
+    """#15820: SessionStart emits live-verified Antigravity protojson
+    `{"injectSteps": [{"systemMessage": {"systemMessage": "<digest>"}}]}` when
+    enabled and `{"injectSteps": []}` when muted, policy-disabled, or in a child
+    subagent."""
+    home = tmp_path / "home"
+    home.mkdir()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "tortoise"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "context" ]; then\n'
+        '  printf "# Tortoise memory\\n- Keep RBAC fail-closed\\n"\n'
+        "fi\n",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    payload = json.dumps({
+        "hookEventName": "SessionStart",
+        "conversationId": "conv-agy-1",
+        "rootConversationId": "conv-agy-1",
+        "cwd": str(tmp_path),
+    })
+    base_env = {
+        "HOME": str(home),
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "TMPDIR": str(tmp_path),
+        "PYTHON_BIN": sys.executable,
+    }
+
+    # Enabled main session -> non-empty injectSteps with nested systemMessage
+    proc = subprocess.run(
+        ["/bin/bash", str(START_HOOK)], input=payload, text=True,
+        capture_output=True, timeout=30, env=base_env,
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["injectSteps"] == [
+        {"systemMessage": {"systemMessage": "# Tortoise memory\n- Keep RBAC fail-closed"}}
+    ], out
+
+    # Kill-switch muted -> empty injectSteps
+    proc_off = subprocess.run(
+        ["/bin/bash", str(START_HOOK)], input=payload, text=True,
+        capture_output=True, timeout=30, env={**base_env, "TORTOISE_INJECT": "0"},
+    )
+    assert proc_off.returncode == 0
+    assert json.loads(proc_off.stdout) == {"injectSteps": []}
+
+    # Child subagent (conversationId != rootConversationId) -> empty injectSteps
+    child_payload = json.dumps({
+        "hookEventName": "SessionStart",
+        "conversationId": "conv-child-2",
+        "rootConversationId": "conv-agy-1",
+        "cwd": str(tmp_path),
+    })
+    proc_child = subprocess.run(
+        ["/bin/bash", str(START_HOOK)], input=child_payload, text=True,
+        capture_output=True, timeout=30, env=base_env,
+    )
+    assert proc_child.returncode == 0
+    assert json.loads(proc_child.stdout) == {"injectSteps": []}
+
+
+def test_pre_invocation_volunteer_turn_gates_on_invocation_zero_and_supports_marker(tmp_path):
+    """#15820: Antigravity PreInvocation hook fires ONLY on invocationNum == 0
+    for root conversations, skips mid-turn tool loops (invocationNum >= 1) with
+    zero CLI spawns, and emits strict protojson with optional marker badge."""
+    vol_hook = HOOKS / "volunteer-turn.sh"
+    home = tmp_path / "home"
+    home.mkdir()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls_log = tmp_path / "calls.log"
+    fake = bindir / "tortoise"
+    fake.write_text(
+        "#!/usr/bin/env bash\n"
+        f'printf "%s\\n" "$*" >> "{calls_log}"\n'
+        'printf \'%s\' \'{"pointers":[{"id":"pt_1","label":"RBAC"}],"block":"# Recalled\\n- RBAC fail-closed","degraded_reason":null,"visibility":"marker"}\'\n',
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    base_env = {
+        "HOME": str(home),
+        "PATH": f"{bindir}:/usr/bin:/bin",
+        "TMPDIR": str(tmp_path),
+        "PYTHON_BIN": sys.executable,
+    }
+
+    # invocationNum == 1 (mid-turn tool loop) -> skipped with ZERO spawns
+    mid_payload = json.dumps({
+        "hookEventName": "PreInvocation",
+        "invocationNum": 1,
+        "conversationId": "conv-agy-1",
+        "rootConversationId": "conv-agy-1",
+        "lastUserInput": "What decisions did we make about RBAC?",
+        "cwd": str(tmp_path),
+    })
+    p_mid = subprocess.run(
+        ["/bin/bash", str(vol_hook)], input=mid_payload, text=True,
+        capture_output=True, timeout=30, env=base_env,
+    )
+    assert p_mid.returncode == 0
+    assert json.loads(p_mid.stdout) == {"injectSteps": []}
+    assert not calls_log.exists(), "mid-turn invocationNum=1 must not spawn tortoise"
+
+    # invocationNum == 0 -> injects block + marker metadata.user_markdown
+    start_payload = json.dumps({
+        "hookEventName": "PreInvocation",
+        "invocationNum": 0,
+        "conversationId": "conv-agy-1",
+        "rootConversationId": "conv-agy-1",
+        "lastUserInput": "<user_request>\nWhat decisions did we make about RBAC?\n</user_request>",
+        "cwd": str(tmp_path),
+    })
+    p_turn = subprocess.run(
+        ["/bin/bash", str(vol_hook)], input=start_payload, text=True,
+        capture_output=True, timeout=30, env=base_env,
+    )
+    assert p_turn.returncode == 0, p_turn.stderr
+    out = json.loads(p_turn.stdout)
+    assert len(out["injectSteps"]) == 1
+    sm = out["injectSteps"][0]["systemMessage"]
+    assert "RBAC fail-closed" in sm["systemMessage"]
+    assert sm["metadata"]["user_markdown"] == "*Tortoise recalled 1 memory*"
+    assert "--harness antigravity" in calls_log.read_text()
