@@ -87,6 +87,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from .env_truthy import is_truthy  # #4097: the declared truthy contract
 from .ep_visibility import (
@@ -1470,127 +1471,181 @@ def assemble_why_blocks(
         except Exception as e:  # noqa: BLE001, RUF100 — whole-assembly fail-open
             logger.warning("W4 ep read failed: %s", e)
             return {}
-        # 2. Support chain (≤ max_support per point) — bounded traversal, once
-        #    per RESOLVED label over that label's ids. Two legs (operator-
-        #    mediated + direct statement→statement IMPL); the SECOND leg MERGES
-        #    into the first (a mixed-edge point keeps both legs' supports —
-        #    never a silent clobber of one leg). Cross-label legs can never
-        #    collide: ``resolved`` groups are disjoint by construction, so no
-        #    id is assembled twice.
-        # ⛔ #11928 review round 3: the try is INSIDE the per-label loop, on
-        #    every dimension below. It used to wrap the whole loop, which was
-        #    equivalent while a dimension was ONE query over the ONE resolved
-        #    label. With the widening it is not: a raise on the FIRST resolved
-        #    label (Point is always first) aborted the remaining labels, so a
-        #    Point read error emptied an Object's or Event's dimension without
-        #    its own query ever running — the block survived and answered
-        #    nothing, which is the trust failure this issue exists to end.
-        #    Fail-open is per DIMENSION, per LABEL — and, for this dimension,
-        #    per LEG (review round 4): the operator and direct legs are
-        #    INDEPENDENT reads, so one try per leg. Sharing one meant a raise in
-        #    the operator leg skipped the direct leg's query entirely, and the
-        #    block then reported no supporters although a read that could have
-        #    answered was never run — the same "survived and answered nothing"
-        #    shape one granularity below the per-label fix.
-        for _label, _ids in resolved.items():
-            if compact_non_point and _label != "Point":
-                continue
-            # ONE fusion map per label, shared by both legs: the union is
-            # re-derived and re-capped after each call (see _assemble_supports),
-            # so a leg that runs alone still emits a correct (shorter) chain.
-            _seen: dict[str, dict[str, dict]] = {}
-            _rank: dict[tuple[str, str], tuple[str, str]] = {}
-            # ⛔ #11928 review round 5: each leg's fold is TRANSACTIONAL on those
-            #    shared maps. `_assemble_supports` re-derives the published chain
-            #    from the WHOLE map on every call, so a leg that raised MID-FOLD
-            #    left its partial entries behind and the SURVIVING leg published
-            #    them as final — a wrong `operator_id`/`mitigation` pair, decided
-            #    by which row the read reached before raising. That is exactly
-            #    the row-order dependence #9962 and #11928-F1 exist to remove, and
-            #    it is reachable from data (a later row whose content is not a
-            #    string raises in `_snippet` after earlier rows folded). Snapshot
-            #    before each leg, restore on failure: a failed leg then
-            #    contributes nothing at all.
-            for _leg, _template, _operator in (
-                    ("OPERATOR", _SUPPORT_OP_CYPHER, True),
-                    ("DIRECT", _SUPPORT_DIRECT_CYPHER, False)):
-                _seen_snap = {pid: dict(m) for pid, m in _seen.items()}
-                _rank_snap = dict(_rank)
+        # 2–6. Independent dimension reads — run concurrently on remote FalkorDB
+        # (`_is_embedded is False`) to avoid paying 6× network RTT sequentially,
+        # while keeping embedded/test projections single-threaded and deterministic.
+        _parallel_dims = getattr(proj, "_is_embedded", True) is False
+
+        def _fetch_query(cypher: str, q_ids: list[str]):
+            return g.ro_query(cypher, params={"ids": q_ids}).result_set
+
+        _dim_tasks: dict[tuple, object] = {}
+        if _parallel_dims and resolved:
+            with ThreadPoolExecutor(max_workers=4) as _wpool:
+                for _label, _ids in resolved.items():
+                    if not (compact_non_point and _label != "Point"):
+                        _dim_tasks[("sup_op", _label)] = _wpool.submit(
+                            _fetch_query, _for_label(_SUPPORT_OP_CYPHER, _label), _ids)
+                        _dim_tasks[("sup_dir", _label)] = _wpool.submit(
+                            _fetch_query, _for_label(_SUPPORT_DIRECT_CYPHER, _label), _ids)
+                    _dim_tasks[("conf", _label)] = _wpool.submit(
+                        _fetch_query, _for_label(_CONFLICTS_CYPHER, _label), _ids)
+                    if not (compact_non_point and _label not in ("Point", "Event")):
+                        _dim_tasks[("trade", _label)] = _wpool.submit(
+                            _fetch_query, _for_label(_TRADEOFFS_CYPHER, _label), _ids)
+                    if not (compact_non_point and _label not in ("Point", "Object")):
+                        _dim_tasks[("assess", _label)] = _wpool.submit(
+                            _fetch_query, _for_label(_ASSESSMENTS_CYPHER, _label), _ids)
+                if resolved.get("Point"):
+                    _dim_tasks[("ss", "Point")] = _wpool.submit(
+                        fetch_point_epistemic_state, g, resolved["Point"], visible_ids=vis)
+
+                def _resolve_task(key, fallback_fn):
+                    fut = _dim_tasks.get(key)
+                    return fut.result() if fut is not None else fallback_fn()
+
+                for _label, _ids in resolved.items():
+                    if compact_non_point and _label != "Point":
+                        continue
+                    _seen: dict[str, dict[str, dict]] = {}
+                    _rank: dict[tuple[str, str], tuple[str, str]] = {}
+                    for _leg, _tkey, _template, _operator in (
+                            ("OPERATOR", ("sup_op", _label), _SUPPORT_OP_CYPHER, True),
+                            ("DIRECT", ("sup_dir", _label), _SUPPORT_DIRECT_CYPHER, False)):
+                        _seen_snap = {pid: dict(m) for pid, m in _seen.items()}
+                        _rank_snap = dict(_rank)
+                        try:
+                            _assemble_supports(
+                                _resolve_task(_tkey, lambda t=_template, i=_ids, lbl=_label: _fetch_query(_for_label(t, lbl), i)),
+                                blocks, operator_leg=_operator, seen=_seen, rank=_rank,
+                                visible_ids=vis, hidden_ids=hidden_incident_ids,
+                            )
+                        except Exception as e:  # noqa: BLE001, RUF100
+                            _seen.clear()
+                            _seen.update(_seen_snap)
+                            _rank.clear()
+                            _rank.update(_rank_snap)
+                            logger.warning("W4 support-chain %s leg failed for %s: %s", _leg, _label, e)
+                for _label, _ids in resolved.items():
+                    try:
+                        _assemble_conflicts(
+                            _resolve_task(("conf", _label), lambda i=_ids, lbl=_label: _fetch_query(_for_label(_CONFLICTS_CYPHER, lbl), i)),
+                            blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,
+                        )
+                    except Exception as e:  # noqa: BLE001, RUF100
+                        logger.warning("W4 conflict read failed for %s: %s", _label, e)
+                if resolved.get("Point"):
+                    try:
+                        _assemble_supersession(
+                            blocks,
+                            _resolve_task(("ss", "Point"), lambda: fetch_point_epistemic_state(g, resolved["Point"], visible_ids=vis)),
+                            visible_ids=vis,
+                        )
+                    except Exception as e:  # noqa: BLE001, RUF100
+                        logger.warning("W4 supersession read failed: %s", e)
+                for _label, _ids in resolved.items():
+                    if compact_non_point and _label not in ("Point", "Event"):
+                        continue
+                    try:
+                        _assemble_tradeoffs(
+                            _resolve_task(("trade", _label), lambda i=_ids, lbl=_label: _fetch_query(_for_label(_TRADEOFFS_CYPHER, lbl), i)),
+                            blocks, visible_ids=vis,
+                        )
+                    except Exception as e:  # noqa: BLE001, RUF100
+                        logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
+                for _label, _ids in resolved.items():
+                    if compact_non_point and _label not in ("Point", "Object"):
+                        continue
+                    try:
+                        _assemble_assessments(
+                            _resolve_task(("assess", _label), lambda i=_ids, lbl=_label: _fetch_query(_for_label(_ASSESSMENTS_CYPHER, lbl), i)),
+                            blocks, visible_ids=vis, hidden_ids=hidden_incident_ids,
+                        )
+                    except Exception as e:  # noqa: BLE001, RUF100
+                        logger.warning("W4 assessment read failed for %s: %s", _label, e)
+        else:
+            # 2. Support chain (≤ max_support per point) — single-threaded path.
+            for _label, _ids in resolved.items():
+                if compact_non_point and _label != "Point":
+                    continue
+                _seen = {}
+                _rank = {}
+                for _leg, _template, _operator in (
+                        ("OPERATOR", _SUPPORT_OP_CYPHER, True),
+                        ("DIRECT", _SUPPORT_DIRECT_CYPHER, False)):
+                    _seen_snap = {pid: dict(m) for pid, m in _seen.items()}
+                    _rank_snap = dict(_rank)
+                    try:
+                        _assemble_supports(
+                            g.ro_query(_for_label(_template, _label),
+                                    params={"ids": _ids}).result_set,
+                            blocks,
+                            operator_leg=_operator,
+                            seen=_seen,
+                            rank=_rank,
+                            visible_ids=vis,
+                            hidden_ids=hidden_incident_ids,
+                        )
+                    except Exception as e:  # noqa: BLE001, RUF100 — fail-open per leg
+                        _seen.clear()
+                        _seen.update(_seen_snap)
+                        _rank.clear()
+                        _rank.update(_rank_snap)
+                        logger.warning(
+                            "W4 support-chain %s leg failed for %s: %s",
+                            _leg, _label, e)
+            # 3. NAND conflicts (≤ max_conflicts) — NANDer-only query.
+            for _label, _ids in resolved.items():
                 try:
-                    _assemble_supports(
-                        g.ro_query(_for_label(_template, _label),
+                    _assemble_conflicts(
+                        g.ro_query(_for_label(_CONFLICTS_CYPHER, _label),
                                 params={"ids": _ids}).result_set,
                         blocks,
-                        operator_leg=_operator,
-                        seen=_seen,
-                        rank=_rank,
                         visible_ids=vis,
                         hidden_ids=hidden_incident_ids,
                     )
-                except Exception as e:  # noqa: BLE001, RUF100 — fail-open per leg
-                    _seen.clear()
-                    _seen.update(_seen_snap)
-                    _rank.clear()
-                    _rank.update(_rank_snap)
-                    logger.warning(
-                        "W4 support-chain %s leg failed for %s: %s",
-                        _leg, _label, e)
-        # 3. NAND conflicts (≤ max_conflicts) — NANDer-only query.
-        for _label, _ids in resolved.items():
-            try:
-                _assemble_conflicts(
-                    g.ro_query(_for_label(_CONFLICTS_CYPHER, _label),
-                            params={"ids": _ids}).result_set,
-                    blocks,
-                    visible_ids=vis,
-                    hidden_ids=hidden_incident_ids,
-                )
-            except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
-                logger.warning("W4 conflict read failed for %s: %s", _label, e)
-        # 4. Supersession view — persisted flat state projection. STAYS
-        #    ``:Point``-only (#11824's read gate, see the block note above), so
-        #    a non-Point anchor simply has no ``supersession`` dimension.
-        if resolved.get("Point"):
-            try:
-                _assemble_supersession(
-                    blocks,
-                    fetch_point_epistemic_state(
-                        g, resolved["Point"], visible_ids=vis,
-                    ),
-                    visible_ids=vis,
-                )
-            except Exception as e:  # noqa: BLE001, RUF100
-                logger.warning("W4 supersession read failed: %s", e)
-        # 5. Tradeoffs — decision points only (≥ 2 alternatives).
-        for _label, _ids in resolved.items():
-            if compact_non_point and _label not in ("Point", "Event"):
-                continue
-            try:
-                _assemble_tradeoffs(
-                    g.ro_query(_for_label(_TRADEOFFS_CYPHER, _label),
-                            params={"ids": _ids}).result_set,
-                    blocks,
-                    visible_ids=vis,
-                )
-            except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
-                logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
-        # 6. Assessments — the derived judgement that decides the belief, with
-        #    the reading/target/comparison it compared (#11928). This is what
-        #    makes "why is this goal green?" answerable at all.
-        for _label, _ids in resolved.items():
-            if compact_non_point and _label not in ("Point", "Object"):
-                continue
-            try:
-                _assemble_assessments(
-                    g.ro_query(_for_label(_ASSESSMENTS_CYPHER, _label),
-                            params={"ids": _ids}).result_set,
-                    blocks,
-                    visible_ids=vis,
-                    hidden_ids=hidden_incident_ids,
-                )
-            except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
-                logger.warning("W4 assessment read failed for %s: %s",
-                               _label, e)
+                except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
+                    logger.warning("W4 conflict read failed for %s: %s", _label, e)
+            # 4. Supersession view — persisted flat state projection.
+            if resolved.get("Point"):
+                try:
+                    _assemble_supersession(
+                        blocks,
+                        fetch_point_epistemic_state(
+                            g, resolved["Point"], visible_ids=vis,
+                        ),
+                        visible_ids=vis,
+                    )
+                except Exception as e:  # noqa: BLE001, RUF100
+                    logger.warning("W4 supersession read failed: %s", e)
+            # 5. Tradeoffs — decision points only (≥ 2 alternatives).
+            for _label, _ids in resolved.items():
+                if compact_non_point and _label not in ("Point", "Event"):
+                    continue
+                try:
+                    _assemble_tradeoffs(
+                        g.ro_query(_for_label(_TRADEOFFS_CYPHER, _label),
+                                params={"ids": _ids}).result_set,
+                        blocks,
+                        visible_ids=vis,
+                    )
+                except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
+                    logger.warning("W4 tradeoff read failed for %s: %s", _label, e)
+            # 6. Assessments — the derived judgement that decides the belief.
+            for _label, _ids in resolved.items():
+                if compact_non_point and _label not in ("Point", "Object"):
+                    continue
+                try:
+                    _assemble_assessments(
+                        g.ro_query(_for_label(_ASSESSMENTS_CYPHER, _label),
+                                params={"ids": _ids}).result_set,
+                        blocks,
+                        visible_ids=vis,
+                        hidden_ids=hidden_incident_ids,
+                    )
+                except Exception as e:  # noqa: BLE001, RUF100 — fail-open per label
+                    logger.warning("W4 assessment read failed for %s: %s",
+                                   _label, e)
         # 7. Visibility gating (#16596) + pure projections (no extra reads
         #    when unfiltered): conflicts + dig_deeper.
         if vis is not None and existing_ids:
