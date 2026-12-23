@@ -18868,6 +18868,175 @@ class TortoiseSDK:
             conn_factory=conn_factory,
         )
 
+    def _lookup_record_topic_concepts(self, tags: list) -> dict[str, Any]:
+        """Resolve existing topic Concepts in the authoritative record (Postgres or JSONL).
+
+        When the derived FalkorDB cache has skipped writes (e.g. under a graph_storage
+        cap or after a failed pre-CREATE projection), checking the authoritative record
+        before minting a new Concept avoids duplicating ``(org_id, graph_id, scheme_id, slug)``
+        and keeps PostgreSQL ``concept_org_id_graph_id_scheme_id_slug_key`` replay valid.
+        """
+        from .concept_cache import (
+            DEFAULT_TOPIC_SCHEME_ID,
+            DEFAULT_TOPIC_SCHEME_SLUG,
+            ConceptRecord,
+        )
+        from .ids import normalize_tag_name
+
+        wanted_norms = {
+            n for t in tags
+            if (n := normalize_tag_name(t))
+        }
+        if not wanted_norms:
+            return {}
+
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            found_pg: dict[str, ConceptRecord] = {}
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                cur.execute(
+                    "SELECT node_key, scheme_id, slug, pref_label, alt_labels, "
+                    "status, origin, definition, superseded_by "
+                    "FROM public.concept "
+                    "WHERE org_id = %s AND graph_id = %s "
+                    "AND scheme_id = %s AND slug = ANY(%s) "
+                    "AND COALESCE(status, 'live') IN ('live', 'draft', 'superseded') "
+                    "ORDER BY CASE COALESCE(status, 'live') "
+                    "  WHEN 'live' THEN 0 WHEN 'draft' THEN 1 ELSE 2 END, node_key",
+                    (org_id, graph_id, DEFAULT_TOPIC_SCHEME_ID, sorted(wanted_norms)),
+                )
+                for row in cur.fetchall():
+                    cid, sid, slug, pref, alts, status, origin, defn, sup_by = row
+                    if not isinstance(slug, str) or slug in found_pg:
+                        continue
+                    cur_row = (cid, sid, slug, pref, alts, status, origin, defn, sup_by)
+                    seen_sup = {cid}
+                    for _ in range(10):
+                        if cur_row[5] != "superseded" or not cur_row[8] or cur_row[8] in seen_sup:
+                            break
+                        seen_sup.add(cur_row[8])
+                        cur.execute(
+                            "SELECT node_key, scheme_id, slug, pref_label, alt_labels, "
+                            "status, origin, definition, superseded_by "
+                            "FROM public.concept "
+                            "WHERE org_id = %s AND graph_id = %s AND node_key = %s",
+                            (org_id, graph_id, cur_row[8]),
+                        )
+                        nxt = cur.fetchone()
+                        if not nxt:
+                            break
+                        cur_row = nxt
+                    r_cid, r_sid, r_slug, r_pref, r_alts, r_status, r_origin, r_defn, r_sup = cur_row
+                    if not (r_cid and r_sid and r_slug and r_pref):
+                        continue
+                    found_pg[slug] = ConceptRecord(
+                        id=r_cid,
+                        scheme_id=r_sid,
+                        scheme_role="topic",
+                        slug=r_slug,
+                        pref_label=r_pref,
+                        alt_labels=tuple(a for a in (r_alts or ()) if isinstance(a, str)),
+                        definition=r_defn,
+                        status=r_status or "live",
+                        origin=r_origin or "runtime",
+                        superseded_by=r_sup,
+                        scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
+                    )
+            return found_pg
+
+        if getattr(self, "_event_log_path", None) and self._has_unprojected_jsonl_writes():
+            import json as _json
+
+            by_id: dict[str, dict[str, Any]] = {}
+            for raw_bytes in self._iter_journal_lines():
+                raw_b = raw_bytes.strip()
+                if not raw_b:
+                    continue
+                try:
+                    ev = _json.loads(raw_b)
+                except Exception:  # noqa: BLE001, RUF100
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                et = ev.get("type")
+                if et == "ConceptCreated":
+                    cid = ev.get("id") or ev.get("concept_id")
+                    sid = ev.get("scheme_id") or ev.get("schemeId")
+                    if isinstance(cid, str) and cid and sid == DEFAULT_TOPIC_SCHEME_ID:
+                        by_id[cid] = {
+                            "id": cid,
+                            "scheme_id": sid,
+                            "slug": ev.get("slug") or "",
+                            "pref_label": ev.get("pref_label") or ev.get("prefLabel") or "",
+                            "alt_labels": list(ev.get("alt_labels") or ev.get("altLabels") or ()),
+                            "definition": ev.get("definition"),
+                            "status": ev.get("status") or "live",
+                            "origin": ev.get("origin") or "runtime",
+                            "superseded_by": ev.get("superseded_by") or ev.get("supersededBy"),
+                        }
+                elif et == "ConceptUpdated":
+                    cid = ev.get("id") or ev.get("concept_id")
+                    if isinstance(cid, str) and cid in by_id:
+                        rec = by_id[cid]
+                        for src_k, dst_k in (
+                            ("slug", "slug"),
+                            ("pref_label", "pref_label"),
+                            ("prefLabel", "pref_label"),
+                            ("alt_labels", "alt_labels"),
+                            ("altLabels", "alt_labels"),
+                            ("definition", "definition"),
+                            ("status", "status"),
+                            ("origin", "origin"),
+                        ):
+                            if ev.get(src_k) is not None:
+                                rec[dst_k] = ev[src_k]
+                elif et == "ConceptSuperseded":
+                    cid = ev.get("id") or ev.get("concept_id")
+                    if isinstance(cid, str) and cid in by_id:
+                        by_id[cid]["status"] = "superseded"
+                        by_id[cid]["superseded_by"] = ev.get("superseded_by") or ev.get("supersededBy")
+
+            _rank = {"live": 0, "draft": 1, "superseded": 2}
+            candidates = [
+                rec for rec in by_id.values()
+                if rec.get("slug") in wanted_norms and rec.get("status", "live") in _rank
+            ]
+            candidates.sort(key=lambda r: (_rank.get(r.get("status", "live"), 3), r["id"]))
+            found_jsonl: dict[str, ConceptRecord] = {}
+            for rec in candidates:
+                orig_slug = rec["slug"]
+                if orig_slug in found_jsonl:
+                    continue
+                cur_rec = rec
+                seen_sup = {cur_rec["id"]}
+                for _ in range(10):
+                    sup_id = cur_rec.get("superseded_by")
+                    if cur_rec.get("status") != "superseded" or not sup_id or sup_id in seen_sup:
+                        break
+                    nxt_rec = by_id.get(sup_id)
+                    if nxt_rec is None:
+                        break
+                    seen_sup.add(sup_id)
+                    cur_rec = nxt_rec
+                if not (cur_rec.get("id") and cur_rec.get("scheme_id") and cur_rec.get("slug") and cur_rec.get("pref_label")):
+                    continue
+                found_jsonl[orig_slug] = ConceptRecord(
+                    id=cur_rec["id"],
+                    scheme_id=cur_rec["scheme_id"],
+                    scheme_role="topic",
+                    slug=cur_rec["slug"],
+                    pref_label=cur_rec["pref_label"],
+                    alt_labels=tuple(a for a in (cur_rec.get("alt_labels") or ()) if isinstance(a, str)),
+                    definition=cur_rec.get("definition"),
+                    status=cur_rec.get("status") or "live",
+                    origin=cur_rec.get("origin") or "runtime",
+                    superseded_by=cur_rec.get("superseded_by"),
+                    scheme_slug=DEFAULT_TOPIC_SCHEME_SLUG,
+                )
+            return found_jsonl
+        return {}
+
     def _resolve_tags_for_sync(
         self,
         proj: FalkorProjection,
@@ -18884,14 +19053,37 @@ class TortoiseSDK:
         ]
         if not primitive_tags:
             return {}, []
+        from .concept_cache import DEFAULT_TOPIC_SCHEME_ID
+        from .ids import normalize_tag_name
+
         resolver = self._get_concept_resolver(proj)
+        record_topics: dict[str, Any] = {}
+        if self._pg_record_scope() is not None or self._has_unprojected_jsonl_writes():
+            record_topics = self._lookup_record_topic_concepts(primitive_tags)
         concept_map: dict = {}
         skos_events: list[dict] = []
         for tag in primitive_tags:
+            norm = normalize_tag_name(tag)
+            if (
+                norm
+                and norm in record_topics
+                and not resolver.cache.resolve_by_label(
+                    str(tag).strip(),
+                    scheme_id=DEFAULT_TOPIC_SCHEME_ID,
+                    include_draft=True,
+                    include_superseded=False,
+                )
+            ):
+                rec = record_topics[norm]
+                concept_map[tag] = rec
+                concept_map[str(tag).strip()] = rec
+                continue
             res = resolver.resolve_or_create_topic(tag, allow_llm=allow_llm)
             concept_map[tag] = res.concept
             concept_map[str(tag).strip()] = res.concept
             skos_events.extend(res.events)
+            if norm:
+                record_topics.setdefault(norm, res.concept)
         return concept_map, skos_events
 
     def _apply_skos_tag_events_to_graph(

@@ -2214,8 +2214,9 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
     finally:
         tag_sdk.close()
 
-    # R26-1 & R26-2: Capped tagged retries stay idempotent (zero bogus fallback Concept IDs) and
-    # repairing two distinct capped points sharing the same tag binds each strictly to its own Concept ID.
+    # R26-1 + R27-1 + R27-2: Capped tagged retries stay idempotent, a second point sharing the same tag
+    # reuses the single committed Concept (zero duplicate (scheme_id, slug) inserts -> valid Postgres replay),
+    # and subsequent identical uncapped retries emit zero new EntityTagged/EntityUntagged churn.
     r26_dir = tmp_path / "r26_capped_tags"
     r26_dir.mkdir()
     r26_log = r26_dir / "r26.jsonl"
@@ -2241,28 +2242,43 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         p1_id, p2_id = p1_a["ids"]["points"][0], p2_a["ids"]["points"][0]
         assert p1_id != p2_id
 
-        r26_sdk._ingest(
-            {"points": [{"kind": "statement", "key": "r26-k1", "content": "R26 claim 1", "tags": ["shared-r26"]}]},
-            granularity="granular",
-        )
-        r26_sdk._ingest(
-            {"points": [{"kind": "statement", "key": "r26-k2", "content": "R26 claim 2", "tags": ["shared-r26"]}]},
-            granularity="granular",
-        )
+        # First uncapped repairs + second identical uncapped retries (must remain 100% idempotent).
+        for _ in range(2):
+            rep1 = r26_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "r26-k1", "content": "R26 claim 1", "tags": ["shared-r26"]}]},
+                granularity="granular",
+            )
+            rep2 = r26_sdk._ingest(
+                {"points": [{"kind": "statement", "key": "r26-k2", "content": "R26 claim 2", "tags": ["shared-r26"]}]},
+                granularity="granular",
+            )
+            assert rep1["deduped"]["points"] == 1 and rep1["ids"]["points"] == [p1_id]
+            assert rep2["deduped"]["points"] == 1 and rep2["ids"]["points"] == [p2_id]
 
         r26_rows = [json.loads(line) for line in r26_log.read_text().splitlines() if line.strip()]
+        shared_concepts = [
+            r["id"] for r in r26_rows
+            if r.get("type") == "ConceptCreated" and r.get("slug") == "shared-r26"
+        ]
+        assert len(shared_concepts) == 1
+        shared_cid = shared_concepts[0]
         r26_et = [
             (r["entity_id"], r["concept_id"])
             for r in r26_rows
             if r.get("type") == "EntityTagged" and r.get("entity_label") == "Point"
         ]
-        assert len(r26_et) == 2
-        created_cids = {
-            r["id"] for r in r26_rows if r.get("type") == "ConceptCreated"
-        }
-        assert all(cid in created_cids for _, cid in r26_et)
+        assert r26_et == [(p1_id, shared_cid), (p2_id, shared_cid)]
+        assert [r for r in r26_rows if r.get("type") == "EntityUntagged"] == []
 
         r26_plan = record_projection.replay_plan(r26_rows, org_id="org_r26", graph_id="g_r26")
+        concept_inserts = [st for st in r26_plan if "INSERT INTO public.concept " in st.sql]
+        seen_scheme_slugs: set[tuple[str, str]] = set()
+        for st in concept_inserts:
+            # Single-record ConceptCreated inserts bind (org_id, graph_id, node_key, id, scheme_id, slug, ...)
+            if len(st.params) >= 6 and isinstance(st.params[4], str) and isinstance(st.params[5], str):
+                pair = (st.params[4], st.params[5])
+                assert pair not in seen_scheme_slugs, f"duplicate concept (scheme_id, slug): {pair}"
+                seen_scheme_slugs.add(pair)
         r26_tagged_stmts = [
             st for st in r26_plan
             if "INSERT INTO public.relation" in st.sql and "'TAGGED'" in st.sql
@@ -2275,7 +2291,7 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
                 "MATCH (n:Point)-[:TAGGED]->(c:Concept) RETURN n.id, c.id",
             ).result_set
         }
-        assert graph_pairs == set(r26_et)
+        assert graph_pairs == {(p1_id, shared_cid), (p2_id, shared_cid)}
         for pid_chk in (p1_id, p2_id):
             pt_tags = r26_proj.g.query(
                 "MATCH (n:Point {id: $id}) RETURN n.tags",
@@ -2284,6 +2300,143 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             assert pt_tags == ["shared-r26"]
     finally:
         r26_sdk.close()
+
+    # R27-3: Legally distinct concepts (distinct slugs sharing a display label) — JSONL & Postgres
+    # repair replays ONLY the recorded EntityTagged concept IDs (no label inference when edge history exists).
+    from contextlib import nullcontext
+
+    from tortoise.concept_cache import DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG
+
+    amb_dir = tmp_path / "r27_ambiguous_label"
+    amb_dir.mkdir()
+    amb_log = amb_dir / "amb.jsonl"
+    amb_events = [
+        {
+            "type": "ConceptSchemeUpserted",
+            "id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": DEFAULT_TOPIC_SCHEME_SLUG,
+            "role": "topic",
+            "governance_mode": "open",
+            "title": "Topics",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": "cpt_amb_a",
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": "shared-a",
+            "pref_label": "Shared Label",
+            "status": "live",
+            "origin": "runtime",
+        },
+        {
+            "type": "ConceptCreated",
+            "id": "cpt_amb_b",
+            "scheme_id": DEFAULT_TOPIC_SCHEME_ID,
+            "slug": "shared-b",
+            "pref_label": "Shared Label",
+            "status": "live",
+            "origin": "runtime",
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt_amb_1",
+                "pointKind": "statement",
+                "key": "amb-k1",
+                "content": "Amb claim 1",
+                "tags": ["Shared Label"],
+            },
+        },
+        {
+            "type": "EntityTagged",
+            "entity_label": "Point",
+            "entity_id": "pt_amb_1",
+            "concept_id": "cpt_amb_a",
+        },
+        {
+            "type": "PointAdded",
+            "point": {
+                "id": "pt_amb_2",
+                "pointKind": "statement",
+                "key": "amb-k2",
+                "content": "Amb claim 2",
+                "tags": ["Shared Label"],
+            },
+        },
+        {
+            "type": "EntityTagged",
+            "entity_label": "Point",
+            "entity_id": "pt_amb_2",
+            "concept_id": "cpt_amb_b",
+        },
+    ]
+    amb_sdk = http.TortoiseSDK(db_path=str(amb_dir / "amb.db"), event_log_path=str(amb_log))
+    try:
+        amb_proj = amb_sdk._get_proj()
+        amb_sdk._ensure_type_schemes_seeded()
+        with amb_log.open("a", encoding="utf-8") as fh:
+            for e in amb_events:
+                fh.write(json.dumps(e) + "\n")
+        amb_sdk._mark_cache_skipped_write()
+        ep.set_ep_write_hook(lambda e: {"action": "allow", "scope_id": "s1"})
+
+        replayed_concept_ids: list[str] = []
+        orig_apply = amb_proj.apply
+
+        def _spy_apply(ev, *a, **kw):
+            if isinstance(ev, dict) and ev.get("type") == "ConceptCreated":
+                replayed_concept_ids.append(ev["id"])
+            return orig_apply(ev, *a, **kw)
+
+        monkeypatch.setattr(amb_proj, "apply", _spy_apply)
+        amb_sdk._create_point("statement", "Amb claim 1", key="amb-k1", dedup=True, tags=["Shared Label"])
+        # Repair of pt_amb_1 must replay ONLY cpt_amb_a (never cpt_amb_b via label inference).
+        assert replayed_concept_ids == ["cpt_amb_a"]
+
+        replayed_concept_ids.clear()
+        amb_sdk._create_point("statement", "Amb claim 2", key="amb-k2", dedup=True, tags=["Shared Label"])
+        assert replayed_concept_ids == ["cpt_amb_b"]
+
+        amb_pairs = {
+            (r[0], r[1])
+            for r in amb_proj.g.query("MATCH (n:Point)-[:TAGGED]->(c:Concept) RETURN n.id, c.id").result_set
+        }
+        assert amb_pairs == {("pt_amb_1", "cpt_amb_a"), ("pt_amb_2", "cpt_amb_b")}
+        for pid_chk in ("pt_amb_1", "pt_amb_2"):
+            assert amb_proj.g.query(
+                "MATCH (n:Point {id: $id}) RETURN n.tags", params={"id": pid_chk},
+            ).result_set[0][0] == ["Shared Label"]
+
+        # Postgres arm of _replay_record_skos_for_point: when EntityTagged rows exist, skips label-inference SQL.
+        pg_sqls: list[str] = []
+
+        class _PgSkosCur:
+            def __init__(self):
+                self._last_sql = ""
+
+            def execute(self, sql, params=None):
+                self._last_sql = sql
+                pg_sqls.append(sql)
+
+            def fetchall(self):
+                if "FROM public.relation" in self._last_sql:
+                    return [("cpt_amb_a",)]
+                if "FROM public.concept " in self._last_sql:
+                    return [
+                        ("cpt_amb_a", DEFAULT_TOPIC_SCHEME_ID, "shared-a", "Shared Label", [], "live", "runtime", None),
+                    ]
+                if "FROM public.concept_scheme" in self._last_sql:
+                    return [(DEFAULT_TOPIC_SCHEME_ID, DEFAULT_TOPIC_SCHEME_SLUG, "topic", "open", "Topics", None)]
+                return []
+
+        monkeypatch.setattr(amb_sdk, "_pg_record_scope", lambda: ("org_pg", "g_pg"))
+        monkeypatch.setattr(amb_sdk, "_scoped_pg_record", lambda org_id: nullcontext((object(), _PgSkosCur())))
+        monkeypatch.setattr(amb_proj, "apply", Mock())
+        pg_et = amb_sdk._replay_record_skos_for_point(amb_proj, "pt_amb_1", {"tags": ["Shared Label"]})
+        assert len(pg_et) == 1 and pg_et[0]["concept_id"] == "cpt_amb_a"
+        assert not any("lower(pref_label)" in s for s in pg_sqls)
+    finally:
+        amb_sdk.close()
 
     # 2. Directory indexing & extraction use the exact approved snapshot (TOCTOU-proof) + numeric zero sessionId.
     t_dir = tmp_path / "r19_toctou"
