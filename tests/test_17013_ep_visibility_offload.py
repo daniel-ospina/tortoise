@@ -585,17 +585,51 @@ async def test_pre_resolved_bindings_preserve_16596_invariants():
             )
             assert bound_nested == frozenset({"b"})
 
-        # Nested unrestricted bind_request_ep_visibility must NOT promote
-        # ambient restrictions into an explicit scope ceiling.
+        # Nested unrestricted bind_request_ep_visibility and ep_visibility_scope(None)
+        # must NOT promote ambient restrictions into an explicit ceiling, and exiting
+        # them after authentication must retain the authenticated grant (constrained
+        # by any remaining explicit ceiling) rather than restoring pre-auth empty.
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()):
+            with bind_request_ep_visibility(
+                {"surface": "http"}, pre_resolved=None
+            ):
+                bound_after_unrestricted = _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                    pre_resolved=frozenset({"a"}),
+                )
+                assert bound_after_unrestricted == frozenset({"a"})
+            assert current_ep_visibility_scope() == frozenset({"a"})
+            assert (
+                _rebind_authenticated_ep_visibility(
+                    {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                    pre_resolved=frozenset({"a"}),
+                )
+                == frozenset({"a"})
+            )
+        with _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()):
+            with ep_visibility_scope(None):
+                assert (
+                    _rebind_authenticated_ep_visibility(
+                        {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                        pre_resolved=frozenset({"a"}),
+                    )
+                    == frozenset({"a"})
+                )
+            assert current_ep_visibility_scope() == frozenset({"a"})
         with (
             _request_ep_visibility_frame(pre_ctx, pre_resolved=frozenset()),
-            bind_request_ep_visibility({"surface": "http"}, pre_resolved=None),
+            ep_visibility_scope({"a", "b"}),
         ):
-            bound_after_unrestricted = _rebind_authenticated_ep_visibility(
-                {"surface": "http", "authenticated": True, "org_id": "org_ok"},
-                pre_resolved=frozenset({"a"}),
-            )
-            assert bound_after_unrestricted == frozenset({"a"})
+            with ep_visibility_scope({"a"}):
+                assert (
+                    _rebind_authenticated_ep_visibility(
+                        {"surface": "http", "authenticated": True, "org_id": "org_ok"},
+                        pre_resolved=frozenset({"a", "b", "c"}),
+                    )
+                    == frozenset({"a"})
+                )
+            # Exiting inner {"a"} restores auth {"a", "b", "c"} clipped by outer {"a", "b"}
+            assert current_ep_visibility_scope() == frozenset({"a", "b"})
         with _request_ep_visibility_frame(
             {**pre_ctx, "surface": "mcp_http", "authenticated": True},
             pre_resolved=frozenset({"a"}),

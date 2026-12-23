@@ -673,9 +673,10 @@ def _rebind_authenticated_ep_visibility(
         _WRITE_CONTEXT.set(write_context)
     if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None and _WRITE_HOOK is None:
         return current_ep_visibility_scope()
+    current = current_ep_visibility_scope()
     if pre_resolved is _UNSET and _VISIBILITY_RESOLVER is None:
         resolved_val = None
-        bound = current_ep_visibility_scope()
+        bound = current
     else:
         if pre_resolved is _UNSET:
             effective_context = _merge_request_context(frame, context)
@@ -691,11 +692,12 @@ def _rebind_authenticated_ep_visibility(
             **frame.request_context,
             **_extract_request_metadata(context),
         }
-        prior_auth = (
-            frame.authenticated_visible_ids
-            if frame.authenticated_bound
-            else frame.outer_visible_ids
-        )
+        if frame.authenticated_bound:
+            prior_auth = frame.authenticated_visible_ids
+        elif current != frame.pre_auth_visible_ids:
+            prior_auth = _narrow_visibility(frame.outer_visible_ids, current)
+        else:
+            prior_auth = frame.outer_visible_ids
         next_auth_visible = _narrow_visibility(prior_auth, resolved_val)
         _REQUEST_VISIBILITY_FRAME.set(
             _RequestVisibilityFrame(
@@ -847,8 +849,8 @@ def ep_visibility_scope(visible_ids: Collection[str] | None):
         if frame is not None and frame.authenticated_bound:
             _CURRENT_VISIBLE_IDS.set(
                 _narrow_visibility(
-                    _CURRENT_VISIBLE_IDS.get(),
                     frame.authenticated_visible_ids,
+                    _EXPLICIT_SCOPE_CEILING.get(),
                 )
             )
 
