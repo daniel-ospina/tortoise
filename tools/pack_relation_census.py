@@ -521,9 +521,13 @@ def build_census(packs_dir: Path | str = REPO_ROOT / "packs", *,
                 "owner": HIERARCHY_INVOCATION_OWNER,
                 "why": (
                     "`apply_hierarchy_edges` has zero production callers. #11001 "
-                    "shipped the read path and closed; #11237 disclaims the "
-                    "hierarchy writer in its own body. NO OPEN ISSUE OWNS THIS — "
-                    "reported here so it cannot read as measured-and-zero."
+                    "shipped the read path and closed; #11237 delivered the WIRING "
+                    "(`relation_write.apply_relation_edges` calls "
+                    "`pack_hierarchy.plan_hierarchy_edges`, and the production leg "
+                    "writes through the structural/operator writers itself) but "
+                    "disclaims the hierarchy writer in its own body — so no open "
+                    "issue owns THIS SYMBOL. Reported here so it cannot read as "
+                    "measured-and-zero."
                 ),
             },
         },

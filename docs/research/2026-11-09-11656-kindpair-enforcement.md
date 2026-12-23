@@ -27,8 +27,12 @@ that must be settled before a scope can converge.
 > **Citations are by SYMBOL, not by line number** — `path.py::symbol` for code, and a YAML **key path**
 > (`packs/product-strategy/manifest.yaml::ontology.concepts`) for a manifest — per this repo's
 > recorded rule (`docs/architecture/S2-DECISION-SEAM.md`: *"assertions by NAME — never by line number"*).
-> The COUNTS below were first measured at `e809803e`; §1's and §2.4's are re-measured at this head, and
-> each section that quotes a PACK-DERIVED count names the head it was taken at. ⛔ The live-graph
+> The COUNTS below were first measured at `e809803e`; §1's and §2.4's are re-measured at the `#15209` /
+> `#15195` heads (each section that quotes a PACK-DERIVED count names the head it was taken at), and
+> every later pack edit moves them — treat every figure as a dated measurement and re-derive the live
+> population from `packs/*/manifest.yaml` (the graded live declared population is
+> `docs/evidence/11083/pack-relation-census.json`; the inventory SHAPE is pinned by
+> `tests/test_11656_endpoint_kind_binding_scope.py`). ⛔ The live-graph
 > snapshot quoted in §2.2, §3.1 and §3.2 is **not** head-bound: it is the graph as measured for this
 > note (`21,369` nodes — no run id was recorded), so it cannot be re-derived from
 > `packs/*/manifest.yaml` at any head and must be re-measured against a live graph. ⚠️ Nothing here is **re-derived on
@@ -73,11 +77,12 @@ that must be settled before a scope can converge.
 
 ### 2.1 The declared relations do not ride `create_edge`
 
-Measured over all 7 shipped packs (`packs/*/manifest.yaml`), **re-measured at `3d63339d` after `main`
+Measured over the 7 packs shipped then (`packs/*/manifest.yaml`), **re-measured at `3d63339d` after `main`
 was merged into the branch** (the merge added three kind-bearing declarations — `pm:blocks` → `pm:card→pm:card`,
 `pm:partOfSprint` → `pm:sprint→pm:card`, `pm:assignedTo` → `pm:card→Subject`, all `IMPL` — plus `pm:onBoard`,
 which declares no kinds): **36 declared relations, 35
-carrying `fromKind`+`toKind`.** ⚠️ **All 35 carry a CORE mechanism** — 34 `IMPL` plus 1 `NAND`
+carrying `fromKind`+`toKind`** (a measurement at `3d63339d`; ⛔ re-derive the live population from
+`packs/*/manifest.yaml`). ⚠️ **All 35 carry a CORE mechanism** — 34 `IMPL` plus 1 `NAND`
 (`product-strategy:competesWith`) — and `relation_write_paths()` (`pack_registry.py::relation_write_paths`) binds the
 **operator** path on `mechanism ∈ CORE_PREDICATES`. That includes `hasPart` and `dependsOn`, which also
 declare `mechanism: IMPL`; they are the only two that **additionally** bind the structural path.
@@ -88,9 +93,11 @@ declare `mechanism: IMPL`; they are the only two that **additionally** bind the 
 | **structural** — `create_edge` / `create_about_edge` | a plain edge `(a)-[:pred]->(b)` | **2 of 35**, *in addition* — `hasPart`, `dependsOn` |
 
 ⇒ **A gate at `create_edge` alone binds at most 2 of 35 declared relations — 6 % — while `create_operator`
-and `create_direct_edge` together reach all 35** (figures at THAT merge; at this head it is **3 of 40 —
-8 %**, because `dev:ownedBy` joined `hasPart`/`dependsOn` as a structural-binding declaration and
-`#15195` retired `competesWith` from the kind-bearing population). The issue's target ("zero declared relations writable on
+and `create_direct_edge` together reach all 35** (those are the `3d63339d` figures; a later re-take at the
+`#15195` re-derivation read **3 of 40 — 8 %**, because `dev:ownedBy` joined `hasPart`/`dependsOn` as a
+structural-binding declaration and `#15195` retired `competesWith` from the kind-bearing population —
+⛔ no live figure is restated here: re-derive from `packs/*/manifest.yaml` at your head; the graded
+live declared population is `docs/evidence/11083/pack-relation-census.json`). The issue's target ("zero declared relations writable on
 mismatched endpoint kinds") would be satisfiable on paper and false in practice. The epic plan §5.3a point 3
 — **carried by `#11685`, not by this PR** — already states this routing; this is its consequence for #11656.
 
@@ -136,9 +143,9 @@ Two callers reach it with a declared label:
 **And it is the dominant shape, not a corner.** `_point_mediated_route` (`sdk.py::TortoiseSDK._point_mediated_route`) reifies only when a
 `:Point` is involved — *"`Object↔Object` keeps the direct shape … `Point↔Object` is operator-mediated …
 `Subject`/`Event` endpoints are not Point-bearing and take the Object path"* (`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — and the
-declarations partition as **33 Object↔Object**, **6 more direct-shape but not Object↔Object** (4
+declarations partitioned at that re-derivation as **33 Object↔Object**, **6 more direct-shape but not Object↔Object** (4
 `Object→Subject`, 1 `Object→Event`, 1 `Event→Object`), and **1 Point-involved** — 40 in total. ⛔ RE-DERIVED at
-the `#15209` head, then re-derived AGAIN at this head after `#15195`'s charged-set decision took
+the `#15209` head, then re-derived AGAIN at the `#15195` re-derivation after `#15195`'s charged-set decision took
 `competesWith` out of the kind-bearing population (kind-bearing `41→40`, `Object↔Object` `34→33`,
 direct-shape `40→39`) — and an earlier cut of this note credited the whole move to `#15150`, which is
 FALSE: the published `28 Object↔Object` / 5 more direct-shape / 2 Point-involved was **the paragraph's own freeze**, left un-re-measured
@@ -149,14 +156,15 @@ relations `36→39`, kind-bearing `35→38`, `Object↔Object` `28→30`, `Objec
 `fromKind` of `product-strategy:addresses` (`useCase→feature`) — went from that pack's `pointKinds`
 into its `objectKinds`, so `Object↔Object` went `33→34` and Point-involved `2→1` while the totals
 held at 42 relations / 41 kind-bearing / 40 `IMPL` + 1 `NAND`. ⚠️ The `28 / 3 / 2` shorthand is THIS note's OWN — the ABBREVIATION first appears in a pre-squash revision of this same note, `9ff11717fb` (a commit of `#15209`'s own branch, which the squash does not put on `main`: `git log --all -S'28 / 3 / 2' -- docs/research/2026-11-09-11656-kindpair-enforcement.md` names it, while that same command WITHOUT `--all` at this head names only the squash `c5679bfdd7`), which carries the string twice where the pre-merge `main` (`adab2179`) carries it 0 times; ⛔ the FIGURES are older — that commit's parent `7bde46ae21` already carried that same 33-summing three-figure render (`28 Object↔Object` / `3 Object→Subject` / `2 Point-involved`) as the PRE-`#15150` reading, alongside its own head's COMPLETE partition (34 `Object↔Object` + 4 `Object→Subject` + 1 `Object→Event` + 1 `Event→Object` + 1 Point-involved) — so "the figures are new" and "the abbreviation is new" are distinct claims, and only the second holds. ⛔ The clause that stood here until now said "NO earlier cut carried it", which those counts refute — an earlier revision of this note DID carry the shorthand (#15243) — and the SHORTHAND drops the `Object→Event` and `Event→Object` rows, so read as a partition it sums to 33; that render is retired here rather than re-cited. The PUBLISHED paragraph summed correctly — 28 + 5 + 2 = 35 — so it was STALE, not short, and calling it short was a second defect invented by this note. The surviving Point-involved declaration is
-the ONE `agent-ops:groundedIn` (`Object→Point`). Kind-bearing declarations are **40** at this head:
-`#15150` neither added to nor retired from, and `#15195`'s charged-set decision then took
-`competesWith` out of the kind-bearing population while adding `options` with none either — both now carry
-the unconstrained layer `Object` on both sides, so neither keeps a KIND endpoint or maps a kind pair.
-⚠️ The counts are **not** re-derived on every run any more — the derivation pin was deleted with
-the remembered-figure family (see the scope's §1 and §10 errata), so read them as a measurement at a named
-head and re-derive from `packs/*/manifest.yaml`. The graded source of truth for the DECLARED and WRITTEN
-cells is `tools/pack_relation_census.py --check`; it cannot see the axis partition. So a declared IMPL label over
+the ONE `agent-ops:groundedIn` (`Object→Point`) at that head. ⛔ **No live population is restated here:**
+at the `#15195`/`#15209` re-derivation the kind-bearing declarations were **40** (that re-take took
+`competesWith` out of the kind-bearing population while adding `options` with none either — both carry the
+unconstrained layer `Object` on both sides, so neither keeps a KIND endpoint or maps a kind pair), and pack
+edits since have moved it again — re-derive from `packs/*/manifest.yaml` (the graded live declared
+population is `docs/evidence/11083/pack-relation-census.json`, held by
+`tools/pack_relation_census.py --check`; the inventory SHAPE is pinned by
+`tests/test_11656_endpoint_kind_binding_scope.py`). That gate cannot see the axis partition, so re-measure
+it by hand at your head. So a declared IMPL label over
 a mismatched **direct-shape** pair is writable today with
 no gate, and a scope that excludes this door leaves the issue's own target false. It is **in scope**, gating
 the `label` only (its epistemic semantics are untouched).
@@ -446,10 +454,10 @@ replay one.
 
 | issue says | measured | effect |
 |---|---|---|
-| gate `create_edge` / `create_direct_edge` / `ingest` | ⚠️ **Corrected (revision 2): `create_direct_edge` is IN scope.** It takes a `label` (`sdk.py::TortoiseSDK._create_direct_edge`), `link_entities` passes one (the `IMPL`/`NAND` arm in `sdk.py::TortoiseSDK.link_entities`) and `ingest` reaches it too (`sdk.py::TortoiseSDK._ingest`), it validates nothing about declarations, and `_point_mediated_route` keeps `Object↔Object` on the direct shape while `Subject`/`Event` take the same path (`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — so **33 of the 35** declarations WERE reachable through it by the public routes at the head this correction was measured on (28 `Object↔Object`, 3 `Object→Subject`, 1 `Object→Event`, 1 `Event→Object`), and the other 2 were Point-involved (`agent-ops:groundedIn`, `product-strategy:addresses` `useCase→feature` — ⛔ that second row is `Object↔Object` as of `#15150`, which moved its `fromKind` `useCase` into that pack's `objectKinds`; §2.4 above carries the CURRENT partition, 33 `Object↔Object` / 39 direct-shape / 1 Point-involved, over 40 kind-bearing declarations) — `ingest` reifies those 2 while `link_entities` and a raw `create_direct_edge` call both still write them direct, since the Point gate is `ingest`'s alone, as `sdk.py::TortoiseSDK._create_direct_edge`'s own docstring states). See §2.4 | gate **`create_operator`** + **`create_direct_edge`** (both label doors) + `create_edge`/`create_about_edge` (**3/40**, which also bind the operator path) + **both** replay folds (`_create_edges` **and** `projection/__init__.py`'s pass-2b `DirectEdgeCreated` fold); `ingest` inherits all of them |
+| gate `create_edge` / `create_direct_edge` / `ingest` | ⚠️ **Corrected (revision 2): `create_direct_edge` is IN scope.** It takes a `label` (`sdk.py::TortoiseSDK._create_direct_edge`), `link_entities` passes one (the `IMPL`/`NAND` arm in `sdk.py::TortoiseSDK.link_entities`) and `ingest` reaches it too (`sdk.py::TortoiseSDK._ingest`), it validates nothing about declarations, and `_point_mediated_route` keeps `Object↔Object` on the direct shape while `Subject`/`Event` take the same path (`sdk.py::TortoiseSDK._point_mediated_route`, its docstring) — so **33 of the 35** declarations WERE reachable through it by the public routes at the head this correction was measured on (28 `Object↔Object`, 3 `Object→Subject`, 1 `Object→Event`, 1 `Event→Object`), and the other 2 were Point-involved (`agent-ops:groundedIn`, `product-strategy:addresses` `useCase→feature` — ⛔ that second row is `Object↔Object` as of `#15150`, which moved its `fromKind` `useCase` into that pack's `objectKinds`; §2.4 above records the `#15195`/`#15209` partition (33 `Object↔Object` / 39 direct-shape / 1 Point-involved at that head; ⛔ no live count is restated — re-derive from `packs/*/manifest.yaml`, graded live population in `docs/evidence/11083/pack-relation-census.json`)) — `ingest` reifies those 2 while `link_entities` and a raw `create_direct_edge` call both still write them direct, since the Point gate is `ingest`'s alone, as `sdk.py::TortoiseSDK._create_direct_edge`'s own docstring states). See §2.4 | gate **`create_operator`** + **`create_direct_edge`** (both label doors) + `create_edge`/`create_about_edge` (**3/40 at that re-derivation**, which also bind the operator path) + **both** replay folds (`_create_edges` **and** `projection/__init__.py`'s pass-2b `DirectEdgeCreated` fold); `ingest` inherits all of them |
 | "one write gate, not two" | live and replay are **two writers of one shape** | the rule is one *function*; **both** folds (`_create_edges` and the pass-2b `DirectEdgeCreated` fold) must call it too — and the second must read the predicate from `ev["label"]` when present, else `ev["edge_type"]` (§3.3) — or `rebuild_all` diverges |
 | reads `pack_state.graph_installed_namespaces` | that read is **O(nodes)** (8 whole-graph property scans; ~6 ms at 300 nodes, linear) and deliberately uncached | must not run per write. `resolved_pack_set_for_graph` exists for bare-graph seams; a cache must be data-leg-keyed or it reintroduces #5163 |
-| depends on `#11484` (corrected) | ⚠️ **I10 does not carry the pair map.** The epic plan §5.3a (carried by `#11685`) defines `allowed_predicates(graph)` as `predicate -> {admitted_by, verb, record_carried}` with `verb ∈ {create_edge, create_about_edge, ingest}` — **no `fromKind`/`toKind` field**, and the verb enum excludes `create_operator`, the door 40/40 ride. I10 supplies the predicate→verb/namespace map **only.** | #11656 derives the pair map itself from `list_relations()` at this head (**43** declared relations, **40** of them kind-bearing — the three `declarationOnly` rows (`pm:onBoard`, `product-strategy:competesWith`, `product-strategy:options`) map no pair — over **39** distinct `(fromKind, toKind)` pairs; `venture:asset→venture:program` is declared twice). **Not a blocking dependency.** If the owner wants I10 to own the pairs, that is an I10 amendment — do not assume it. |
+| depends on `#11484` (corrected) | ⚠️ **I10 does not carry the pair map.** The epic plan §5.3a (carried by `#11685`) defines `allowed_predicates(graph)` as `predicate -> {admitted_by, verb, record_carried}` with `verb ∈ {create_edge, create_about_edge, ingest}` — **no `fromKind`/`toKind` field**, and the verb enum excludes `create_operator`, the door every kind-bearing declaration rides. I10 supplies the predicate→verb/namespace map **only.** | #11656 derives the pair map itself from `list_relations()` (⛔ no live population is restated here — re-derive the declared/kind-bearing/distinct-pair counts from `packs/*/manifest.yaml`; the graded live population is `docs/evidence/11083/pack-relation-census.json`, and the shape pins are in `tests/test_11656_endpoint_kind_binding_scope.py`). **Not a blocking dependency.** If the owner wants I10 to own the pairs, that is an I10 amendment — do not assume it. |
 | `domain_validators` as a component | it is the **pattern to follow** (call-time read, fail-open-but-named, manifest-pinned test), for a *read-side* grader; a write gate must not fail open to a stale constant | keep both: the validator catches pre-existing damage, the gate prevents new |
 
 **Existing capability to reuse rather than re-implement** (duplication review, file:line evidence in the
@@ -465,14 +473,17 @@ review): `graph_census.kind_prop_for` (label → kind property), `StatusFoldInde
   a reason naming predicate + declared kinds + actual kinds; matched pair → accepted; unknown kind → the
   decided behaviour; subclass accepted; equivalent kind accepted; bare vs namespaced spelling accepted;
   a pack not installed cannot authorise its own relations; **deleting the check reds a test**.
-- **CI, dogfooded on the repo's own declarations:** the 7 shipped packs' **40** kind-bearing relations, so a
-  manifest edit that makes a declaration unsatisfiable reds rather than rots.
+- **CI, dogfooded on the repo's own declarations:** the shipped packs' kind-bearing relations, so a
+  manifest edit that makes a declaration unsatisfiable reds rather than rots (⛔ no population total is
+  restated here — re-derive it from `packs/*/manifest.yaml`; the graded live population is
+  `docs/evidence/11083/pack-relation-census.json`).
 - **Tier E (#11454):** on a real corpus, a declared relation reaches the graph only between the declared
   kinds — and the read-side census reports the pre-existing population.
 
-**Known false-green to avoid:** asserting on `create_edge` only. **40 of 40** declarations ride the operator
-path, so a `create_edge`-only pin — which reaches only the **3** that ALSO bind the structural path
-(`hasPart`, `dependsOn`, and `ownedBy` since `#11001`) — leaves **37** of them untested.
+**Known false-green to avoid:** asserting on `create_edge` only. **Every kind-bearing declaration** rides
+the operator path, so a `create_edge`-only pin — which reaches only the declarations that ALSO bind the
+structural path (the live identity set is the routing assertion in
+`tests/test_11656_endpoint_kind_binding_scope.py`, not a remembered count) — leaves the rest untested.
 
 ---
 
