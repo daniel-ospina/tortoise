@@ -166,7 +166,7 @@ def test_work_cascade_lazy_expansion_focus_bar_and_goal_state_independence(sdk_f
         sdk.link_entities("addresses", task_done_1, goal_active, direction="->")
         sdk.link_entities("hasPart", epic_done, task_active)
         sdk.link_entities("hasPart", epic_done, task_draft)
-        sdk.link_entities("realises", epic_done, feat_canary)
+        sdk.link_entities("addresses", epic_done, feat_canary, direction="->")
         sdk.link_entities("hasPart", orphan_a, orphan_child)
 
         # Focus links: product, segment, owner + SKOS Tag

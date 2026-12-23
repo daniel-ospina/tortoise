@@ -132,8 +132,8 @@ def test_decision_argument_graph_structural_edges_roles_kinds_mechanisms_and_sou
         rule = sdk.create_entity(
             "object", "No downtime during rollout", objectKind="core:rule"
         )["node"]["id"]
-        requirement = sdk.create_entity(
-            "object", "Support SSO admins", objectKind="product-strategy:requirement"
+        budget = sdk.create_entity(
+            "object", "SSO admin rollout budget", objectKind="core:budget"
         )["node"]["id"]
         opt_a = sdk.create_entity(
             "object", "Canary rollout", objectKind="core:Project"
@@ -147,10 +147,10 @@ def test_decision_argument_graph_structural_edges_roles_kinds_mechanisms_and_sou
 
         sdk.link_entities("consideredIn", opt_a, decision_id)
         sdk.link_entities("consideredIn", opt_b, decision_id)
-        # Declared structural/business links: Goal + Requirement + Rule criteria.
+        # Declared structural/business links: Goal + Budget + Rule criteria.
         sdk.link_entities("addresses", opt_a, goal, direction="->")
-        sdk.link_entities("dependsOn", opt_a, requirement)
-        sdk.link_entities("addresses", opt_b, rule, direction="->")
+        sdk.link_entities("dependsOn", opt_a, budget)
+        sdk.link_entities("addresses", rule, opt_b, direction="->")
 
         src = sdk.register_source(
             "https://engineering.example.com/canary-benchmark",
@@ -194,8 +194,8 @@ def test_decision_argument_graph_structural_edges_roles_kinds_mechanisms_and_sou
 
         nodes_by_id = {n["id"]: n for n in graph["nodes"]}
         assert nodes_by_id[goal]["role"] == "goal"
-        assert nodes_by_id[requirement]["role"] == "criterion"
-        assert "requirement" in nodes_by_id[requirement]["kind_label"].lower()
+        assert nodes_by_id[budget]["role"] == "criterion"
+        assert "budget" in nodes_by_id[budget]["kind_label"].lower()
         assert nodes_by_id[rule]["role"] == "criterion"
         assert "rule" in nodes_by_id[rule]["kind_label"].lower()
         assert nodes_by_id[claim]["role"] == "claim"
