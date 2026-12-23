@@ -3514,6 +3514,8 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
 
     flow_a = dict(_FLOW)
     flow_b = dict(_FLOW, state="state-other")
+    flow_c = dict(_FLOW, client_id="client-other")
+    flow_d = dict(_FLOW, redirect_uri="https://client.example/other")
     as_minted = consent_token.mint_attempt_key(**flow_a)
     random_part = as_minted.split(".")[1]
     chosen = "b" * 43
@@ -3552,6 +3554,8 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
         {"label": "empty", "value": "", "flow": flow_a},
         {"label": "forged_mac", "value": forged_mac, "flow": flow_a},
         {"label": "replay_other_flow", "value": as_minted, "flow": flow_b},
+        {"label": "replay_other_client", "value": as_minted, "flow": flow_c},
+        {"label": "replay_other_redirect", "value": as_minted, "flow": flow_d},
         {"label": "padded_flow", "value": padded_minted, "flow": flow_a},
         {"label": "delimiter_collision", "value": collide_minted, "flow": collide_b},
         {"label": "legacy_v1", "value": v1_key, "flow": flow_a},
@@ -3566,6 +3570,10 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
         "a key whose MAC was edited still verified — the MAC is not being compared")
     assert got["replay_other_flow"] is None, (
         "flow A's key verified on flow B — the MAC is not bound to the flow parameters (#10865)")
+    assert got["replay_other_client"] is None, (
+        "flow A's key verified with a different client_id — client_id is not bound (#10865)")
+    assert got["replay_other_redirect"] is None, (
+        "flow A's key verified with a different redirect_uri — redirect_uri is not bound (#10865)")
     assert got["padded_flow"] == padded_minted.split(".")[1], (
         "padded client_id/state did not canonicalize to the same bytes across Python and "
         "TypeScript — a padded flow would silently dead-end (#10487 class)")
@@ -3582,7 +3590,11 @@ def test_the_SIGNED_attempt_key_crosses_the_halves_in_BOTH_directions(monkeypatc
         "the app half minted a key the AS half cannot verify — the entry leg's own replacement value "
         "would be refused on the very next leg of the same flow")
     assert consent_token.verify_attempt_key(app_minted, **flow_b) is None, (
-        "a key the app minted verified on a different flow")
+        "a key the app minted verified on a different state")
+    assert consent_token.verify_attempt_key(app_minted, **flow_c) is None, (
+        "a key the app minted verified on a different client_id")
+    assert consent_token.verify_attempt_key(app_minted, **flow_d) is None, (
+        "a key the app minted verified on a different redirect_uri")
     assert len(app_minted.split(".")[1]) >= 43, app_minted
     assert out["paddedMinted"], out
     assert consent_token.verify_attempt_key(out["paddedMinted"], **flow_a) is not None, (
