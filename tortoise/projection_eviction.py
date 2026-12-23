@@ -400,7 +400,7 @@ def _loaded_altitude_registry() -> Any:
 
 def _warm_altitude_registry_async() -> None:
     """Materialise the pack registry off the eviction deadline path."""
-    global _ALTITUDE_WARMING
+    global _ALTITUDE_WARMING, _ALTITUDE_WARM_FAILED_AT
     failed_at = _ALTITUDE_WARM_FAILED_AT
     if (failed_at is not None
             and time.monotonic() - failed_at < ALTITUDE_WARM_RETRY_S):
@@ -426,6 +426,7 @@ def _warm_altitude_registry_async() -> None:
         threading.Thread(
             target=_load, name="altitude-registry-warm", daemon=True).start()
     except Exception:
+        _ALTITUDE_WARM_FAILED_AT = time.monotonic()
         with _ALTITUDE_WARM_LOCK:
             _ALTITUDE_WARMING = False
 
@@ -1819,7 +1820,7 @@ def _scan_label(
     *,
     deadline: float | None = None,
     chunk_size: int = SCAN_PAGE_CHUNK,
-) -> tuple[list[tuple[str, tuple[Any, ...]]], int]:
+) -> tuple[list[tuple[str, tuple[Any, ...]]], int, bool]:
     """A BOUNDED read of resident keys + kind candidates for ONE graph label.
 
     ⛔ ``label`` is the graph's REAL label; ``key_prop_for`` resolves the label's
@@ -1845,7 +1846,7 @@ def _scan_label(
     start = offsets.get(label, 0)
     target = int(limit)
     if target <= 0:
-        return [], 0
+        return [], 0, False
     step_cap = (
         max(1, int(chunk_size))
         if deadline is not None and chunk_size is not None and int(chunk_size) > 0
@@ -1944,7 +1945,7 @@ def _scan_label(
         offsets[label] = 0
     elif scanned > 0:
         offsets[label] = start + scanned
-    return entries, scanned
+    return entries, scanned, exhausted
 
 
 def rank_from_usage_signal(
@@ -2098,7 +2099,7 @@ def rank_from_usage_signal(
             # Reserve a share for every later label. Unused slots flow on.
             share = math.ceil(remaining / (len(EVICTABLE_LABELS) - i))
             label_start = offsets.get(label, 0)
-            page_entries, count = _scan_label(
+            page_entries, count, exhausted = _scan_label(
                 graph, label, share, offsets, deadline=scan_stop)
             remaining -= count
             family = _family(label)
@@ -2148,8 +2149,10 @@ def rank_from_usage_signal(
                 # Advance the persisted cursor only over the rows actually
                 # scored: the scan moved it past the whole fetched page, and
                 # skipping the unscored tail starved it until the label wrapped.
-                # Unconditional, so zero scored rows restore the page start.
-                offsets[label] = label_start + (len(scored) - scored_before)
+                # A short page already wrapped the cursor to 0; keep that reset
+                # instead of pinning the cursor back into the exhausted tail.
+                if not exhausted:
+                    offsets[label] = label_start + (len(scored) - scored_before)
                 break
     except Exception:
         # A scan fault must never widen anything: no order, no pass.

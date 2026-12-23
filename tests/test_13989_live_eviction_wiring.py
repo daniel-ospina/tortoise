@@ -2998,6 +2998,20 @@ def test_resident_scoring_respects_rank_deadline_and_still_evicts(
         scan_limit=200, deadline=1.0, scan_deadline=100.0,
         scan_offsets=offsets)
     assert offsets.get("Point", 0) == 0, offsets
+
+    # An exhausted tail page wraps the cursor to 0; expiry during scoring must
+    # not pin it back into the tail.
+    wrap_graph = _FakeGraph({"Point": [f"tail{i:02d}" for i in range(5)]})
+    wrap_graph.kind_by_key = {
+        key: ("decision",) for key in wrap_graph.nodes["Point"]}
+    wrap_graph.scan_hook = _spend_scan
+    offsets = {"Point": 3}
+    elapsed = 0.0
+    pe.rank_from_usage_signal(
+        wrap_graph, _usage(("Point", "tail00")), tenant=ORG,
+        scan_limit=200, deadline=1.0, scan_deadline=100.0,
+        scan_offsets=offsets)
+    assert offsets.get("Point", 0) == 0, offsets
     elapsed = 0.0
 
     moved = wiring["hook"](SimpleNamespace(dimension="graph_storage"),
