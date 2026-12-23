@@ -4352,6 +4352,7 @@ surfaces:
   - test_16154_sentry_off_loop.py
   - test_16222_session_membership.py
   - test_16265_zdr_failover.py
+  - test_16303_corrects_table_restore.py
   - test_16304_record_repeat_preserves_content.py
   - test_16488_record_serve_parity.py
   - test_16666_w1b1_decisions_urls_work.py
@@ -17325,6 +17326,7 @@ durations:
   test_ingest_bundle.py: 39.4  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 14.2
   test_ingest_mode.py: 24.5  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 10.6
   test_16302_batch_extracted_from_rebuild.py: 0.1  # new in #16302; flat default until the first post-merge timing sweep
+  test_16303_corrects_table_restore.py: 16.6  # new in #16303; measured once against disposable Postgres; re-cut by the next timing sweep
   test_ingest_validation.py: 12.1  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 5.6
   test_8499_point_mediated_routing.py: 4.6  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 1.4
   test_longmem_runner.py: 221.2  # ci-timing junit-census+top-15 2026-12-14 (run 49196071237); was 139.9

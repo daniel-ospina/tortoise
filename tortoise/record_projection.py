@@ -5255,6 +5255,23 @@ class _SessionDecision(Statement):
     """Record one Session delivery decision and publish it transaction-locally."""
 
 
+@dataclass(frozen=True)
+class _RelationUpsertStatement(Statement):
+    """A relation INSERT that names the edge it was asked to materialize.
+
+    Carried so `replay` can report a 0-row insert: the SQL joins both resolved
+    endpoints, so a missing endpoint (or an ambiguous legacy untyped id) lands
+    no row BY DESIGN. Silence there is indistinguishable from a true absence;
+    the warning names the edge type, endpoints and labels instead.
+    """
+
+    rel_type: str = ""
+    src_id: str = ""
+    tgt_id: str = ""
+    src_label: str | None = None
+    tgt_label: str | None = None
+
+
 def _source_edit_statements(
     org_id: str, graph_id: str, key: str, record: Mapping[str, Any],
     col_values: Mapping[str, Any], tail: Mapping[str, Any], position: int | _SourceAllocation | None,
@@ -6138,8 +6155,16 @@ def _tier_demote_statement(
 def _relation_coordinates(
     rel: RelationUpsert | RelationDelete,
     payload: Mapping[str, Any],
-) -> tuple[str, str, str, str, str, Any]:
-    """The `(rel_type, src_label, src, tgt_label, tgt, idx)` of an edge record."""
+) -> tuple[str, str | None, str, str | None, str, Any]:
+    """The `(rel_type, src_label, src, tgt_label, tgt, idx)` of an edge record.
+
+    A missing endpoint label stays ``None`` — it is NOT defaulted to ``Point``.
+    Legacy ``DirectEdgeCreated`` descriptors omitted the endpoint types, and
+    silently filing every such id under ``public.point`` loses an Object /
+    Subject link (it resolves no row) or, worse, attaches a colliding id to the
+    wrong table. The caller resolves an untyped endpoint across the epistemic
+    tables ONLY when exactly one table holds that id in this scope.
+    """
     rel_type = payload.get(rel.rel_type_from) or payload.get("type_of_edge")
     src = payload.get(rel.src_from) or payload.get("source_id")
     tgt = payload.get(rel.tgt_from) or payload.get("target_id")
@@ -6148,13 +6173,23 @@ def _relation_coordinates(
             f"edge record has no usable edge type (got {rel_type!r}) — an "
             "edge with no predicate is not a relation"
         )
-    src_label = payload.get("source_label") or payload.get("src_label") or "Point"
-    tgt_label = payload.get("target_label") or payload.get("tgt_label") or "Point"
+    def _label(name: str, *keys: str) -> str | None:
+        raw = next((payload[k] for k in keys if payload.get(k) not in (None, "")), None)
+        if raw is None:
+            return None
+        if not isinstance(raw, str):
+            raise RecordProjectionError(
+                f"edge record {name} must be a non-empty string when present "
+                f"(got {raw!r})"
+            )
+        return raw
+    src_label = _label("source_label", "source_label", "src_label")
+    tgt_label = _label("target_label", "target_label", "tgt_label")
     if not isinstance(src, str) or not isinstance(tgt, str) or not src or not tgt:
         raise RecordProjectionError(
             f"edge record has no usable endpoints (src={src!r}, tgt={tgt!r})"
         )
-    return rel_type, str(src_label), src, str(tgt_label), tgt, payload.get("idx", 0)
+    return rel_type, src_label, src, tgt_label, tgt, payload.get("idx", 0)
 
 
 def _endpoint_resolution(
@@ -6276,6 +6311,52 @@ def _endpoint_resolution(
     )
 
 
+def _untyped_endpoint_resolution(
+    org_id: str,
+    graph_id: str,
+    journal_id: str,
+    alias: str,
+) -> tuple[str, list[Any]]:
+    """Resolve a LEGACY untyped edge endpoint WITHOUT guessing on an id collision.
+
+    Old ``DirectEdgeCreated`` descriptors named only ``src``/``tgt`` (the SDK
+    emits explicit ``source_label``/``target_label`` since #16228). When exactly
+    one epistemic table holds the id the record recovers that node. The
+    aggregate's ``HAVING count(*) = 1`` makes a missing OR ambiguous endpoint
+    produce ZERO rows — never a cross-type mis-attachment.
+
+    ⛔ A colliding id is a DELIBERATE divergence from the journal fold: the
+    fold sweeps ``EPISTEMIC_LABELS`` and takes the first match (``Point``), so
+    the live graph still has that edge while the record writes no row for it.
+    That is the point — the record must not silently guess the table a reused
+    id belongs to (#16228); the warning in ``replay`` names the refusal.
+    """
+    selects: list[str] = []
+    params: list[Any] = []
+    for label in _EPISTEMIC_LABELS:
+        table = _LABEL_TABLES[label]
+        key_column = NODE_TABLES[table][1]
+        match_columns = _ENTITY_MATCH_COLUMNS.get(table, ("node_key",))
+        if len(match_columns) != 1:
+            raise RecordProjectionError(
+                f"the {label} endpoint resolves on {len(match_columns)} columns "
+                f"{match_columns} — an untyped edge endpoint is ONE journal id, "
+                "so this resolver can match exactly one"
+            )
+        selects.append(
+            f"SELECT '{label}' AS node_label, {key_column} AS node_key "
+            f"FROM public.{table} WHERE org_id = %s AND graph_id = %s "
+            f"AND {match_columns[0]} = %s"
+        )
+        params.extend([org_id, graph_id, journal_id])
+    return (
+        f"(SELECT min(node_label) AS node_label, min(node_key) AS node_key "
+        f"FROM ({' UNION ALL '.join(selects)}) epistemic "
+        f"HAVING count(*) = 1) {alias}",
+        params,
+    )
+
+
 def _source_address(
     org_id: str, graph_id: str, ref: str, *, mint: _SqlExpr | None = None,
     document_id: str | None = None,
@@ -6394,27 +6475,97 @@ def _relation_upsert_statement(
     # `FROM` join yields ZERO rows when either endpoint is absent, so the whole
     # insert is a no-op — the fold's `"absent"` verdict, not a dropped edge
     # that still materializes a key.
-    src_select, src_params = (
-        _source_reference(org_id, graph_id, src, "src")
-        if src_provenance
-        else _endpoint_resolution(
-            org_id, graph_id, src_label, src, "src", match=src_match)
-    )
-    if provenance:
-        tgt_select, tgt_params = _source_reference(org_id, graph_id, tgt, "tgt")
-    else:
-        tgt_select, tgt_params = _endpoint_resolution(org_id, graph_id, tgt_label, tgt, "tgt")
     columns_ = ["org_id", "graph_id", "rel_type", "src_label", "src_key",
                 "tgt_label", "tgt_key", "idx", *col_values, "props"]
-    select_list = ", ".join([
-        "%s", "%s", "%s", "%s", "src.node_key", "%s", "tgt.node_key", "%s",
-        *(["%s"] * len(col_values)), "%s",
-    ])
-    params: list[Any] = [
-        org_id, graph_id, rel_type, src_label, tgt_label, idx,
-        *(_jsonb_or_scalar(c, v) for c, v in col_values.items()), json.dumps(tail),
-        *src_params, *tgt_params,
-    ]
+    if src_label is not None and tgt_label is not None:
+        # EXPLICIT labels: preserve the established statement shape byte for
+        # byte (the label is a bound value and each endpoint resolves in ONE
+        # declared table).
+        src_select, src_params = (
+            _source_reference(org_id, graph_id, src, "src")
+            if src_provenance
+            else _endpoint_resolution(
+                org_id, graph_id, src_label, src, "src", match=src_match)
+        )
+        if provenance:
+            tgt_select, tgt_params = _source_reference(org_id, graph_id, tgt, "tgt")
+        else:
+            tgt_select, tgt_params = _endpoint_resolution(
+                org_id, graph_id, tgt_label, tgt, "tgt")
+        select_list = ", ".join([
+            "%s", "%s", "%s", "%s", "src.node_key", "%s", "tgt.node_key", "%s",
+            *(["%s"] * len(col_values)), "%s",
+        ])
+        params: list[Any] = [
+            org_id, graph_id, rel_type, src_label, tgt_label, idx,
+            *(_jsonb_or_scalar(c, v) for c, v in col_values.items()),
+            json.dumps(tail), *src_params, *tgt_params,
+        ]
+    else:
+        # LEGACY / PARTIAL untyped descriptor: resolve an omitted label across
+        # the epistemic tables ONLY if exactly one holds the id. The label is a
+        # COLUMN of the endpoint subselect, never a guessed value.
+        src_label_sql: str
+        tgt_label_sql: str
+        if src_label is None and src_provenance:
+            raise RecordProjectionError(
+                f"edge record {rel_type!r} names a provenance source but "
+                "omits source_label — a legacy untyped id cannot be resolved "
+                "against the Source selector without guessing its table"
+            )
+        if src_label is None:
+            src_select, src_params = _untyped_endpoint_resolution(
+                org_id, graph_id, src, "src")
+            src_label_sql = "src.node_label"
+        else:
+            src_select, src_params = (
+                _source_reference(org_id, graph_id, src, "src")
+                if src_provenance
+                else _endpoint_resolution(
+                    org_id, graph_id, src_label, src, "src", match=src_match)
+            )
+            src_label_sql = "%s"
+        if tgt_label is None and provenance:
+            raise RecordProjectionError(
+                f"edge record {rel_type!r} has a provenance target but omits "
+                "target_label — a legacy untyped id cannot be resolved "
+                "against the Source selector without guessing its table"
+            )
+        if tgt_label is None:
+            tgt_select, tgt_params = _untyped_endpoint_resolution(
+                org_id, graph_id, tgt, "tgt")
+            tgt_label_sql = "tgt.node_label"
+        else:
+            tgt_select, tgt_params = (
+                _source_reference(org_id, graph_id, tgt, "tgt")
+                if provenance
+                else _endpoint_resolution(
+                    org_id, graph_id, tgt_label, tgt, "tgt")
+            )
+            tgt_label_sql = "%s"
+        select_parts: list[str] = ["%s", "%s", "%s"]
+        params = [org_id, graph_id, rel_type]
+        if src_label_sql == "%s":
+            select_parts.append("%s")
+            params.append(src_label)
+        else:
+            select_parts.append(src_label_sql)
+        select_parts.append("src.node_key")
+        if tgt_label_sql == "%s":
+            select_parts.append("%s")
+            params.append(tgt_label)
+        else:
+            select_parts.append(tgt_label_sql)
+        select_parts.extend(["tgt.node_key", "%s"])
+        params.append(idx)
+        params.extend(_jsonb_or_scalar(c, v) for c, v in col_values.items())
+        params.append(json.dumps(tail))
+        params.extend(src_params)
+        params.extend(tgt_params)
+        select_list = ", ".join([
+            *select_parts,
+            *(["%s"] * (len(col_values) + 1)),
+        ])
     updates = ", ".join(
         f"{column} = EXCLUDED.{column}"
         for column in [*col_values, "props"]
@@ -6425,12 +6576,14 @@ def _relation_upsert_statement(
         # edge already existed keeps whatever it was created with.
         if column != "source_version"
     )
-    return [Statement(
+    return [_RelationUpsertStatement(
         f"INSERT INTO public.relation ({', '.join(columns_)}) "
         f"SELECT {select_list} FROM {src_select}, {tgt_select} "
         "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
         f"tgt_label, tgt_key, idx) DO UPDATE SET {updates}",
         tuple(params),
+        rel_type=rel_type, src_id=src, tgt_id=tgt,
+        src_label=src_label, tgt_label=tgt_label,
     )]
 
 
@@ -6443,31 +6596,49 @@ def _entity_unlink_statement(
 
     #16552 review P2 — the record-route half of the retraction: ``EntityLinked``
     normally UPSERTs, but an ``op="unlink"`` record must DELETE the row (and
-    must not re-insert it). Endpoints are resolved through
-    ``_endpoint_resolution`` exactly like the upsert, so an absent endpoint is a
-    constrained no-op (the fold's ``absent`` verdict) rather than a phantom key.
+    must not re-insert it). Endpoints resolve exactly like the upsert — the
+    declared table for an explicit label, the guarded one-table match for a
+    legacy untyped id — so an absent or ambiguous endpoint is a constrained
+    no-op rather than a phantom or wrong-type key.
     """
     rel_type, src_label, src, tgt_label, tgt, idx = _relation_coordinates(
         RelationUpsert(), payload)
-    src_select, src_params = _endpoint_resolution(
-        org_id, graph_id, src_label, src, "src")
-    tgt_select, tgt_params = _endpoint_resolution(
-        org_id, graph_id, tgt_label, tgt, "tgt")
+    if src_label is None:
+        src_select, src_params = _untyped_endpoint_resolution(
+            org_id, graph_id, src, "src")
+        src_label_sql = "src.node_label"
+    else:
+        src_select, src_params = _endpoint_resolution(
+            org_id, graph_id, src_label, src, "src")
+        src_label_sql = "%s"
+    if tgt_label is None:
+        tgt_select, tgt_params = _untyped_endpoint_resolution(
+            org_id, graph_id, tgt, "tgt")
+        tgt_label_sql = "tgt.node_label"
+    else:
+        tgt_select, tgt_params = _endpoint_resolution(
+            org_id, graph_id, tgt_label, tgt, "tgt")
+        tgt_label_sql = "%s"
     # `%s` binds POSITIONALLY in SQL-text order: the two USING sub-selects
     # appear before the WHERE, so their params come FIRST. (The upsert's
     # select-list placeholders precede its FROM sub-selects; a DELETE has no
     # select list, so the two orders are not interchangeable.)
+    label_params: list[Any] = []
+    if src_label_sql == "%s":
+        label_params.append(src_label)
+    if tgt_label_sql == "%s":
+        label_params.append(tgt_label)
     return Statement(
         f"DELETE FROM public.relation USING {src_select}, {tgt_select} "
         "WHERE public.relation.org_id = %s AND public.relation.graph_id = %s "
         "AND public.relation.rel_type = %s "
-        "AND public.relation.src_label = %s "
+        f"AND public.relation.src_label = {src_label_sql} "
         "AND public.relation.src_key = src.node_key "
-        "AND public.relation.tgt_label = %s "
+        f"AND public.relation.tgt_label = {tgt_label_sql} "
         "AND public.relation.tgt_key = tgt.node_key "
         "AND public.relation.idx = %s",
         (*src_params, *tgt_params,
-         org_id, graph_id, rel_type, src_label, tgt_label, idx),
+         org_id, graph_id, rel_type, *label_params, idx),
     )
 
 
@@ -12583,6 +12754,29 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                 session_decisions.append(cursor.fetchone())
             elif isinstance(statement, _SourceAdoption):
                 statement.finish(cursor, org_id, graph_id)
+            elif isinstance(statement, _RelationUpsertStatement):
+                try:
+                    rowcount = cursor.rowcount
+                except Exception:  # noqa: BLE001, RUF100
+                    rowcount = None
+                if isinstance(rowcount, int) and rowcount == 0:
+                    if (statement.src_label is None
+                            or statement.tgt_label is None):
+                        why = (
+                            "an endpoint is absent, or an untyped legacy id "
+                            "matched zero or multiple record tables (ambiguous "
+                            "colliding ids) — refusing to guess the table")
+                    else:
+                        why = (
+                            "an endpoint is absent from the record under its "
+                            "declared label")
+                    _LOGGER.warning(
+                        "record relation %s %s(%s)->%s(%s) produced NO row: %s "
+                        "— the edge was not attached",
+                        statement.rel_type,
+                        statement.src_id, statement.src_label or "untyped",
+                        statement.tgt_id, statement.tgt_label or "untyped",
+                        why)
         except Exception as exc:
             # A NAMED allocator failure keeps its own class (retryable /
             # collision) so the caller can act on it — 40001/40P01/57014 are the

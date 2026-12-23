@@ -5248,6 +5248,7 @@ jobs:
             tests/test_16154_empty_issue_lookup.py \
             tests/test_15103_update_knowledge_record_parity.py \
             tests/test_16222_session_membership.py \
+            tests/test_16303_corrects_table_restore.py \
             tests/test_16304_record_repeat_preserves_content.py \
             tests/test_16310_record_repeat_preserves_created_at.py \
             tests/test_16333_record_document_omit_preserves_fields.py \
@@ -5271,6 +5272,7 @@ jobs:
             tests/test_9558_record_write_cost.py \
             tests/test_15094_skos_seed_savepoint.py \
             tests/test_13094_graphevent_record_home.py \
+            tests/test_16228_direct_edge_endpoint_types.py \
             tests/test_9567_record_capstone.py \
             -v --timeout=300 -p no:cacheprovider -r fEs \
             --junitxml="$SCRATCH/junit.xml" -o junit_family=xunit1 \

@@ -23452,6 +23452,7 @@ class FalkorProjection(
         from tortoise.cache_projection import (
             NODE_TABLES,
             apply_event_stream_folds,
+            derive_supersession_relations,
             project_records,
             record_plan,
             relation_properties_from_row,
@@ -23516,6 +23517,11 @@ class FalkorProjection(
                 r for r in relations
                 if (r.src_label, r.src_key) not in refused
                 and (r.tgt_label, r.tgt_key) not in refused)
+        # `read_record_view` already derives the `PointSuperseded` CORRECTS
+        # edge; run it here too because a caller may hand this method a view
+        # assembled without a connection, and because the limit/refusal filters
+        # above decide which endpoints actually exist in this rebuild (#16303).
+        relations = derive_supersession_relations(nodes, relations)
 
         # ⛔ THE REBUILD HALF OF THE ONE SEAM (#13447). `node_from_row` may not
         # encode — it is also the map `record_serve.read_node` answers a
