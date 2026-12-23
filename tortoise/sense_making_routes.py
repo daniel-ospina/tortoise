@@ -757,6 +757,17 @@ async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> 
             state["closed"] = True
         sdk.close()
 
+    def _close_unless_claimed():
+        # The claim/closed decision is one atomic check under the lock: a worker
+        # that already claimed keeps its handle and closes it in its own
+        # finally, while a queued worker that has not claimed cannot run after
+        # the route closes.
+        with close_lock:
+            if state["closed"] or state["claimed"]:
+                return
+            state["closed"] = True
+        sdk.close()
+
     def _call_and_close():
         with close_lock:
             # A cancellation/timeout that never claimed the worker closes the
@@ -776,28 +787,22 @@ async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> 
 
     async def _close_before_claim():
         try:
-            await asyncio.shield(asyncio.to_thread(_close_once))
+            await asyncio.shield(asyncio.to_thread(_close_unless_claimed))
         except BaseException:
-            _close_once()
+            _close_unless_claimed()
 
     _mark_read_stage(STAGE_SENSE_QUERY)
     try:
         result = await ha._read_offload(_call_and_close, op=op)
     except asyncio.CancelledError as exc:
-        # Caller disconnect: close the SDK when the queued worker never
-        # claimed it; a running worker closes in its own finally.
+        # Caller disconnect: close the SDK if the queued worker never claimed
+        # it; a running worker closes in its own finally.
         _note_read_exception(exc)
-        with close_lock:
-            claimed = state["claimed"]
-        if not claimed:
-            await _close_before_claim()
+        await _close_before_claim()
         raise
     except Exception as exc:
         _note_read_exception(exc)
-        with close_lock:
-            claimed = state["claimed"]
-        if not claimed:
-            await _close_before_claim()
+        await _close_before_claim()
         raise _http_error(exc) from exc
     # Remaining route assembly/serialization is the shared terminal stage.
     _mark_read_stage(STAGE_RESPONSE)

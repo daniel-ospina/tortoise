@@ -1567,9 +1567,13 @@ def test_an_abandoned_callable_failure_is_retrieved_and_attributed(
     errors = [r.getMessage() for r in caplog.records
               if r.name == "tortoise.monitoring" and r.levelno >= 40]
     assert any("billing_notify" in m and "abandoned" in m
-               and "abandoned billing notify boom" in m for m in errors), (
+               and "FAILED: RuntimeError" in m for m in errors), (
         f"the abandoned failure was not attributed to its op — ERROR lines "
         f"seen: {errors!r} (#4456)"
+    )
+    assert all("abandoned billing notify boom" not in m for m in errors), (
+        f"the abandoned failure leaked its exception message — ERROR lines "
+        f"seen: {errors!r} (#17072)"
     )
 
 

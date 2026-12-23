@@ -18851,13 +18851,13 @@ async def _cp_offload(fn, *, op: str, best_effort: bool = False,
             fn, op=op, pool=effective_pool, timeout=timeout,
             cancel_on_timeout=cancel_on_timeout)
     except ControlPlaneOffloadError as exc:
-        from tortoise.read_stages import note_exception as _note_stage_exception
-        _note_stage_exception(exc)
         if best_effort:
             logging.getLogger("tortoise.api").warning(
                 "control-plane offload %r failed (best-effort, swallowed): %s",
                 op, exc)
             return OFFLOAD_REFUSED if exc.refused else None
+        from tortoise.read_stages import note_exception as _note_stage_exception
+        _note_stage_exception(exc)
         if unavailable is not None:
             raise unavailable() from None
         raise _control_plane_unavailable() from None
