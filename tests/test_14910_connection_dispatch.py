@@ -4026,6 +4026,43 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert not any(d["band"] == "band_reuse" for d in out["decisions"])
 
     @pytest.mark.parametrize("text", [
+        "Basic ships Slack and mentions SSO.",
+        "Basic ships Slack and discusses SSO.",
+        "Basic delivers Slack and rejects SSO.",
+    ])
+    def test_coordinated_verb_does_not_inherit_delivery_verb(
+        self, text: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch, source_turns=[text])) == set(), text
+
+    def test_same_kind_coordinated_verb_does_not_inherit_containment_cue(self) -> None:
+        declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
+        batch = {
+            "entities": [
+                {"name": "training", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{
+                "content": "Training includes notes and mentions the report.",
+                "quote": "Training includes notes and mentions the report.",
+                "about_entities": ["training", "report"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(
+            batch, declared=declared,
+            source_turns=[batch["points"][0]["content"]])) == set()
+
+    @pytest.mark.parametrize("text", [
         "Both Alpha and Beta include the same SSO module.",
         "SSO is shared by both Alpha and Beta.",
     ])

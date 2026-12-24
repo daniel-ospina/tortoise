@@ -2260,6 +2260,10 @@ def _cross_kind_pair_supported(
                             and not any(
                                 t in _CONTAINMENT_BLOCK_BEFORE
                                 for t in tokens[:v])
+                            and not any(
+                                _looks_like_verb(tokens[u], tokens, u, part_tokens)
+                                and tokens[u] not in _CROSS_KIND_DELIVERY_VERBS
+                                for u in range(v + 1, p_start))
                         ):
                             return True
     return False
@@ -2503,6 +2507,15 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                          and not (cue_prep_ok
                                                   and k == index + 1
                                                   and t in {"of", "into"})
+                                         for k, t in enumerate(
+                                             tokens[index + 1:j],
+                                             start=index + 1))
+                                     and not any(
+                                         _looks_like_verb(t, tokens, k, part_tokens)
+                                         and t not in CONTAINMENT_CUES
+                                         and t not in CONTAINMENT_CUES_ANCHORED
+                                         and t not in _CONTAINMENT_VERB_CUES
+                                         and t not in CONTAINMENT_POSSESSIVE_CUES
                                          for k, t in enumerate(
                                              tokens[index + 1:j],
                                              start=index + 1))
