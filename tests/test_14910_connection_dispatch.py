@@ -4585,6 +4585,12 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "It is confidential salary data.",
         "It includes confidential salary data.",
         "It offers confidential salary data.",
+        "Actually, my salary is confidential.",
+        "Wait, I need to pick up my kids at 5.",
+        "However, the salary review is confidential.",
+        "Scratch that, my salary is private.",
+        "Unless my salary changes.",
+        "Except my medical appointment.",
         "If payroll closes Friday, notify finance.",
     ])
     def test_unrelated_anaphor_and_full_conditional_do_not_block_or_leak(
@@ -4743,6 +4749,12 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "That is not the case.",
         "That was a mistake.",
         "Correction: it does not apply.",
+        "No.",
+        "False.",
+        "Wrong.",
+        "Incorrect.",
+        "No way.",
+        "Absolutely not.",
     ])
     def test_elliptical_restatements_route_to_chooser(self, later: str) -> None:
         import json as _json
@@ -5652,6 +5664,47 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
 
             out = dispatch_connections(batch, source_turns=turns, escalate=spy)
             assert _edges(out) == set() and seen, (points, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Harbor contains Quickstart and billing when configured.",
+        "Harbor includes Quickstart for enterprise customers provided they upgrade.",
+        "Harbor contains Quickstart and billing, reportedly.",
+        "Basic includes SSO. Reportedly.",
+    ])
+    def test_trailing_conditional_and_hedge_do_not_bind_fast_path(self, text: str) -> None:
+        entities = [
+            {"name": "Harbor", "kind": "product-strategy:product"},
+            {"name": "Quickstart", "kind": "product-strategy:feature"},
+        ]
+        if "Basic" in text:
+            entities = [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]
+        out = dispatch_connections({
+            "entities": entities,
+            "points": [{"content": text, "quote": text,
+                        "about_entities": [e["name"] for e in entities]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])
+
+    def test_declared_trailing_conditional_and_hedge_do_not_bind_fast_path(self) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        for text in ("SSO addresses Banks when configured.",
+                     "SSO addresses Banks, reportedly."):
+            out = dispatch_connections({
+                "entities": [
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                    {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                ],
+                "points": [{"content": text, "quote": text,
+                            "about_entities": ["SSO", "Banks"]}],
+                "events": [], "operators": [], "relations": [],
+            }, declared=declared, source_turns=[text])
+            assert _edges(out) == set(), (text, out["decisions"])
 
     @pytest.mark.parametrize("private_turn", [
         "Different topic",

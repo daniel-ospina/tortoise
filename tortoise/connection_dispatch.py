@@ -1490,7 +1490,10 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "eliminate", "cancelled", "canceled", "disabled", "disable",
     "replaced", "replace", "omitted", "omit", "omits", "omitting",
     "prerequisite", "prerequisites", "unrelated",
-    "rumor", "allegedly",
+    "rumor", "allegedly", "reportedly", "apparently", "supposedly",
+    "seemingly", "ostensibly", "unlikely", "expected", "believed",
+    "thought", "considered", "appears", "claim", "claims", "versus",
+    "compared",
 })
 
 _FAST_VERB_CUES: frozenset[str] = frozenset({
@@ -1525,9 +1528,7 @@ _GENERIC_PART_NOUNS: frozenset[str] = frozenset({
     "service", "services", "tool", "tools",
 })
 
-_NP_END_FOLLOWERS: frozenset[str] = frozenset({
-    "and", "or", "for", "in", "with", "on",
-}) | _GENERIC_PART_NOUNS
+_NP_END_FOLLOWERS: frozenset[str] = frozenset(_GENERIC_PART_NOUNS)
 
 _FRAMED_QUOTE_RE = re.compile(
     r'(?:^|[\s(\[])["\'\u201c\u2018]|["\'\u201d\u2019](?:$|[\s.,;:!?)])'
@@ -1578,6 +1579,10 @@ _BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({
     "rarely", "nope", "really", "nevermind", "never mind", "not really",
     "not anymore", "no longer", "not true", "not included", "not supported",
     "not available", "only if upgraded", "if purchased separately", "if you upgrade",
+    "no", "never", "false", "wrong", "incorrect", "untrue", "no way",
+    "absolutely not", "not so", "not at all", "definitely not",
+    "certainly not", "of course not", "denied", "disputed", "refuted",
+    "retracted", "withdrawn", "nah",
 })
 _CORRECTION_ANAPHOR_WORDS: frozenset[str] = frozenset({
     "that", "it", "this", "no", "never", "not",
@@ -1611,6 +1616,9 @@ _CONTINUATION_RETRACTION_CUES: frozenset[str] = frozenset({
 _CONTINUATION_NEGATIONS: frozenset[str] = frozenset({
     "not", "no", "never", "cannot", "without", "neither", "nor",
 })
+_CONTINUATION_CONDITIONAL_CUES: frozenset[str] = frozenset({
+    "only", "unless", "except",
+})
 #: Tokens that carry no new content of their own — function/anaphor forms and
 #: elliptical fillers a genuine follow-up uses to refer back to the prior turn.
 _CONTINUATION_IGNORED_TOKENS: frozenset[str] = frozenset({
@@ -1618,6 +1626,8 @@ _CONTINUATION_IGNORED_TOKENS: frozenset[str] = frozenset({
     "correction", "update", "note", "scratch", "disregard", "nevermind",
     "default", "case", "plan", "apply", "mistake", "longer", "available",
     "supported", "true", "right", "correct",
+    "however", "actually", "wait", "upgraded", "upgrade", "purchased",
+    "mind",
 }) | _CONTINUATION_NEGATIONS
 _CONTINUATION_NEGATED_CUES: frozenset[tuple[str, str]] = frozenset({
     ("not", "true"), ("not", "right"), ("not", "correct"),
@@ -1649,6 +1659,7 @@ def _continuation_has_signal(
     cue_hit = any(
         t in _CONTINUATION_CONTAINMENT_CUES
         or t in _CONTINUATION_RETRACTION_CUES
+        or t in _CONTINUATION_CONDITIONAL_CUES
         or any(_cue_prefix_match(t, c) for c in extra_cues)
         for t in toks)
     neg_hit = any(t in _CONTINUATION_NEGATIONS for t in toks) or any(
@@ -1661,6 +1672,7 @@ def _continuation_has_signal(
             continue
         if (t in _CONTINUATION_CONTAINMENT_CUES
                 or t in _CONTINUATION_RETRACTION_CUES
+                or t in _CONTINUATION_CONDITIONAL_CUES
                 or any(_cue_prefix_match(t, c) for c in extra_cues)):
             continue
         return False
@@ -1706,9 +1718,11 @@ def _is_followup_continuation(
         if not clow:
             continue
         pos_ok = s_idx == 0 or (":" not in low and not any(ch.isdigit() for ch in low))
-        if clow.startswith(_CONTINUATION_OPENERS) and pos_ok:
+        if clow.startswith(("only if ", "only on ", "only when ", "only for ")) and pos_ok:
+            # An explicit conditional qualifier continues the anchored claim.
             return True
-        if (clow.startswith(_BARE_ANAPHOR_OPENERS) and pos_ok
+        if ((clow.startswith(_CONTINUATION_OPENERS)
+             or clow.startswith(_BARE_ANAPHOR_OPENERS)) and pos_ok
                 and _continuation_has_signal(clow, extra_cues)):
             return True
         if clow.strip(" .!?") in _BARE_FRAGMENT_PHRASES:
@@ -3346,6 +3360,9 @@ def _dispatch_declared(
                 s_spans = _contiguous_entity_spans(toks, src_name)
                 d_spans = _contiguous_entity_spans(toks, dst_name)
                 if not (s_spans and d_spans):
+                    continue
+                d_end = max(de for _ds, de in d_spans)
+                if any(t not in _NP_END_FOLLOWERS for t in toks[d_end:]):
                     continue
                 for pv in variants:
                     pv_len = len(pv)
