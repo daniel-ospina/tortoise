@@ -2035,7 +2035,8 @@ describe('MapView', () => {
                 { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal' },
                 { id: 'g-2', title: 'Growth 2027', kind_label: 'Goal' },
               ],
-          edges: [],
+          edges: filtered ? [] : [{ id: 'e-1', from_id: 'g-1', to_id: 'g-2', predicate: 'hasPart' }],
+          truncated: false,
           capabilities: { can_write: true },
         })
       }
@@ -2058,12 +2059,14 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
     await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).toBeTruthy())
 
-    // Filtering down to 1 goal must stay on overview with Focus Bar & Clear filters visible.
+    // Filtering down to 1 goal must stay on overview with Focus Bar & Clear filters visible,
+    // and must not falsely classify a connected goal as unplaced when filtering hides its parent.
     fireEvent.change(screen.getByLabelText('Filter by product or area'), { target: { value: 'prod-core' } })
     expect(navigated.at(-1)).toBe('#/map?product=prod-core')
     await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(1\)$/i })).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
     expect(screen.queryByRole('region', { name: 'Focal goal' })).toBeNull()
+    expect(screen.queryByText(/Standalone \/ Unplaced Goals/i)).toBeNull()
 
     // Clicking Goals (1) while filtered stays on overview rather than trapping in detail view.
     fireEvent.click(screen.getByRole('button', { name: /^Goals \(1\)$/i }))
@@ -2081,6 +2084,50 @@ describe('MapView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
     expect(navigated.at(-1)).not.toContain('product=prod-core')
+  })
+
+  test('reads write capabilities from the wrapped drift-queue response fallback', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/drift?')) {
+        return jsonResponse({ items: [], total: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Drift Cap Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          nodes: [],
+          edges: [],
+        })
+      }
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-1', title: 'Drift Cap Goal', kind_label: 'Goal', status: 'live' },
+            { id: 'g-2', title: 'Second Goal', kind_label: 'Goal', status: 'live' },
+          ],
+          edges: [],
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0 })
+      }
+      if (s.includes('/sense-making/focus-options')) {
+        return jsonResponse({ products: [], segments: [], owners: [], lifecycles: [] })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-drift-caps"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('article', { name: 'Drift Cap Goal' }))
+    expect(await screen.findByRole('button', { name: 'Retract' })).toBeTruthy()
   })
 
   test('does not claim goals are unplaced when the goal list was truncated', async () => {

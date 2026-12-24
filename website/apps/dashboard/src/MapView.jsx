@@ -3002,7 +3002,7 @@ export function MapView({
           cascade={cascade}
           overview={isAllGoalsOverview ? { goals, edges: goalEdges } : null}
           totalGoalCount={goals.length}
-          goalsTruncated={goalsTruncated}
+          goalsTruncated={goalsTruncated || hasActiveFocusFilters}
           canWrite={canWrite}
           feeds={feeds}
           externalInspector={externalInspector}
