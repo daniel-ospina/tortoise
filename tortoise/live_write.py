@@ -157,6 +157,7 @@ for a FRESH tenant: its positions are consumed at write time with no backfill.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import time as _time
 from collections.abc import Callable, Mapping
@@ -166,6 +167,19 @@ from dataclasses import dataclass
 from typing import Any
 
 LOGGER = logging.getLogger(__name__)
+_ANALYTIC_PRE_WRITE_GUARD: ContextVar[Callable[[], None] | None] = ContextVar(
+    "tortoise_analytic_pre_write_guard",
+    default=None,
+)
+
+
+@contextlib.contextmanager
+def _use_analytic_pre_write_guard(guard: Callable[[], None] | None):
+    token = _ANALYTIC_PRE_WRITE_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _ANALYTIC_PRE_WRITE_GUARD.reset(token)
 _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",
     default=None,
@@ -692,6 +706,9 @@ def write(event: Mapping[str, Any], *,
         durable = getattr(log, "durable", True) if log is not None else True
 
     journal_skipped = _record_owns_position(durable=durable, tenant=tenant)
+    _pre_guard = _ANALYTIC_PRE_WRITE_GUARD.get()
+    if _pre_guard is not None:
+        _pre_guard()
 
     # ── 1. THE TRUTH. The append is the commit point (#7951) — unless the
     #      record owns the ordinal, in which case the counter is (#14002).
@@ -801,6 +818,10 @@ def write(event: Mapping[str, Any], *,
                 _session_delivery.reset(session_token)
                 _source_delivery.reset(token)
     except Exception as exc:
+        from .connectors.analytic_base import StaleSourceRevisionError
+
+        if isinstance(exc, StaleSourceRevisionError):
+            raise
         # ⛔ NEVER RAISE AFTER THE APPEND. The line is committed; a raise would
         # hand the producer an exception for a write that persisted, and would
         # skip the cache fold below — losing the write from BOTH derived stores

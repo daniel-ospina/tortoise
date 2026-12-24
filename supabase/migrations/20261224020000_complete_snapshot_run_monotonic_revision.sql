@@ -54,6 +54,46 @@ CREATE POLICY connector_logical_source_state_service_role_all ON public.connecto
 REVOKE ALL ON TABLE public.connector_logical_source_state FROM anon, authenticated, public;
 GRANT ALL ON TABLE public.connector_logical_source_state TO service_role;
 
+-- Snapshot each run's logical_source_key at insert time so rotating a connector
+-- to a different logical source never leaks old committed revisions onto the new key.
+ALTER TABLE public.connector_snapshot_runs
+    ADD COLUMN IF NOT EXISTS logical_source_key TEXT;
+
+UPDATE public.connector_snapshot_runs r
+   SET logical_source_key = COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)
+  FROM public.connectors c
+ WHERE c.id = r.connector_id
+   AND c.org_id = r.org_id
+   AND (r.logical_source_key IS NULL OR r.logical_source_key = '');
+
+CREATE INDEX IF NOT EXISTS idx_snapshot_runs_org_lsk
+    ON public.connector_snapshot_runs(org_id, logical_source_key)
+    WHERE status = 'committed';
+
+CREATE OR REPLACE FUNCTION public.stamp_snapshot_run_logical_source_key()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
+BEGIN
+    IF NEW.logical_source_key IS NULL OR NEW.logical_source_key = '' THEN
+        SELECT COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)
+          INTO NEW.logical_source_key
+          FROM public.connectors c
+         WHERE c.id = NEW.connector_id
+           AND c.org_id = NEW.org_id;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_snapshot_runs_stamp_logical_source_key ON public.connector_snapshot_runs;
+CREATE TRIGGER trg_snapshot_runs_stamp_logical_source_key
+    BEFORE INSERT ON public.connector_snapshot_runs
+    FOR EACH ROW
+    EXECUTE FUNCTION public.stamp_snapshot_run_logical_source_key();
+
 -- Idempotent upgrade-path backfill from existing valid cursor and committed-run revisions.
 -- Active lease columns are left untouched if a row already exists.
 INSERT INTO public.connector_logical_source_state (
@@ -71,10 +111,10 @@ SELECT org_id, logical_source_key, MAX(rev) AS max_rev, MAX(rev) AS max_alloc, c
          AND (c.sync_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
       UNION ALL
       SELECT r.org_id,
-             COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) AS logical_source_key,
+             COALESCE(NULLIF(r.logical_source_key, ''), COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)) AS logical_source_key,
              (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
         FROM public.connector_snapshot_runs r
-        JOIN public.connectors c
+        LEFT JOIN public.connectors c
           ON c.id = r.connector_id
          AND c.org_id = r.org_id
        WHERE r.status = 'committed'
@@ -83,6 +123,7 @@ SELECT org_id, logical_source_key, MAX(rev) AS max_rev, MAX(rev) AS max_alloc, c
          AND jsonb_typeof(r.watermark_cursor_snapshot->'source_revision') = 'number'
          AND (r.watermark_cursor_snapshot->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
   ) seeded
+ WHERE logical_source_key IS NOT NULL AND logical_source_key <> ''
  GROUP BY org_id, logical_source_key
 ON CONFLICT (org_id, logical_source_key) DO UPDATE SET
     max_committed_revision = GREATEST(public.connector_logical_source_state.max_committed_revision, EXCLUDED.max_committed_revision),
@@ -215,11 +256,11 @@ BEGIN
           UNION ALL
           SELECT (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
             FROM public.connector_snapshot_runs r
-            JOIN public.connectors c
+            LEFT JOIN public.connectors c
               ON c.id = r.connector_id
              AND c.org_id = r.org_id
            WHERE r.org_id = p_org_id
-             AND COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) = v_logical_key
+             AND COALESCE(NULLIF(r.logical_source_key, ''), COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)) = v_logical_key
              AND r.status = 'committed'
              AND r.watermark_cursor_snapshot IS NOT NULL
              AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
@@ -526,11 +567,11 @@ BEGIN
           UNION ALL
           SELECT (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
             FROM public.connector_snapshot_runs r
-            JOIN public.connectors c
+            LEFT JOIN public.connectors c
               ON c.id = r.connector_id
              AND c.org_id = r.org_id
            WHERE r.org_id = p_org_id
-             AND COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) = v_logical_key
+             AND COALESCE(NULLIF(r.logical_source_key, ''), COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text)) = v_logical_key
              AND r.status = 'committed'
              AND r.watermark_cursor_snapshot IS NOT NULL
              AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
@@ -713,7 +754,8 @@ BEGIN
     UPDATE public.connector_snapshot_runs
        SET status = 'committed',
            completed_at = now(),
-           watermark_cursor_snapshot = v_effective_cursor
+           watermark_cursor_snapshot = v_effective_cursor,
+           logical_source_key = COALESCE(NULLIF(logical_source_key, ''), v_logical_key)
      WHERE run_id = p_run_id
        AND org_id = p_org_id
        AND connector_id = p_connector_id;

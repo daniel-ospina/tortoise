@@ -83311,13 +83311,15 @@ class TortoiseSDK:
         coordinate: str,
         *,
         extra_event_ids: tuple[str, ...] = (),
+        pg_conn=None,
+        pg_org_id: str | None = None,
+        pg_graph_id: str | None = None,
     ) -> list[dict]:
         """Read all Event property maps for ``coordinate`` across graph + Postgres record."""
         from collections.abc import Mapping
 
         from .connectors.analytic_base import _parse_run_source_revision
 
-        terminal_statuses = {"retracted", "superseded", "archived", "outdated"}
         extra_ids = [eid for eid in extra_event_ids if isinstance(eid, str) and eid]
         by_id: dict[str, dict] = {}
         proj = self._get_proj()
@@ -83337,10 +83339,15 @@ class TortoiseSDK:
                 ev_id = str(ev.get("id") or ev.get("eventId") or "")
                 if ev_id:
                     by_id[ev_id] = ev
-        pg_scope = self._pg_record_scope()
+        pg_scope = (
+            (pg_org_id, pg_graph_id)
+            if (pg_conn is not None and pg_org_id and pg_graph_id)
+            else self._pg_record_scope()
+        )
         if pg_scope is not None:
             org_id, graph_id = pg_scope
-            with self._scoped_pg_record(org_id) as (_conn, cur):
+
+            def _fetch_pg_rows(cur) -> list:
                 if extra_ids:
                     cur.execute(
                         "SELECT id, event_id, event_status, props FROM public.event "
@@ -83355,7 +83362,20 @@ class TortoiseSDK:
                         "AND props->>'snapshotCoordinate' = %s",
                         (org_id, graph_id, coordinate),
                     )
-                pg_rows = cur.fetchall() or ()
+                return list(cur.fetchall() or ())
+
+            if pg_conn is not None:
+                from . import record_projection
+
+                _cur = record_projection.scope_connection(pg_conn, org_id)
+                try:
+                    pg_rows = _fetch_pg_rows(_cur)
+                finally:
+                    with contextlib.suppress(Exception):
+                        _cur.close()
+            else:
+                with self._scoped_pg_record(org_id) as (_conn, _cur):
+                    pg_rows = _fetch_pg_rows(_cur)
             for prow in pg_rows:
                 if isinstance(prow, Mapping):
                     rid = prow.get("id")
@@ -83372,7 +83392,7 @@ class TortoiseSDK:
                 if (
                     rstatus is not None
                     and str(rstatus).strip()
-                    and ("status" not in merged or str(rstatus).strip().lower() in terminal_statuses)
+                    and ("status" not in merged or is_terminal_status(rstatus, False))
                 ):
                     merged["status"] = rstatus
                 ev_id = str(merged.get("id") or merged.get("eventId") or "")
@@ -83383,11 +83403,17 @@ class TortoiseSDK:
                     for k, v in merged.items():
                         if k not in combined or combined[k] is None:
                             combined[k] = v
-                    # Always prefer terminal state from Postgres (record of truth).
-                    if str(merged.get("status") or "").strip().lower() in terminal_statuses:
+                    # Preserve terminal state from EITHER store (canonical lifecycle predicate).
+                    if is_terminal_status(merged.get("status"), False) and not is_terminal_status(
+                        combined.get("status"), False
+                    ):
                         combined["status"] = merged["status"]
                     if merged.get("outdated"):
                         combined["outdated"] = True
+                    if merged.get("isClosed"):
+                        combined["isClosed"] = True
+                    if is_terminal_status(None, False, stage_slot=merged.get("pipelineSlot")):
+                        combined["pipelineSlot"] = merged["pipelineSlot"]
                     if merged.get("supersededBy"):
                         combined["supersededBy"] = merged["supersededBy"]
                     # Preserve highest revision markers across both stores.
@@ -83412,6 +83438,34 @@ class TortoiseSDK:
                     by_id[ev_id] = merged
         return list(by_id.values())
 
+    @staticmethod
+    def _is_event_terminal_or_superseded(props) -> bool:
+        if not isinstance(props, dict):
+            return False
+        return bool(
+            is_terminal_status(
+                props.get("status"),
+                bool(props.get("outdated")),
+                is_closed=props.get("isClosed"),
+                stage_slot=props.get("pipelineSlot"),
+            )
+            or bool(props.get("supersededBy"))
+        )
+
+    @staticmethod
+    def _acquire_pg_analytic_fence_lock(pg_conn, pg_org_id: str, pg_graph_id: str, coordinate: str) -> None:
+        from . import record_projection
+
+        cur = record_projection.scope_connection(pg_conn, pg_org_id)
+        try:
+            cur.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended('analytic-fence:' || %s || ':' || %s || ':' || %s, 0))",
+                (pg_org_id, pg_graph_id, coordinate),
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                cur.close()
+
     def _fenced_create_event(
         self,
         name: str,
@@ -83420,9 +83474,12 @@ class TortoiseSDK:
         fencing_coordinate: str,
         fencing_revision: int,
         fencing_check=None,
+        allow_same_id_repair: bool = False,
         **kwargs,
     ) -> dict:
         """Internal source-revision-fenced Event create for analytic connectors."""
+        from . import live_write as _lw
+        from . import record_writer as _rw
         from .connectors.analytic_base import (
             StaleSourceRevisionError,
             _effective_event_source_revision,
@@ -83431,21 +83488,70 @@ class TortoiseSDK:
         if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
             raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
         server_id = kwargs.get("_server_id")
-        with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+        extra_ids = (str(server_id),) if server_id else ()
+
+        def _verify_create(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None) -> None:
+            if pg_conn is not None and pg_org_id and pg_graph_id:
+                self._acquire_pg_analytic_fence_lock(pg_conn, pg_org_id, pg_graph_id, fencing_coordinate)
             if fencing_check is not None:
                 fencing_check()
-            events = self._analytic_coord_events_snapshot(fencing_coordinate)
-            max_rev = 0
+            events = self._analytic_coord_events_snapshot(
+                fencing_coordinate,
+                extra_event_ids=extra_ids,
+                pg_conn=pg_conn,
+                pg_org_id=pg_org_id,
+                pg_graph_id=pg_graph_id,
+            )
+            max_other_rev = 0
             for ev in events:
                 ev_id = str(ev.get("id") or ev.get("eventId") or "")
                 if server_id and ev_id == str(server_id):
+                    existing_rev = _effective_event_source_revision(ev)
+                    if self._is_event_terminal_or_superseded(ev):
+                        raise StaleSourceRevisionError(
+                            f"stale_fenced_create_target_terminal:{ev_id}:{fencing_coordinate}"
+                        )
+                    if not allow_same_id_repair:
+                        if existing_rev >= fencing_revision:
+                            raise StaleSourceRevisionError(
+                                f"stale_fenced_create_target_exists:{fencing_revision}<={existing_rev}:{ev_id}"
+                            )
+                    else:
+                        if existing_rev > fencing_revision:
+                            raise StaleSourceRevisionError(
+                                f"stale_fenced_repair:{fencing_revision}<{existing_rev}:{ev_id}"
+                            )
+                        req_hash = kwargs.get("payloadHash")
+                        if req_hash is not None and ev.get("payloadHash") != req_hash:
+                            raise StaleSourceRevisionError(
+                                f"fenced_repair_payload_mismatch:{ev_id}"
+                            )
+                        ex_ver = ev.get("lastVerifiedSourceRevision")
+                        if isinstance(ex_ver, int) and not isinstance(ex_ver, bool) and ex_ver > 0:
+                            kw_ver = kwargs.get("lastVerifiedSourceRevision")
+                            kw_int = kw_ver if isinstance(kw_ver, int) and not isinstance(kw_ver, bool) else 0
+                            if ex_ver > kw_int:
+                                kwargs["lastVerifiedSourceRevision"] = ex_ver
                     continue
-                max_rev = max(max_rev, _effective_event_source_revision(ev))
-            if max_rev >= fencing_revision:
+                max_other_rev = max(max_other_rev, _effective_event_source_revision(ev))
+            if max_other_rev >= fencing_revision:
                 raise StaleSourceRevisionError(
-                    f"stale_fenced_create:{fencing_revision}<={max_rev}:{fencing_coordinate}"
+                    f"stale_fenced_create:{fencing_revision}<={max_other_rev}:{fencing_coordinate}"
                 )
-            return self._create_event(name, eventKind, **kwargs)
+
+        with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+            _verify_create()
+            strict_tok = _strict_durable_write_mode.set(True)
+            try:
+                with (
+                    _lw._use_analytic_pre_write_guard(_verify_create),
+                    _rw._use_analytic_pre_replay_guard(
+                        lambda conn, oid, gid: _verify_create(pg_conn=conn, pg_org_id=oid, pg_graph_id=gid)
+                    ),
+                ):
+                    return self._create_event(name, eventKind, **kwargs)
+            finally:
+                _strict_durable_write_mode.reset(strict_tok)
 
     def _fenced_update_event(
         self,
@@ -83455,10 +83561,13 @@ class TortoiseSDK:
         fencing_revision: int,
         fencing_mode: str = "strict_lt",
         successor_id: str | None = None,
+        expected_snapshot_run_id: str | None = None,
         fencing_check=None,
         **props,
     ) -> dict:
-        """Internal source-revision-fenced Event update for analytic connectors."""
+        """Internal truth-first, source-revision-fenced Event update for analytic connectors."""
+        from . import live_write as _lw
+        from . import record_writer as _rw
         from .connectors.analytic_base import (
             StaleSourceRevisionError,
             _effective_event_source_revision,
@@ -83466,15 +83575,21 @@ class TortoiseSDK:
 
         if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
             raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
-        if fencing_mode not in ("strict_lt", "retire_predecessor"):
+        if fencing_mode not in ("strict_lt", "retire_predecessor", "compensate_orphan"):
             raise ValueError(f"unknown fencing_mode: {fencing_mode!r}")
         extra_ids = (id, successor_id) if successor_id else (id,)
-        with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+
+        def _verify_update(pg_conn=None, pg_org_id: str | None = None, pg_graph_id: str | None = None) -> dict:
+            if pg_conn is not None and pg_org_id and pg_graph_id:
+                self._acquire_pg_analytic_fence_lock(pg_conn, pg_org_id, pg_graph_id, fencing_coordinate)
             if fencing_check is not None:
                 fencing_check()
             events = self._analytic_coord_events_snapshot(
                 fencing_coordinate,
                 extra_event_ids=extra_ids,
+                pg_conn=pg_conn,
+                pg_org_id=pg_org_id,
+                pg_graph_id=pg_graph_id,
             )
             by_id = {
                 str(ev.get("id") or ev.get("eventId") or ""): ev
@@ -83487,8 +83602,7 @@ class TortoiseSDK:
                     f"fenced_update_target_missing:{id}:{fencing_coordinate}"
                 )
             if fencing_mode == "strict_lt":
-                st = str(target.get("status") or "").strip().lower()
-                if st in {"retracted", "superseded", "archived", "outdated"} or bool(target.get("outdated")) or bool(target.get("supersededBy")):
+                if self._is_event_terminal_or_superseded(target):
                     raise StaleSourceRevisionError(
                         f"fenced_update_target_not_live:{id}:{fencing_coordinate}"
                     )
@@ -83500,7 +83614,7 @@ class TortoiseSDK:
                     raise StaleSourceRevisionError(
                         f"stale_fenced_update:{fencing_revision}<={coord_max}:{fencing_coordinate}"
                     )
-            else:
+            elif fencing_mode == "retire_predecessor":
                 target_rev = _effective_event_source_revision(target)
                 if target_rev >= fencing_revision:
                     raise StaleSourceRevisionError(
@@ -83511,8 +83625,7 @@ class TortoiseSDK:
                         f"retire_predecessor_missing_successor:{successor_id}:{id}"
                     )
                 succ = by_id[str(successor_id)]
-                succ_st = str(succ.get("status") or "").strip().lower()
-                if succ_st in {"retracted", "outdated", "archived"} or bool(succ.get("outdated")):
+                if self._is_event_terminal_or_superseded(succ):
                     raise StaleSourceRevisionError(
                         f"retire_predecessor_invalid_successor:{successor_id}:{id}"
                     )
@@ -83521,7 +83634,36 @@ class TortoiseSDK:
                     raise StaleSourceRevisionError(
                         f"retire_predecessor_stale_successor:{succ_rev}<{fencing_revision}:{successor_id}"
                     )
-            return self.update_knowledge(id, **props)
+            else:
+                # compensate_orphan: only retract a live orphan owned by this write with no newer rev.
+                if self._is_event_terminal_or_superseded(target):
+                    raise StaleSourceRevisionError(
+                        f"compensate_orphan_not_live:{id}:{fencing_coordinate}"
+                    )
+                if expected_snapshot_run_id is not None and str(target.get("snapshotRunId") or "") != str(expected_snapshot_run_id):
+                    raise StaleSourceRevisionError(
+                        f"compensate_orphan_owner_mismatch:{id}:{fencing_coordinate}"
+                    )
+                target_rev = _effective_event_source_revision(target)
+                if target_rev > fencing_revision:
+                    raise StaleSourceRevisionError(
+                        f"compensate_orphan_superseded:{target_rev}>{fencing_revision}:{id}"
+                    )
+            return target
+
+        with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+            _verify_update()
+            strict_tok = _strict_durable_write_mode.set(True)
+            try:
+                with (
+                    _lw._use_analytic_pre_write_guard(_verify_update),
+                    _rw._use_analytic_pre_replay_guard(
+                        lambda conn, oid, gid: _verify_update(pg_conn=conn, pg_org_id=oid, pg_graph_id=gid)
+                    ),
+                ):
+                    return self.update_knowledge(id, **props)
+            finally:
+                _strict_durable_write_mode.reset(strict_tok)
 
 
     # ── Session Indexing (AgentSession) ─────────────────────────

@@ -218,6 +218,20 @@ from . import postgres_bytes, record_projection, status_vocabulary
 from .env_truthy import env_flag
 
 _logger = logging.getLogger(__name__)
+_ANALYTIC_PRE_REPLAY_GUARD: contextvars.ContextVar[
+    Callable[[Any, str, str], None] | None
+] = contextvars.ContextVar("tortoise_analytic_pre_replay_guard", default=None)
+
+
+@contextlib.contextmanager
+def _use_analytic_pre_replay_guard(
+    guard: Callable[[Any, str, str], None] | None,
+):
+    token = _ANALYTIC_PRE_REPLAY_GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _ANALYTIC_PRE_REPLAY_GUARD.reset(token)
 
 
 def _record_write_substage(stage: str, started: float, *,
@@ -2586,6 +2600,9 @@ class RecordWriter:
                 if (statement_timeout_ms is not None
                         and _seed_savepoint_supported(target)):
                     replay_kwargs["adaptive_turn_batches"] = True
+                _pre_replay_guard = _ANALYTIC_PRE_REPLAY_GUARD.get()
+                if _pre_replay_guard is not None:
+                    _pre_replay_guard(target, org_id, graph_id)
                 report = record_projection.replay(
                     records, target, org_id=org_id, graph_id=graph_id,
                     start_seq=first_seq, position=position, allocate=allocate,
@@ -2607,6 +2624,15 @@ class RecordWriter:
                     cache_key=seeded_cache_key,
                 )
         except Exception as exc:
+            from .connectors.analytic_base import StaleSourceRevisionError
+
+            if isinstance(exc, StaleSourceRevisionError):
+                if opened is not None:
+                    with contextlib.suppress(Exception):
+                        opened.rollback()
+                    with contextlib.suppress(Exception):
+                        opened.close()
+                raise
             # Totality (an undeclared/refused record type raises before the
             # first statement) and execution failures share one catchable class
             # and one required caller action: roll back, do not claim durability.
@@ -5585,6 +5611,13 @@ def write_live_record(record: Mapping[str, Any], *,
             return replace(write, last_seq=write.first_seq - 1)
         return write
     except Exception as exc:
+        from .connectors.analytic_base import StaleSourceRevisionError
+
+        if isinstance(exc, StaleSourceRevisionError):
+            if connection is not None:
+                with contextlib.suppress(Exception):
+                    connection.rollback()
+            raise
         collision = _journal_collision_cause(exc)
         if collision is not None:
             # ⛔ A COLLISION, NOT A LOST WRITE (#9318). The row at this position

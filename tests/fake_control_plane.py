@@ -889,11 +889,12 @@ class FakeControlPlane:
                 for c_row in sibling_conns:
                     max_committed_rev = max(max_committed_rev, _cursor_rev_or_zero(c_row.get("sync_cursor")))
                 for r in self.tables.get("connector_snapshot_runs", []):
-                    if (
-                        r.get("org_id") == org_id
-                        and str(r.get("connector_id")) in sibling_cids
-                        and r.get("status") == "committed"
-                    ):
+                    if r.get("org_id") != org_id or r.get("status") != "committed":
+                        continue
+                    r_lsk = r.get("logical_source_key")
+                    if not r_lsk and str(r.get("connector_id")) in sibling_cids:
+                        r_lsk = logical_key
+                    if r_lsk == logical_key:
                         max_committed_rev = max(
                             max_committed_rev,
                             _cursor_rev_or_zero(r.get("watermark_cursor_snapshot")),
@@ -1036,6 +1037,8 @@ class FakeControlPlane:
                 now_iso = _utcnow().isoformat()
                 run["status"] = "committed"
                 run["completed_at"] = now_iso
+                if not run.get("logical_source_key"):
+                    run["logical_source_key"] = logical_key
                 if effective_cursor is not None:
                     run["watermark_cursor_snapshot"] = copy.deepcopy(effective_cursor)
 
@@ -1234,11 +1237,12 @@ class FakeControlPlane:
                 for c_row in sibling_conns:
                     committed_floor = max(committed_floor, _rev_of(c_row.get("sync_cursor")))
                 for r in self.tables.get("connector_snapshot_runs", []):
-                    if (
-                        r.get("org_id") == org_id
-                        and str(r.get("connector_id")) in sibling_cids
-                        and r.get("status") == "committed"
-                    ):
+                    if r.get("org_id") != org_id or r.get("status") != "committed":
+                        continue
+                    r_lsk = r.get("logical_source_key")
+                    if not r_lsk and str(r.get("connector_id")) in sibling_cids:
+                        r_lsk = lsk
+                    if r_lsk == lsk:
                         committed_floor = max(committed_floor, _rev_of(r.get("watermark_cursor_snapshot")))
                 reported_alloc = max(int(st.get("max_allocated_revision") or 0), committed_floor)
                 alloc_floor = max(reported_alloc, min_floor)
@@ -3077,6 +3081,19 @@ class FakeControlPlane:
                 row.setdefault("status", "running")
                 row.setdefault("observed_at", now_iso)
                 row.setdefault("created_at", now_iso)
+                if not row.get("logical_source_key"):
+                    _c_match = next(
+                        (
+                            c for c in self.tables.get("connectors", [])
+                            if str(c.get("id")) == str(row.get("connector_id"))
+                            and c.get("org_id") == row.get("org_id")
+                        ),
+                        None,
+                    )
+                    if _c_match is not None:
+                        row["logical_source_key"] = _c_match.get("logical_source_key") or (
+                            f"{_c_match.get('source_type') or 'connector'}:{_c_match.get('id')}"
+                        )
             if table == "connector_snapshot_rows":
                 if row.get("row_id") is None:
                     row["row_id"] = str(uuid.uuid4())

@@ -139,6 +139,10 @@ _RESERVED_READING_KEYS: frozenset[str] = frozenset({
     "definitionVersion",
     "admissionScope",
     "snapshotRunId",
+    "retractedByRunId",
+    "retractedReason",
+    "sourceRevision",
+    "lastVerifiedSourceRevision",
     "revision",
     "payloadHash",
     "status",
@@ -1134,13 +1138,22 @@ class AnalyticFeedStore:
                 f"refusing to commit run {run_id!r} for connector "
                 f"{connector_id!r} in org {org_id!r} — no config_generation "
                 "was supplied")
+        if (
+            isinstance(expected_config_generation, bool)
+            or not isinstance(expected_config_generation, int)
+            or expected_config_generation < 1
+        ):
+            raise ValueError(
+                "expected_config_generation must be a positive exact int, "
+                f"got {expected_config_generation!r}"
+            )
         _refuse_pii_in_cursor(new_cursor)
         result = sc.snapshot_run_complete(
             self.cp,
             run_id=run_id,
             org_id=org_id,
             connector_id=connector_id,
-            expected_config_generation=int(expected_config_generation),
+            expected_config_generation=expected_config_generation,
             new_cursor=dict(new_cursor) if new_cursor is not None else None,
         )
         reason = result.get("reason")
@@ -1173,12 +1186,21 @@ class AnalyticFeedStore:
             raise StaleConfigGenerationError(
                 f"refusing fail_run for {connector_id!r} in org {org_id!r} "
                 "without config_generation")
+        if (
+            isinstance(expected_config_generation, bool)
+            or not isinstance(expected_config_generation, int)
+            or expected_config_generation < 1
+        ):
+            raise ValueError(
+                "expected_config_generation must be a positive exact int, "
+                f"got {expected_config_generation!r}"
+            )
         result = sc.snapshot_run_fail(
             self.cp,
             run_id=run_id,
             org_id=org_id,
             connector_id=connector_id,
-            expected_config_generation=int(expected_config_generation),
+            expected_config_generation=expected_config_generation,
             error=error_msg,
         )
         reason = result.get("reason")
@@ -1951,11 +1973,16 @@ class AnalyticFeedConnector:
         fencing_rev: int,
         fencing_mode: str = "strict_lt",
         successor_id: str | None = None,
+        expected_snapshot_run_id: str | None = None,
+        use_active_fence: bool = True,
         operation: str,
         props: Mapping[str, Any],
     ) -> None:
         if not hasattr(self.sdk, "_fenced_update_event"):
             raise RuntimeError("sdk lacks _fenced_update_event for fenced analytic write")
+        extra_kw: dict[str, Any] = {}
+        if expected_snapshot_run_id is not None:
+            extra_kw["expected_snapshot_run_id"] = expected_snapshot_run_id
         ws: list[Any] = []
         rs: list[Any] = []
         with _strict_write_scope(ws, rs):
@@ -1965,7 +1992,8 @@ class AnalyticFeedConnector:
                 fencing_revision=fencing_rev,
                 fencing_mode=fencing_mode,
                 successor_id=successor_id,
-                fencing_check=self._active_write_fence(),
+                fencing_check=self._active_write_fence() if use_active_fence else None,
+                **extra_kw,
                 **dict(props),
             )
         _assert_write_landed(
@@ -1998,7 +2026,7 @@ class AnalyticFeedConnector:
                     pred_sr = _effective_event_source_revision(pred_props)
                     single_sr = _effective_event_source_revision(single)
                     self._before_reconcile_chain(coordinate)
-                    if pred_sr > single_sr > 0:
+                    if pred_sr > single_sr:
                         self._fenced_update_event(
                             str(single["id"]),
                             coordinate=coordinate,
@@ -2075,7 +2103,7 @@ class AnalyticFeedConnector:
         for _pred_id, succ_id in reversed(chain_pairs):
             active_sr = _effective_event_source_revision(by_id[active_head_id])
             succ_sr = _effective_event_source_revision(by_id[succ_id])
-            if active_sr > succ_sr > 0:
+            if active_sr > succ_sr:
                 self._fenced_update_event(
                     succ_id,
                     coordinate=coordinate,
@@ -2261,7 +2289,7 @@ class AnalyticFeedConnector:
             props["sourceRevision"] = fencing_rev
         if supersedes_event_id:
             props["supersedesEventId"] = supersedes_event_id
-        props = {**props, **dict(reading.value_props)}
+        props = {**dict(reading.value_props), **props}
 
         ws: list[Any] = []
         rs: list[Any] = []
@@ -2278,6 +2306,7 @@ class AnalyticFeedConnector:
                     fencing_coordinate=coord,
                     fencing_revision=fencing_rev,
                     fencing_check=self._active_write_fence(),
+                    allow_same_id_repair=bool(event_id_override),
                     **props,
                 )
         else:
@@ -2315,7 +2344,23 @@ class AnalyticFeedConnector:
                 supersedes_event_id=supersedes_event_id,
             )
         except BaseException:
-            self._retire_stale_orphan_reading(event_id, reason="stale_fence_compensated")
+            if fencing_rev > 0:
+                with contextlib.suppress(StaleSourceRevisionError):
+                    self._fenced_update_event(
+                        event_id,
+                        coordinate=coord,
+                        fencing_rev=fencing_rev,
+                        fencing_mode="compensate_orphan",
+                        expected_snapshot_run_id=snapshot_run_id,
+                        use_active_fence=False,
+                        operation="compensate_stale_orphan_reading",
+                        props={
+                            "status": "retracted",
+                            "retractedReason": "stale_fence_compensated",
+                        },
+                    )
+            else:
+                self._retire_stale_orphan_reading(event_id, reason="stale_fence_compensated")
             raise
         _verify_reading_edges(
             self.sdk,
