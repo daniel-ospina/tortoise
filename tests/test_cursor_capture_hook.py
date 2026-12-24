@@ -2030,6 +2030,20 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "<image_files>\n- /tmp/a.png\n</image_files>\n\n"
             "<user_query>\ndescribe this\n</user_query>"
         )}]},
+        # An interrupt note precedes the image_files block.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "The user interrupted the previous turn:\n"
+            "<image_files>\n1. /s/assets/image-1.png\n</image_files>\n\n"
+            "<user_query>\nfix the bug\n</user_query>\n"
+            "If the user is asking for a response, address the user first."
+        )}]},
+        # Trailing skill_information with a literal query block does not cut
+        # the envelope short or extend it.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nfix the parser\n</user_query>\n"
+            "<skill_information>\nExample: <user_query>\nfoo\n</user_query>\n"
+            "</skill_information>"
+        )}]},
         # Every remaining runtime metadata tag is stripped from tag-only text.
         {"type": "user", "content": [{"type": "text", "text": (
             "<project_layout>\nlayout\n</project_layout>\n"
@@ -2090,6 +2104,8 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "describe this"},
+        {"role": "user", "content": "fix the bug"},
+        {"role": "user", "content": "fix the parser"},
         {"role": "user", "content": "resume please"},
         {"role": "user", "content": "print free memory"},
         {"role": "user", "content": "Primary prompt"},

@@ -308,38 +308,70 @@ def _strip_grok_system_tags(text: str) -> str:
 
 
 _GROK_QUERY_PREFIXES = (
-    "",
     "The user sent a message while you were working:\n",
     "The user interrupted the previous turn:\n",
 )
 
 
-def _strip_leading_grok_image_files(text: str) -> str:
-    """Drop a leading runtime ``<image_files>`` block from a prompt."""
+def _strip_grok_envelope_prefixes(text: str) -> str:
+    """Remove leading runtime note / ``<image_files>`` blocks from a prompt."""
     while True:
-        match = re.match(r"\s*<image_files>[\s\S]*?</image_files>", text)
-        if match is None:
-            return text.lstrip()
-        text = text[match.end() :]
+        text = text.lstrip()
+        for prefix in _GROK_QUERY_PREFIXES:
+            if text.startswith(prefix):
+                text = text[len(prefix) :]
+                break
+        else:
+            match = re.match(r"<image_files>[\s\S]*?</image_files>", text)
+            if match is None:
+                return text
+            text = text[match.end() :]
+
+
+def _grok_user_query_body(text: str) -> str | None:
+    """Return the body of a leading ``<user_query>`` block, honoring nesting."""
+    open_tag = "<user_query>"
+    close_tag = "</user_query>"
+    start = text.find(open_tag)
+    if start == -1:
+        return None
+    body_start = start + len(open_tag)
+    i = body_start
+    depth = 1
+    while i < len(text):
+        next_open = text.find(open_tag, i)
+        next_close = text.find(close_tag, i)
+        if next_close == -1:
+            break
+        if next_open != -1 and next_open < next_close:
+            depth += 1
+            i = next_open + len(open_tag)
+        else:
+            depth -= 1
+            if depth == 0:
+                return text[body_start:next_close].strip()
+            i = next_close + len(close_tag)
+    end = text.find(close_tag, body_start)
+    if end == -1:
+        return None
+    return text[body_start:end].strip()
 
 
 def _extract_grok_user_query(text: str) -> str:
     """Recover the typed query from Grok's model-facing user prompt envelope.
 
-    Strip runtime system-tag and ``<image_files>`` blocks first, then unwrap
-    a leading ``<user_query>`` envelope (optionally preceded by the
-    interjection / interrupt note). Literal tags in unwrapped user text are
-    preserved.
+    Strip runtime system tags, then peel leading note / ``<image_files>``
+    blocks. A leading ``<user_query>`` envelope is unwrapped by matching the
+    outer close tag; literal tags in unwrapped user text are preserved.
     """
-    stripped = _strip_leading_grok_image_files(_strip_grok_system_tags(text))
-    open_tag = "<user_query>"
-    for prefix in _GROK_QUERY_PREFIXES:
-        lead = prefix + open_tag
-        if stripped.startswith(lead):
-            content_start = len(lead)
-            end = stripped.rfind("</user_query>")
-            if end > content_start:
-                return stripped[content_start:end].strip()
+    stripped = _strip_grok_system_tags(text)
+    lead = _strip_grok_envelope_prefixes(stripped)
+    if lead.startswith("<user_query>"):
+        body = _grok_user_query_body(lead)
+        if body is not None:
+            return body
+    if lead and lead != stripped:
+        return lead.strip()
     if not stripped:
         return ""
     return text.strip()
