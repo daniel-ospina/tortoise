@@ -1401,8 +1401,8 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
 
 
 def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
-    """Skipped prompts (host_turn, bash_command, non-text attachments) advance
-    prompt_index even while an earlier user turn is still open, so a rewind
+    """Skipped prompts (hostTurn, bash_command, non-text attachments) advance
+    promptIndex even while an earlier user turn is still open, so a rewind
     drops the replies attributed to the skipped prompt."""
     from tortoise.session_import.parsers import parse_cursor
 
@@ -1411,15 +1411,15 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
 
     updates = tmp_path / "updates.jsonl"
     records = [
-        # An open user turn (no tool_call flush) before a host_turn prompt.
+        # An open user turn (no tool_call flush) before a hostTurn prompt.
         envelope({
             "sessionUpdate": "user_message_chunk",
-            "_meta": {"prompt_index": 0},
+            "_meta": {"promptIndex": 0},
             "content": {"type": "text", "text": "hello"},
         }),
         envelope({
             "sessionUpdate": "user_message_chunk",
-            "_meta": {"prompt_index": 1, "host_turn": True},
+            "_meta": {"promptIndex": 1, "hostTurn": True},
             "content": {"type": "text", "text": "host wake"},
         }),
         envelope({
@@ -1429,10 +1429,10 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
         {"method": "_x.ai/session/update", "params": {"update": {
             "sessionUpdate": "rewind_marker", "target_prompt_index": 1,
         }}},
-        # A non-text user attachment prompt consumes prompt_index 1.
+        # A non-text user attachment prompt consumes promptIndex 1.
         envelope({
             "sessionUpdate": "user_message_chunk",
-            "_meta": {"prompt_index": 1},
+            "_meta": {"promptIndex": 1},
             "content": {"type": "image", "data": "..."},
         }),
         envelope({
@@ -1444,7 +1444,7 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
         }}},
         envelope({
             "sessionUpdate": "user_message_chunk",
-            "_meta": {"prompt_index": 2},
+            "_meta": {"promptIndex": 2},
             "content": {"type": "text", "text": "real q"},
         }),
         envelope({
