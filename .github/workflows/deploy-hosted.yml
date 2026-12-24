@@ -1494,8 +1494,15 @@ jobs:
           # completed durations: max 6.27 min (run 40458809781, 08:02:06→08:08:22),
           # then 3.03, 2.78, 2.43, 1.63. The retry loop absorbs an attempt that
           # really is slow.
+          DEPLOY_ARGS=(--remote-only --app tortoise-y4mjjq)
+          if [ "${DEPLOY_BUILD_ONLY}" = "true" ]; then
+            DEPLOY_ARGS+=(--build-only --push --image-label "core-${GITHUB_SHA:0:12}")
+            echo "::notice::DEPLOY_BUILD_ONLY=true — publishing core-${GITHUB_SHA:0:12} to Fly registry without releasing live machines."
+          else
+            DEPLOY_ARGS+=(--wait-timeout 420)
+          fi
           for attempt in 1 2 3 4 5; do
-            if timeout -k 30s 11m flyctl deploy --remote-only --wait-timeout 420 --app tortoise-y4mjjq; then
+            if timeout -k 30s 11m flyctl deploy "${DEPLOY_ARGS[@]}"; then
               exit 0
             fi
             # No sleep after the LAST attempt: it is dead time charged against
@@ -1508,6 +1515,7 @@ jobs:
           exit 1
         env:
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN_DEPLOY }}
+          DEPLOY_BUILD_ONLY: ${{ vars.DEPLOY_BUILD_ONLY == 'true' }}
       - name: Deploy gate audit — deploy-api (#4759)
         # The authoritative "was anything skipped" statement for this job, and it
         # runs even when an earlier step failed (`if: always()`) — so a reader
@@ -1750,6 +1758,10 @@ jobs:
             --effect "the release health check does not run, so a live release with a dead graph DB plane is not detected here"
       - name: Assert the RUNNING machine env honours every fly-toml-env declaration (#5656)
         id: machine-env
+        # In DEPLOY_BUILD_ONLY=true mode (#17253), deploy-api publishes the core
+        # image without releasing live machines, so live machines intentionally
+        # still run the previous release until the release step promotes it.
+        if: ${{ vars.DEPLOY_BUILD_ONLY != 'true' }}
         # The second half of #4568. `check-fly-secret-drift.py` proves every name
         # has a declared managing source, and that no Fly SECRET shadows a
         # declared `[env]` name — all BUILD-TIME surfaces. Nothing read the
