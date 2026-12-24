@@ -33,12 +33,12 @@ class _FakeGraph:
         self._release = release
         self._exc = exc
         self._rows = list(rows)
-        self._torn_down = torn_down
+        self.torn_down = torn_down
         self.query_calls: list[tuple] = []
         self.worker_thread: threading.Thread | None = None
 
     def transport_closed(self) -> bool:
-        return self._torn_down
+        return self.torn_down
 
     def query(self, cypher, params=None, timeout=None):
         self.query_calls.append((cypher, params, timeout))
@@ -81,8 +81,10 @@ def _abandon_one_leg(leg: str, exc: BaseException,
     """Abandon ``leg`` at the cap, then let its handle tear down and raise ``exc``."""
     release = threading.Event()
     started = threading.Event()
+    # The handle starts live; caller teardown (if any) happens after the read
+    # returns, exactly as sdk.close() runs in its finally block.
     graph = _FakeGraph(started=started, release=release, exc=exc,
-                       torn_down=torn_down)
+                       torn_down=False)
     trace: list[dict] = []
     outcome: dict = {}
 
@@ -98,6 +100,7 @@ def _abandon_one_leg(leg: str, exc: BaseException,
         # result, and the caller's teardown is free to fire from here.
         assert not reader.is_alive(), "the read joined the leg it abandoned"
         assert not release.is_set()
+        graph.torn_down = torn_down
     finally:
         release.set()
         if reader.is_alive():
@@ -251,6 +254,41 @@ def test_transport_closed_separates_caller_teardown_from_a_shared_pool():
     shared.close()
     assert shared.db.closed == 0, "a shared pool must outlive the projection"
     assert shared.transport_closed() is False
+
+
+def test_a_live_handle_abandoned_half_open_probe_keeps_the_single_probe():
+    """A live-handle probe stays the one in-flight probe until its outcome."""
+    failing = _FakeGraph(exc=RuntimeError("connection refused"))
+    for _ in range(3):
+        _run_chain("vector", failing)
+    breaker = se._breaker("vector")
+    breaker._open_until = time.monotonic() - 1.0
+
+    release = threading.Event()
+    started = threading.Event()
+    graph = _FakeGraph(started=started, release=release,
+                       exc=TimeoutError("query timed out"), torn_down=False)
+    trace: list[dict] = []
+    reader = threading.Thread(target=lambda: _run_chain("vector", graph, trace))
+    try:
+        reader.start()
+        assert started.wait(timeout=GUARD_S)
+        reader.join(timeout=GUARD_S / 3)
+        assert not reader.is_alive() and not release.is_set()
+        assert breaker._probing, (
+            "a live-handle abandoned probe must keep the single-probe permit")
+
+        other = _FakeGraph(rows=[("p2", 0.9)])
+        other_trace: list[dict] = []
+        assert _run_chain("vector", other, other_trace) == {}
+        assert other.query_calls == []
+        assert any(e.get("reason") == "breaker_open" for e in other_trace)
+    finally:
+        release.set()
+        reader.join(timeout=GUARD_S)
+    assert graph.worker_thread is not None
+    graph.worker_thread.join(timeout=GUARD_S)
+    assert breaker.is_open()
 
 
 def test_an_abandoned_half_open_probe_returns_its_permit():

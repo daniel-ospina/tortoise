@@ -353,7 +353,15 @@ class _LegAbandonment:
         with self._lock:
             self._probes.add(name)
             abandoned = self._abandoned
-        if abandoned:
+        if abandoned and self.handle_torn_down():
+            self.release_probes()
+
+    def release_probes(self) -> None:
+        """Return any HALF_OPEN permits this leg holds (no outcome recorded)."""
+        with self._lock:
+            probes = tuple(self._probes)
+            self._probes.clear()
+        for name in probes:
             _breaker(name).release_probe()
 
     def abandon(self) -> None:
@@ -361,9 +369,11 @@ class _LegAbandonment:
             if self._abandoned:
                 return
             self._abandoned = True
-            probes = tuple(self._probes)
-        for name in probes:
-            _breaker(name).release_probe()
+        # A live-handle probe is still in flight; its outcome will be recorded
+        # and must keep the single-probe contract. Only a torn-down handle's
+        # outcome is discarded, so only that permit is returned here.
+        if self.handle_torn_down():
+            self.release_probes()
 
     def is_abandoned(self) -> bool:
         with self._lock:
@@ -405,6 +415,7 @@ def _breaker_record(name: str, success: bool) -> None:
             and token.handle_torn_down()):
         logger.debug(
             "ignoring %s breaker failure from a teardown-abandoned leg", name)
+        token.release_probes()
         return
     b = _breaker(name)
     if success:
