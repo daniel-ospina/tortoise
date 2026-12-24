@@ -45,6 +45,7 @@ const mainJsx = read('main.jsx')
 const profileJsx = read('profile.jsx')
 const githubJs = read('githubDisconnect.js')
 const accountJs = read('accountDeletion.js')
+const hostedConnectorsJsx = read('HostedConnectorsPanel.jsx')
 
 /** The source window starting at `needle` (asserted present). */
 function windowFrom(src, needle, after) {
@@ -155,12 +156,13 @@ test('#8670: no new aria-modal surface escapes containment (family census)', () 
   // aria-modal surface, and it lands here as a counted, wired dialog rather than
   // as a new pattern.
   // #16013: 11 → 12 — the GitHub issues/docs source configuration modal.
-  assert.equal(surfaces.length, 12,
-    `expected 12 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + #14907 advance warning + #16013 source modal), found ${surfaces.length}: `
+  // Hosted connectors: 12 → 13 — provider-neutral hosted connector dialog.
+  assert.equal(surfaces.length, 13,
+    `expected 13 aria-modal surfaces (4 from #2577/#2728 + 6 from #8670 + #14907 advance warning + #16013 source modal + HostedConnectorsPanel), found ${surfaces.length}: `
     + surfaces.map((s) => `${s.file}@${s.index}`).join(', '))
   const files = [...new Set(surfaces.map((s) => s.file))].sort()
-  assert.deepEqual(files, ['accountDeletion.js', 'githubDisconnect.js', 'main.jsx', 'profile.jsx'],
-    'aria-modal must only be declared in the four files whose dialogs are pinned')
+  assert.deepEqual(files, ['HostedConnectorsPanel.jsx', 'accountDeletion.js', 'githubDisconnect.js', 'main.jsx', 'profile.jsx'],
+    'aria-modal must only be declared in the five files whose dialogs are pinned')
   // Every one of them must wrap Tab shortly after its own declaration — the
   // window is generous because the handler sits in the same opening tag, and the
   // per-dialog pins below assert the exact association.
@@ -191,6 +193,11 @@ test('#8670: each of the six remainder dialogs wraps Tab/Shift+Tab via containTa
   assert.match(windowFrom(accountJs, "'aria-label': 'Delete account'", 1400),
     /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
     'account deletion: Tab containment')
+  assert.match(windowFrom(hostedConnectorsJsx, 'aria-labelledby={`hosted-connector-title-', 900),
+    /containTabFocus\(e\.currentTarget, \{ shiftKey: e\.shiftKey \}\)/,
+    'hosted connectors: Tab containment')
+  assert.match(hostedConnectorsJsx, /applyBackgroundInert\(el, document\)/,
+    'hosted connectors: inert background')
 })
 
 test('#8670: each of the six dialogs makes the background inert while open', () => {
