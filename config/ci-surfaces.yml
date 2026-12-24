@@ -12351,6 +12351,12 @@ surfaces:
   # Unlisted, `--integrity` redded the REQUIRED `manifest-integrity` leg and no
   # shard ran the suite at all (#1262/#1349).
   - test_16979_falkor_max_pending.py
+  # #17218: DocumentCreated must compute the integer source.version ordinal
+  # instead of binding the caller's default "" (22P02). Its subjects are
+  # `tortoise/record_projection.py` and the record migrations, both `core`;
+  # the armed leg is `test-record-postgres` in python-ci.yml, which owns the
+  # DSN and psycopg2 this test skips without.
+  - test_17218_record_document_version_22p02.py
   ep:
   # #16917: the INFO-log scrub pins `ranking._identity_match`, whose subject
   # lives in `tortoise/ranking.py` (an EXACT `ep` match, replacing `core`).

@@ -2187,7 +2187,13 @@ RECORD_MUTATIONS: dict[str, Mutation] = {
                                      # `projection/entities.py`: these "ride the
                                      # DocumentCreated event and must never
                                      # persist as node props".
-                                     "source_url", "suppress_embedding"})),
+                                     "source_url", "suppress_embedding",
+                                     # #17218: the graph fold drops the caller's
+                                     # `version` and computes the §4.6 ordinal;
+                                     # binding a caller string (default "") to
+                                     # the integer `public.source.version` is a
+                                     # 22P02.
+                                     "version"})),
         note="§9.3/§9.5 Q3 — a document is a `:Source`; the retired "
              "`content`/`doc_status`/`objectKind` props have no column AND are "
              "scrubbed by the graph fold (`_upsert_document`), so storing them "
@@ -4913,6 +4919,38 @@ def _record_column_value(table: str, column: str, value: Any, *,
         # list pops the key … so a blank list never clears an existing value"),
         # and its fold merges. So a blank form contributes NO column here either.
         return flat if flat else _OMIT
+    if table == "source" and column == "version":
+        # #17218: `public.source.version` is an integer. A caller's metadata
+        # string (`""` default, `"1.0"`, …) must never reach the bind as a
+        # non-integer and raise 22P02; a valid base-10 integer is coerced, and
+        # anything else is omitted/cleared with a type-only warning.
+        if value is None:
+            return None
+        if (isinstance(value, int) and not isinstance(value, bool)
+                and -2147483648 <= value <= 2147483647):
+            return value
+        if isinstance(value, str):
+            stripped = value.strip()
+            if re.fullmatch(r"[+-]?[0-9]+", stripped):
+                # `int()` refuses digit runs over Python's 4300-digit limit;
+                # an unbounded string must fall through to the guard's warning,
+                # never raise at the record-projection boundary (#17219 review).
+                try:
+                    number = int(stripped)
+                except ValueError:
+                    number = None
+                if number is not None and -2147483648 <= number <= 2147483647:
+                    return number
+        _LOGGER.warning(
+            "record column source.%s %s: the value arrived as a %s, which "
+            "cannot be bound to the integer column (public.source.version). "
+            "The column is %s. Fix the PRODUCER if this value is meant to "
+            "persist.",
+            column, "CLEARED" if patch else "omitted",
+            type(value).__name__,
+            "cleared to NULL" if patch else "left as it was",
+        )
+        return None if patch else _OMIT
     return value
 
 
@@ -5181,9 +5219,11 @@ def _upsert_statement(
     # that omits metadata erases it from `public.source` while the live graph
     # and journal replay keep it. `""` still clears where the fold's coalesce
     # lets it (summary/session_id/…) — only `content_hash` treats empty as
-    # absent. `about_entities`/`updated_at`/`version` are deliberately excluded:
-    # the fold writes them as edges/server-managed values, not as
-    # preserve-on-NULL properties.
+    # absent. `about_entities`/`updated_at` are deliberately excluded: the fold
+    # writes them as edges/server-managed values, not as preserve-on-NULL
+    # properties. `version` is not preserve-on-NULL either: it follows the
+    # `_upsert_document` §4.6 ordinal rule (1 on create, +1 on a content-hash
+    # change), matching `content_hash`.
     _DOC_PRESERVE_ON_NULL = frozenset({
         "title", "document_kind", "format", "topics", "summary",
         "session_id", "source_path", "needs_extraction",
@@ -5232,6 +5272,18 @@ def _upsert_statement(
             if document and column == "content_hash":
                 return ("content_hash = COALESCE(NULLIF(EXCLUDED.content_hash, ''), "
                         "source.content_hash)")
+            if document and column == "version":
+                if "content_hash" in col_values:
+                    return (
+                        "version = CASE "
+                        "WHEN EXCLUDED.content_hash IS NULL OR EXCLUDED.content_hash = '' "
+                        "THEN COALESCE(source.version, 1) "
+                        "WHEN source.content_hash IS NULL OR source.content_hash = '' "
+                        "OR source.content_hash <> EXCLUDED.content_hash "
+                        "THEN COALESCE(source.version, 0) + 1 "
+                        "ELSE COALESCE(source.version, 1) END"
+                    )
+                return "version = COALESCE(source.version, 1)"
             if document and column in _DOC_PRESERVE_ON_NULL:
                 return f"{column} = COALESCE(EXCLUDED.{column}, source.{column})"
         return f"{column} = EXCLUDED.{column}"
@@ -10338,6 +10390,10 @@ def _declared_mutations(
             if "document_kind" in columns.get("source", ()) and col_values.get("document_kind") is None:
                 # Use the graph writer's non-NULL default only on creation.
                 col_values["document_kind"] = _SqlExpr("''")
+            if "version" in columns.get("source", ()):
+                # §4.6 ordinal, matching `_upsert_document` ON CREATE (the
+                # caller's `version` was dropped from props above).
+                col_values["version"] = 1
         _inject_kind_concept_columns(node.table, col_values, columns, record)
         _bind_derived_columns(node, col_values, derived, columns)
         # #9710 — the stub-completion discriminator rides the record's own
