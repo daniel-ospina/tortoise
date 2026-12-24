@@ -53,6 +53,36 @@ from .money import MONEY_VALUE_FIELDS
 from .percent import PERCENT_VALUE_FIELDS
 from .quantity import QUANTITY_VALUE_FIELDS
 
+#: The Event create-time defaults `projection/entities.py::_upsert_event` writes
+#: for a property its payload did not state (#12949). Fold doors stamp these into
+#: the payload BEFORE journaling so the journal, the record row and the live node
+#: carry one property map. Raw writers that genuinely omitted them (historical
+#: pre-#12949 lines, a repair re-emit of a legacy node) must NOT be filled — the
+#: record placement records only stated values.
+EVENT_FOLD_DEFAULTS: dict[str, object] = {
+    "subject": "",
+    "object": "",
+    "startedAt": "",
+    "participants": [],
+    "classificationLevel": "internal",
+    "format": "jsonl",
+}
+
+
+def fill_event_fold_defaults(event: dict) -> dict:
+    """Stamp the six fold defaults on an Event payload about to be folded.
+
+    Handles both the flat and the nested (``{"event": {...}}``) carriers.
+    Only an absent or ``None`` value is filled, matching ``_upsert_event``'s
+    ``_or_absent`` semantics; a stated value — including ``""`` — is preserved.
+    """
+    inner = event.get("event")
+    target = inner if isinstance(inner, dict) else event
+    for key, default in EVENT_FOLD_DEFAULTS.items():
+        if target.get(key) is None:
+            target[key] = list(default) if isinstance(default, list) else default
+    return event
+
 # #16297 review 2: in-process per-reading-Event write lock. The reading-value
 # gate reads the stored Event and the commit MERGEs it a moment later; two
 # threads targeting the SAME event id can interleave that read and that write,

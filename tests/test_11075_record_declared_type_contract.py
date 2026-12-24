@@ -750,6 +750,10 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     # database DEFAULT (`nextval(...)`), never bound by a Python producer.
     "session_delivery_binding.ordinal",
     # ── event ───────────────────────────────────────────────────────
+    # #12949: every record-producing Event writer states these six in the
+    # journal payload, but the record placement records only stated values —
+    # a legacy/minimal EventRecorded payload (and this corpus's own minimal
+    # one) leaves them NULL, so they stay outside the bound-value set.
     "event.captured_at",
     "event.classification_level",
     "event.content",

@@ -152,7 +152,7 @@ from .live import (
     READING_MUTATION_FIELDS,
     refuse_reading_value_change,
 )
-from .live import lifecycle_props_by_rendering, keys_rendering_as, reading_event_lock_for  # #9649 review 13: shape-independent presence
+from .live import fill_event_fold_defaults, keys_rendering_as, lifecycle_props_by_rendering, reading_event_lock_for  # #9649 review 13: shape-independent presence
 from .live import normalized_rendered_view, refuse_ambiguous_rendered_keys  # #16297 review 3: duplicate-rendered-key refusal
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
@@ -23842,9 +23842,9 @@ class TortoiseSDK:
             # longer fabricates a label on top of it. (The display label is
             # derived at the point of display, `api._point`; nothing reads an
             # operator's content back off the node.)
-            # Similarly, operators may lack 'pointKind' — default to empty.
-            if "pointKind" not in clean:
-                clean["pointKind"] = ""
+            # #12949: an operator payload carries no `pointKind` and the live
+            # node has no such property; fabricating an empty one here gave the
+            # record a `point_kind` column the cache never held.
             event["point"] = clean
         if id is not None:
             event["id"] = id
@@ -24440,6 +24440,11 @@ class TortoiseSDK:
         # replay cannot resurrect it. Gated against `proj`'s graph — the write
         # TARGET — not this SDK's bound graph (see the reader's docstring).
         self._refuse_unapproved_kinds_in_record(event, getattr(proj, "g", None))
+        if event.get("type") == "EventRecorded":
+            # #12949: the fold (`_upsert_event`) writes these six defaults; stamp
+            # them on the payload before journaling so the record row carries
+            # what the live node will hold.
+            fill_event_fold_defaults(event)
         if journal:
             # (#7951 P1-b) Mirror `_create_entity`'s `createdAt` synthesis on
             # the journaling path, BEFORE the append (so the record and the
@@ -62429,6 +62434,9 @@ class TortoiseSDK:
     
                         update_props = {
                             "name": _new_name,
+                            "subject": existing_props.get("subject") or "",
+                            "object": existing_props.get("object") or "",
+                            "participants": existing_props.get("participants") or [],
                             "keywords": merged_keywords,
                             "topics": _new_topics,
                             "file_hash": file_hash,
@@ -62563,6 +62571,12 @@ class TortoiseSDK:
                         props = {
                             "name": metadata.get("summary", name),
                             "eventKind": eventKind,
+                            # #12949: the same six create-time props the fold
+                            # writes, so the live node, the record row and a
+                            # record-sourced rebuild carry one property map.
+                            "subject": "",
+                            "object": "",
+                            "participants": [],
                             "session_id": session_id,
                             "agent": frontmatter.get("agent", "pi"),
                             "source_file": rel_path,
@@ -62672,6 +62686,12 @@ class TortoiseSDK:
                     # mirrored alias must ride `$props`.
                     "eventId": doc_id,
                     "classificationLevel": "internal",
+                    # #12949: the fold's Event create-time props, on the live
+                    # node and the journaled record alike.
+                    "subject": "",
+                    "object": "",
+                    "participants": [],
+                    "startedAt": "",
                     "file_hash": file_hash,
                 }
                 # #4647: the DEFAULT ingest branch (and the path the MCP
@@ -75045,6 +75065,10 @@ class TortoiseSDK:
                 props["canonical_name"] = normalize_entity_name(_ent_name)
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
+        if event_type == "EventRecorded":
+            # #12949: the live fold writes these six defaults; state them on the
+            # journaled payload so the record row matches the node.
+            fill_event_fold_defaults(event)
         # Normalize field names for projection compatibility
         if label == "Subject" and "subjectKind" in props:
             event["subject_kind"] = props["subjectKind"]
@@ -84745,6 +84769,11 @@ class TortoiseSDK:
             "eventStatus": "indexed",
             "classificationLevel": "internal",
             "format": "markdown",
+            # #12949: the fold's Event create-time props, on the live node and
+            # the journaled record alike.
+            "subject": "",
+            "object": "",
+            "participants": [],
         }
         # #4647: this writer reaches the store directly (the MERGE below takes
         # $props as raw parameters) AND journals the SAME dict verbatim, so an
@@ -84753,6 +84782,26 @@ class TortoiseSDK:
         # write or emit.
         for _k, _v in props.items():
             _reject_unrepresentable_number(_k, _v)
+        # #12949 review: an ON MATCH re-index of an existing AgentSession must
+        # not overwrite stated create-time fields with the fold's defaults
+        # (mirrors the ingest update arm's `existing_props.get(...) or ...`).
+        existing_rows = proj.g.query(
+            "MATCH (e:Event {id:$eid}) RETURN properties(e)",
+            params={"eid": event_id},
+        ).result_set
+        existing = existing_rows[0][0] if existing_rows else {}
+        if existing:
+            props["subject"] = existing.get("subject") or ""
+            props["object"] = existing.get("object") or ""
+            props["participants"] = existing.get("participants") or []
+            props["format"] = existing.get("format") or "markdown"
+            # ON MATCH preserves the stored timestamps live, so the journaled
+            # payload must carry the SAME stored values (never the new `now`).
+            props["startedAt"] = existing.get("startedAt", props["startedAt"])
+            if "capturedAt" in existing:
+                props["capturedAt"] = existing["capturedAt"]
+            else:
+                props.pop("capturedAt", None)
         # embedding — short-circuited to None under extract_metadata=False
         # (I15 pin) or NO_NETWORK; CASE-guarded $embedding is the ONLY node-
         # write surface (never rides $props).
@@ -84860,6 +84909,7 @@ class TortoiseSDK:
             "classificationLevel": "internal",
             "eventStatus": "indexed",
         }
+        fill_event_fold_defaults(inner)
         resolved, rejected = proj._upsert_event(
             inner, guard=True, guard_source_file=sf_rel)
         # journal: emit-on-every-write with the RESOLVED id (candidate on hit,

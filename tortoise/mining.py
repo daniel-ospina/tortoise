@@ -1131,6 +1131,9 @@ class ConversationMiner:
         # never replay.
         from tortoise import live_write
 
+        from .live import fill_event_fold_defaults
+
+        fill_event_fold_defaults(record)
         live_write.write(
             record, log=api.log, durable=getattr(api.log, "durable", True),
             projection=api.projection,

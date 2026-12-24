@@ -5370,6 +5370,7 @@ jobs:
           timeout -s INT -k 10 5m stdbuf -oL python -m pytest \
             tests/test_13989_live_eviction_wiring.py::test_four_active_graphs_drain_using_only_their_own_postgres_rows \
             tests/test_13337_cache_graph_declaration.py \
+            tests/test_12949_reconcile_defaults.py \
             tests/test_record_reconcile_trigger.py::test_complete_never_creates_a_missing_graph \
             tests/test_record_serve_live.py::test_fly_keyword_search_after_eviction \
             tests/test_record_serve_live.py::test_event_eviction_requires_one_consistent_identity \

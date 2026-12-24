@@ -84,7 +84,11 @@ _TITLE = "capstone-9664 write probe 2026-10-26"
 
 
 @pytest.fixture
-def sdk(tmp_path):
+def sdk(tmp_path, force_sparse_tfidf):
+    # The #10122 advisory is lexical: pin the embedder OFF (conftest's #2573
+    # seam) so the write never pays a cold bge load or an HF fetch. The D14
+    # lane has no provisioned HF cache; the blocked-download retry window is
+    # long enough for the per-test embedded redislite server to disappear.
     s = TortoiseSDK(str(tmp_path / "10122.db"))
     try:
         yield s
