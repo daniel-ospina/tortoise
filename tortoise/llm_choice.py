@@ -510,8 +510,31 @@ def _is_nli_question(offered: Sequence[str], item_id: object = None) -> bool:
 is_nli_question = _is_nli_question
 
 _GATE_UNSET = object()
-_GATE_NONE = object()
-_ACTIVE_INVOCATION_GATES: dict[int, Callable[[], bool]] = {}
+_GATE_DISPATCH_RESET = object()
+_GATE_ISOLATED = object()
+_BUDGET_UNSET = object()
+
+
+class _InvocationReservation:
+    """Thread-safe, cancellable Stage-2 reservation bound to one invocation."""
+
+    def __init__(self, reserve: Callable[[], bool]) -> None:
+        self._reserve = reserve
+        self._lock = threading.Lock()
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._cancelled = True
+
+    def __call__(self) -> bool:
+        with self._lock:
+            if self._cancelled:
+                return False
+        return self._reserve()
+
+
+_ACTIVE_INVOCATIONS: dict[tuple[str, str, tuple[str, ...]], list[_InvocationReservation]] = {}
 _ACTIVE_INVOCATION_LOCK = threading.Lock()
 _confirm_budget_gate: contextvars.ContextVar[object] = (
     contextvars.ContextVar("_confirm_budget_gate", default=_GATE_UNSET)
@@ -522,32 +545,55 @@ _confirm_budget_gate: contextvars.ContextVar[object] = (
 def confirm_budget_gate(
     reserve: Callable[[], bool] | None,
     *,
-    text_token: str | None = None,
+    isolate: bool = False,
+    invocation_key: tuple[str, str, tuple[str, ...]] | None = None,
 ):
     """Charge Stage-2 confirmations inside ``ask`` against a caller's budget."""
-    sentinel = _GATE_NONE if reserve is None else reserve
+    reservation: _InvocationReservation | None = None
+    if reserve is None:
+        sentinel: object = _GATE_ISOLATED if isolate else _GATE_DISPATCH_RESET
+    else:
+        reservation = (
+            reserve if isinstance(reserve, _InvocationReservation)
+            else _InvocationReservation(reserve)
+        )
+        sentinel = reservation
     token = _confirm_budget_gate.set(sentinel)
-    token_id: int | None = None
-    if reserve is not None and text_token is not None:
-        token_id = id(text_token)
+    if reservation is not None and invocation_key is not None:
         with _ACTIVE_INVOCATION_LOCK:
-            _ACTIVE_INVOCATION_GATES[token_id] = reserve
+            _ACTIVE_INVOCATIONS.setdefault(invocation_key, []).append(reservation)
     try:
         yield
     finally:
-        if token_id is not None:
-            with _ACTIVE_INVOCATION_LOCK:
-                if _ACTIVE_INVOCATION_GATES.get(token_id) is reserve:
-                    _ACTIVE_INVOCATION_GATES.pop(token_id, None)
+        if reservation is not None:
+            reservation.cancel()
+            if invocation_key is not None:
+                with _ACTIVE_INVOCATION_LOCK:
+                    stack = _ACTIVE_INVOCATIONS.get(invocation_key)
+                    if stack is not None:
+                        for i in range(len(stack) - 1, -1, -1):
+                            if stack[i] is reservation:
+                                stack.pop(i)
+                                break
+                        if not stack:
+                            _ACTIVE_INVOCATIONS.pop(invocation_key, None)
         _confirm_budget_gate.reset(token)
 
 
-def _resolve_confirm_budget_gate(text: object) -> Callable[[], bool] | None:
+def _resolve_confirm_budget_gate(
+    item_id: object,
+    text: object,
+    labels: Sequence[str],
+) -> Callable[[], bool] | None:
     ctx = _confirm_budget_gate.get()
-    if ctx is not _GATE_UNSET:
-        return None if ctx is _GATE_NONE else ctx  # type: ignore[return-value]
+    if ctx is _GATE_ISOLATED:
+        return None
+    if ctx not in (_GATE_UNSET, _GATE_DISPATCH_RESET):
+        return ctx  # type: ignore[return-value]
+    key = (str(item_id or ""), str(text), tuple(labels))
     with _ACTIVE_INVOCATION_LOCK:
-        return _ACTIVE_INVOCATION_GATES.get(id(text))
+        stack = _ACTIVE_INVOCATIONS.get(key)
+        return stack[-1] if stack else None
 
 
 def model_id() -> str | None:
@@ -880,13 +926,14 @@ def _parse_choice_confirm(reply: object, offered: Sequence[str]) -> str | None:
     raw = str(reply or "")
     if raw.endswith("\r\n"):
         raw = raw[:-2]
-    elif raw.endswith("\n") or raw.endswith("\r"):
+    elif raw.endswith("\n"):
         raw = raw[:-1]
-    if not raw or raw.startswith(("\n", "\r")) or raw.endswith(("\n", "\r")):
+    normalized = raw.replace("\r\n", "\n")
+    if not normalized or any(
+        ch in "\r\x0b\x0c\x1c\x1d\x1e\u0085\u2028\u2029" for ch in normalized
+    ):
         return None
-    if any(ch in "\x0b\x0c\u0085\u2028\u2029" for ch in raw):
-        return None
-    lines = raw.splitlines()
+    lines = normalized.split("\n")
     if len(lines) != 2:
         return None
     reason_match = _REASON_LINE_RE.fullmatch(lines[0])
@@ -904,7 +951,8 @@ def _parse_choice_confirm(reply: object, offered: Sequence[str]) -> str | None:
 
 
 def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
-            stats: dict | None = None, item_id: object = None) -> str | None:
+            stats: dict | None = None, item_id: object = None,
+            _confirm_budget: Any = _BUDGET_UNSET) -> str | None:
     """Stage-2 reasoned confirmation for ONE proposed write (#14198, #15834, #14910).
 
     ONE owner for confirm-on-write: :func:`ask` delegates Stage 2 here, and
@@ -935,7 +983,11 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
         shape = str(item_id or "").split(":", 1)[0]
         if shape not in _CHOICE_SHAPES or _normalise(matched) == _ESCAPE_LABEL:
             return matched
-        gate = _resolve_confirm_budget_gate(text)
+        gate = (
+            _resolve_confirm_budget_gate(item_id, text, labels)
+            if _confirm_budget is _BUDGET_UNSET
+            else _confirm_budget
+        )
         if gate is not None and not gate():
             if stats is not None:
                 stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
@@ -959,7 +1011,11 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     # maps the seam's spellings, so the gate is closed whichever spelling armed it.
     if _canonical_label(matched) not in NLI_MUTATING_LABELS:
         return matched
-    gate = _resolve_confirm_budget_gate(text)
+    gate = (
+        _resolve_confirm_budget_gate(item_id, text, labels)
+        if _confirm_budget is _BUDGET_UNSET
+        else _confirm_budget
+    )
     if gate is not None and not gate():
         if stats is not None:
             stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
@@ -1018,7 +1074,8 @@ def as_confirm(model: Any = None, *, model_id_override: str | None = None,
 
 def ask(text: str, offered: Sequence[str], *, model: Any,
         stats: dict | None = None, item_id: object = None,
-        confirm_on_write: bool = True) -> str | None:
+        confirm_on_write: bool = True,
+        _confirm_budget: Any = _BUDGET_UNSET) -> str | None:
     """One closed-choice question — the primitive both shapes are built on.
 
     ``item_id`` selects the system prompt by shape (:func:`system_for`). ⛔ **Omitting
@@ -1058,6 +1115,11 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
         return None
     user = ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
             + "\n\nAnswer with exactly one label from the list, and nothing else.")
+    resolved_budget = (
+        _resolve_confirm_budget_gate(item_id, text, labels)
+        if _confirm_budget is _BUDGET_UNSET
+        else _confirm_budget
+    )
     nli = _is_nli_question(labels, item_id)
     shape = str(item_id or "").split(":", 1)[0]
     grounded_choice = not nli and shape in _CHOICE_SHAPES
@@ -1070,10 +1132,11 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     if answer is None or not confirm_on_write:
         return answer
     if nli:
-        return confirm(text, labels, answer, model=model, stats=stats)
+        return confirm(text, labels, answer, model=model, stats=stats,
+                       item_id=item_id, _confirm_budget=resolved_budget)
     if grounded_choice:
         return confirm(text, labels, answer, model=model, stats=stats,
-                       item_id=item_id)
+                       item_id=item_id, _confirm_budget=resolved_budget)
     return answer
 
 
@@ -1099,6 +1162,13 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
     def escalate(item_id: str, text: str, offered: Sequence[str]) -> str | None:
         return ask(text, offered, model=built, stats=stats, item_id=item_id,
                    confirm_on_write=confirm_on_write)
+
+    escalate._call_with_confirm_budget = (  # type: ignore[attr-defined]
+        lambda item_id, text, offered, reserve: ask(
+            text, offered, model=built, stats=stats, item_id=item_id,
+            confirm_on_write=confirm_on_write, _confirm_budget=reserve,
+        )
+    )
 
     escalate.confirm_write = (  # type: ignore[attr-defined]
         as_confirm(model=built, stats=stats) if confirm_on_write else None
@@ -1136,7 +1206,7 @@ def as_decider(model: Any = None, *, model_id_override: str | None = None,
         stats: dict = {"calls": 0, "cost_usd": 0.0, "cost_reported": False}
         for item_id, text, offered in items:
             answer = ask(text, offered, model=built, stats=stats, item_id=item_id,
-                         confirm_on_write=confirm_on_write)
+                         confirm_on_write=confirm_on_write, _confirm_budget=None)
             if answer is not None:
                 assignments[item_id] = answer
         stats["model"] = getattr(built, "model", None)

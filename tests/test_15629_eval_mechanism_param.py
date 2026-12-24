@@ -845,3 +845,177 @@ class TestGroundedChoiceStage2Confirm14910:
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(run_one, range(4)))
         assert results == [(16, 8)] * 4, results
+
+    @pytest.mark.parametrize("sep", ["\x1c", "\x1d", "\x1e", "\r"])
+    def test_parse_choice_confirm_rejects_control_separators(self, sep):
+        from tortoise import llm_choice
+
+        assert llm_choice._parse_choice_confirm(
+            f"REASON: yes.{sep}LABEL: Basic", ["Basic", "none"]
+        ) is None
+
+    def test_round5_budget_copy_stale_context_timeout_and_isolation(self):
+        import contextvars
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            MAX_ESCALATE_CALLS_PER_CAPTURE,
+            dispatch_connections,
+        )
+
+        feats = [f"Feat{i}" for i in range(16)]
+        outer_text = "Basic mentions " + ", ".join(feats) + "."
+        outer_batch = {
+            "entities": [{"name": "Basic", "kind": "product-strategy:product"}]
+            + [{"name": f, "kind": "product-strategy:feature"} for f in feats],
+            "points": [{"content": outer_text, "quote": outer_text,
+                        "about_entities": ["Basic", *feats]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        inner_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.",
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        # 1. Worker thread with equal COPIED string (`text.encode().decode()`) enforces 16/8 cap.
+        m_copy = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
+        raw_esc = llm_choice.as_escalate(model=m_copy)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            copy_out = dispatch_connections(
+                outer_batch, source_turns=[outer_text],
+                escalate=lambda i, t, o: pool.submit(
+                    raw_esc, i, t.encode().decode(), o
+                ).result(),
+            )
+        assert len(m_copy.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_copy.calls)
+        assert len(copy_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
+        assert copy_out["stats"]["escalate"]["ceiling"]["exhausted"] is True
+
+        # 2. Worker thread inheriting stale `_GATE_DISPATCH_RESET` context + copied string enforces 16/8 cap.
+        m_stale = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
+        raw_stale = llm_choice.as_escalate(model=m_stale)
+        with llm_choice.confirm_budget_gate(None):
+            stale_ctx = contextvars.copy_context()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            stale_out = dispatch_connections(
+                outer_batch, source_turns=[outer_text],
+                escalate=lambda i, t, o: pool.submit(
+                    stale_ctx.run, raw_stale, i, t.encode().decode(), o
+                ).result(),
+            )
+        assert len(m_stale.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_stale.calls)
+        assert len(stale_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
+        assert stale_out["stats"]["escalate"]["ceiling"]["exhausted"] is True
+
+        # 3. Independent inline `as_decider` inside outer `.complete()` leaves outer with full 16/8.
+        self_model = self._model
+
+        class _InlineDeciderModel:
+            model = "fake"
+            last_cost_usd = None
+            last_prompt_tokens = 1
+            last_completion_tokens = 1
+            last_route = "fake"
+
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def complete(self, **_kw):
+                self.calls += 1
+                m_dec = self_model(["Basic", "Basic", "Basic", "REASON: ok.\nLABEL: Basic"])
+                dec = llm_choice.as_decider(m_dec, confirm_on_write=True)
+                dec([("part_of:SSO", "Basic mentions SSO.", ["Basic", "none"])])
+                return "Basic" if self.calls % 2 == 1 else "REASON: ok.\nLABEL: Basic"
+
+        m_outer = _InlineDeciderModel()
+        out_inline = dispatch_connections(
+            outer_batch, source_turns=[outer_text],
+            escalate=llm_choice.as_escalate(model=m_outer),
+        )
+        assert m_outer.calls == MAX_ESCALATE_CALLS_PER_CAPTURE, m_outer.calls
+        assert len(out_inline["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
+
+        # 4. Late confirmation after opaque wrapper timeout is cancelled and does not write.
+        entered = threading.Event()
+        release = threading.Event()
+        late_result: dict = {}
+
+        class _GateModel:
+            model = "fake"
+            last_cost_usd = None
+            last_prompt_tokens = 1
+            last_completion_tokens = 1
+            last_route = "fake"
+
+            def complete(self, **_kw):
+                if not release.is_set():
+                    entered.set()
+                    release.wait(timeout=2.0)
+                    return "Basic"
+                return "REASON: ok.\nLABEL: Basic"
+
+        m_slow = _GateModel()
+        raw_slow = llm_choice.as_escalate(model=m_slow)
+        worker_done = threading.Event()
+
+        def timeout_wrapper(i, t, o):
+            def run():
+                late_result["ans"] = raw_slow(i, t.encode().decode(), o)
+                worker_done.set()
+
+            th = threading.Thread(target=run, daemon=True)
+            th.start()
+            assert entered.wait(timeout=2.0)
+            return None
+
+        dispatch_connections(
+            inner_batch, source_turns=["Basic mentions SSO."], escalate=timeout_wrapper,
+        )
+        assert llm_choice._ACTIVE_INVOCATIONS == {}
+        release.set()
+        assert worker_done.wait(timeout=2.0)
+        assert late_result.get("ans") is None, late_result
+
+        # 5. Explicit confirmer isolation under an exhausted ambient gate (kills mutator 9).
+        with llm_choice.confirm_budget_gate(lambda: False):
+            m_cf = self._model(["Basic", "Basic", "Basic", "REASON: stated.\nLABEL: Basic"])
+            res_cf = dispatch_connections(
+                inner_batch, source_turns=["Basic mentions SSO."],
+                decider=llm_choice.as_decider(m_cf, confirm_on_write=False),
+                confirm=llm_choice.as_confirm(m_cf),
+            )
+        assert len(res_cf["relations"]) == 1, res_cf["decisions"]
+
+        # 6. Dispatch isolation under an exhausted ambient gate using raw ask-calling decider (kills mutator 10).
+        with llm_choice.confirm_budget_gate(lambda: False):
+            m_di = self._model(["Basic", "REASON: stated.\nLABEL: Basic"] * 3)
+
+            def custom_decider(items):
+                out_map = {}
+                for iid, txt, off in items:
+                    ans = llm_choice.ask(txt, off, model=m_di, item_id=iid)
+                    if ans is not None:
+                        out_map[iid] = ans
+                return out_map, {"calls": len(m_di.calls)}
+
+            res_di = dispatch_connections(
+                inner_batch, source_turns=["Basic mentions SSO."],
+                decider=custom_decider,
+            )
+        assert len(res_di["relations"]) == 1, res_di["decisions"]
+
+        # 7. Registry cleanup after normal run and after exception (kills mutator 11).
+        def boom_wrapper(_i, _t, _o):
+            raise RuntimeError("boom")
+
+        dispatch_connections(
+            inner_batch, source_turns=["Basic mentions SSO."], escalate=boom_wrapper,
+        )
+        assert llm_choice._ACTIVE_INVOCATIONS == {}
