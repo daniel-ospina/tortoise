@@ -1355,26 +1355,41 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | Decimal | None, str
 _INDICATOR_ANCHOR_PRECEDENCE: tuple[str, ...] = (
     "Object", "Point", "Subject", "Event", "Source",
 )
+_INDICATOR_ELIGIBLE_CLAUSE = (
+    "coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+    "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent"
+)
 
 
-def _indicator_anchor(g: Any, indicator_id: str) -> tuple[str, str] | None:
+def _indicator_anchor(
+    g: Any,
+    indicator_id: str,
+    *,
+    indicator_label: str | None = None,
+) -> tuple[str, str] | None:
     """Resolve an indicator node's indexed ``(label, prop)`` anchor.
 
-    Checks ``id`` across ``_INDICATOR_ANCHOR_PRECEDENCE`` first, then
-    ``Event.eventId``, then ``url`` across ``_INDICATOR_ANCHOR_PRECEDENCE``.
+    Checks ``id`` across ``precedence`` first, then ``Event.eventId``, then
+    ``url`` across ``precedence``. When ``indicator_label`` is given (e.g. from
+    ``measuredBy``), resolution stays restricted to that layer so an unrelated
+    node sharing the same URL cannot hijack readings or targets.
     """
     if not indicator_id:
         return None
+    precedence: tuple[str, ...] = (
+        (indicator_label,)
+        if indicator_label and indicator_label in _INDICATOR_ANCHOR_PRECEDENCE
+        else _INDICATOR_ANCHOR_PRECEDENCE
+    )
     ordered_arms: tuple[tuple[str, str], ...] = (
-        *((label, "id") for label in _INDICATOR_ANCHOR_PRECEDENCE),
-        ("Event", "eventId"),
-        *((label, "url") for label in _INDICATOR_ANCHOR_PRECEDENCE),
+        *((label, "id") for label in precedence),
+        *((("Event", "eventId"),) if "Event" in precedence else ()),
+        *((label, "url") for label in precedence),
     )
     arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
         f"MATCH (o:{label} {{{prop}: $indicator}}) "
-        "WHERE coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
-        "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent "
+        f"WHERE {_INDICATOR_ELIGIBLE_CLAUSE} "
         f"RETURN '{label}' AS label, '{prop}' AS prop LIMIT 1"
         for label, prop in ordered_arms
     ]
@@ -1404,6 +1419,7 @@ def latest_readings(
     limit: int = 100,
     since: Any = None,
     admit_node: Callable[[object], bool] | None = None,
+    indicator_label: str | None = None,
 ) -> list[Reading]:
     """Up to ``limit`` readings recorded about ``indicator_id``, newest first.
 
@@ -1626,14 +1642,24 @@ def latest_readings(
             "page had been truncated"
         )
     g = sdk._get_proj().g
-    resolved_anchor = _indicator_anchor(g, indicator_id)
+    resolved_anchor = _indicator_anchor(
+        g, indicator_id, indicator_label=indicator_label
+    )
     if resolved_anchor is not None:
         anchor_label, anchor_prop = resolved_anchor
         anchor = f"MATCH (o:{anchor_label} {{{anchor_prop}: $indicator}}) WITH o "
-        o_pred = f"o.{anchor_prop} = $indicator"
+        o_pred = f"o.{anchor_prop} = $indicator AND {_INDICATOR_ELIGIBLE_CLAUSE}"
     else:
         anchor = ""
-        o_pred = "(o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator)"
+        label_clause = (
+            f"o:{indicator_label} AND "
+            if indicator_label and indicator_label in _INDICATOR_ANCHOR_PRECEDENCE
+            else ""
+        )
+        o_pred = (
+            f"{label_clause}(o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+            f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
+        )
     where = (
         f"{anchor}MATCH (e:Event)-[:aboutObject]->(o) "
         f"WHERE {o_pred}{where_clauses}"

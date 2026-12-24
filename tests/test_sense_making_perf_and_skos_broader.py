@@ -1248,3 +1248,66 @@ def test_op_type_only_operator_does_not_shadow_url_indicator_readings(sdk_factor
         assert any(t["id"] == tgt_url for t in ind_entry["targets"])
     finally:
         sdk.close()
+
+
+def test_source_sharing_url_with_indicator_does_not_hijack_targets_or_readings(
+    sdk_factory,
+) -> None:
+    """When a Source shares its url with a URL-only Object indicator, target,
+    feed and reading queries must preserve the indicator's own layer identity."""
+    sdk = sdk_factory()
+    try:
+        goal_id = sdk.create_entity(
+            "object", "Source Collision Goal", objectKind="core:goal", status="live"
+        )["node"]["id"]
+        shared_url = "https://ex.test/shared-ind-source"
+        real_tgt_url = "https://ex.test/real-target"
+        wrong_tgt_url = "https://ex.test/wrong-target"
+        _write(
+            sdk,
+            "CREATE (ind:Object {url:$u, name:'URL Indicator', objectKind:'core:indicator', status:'live'}), "
+            "(src:Source {url:$u, name:'Colliding Source'}), "
+            "(rt:Object {url:$rturl, name:'Real Target', objectKind:'core:target', comparator:'<=', threshold:10.0, status:'live'}), "
+            "(wt:Object {url:$wturl, name:'Wrong Target', objectKind:'core:target', comparator:'<=', threshold:1.0, status:'live'}), "
+            "(m:Event {id:'m-shared-src', eventKind:'measurement', value:5.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "WITH ind, src, rt, wt, m "
+            "MATCH (g:Object {id:$gid}) "
+            "CREATE (g)-[:measuredBy]->(ind), (ind)-[:hasTarget]->(rt), (src)-[:hasTarget]->(wt), (m)-[:aboutObject]->(ind)",
+            {"gid": goal_id, "u": shared_url, "rturl": real_tgt_url, "wturl": wrong_tgt_url},
+        )
+        cascade = goal_cascade_projection(sdk, goal_id, depth=1)
+        ind_entry = next((ind for ind in cascade["indicators"] if ind["id"] == shared_url), None)
+        assert ind_entry is not None, cascade["indicators"]
+        assert [t["id"] for t in ind_entry["targets"]] == [real_tgt_url]
+        assert [r["value"] for r in ind_entry["readings"]] == [5.0]
+    finally:
+        sdk.close()
+
+
+def test_latest_readings_enforces_operator_exclusion_on_fallback_and_shared_url(
+    sdk_factory,
+) -> None:
+    """Operator Points must be excluded from latest_readings both on fallback
+    (when _indicator_anchor returns None) and when sharing a url with a valid Point."""
+    from tortoise.goal_judgement import _indicator_anchor, latest_readings
+
+    sdk = sdk_factory()
+    try:
+        op_url = "https://ex.test/op-only-ind"
+        shared_url = "https://ex.test/shared-point-op-ind"
+        _write(
+            sdk,
+            "CREATE (op1:Point {url:$opu, op_type:'IMPL', status:'live'}), "
+            "(m1:Event {id:'m-op-only', eventKind:'measurement', value:42.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(p:Point {url:$su, content:'Valid indicator', status:'live'}), "
+            "(op2:Point {url:$su, op_type:'IMPL', status:'live'}), "
+            "(mp:Event {id:'m-valid-pt', eventKind:'measurement', value:10.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(mop:Event {id:'m-op-pt', eventKind:'measurement', value:51.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "CREATE (m1)-[:aboutObject]->(op1), (mp)-[:aboutObject]->(p), (mop)-[:aboutObject]->(op2)",
+            {"opu": op_url, "su": shared_url},
+        )
+        assert _indicator_anchor(sdk._get_proj().g, op_url) is None
+        assert latest_readings(sdk, op_url) == []
+        assert [r.value for r in latest_readings(sdk, shared_url)] == [10.0]
+    finally:
+        sdk.close()

@@ -2347,11 +2347,24 @@ def _extract_target_payload(raw_props: Mapping[str, Any], labels: Sequence[str],
     }
 
 
-def _supplement_reading_fallbacks(g: Any, indicator_id: str, reading_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+def _supplement_reading_fallbacks(
+    g: Any,
+    indicator_id: str,
+    reading_ids: Sequence[str],
+    *,
+    indicator_label: str | None = None,
+) -> dict[str, dict[str, Any]]:
     if not reading_ids:
         return {}
+    label_clause = (
+        f":{indicator_label}"
+        if indicator_label and indicator_label in _INDEXED_ENTITY_LAYER_LABELS
+        else ""
+    )
     reading_body = (
-        "MATCH (e)-[:aboutObject]->(o) WHERE (o.id = $iid OR o.eventId = $iid OR o.url = $iid) "
+        f"MATCH (e)-[:aboutObject]->(o{label_clause}) "
+        "WHERE (o.id = $iid OR o.eventId = $iid OR o.url = $iid) "
+        "AND coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
         "RETURN coalesce(e.id, e.eventId), e.amountMinor, e.currency, e.basisPoints, "
         "e.quantityMinor, e.quantityExponent, e.verbatim, e.name"
     )
@@ -2450,6 +2463,13 @@ def _collect_indicator_surface(
         if is_operator_node(props):
             continue
         labels_list = list(lbls or [])
+        ind_layer = _primary_layer(labels_list)
+        ind_anchor_labels = (
+            (ind_layer,)
+            if ind_layer in _INDEXED_ENTITY_LAYER_LABELS
+            else _INDEXED_ENTITY_LAYER_LABELS
+        )
+        ind_label_hint = ind_layer if ind_layer in _INDEXED_ENTITY_LAYER_LABELS else None
         node = _project_node(props, labels_list, registry=registry)
         if node["is_terminal"] or (not include_drafts and node["is_draft"]):
             continue
@@ -2462,6 +2482,7 @@ def _collect_indicator_surface(
             (
                 "MATCH (src)-[r:hasTarget]->(t) "
                 "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
+                "AND coalesce(src.is_operator, false) = false AND src.op_type IS NULL "
                 "AND coalesce(r.direction, '->') <> '-' "
                 "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
                 "RETURN coalesce(t.id, t.eventId, t.url) AS tid, labels(t), "
@@ -2470,6 +2491,7 @@ def _collect_indicator_surface(
             (
                 "MATCH (src)-[r:IMPL]->(t) "
                 "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
+                "AND coalesce(src.is_operator, false) = false AND src.op_type IS NULL "
                 "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
                 "AND coalesce(t.is_operator, false) = false "
                 "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
@@ -2479,6 +2501,7 @@ def _collect_indicator_surface(
             (
                 "MATCH (src)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
                 "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
+                "AND coalesce(src.is_operator, false) = false AND src.op_type IS NULL "
                 "AND coalesce(op.label, r.label, '') = 'hasTarget' "
                 "AND coalesce(op.status, 'live') = 'live' AND coalesce(op.outdated, false) = false "
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
@@ -2488,7 +2511,9 @@ def _collect_indicator_surface(
                 f"{tgt_map} AS props, op.id AS op_id"
             ),
         ]
-        tgt_rows = _query_indexed_anchor(g, "src", "iid", iid, tgt_bodies)
+        tgt_rows = _query_indexed_anchor(
+            g, "src", "iid", iid, tgt_bodies, labels=ind_anchor_labels
+        )
         targets: list[dict[str, Any]] = []
         seen_tgt: set[str] = set()
         for tid, tlbls, tprops, op_id in tgt_rows:
@@ -2515,13 +2540,17 @@ def _collect_indicator_surface(
                 raw_readings = latest_readings(
                     sdk, iid, limit=12, since=boundary,
                     admit_node=_visibility_admitter_reader(visibility),
+                    indicator_label=ind_label_hint,
                 )
             except Exception as exc:
                 logger.warning("Failed latest_readings for indicator %s: %s", iid, exc)
                 raw_readings = []
                 readings_unavailable = True
             fallbacks = _supplement_reading_fallbacks(
-                g, iid, [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)]
+                g,
+                iid,
+                [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)],
+                indicator_label=ind_label_hint,
             )
             for r in raw_readings:
                 if not r.reading_id or not _admit_node(visibility, r.reading_id):
@@ -2546,15 +2575,19 @@ def _collect_indicator_surface(
             (
                 "MATCH (i)-[:extractedFrom|references]->(s:Source) "
                 "WHERE (i.id = $iid OR i.eventId = $iid OR i.url = $iid) "
+                "AND coalesce(i.is_operator, false) = false AND i.op_type IS NULL "
                 f"RETURN DISTINCT coalesce(s.id, s.url) AS sid, {src_map} AS sprops"
             ),
             (
                 "MATCH (s:Source)-[:references]->(i) "
                 "WHERE (i.id = $iid OR i.eventId = $iid OR i.url = $iid) "
+                "AND coalesce(i.is_operator, false) = false AND i.op_type IS NULL "
                 f"RETURN DISTINCT coalesce(s.id, s.url) AS sid, {src_map} AS sprops"
             ),
         ]
-        src_rows = _query_indexed_anchor(g, "i", "iid", iid, src_bodies)
+        src_rows = _query_indexed_anchor(
+            g, "i", "iid", iid, src_bodies, labels=ind_anchor_labels
+        )
         feed_sources = [
             {
                 "id": s_id,
@@ -4369,6 +4402,11 @@ def entity_history_and_sources(
                 raw_r = latest_readings(
                     sdk, eid, limit=cap, since=boundary,
                     admit_node=_visibility_admitter_reader(visibility),
+                    indicator_label=(
+                        entity["layer"]
+                        if entity.get("layer") in _INDEXED_ENTITY_LAYER_LABELS
+                        else None
+                    ),
                 )
                 readings = [
                     {
