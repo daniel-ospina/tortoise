@@ -535,21 +535,26 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
                 if dt is not None and dt >= ev_dt:
                     candidates.append((idx, text, created))
     else:
-        # Unframed turns count as user turns (a transcript without roles can
-        # only be sliced by message position).
+        # Narrative-only rows carry no index: they cannot be proven to follow
+        # an indexed injection, so turn_recall anchors never attribute them.
+        indexed = [t for t in turn_texts if t[0] is not None]
+        if not indexed:
+            return []
+        # Unframed indexed turns count as user turns (a transcript without
+        # roles can only be sliced by message position).
         user_positions = [
-            pos for pos, (_idx, text, _created) in enumerate(turn_texts)
+            pos for pos, (_idx, text, _created) in enumerate(indexed)
             if _turn_role(text) != "assistant"
         ]
         if user_positions:
             if turn_index < 1 or turn_index > len(user_positions):
                 return []
-            candidates = list(turn_texts[user_positions[turn_index - 1]:])
+            candidates = list(indexed[user_positions[turn_index - 1]:])
         else:
             candidates = [
                 (idx, text, created)
-                for idx, text, created in turn_texts
-                if idx is None or idx + 1 >= turn_index
+                for idx, text, created in indexed
+                if idx + 1 >= turn_index
             ]
     return [text for _, text, _ in candidates[:max(0, lookahead)]]
 
@@ -693,7 +698,8 @@ def write_judgement(
         return None
     if tier not in JUDGEMENT_TIERS or verdict not in JUDGEMENT_VERDICTS:
         return None
-    if miss_cause is not None and miss_cause not in MISS_CAUSES:
+    if miss_cause is not None and (
+            miss_cause not in MISS_CAUSES or verdict != "post_empty_search_fn"):
         return None
     clean_entity = _clean_entity_id(entity_id)
     if entity_id is not None and clean_entity is None:
@@ -1028,7 +1034,7 @@ def compute_metrics(
             verdict_events[vrow[0]] = int(vrow[1] or 0)
 
     cursor.execute(
-        "SELECT j.miss_cause, count(*) "
+        "SELECT j.miss_cause, count(DISTINCT j.event_id) "
         "FROM public.memory_feedback_judgements j "
         "JOIN public.memory_injection_events e "
         "  ON e.org_id = j.org_id AND e.id = j.event_id "
@@ -1271,7 +1277,8 @@ def parse_judge_response(
         return None
     miss_cause = payload.get("miss_cause")
     if miss_cause is not None and (
-            not isinstance(miss_cause, str) or miss_cause not in MISS_CAUSES):
+            not isinstance(miss_cause, str) or miss_cause not in MISS_CAUSES
+            or verdict != "post_empty_search_fn"):
         return None
     entity_raw = payload.get("entity_id")
     entity_id: str | None = None

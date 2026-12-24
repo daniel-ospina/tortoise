@@ -153,7 +153,13 @@ def test_later_texts_anchors_or_fails_closed_for_turn_recall():
         event_created_at="2026-12-01T01:30:00Z") == ["new turn"]
     # No timestamp anchor -> fail closed (no pre-injection attribution).
     assert mf._later_texts(turns, None, 3, surface="turn_recall") == []
-    # Turn-index slicing (unframed turns count as user turns).
+    # Turn-index slicing excludes unindexed narrative rows (no anchor proof).
+    narrative = [(None, "narrative line", "2026-12-01T03:00:00Z")]
+    assert mf._later_texts(
+        narrative, 50, 3, surface="turn_recall") == []
+    assert mf._later_texts(
+        narrative, None, 3, surface="session_digest") == ["narrative line"]
+    # Unframed indexed turns count as user turns.
     assert mf._later_texts(turns, 2, 3, surface="turn_recall") == [
         "middle turn", "new turn"]
 
@@ -259,6 +265,7 @@ def test_judge_prompt_and_response_are_strictly_validated():
         '{"verdict": "traversed_positive", "confidence": 0.9}',
         '{"verdict": "irrelevant_noise", "entity_id": "point/pt_other999"}',
         '{"verdict": "irrelevant_noise", "confidence": 7}',
+        '{"verdict": "irrelevant_noise", "miss_cause": "lexical_gap"}',
         'not json at all',
     ):
         assert mf.parse_judge_response(
@@ -324,6 +331,32 @@ def test_purge_cli_uses_maintenance_dsn(monkeypatch):
     assert cli.main(["purge", "--retention-days", "200"]) == 0
     assert ("open", "postgresql://maint") in seen
     assert ("purge", 200) in seen and ("commit",) in seen
+
+
+def test_tier2_gate_reads_control_plane_graph_override_and_fails_closed(monkeypatch):
+    import tortoise.supabase_control as sc
+
+    class _CP:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def query(self, table, **kwargs):
+            assert table == "graphs"
+            return self.rows
+
+    monkeypatch.setattr(sc, "is_supabase_enabled", lambda: True)
+    monkeypatch.setattr(
+        sc, "org_onboarding_state",
+        lambda cp, org: {"session_recording": True, "capture_extract": True})
+    monkeypatch.setattr(
+        sc, "get_control_plane",
+        lambda: _CP([{"recording": False}]))
+    assert mf.tier2_opt_in_allowed("org", graph_id="g1") is False
+    monkeypatch.setattr(
+        sc, "get_control_plane", lambda: _CP([{"recording": None}]))
+    assert mf.tier2_opt_in_allowed("org", graph_id="g1") is True
+    monkeypatch.setattr(sc, "get_control_plane", lambda: _CP([]))
+    assert mf.tier2_opt_in_allowed("org", graph_id="g1") is False
 
 
 def test_purge_validates_retention_window_and_migration_declares_180_day_ttl():
@@ -482,7 +515,7 @@ def test_degraded_and_policy_disabled_context_paths_still_emit(monkeypatch):
             "digest_block": "block"}),
     )
     try:
-        r = client.get("/v1/context")
+        r = client.get("/v1/context", params={"session_id": "sess_digest"})
         assert r.status_code == 200
     finally:
         _drop_client(ha)
@@ -490,6 +523,7 @@ def test_degraded_and_policy_disabled_context_paths_still_emit(monkeypatch):
     assert len(captured) == 1
     assert captured[0][1]["surface"] == "session_digest"
     assert captured[0][1]["strategy"] == "session_digest"
+    assert captured[0][1]["session_id"] == "sess_digest"
     assert captured[0][1]["surfaced_ids"] == ["point/pt_digest1"]
 
     captured.clear()
@@ -536,6 +570,66 @@ def test_queue_submission_failure_never_breaks_context(monkeypatch):
         assert r.json()["pointers"][0]["id"] == "pt_abc123"
     finally:
         _drop_client(ha)
+
+
+def test_mcp_feedback_signal_skips_named_graph_calls(monkeypatch):
+    import asyncio
+
+    import tortoise.mcp_server as ms
+    import tortoise.record_writer as rw
+
+    calls: list[tuple] = []
+
+    def _capture(tenant, tool_name=None, arguments=None, *, signal=None, **kw):
+        calls.append((tenant, tool_name, signal))
+        return None
+
+    monkeypatch.setattr(mf, "record_tool_call_signal_best_effort", _capture)
+    monkeypatch.setattr(rw, "current_record_tenant",
+                        lambda: ("org_mcp", "graph_mcp"))
+    monkeypatch.setattr(rw, "record_tenant", lambda: ("org_mcp", "graph_mcp"))
+    monkeypatch.setattr(ms, "_enforce_mcp_tool_scope", lambda name: None)
+    monkeypatch.setattr(ms, "maybe_record_mcp_read", lambda *a, **k: None)
+    monkeypatch.setattr(ms, "_emit_mcp_tool_call_telemetry",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(ms, "_mcp_result_count", lambda result: None)
+    monkeypatch.setattr(ms, "_safe_failure_message", lambda payload: None)
+    monkeypatch.setattr(ms, "_returned_safe_failure", lambda payload: None)
+    monkeypatch.setattr(ms, "_maybe_wrap_envelope_violation",
+                        lambda result: False)
+    monkeypatch.setattr(ms, "_disclose_graph_resolution",
+                        lambda result, *a, **k: result)
+    monkeypatch.setattr(ms, "_disclose_server_code", lambda result: result)
+    monkeypatch.setattr(ms, "_take_graph_argument",
+                        lambda name, args: args.get("_test_graph_ref"))
+    monkeypatch.setattr(ms, "_check_mcp_op_budget",
+                        lambda *a, **k: asyncio.sleep(0))
+
+    class _Result:
+        def __init__(self):
+            self.structured_content = {}
+            self.meta = None
+            self.is_error = False
+
+    async def _await(name, arguments, **kwargs):
+        return _Result()
+
+    monkeypatch.setattr(ms, "_await_under_mcp_wait_bound", _await)
+    token = ms._current_org_id.set("org_mcp")
+    try:
+        asyncio.run(ms._wrapped_call_tool(
+            "tortoise_get_entity",
+            {"id": "pt_named1", "_test_graph_ref": "other-graph"}))
+        assert calls == [], "named graph= must not attribute to default graph"
+
+        asyncio.run(ms._wrapped_call_tool(
+            "tortoise_get_entity", {"id": "pt_named1"}))
+        assert len(calls) == 1
+        assert calls[0][1] == "tortoise_get_entity"
+        assert calls[0][2] == {"tool": "tortoise_get_entity",
+                               "target_ref": "point/pt_named1"}
+    finally:
+        ms._current_org_id.reset(token)
 
 
 # ── Live Postgres migration / cascade / TTL / correlator / judge tests ──────
@@ -711,14 +805,14 @@ def test_live_correlator_tool_signal_metrics_and_tier2_judge(live_schema):
                 "SELECT set_config('app.current_org_id', %s, true)", (org_id,))
         # Session A: injected pointer followed by a traversal tool call.
         ev_a = mf.write_injection_event(
-            app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
+            app, org_id=org_id, graph_id=graph_id, surface="session_digest",
             surfaced_ids=["point/pt_corr1234"], session_id="sess_corr_a",
-            turn_index=1, strategy="balanced", latency_ms=3)
+            strategy="balanced", latency_ms=3)
         # Session B: empty/degraded injection followed by manual search.
         ev_b = mf.write_injection_event(
-            app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
+            app, org_id=org_id, graph_id=graph_id, surface="session_digest",
             surfaced_ids=[], session_id="sess_corr_b",
-            turn_index=1, degraded_reason="timeout", strategy="balanced",
+            degraded_reason="timeout", strategy="balanced",
             latency_ms=2400)
         app.commit()
         assert ev_a and ev_b
@@ -784,13 +878,13 @@ def test_live_correlator_tool_signal_metrics_and_tier2_judge(live_schema):
 
         # Tier-2: opt-out gates; opt-in skips quiet, judges uncertain turns only.
         ev_quiet = mf.write_injection_event(
-            app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
-            surfaced_ids=[], session_id="sess_tier2_q", turn_index=1,
+            app, org_id=org_id, graph_id=graph_id, surface="session_digest",
+            surfaced_ids=[], session_id="sess_tier2_q",
             strategy="balanced", latency_ms=2)
         ev_suspect = mf.write_injection_event(
-            app, org_id=org_id, graph_id=graph_id, surface="turn_recall",
+            app, org_id=org_id, graph_id=graph_id, surface="session_digest",
             surfaced_ids=["point/pt_suspect1"], session_id="sess_tier2_q",
-            turn_index=2, strategy="balanced", latency_ms=2)
+            strategy="balanced", latency_ms=2)
         app.commit()
         with admin.cursor() as cur:
             cur.execute(
@@ -869,6 +963,87 @@ def test_live_correlator_tool_signal_metrics_and_tier2_judge(live_schema):
             app, org_id=org_id, graph_id=graph_id, since_days=30)
         assert metrics2["irrelevant_noise_rate"] == 0.0
         assert metrics2["events_total"] == 5
+    finally:
+        with contextlib.suppress(Exception):
+            app.rollback()
+        with contextlib.suppress(Exception):
+            app.close()
+        with admin.cursor() as cur:
+            cur.execute("DELETE FROM public.graphs WHERE org_id=%s", (org_id,))
+        admin.close()
+
+
+@pytest.mark.skipif(not HAS_RECORD_DB,
+                    reason="TEST_RECORD_DB_URI not set — no Postgres")
+def test_live_tier2_visibility_filters_hidden_labels_and_suppresses_events(
+        live_schema, monkeypatch):
+    from tortoise import ep_visibility
+
+    admin = _record_admin()
+    app = _app_conn()
+    org_id, graph_id = _seed_tenant(admin, "vis")
+    try:
+        with app.cursor() as cur:
+            cur.execute(
+                "SELECT set_config('app.current_org_id', %s, true)", (org_id,))
+        ev_vis = mf.write_injection_event(
+            app, org_id=org_id, graph_id=graph_id, surface="session_digest",
+            surfaced_ids=["point/pt_visible0001", "point/pt_hidden0001"],
+            session_id="sess_vis_1", strategy="balanced", latency_ms=2)
+        ev_hidden = mf.write_injection_event(
+            app, org_id=org_id, graph_id=graph_id, surface="session_digest",
+            surfaced_ids=["point/pt_hidden0002"], session_id="sess_vis_2",
+            strategy="balanced", latency_ms=2)
+        app.commit()
+        assert ev_vis and ev_hidden
+        with admin.cursor() as cur:
+            cur.execute(
+                "INSERT INTO public.session_narrative "
+                "(org_id, graph_id, session_id, narrative, turn_count) VALUES "
+                "(%s, %s, 'sess_vis_1', '[assistant] ok', 1)",
+                (org_id, graph_id))
+            cur.execute(
+                "INSERT INTO public.session_narrative "
+                "(org_id, graph_id, session_id, narrative, turn_count) VALUES "
+                "(%s, %s, 'sess_vis_2', '[assistant] ok', 1)",
+                (org_id, graph_id))
+
+        monkeypatch.setattr(
+            mf, "_fetch_entity_labels",
+            lambda conn, *, org_id, graph_id, refs: {
+                "point/pt_visible0001": ["Visible label"],
+                "point/pt_hidden0001": ["SECRET HIDDEN ONE"],
+                "point/pt_hidden0002": ["SECRET HIDDEN TWO"],
+            })
+        prev = ep_visibility.set_ep_visibility_resolver(
+            lambda ctx: {"pt_visible0001"})
+        prompts: list[str] = []
+
+        def _judge(*, system, user):
+            prompts.append(user)
+            return json.dumps({
+                "verdict": "irrelevant_noise", "miss_cause": None,
+                "entity_id": "point/pt_visible0001", "confidence": 0.7,
+            })
+
+        try:
+            report = mf.run_tier2_judge(
+                app, org_id=org_id, graph_id=graph_id,
+                session_ids=["sess_vis_1", "sess_vis_2"],
+                judge_callable=_judge,
+                onboarding_state={"session_recording": True,
+                                  "capture_extract": True},
+                graph_recording=None)
+            app.commit()
+        finally:
+            ep_visibility.set_ep_visibility_resolver(prev)
+        assert report["visibility_suppressed"] == 1
+        assert report["judged"] == 1
+        assert len(prompts) == 1
+        assert "Visible label" in prompts[0]
+        assert "SECRET HIDDEN" not in prompts[0]
+        assert "pt_hidden0001" not in prompts[0]
+        assert "pt_hidden0002" not in prompts[0]
     finally:
         with contextlib.suppress(Exception):
             app.rollback()

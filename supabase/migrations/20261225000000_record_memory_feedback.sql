@@ -17,8 +17,9 @@
 --    metrics (~150 B/row). There is deliberately no rationale/prose column in
 --    Phase 1 (opt-in encrypted 30-day debug rationales are out of scope here).
 -- 2. 180-day TTL: `purge_memory_feedback_expired()` deletes compact telemetry
---    and judgement rows older than 180 days by default (callable by the record
---    and service roles for an offline scheduled purge).
+--    and judgement rows older than 180 days by default (service_role only —
+--    this is a cross-tenant maintenance operation, never the RLS-bound app
+--    role; run it from an offline scheduled job with a service/maintenance DSN).
 -- 3. ERASURE: both tables carry
 --    `FOREIGN KEY (org_id, graph_id) REFERENCES public.graphs (org_id, id)
 --     ON DELETE CASCADE`, and judgements also cascade from their injection

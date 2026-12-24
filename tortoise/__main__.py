@@ -6736,9 +6736,14 @@ def _cmd_context(args) -> int:
         from urllib.request import Request, urlopen  # noqa: I001
         from urllib.error import URLError, HTTPError
         intent = "auto" if auto_mode else "manual"
+        ctx_url = f"{api_url.rstrip('/')}/v1/context?intent={intent}"
+        _ctx_sid_param = getattr(args, "session_id", None)
+        if _ctx_sid_param:
+            from urllib.parse import quote as _quote
+            ctx_url += f"&session_id={_quote(str(_ctx_sid_param), safe='')}"
         try:
             req = Request(
-                f"{api_url.rstrip('/')}/v1/context?intent={intent}",
+                ctx_url,
                 headers={"Authorization": f"Bearer {api_key}"},
             )
             with urlopen(req, timeout=15) as resp:

@@ -117,9 +117,14 @@ def _cmd_purge(args) -> int:
     # point this command at a maintenance/service DSN, never the RLS-bound app
     # role (which is refused by the function's grant).
     purge_dsn = (os.environ.get("TORTOISE_RECORD_PURGE_DSN")
-                 or os.environ.get("TORTOISE_RECORD_BACKUP_DSN")
-                 or os.environ.get("TORTOISE_RECORD_DSN"))
-    conn = _open_record() if not purge_dsn else _open_record_dsn(purge_dsn)
+                 or os.environ.get("TORTOISE_RECORD_BACKUP_DSN"))
+    if not purge_dsn:
+        print("purge requires TORTOISE_RECORD_PURGE_DSN or "
+              "TORTOISE_RECORD_BACKUP_DSN (service_role/maintenance; the "
+              "RLS-bound app role is refused by the function's grant)",
+              file=sys.stderr)
+        return 2
+    conn = _open_record_dsn(purge_dsn)
     try:
         result = mf.purge_expired_feedback(
             conn, retention_days=args.retention_days)

@@ -52613,6 +52613,7 @@ def _emit_context_injection_telemetry(
 @app.get("/v1/context")
 async def session_context(
     intent: Literal["auto", "manual"] = Query("auto"),
+    session_id: str | None = Query(None, max_length=256),
     org: dict = Depends(get_current_org_gated),  # noqa: B008
 ):
     """Memory digest for agent session-start hooks (tortoise context CLI).
@@ -52633,7 +52634,7 @@ async def session_context(
             _emit_context_injection_telemetry(
                 org, surface="session_digest", result=blocked,
                 latency_ms=int((_time.monotonic() - t0) * 1000),
-                strategy="policy_disabled")
+                session_id=session_id, strategy="policy_disabled")
             return blocked
     # #3718: BOTH the construction and the round trip were inline here. Building
     # the SDK on the loop froze it on the handler's first statement (embedded
@@ -52653,14 +52654,14 @@ async def session_context(
             org, surface="session_digest",
             result={"surfaced_ids": [], "degraded_reason": "assembly_error"},
             latency_ms=int((_time.monotonic() - t0) * 1000),
-            strategy="session_digest")
+            session_id=session_id, strategy="session_digest")
         # #750.5: never leak internals to the client — log, return generic.
         logging.getLogger("tortoise.api").exception("session_context failed")
         raise HTTPException(status_code=500, detail="Context unavailable")  # noqa: B904
     _emit_context_injection_telemetry(
         org, surface="session_digest", result=result,
         latency_ms=int((_time.monotonic() - t0) * 1000),
-        strategy="session_digest")
+        session_id=session_id, strategy="session_digest")
     return result
 
 
