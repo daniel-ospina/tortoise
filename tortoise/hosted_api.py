@@ -20549,10 +20549,29 @@ async def create_object(body: CreateObjectRequest, request: Request,
         # so the record-first writer skips FalkorDB on over-cap and fails closed
         # with QuotaExceededError on journal-less deployments.
         def _write_object() -> dict:
+            scope_id = None
+            if _ep.get_ep_write_hook() is not None:
+                import json as _json
+
+                _check_text = (
+                    f"{body.name}\n{_json.dumps(props, ensure_ascii=False, sort_keys=True, default=str)}"
+                    if props else body.name
+                )
+                scope_id = _ep.check_ep_write(_check_text)
             with cache_fold_denial_scope(cache_fold):
-                return sdk._create_object(body.name, **props)
+                created = sdk._create_object(body.name, **props)
+            if _ep.get_ep_write_hook() is not None and isinstance(created, dict) and created.get("id"):
+                _ep.notify_ep_write(
+                    "item_written",
+                    item_id=created["id"],
+                    content=body.name,
+                    target_scope_id=scope_id,
+                )
+            return created
 
         node = await _write_offload(_write_object, op="write.create_object")
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _write_refusal(exc)
     except HTTPException:
         raise
     except QuotaExceededError as e:
@@ -20623,10 +20642,29 @@ async def create_subject(body: CreateSubjectRequest, request: Request,
         _kind = ({"subjectKind": _skind} if _skind is not None else {})
 
         def _write_subject() -> dict:
+            scope_id = None
+            if _ep.get_ep_write_hook() is not None:
+                import json as _json
+
+                _check_text = (
+                    f"{body.name}\n{_json.dumps(_kind, ensure_ascii=False, sort_keys=True, default=str)}"
+                    if _kind else body.name
+                )
+                scope_id = _ep.check_ep_write(_check_text)
             with cache_fold_denial_scope(cache_fold):
-                return sdk._create_subject(body.name, **_kind)
+                created = sdk._create_subject(body.name, **_kind)
+            if _ep.get_ep_write_hook() is not None and isinstance(created, dict) and created.get("id"):
+                _ep.notify_ep_write(
+                    "item_written",
+                    item_id=created["id"],
+                    content=body.name,
+                    target_scope_id=scope_id,
+                )
+            return created
 
         node = await _write_offload(_write_subject, op="write.create_subject")
+    except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError) as exc:
+        return _write_refusal(exc)
     except HTTPException:
         raise
     except QuotaExceededError as e:
@@ -34723,6 +34761,7 @@ def _refuse_ambiguous_commit_entities(sdk, reconcile) -> None:
 def _execute_commit_writes(
     sdk: TortoiseSDK, payload: CommitPayload, plan, *,  # noqa: F821
     point_scopes: dict[str, str | None] | None = None,
+    non_point_scope: str | None = None,
 ):
     """W-3 [5] — the graph write phase for an adjudicated (budget=ok) commit.
 
@@ -35097,6 +35136,13 @@ def _execute_commit_writes(
             "MERGE (e)-[:produces]->(s)",
             params={"eid": ev.id, "did": doc_id},
         )
+        if _ep.get_ep_write_hook() is not None and ev.id:
+            _ep.notify_ep_write(
+                "item_written",
+                item_id=ev.id,
+                content=ev.content[:80],
+                target_scope_id=non_point_scope,
+            )
         for name in ev.about_entities:
             _exact_only = False
             # #12120 review: ONE spelling for the whole decision, stripped — the
@@ -35596,18 +35642,29 @@ def _execute_commit_writes(
             _kind_kw = ({"subjectKind": _ekind} if is_subject_kind(_ekind)
                         else {"objectKind": _ekind})
         if is_subject_kind(_ekind or ""):
-            sdk.create_entity(
+            _created_ent = sdk.create_entity(
                 "subject", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
                 is_episodic=False,
             )
         else:
-            sdk.create_entity(
+            _created_ent = sdk.create_entity(
                 "object", er.entity.name,
                 **_kind_kw,
                 passes_frequency_gate=er.entity.passes_frequency_gate,
                 is_episodic=False,
+            )
+        if (
+            _ep.get_ep_write_hook() is not None
+            and isinstance(_created_ent, dict)
+            and _created_ent.get("id")
+        ):
+            _ep.notify_ep_write(
+                "item_written",
+                item_id=_created_ent["id"],
+                content=er.entity.name,
+                target_scope_id=non_point_scope,
             )
 
     # ── 6a. Event→aboutObject, AFTER the entities exist. The reference is
@@ -36252,7 +36309,7 @@ async def commit_session(request: Request, org: dict = Depends(get_current_org_g
 
             try:
                 non_point_payload = payload.model_dump(mode="json", exclude={"points"})
-                _ep.check_ep_write(
+                write_options["non_point_scope"] = _ep.check_ep_write(
                     _json.dumps(non_point_payload, ensure_ascii=False, sort_keys=True, default=str)
                 )
                 write_options["point_scopes"] = {

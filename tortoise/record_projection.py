@@ -536,6 +536,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # Contributes `point.search_tsv` (DB-trigger-maintained, listed in
     # `GENERATED_COLUMNS` so journal projection never binds it).
     "20261223030000_record_point_search_tsv_and_autovacuum.sql",
+    # Three-phase bounded `record_lexical_search_point` (Phase 1A exact-AND ->
+    # Phase 1B bounded pairwise-AND LIMIT 1500 -> Phase 2 bounded single-term OR
+    # LIMIT 1500) so multi-term natural prompts cannot score tens of thousands
+    # of unbackfilled rows under 'simple' config (#17222). Contributes no column
+    # or table; listed for registry closure.
+    "20261224000000_record_lexical_point_bounded_phase1.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).

@@ -570,6 +570,11 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # re-apply safe, creates=None).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261223030000_record_point_search_tsv_and_autovacuum.sql", None),
+    # Three-phase bounded `record_lexical_search_point` (#17222): Phase 1A
+    # exact-AND -> Phase 1B bounded pairwise-AND (LIMIT 1500) -> Phase 2 bounded
+    # single-term OR (LIMIT 1500). Function-only, re-apply safe, creates=None.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261224000000_record_lexical_point_bounded_phase1.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
