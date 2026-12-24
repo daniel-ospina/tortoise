@@ -178,8 +178,13 @@ def _routing_search_dirs(cwd: Path | str | os.PathLike[str] | None) -> list[Path
 
 
 def _safe_text(value: str) -> bool:
-    """Reject control characters: header values must stay a single safe line."""
-    return not any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+    """Printable ASCII only: header values stay one encodable, single safe line."""
+    return all(0x20 <= ord(char) <= 0x7E for char in value)
+
+
+def _reserved_header_value(value: str) -> bool:
+    """Reject commas and the sentinel/wildcard values reserved by the headers."""
+    return "," in value or value in ("*", WRITE_GRAPH_NONE, READ_GRAPHS_NONE)
 
 
 def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None:
@@ -206,8 +211,8 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
         ):
             _warn_once(
                 path, "org",
-                f"⚠️  {path}: 'org' must be a non-empty single-line string without "
-                "commas — ignoring project routing.",
+                f"⚠️  {path}: 'org' must be a non-empty plain-ASCII single-line string "
+                "without commas — ignoring project routing.",
             )
             return None
         org = raw_org.strip()
@@ -232,9 +237,9 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
         else:
             _warn_once(
                 path, "write_graph",
-                f"⚠️  {path}: 'write_graph' must be a non-empty single-line graph "
-                "id or null (no commas, wildcard, or reserved sentinel) — ignoring "
-                "project routing.",
+                f"⚠️  {path}: 'write_graph' must be a non-empty plain-ASCII single-line "
+                "graph id or null (no commas, wildcard, or reserved sentinel) — "
+                "ignoring project routing.",
             )
             return None
 
@@ -256,15 +261,11 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
                     )
                     return None
                 value = item.strip()
-                if (
-                    not _safe_text(item)
-                    or value in ("*", WRITE_GRAPH_NONE)
-                    or "," in value
-                ):
+                if not _safe_text(item) or _reserved_header_value(value):
                     _warn_once(
                         path, "read_graphs",
                         f"⚠️  {path}: 'read_graphs' entries must be plain graph ids "
-                        "(no control chars, commas, or reserved sentinels) — "
+                        "(printable ASCII, no commas, or reserved sentinels) — "
                         "ignoring project routing.",
                     )
                     return None

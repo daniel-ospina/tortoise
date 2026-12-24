@@ -725,6 +725,8 @@ def test_credential_command_org_selection_cache_invalidation_and_no_interpolatio
     assert run_count("org-a") == 2
     assert run_count("org-b") == 1
     assert run_count("default") == 2
+    # A padded org id must select that org's own command, never the default's.
+    assert cs.resolve_credential_command(" org-b ", now=101.0) == "org-b"
 
 
 def test_credential_command_hardening_rejections(_isolated_home, tmp_path, monkeypatch):
@@ -784,6 +786,51 @@ def test_credential_command_hardening_rejections(_isolated_home, tmp_path, monke
     _write_config(home, {"credential_command": [str(noisy)]})
     cs.invalidate_credential_command()
     assert cs.resolve_credential_command() == "ok"
+
+
+def test_credential_command_timeout_bounds_descendant_holding_stdout(
+    _isolated_home, tmp_path, monkeypatch
+):
+    home = _isolated_home
+    spawner = _write_script(
+        tmp_path / "bin" / "spawner",
+        "import subprocess, sys\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "sys.stdout.write('ok\\n')\n",
+    )
+    _write_config(home, {"credential_command": [str(spawner)]})
+    started = time.monotonic()
+    assert cs.resolve_credential_command() == "ok"
+    assert time.monotonic() - started < 8.0
+
+    hanger = _write_script(
+        tmp_path / "bin" / "hanger",
+        "import subprocess, sys, time\n"
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "sys.stdout.write('partial')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(30)\n",
+    )
+    _write_config(home, {"credential_command": [str(hanger)]})
+    cs.invalidate_credential_command()
+    monkeypatch.setattr(cs, "_CREDENTIAL_COMMAND_TIMEOUT_S", 1.0)
+    started = time.monotonic()
+    with pytest.raises(cs.CredentialCommandError, match="timed out"):
+        cs.resolve_credential_command()
+    assert time.monotonic() - started < 8.0
+
+
+def test_unresolvable_home_dir_fails_closed(_isolated_home, monkeypatch):
+    def _boom(cls):
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(cs.Path, "home", classmethod(_boom))
+    assert cs.load_oauth_token("https://api.example.com", "org-a", backend="plaintext") is None
+    assert cs.trusted_org_for("/some/repo") is None
+    assert cs.load_credential_command_config() == {"orgs": {}}
+    with pytest.raises(cs.CredentialStoreError):
+        cs.trust_project("/some/repo", "org-a")
+    assert cs.resolve_credential_command() is None
 
 
 def test_credential_command_config_symlink_git_tracked_and_readable(

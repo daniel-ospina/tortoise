@@ -21,6 +21,7 @@ import contextlib
 import json
 import os
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -40,6 +41,9 @@ _MAX_CONFIG_BYTES = 64 * 1024
 _MAX_SECRET_STDOUT_BYTES = 64 * 1024
 _GIT_QUERY_TIMEOUT_S = 5.0
 _CREDENTIAL_COMMAND_TIMEOUT_S = 10.0
+#: Grace after the command exits for its stdout pipe to reach EOF before the
+#: session is killed (a descendant may hold the write end open).
+_PIPE_DRAIN_GRACE_S = 0.5
 CREDENTIAL_COMMAND_TTL_S = 300.0
 
 #: Default for headless hosts without a keychain tool: fall back to the 0600
@@ -113,28 +117,50 @@ def _warn_once(bucket: set[str], key: str, line: str) -> None:
     _warn(line)
 
 
-def _tortoise_home() -> Path:
-    return Path.home() / ".tortoise"
+def _tortoise_home() -> Path | None:
+    """Return ``~/.tortoise``, or None when the host cannot resolve a home dir.
+
+    ``Path.home()`` raises ``RuntimeError`` on a container UID with no passwd
+    entry; callers fail closed rather than crashing the request path.
+    """
+    try:
+        home = Path.home()
+    except (RuntimeError, OSError):
+        return None
+    return home / ".tortoise"
 
 
-def oauth_store_path() -> Path:
-    return _tortoise_home() / "oauth.json"
+def _warn_no_home(what: str) -> None:
+    _warn_once(
+        _WARNED_STORE_ISSUES,
+        f"nohome:{what}",
+        f"⚠️  cannot resolve the user home directory — ignoring {what}.",
+    )
 
 
-def credential_command_config_path() -> Path:
-    return _tortoise_home() / "config.json"
+def oauth_store_path() -> Path | None:
+    home = _tortoise_home()
+    return None if home is None else home / "oauth.json"
 
 
-def trust_store_path() -> Path:
-    return _tortoise_home() / "trusted_projects.json"
+def credential_command_config_path() -> Path | None:
+    home = _tortoise_home()
+    return None if home is None else home / "config.json"
 
 
-def refresh_lock_path() -> Path:
-    return _tortoise_home() / ".refresh.lock"
+def trust_store_path() -> Path | None:
+    home = _tortoise_home()
+    return None if home is None else home / "trusted_projects.json"
 
 
-def oauth_store_lock_path() -> Path:
-    return _tortoise_home() / ".oauth.lock"
+def refresh_lock_path() -> Path | None:
+    home = _tortoise_home()
+    return None if home is None else home / ".refresh.lock"
+
+
+def oauth_store_lock_path() -> Path | None:
+    home = _tortoise_home()
+    return None if home is None else home / ".oauth.lock"
 
 
 def _in_a_git_work_tree(directory: Path) -> bool:
@@ -379,6 +405,9 @@ def _coerce_oauth_record(raw: Any, api_url: str, org_id: str) -> dict[str, Any] 
 def _load_plaintext_entries() -> dict[str, dict[str, Any]] | None:
     """Read oauth.json; {} only when ABSENT, None when unsafe/corrupt (fail closed)."""
     path = oauth_store_path()
+    if path is None:
+        _warn_no_home("the OAuth store")
+        return None
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -447,6 +476,8 @@ def _load_plaintext_entries() -> dict[str, dict[str, Any]] | None:
 
 def _save_plaintext_entries(entries: dict[str, dict[str, Any]]) -> None:
     path = oauth_store_path()
+    if path is None:
+        raise CredentialStoreError("cannot resolve the user home directory")
     _assert_writable_store(path, "OAuth")
     payload = {"version": _OAUTH_VERSION, "entries": entries}
     _atomic_write_private(path, json.dumps(payload, indent=2, sort_keys=True) + "\n")
@@ -533,7 +564,7 @@ def _warn_plaintext_fallback() -> None:
     _WARNED_PLAINTEXT_FALLBACK = True
     _warn(
         f"⚠️  OS keychain unavailable — storing OAuth tokens in plaintext at "
-        f"{oauth_store_path()} (mode 0600). Install a keychain backend (macOS "
+        f"{oauth_store_path() or '~/.tortoise/oauth.json'} (mode 0600). Install a keychain backend (macOS "
         f"`security`, Linux `secret-tool`, or the optional `keyring` package) or pass "
         f"allow_plaintext_fallback=False to refuse."
     )
@@ -778,9 +809,12 @@ def _load_record(
 
 def _persist_record(record: dict[str, Any], resolved_backend: str) -> None:
     if resolved_backend == "plaintext":
+        lock_path = oauth_store_lock_path()
+        if lock_path is None:
+            raise CredentialStoreError("cannot resolve the user home directory")
         # Serialize read-modify-write across processes; two orgs saving concurrently
         # must not overwrite each other with a stale snapshot.
-        with _refresh_file_lock(oauth_store_lock_path()):
+        with _refresh_file_lock(lock_path):
             entries = _load_plaintext_entries()
             if entries is None:
                 raise CredentialStoreError(
@@ -867,7 +901,10 @@ def delete_oauth_token(
     if resolved is None:
         return False
     if resolved == "plaintext":
-        with _refresh_file_lock(oauth_store_lock_path()):
+        lock_path = oauth_store_lock_path()
+        if lock_path is None:
+            return False
+        with _refresh_file_lock(lock_path):
             entries = _load_plaintext_entries()
             if entries is None:
                 return False
@@ -1066,8 +1103,10 @@ def refresh_oauth_token_locked(
         raise CredentialStoreUnavailable(
             "no OS keychain available and plaintext fallback is disabled"
         )
-    lock_file = Path(lock_path) if lock_path is not None else refresh_lock_path()
-    with _refresh_file_lock(lock_file):
+    resolved_lock = Path(lock_path) if lock_path is not None else refresh_lock_path()
+    if resolved_lock is None:
+        raise CredentialStoreError("cannot resolve the user home directory")
+    with _refresh_file_lock(resolved_lock):
         entry = _load_record(norm, org, resolved)
         now = now_fn()
         if entry is not None and _record_is_fresh(entry, now, leeway_s):
@@ -1144,6 +1183,9 @@ def load_credential_command_config() -> dict[str, Any]:
     """Read and validate ``~/.tortoise/config.json`` (user home only, never repo)."""
     path = credential_command_config_path()
     result: dict[str, Any] = {"orgs": {}}
+    if path is None:
+        _warn_no_home("the credential command config")
+        return result
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -1221,7 +1263,8 @@ def credential_command_argv(org_id: str | None = None) -> list[str] | None:
     """Return the configured argv for ``org_id`` (org entry wins, else default)."""
     config = load_credential_command_config()
     if org_id is not None:
-        org_argv = config.get("orgs", {}).get(org_id)
+        lookup = org_id.strip() if isinstance(org_id, str) else org_id
+        org_argv = config.get("orgs", {}).get(lookup)
         if isinstance(org_argv, list):
             return list(org_argv)
     top = config.get("credential_command")
@@ -1331,6 +1374,15 @@ def _build_credential_command_env(home: Path) -> dict[str, str]:
     return env
 
 
+def _kill_process_session(proc: subprocess.Popen[bytes]) -> None:
+    """Kill the command's whole session so a descendant cannot hold our pipe."""
+    if os.name == "posix":
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
 def _execute_credential_command(argv: list[str]) -> str:
     resolved = _resolve_executable(argv[0])
     full_argv = [str(resolved), *argv[1:]]
@@ -1339,6 +1391,10 @@ def _execute_credential_command(argv: list[str]) -> str:
     except (RuntimeError, OSError):
         raise CredentialCommandError("cannot resolve user home directory") from None
     env = _build_credential_command_env(home)
+    popen_kwargs: dict[str, Any] = {}
+    if os.name == "posix":
+        # Own session/process group so a timeout kills descendants holding stdout.
+        popen_kwargs["start_new_session"] = True
     try:
         proc = subprocess.Popen(
             full_argv,
@@ -1348,6 +1404,7 @@ def _execute_credential_command(argv: list[str]) -> str:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=env,
+            **popen_kwargs,
         )
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise CredentialCommandError(
@@ -1384,20 +1441,28 @@ def _execute_credential_command(argv: list[str]) -> str:
     reader.start()
     deadline = time.monotonic() + _CREDENTIAL_COMMAND_TIMEOUT_S
     timed_out = False
+    drain_deadline: float | None = None
     try:
         while True:
             if overflow.is_set():
-                with contextlib.suppress(OSError):
-                    proc.kill()
+                _kill_process_session(proc)
                 break
-            if proc.poll() is not None and read_done.is_set():
+            exited = proc.poll() is not None
+            if exited and read_done.is_set():
                 break
+            if exited:
+                # The child is gone but something still holds the stdout pipe;
+                # give the reader a short drain window, then kill the session.
+                if drain_deadline is None:
+                    drain_deadline = time.monotonic() + _PIPE_DRAIN_GRACE_S
+                elif time.monotonic() >= drain_deadline:
+                    _kill_process_session(proc)
+                    break
             if time.monotonic() >= deadline:
                 timed_out = True
-                with contextlib.suppress(OSError):
-                    proc.kill()
+                _kill_process_session(proc)
                 break
-            if proc.poll() is None:
+            if not exited:
                 with contextlib.suppress(subprocess.TimeoutExpired):
                     proc.wait(timeout=0.05)
             else:
@@ -1406,15 +1471,18 @@ def _execute_credential_command(argv: list[str]) -> str:
             proc.wait(timeout=2.0)
     except subprocess.TimeoutExpired:
         timed_out = True
-        with contextlib.suppress(OSError):
-            proc.kill()
+        _kill_process_session(proc)
         with contextlib.suppress(OSError):
             proc.wait(timeout=2.0)
     finally:
+        # Only signal the session while something is still holding the pipe:
+        # the reader thread owns proc.stdout.close(), so the main thread never
+        # blocks on the BufferedReader lock it holds.
+        if not read_done.is_set():
+            _kill_process_session(proc)
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=2.0)
         reader.join(timeout=2.0)
-        with contextlib.suppress(OSError):
-            if proc.stdout is not None and not proc.stdout.closed:
-                proc.stdout.close()
     if timed_out:
         raise CredentialCommandError(
             f"credential_command timed out after {_CREDENTIAL_COMMAND_TIMEOUT_S:g}s"
@@ -1448,7 +1516,11 @@ def invalidate_credential_command(org_id: str | None = None) -> None:
         if org_id is None:
             _CREDENTIAL_COMMAND_CACHE.clear()
             return
-        key_org = org_id or _DEFAULT_ORG_CACHE_KEY
+        key_org = (
+            org_id.strip()
+            if isinstance(org_id, str) and org_id.strip()
+            else _DEFAULT_ORG_CACHE_KEY
+        )
         for key in [key for key in _CREDENTIAL_COMMAND_CACHE if key[0] == key_org]:
             _CREDENTIAL_COMMAND_CACHE.pop(key, None)
 
@@ -1464,7 +1536,12 @@ def resolve_credential_command(
     argv = credential_command_argv(org_id)
     if argv is None:
         return None
-    cache_key = (org_id or _DEFAULT_ORG_CACHE_KEY, tuple(argv))
+    cache_org = (
+        org_id.strip()
+        if isinstance(org_id, str) and org_id.strip()
+        else _DEFAULT_ORG_CACHE_KEY
+    )
+    cache_key = (cache_org, tuple(argv))
     current = time.time() if now is None else now
     with _CREDENTIAL_COMMAND_CACHE_LOCK:
         cached = _CREDENTIAL_COMMAND_CACHE.get(cache_key)
@@ -1503,6 +1580,9 @@ def _canonical_trust_key(root: str | Path) -> str | None:
 
 def _read_trust_store() -> tuple[str, dict[str, str] | None]:
     path = trust_store_path()
+    if path is None:
+        _warn_no_home("the trusted-project store")
+        return "unsafe", None
     try:
         st = path.lstat()
     except FileNotFoundError:
@@ -1573,6 +1653,8 @@ def trust_project(root: str | Path, org_id: str) -> None:
     if not isinstance(org_id, str) or not org_id.strip():
         raise ValueError("org_id must be a non-empty string")
     path = trust_store_path()
+    if path is None:
+        raise CredentialStoreError("cannot resolve the user home directory")
     _assert_writable_store(path, "trusted-project")
     status, projects = _read_trust_store()
     if status == "unsafe":
@@ -1594,6 +1676,8 @@ def untrust_project(root: str | Path) -> bool:
     if key is None:
         return False
     path = trust_store_path()
+    if path is None:
+        return False
     _assert_writable_store(path, "trusted-project")
     status, projects = _read_trust_store()
     if status != "ok" or projects is None or key not in projects:
