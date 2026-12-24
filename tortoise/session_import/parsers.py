@@ -358,7 +358,6 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     idx = update.get("targetPromptIndex")
                 if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
                     turns, turn_indices = _grok_rewind_turns(turns, turn_indices, idx)
-                    last_prompt_index = idx
                 continue
             if is_xai:
                 continue

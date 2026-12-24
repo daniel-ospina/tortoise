@@ -1286,7 +1286,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "rewind_marker",
-                    "target_prompt_index": 1,
+                    "targetPromptIndex": 1,
                 }
             },
         },
@@ -1340,13 +1340,32 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # tool_call flushes the open assistant turn before the next chunk.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "title": "read_file",
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "After tool"},
+                }
+            },
+        },
         # A full host-turn exchange is skipped on both user and agent chunks.
         {
             "method": "session/update",
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"promptIndex": 3, "hostTurn": True},
+                    "_meta": {"promptIndex": 3, "host_turn": True},
                     "content": {"type": "text", "text": "/status"},
                 }
             },
@@ -1423,6 +1442,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         {"role": "assistant", "content": "Hello!"},
         {"role": "user", "content": "Use canary."},
         {"role": "assistant", "content": "Canary set."},
+        {"role": "assistant", "content": "After tool"},
         {"role": "user", "content": "/loop 3"},
     ]
 
@@ -1483,7 +1503,7 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
         # dropped by rewind target 3.
         envelope({
             "sessionUpdate": "user_message_chunk",
-            "_meta": {"promptIndex": 3},
+            "_meta": {"prompt_index": 3},
             "content": {
                 "type": "text",
                 "text": "!ls",
@@ -1584,6 +1604,8 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
          "synthetic_reason": "auto_continue"},
         {"type": "user", "content": [{"type": "text", "text": "future"}],
          "synthetic_reason": "some_future_synthetic_reason"},
+        {"type": "user", "content": [{"type": "text", "text": "Human typed"}],
+         "synthetic_reason": "human"},
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\nPrimary prompt\n</user_query>"
         )}]},
@@ -1607,6 +1629,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     history.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
 
     assert parse_cursor(history) == [
+        {"role": "user", "content": "Human typed"},
         {"role": "user", "content": "Primary prompt"},
         {"role": "assistant", "content": "Initial answer"},
         {"role": "user", "content": "Steer left"},
@@ -1665,6 +1688,8 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     sdir_b.mkdir(parents=True)
     updates_b = sdir_b / "updates.jsonl"
     updates_b.write_text("{}\n", encoding="utf-8")
+    chat_hist_b = sdir_b / "chat_history.jsonl"
+    chat_hist_b.write_text("{}\n", encoding="utf-8")
     # A decoy slug that sorts before the encoded-cwd dir: only the
     # cwd-specific candidate (not the wildcard fallback) picks updates_b.
     decoy_b = grok_home_b / "sessions" / "!other" / "gb-store-1" / "updates.jsonl"
@@ -1675,7 +1700,6 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
             "hook_event_name": "SessionEnd",
             "session_id": "gb-store-1",
             "cwd": cwd_b,
-            "workspace_root": cwd_b,
             "transcript_path": None,
         }),
         home=home_b, bindir=bin_b, extra_env={"GROK_HOME": str(grok_home_b)},
@@ -1685,6 +1709,7 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     _wait_for_done(log_b)
     lines_b = log_b.read_text(encoding="utf-8").splitlines()
     assert str(updates_b) in lines_b, lines_b
+    assert str(chat_hist_b) not in lines_b, lines_b
     assert str(decoy_b) not in lines_b, lines_b
 
     # (c) Only chat_history.jsonl present in $GROK_HOME/sessions/
@@ -1788,6 +1813,54 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     _wait_for_worker(bin_f / "nohup.log")
     assert not log_f.exists(), "relative '..' cwd must not escape sessions/"
 
+    # (g) Glob metacharacters in session_id must not widen the wildcard match
+    home_g = tmp_path / "home_g"
+    grok_home_g = tmp_path / "grok_g"
+    bin_g = tmp_path / "bin_g"
+    log_g = tmp_path / "log_g.txt"
+    home_g.mkdir()
+    bin_g.mkdir()
+    _fake_tortoise(bin_g, log_g)
+    other_g = grok_home_g / "sessions" / "ws" / "other-session" / "updates.jsonl"
+    other_g.parent.mkdir(parents=True)
+    other_g.write_text('{"type":"user","content":"other"}\n', encoding="utf-8")
+    proc_g, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "*",
+            "cwd": "/repo",
+            "transcript_path": None,
+        }),
+        home=home_g, bindir=bin_g, extra_env={"GROK_HOME": str(grok_home_g)},
+    )
+    assert proc_g.returncode == 0
+    _wait_for_worker(bin_g / "nohup.log")
+    assert not log_g.exists(), "glob metachar session_id must not widen the match"
+
+    # (h) A backslash in session_id is rejected as a path-segment escape
+    home_h = tmp_path / "home_h"
+    grok_home_h = tmp_path / "grok_h"
+    bin_h = tmp_path / "bin_h"
+    log_h = tmp_path / "log_h.txt"
+    home_h.mkdir()
+    bin_h.mkdir()
+    _fake_tortoise(bin_h, log_h)
+    backslash_dir = grok_home_h / "sessions" / "slug" / "back\\slash"
+    backslash_dir.mkdir(parents=True)
+    (backslash_dir / "updates.jsonl").write_text("{}\n", encoding="utf-8")
+    proc_h, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "back\\slash",
+            "cwd": "/repo",
+            "transcript_path": None,
+        }),
+        home=home_h, bindir=bin_h, extra_env={"GROK_HOME": str(grok_home_h)},
+    )
+    assert proc_h.returncode == 0
+    _wait_for_worker(bin_h / "nohup.log")
+    assert not log_h.exists(), "backslash session_id must be rejected"
+
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
     """``session-start.sh`` reads camelCase ``sessionId`` when Grok Build omits
@@ -1812,3 +1885,15 @@ def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
         "additional_context": "# Tortoise memory\n- Grok Build context"
     }
     assert "--session-id=gb-camel-1" in log.read_text(encoding="utf-8").splitlines()
+
+    r_snake = _run_session_start(
+        json.dumps({
+            "hookEventName": "session_start",
+            "session_id": "gb-snake-1",
+            "cwd": "/repo",
+            "workspace_root": "/repo",
+        }),
+        home=home, bindir=bindir,
+    )
+    assert r_snake.returncode == 0, r_snake.stderr
+    assert "--session-id=gb-snake-1" in log.read_text(encoding="utf-8").splitlines()
