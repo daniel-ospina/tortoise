@@ -1435,12 +1435,6 @@ def _indicator_anchor(
     return best[1] if best is not None else None
 
 
-def _indicator_anchor_label(g: Any, indicator_id: str) -> str | None:
-    """Resolve an indicator node's indexed layer label for anchored queries."""
-    resolved = _indicator_anchor(g, indicator_id)
-    return resolved[0] if resolved is not None else None
-
-
 def latest_readings(
     sdk: Any,
     indicator_id: str,
@@ -1499,12 +1493,13 @@ def latest_readings(
     module must not become the thing that decides it.
 
     THE INDICATOR ANCHOR IS LABEL-INDEXED. The reading query resolves the
-    indicator's layer label first (``_indicator_anchor_label``, indexed per
-    label) and then anchors ``(o:Label {id: $indicator}) WITH o MATCH
+    indicator's indexed ``(label, prop)`` anchor first (``_indicator_anchor``,
+    indexed per label and identity prop, covering url and Event.eventId) and then
+    anchors ``(o:Label {prop: $indicator}) WITH o MATCH
     (e:Event)-[:aboutObject]->(o)``, so both the page and count arms traverse
     from an indexed single node instead of scanning the whole ``:Event`` label or
     the entire node set (the #12351 residual on the old unlabelled pattern).
-    An indicator whose label is outside the indexed set keeps the old
+    An indicator whose anchor is outside the indexed set keeps the old
     unlabelled fallback query.
 
     The rows are fetched by KEYSET PAGES on ``id(e)`` (see

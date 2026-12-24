@@ -1358,6 +1358,7 @@ def test_latest_readings_enforces_operator_exclusion_on_fallback_and_shared_url(
     """Operator Points must be excluded from latest_readings both on fallback
     (when _indicator_anchor returns None) and when sharing a url with a valid Point."""
     from tortoise.goal_judgement import _indicator_anchor, latest_readings
+    from tortoise.sense_making import entity_history_and_sources
 
     sdk = sdk_factory()
     try:
@@ -1378,6 +1379,19 @@ def test_latest_readings_enforces_operator_exclusion_on_fallback_and_shared_url(
         assert _indicator_anchor(sdk._get_proj().g, op_url) is None
         assert latest_readings(sdk, op_url) == []
         assert [r.value for r in latest_readings(sdk, shared_url)] == [10.0]
+
+        # An operator Point created before a valid Point sharing its url must not
+        # shadow the valid entity through the single-entity resolver.
+        shadow_url = "https://ex.test/shadowed-by-op"
+        _write(
+            sdk,
+            "CREATE (op:Point {url:$u, op_type:'IMPL', status:'live'}), "
+            "(p:Point {url:$u, content:'Valid shadowed point', status:'live'})",
+            {"u": shadow_url},
+        )
+        history = entity_history_and_sources(sdk, shadow_url)
+        assert history["entity"]["id"] == shadow_url
+        assert history["entity"]["layer"] == "Point"
     finally:
         sdk.close()
 
