@@ -365,13 +365,14 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
     open_chunks: list[str] = []
     open_prompt_index: int | None = None
     open_prompt_marked = False
+    open_is_interjection = False
     last_prompt_index: int | None = None
     seen_marker = False
     legacy_index = 0
 
     def flush() -> None:
         nonlocal open_role, open_chunks, open_prompt_index, open_prompt_marked
-        nonlocal last_prompt_index
+        nonlocal open_is_interjection, last_prompt_index
         if open_role is not None:
             text = "".join(open_chunks)
             if open_role == "user":
@@ -395,6 +396,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             open_chunks = []
             open_prompt_index = None
             open_prompt_marked = False
+            open_is_interjection = False
 
     for lineno, line in enumerate(lines, 1):
         line = line.strip()
@@ -476,6 +478,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     ]
                     open_prompt_index = last_prompt_index
                     open_prompt_marked = False
+                    open_is_interjection = True
                     continue
                 hidden = (
                     isinstance(u_meta, dict)
@@ -495,7 +498,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                             last_prompt_index = p_idx
                     continue
                 if open_role == "user" and (
-                    (p_idx is not None) != open_prompt_marked
+                    open_is_interjection
+                    or (p_idx is not None) != open_prompt_marked
                     or (
                         p_idx is not None
                         and open_prompt_marked
@@ -507,6 +511,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     open_role = "user"
                     open_chunks = []
                     open_prompt_marked = p_idx is not None
+                    open_is_interjection = False
                     if p_idx is None and not seen_marker:
                         open_prompt_index = legacy_index
                         legacy_index += 1

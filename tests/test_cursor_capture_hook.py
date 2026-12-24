@@ -1672,6 +1672,13 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
             "_meta": {"modelId": "m", "interjection": True},
             "content": {"type": "text", "text": wrapped2},
         }),
+        # An unmarked parent-message chunk after an interjection is its own
+        # run, not appended to the interjection.
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"modelId": "m"},
+            "content": {"type": "text", "text": "From parent"},
+        }),
         envelope({
             "sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": "A0"},
@@ -1685,6 +1692,7 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
         {"role": "user", "content": "P0"},
         {"role": "user", "content": "stop now"},
         {"role": "user", "content": "steer right"},
+        {"role": "user", "content": "From parent"},
         {"role": "assistant", "content": "A0"},
     ]
 
