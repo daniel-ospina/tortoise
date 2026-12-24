@@ -2055,9 +2055,9 @@ def _cross_kind_pair_supported(
     A shared mention alone is not evidence (#14910 "Stop exclusions from
     creating inclusion links"): a pair is supported only by a directional
     containment statement, or — on an item shared by both endpoints — an
-    affirmative scoped feature name or an affirmative full-container-subject
-    clause carrying a closed delivery/composition verb before the part (no
-    contest word, hedge/modal, weak contest word, or indirect preposition).
+    affirmative full-container-subject clause carrying a closed
+    delivery/composition verb before the part (no contest word, hedge/modal,
+    weak contest word, or indirect preposition).
     """
     part_name = part.get("name")
     cand_name = candidate.get("name")
@@ -2075,7 +2075,14 @@ def _cross_kind_pair_supported(
     part_tokens = _content_set(part_name)
     if not container_tokens or not part_tokens:
         return False
-    scoped = _contains_anchor(str(part_name or ""), str(cand_name or ""))
+    # A POSSESSIVE part name ("Alpha's login") scopes itself to the container by
+    # name; a bare prefix ("Harbor SSO") does not (#14910).
+    container_norm = _normalize_width_and_fold(cand_name)
+    part_name_norm = _normalize_width_and_fold(part_name)
+    scoped = bool(container_norm) and (
+        f"{container_norm}'s" in part_name_norm
+        or f"{container_norm}\u2019s" in part_name_norm
+    )
     for idx in sorted(pair_shared):
         item = item_texts.get(idx) or {}
         for field_name in ("content", "quote"):
@@ -3833,16 +3840,21 @@ def _dispatch_declared(
         ]
         declared_single_ok = len(offered) == 1 and not from_store
         if declared_single_ok:
-            # The singleton band binds only when the item AFFIRMATIVELY states
-            # the declared relation (naming the predicate) and is not a
-            # question/denial/hedge; a co-mention or "unrelated" is not a
-            # statement (#14910).
+            # The singleton band binds only when a clause NAMING BOTH ENDPOINTS
+            # affirmatively states the declared relation WITH THE PREDICATE
+            # BETWEEN THOSE ENDPOINTS and is not a question/denial/hedge; a
+            # co-mention or an unrelated predicate clause is not a statement
+            # (#14910).
             pred_norm = re.sub(
                 r"[\s_-]+", "", _normalize_width_and_fold(offered[0]))
             pred_words = re.sub(
                 r"[\s_-]+", " ",
                 re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(offered[0] or "")),
             ).casefold()
+            pred_tokens = frozenset(pred_words.split())
+            src_tokens = _content_set(src)
+            dst_tokens = _content_set(dst)
+            any_statement = False
             for idx in sorted(focus_items):
                 item = item_texts.get(idx) or {}
                 for field_name in ("content", "quote"):
@@ -3853,22 +3865,65 @@ def _dispatch_declared(
                         toks = _raw_token_seq(chunk)
                         if not toks:
                             continue
-                        chunk_norm = _normalize_width_and_fold(chunk)
-                        stated = (
-                            pred_norm in re.sub(r"[\s_-]+", "", chunk_norm)
-                            or pred_words in re.sub(r"\s+", " ", chunk_norm)
-                        )
-                        if (
-                            "?" in delimiter
-                            or not stated
-                            or _has_contest_word(toks)
-                            or any(
-                                t in _COOCCUR_WEAK_CONTEST_WORDS
-                                or t in _CONTAINMENT_BLOCK_BEFORE
-                                for t in toks
-                            )
-                        ):
+                        if "?" in delimiter:
                             declared_single_ok = False
+                            continue
+                        for clause in _split_clauses(
+                                chunk, src_tokens | dst_tokens):
+                            ctoks = _raw_token_seq(clause)
+                            if not ctoks:
+                                continue
+                            ctset = _token_set_with_possessives(ctoks)
+                            if not (src_tokens <= ctset
+                                    and dst_tokens <= ctset):
+                                continue
+                            if (
+                                _has_contest_word(ctoks)
+                                or any(
+                                    t in _COOCCUR_WEAK_CONTEST_WORDS
+                                    or t in _COOCCUR_HEDGE_WORDS
+                                    or t in _CONTAINMENT_BLOCK_BEFORE
+                                    or t in _CONTAINMENT_POST_CONDITIONAL
+                                    for t in ctoks
+                                )
+                            ):
+                                declared_single_ok = False
+                                continue
+                            s_pos = [i for i, t in enumerate(ctoks)
+                                     if _anchor_matches(t, src_tokens)]
+                            d_pos = [i for i, t in enumerate(ctoks)
+                                     if _anchor_matches(t, dst_tokens)]
+                            if not s_pos or not d_pos:
+                                declared_single_ok = False
+                                continue
+                            if max(s_pos) < min(d_pos):
+                                between = ctoks[max(s_pos) + 1:min(d_pos)]
+                            elif max(d_pos) < min(s_pos):
+                                between = ctoks[max(d_pos) + 1:min(s_pos)]
+                            else:
+                                between = []
+                            betw_norm = _normalize_width_and_fold(
+                                " ".join(between))
+                            if not (
+                                pred_norm in re.sub(r"[\s_-]+", "", betw_norm)
+                                or pred_words in re.sub(r"\s+", " ", betw_norm)
+                            ):
+                                declared_single_ok = False
+                                continue
+                            leftover = [
+                                t for t in between
+                                if t not in _STOPWORDS
+                                and t not in pred_tokens
+                                and pred_norm not in re.sub(
+                                    r"[\s_-]+", "",
+                                    _normalize_width_and_fold(t))
+                            ]
+                            if leftover:
+                                declared_single_ok = False
+                                continue
+                            any_statement = True
+            if not any_statement:
+                declared_single_ok = False
             if declared_single_ok and source_turns is not None:
                 passage = _choice_passage(
                     embed_list, focus_items, source_turns,

@@ -2281,6 +2281,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO. It is excluded.",
         "Basic includes SSO. Not available separately.",
         "Basic includes SSO. Usually.",
+        "Basic ships SSO, maybe.",
+        "Basic ships SSO, likely.",
+        "Basic ships SSO when the plan ships.",
+        "Basic ships SSO if the plan ships.",
     ])
     def test_cross_kind_cooccurrence_blocks_fabricating_has_part(
         self, text: str,
@@ -3478,6 +3482,39 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert len(decl_decs) == 1 and decl_decs[0]["band"] == "held", decl_decs
         assert "conflicting choice label" in decl_decs[0]["evidence"], decl_decs
 
+    def test_scoped_part_name_is_not_evidence_alone(self) -> None:
+        for text in (
+            "Harbor mentions Harbor SSO.",
+            "Harbor and Harbor SSO are documented.",
+        ):
+            batch = {
+                "entities": [
+                    {"name": "Harbor", "kind": "product-strategy:product"},
+                    {"name": "Harbor SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": text, "quote": text,
+                             "about_entities": ["Harbor", "Harbor SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            out = dispatch_connections(batch, source_turns=[text])
+            assert _edges(out) == set(), (text, out["decisions"])
+            assert any(
+                d["family"] == "part_of" and d["band"] == "held"
+                for d in out["decisions"]
+            ), (text, out["decisions"])
+        ok_text = "Harbor ships Harbor SSO."
+        ok_batch = {
+            "entities": [
+                {"name": "Harbor", "kind": "product-strategy:product"},
+                {"name": "Harbor SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": ok_text, "quote": ok_text,
+                         "about_entities": ["Harbor", "Harbor SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_ok = dispatch_connections(ok_batch, source_turns=[ok_text])
+        assert _edges(out_ok) == {("Harbor", "Harbor SSO")}, out_ok["decisions"]
+
     def test_declared_singleton_requires_a_stated_relation(self) -> None:
         declared = {
             "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
@@ -3486,6 +3523,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "SSO and Banks were both mentioned.",
             "SSO is unrelated to Banks.",
             "Does SSO target Banks?",
+            "SSO addresses security, and Banks is a segment.",
+            "SSO addresses were updated, and Banks is a segment.",
         ):
             batch = {
                 "entities": [
@@ -3500,6 +3539,18 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             assert _edges(out) == set(), (text, out["decisions"])
             decl = next(d for d in out["decisions"] if d["family"] == "declared")
             assert decl["band"] == "held", (text, decl)
+        ok_text = "SSO addresses Banks."
+        ok_batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": ok_text, "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_ok = dispatch_connections(
+            ok_batch, declared=declared, source_turns=[ok_text])
+        assert _edges(out_ok) == {("SSO", "Banks")}, out_ok["decisions"]
 
     def test_part_of_band_holds_when_required_quote_is_absent_from_source(self) -> None:
         batch = {
