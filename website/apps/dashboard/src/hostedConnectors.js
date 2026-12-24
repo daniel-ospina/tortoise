@@ -106,9 +106,79 @@ export function areRequiredConfigFieldsSet(fields, values) {
   return true
 }
 
+export function oauthTxStorageKey(sourceType) {
+  if (typeof sourceType !== 'string' || !SAFE_SLUG_RE.test(sourceType)) return null
+  return `hosted_oauth_tx:${sourceType}`
+}
+
+export function saveHostedOAuthTx(storage, { sourceType, tx, orgId, surface = 'settings' } = {}) {
+  const key = oauthTxStorageKey(sourceType)
+  const cleanTx = typeof tx === 'string' ? tx.trim() : ''
+  const cleanOrgId = typeof orgId === 'string' ? orgId.trim() : ''
+  if (!storage || typeof storage.setItem !== 'function' || !key || !cleanTx || !cleanOrgId) return false
+  try {
+    storage.setItem(key, JSON.stringify({
+      tx: cleanTx,
+      orgId: cleanOrgId,
+      surface: surface === 'wizard' ? 'wizard' : 'settings',
+    }))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function peekHostedOAuthTx(storage, sourceType) {
+  const key = oauthTxStorageKey(sourceType)
+  if (!storage || typeof storage.getItem !== 'function' || !key) return null
+  try {
+    const raw = storage.getItem(key)
+    if (!raw) return null
+    const parsed = JSON.parse(raw)
+    const tx = typeof parsed?.tx === 'string' ? parsed.tx.trim() : ''
+    const orgId = typeof parsed?.orgId === 'string' ? parsed.orgId.trim() : ''
+    if (!tx || !orgId) return null
+    return { tx, orgId, surface: parsed?.surface === 'wizard' ? 'wizard' : 'settings' }
+  } catch {
+    return null
+  }
+}
+
+export function consumeHostedOAuthTx(storage, { sourceType, expectedOrgId } = {}) {
+  const key = oauthTxStorageKey(sourceType)
+  const cleanExpected = typeof expectedOrgId === 'string' ? expectedOrgId.trim() : ''
+  if (!storage || typeof storage.getItem !== 'function' || !key || !cleanExpected) {
+    return { ok: false, reason: 'missing' }
+  }
+  let raw = null
+  try {
+    raw = storage.getItem(key)
+  } catch {
+    raw = null
+  } finally {
+    try {
+      if (typeof storage.removeItem === 'function') storage.removeItem(key)
+    } catch { /* best-effort one-shot cleanup */ }
+  }
+  if (!raw) return { ok: false, reason: 'missing' }
+  try {
+    const parsed = JSON.parse(raw)
+    const tx = typeof parsed?.tx === 'string' ? parsed.tx.trim() : ''
+    const orgId = typeof parsed?.orgId === 'string' ? parsed.orgId.trim() : ''
+    if (!tx || !orgId) return { ok: false, reason: 'missing' }
+    if (orgId !== cleanExpected) {
+      return { ok: false, reason: 'org_mismatch', expectedOrgId: cleanExpected, actualOrgId: orgId }
+    }
+    return { ok: true, tx, orgId, surface: parsed?.surface === 'wizard' ? 'wizard' : 'settings' }
+  } catch {
+    return { ok: false, reason: 'missing' }
+  }
+}
+
 export function canConfirmConnectorConfig({ fields, values, preview, previewSignature }) {
   if (!areRequiredConfigFieldsSet(fields, values)) return false
   if (!preview || preview.nothing_saved !== true) return false
+  if (typeof preview.preview_ticket !== 'string' || !preview.preview_ticket.trim()) return false
   if (!previewSignature) return false
   return buildPreviewSignature(values) === previewSignature
 }
@@ -159,9 +229,26 @@ export function safeExternalRedirect(url) {
 export function safeConnectorApiPath(path) {
   if (typeof path !== 'string') return null
   const trimmed = path.trim()
-  if (!trimmed.startsWith('/v1/connectors/')) return null
-  if (trimmed.startsWith('//') || trimmed.includes('..') || trimmed.includes('\\')) return null
-  return trimmed
+  if (!trimmed || !trimmed.startsWith('/v1/connectors/')) return null
+  if (
+    trimmed.startsWith('//')
+    || trimmed.includes('..')
+    || trimmed.includes('\\')
+    || trimmed.includes('#')
+    || /[\r\n]/.test(trimmed)
+    || /(?:%2e|%2f|%5c|%00)/i.test(trimmed)
+  ) return null
+  try {
+    const parsed = new URL(trimmed, 'https://placeholder.local')
+    if (parsed.origin !== 'https://placeholder.local') return null
+    if (parsed.hash) return null
+    if (!parsed.pathname.startsWith('/v1/connectors/')) return null
+    const decoded = decodeURIComponent(parsed.pathname)
+    if (!decoded.startsWith('/v1/connectors/') || decoded.includes('..') || decoded.includes('\\')) return null
+    return `${parsed.pathname}${parsed.search}`
+  } catch {
+    return null
+  }
 }
 
 export function isUnsupportedCatalogFailure(failure) {

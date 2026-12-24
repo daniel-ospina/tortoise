@@ -5,7 +5,12 @@ import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute 
 import { MapView } from './MapView.jsx'
 import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
 import { HostedConnectorsPanel } from './HostedConnectorsPanel.jsx'
-import { parseHostedConnectorReturn, stripHostedConnectorHash, stripHostedConnectorParams } from './hostedConnectors.js'
+import {
+  parseHostedConnectorReturn,
+  peekHostedOAuthTx,
+  stripHostedConnectorHash,
+  stripHostedConnectorParams,
+} from './hostedConnectors.js'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
 // product.html's `labels` map is pinned by tests/test_website_static.py.
@@ -2007,10 +2012,42 @@ function claimIntentInFlight() {
   // dedicated slot means the dialog can never render another surface's remedy,
   // and the tab keeps its existing banner lifecycle untouched.
   const [keyModalCapNotice, setKeyModalCapNotice] = React.useState('')
+  // Hosted connector OAuth return context is captured BEFORE welcomeMode/wizardStep
+  // so reloading from either Settings or Wizard step 3 restores the initiating
+  // surface and organization, and strips the URL fragment immediately on mount.
+  const [hostedConnectorReturn, setHostedConnectorReturn] = React.useState(() => {
+    if (typeof window === 'undefined') return null
+    return parseHostedConnectorReturn(window.location.search, window.location.hash)
+  })
+  const [hostedOAuthReturnCtx] = React.useState(() => {
+    if (typeof window === 'undefined' || !hostedConnectorReturn?.sourceType) return null
+    try {
+      return peekHostedOAuthTx(window.sessionStorage, hostedConnectorReturn.sourceType)
+    } catch {
+      return null
+    }
+  })
+  const clearHostedConnectorReturn = React.useCallback(() => {
+    setHostedConnectorReturn(null)
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const cleaned = stripHostedConnectorParams(window.location.search)
+      const cleanedHash = stripHostedConnectorHash(window.location.hash)
+      window.history.replaceState({}, '', `${window.location.pathname}${cleaned}${cleanedHash}`)
+    }
+  }, [])
+  React.useEffect(() => {
+    if (!hostedConnectorReturn || typeof window === 'undefined' || !window.history?.replaceState) return
+    const cleaned = stripHostedConnectorParams(window.location.search)
+    const cleanedHash = stripHostedConnectorHash(window.location.hash)
+    if (cleaned !== window.location.search || cleanedHash !== window.location.hash) {
+      window.history.replaceState({}, '', `${window.location.pathname}${cleaned}${cleanedHash}`)
+    }
+  }, [hostedConnectorReturn])
   // #1287: welcome-as-dashboard-subpage — first-time users land on
   // /welcome (key reveal + MCP/SDK chooser); returning users get home.
   const [welcomeMode, setWelcomeMode] = React.useState(
-    () => window.location.pathname === '/welcome'
+    () => hostedOAuthReturnCtx?.surface === 'wizard'
+      || window.location.pathname === '/welcome'
       || window.location.pathname === '/welcome/'
       || window.location.hash === SETUP_HASH
   )
@@ -2058,7 +2095,9 @@ function claimIntentInFlight() {
   // integrations → skills → seed → done). For first-timers it follows the
   // key reveal; for returning empty-graph users it re-opens at step 0
   // (harness); step-0 Back returns to the orientation card.
-  const [wizardStep, setWizardStepRaw] = React.useState(0)
+  const [wizardStep, setWizardStepRaw] = React.useState(
+    () => (hostedOAuthReturnCtx?.surface === 'wizard' ? 3 : 0),
+  )
   const [wizardDecideOption, setWizardDecideOption] = React.useState('product')
   const setWizardStep = React.useCallback((n) => { setWizardStepRaw(n); setWizardCopied((c) => (c === 'harness' ? '' : c)); setCopiedStep('') }, [])
   // #14907: NO harness is pre-selected. This used to start as 'claude' (and
@@ -3080,20 +3119,8 @@ function claimIntentInFlight() {
   }
 
   const [initialMapRoute] = React.useState(() => resolveInitialMapRoute(initialHash))
-  const [hostedConnectorReturn, setHostedConnectorReturn] = React.useState(() => {
-    if (typeof window === 'undefined') return null
-    return parseHostedConnectorReturn(window.location.search, window.location.hash)
-  })
-  const clearHostedConnectorReturn = React.useCallback(() => {
-    setHostedConnectorReturn(null)
-    if (typeof window !== 'undefined' && window.history?.replaceState) {
-      const cleaned = stripHostedConnectorParams(window.location.search)
-      const cleanedHash = stripHostedConnectorHash(window.location.hash)
-      window.history.replaceState({}, '', `${window.location.pathname}${cleaned}${cleanedHash}`)
-    }
-  }, [])
   const initialTab = (() => {
-    if (typeof window !== 'undefined' && parseHostedConnectorReturn(window.location.search, window.location.hash)) {
+    if (hostedConnectorReturn && hostedOAuthReturnCtx?.surface !== 'wizard') {
       return 'settings'
     }
     const h = initialHash
@@ -6133,6 +6160,8 @@ function claimIntentInFlight() {
         if (mapOrg && !mapTeam) {
           throw new Error('This account doesn’t have access to that organization’s map.')
         }
+        const oauthOrg = hostedOAuthReturnCtx?.orgId
+        const oauthTeam = oauthOrg && teamsList.find((t) => t.org_id === oauthOrg && !t.suspended_at)
 
         // #2323 (Option B): a first-timer (valid session, NO teams) is NOT
         // provisioned at mount — a display-name phantom org would exist
@@ -6177,7 +6206,7 @@ function claimIntentInFlight() {
         // the appeal card there (round-2 reviewer F1) — the teams-fetch catch
         // above is that mechanism; no probe belt is needed.
         if (!orgIdRef.current && teamsList.length) {
-          const firstHealthy = mapTeam || teamsList.find((t) => !t.suspended_at) || teamsList[0]
+          const firstHealthy = mapTeam || oauthTeam || teamsList.find((t) => !t.suspended_at) || teamsList[0]
           if (firstHealthy) {
             setCurrentOrgId(firstHealthy.org_id)
             orgIdRef.current = firstHealthy.org_id
@@ -12105,6 +12134,7 @@ function claimIntentInFlight() {
                           api={api}
                           orgId={currentOrgId || team?.org_id || team?.id}
                           graphs={graphs}
+                          surface="wizard"
                           initialOpenSource={hostedConnectorReturn?.sourceType || null}
                           initialReturnStatus={hostedConnectorReturn?.status || null}
                           initialReturnReason={hostedConnectorReturn?.reason || null}
@@ -13446,6 +13476,7 @@ function claimIntentInFlight() {
             hostedConnectors={isOwnerAdmin ? {
               api,
               orgId: permissionsOrgId,
+              surface: 'settings',
               initialOpenSource: hostedConnectorReturn?.sourceType || null,
               initialReturnStatus: hostedConnectorReturn?.status || null,
               initialReturnReason: hostedConnectorReturn?.reason || null,

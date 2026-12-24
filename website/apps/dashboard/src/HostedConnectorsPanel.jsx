@@ -1,4 +1,4 @@
-import React, { useEffect, useEffectEvent, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   applyBackgroundInert,
   containTabFocus,
@@ -12,6 +12,7 @@ import {
   canConfirmConnectorConfig,
   connectorStatusLabel,
   connectorTileStatus,
+  consumeHostedOAuthTx,
   formatConnectorMetricValue,
   humanizeSlug,
   initialMethodId,
@@ -19,6 +20,7 @@ import {
   isUnsupportedCatalogFailure,
   safeConnectorApiPath,
   safeExternalRedirect,
+  saveHostedOAuthTx,
 } from './hostedConnectors.js'
 
 function withOrgQuery(path, orgId) {
@@ -42,8 +44,49 @@ function defaultValuesFromFields(fields) {
   return out
 }
 
+function fieldResetValue(field) {
+  if (field && Object.prototype.hasOwnProperty.call(field, 'default')) {
+    return field.default
+  }
+  return field?.type === 'checkbox' ? false : ''
+}
+
+function collectDependentFields(fields, rootName) {
+  const list = Array.isArray(fields) ? fields : []
+  const dependents = []
+  const visited = new Set([rootName])
+  const queue = [rootName]
+  while (queue.length > 0) {
+    const parent = queue.shift()
+    for (const f of list) {
+      if (!f?.name || visited.has(f.name)) continue
+      if (f.depends_on === parent) {
+        visited.add(f.name)
+        dependents.push(f)
+        queue.push(f.name)
+      }
+    }
+  }
+  return dependents
+}
+
 function previewRowValue(row) {
   return formatConnectorMetricValue(row)
+}
+
+function defaultNavigate(url) {
+  if (typeof window !== 'undefined' && window.location) {
+    window.location.assign(url)
+  }
+}
+
+function getSessionStorage() {
+  if (typeof window === 'undefined') return null
+  try {
+    return window.sessionStorage || null
+  } catch {
+    return null
+  }
 }
 
 function ConnectorModal({
@@ -51,17 +94,28 @@ function ConnectorModal({
   api,
   orgId,
   graphs,
+  surface,
+  navigateTo,
   initialReturnStatus,
   initialReturnReason,
   initialOAuthPayload,
   onClose,
   onChanged,
 }) {
-  const methods = Array.isArray(connector?.connection_methods) ? connector.connection_methods : []
+  const methods = useMemo(
+    () => (Array.isArray(connector?.connection_methods) ? connector.connection_methods : []),
+    [connector?.connection_methods],
+  )
   const setup = connector?.setup && typeof connector.setup === 'object' ? connector.setup : null
+  const setupFields = useMemo(
+    () => (Array.isArray(setup?.fields) ? setup.fields : []),
+    [setup?.fields],
+  )
+  const discoverUrl = setup?.discover_url || ''
   const [view, setView] = useState(
     connector?.connected ? (connector?.configured ? 'manage' : 'configure') : 'choose',
   )
+  const [justConnected, setJustConnected] = useState(false)
   const [selectedMethodId, setSelectedMethodId] = useState(() => initialMethodId(connector))
   const [regionValues, setRegionValues] = useState(() => {
     const init = {}
@@ -87,7 +141,7 @@ function ConnectorModal({
   const [setupData, setSetupData] = useState(null)
   const [dependentOptions, setDependentOptions] = useState({})
   const [configValues, setConfigValues] = useState(() => ({
-    ...defaultValuesFromFields(setup?.fields),
+    ...defaultValuesFromFields(setupFields),
     ...(connector?.config_summary && typeof connector.config_summary === 'object'
       ? Object.fromEntries(
         Object.entries(connector.config_summary).filter(([, v]) => v !== null && v !== undefined),
@@ -102,17 +156,58 @@ function ConnectorModal({
   const dialogRef = useRef(null)
   const closeRef = useRef(null)
   const inertReleaseRef = useRef(null)
+  const mountedRef = useRef(true)
+  const busyRef = useRef(busy)
+  const onCloseRef = useRef(onClose)
+  const apiRef = useRef(api)
+  const onChangedRef = useRef(onChanged)
+  const methodsRef = useRef(methods)
+  const setupFieldsRef = useRef(setupFields)
+  const configValuesRef = useRef(configValues)
   const lastParentValRef = useRef({})
+  const depReqIdRef = useRef({})
+  const oauthCompletedRef = useRef(false)
 
   const selectedMethod = methods.find((m) => m.id === selectedMethodId) || methods[0] || null
+  const isConnected = Boolean(connector?.connected || justConnected)
 
-  const closeModal = useEffectEvent(() => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  useEffect(() => { busyRef.current = busy }, [busy])
+  useEffect(() => { onCloseRef.current = onClose }, [onClose])
+  useEffect(() => { apiRef.current = api }, [api])
+  useEffect(() => { onChangedRef.current = onChanged }, [onChanged])
+  useEffect(() => { methodsRef.current = methods }, [methods])
+  useEffect(() => { setupFieldsRef.current = setupFields }, [setupFields])
+  useEffect(() => { configValuesRef.current = configValues }, [configValues])
+
+  const clearPreview = useCallback(() => {
+    setPreview(null)
+    setPreviewSig('')
+  }, [])
+
+  const resetSetupState = useCallback(() => {
+    setSetupData(null)
+    setDependentOptions({})
+    lastParentValRef.current = {}
+    const nextReqIds = {}
+    for (const [k, v] of Object.entries(depReqIdRef.current)) {
+      nextReqIds[k] = (v || 0) + 1
+    }
+    depReqIdRef.current = nextReqIds
+    setPreview(null)
+    setPreviewSig('')
+  }, [])
+
+  const closeModal = useCallback(() => {
     if (inertReleaseRef.current) {
       inertReleaseRef.current()
       inertReleaseRef.current = null
     }
-    onClose()
-  })
+    onCloseRef.current?.()
+  }, [])
 
   useEffect(() => {
     const el = dialogRef.current
@@ -122,7 +217,7 @@ function ConnectorModal({
       inertReleaseRef.current = release
     }
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') closeModal()
+      if (e.key === 'Escape' && !busyRef.current) closeModal()
     }
     document.addEventListener('keydown', onKeyDown)
     if (closeRef.current && typeof closeRef.current.focus === 'function') {
@@ -135,20 +230,22 @@ function ConnectorModal({
       inertReleaseRef.current = null
       if (release) release()
     }
-  }, [])
+  }, [closeModal])
 
-  const loadSetupMetadata = useEffectEvent(async () => {
-    const safeUrl = safeConnectorApiPath(setup?.discover_url)
-    if (!safeUrl) return
+  const loadSetupMetadata = useCallback(async () => {
+    const safeUrl = safeConnectorApiPath(discoverUrl)
+    if (!safeUrl || !apiRef.current) return
     setBusy(true)
     setError('')
     try {
-      const data = await api(withOrgQuery(safeUrl, orgId), { useSession: true })
+      const data = await apiRef.current(withOrgQuery(safeUrl, orgId), { useSession: true })
+      if (!mountedRef.current) return
       setSetupData(data)
       if (data && typeof data === 'object') {
+        const fields = setupFieldsRef.current
         setConfigValues((prev) => {
           const next = { ...prev }
-          for (const f of Array.isArray(setup.fields) ? setup.fields : []) {
+          for (const f of fields) {
             if (!f?.name || !f.prefill_from) continue
             const candidate = data[f.prefill_from]
             if (candidate !== undefined && candidate !== null && (next[f.name] === '' || next[f.name] === undefined)) {
@@ -165,54 +262,117 @@ function ConnectorModal({
         })
       }
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err?.message || 'Could not load connector options.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
-  })
+  }, [discoverUrl, orgId])
 
   useEffect(() => {
-    if (view === 'configure' && connector?.connected && setup?.discover_url && !setupData) {
+    if (view === 'configure' && isConnected && discoverUrl && !setupData) {
       loadSetupMetadata()
     }
-  }, [view, connector?.connected, setup?.discover_url, setupData])
+  }, [view, isConnected, discoverUrl, setupData, loadSetupMetadata])
 
-  const loadDependentOptions = useEffectEvent(async (field, parentVal) => {
-    if (!field?.options_url_template || !parentVal) return
+  const loadDependentOptions = useCallback(async (field, parentVal, groupKey, reqId) => {
+    if (!field?.options_url_template || !parentVal || !apiRef.current) return
     const url = safeConnectorApiPath(
       field.options_url_template.replace('{value}', encodeURIComponent(String(parentVal))),
     )
     if (!url) return
     try {
-      const data = await api(withOrgQuery(url, orgId), { useSession: true })
+      const data = await apiRef.current(withOrgQuery(url, orgId), { useSession: true })
+      if (!mountedRef.current || depReqIdRef.current[groupKey] !== reqId) return
       const key = field.options_response_key
       const list = key && Array.isArray(data?.[key]) ? data[key] : (Array.isArray(data) ? data : [])
-      setDependentOptions((prev) => ({ ...prev, [field.options_group || field.name]: list }))
+      setDependentOptions((prev) => ({ ...prev, [groupKey]: list }))
+      const validValues = new Set(list.map((item) => (typeof item === 'string' ? item : String(item.id))))
+      const groupFieldNames = setupFieldsRef.current
+        .filter((f) => f && (f.options_group || f.name) === groupKey)
+        .map((f) => f.name)
+      const currentVals = configValuesRef.current || {}
+      const toClear = groupFieldNames.filter((fname) => {
+        const cur = currentVals[fname]
+        return cur !== '' && cur !== null && cur !== undefined && !validValues.has(String(cur))
+      })
+      if (toClear.length > 0) {
+        setConfigValues((prev) => {
+          const next = { ...prev }
+          for (const fname of toClear) next[fname] = ''
+          return next
+        })
+        clearPreview()
+      }
     } catch (err) {
+      if (!mountedRef.current || depReqIdRef.current[groupKey] !== reqId) return
       setError(err?.message || 'Could not load options for the selected item.')
     }
-  })
+  }, [orgId, clearPreview])
 
   useEffect(() => {
-    if (view !== 'configure' || !setup?.fields) return
-    for (const field of setup.fields) {
-      if (field?.depends_on && field?.options_url_template) {
-        const parentVal = configValues[field.depends_on]
-        const prevVal = lastParentValRef.current[field.name]
-        if (parentVal && parentVal !== prevVal) {
-          lastParentValRef.current[field.name] = parentVal
-          loadDependentOptions(field, parentVal)
-        } else if (!parentVal && prevVal) {
-          lastParentValRef.current[field.name] = ''
-          setDependentOptions((prev) => ({ ...prev, [field.options_group || field.name]: [] }))
+    if (view !== 'configure' || !setupFields.length) return
+    const seenGroups = new Set()
+    for (const field of setupFields) {
+      if (!field?.depends_on || !field?.options_url_template) continue
+      const groupKey = field.options_group || field.name
+      if (seenGroups.has(groupKey)) continue
+      seenGroups.add(groupKey)
+      const rawParent = configValues[field.depends_on]
+      const parentVal = rawParent === null || rawParent === undefined ? '' : String(rawParent)
+      const prevVal = lastParentValRef.current[groupKey] ?? ''
+      if (parentVal !== prevVal) {
+        lastParentValRef.current[groupKey] = parentVal
+        const reqId = (depReqIdRef.current[groupKey] || 0) + 1
+        depReqIdRef.current[groupKey] = reqId
+        setDependentOptions((prev) => ({ ...prev, [groupKey]: [] }))
+        if (parentVal) {
+          loadDependentOptions(field, parentVal, groupKey, reqId)
         }
       }
     }
-  }, [view, setup?.fields, configValues])
+  }, [view, setupFields, configValues, loadDependentOptions])
+
+  const updateConfigField = useCallback((fieldName, nextVal, extraPatch = {}) => {
+    clearPreview()
+    const dependents = collectDependentFields(setupFieldsRef.current, fieldName)
+    const depGroups = new Set()
+    for (const dep of dependents) {
+      if (dep.options_url_template) depGroups.add(dep.options_group || dep.name)
+    }
+    if (depGroups.size > 0) {
+      for (const groupKey of depGroups) {
+        depReqIdRef.current[groupKey] = (depReqIdRef.current[groupKey] || 0) + 1
+        delete lastParentValRef.current[groupKey]
+      }
+      setDependentOptions((prev) => {
+        const next = { ...prev }
+        for (const groupKey of depGroups) next[groupKey] = []
+        return next
+      })
+    }
+    setConfigValues((prev) => {
+      const next = { ...prev, ...extraPatch, [fieldName]: nextVal }
+      for (const dep of dependents) {
+        next[dep.name] = fieldResetValue(dep)
+      }
+      return next
+    })
+  }, [clearPreview])
+
+  const enterChooseView = useCallback(() => {
+    resetSetupState()
+    setError('')
+    setView('choose')
+  }, [resetSetupState])
 
   async function handleOAuthStart(method) {
     const safeStart = safeConnectorApiPath(method?.start_url)
-    if (busy || !safeStart) return
+    if (busy || !safeStart || method?.available === false) return
+    if (!orgId) {
+      setError('Organization context is not ready yet. Please try again.')
+      return
+    }
     setBusy(true)
     setError('')
     try {
@@ -220,7 +380,7 @@ function ConnectorModal({
       if (method.region_field?.name) {
         payload[method.region_field.name] = regionValues[method.id] || method.region_field.default
       }
-      const res = await api(withOrgQuery(safeStart, orgId), {
+      const res = await apiRef.current(withOrgQuery(safeStart, orgId), {
         method: 'POST',
         useSession: true,
         body: JSON.stringify(payload),
@@ -229,11 +389,22 @@ function ConnectorModal({
       if (!target) {
         throw new Error('Server did not return a valid HTTPS authorization URL.')
       }
-      if (res?.oauth_tx && typeof window !== 'undefined' && window.sessionStorage) {
-        window.sessionStorage.setItem(`hosted_oauth_tx:${connector.source_type}`, String(res.oauth_tx))
+      if (!res?.oauth_tx) {
+        throw new Error('Server did not return a browser sign-in session token.')
       }
-      window.location.assign(target)
+      const saved = saveHostedOAuthTx(getSessionStorage(), {
+        sourceType: connector.source_type,
+        tx: res.oauth_tx,
+        orgId,
+        surface,
+      })
+      if (!saved) {
+        throw new Error('Could not save the sign-in session in this browser tab.')
+      }
+      const go = navigateTo || defaultNavigate
+      go(target)
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err?.message || 'Could not start authorization.')
       setBusy(false)
     }
@@ -242,7 +413,7 @@ function ConnectorModal({
   async function handleFormConnect(method, e) {
     e.preventDefault()
     const safeSubmit = safeConnectorApiPath(method?.submit_url)
-    if (busy || !safeSubmit) return
+    if (busy || !safeSubmit || method?.available === false) return
     setBusy(true)
     setError('')
     setNotice('')
@@ -251,22 +422,29 @@ function ConnectorModal({
       for (const f of Array.isArray(method.fields) ? method.fields : []) {
         payload[f.name] = String(formValues[f.name] || '').trim()
       }
-      await api(withOrgQuery(safeSubmit, orgId), {
+      await apiRef.current(withOrgQuery(safeSubmit, orgId), {
         method: 'POST',
         useSession: true,
         body: JSON.stringify(payload),
       })
+      if (!mountedRef.current) return
       setFormValues({})
-      setSetupData(null)
-      setPreview(null)
-      setPreviewSig('')
-      setNotice('Connected. Review your settings and preview before saving.')
-      await onChanged?.()
+      setJustConnected(true)
+      resetSetupState()
       setView('configure')
+      try {
+        await onChangedRef.current?.()
+        if (!mountedRef.current) return
+        setNotice('Connected. Review your settings and preview before saving.')
+      } catch {
+        if (!mountedRef.current) return
+        setNotice('Connected. Could not refresh the connector list yet — you can continue configuring below.')
+      }
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err?.message || 'Connection failed. Check your URL and read-only permissions.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -276,93 +454,114 @@ function ConnectorModal({
     setBusy(true)
     setError('')
     try {
-      const res = await api(withOrgQuery(safePreview, orgId), {
+      const res = await apiRef.current(withOrgQuery(safePreview, orgId), {
         method: 'POST',
         useSession: true,
         body: JSON.stringify(configValues),
       })
+      if (!mountedRef.current) return
       setPreview(res)
       setPreviewSig(buildPreviewSignature(configValues))
     } catch (err) {
-      setPreview(null)
-      setPreviewSig('')
+      if (!mountedRef.current) return
+      clearPreview()
       setError(err?.message || 'Preview failed.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
-  const oauthCompletedRef = useRef(false)
-  const completePendingOAuth = useEffectEvent(async (payload) => {
-    const oauthMethod = methods.find((m) => m?.kind === 'oauth' && m?.complete_url)
+  const completePendingOAuth = useCallback(async (payload) => {
+    const oauthMethod = methodsRef.current.find((m) => m?.kind === 'oauth' && m?.complete_url)
     const safeComplete = safeConnectorApiPath(oauthMethod?.complete_url)
     if (!safeComplete) {
       setError('This connector does not support browser-bound OAuth completion.')
       return
     }
-    const txKey = `hosted_oauth_tx:${connector.source_type}`
-    let oauthTx = ''
-    try {
-      oauthTx = (typeof window !== 'undefined' && window.sessionStorage?.getItem(txKey)) || ''
-      if (typeof window !== 'undefined' && window.sessionStorage) window.sessionStorage.removeItem(txKey)
-    } catch {
-      oauthTx = ''
-    }
-    if (!oauthTx) {
-      setError('Sign-in session did not match this browser tab. Please start the connection again.')
+    const consumed = consumeHostedOAuthTx(getSessionStorage(), {
+      sourceType: connector.source_type,
+      expectedOrgId: orgId,
+    })
+    if (!consumed.ok) {
+      setError(
+        consumed.reason === 'org_mismatch'
+          ? 'This sign-in started in a different organization. Switch back or start the connection again.'
+          : 'Sign-in session did not match this browser tab. Please start the connection again.',
+      )
       return
     }
     setBusy(true)
     setError('')
     try {
-      await api(withOrgQuery(safeComplete, orgId), {
+      await apiRef.current(withOrgQuery(safeComplete, orgId), {
         method: 'POST',
         useSession: true,
-        body: JSON.stringify({ code: payload.code, state: payload.state, oauth_tx: oauthTx }),
+        body: JSON.stringify({ code: payload.code, state: payload.state, oauth_tx: consumed.tx }),
       })
-      setSetupData(null)
-      setPreview(null)
-      setPreviewSig('')
-      setNotice('Connected. Review your settings and preview before saving.')
-      await onChanged?.()
+      if (!mountedRef.current) return
+      setJustConnected(true)
+      resetSetupState()
       setView('configure')
+      try {
+        await onChangedRef.current?.()
+        if (!mountedRef.current) return
+        setNotice('Connected. Review your settings and preview before saving.')
+      } catch {
+        if (!mountedRef.current) return
+        setNotice('Connected. Could not refresh the connector list yet — you can continue configuring below.')
+      }
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err?.message || 'Could not complete authorization. Please try again.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
-  })
+  }, [connector.source_type, orgId, resetSetupState])
 
   useEffect(() => {
-    if (initialOAuthPayload && !oauthCompletedRef.current) {
+    if (initialOAuthPayload && orgId && !oauthCompletedRef.current) {
       oauthCompletedRef.current = true
       completePendingOAuth(initialOAuthPayload)
     }
-  }, [initialOAuthPayload])
+  }, [initialOAuthPayload, orgId, completePendingOAuth])
+
+  const previewReady = areRequiredConfigFieldsSet(setupFields, configValues)
+  const confirmReady = canConfirmConnectorConfig({
+    fields: setupFields,
+    values: configValues,
+    preview,
+    previewSignature: previewSig,
+  })
 
   async function handleConfirm() {
     const safeConfirm = safeConnectorApiPath(setup?.confirm_url)
-    if (!safeConfirm || busy) return
+    if (!safeConfirm || busy || !confirmReady || !preview?.preview_ticket) return
     setBusy(true)
     setError('')
     setNotice('')
     try {
       const payload = {
         ...configValues,
-        ...(preview?.preview_ticket ? { preview_ticket: preview.preview_ticket } : {}),
+        preview_ticket: preview.preview_ticket,
       }
-      const res = await api(withOrgQuery(safeConfirm, orgId), {
+      const res = await apiRef.current(withOrgQuery(safeConfirm, orgId), {
         method: 'POST',
         useSession: true,
         body: JSON.stringify(payload),
       })
+      if (!mountedRef.current) return
       setNotice(`Saved and synced (${res?.readings_projected ?? 0} readings).`)
-      await onChanged?.()
-      setView('manage')
+      try {
+        await onChangedRef.current?.()
+      } catch {
+        // Keep saved/synced confirmation intact when catalog refresh lags.
+      }
+      if (mountedRef.current) setView('manage')
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err?.message || 'Could not save and sync.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -373,17 +572,23 @@ function ConnectorModal({
     setError('')
     setNotice('')
     try {
-      const res = await api(withOrgQuery(safeSync, orgId), {
+      const res = await apiRef.current(withOrgQuery(safeSync, orgId), {
         method: 'POST',
         useSession: true,
         body: JSON.stringify({}),
       })
+      if (!mountedRef.current) return
       setNotice(`Synced (${res?.readings_projected ?? 0} readings).`)
-      await onChanged?.()
+      try {
+        await onChangedRef.current?.()
+      } catch {
+        // Sync already succeeded; keep the success notice visible.
+      }
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err?.message || 'Sync failed.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
@@ -394,31 +599,27 @@ function ConnectorModal({
     setError('')
     setNotice('')
     try {
-      await api(withOrgQuery(safeDisconnect, orgId), {
+      await apiRef.current(withOrgQuery(safeDisconnect, orgId), {
         method: 'DELETE',
         useSession: true,
       })
-      await onChanged?.()
+      try {
+        await onChangedRef.current?.()
+      } catch {
+        // Disconnect already succeeded server-side.
+      }
       closeModal()
     } catch (err) {
+      if (!mountedRef.current) return
       setError(err?.message || 'Could not disconnect.')
     } finally {
-      setBusy(false)
+      if (mountedRef.current) setBusy(false)
     }
   }
 
-  const configFields = Array.isArray(setup?.fields) ? setup.fields : []
-  const previewReady = areRequiredConfigFieldsSet(configFields, configValues)
-  const confirmReady = canConfirmConnectorConfig({
-    fields: configFields,
-    values: configValues,
-    preview,
-    previewSignature: previewSig,
-  })
-
   function renderConfigField(field) {
     const val = configValues[field.name] ?? ''
-    const update = (nextVal) => setConfigValues((prev) => ({ ...prev, [field.name]: nextVal }))
+    const update = (nextVal, extraPatch) => updateConfigField(field.name, nextVal, extraPatch)
 
     if (field.type === 'radio') {
       return (
@@ -467,11 +668,10 @@ function ConnectorModal({
             onChange={(e) => {
               const next = e.target.value
               const match = options.find((o) => o.value === next)
-              setConfigValues((prev) => ({
-                ...prev,
-                [field.name]: next,
-                ...(match?.timezone && !prev.timezone_name ? { timezone_name: match.timezone } : {}),
-              }))
+              const extraPatch = match?.timezone && !configValues.timezone_name
+                ? { timezone_name: match.timezone }
+                : {}
+              update(next, extraPatch)
             }}
             style={{ width: '100%' }}
           >
@@ -500,7 +700,7 @@ function ConnectorModal({
           type={field.type === 'number' ? 'number' : 'text'}
           value={String(val)}
           placeholder={field.placeholder || ''}
-          onChange={(e) => update(field.type === 'number' ? Number(e.target.value) : e.target.value)}
+          onChange={(e) => update(field.type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)}
           style={{ width: '100%' }}
         />
       </label>
@@ -511,7 +711,7 @@ function ConnectorModal({
     <div
       className="integration-source-modal-backdrop"
       role="presentation"
-      onClick={(e) => { if (e.target === e.currentTarget) closeModal() }}
+      onClick={(e) => { if (e.target === e.currentTarget && !busy) closeModal() }}
     >
       <div
         ref={dialogRef}
@@ -528,7 +728,7 @@ function ConnectorModal({
       >
         <div className="integration-source-modal-head">
           <h3 id={`hosted-connector-title-${connector.source_type}`}>{connector.name}</h3>
-          <button ref={closeRef} type="button" className="ghost small" onClick={() => closeModal()} aria-label="Close">Close</button>
+          <button ref={closeRef} type="button" className="ghost small" onClick={closeModal} aria-label="Close">Close</button>
         </div>
 
         <div style={{ padding: '1rem' }}>
@@ -596,34 +796,38 @@ function ConnectorModal({
               )}
 
               {selectedMethod?.kind === 'form' && (
-                <form onSubmit={(e) => handleFormConnect(selectedMethod, e)}>
-                  {Array.isArray(selectedMethod.instructions) && selectedMethod.instructions.length > 0 && (
-                    <ol className="small dim" style={{ paddingLeft: '1.25rem', marginTop: 0, marginBottom: '0.75rem', lineHeight: 1.5 }}>
-                      {selectedMethod.instructions.map((step, idx) => <li key={idx}>{step}</li>)}
-                    </ol>
-                  )}
-                  {(selectedMethod.fields || []).map((f) => (
-                    <label key={f.name} style={{ display: 'block', marginBottom: '0.75rem' }}>
-                      <span className="small" style={{ display: 'block', marginBottom: 4, fontWeight: 600 }}>{f.label}</span>
-                      <input
-                        type={f.type || 'text'}
-                        required={Boolean(f.required)}
-                        placeholder={f.placeholder || ''}
-                        autoComplete="off"
-                        value={formValues[f.name] || ''}
-                        onChange={(e) => setFormValues((prev) => ({ ...prev, [f.name]: e.target.value }))}
-                        style={{ width: '100%' }}
-                      />
-                    </label>
-                  ))}
-                  <button
-                    type="submit"
-                    className="btn-primary"
-                    disabled={busy || !isMethodFormComplete(selectedMethod, formValues)}
-                  >
-                    {busy ? 'Verifying…' : 'Verify & connect'}
-                  </button>
-                </form>
+                selectedMethod.available === false ? (
+                  <p className="dim small">{selectedMethod.unavailable_reason || 'This option is not available yet.'}</p>
+                ) : (
+                  <form onSubmit={(e) => handleFormConnect(selectedMethod, e)}>
+                    {Array.isArray(selectedMethod.instructions) && selectedMethod.instructions.length > 0 && (
+                      <ol className="small dim" style={{ paddingLeft: '1.25rem', marginTop: 0, marginBottom: '0.75rem', lineHeight: 1.5 }}>
+                        {selectedMethod.instructions.map((step, idx) => <li key={idx}>{step}</li>)}
+                      </ol>
+                    )}
+                    {(selectedMethod.fields || []).map((f) => (
+                      <label key={f.name} style={{ display: 'block', marginBottom: '0.75rem' }}>
+                        <span className="small" style={{ display: 'block', marginBottom: 4, fontWeight: 600 }}>{f.label}</span>
+                        <input
+                          type={f.type || 'text'}
+                          required={Boolean(f.required)}
+                          placeholder={f.placeholder || ''}
+                          autoComplete="off"
+                          value={formValues[f.name] || ''}
+                          onChange={(e) => setFormValues((prev) => ({ ...prev, [f.name]: e.target.value }))}
+                          style={{ width: '100%' }}
+                        />
+                      </label>
+                    ))}
+                    <button
+                      type="submit"
+                      className="btn-primary"
+                      disabled={busy || !isMethodFormComplete(selectedMethod, formValues)}
+                    >
+                      {busy ? 'Verifying…' : 'Verify & connect'}
+                    </button>
+                  </form>
+                )
               )}
             </div>
           )}
@@ -635,7 +839,7 @@ function ConnectorModal({
                   <span className="small" style={{ display: 'block', marginBottom: 4, fontWeight: 600 }}>Target graph</span>
                   <select
                     value={configValues.graph_id || ''}
-                    onChange={(e) => setConfigValues((prev) => ({ ...prev, graph_id: e.target.value }))}
+                    onChange={(e) => updateConfigField('graph_id', e.target.value)}
                     style={{ width: '100%' }}
                   >
                     {graphs.map((g) => <option key={g.id} value={g.id}>{g.name || g.id}</option>)}
@@ -643,7 +847,7 @@ function ConnectorModal({
                 </label>
               )}
 
-              {setup?.fields?.map(renderConfigField)}
+              {setupFields.map(renderConfigField)}
 
               {Array.isArray(setupData?.warnings) && setupData.warnings.length > 0 && (
                 <ul className="small dim" style={{ paddingLeft: '1.25rem' }}>
@@ -668,7 +872,7 @@ function ConnectorModal({
                 >
                   Confirm & sync
                 </button>
-                <button type="button" className="ghost small" onClick={() => setView('choose')}>
+                <button type="button" className="ghost small" onClick={enterChooseView}>
                   Change connection method
                 </button>
               </div>
@@ -741,7 +945,7 @@ function ConnectorModal({
                 <button type="button" className="ghost" disabled={busy} onClick={() => setView('configure')}>
                   Reconfigure
                 </button>
-                <button type="button" className="ghost" disabled={busy} onClick={() => setView('choose')}>
+                <button type="button" className="ghost" disabled={busy} onClick={enterChooseView}>
                   Reconnect
                 </button>
                 <button type="button" className="ghost" disabled={busy} onClick={handleDisconnect}>
@@ -760,6 +964,8 @@ export function HostedConnectorsPanel({
   api,
   orgId,
   graphs = [],
+  surface = 'settings',
+  navigateTo = null,
   initialOpenSource = null,
   initialReturnStatus = null,
   initialReturnReason = null,
@@ -773,22 +979,42 @@ export function HostedConnectorsPanel({
     initialOpenSource ? { status: initialReturnStatus, reason: initialReturnReason, oauthPayload: initialOAuthPayload } : null,
   )
   const lastTriggerRef = useRef(null)
+  const panelRef = useRef(null)
+  const mountedRef = useRef(true)
+  const apiRef = useRef(api)
+  const catalogReqIdRef = useRef(0)
 
-  const loadCatalog = useEffectEvent(async () => {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  useEffect(() => {
+    apiRef.current = api
+  }, [api])
+
+  const loadCatalog = useCallback(async ({ throwOnError = false, preserveOnError = false } = {}) => {
+    if (!apiRef.current) return
+    const reqId = ++catalogReqIdRef.current
     try {
-      const data = await api(withOrgQuery(CONNECTOR_CATALOG_PATH, orgId), { useSession: true })
+      const data = await apiRef.current(withOrgQuery(CONNECTOR_CATALOG_PATH, orgId), { useSession: true })
+      if (!mountedRef.current || reqId !== catalogReqIdRef.current) return
       setFailure(null)
       setConnectors(Array.isArray(data?.connectors) ? data.connectors : [])
     } catch (err) {
-      setFailure(err)
-      setConnectors(null)
+      if (!mountedRef.current || reqId !== catalogReqIdRef.current) return
+      if (!preserveOnError) {
+        setFailure(err)
+        setConnectors(null)
+      }
+      if (throwOnError) throw err
     }
-  })
+  }, [orgId])
 
+  const hasApi = Boolean(api)
   useEffect(() => {
-    if (!api) return
+    if (!hasApi) return
     loadCatalog()
-  }, [api, orgId])
+  }, [hasApi, loadCatalog])
 
   useEffect(() => {
     if (initialOpenSource) {
@@ -797,11 +1023,35 @@ export function HostedConnectorsPanel({
     }
   }, [initialOpenSource, initialReturnStatus, initialReturnReason, initialOAuthPayload])
 
+  const handleCloseModal = useCallback(() => {
+    const closingSource = openSource
+    setOpenSource(null)
+    setReturnInfo(null)
+    onClearReturn?.()
+    requestAnimationFrame(() => {
+      if (lastTriggerRef.current && lastTriggerRef.current.isConnected) {
+        restoreFocus(lastTriggerRef)
+      } else {
+        const buttons = Array.from(panelRef.current?.querySelectorAll('[data-hosted-connector-key]') || [])
+        const tile = closingSource
+          ? buttons.find((el) => el.getAttribute('data-hosted-connector-key') === closingSource)
+          : null
+        const target = tile || panelRef.current?.querySelector('button')
+        if (target && typeof target.focus === 'function') target.focus()
+      }
+    })
+  }, [openSource, onClearReturn])
+
+  const handleModalChanged = useCallback(
+    () => loadCatalog({ throwOnError: true, preserveOnError: true }),
+    [loadCatalog],
+  )
+
   if (!connectors && !failure) return null
   if (isUnsupportedCatalogFailure(failure)) return null
   if (failure) {
     return (
-      <div style={{ marginTop: '1rem' }}>
+      <div ref={panelRef} style={{ marginTop: '1rem' }}>
         <p role="alert" className="error small">
           Couldn’t load connected analytics sources.{' '}
           <button type="button" className="ghost small" onClick={() => loadCatalog()}>Retry</button>
@@ -816,7 +1066,7 @@ export function HostedConnectorsPanel({
     : null
 
   return (
-    <div style={{ marginTop: '1.25rem' }}>
+    <div ref={panelRef} style={{ marginTop: '1.25rem' }}>
       <h4 style={{ margin: '0 0 0.5rem' }}>Analytics &amp; billing sources</h4>
       <ul className="integrations-grid" aria-label="Analytics and billing sources">
         {connectors.map((c) => {
@@ -858,16 +1108,13 @@ export function HostedConnectorsPanel({
           api={api}
           orgId={orgId}
           graphs={graphs}
+          surface={surface}
+          navigateTo={navigateTo}
           initialReturnStatus={returnInfo?.status || null}
           initialReturnReason={returnInfo?.reason || null}
           initialOAuthPayload={returnInfo?.oauthPayload || null}
-          onClose={() => {
-            setOpenSource(null)
-            setReturnInfo(null)
-            onClearReturn?.()
-            requestAnimationFrame(() => restoreFocus(lastTriggerRef))
-          }}
-          onChanged={() => loadCatalog()}
+          onClose={handleCloseModal}
+          onChanged={handleModalChanged}
         />
       )}
     </div>
