@@ -1888,6 +1888,16 @@ def _is_bare_retraction_or_anaphor(
         "typically", "generally", "often", "sometimes", "ever",
         "currently", "now", "just", "be", "been", "being",
     }) | _COOCCUR_HEDGE_WORDS
+    q_match = False
+    if (
+        len(body) >= 3
+        and body[0] in {"is", "are", "was", "were", "does", "do", "did", "can", "will", "would"}
+        and body[1] in {"it", "they", "that", "this"}
+    ):
+        j = 2
+        while j < len(body) and (body[j] in q_pre_pred_mods or body[j].endswith("ly")):
+            j += 1
+        q_match = j < len(body) and body[j] in bare_q_preds
     if is_question and (
         (
             len(body) <= 4
@@ -1900,25 +1910,7 @@ def _is_bare_retraction_or_anaphor(
                 for t in body
             )
         )
-        or (
-            len(body) >= 3
-            and body[0] in {"is", "are", "was", "were", "does", "do", "did", "can", "will", "would"}
-            and (
-                body[1] in {"it", "they"}
-                or (
-                    body[1] in {"that", "this"}
-                    and (body[2] in bare_q_preds or body[2] in q_pre_pred_mods)
-                )
-            )
-            and (
-                body[2] in bare_q_preds
-                or (
-                    len(body) >= 4
-                    and body[2] in q_pre_pred_mods
-                    and body[3] in bare_q_preds
-                )
-            )
-        )
+        or q_match
     ):
         return True
     subj_body = list(body)
@@ -1983,44 +1975,53 @@ def _is_bare_retraction_or_anaphor(
             )
         ):
             return True
-    if not has_comma and body:
-        if (
-            body[0] in {"only", "not"}
-            and len(body) > 1
-            and body[1] in {"if", "unless", "when", "provided", "assuming"}
-            and len(body) <= 6
-        ):
-            return True
-        cond_pronouns = CONTAINMENT_ANAPHORA | frozenset({
-            "it's", "that's", "they're", "they", "you", "we",
-            "not", "never", "still", "already",
-        })
+    if not has_comma and body and len(body) <= 6:
+        cond_starters = frozenset({"if", "unless", "when", "provided", "assuming"})
+        bare_cond_starters = frozenset({"if", "unless", "provided", "assuming"})
         cond_generic_subjs = frozenset({
             "users", "user", "customers", "customer", "teams", "team",
             "admins", "admin", "accounts", "account", "orgs", "org",
             "clients", "client", "members", "member", "plans", "plan",
             "tiers", "tier",
         })
-        if (
-            body[0] in {"if", "unless", "provided", "assuming"}
-            and len(body) >= 2
-            and (
-                (
-                    len(body) <= 6
-                    and (
-                        body[1] in cond_pronouns
-                        or body[1].endswith("ed")
-                        or (
-                            body[1] in {"this", "that"}
-                            and len(body) > 2
-                            and body[2] in bare_subj_next
-                        )
-                    )
+        cond_pred_words = bare_anaphor_preds | bare_pred | frozenset({
+            "upgrade", "upgraded", "upgrades", "pay", "paid", "paying",
+            "purchase", "purchased", "buy", "bought", "extra", "addon",
+            "add-on", "subscribe", "subscribed", "enable", "enabled",
+            "activate", "activated", "opt", "opted", "license", "licensed",
+            "request", "requested", "configure", "configured", "approve",
+            "approved", "install", "installed", "enterprise", "pro",
+            "plan", "tier", "trial",
+        })
+        bare_anaph_head = CONTAINMENT_ANAPHORA | frozenset({
+            "it's", "that's", "they're", "they",
+        })
+
+        def _is_bare_anaph_start(rest: Sequence[str]) -> bool:
+            return bool(rest) and (
+                rest[0] in bare_anaph_head
+                or (
+                    rest[0] in {"this", "that"}
+                    and len(rest) > 1
+                    and rest[1] in bare_subj_next
                 )
-                or (len(body) <= 4 and body[1] in cond_generic_subjs)
             )
-        ):
-            return True
+
+        if body[0] in {"only", "not"} and len(body) > 2 and body[1] in cond_starters:
+            rest = body[2:]
+            if _is_bare_anaph_start(rest) or any(t in cond_pred_words for t in rest):
+                return True
+        if body[0] in bare_cond_starters and len(body) >= 2:
+            rest = body[1:]
+            if _is_bare_anaph_start(rest) or (
+                any(t in cond_pred_words for t in rest)
+                and rest[0] in (
+                    {"you", "we", "they", "not", "never", "still", "already"}
+                    | cond_generic_subjs
+                    | cond_pred_words
+                )
+            ):
+                return True
     if content and content <= (
         _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS
         | frozenset({"really", "anymore", "longer"})
@@ -2433,7 +2434,7 @@ def _item_blocks_cooccurrence_containment(
                                 tail[0] not in dets
                                 or (
                                     len(tail) >= 2
-                                    and tail[1] not in _NOT_DENIAL_TAILS
+                                    and not (len(tail) == 2 and tail[1] in _NOT_DENIAL_TAILS)
                                 )
                             )
                         ):
@@ -2500,6 +2501,13 @@ def _clause_affirmative_containment(
     """True when a both-endpoint clause grammatically affirms containment."""
     if clause_states:
         return True
+    if any(
+        t in _BARE_FALSITY_WORDS
+        and t not in part_tokens
+        and t not in container_tokens
+        for t in ctoks
+    ):
+        return False
     p_spans = _contiguous_entity_spans(ctoks, part_name)
     c_spans = _contiguous_entity_spans(
         ctoks, container_name, allow_possessive_head=True,
@@ -2561,30 +2569,30 @@ def _clause_affirmative_containment(
                 if not lead_ok:
                     continue
                 for v in range(ce, ps):
-                    if ctoks[v] in _REUSE_COMPOSITION_VERBS:
-                        if (
-                            not any(t in _block_or_falsity for t in ctoks[:v])
-                            and _no_unanchored_complementizer(v)
-                            and not _contrast_before(ctoks, v)
-                            and not _trailing_conditional(ctoks, pe)
-                            and v > 0
-                            and ctoks[v - 1] not in _pre_verb_blocked
-                            and all(t in _clause_obj_allowed for t in ctoks[v + 1:ps])
-                            and (
-                                _subject_span_ok(ctoks, v, ce - 1, container_tokens)
-                                or (
-                                    any(t == "and" for t in ctoks[ce:v])
-                                    and not any(
-                                        t in _PREP_BEFORE_CONTAINER
-                                        or _looks_like_verb(t, ctoks, k, container_tokens)
-                                        for k, t in enumerate(ctoks[ce:v], start=ce)
-                                    )
+                    if (
+                        ctoks[v] in _REUSE_COMPOSITION_VERBS
+                        and not any(t in _block_or_falsity for t in ctoks[:v])
+                        and _no_unanchored_complementizer(v)
+                        and not _contrast_before(ctoks, v)
+                        and not _trailing_conditional(ctoks, pe)
+                        and v > 0
+                        and ctoks[v - 1] not in _pre_verb_blocked
+                        and all(t in _clause_obj_allowed for t in ctoks[v + 1:ps])
+                        and (
+                            _subject_span_ok(ctoks, v, ce - 1, container_tokens)
+                            or (
+                                any(t == "and" for t in ctoks[ce:v])
+                                and not any(
+                                    t in _PREP_BEFORE_CONTAINER
+                                    or _looks_like_verb(t, ctoks, k, container_tokens)
+                                    for k, t in enumerate(ctoks[ce:v], start=ce)
                                 )
                             )
-                        ):
-                            return True
-                    elif (
-                        ctoks[v] in {"come", "comes", "came"}
+                        )
+                    ):
+                        return True
+                    if (
+                        ctoks[v] in {"come", "comes", "came", "ship", "ships", "shipped"}
                         and v + 1 < ps
                         and ctoks[v + 1] == "with"
                         and not any(t in _block_or_falsity for t in ctoks[:v])
@@ -2628,7 +2636,7 @@ def _clause_affirmative_containment(
                     ):
                         return True
                     if (
-                        ctoks[v] in {"come", "comes", "came"}
+                        ctoks[v] in {"come", "comes", "came", "ship", "ships", "shipped"}
                         and v + 1 < cs
                         and ctoks[v + 1] == "with"
                         and not _contrast_before(ctoks, v)
@@ -3924,6 +3932,15 @@ def _dispatch_part_of(
                 for c in candidates
                 if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
             ]
+            _reuse_contrast_re = re.compile(
+                r";|,\s*(?:but|while|whereas|although|though|yet|however)\b"
+                r"|\b(?:but|while|whereas|although|though|yet|however)\b",
+                re.IGNORECASE,
+            )
+
+            def _reuse_clauses(text: str, _cre: re.Pattern[str] = _reuse_contrast_re) -> list[str]:
+                parts = [p for p in _cre.split(text) if p.strip()]
+                return parts or ([text] if text.strip() else [])
 
             def _blocked_for_reuse(
                 cand: Mapping,
@@ -3951,17 +3968,18 @@ def _dispatch_part_of(
                         ):
                             return True
                         for rchunk, rdelim in _split_sentences(str(text)):
-                            if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
-                                continue
-                            if _item_blocks_cooccurrence_containment(
-                                rchunk + rdelim, _part_name, cand_name,
-                                co_tagged=(idx in both),
-                                part_tagged=(idx in _shared),
-                                container_tagged=(idx in ent_items),
-                                item_has_tags=item_has_tags,
-                                check_containment_cues=True,
-                            ):
-                                return True
+                            for rclause in _reuse_clauses(rchunk):
+                                if _normalize_width_and_fold(rclause).strip() in _matched_chunks:
+                                    continue
+                                if _item_blocks_cooccurrence_containment(
+                                    rclause + rdelim, _part_name, cand_name,
+                                    co_tagged=(idx in both),
+                                    part_tagged=(idx in _shared),
+                                    container_tagged=(idx in ent_items),
+                                    item_has_tags=item_has_tags,
+                                    check_containment_cues=True,
+                                ):
+                                    return True
                 for turn, norm_turn, has_bare in prepared_turns:
                     endpoint_match = (
                         _contains_anchor_norm(norm_turn, _part_name)
@@ -3977,14 +3995,15 @@ def _dispatch_part_of(
                     ):
                         return True
                     for rchunk, rdelim in _split_sentences(turn):
-                        if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
-                            continue
-                        if _item_blocks_cooccurrence_containment(
-                            rchunk + rdelim, _part_name, cand_name,
-                            item_has_tags=endpoint_match,
-                            check_containment_cues=True,
-                        ):
-                            return True
+                        for rclause in _reuse_clauses(rchunk):
+                            if _normalize_width_and_fold(rclause).strip() in _matched_chunks:
+                                continue
+                            if _item_blocks_cooccurrence_containment(
+                                rclause + rdelim, _part_name, cand_name,
+                                item_has_tags=endpoint_match,
+                                check_containment_cues=True,
+                            ):
+                                return True
                 return False
 
             def _select_disjoint_spans(
@@ -4023,126 +4042,127 @@ def _dispatch_part_of(
                 for chunk, delim in _split_sentences(pos_text):
                     if "?" in delim:
                         continue
-                    stoks = _raw_token_seq(chunk)
-                    if (not stoks
-                            or _has_contest_word(stoks)
-                            or any(t in _COOCCUR_WEAK_CONTEST_WORDS
-                                   for t in stoks)):
-                        continue
-                    p_spans = _contiguous_entity_spans(stoks, part.get("name"))
-                    if not p_spans:
-                        continue
-                    chunk_norm = _normalize_width_and_fold(chunk).strip()
-                    cand_span_rows = [
-                        (cfold, spans)
-                        for c, cfold in cand_rows
-                        if (spans := _contiguous_entity_spans(stoks, c["name"]))
-                    ]
-                    for p_start, p_end in p_spans:
-                        # Active form: two+ disjoint contiguous container subjects
-                        # directly before a container-first active verb governing
-                        # the part, with every non-entity subject token allowed.
-                        for v in range(p_start):
-                            if stoks[v] not in _reuse_active_verbs:
-                                continue
-                            before_rows = _select_disjoint_spans([
-                                (cfold, bspans)
-                                for cfold, spans in cand_span_rows
-                                if (bspans := [s for s in spans if s[1] <= v])
-                            ])
-                            if len(before_rows) <= 1:
-                                continue
-                            covered_subj = {
-                                i
-                                for _, bspans in before_rows
-                                for cs, ce in bspans
-                                for i in range(cs, ce)
-                            }
-                            if (
-                                all(
-                                    stoks[i] in _reuse_subj_coord
-                                    for i in range(v)
-                                    if i not in covered_subj
-                                )
-                                and all(t in _reuse_obj_allowed for t in stoks[v + 1:p_start])
-                                and _part_tail_ok(
-                                    stoks, p_end, _content_set(part.get("name")), chunk
-                                )
-                                and not any(
-                                    t in _reuse_all_cues
-                                    for k, t in enumerate(stoks) if k != v
-                                )
-                                and not _contrast_before(stoks, v)
-                                and not any(t in _reuse_block_before for t in stoks[:v])
-                                and not _trailing_conditional(stoks, p_end)
-                            ):
-                                matched_reuse_chunks.add(chunk_norm)
-                                reused_names.update(
-                                    cfold for cfold, _ in before_rows)
-                        # Passive form: part subject + passive auxiliary + passive
-                        # verb + agent preposition + disjoint coordinated containers.
-                        if not all(
-                            t in (
-                                _LEADING_SUBJECT_ALLOWED | _POSSESSIVE_MODIFIERS
-                                | _POSSESSIVE_PART_HEADS | REUSE_CUES
-                            )
-                            for t in stoks[:p_start]
-                        ):
+                    for rclause in _reuse_clauses(chunk):
+                        stoks = _raw_token_seq(rclause)
+                        if (not stoks
+                                or _has_contest_word(stoks)
+                                or any(t in _COOCCUR_WEAK_CONTEST_WORDS
+                                       for t in stoks)):
                             continue
-                        for v in range(p_end, len(stoks)):
-                            if stoks[v] not in _reuse_passive_verbs:
-                                continue
-                            after_rows = _select_disjoint_spans([
-                                (cfold, aspans)
-                                for cfold, spans in cand_span_rows
-                                if (aspans := [s for s in spans if s[0] > v])
-                            ])
-                            if len(after_rows) <= 1:
-                                continue
-                            first_c = min(
-                                cs for _, aspans in after_rows for cs, _ce in aspans
-                            )
-                            last_c_end = max(
-                                ce for _, aspans in after_rows for _cs, ce in aspans
-                            )
-                            covered_obj = {
-                                i
-                                for _, aspans in after_rows
-                                for cs, ce in aspans
-                                for i in range(cs, ce)
-                            }
-                            if (
-                                any(t in _reuse_passive_aux for t in stoks[p_end:v])
-                                and all(
-                                    t in (_SUBJECT_FILLER | _POSSESSIVE_PART_HEADS
-                                          | _POSSESSIVE_MODIFIERS)
-                                    for t in stoks[p_end:v]
+                        p_spans = _contiguous_entity_spans(stoks, part.get("name"))
+                        if not p_spans:
+                            continue
+                        chunk_norm = _normalize_width_and_fold(rclause).strip()
+                        cand_span_rows = [
+                            (cfold, spans)
+                            for c, cfold in cand_rows
+                            if (spans := _contiguous_entity_spans(stoks, c["name"]))
+                        ]
+                        for p_start, p_end in p_spans:
+                            # Active form: two+ disjoint contiguous container subjects
+                            # directly before a container-first active verb governing
+                            # the part, with every non-entity subject token allowed.
+                            for v in range(p_start):
+                                if stoks[v] not in _reuse_active_verbs:
+                                    continue
+                                before_rows = _select_disjoint_spans([
+                                    (cfold, bspans)
+                                    for cfold, spans in cand_span_rows
+                                    if (bspans := [s for s in spans if s[1] <= v])
+                                ])
+                                if len(before_rows) <= 1:
+                                    continue
+                                covered_subj = {
+                                    i
+                                    for _, bspans in before_rows
+                                    for cs, ce in bspans
+                                    for i in range(cs, ce)
+                                }
+                                if (
+                                    all(
+                                        stoks[i] in _reuse_subj_coord
+                                        for i in range(v)
+                                        if i not in covered_subj
+                                    )
+                                    and all(t in _reuse_obj_allowed for t in stoks[v + 1:p_start])
+                                    and _part_tail_ok(
+                                        stoks, p_end, _content_set(part.get("name")), rclause
+                                    )
+                                    and not any(
+                                        t in _reuse_all_cues
+                                        for k, t in enumerate(stoks) if k != v
+                                    )
+                                    and not _contrast_before(stoks, v)
+                                    and not any(t in _reuse_block_before for t in stoks[:v])
+                                    and not _trailing_conditional(stoks, p_end)
+                                ):
+                                    matched_reuse_chunks.add(chunk_norm)
+                                    reused_names.update(
+                                        cfold for cfold, _ in before_rows)
+                            # Passive form: part subject + passive auxiliary + passive
+                            # verb + agent preposition + disjoint coordinated containers.
+                            if not all(
+                                t in (
+                                    _LEADING_SUBJECT_ALLOWED | _POSSESSIVE_MODIFIERS
+                                    | _POSSESSIVE_PART_HEADS | REUSE_CUES
                                 )
-                                and any(
-                                    t in {"by", "in", "within", "across"}
-                                    for t in stoks[v + 1:first_c]
-                                )
-                                and all(
-                                    t in _reuse_passive_preps
-                                    for t in stoks[v + 1:first_c]
-                                )
-                                and all(
-                                    stoks[i] in _reuse_passive_coord
-                                    for i in range(first_c, last_c_end)
-                                    if i not in covered_obj
-                                )
-                                and not any(
-                                    t in _reuse_all_cues
-                                    for k, t in enumerate(stoks) if k != v
-                                )
-                                and not _contrast_before(stoks, v)
-                                and not any(t in _reuse_block_before for t in stoks[:v])
-                                and not _contrast_between(stoks, v, last_c_end)
-                                and not _trailing_conditional(stoks, last_c_end)
+                                for t in stoks[:p_start]
                             ):
-                                matched_reuse_chunks.add(chunk_norm)
-                                reused_names.update(
-                                    cfold for cfold, _ in after_rows)
+                                continue
+                            for v in range(p_end, len(stoks)):
+                                if stoks[v] not in _reuse_passive_verbs:
+                                    continue
+                                after_rows = _select_disjoint_spans([
+                                    (cfold, aspans)
+                                    for cfold, spans in cand_span_rows
+                                    if (aspans := [s for s in spans if s[0] > v])
+                                ])
+                                if len(after_rows) <= 1:
+                                    continue
+                                first_c = min(
+                                    cs for _, aspans in after_rows for cs, _ce in aspans
+                                )
+                                last_c_end = max(
+                                    ce for _, aspans in after_rows for _cs, ce in aspans
+                                )
+                                covered_obj = {
+                                    i
+                                    for _, aspans in after_rows
+                                    for cs, ce in aspans
+                                    for i in range(cs, ce)
+                                }
+                                if (
+                                    any(t in _reuse_passive_aux for t in stoks[p_end:v])
+                                    and all(
+                                        t in (_SUBJECT_FILLER | _POSSESSIVE_PART_HEADS
+                                              | _POSSESSIVE_MODIFIERS)
+                                        for t in stoks[p_end:v]
+                                    )
+                                    and any(
+                                        t in {"by", "in", "within", "across"}
+                                        for t in stoks[v + 1:first_c]
+                                    )
+                                    and all(
+                                        t in _reuse_passive_preps
+                                        for t in stoks[v + 1:first_c]
+                                    )
+                                    and all(
+                                        stoks[i] in _reuse_passive_coord
+                                        for i in range(first_c, last_c_end)
+                                        if i not in covered_obj
+                                    )
+                                    and not any(
+                                        t in _reuse_all_cues
+                                        for k, t in enumerate(stoks) if k != v
+                                    )
+                                    and not _contrast_before(stoks, v)
+                                    and not any(t in _reuse_block_before for t in stoks[:v])
+                                    and not _contrast_between(stoks, v, last_c_end)
+                                    and not _trailing_conditional(stoks, last_c_end)
+                                ):
+                                    matched_reuse_chunks.add(chunk_norm)
+                                    reused_names.update(
+                                        cfold for cfold, _ in after_rows)
             reuse_blocked = any(
                 _blocked_for_reuse(c) for c in candidates
                 if any(
@@ -4611,10 +4631,31 @@ _PART_OBJECT_TAIL_ALLOWED: frozenset[str] = (
         "today", "now", "already", "currently", "still", "also",
         "too", "here", "there", "exclusively", "solely", "jointly",
         "together", "separately", "only", "just", "well", "etc",
-        "free", "native", "builtin", "built-in", "available", "ready",
-        "live", "online", "offline", "active",
+        "worldwide", "globally", "everywhere", "anywhere", "forever",
     })
 )
+
+_PART_PREDICATIVE_ADJS: frozenset[str] = frozenset({
+    "free", "native", "builtin", "built-in", "available", "ready",
+    "live", "online", "offline", "active",
+})
+
+
+def _has_punct_between(clause: str, k: int) -> bool:
+    """True when a comma or semicolon separates token ``k - 1`` and token ``k``."""
+    if not clause or k <= 0:
+        return False
+    norm = str(clause).casefold().translate(_APOSTROPHES)
+    spans: list[tuple[int, int]] = []
+    for m in _TOKEN_RE.finditer(norm):
+        expanded = _expand_contraction(m.group(0))
+        spans.extend((m.start(), m.end()) for _ in expanded)
+        if len(spans) > k:
+            break
+    if len(spans) <= k:
+        return False
+    gap = norm[spans[k - 1][1]:spans[k][0]]
+    return "," in gap or ";" in gap
 
 
 _PART_SURFACE_HEADS: frozenset[str] = _POSSESSIVE_PART_HEADS | frozenset({
@@ -4653,28 +4694,29 @@ def _part_tail_ok(
     if k >= len(tokens):
         return True
     nxt = tokens[k]
-    if clause and k > 0:
-        norm_clause = _normalize_width_and_fold(clause)
-        if re.search(
-            rf"{re.escape(tokens[k - 1])}\s*[,;]\s*{re.escape(nxt)}",
-            norm_clause,
-        ) and nxt not in (
-            _COOCCUR_CONTEST_WORDS
-            | _COOCCUR_WEAK_CONTEST_WORDS
-            | _BARE_FALSITY_WORDS
-            | frozenset({
-                "competitor", "competitors", "alternative", "alternatives",
-                "replacement", "replacements", "rival", "rivals",
-            })
-        ):
-            return True
+    if _has_punct_between(clause, k) and nxt not in (
+        _COOCCUR_CONTEST_WORDS
+        | _COOCCUR_WEAK_CONTEST_WORDS
+        | _BARE_FALSITY_WORDS
+        | frozenset({
+            "competitor", "competitors", "alternative", "alternatives",
+            "replacement", "replacements", "rival", "rivals",
+        })
+    ):
+        return True
     if nxt in _NON_PART_MODIFIER_HEADS:
         return False
+    if nxt in _PART_PREDICATIVE_ADJS:
+        return (
+            k + 1 >= len(tokens)
+            or _has_punct_between(clause, k + 1)
+            or tokens[k + 1] in _PART_OBJECT_TAIL_ALLOWED
+        )
     if (
         nxt in _PART_OBJECT_TAIL_ALLOWED
         or nxt in part_tokens
         or nxt in _PAST_PARTICIPLE_IRREGULAR
-        or (len(nxt) >= 4 and nxt.endswith(("ed", "ing")))
+        or (len(nxt) >= 4 and nxt.endswith(("ed", "ing", "ly")))
     ):
         return True
     return (
