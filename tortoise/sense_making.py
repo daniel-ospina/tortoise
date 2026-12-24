@@ -421,6 +421,37 @@ def _group_ids_by_layer(
     return groups
 
 
+_RO_FIRST_PASS_ARMS: tuple[tuple[str, str], ...] = (
+    ("Point", "id"),
+    ("Object", "id"),
+    ("Subject", "id"),
+    ("Event", "id"),
+    ("Event", "eventId"),
+    ("Source", "id"),
+    ("Source", "url"),
+)
+
+
+def _entity_resolution_arms(
+    labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+) -> tuple[tuple[str, str], ...]:
+    """Canonical entity lookup order shared by ``_ro_resolve_entity`` and ``_resolve_indexed_anchor``.
+
+    Historical ID/eventId/Source-url precedence comes first, followed by the
+    remaining indexed ``(label, prop)`` arms (such as non-Source ``url``).
+    """
+    allowed = set(labels)
+    first_pass = tuple(arm for arm in _RO_FIRST_PASS_ARMS if arm[0] in allowed)
+    seen = set(first_pass)
+    tail = tuple(
+        (label, prop)
+        for label in labels
+        for prop in _layer_prop_arms(label)
+        if (label, prop) not in seen
+    )
+    return first_pass + tail
+
+
 def _resolve_indexed_anchor(
     g: Any,
     value: str,
@@ -430,23 +461,26 @@ def _resolve_indexed_anchor(
     """Resolve which indexed ``(label, prop)`` anchors an entity id."""
     if not isinstance(value, str) or not value:
         return None
+    ordered_arms = _entity_resolution_arms(labels)
+    if not ordered_arms:
+        return None
+    arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
         f"MATCH (n:{label} {{{prop}: $aid}}) "
+        "WHERE coalesce(n.is_operator, false) = false "
+        "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
         f"RETURN '{label}' AS label, '{prop}' AS prop"
-        for label in labels
-        for prop in _layer_prop_arms(label)
+        for label, prop in ordered_arms
     ]
     rows = g.ro_query(" UNION ".join(arms), params={"aid": value}).result_set
-    label_rank = {label: idx for idx, label in enumerate(labels)}
-    prop_rank = {"id": 0, "eventId": 1, "url": 2}
-    best: tuple[tuple[int, int], tuple[str, str]] | None = None
+    best: tuple[int, tuple[str, str]] | None = None
     for row in rows or ():
         if not row or len(row) < 2:
             continue
         cand = (str(row[0]), str(row[1]))
-        key = (label_rank.get(cand[0], 99), prop_rank.get(cand[1], 9))
-        if best is None or key < best[0]:
-            best = (key, cand)
+        rank = arm_rank.get(cand, len(ordered_arms))
+        if best is None or rank < best[0]:
+            best = (rank, cand)
     return best[1] if best is not None else None
 
 
@@ -948,22 +982,7 @@ def _ro_resolve_entity(
     """
     extra_fields = _skos_value_fields(caches=caches, registry=registry)
     scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
-    first_pass = (
-        ("Point", "id"),
-        ("Object", "id"),
-        ("Subject", "id"),
-        ("Event", "id"),
-        ("Event", "eventId"),
-        ("Source", "id"),
-        ("Source", "url"),
-    )
-    seen_arms = {(label, prop) for label, prop in first_pass}
-    queries = first_pass + tuple(
-        (label, prop)
-        for label in _INDEXED_ENTITY_LAYER_LABELS
-        for prop in _layer_prop_arms(label)
-        if (label, prop) not in seen_arms
-    )
+    queries = _entity_resolution_arms(_INDEXED_ENTITY_LAYER_LABELS)
     for label, prop in queries:
         if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
             continue
@@ -3740,10 +3759,8 @@ def decision_argument_graph(
     )
 
     d_rows = g.ro_query(
-        "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did OR d.url = $did "
-        "WITH d, CASE WHEN d.id = $did OR d.eventId = $did THEN 0 ELSE 1 END AS priority "
-        "ORDER BY priority LIMIT 1 "
-        f"RETURN coalesce(d.id, d.eventId, d.url) AS did, labels(d), {_entity_scalar_map('d')} AS props",
+        "MATCH (d:Event) WHERE d.id = $did OR d.eventId = $did "
+        f"RETURN coalesce(d.id, d.eventId) AS did, labels(d), {_entity_scalar_map('d')} AS props LIMIT 1",
         params={"did": decision_id},
     ).result_set
     if not d_rows:

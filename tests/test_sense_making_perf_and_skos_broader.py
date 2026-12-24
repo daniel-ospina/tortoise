@@ -5,10 +5,13 @@ import re
 from operator import methodcaller
 from typing import Any
 
+import pytest
+
 from tortoise import ranking
 from tortoise import relation_guards as rg
 from tortoise.relation_guards import ACCEPT, REVERSED_PAIR, UNDECLARED_PAIR, relation_pair_verdict
 from tortoise.sense_making import (
+    SenseMakingNotFoundError,
     _batch_compute_spine_grounding,
     _batch_work_children,
     _cascade_children_step,
@@ -850,7 +853,7 @@ def test_filtered_and_nested_projections_are_scalar_indexed_and_unwind_arms_expl
         )
         business_spine_projection(sdk, goal_id=goal, limit=50)
         _assert_indexed_scalar_queries(recorder.queries)
-        assert not any("(n:Document)" in q for q in recorder.queries), recorder.queries
+        assert not any(re.search(r":Document\b", q) for q in recorder.queries), recorder.queries
         checked_spine = _explain_unwind_arms(raw_g, recorder.calls)
         assert checked_spine > 0
 
@@ -858,7 +861,7 @@ def test_filtered_and_nested_projections_are_scalar_indexed_and_unwind_arms_expl
         recorder.calls.clear()
         cascade = goal_cascade_projection(sdk, goal, depth=2)
         _assert_indexed_scalar_queries(recorder.queries)
-        assert not any("(n:Document)" in q for q in recorder.queries), recorder.queries
+        assert not any(re.search(r":Document\b", q) for q in recorder.queries), recorder.queries
         assert cascade["root"]["id"] == goal
         assert cascade["indicators"] and cascade["indicators"][0]["readings"]
         assert any(d["decision_id"] == dec for d in cascade["related_decisions"])
@@ -1007,11 +1010,29 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
             "CREATE (c)-[:addresses]->(p)",
             {"cid": epic},
         )
+        parent_goal = sdk.create_entity(
+            "object", "URL Parent Goal", objectKind="core:goal", status="live"
+        )["node"]["id"]
+        rel_item = sdk.create_entity(
+            "object", "URL Related Note", objectKind="core:goal", status="live"
+        )["node"]["id"]
         _write(
             sdk,
             "MATCH (p:Object {url:'https://ex.test/parent'}), (c:Object {id:$cid}) "
             "CREATE (c)-[:addresses]->(p)",
             {"cid": product},
+        )
+        _write(
+            sdk,
+            "MATCH (pg:Object {id:$pgid}), (p:Object {url:'https://ex.test/parent'}) "
+            "CREATE (pg)-[:hasPart]->(p)",
+            {"pgid": parent_goal},
+        )
+        _write(
+            sdk,
+            "MATCH (p:Object {url:'https://ex.test/parent'}), (r:Object {id:$rid}) "
+            "CREATE (p)-[:related]->(r)",
+            {"rid": rel_item},
         )
         children = _batch_work_children(
             sdk._get_proj().g,
@@ -1029,14 +1050,53 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
         assert entity_history_and_sources(sdk, url)["entity"]["id"] == url
         cascade = goal_cascade_projection(sdk, url, depth=1)
         assert cascade["root"]["id"] == url
+        assert any(node["id"] == epic for node in cascade["nodes"])
+        assert any(ctx["id"] == parent_goal for ctx in cascade["parent_contexts"])
+        assert any(nbr["id"] == rel_item for nbr in cascade["related_neighbors"])
         assert any(item["id"] == epic for item in work_cascade_projection(sdk, parent_id=url)["items"])
 
+        # URL-only decisions stay out of decision_argument_graph until participation
+        # and ranking lookups support URL identity (prevents misleading is_concluded/selected=[]).
         decision_url = "https://ex.test/decision"
         _write(
             sdk,
             "CREATE (:Event {url:$url, name:'URL Decision', eventKind:'decision', status:'live'})",
             {"url": decision_url},
         )
-        assert decision_argument_graph(sdk, decision_url)["decision"]["id"] == decision_url
+        with pytest.raises(SenseMakingNotFoundError):
+            decision_argument_graph(sdk, decision_url)
+    finally:
+        sdk.close()
+
+
+def test_id_beats_url_collision_in_goal_cascade(sdk_factory) -> None:
+    """When a Point's id equals a URL-only Object's url, resolution precedence
+    must match across root lookup and anchored child queries."""
+    sdk = sdk_factory()
+    try:
+        shared_key = "https://ex.test/collision"
+        epic = sdk.create_entity(
+            "object", "URL Object Child", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (p:Object {url:$k, name:'URL Object', objectKind:'core:goal', status:'live'})",
+            {"k": shared_key},
+        )
+        _write(
+            sdk,
+            "MATCH (p:Object {url:$k}), (c:Object {id:$cid}) CREATE (c)-[:addresses]->(p)",
+            {"k": shared_key, "cid": epic},
+        )
+        _write(
+            sdk,
+            "CREATE (:Point {id:$k, content:'Colliding Point', status:'live'})",
+            {"k": shared_key},
+        )
+
+        cascade = goal_cascade_projection(sdk, shared_key, depth=1)
+        assert cascade["root"]["layer"] == "Point"
+        assert cascade["root"]["id"] == shared_key
+        assert cascade["nodes"] == []
     finally:
         sdk.close()
