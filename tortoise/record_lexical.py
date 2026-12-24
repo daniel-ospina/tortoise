@@ -1608,6 +1608,15 @@ def text_search(
             and (named or entity_type == "source")
         )
         want_node_key = props_status and needs_status_check
+        # One budget across every round and both nominate streams, so the
+        # multi-round arm cannot spend the graph branch's reserve (#11691).
+        arm = _rv._FoldedArmBudget(timeout_ms)
+
+        def _guard() -> None:
+            try:
+                arm.guard()
+            except _rv.RecordVectorDeclined as decl:
+                raise RecordTextDeclined(str(decl)) from decl
 
         def _collect_stream(*, only_secondary: bool = False) -> list:
             if not needs_status_check and target_limit > _rv._FOLDED_TERMINAL_KEY_BUDGET:
@@ -1641,6 +1650,7 @@ def text_search(
                         f"the `{entity_type}` candidate post-filter exceeded its "
                         f"{_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
 
+                _guard()
                 batch, has_node_key = _run_batch(
                     batch_limit=window,
                     excluded_keys=seen_keys or None,
@@ -1683,6 +1693,7 @@ def text_search(
                             terminal = _rv._folded_candidate_terminal_keys(
                                 conn, cur, scope, entity_type, new_keys,
                                 excluded_statuses,
+                                arm=arm,
                                 folded_props=folded_props if needs_folded_props else None,
                             )
                         except _rv.RecordVectorDeclined as decl:
@@ -1692,6 +1703,7 @@ def text_search(
                                 f"the `{entity_type}` fold prefetch is over its "
                                 "event budget")
                     else:
+                        _guard()
                         terminal = _rv._props_candidate_terminal_keys(
                             cur, scope, entity_type, new_node_keys, excluded_statuses)
 

@@ -606,3 +606,66 @@ def test_nominate_resident_tiers_does_not_starve_primary_and_declines_over_bind_
             excluded_statuses=(),
             hit_props={},
         )
+
+
+def test_lexical_candidate_postfold_declines_when_fold_spends_the_read_budget(monkeypatch) -> None:
+    """The multi-round candidate post-filter must share one `_FoldedArmBudget`
+    across rounds and streams (#11691): a fold statement that spends the read's
+    budget declines (`RecordTextDeclined`) so the graph branch keeps its reserve,
+    instead of another full-budget round running on the request thread."""
+    import time
+
+    import pytest
+
+    from tortoise import cache_projection, record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 1)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+    monkeypatch.setattr(record_vector, "_fold_prefetch_select", lambda _t: "t.id, t.name")
+    node = SimpleNamespace(
+        key="obj-1", props={"id": "obj-1", "name": "One", "status": "live"})
+    monkeypatch.setattr(cache_projection, "node_from_row", lambda _lbl, _row: node)
+    monkeypatch.setattr(cache_projection, "read_lifecycle_events", lambda *a, **k: [])
+    monkeypatch.setattr(record_serve, "carrier_population_nodes", lambda *a, **k: [node])
+    monkeypatch.setattr(cache_projection, "apply_event_stream_folds", lambda nodes, _ev: nodes)
+
+    class _Cur:
+        description = (("id",), ("name",))
+
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            if "record_lexical_search_object" in sql:
+                self._rows = [("obj-1", 0.9, "2026-12-23")]
+            elif "FROM public.object AS t" in sql:
+                time.sleep(0.025)  # exceeds a 20 ms read's graph reserve
+                self._rows = [("obj-1", "One")]
+            else:
+                raise AssertionError(f"statement issued after budget exhausted: {sql}")
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def __init__(self):
+            self.cur = _Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _Conn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    with pytest.raises(rl.RecordTextDeclined):
+        rl.text_search(
+            scope, "object", "permissions", 1,
+            record_dsn="postgresql://test", timeout_ms=20, hit_props={},
+        )
