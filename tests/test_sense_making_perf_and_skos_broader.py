@@ -850,6 +850,7 @@ def test_filtered_and_nested_projections_are_scalar_indexed_and_unwind_arms_expl
         )
         business_spine_projection(sdk, goal_id=goal, limit=50)
         _assert_indexed_scalar_queries(recorder.queries)
+        assert not any("(n:Document)" in q for q in recorder.queries), recorder.queries
         checked_spine = _explain_unwind_arms(raw_g, recorder.calls)
         assert checked_spine > 0
 
@@ -857,6 +858,7 @@ def test_filtered_and_nested_projections_are_scalar_indexed_and_unwind_arms_expl
         recorder.calls.clear()
         cascade = goal_cascade_projection(sdk, goal, depth=2)
         _assert_indexed_scalar_queries(recorder.queries)
+        assert not any("(n:Document)" in q for q in recorder.queries), recorder.queries
         assert cascade["root"]["id"] == goal
         assert cascade["indicators"] and cascade["indicators"][0]["readings"]
         assert any(d["decision_id"] == dec for d in cascade["related_decisions"])
@@ -976,14 +978,23 @@ def test_ro_resolve_entity_preserves_graph_local_skos_behavior_values(sdk_factor
 
 
 def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
-    """url-keyed identity on Object/Event/Subject layers must resolve through
-    the indexed url arms (pre-diff coalesce(id, eventId, url) semantics)."""
-    from tortoise.sense_making import business_spine_projection
+    """A url-keyed Object identity must resolve through the indexed url arms
+    (pre-diff coalesce(id, eventId, url) semantics) in batch, anchor and
+    single-entity doors."""
+    from tortoise.sense_making import (
+        business_spine_projection,
+        decision_argument_graph,
+        entity_history_and_sources,
+    )
 
     sdk = sdk_factory()
     try:
         epic = sdk.create_entity(
             "object", "URL Parent Epic", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        product = sdk.create_entity(
+            "object", "URL Scope Product",
+            objectKind="product-strategy:product", status="live",
         )["node"]["id"]
         _write(
             sdk,
@@ -996,6 +1007,12 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
             "CREATE (c)-[:addresses]->(p)",
             {"cid": epic},
         )
+        _write(
+            sdk,
+            "MATCH (p:Object {url:'https://ex.test/parent'}), (c:Object {id:$cid}) "
+            "CREATE (c)-[:addresses]->(p)",
+            {"cid": product},
+        )
         children = _batch_work_children(
             sdk._get_proj().g,
             ["https://ex.test/parent"],
@@ -1005,6 +1022,21 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
         assert [c["child_id"] for c in children.get("https://ex.test/parent", [])] == [epic]
 
         spine = business_spine_projection(sdk, goal_id="https://ex.test/parent", limit=50)
-        assert spine is not None
+        assert any(item["id"] == product for item in spine["items"])
+
+        url = "https://ex.test/parent"
+        assert entity_neighborhood_projection(sdk, url)["entity"]["id"] == url
+        assert entity_history_and_sources(sdk, url)["entity"]["id"] == url
+        cascade = goal_cascade_projection(sdk, url, depth=1)
+        assert cascade["root"]["id"] == url
+        assert any(item["id"] == epic for item in work_cascade_projection(sdk, parent_id=url)["items"])
+
+        decision_url = "https://ex.test/decision"
+        _write(
+            sdk,
+            "CREATE (:Event {url:$url, name:'URL Decision', eventKind:'decision', status:'live'})",
+            {"url": decision_url},
+        )
+        assert decision_argument_graph(sdk, decision_url)["decision"]["id"] == decision_url
     finally:
         sdk.close()
