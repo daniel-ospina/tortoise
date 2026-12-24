@@ -1797,6 +1797,15 @@ _BARE_FALSITY_NOUNS: frozenset[str] = frozenset({
 
 _BARE_FALSITY_WORDS: frozenset[str] = _BARE_FALSITY_ADJS | _BARE_FALSITY_NOUNS
 
+#: Preceding tokens that mark a falsity word as a predicative denial ("is a
+#: lie", "was inaccurate"), not a noun modifier ("error tracking").
+_FALSITY_PREDICATE_PREV: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "being",
+    "seem", "seems", "seemed", "remain", "remains", "remained",
+    "become", "becomes", "became", "a", "an", "the",
+    "that", "this", "these", "those", "not", "no", "never",
+})
+
 #: Closed positive delivery/composition verbs allowed for cross-kind
 #: fast-path binding when a shared item names both the full container and
 #: part with no indirect preposition or modal/hedge marker (#14910).
@@ -1888,6 +1897,12 @@ def _is_bare_retraction_or_anaphor(
         "typically", "generally", "often", "sometimes", "ever",
         "currently", "now", "just", "be", "been", "being",
     }) | _COOCCUR_HEDGE_WORDS
+    q_demo_nouns = _POSSESSIVE_PART_HEADS | frozenset({
+        "plan", "plans", "tier", "tiers", "user", "users",
+        "customer", "customers", "team", "teams", "account", "accounts",
+        "org", "orgs", "organization", "organizations", "client", "clients",
+        "member", "members", "addon", "add-on", "option", "options",
+    })
     q_match = (
         len(body) >= 3
         and body[0] in {"is", "are", "was", "were", "does", "do", "did", "can", "will", "would"}
@@ -1899,6 +1914,7 @@ def _is_bare_retraction_or_anaphor(
                     body[2] in bare_q_preds
                     or body[2] in q_pre_pred_mods
                     or body[2].endswith("ly")
+                    or body[2] in q_demo_nouns
                 )
             )
         )
@@ -2428,7 +2444,7 @@ def _item_blocks_cooccurrence_containment(
                         dets = {"the", "a", "an", "its", "our", "their", "other"}
                         if (
                             idx == hi + 1
-                            and 1 <= len(tail) <= 4
+                            and len(tail) >= 1
                             and tail[0] not in _NOT_DENIAL_TAILS
                             and not tail[0].endswith("ly")
                             and not any(
@@ -2513,13 +2529,14 @@ def _clause_affirmative_containment(
     clause_states: bool,
 ) -> bool:
     """True when a both-endpoint clause grammatically affirms containment."""
-    if any(
-        t in _BARE_FALSITY_WORDS
-        and t not in part_tokens
-        and t not in container_tokens
-        for t in ctoks
-    ):
-        return False
+    for i, t in enumerate(ctoks):
+        if t not in _BARE_FALSITY_WORDS or t in part_tokens or t in container_tokens:
+            continue
+        prev_t = ctoks[i - 1] if i > 0 else ""
+        if prev_t in _FALSITY_PREDICATE_PREV or (
+            i == len(ctoks) - 1 and t in _BARE_FALSITY_ADJS
+        ):
+            return False
     if clause_states:
         return True
     p_spans = _contiguous_entity_spans(ctoks, part_name)
@@ -4778,22 +4795,14 @@ def _part_tail_ok(
         or (nxt == "such" and k + 1 < len(tokens) and tokens[k + 1] == "as")
     ):
         return True
-    return (
-        k > p_end
-        and len(tokens) - k >= 2
-        and (nxt in {"we", "they", "you"} or nxt.endswith("s"))
-        and not tokens[k + 1].endswith("s")
-        and not any(t in _NON_PART_MODIFIER_HEADS for t in tokens[k:k + 3])
-        and nxt not in (
-            _COOCCUR_CONTEST_WORDS
-            | _COOCCUR_WEAK_CONTEST_WORDS
-            | _BARE_FALSITY_WORDS
-        )
-        and tokens[k + 1] not in (
-            _PREP_BEFORE_CONTAINER
-            | {"the", "a", "an", "and", "or", "of", "for", "in", "on", "to", "with", "by", "from", "at"}
-        )
-    )
+    # A bare -ly modifier is only a valid tail end (monthly reports is a
+    # modifier tail; "free indefinitely" is handled above).
+    if len(nxt) >= 4 and nxt.endswith("ly"):
+        return False
+    # Unknown noun compounds ("SSO access", "SSO error tracking", "saved
+    # Quickstart views") stay affirmative; a non-part modifier head anywhere
+    # in the tail ("SSO module documentation") is not.
+    return not any(t in _NON_PART_MODIFIER_HEADS for t in tokens[k:])
 
 
 #: Determiners/prepositions before a plural noun (`for teams`, `in all
