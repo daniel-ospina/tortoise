@@ -188,6 +188,7 @@ function ConnectorModal({
   const setupInFlightRef = useRef(0)
   const setupRequestedEpochRef = useRef(-1)
   const oauthCompletedRef = useRef(false)
+  const oauthNavigatingRef = useRef(false)
 
   const selectedMethod = methods.find((m) => m.id === selectedMethodId) || methods[0] || null
   const isConnected = Boolean(connector?.connected || justConnected)
@@ -197,6 +198,17 @@ function ConnectorModal({
     return () => { mountedRef.current = false }
   }, [])
   useEffect(() => { busyRef.current = busy }, [busy])
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const onPageShow = (e) => {
+      if (e?.persisted && oauthNavigatingRef.current) {
+        oauthNavigatingRef.current = false
+        setBusy(false)
+      }
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [])
   useEffect(() => { onCloseRef.current = onClose }, [onClose])
   useEffect(() => { apiRef.current = api }, [api])
   useEffect(() => { onChangedRef.current = onChanged }, [onChanged])
@@ -446,8 +458,10 @@ function ConnectorModal({
         throw new Error('Could not save the sign-in session in this browser tab.')
       }
       const go = navigateTo || defaultNavigate
+      oauthNavigatingRef.current = true
       go(target)
     } catch (err) {
+      oauthNavigatingRef.current = false
       if (!mountedRef.current) return
       setError(err?.message || 'Could not start authorization.')
       setBusy(false)

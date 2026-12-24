@@ -1008,4 +1008,38 @@ describe('HostedConnectorsPanel', () => {
     expect(await screen.findByRole('option', { name: 'After Form Refresh' })).toBeTruthy()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Close' }).disabled).toBe(false))
   })
+
+  it('resets OAuth navigation busy state on persisted pageshow restore', async () => {
+    const navigateTo = vi.fn()
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return CATALOG_FIXTURE
+      if (path.startsWith('/v1/connectors/alpha_feed/oauth/start')) {
+        return { auth_url: 'https://auth.example.com/authorize', oauth_tx: 'tx_bfcache_1' }
+      }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(<HostedConnectorsPanel api={api} orgId="org_1" navigateTo={navigateTo} />)
+    fireEvent.click(await screen.findByRole('button', { name: /Alpha Feed/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Continue with Alpha Cloud/i }))
+
+    await waitFor(() => expect(navigateTo).toHaveBeenCalledWith('https://auth.example.com/authorize'))
+    const closeBtn = screen.getByRole('button', { name: 'Close' })
+    expect(closeBtn.disabled).toBe(true)
+    expect(screen.getByRole('button', { name: /Opening authorization/i }).disabled).toBe(true)
+
+    const nonPersisted = new Event('pageshow')
+    Object.defineProperty(nonPersisted, 'persisted', { value: false })
+    window.dispatchEvent(nonPersisted)
+    expect(closeBtn.disabled).toBe(true)
+
+    const persisted = new Event('pageshow')
+    Object.defineProperty(persisted, 'persisted', { value: true })
+    window.dispatchEvent(persisted)
+    await waitFor(() => expect(closeBtn.disabled).toBe(false))
+    expect(screen.getByRole('button', { name: /Continue with Alpha Cloud/i }).disabled).toBe(false)
+
+    fireEvent.click(closeBtn)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
 })
