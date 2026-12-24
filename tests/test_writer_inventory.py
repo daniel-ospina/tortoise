@@ -1206,6 +1206,7 @@ class TestGraphSurface:
         assert r.status_code == 200, r.text
         graphs = r.json()
         assert graphs == [{"graph_id": "default", "name": "default",
+                           "stable_id": None,  # #17260: no kind='default' graphs row here
                            "kind": "default", "status": "active",
                            "recording": None,  # C6 #2115 read-back
                            "auto_inject": None,  # #15816 read-back (None = inherit)
