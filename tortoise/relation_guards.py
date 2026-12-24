@@ -986,6 +986,10 @@ def relation_pair_verdict(
     to_label: str | None = None,
     declared: dict[str, tuple[tuple[str, str], ...]] | None = None,
     inherit_skos_broader: bool | None = None,
+    _in_scope: frozenset[str] | None = None,
+    _from_ancestors: frozenset[str] | None = None,
+    _to_ancestors: frozenset[str] | None = None,
+    _build_payload: bool = True,
 ) -> PairVerdict:
     """Decide one proposed edge against the packs' declared relations.
 
@@ -1031,10 +1035,12 @@ def relation_pair_verdict(
     to_kind = to_kind.strip()
 
     from_ancestors: frozenset[str] = (
-        _skos_broader_ancestors(from_kind) if use_skos_broader else frozenset()
+        _from_ancestors if _from_ancestors is not None
+        else (_skos_broader_ancestors(from_kind) if use_skos_broader else frozenset())
     )
     to_ancestors: frozenset[str] = (
-        _skos_broader_ancestors(to_kind) if use_skos_broader else frozenset()
+        _to_ancestors if _to_ancestors is not None
+        else (_skos_broader_ancestors(to_kind) if use_skos_broader else frozenset())
     )
 
     pairs = declared.get(canonical, ())
@@ -1045,7 +1051,7 @@ def relation_pair_verdict(
         # leg abstains rather than reporting a pair it never had a declaration
         # for.
         return _abstain(ABSTAIN_NO_DECLARED_PAIR, canonical, from_kind, to_kind)
-    in_scope = _declared_endpoint_locals(declared)
+    in_scope = _in_scope if _in_scope is not None else _declared_endpoint_locals(declared)
 
     def _speaks(kind: object, label: object) -> bool:
         """Does this endpoint use an in-scope spelling? (see the helper above)
@@ -1097,6 +1103,9 @@ def relation_pair_verdict(
     if _reverse_ambiguous:
         return _abstain(ABSTAIN_AMBIGUOUS_PAIR, canonical, from_kind, to_kind)
     outcome = REVERSED_PAIR if reversed_match is not None else UNDECLARED_PAIR
+    if not _build_payload:
+        return PairVerdict(outcome=outcome, predicate=canonical,
+                           from_kind=from_kind, to_kind=to_kind)
     rule = RULE_REVERSED if outcome == REVERSED_PAIR else RULE_UNDECLARED
     declared_for = [{"fromKind": one, "toKind": two} for one, two in pairs]
     between = _predicates_between(
