@@ -1386,16 +1386,22 @@ truncated config does not stop a process that is already up).
 
 **Repair (order matters — a human step).** The empty config cannot be restored in place; stop
 that slot's unit FIRST (its config is gone but its listener is not), THEN move the 0-byte
-`.runner` aside, THEN let the sanctioned installer re-register it:
+`.runner` aside, THEN let the sanctioned installer re-register it. `SLOT` is the instance number
+the tool named (the `CONFIG-LOST` entry in `runners[]` / `config_lost[]`) — instance 1 lives in
+the base dir, instance N in `<base>-N`:
 
 ```bash
-# run ON the box that hosts the install
-unit="actions.runner.daniel-ospina-tortoise.pi-runner-x64-1"
+# run ON the box that hosts the install; the incident above was SLOT=4..8
+SLOT=5
+if [ "$SLOT" = 1 ]; then dir=/opt/gh-runner-x64; else dir=/opt/gh-runner-x64-$SLOT; fi
+unit="actions.runner.daniel-ospina-tortoise.pi-runner-x64-$SLOT"
 sudo systemctl stop "$unit.service"
-sudo mv /opt/gh-runner-x64/.runner /opt/gh-runner-x64/.runner_dead-$(date +%Y%m%d)-empty
-# --count must reach the instance: --repair-labels / install's default COUNT is 2.
-# It must also pass the headroom guard on THIS box (8 vCPU: --count 4 is refused).
-tools/install-ci-runner-x64.sh --count 2
+sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
+# --count must REACH the slot (the installer walks 1..COUNT and reuses any slot that still has
+# a .runner) AND pass the headroom guard: COUNT*2 + 2 <= vCPU (also COUNT*2 + 4 GB memory). On a
+# box sized for fewer runners than it hosts the guard refuses the count that would reach this
+# slot — settle that capacity bound (lower the pool, or resize the box) first.
+tools/install-ci-runner-x64.sh --count "$SLOT"
 ```
 
 ⛔ **Do not remove the `.runner` while the listener is still up.** The installer treats any

@@ -830,9 +830,10 @@ if [ "${AUTOSCALE_SKIP_PROBE:-0}" != "1" ]; then
     echo "REFUSED: the guard cannot MEASURE on this box, so a schedule here would fire and do nothing." >&2
     echo "         probe said: $(printf '%s' "$probe_out" | tail -1)" >&2
     echo "         fix that reading (gh on PATH, memory readable), or AUTOSCALE_SKIP_PROBE=1 to arm it anyway." >&2
-    echo "         ⛔ a WEDGED pool or an UNREADABLE job history is NOT this case: the probe runs the" >&2
-    echo "         tool's --status mode, which reports those as exit 0 (verdict=wedged/uncertified, exit" >&2
-    echo "         6/2 on a REAL pass) precisely so this probe does not refuse the box that needs it." >&2
+    echo "         ⛔ a WEDGED pool, an UNREADABLE job history or a CONFIG-LOST install is NOT this case:" >&2
+    echo "         the probe runs the tool's --status mode, which reports those as exit 0" >&2
+    echo "         (verdict=wedged/uncertified/config-lost, exit 6/2/7 on a REAL pass) precisely so" >&2
+    echo "         this probe does not refuse the box that needs it." >&2
     exit 2
   fi
   # ⛔ ARMING A WEDGED BOX IS THE POINT, AND SILENTLY ARMING IT IS NOT. The probe's exit 0 says
