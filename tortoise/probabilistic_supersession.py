@@ -1331,7 +1331,6 @@ def reject_supersession_challenge(
     is_pending = (
         status_norm != "superseded"
         and not bool(old_props.get("supersededBy"))
-        and not (label == "Point" and bool(old_props.get("outdated")))
         and band_norm in (BAND_UNVERIFIED_CHALLENGE, BAND_LIKELY_SUPERSEDED)
         and bool(current_cand)
         and chal_matches_outgoing

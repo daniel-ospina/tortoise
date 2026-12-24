@@ -1466,3 +1466,55 @@ def test_post_restore_refuses_explicit_transition_when_candidate_metadata_absent
         ).result_set == [[None, None]]
     finally:
         orig_close()
+
+
+def test_post_reject_clears_pending_challenge_on_invalidated_point(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A Point invalidated by CORRECTS (outdated=true, status='live') can carry a
+    pending contested supersession challenge; Keep Previous must clear it while
+    leaving the invalidation (status, outdated, CORRECTS edge) intact."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "inv_reject.db"), namespace="inv_reject")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="inv_reject")
+        p_id = sdk.create_entity("point", "Invalidated claim")["node"]["id"]
+        b_id = sdk.create_entity("point", "Correcting claim")["node"]["id"]
+        c_id = sdk.create_entity("point", "Challenger claim")["node"]["id"]
+        sdk.update_knowledge(
+            p_id, invalid_at="2025-01-01T00:00:00Z", corrected_by_id=b_id
+        )
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (s:Source {id: $sid}) "
+                "SET s.url = $url, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                "WITH s MATCH (n {id: $nid}) MERGE (n)-[:references]->(s)",
+                params={
+                    "sid": f"inv-src-{idx}",
+                    "url": f"https://ex.test/inv-{idx}",
+                    "nid": p_id,
+                },
+            )
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk, p_id, c_id, label="Point",
+            extra_sources=[{"id": "inv-chal", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        assert chal["band"] == BAND_UNVERIFIED_CHALLENGE
+
+        r = client.post(
+            f"/v1/sense-making/supersessions/{p_id}/reject", json={"reason": "keep"}
+        )
+        assert r.status_code == 200, r.text
+        assert graph.ro_query(
+            "MATCH (p:Point {id:$pid}) RETURN p.status, p.outdated, "
+            "p.supersessionBand, p.supersessionCandidateId",
+            params={"pid": p_id},
+        ).result_set == [["live", True, None, None]]
+        assert graph.ro_query(
+            "MATCH (:Point)-[r:CORRECTS]->(p:Point {id:$i}) RETURN count(r)",
+            params={"i": p_id},
+        ).result_set == [[1]]
+    finally:
+        orig_close()
