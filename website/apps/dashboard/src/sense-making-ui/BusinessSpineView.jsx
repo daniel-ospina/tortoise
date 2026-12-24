@@ -2,7 +2,6 @@ import { useMemo, useState } from 'react'
 import {
   driftHeadlineForSystem,
   formatLastSyncedAgo,
-  groundingBadgeForNode,
   sanitizeDisplayText,
   supersessionBadgeForState,
 } from './vocabulary.js'
@@ -36,9 +35,6 @@ function SpineCard({
   onSelect,
   onOpenDrift = null,
 }) {
-  const grounding = card?.grounding || {}
-  const isEmerging = grounding.stage !== 'established'
-  const groundingBadge = groundingBadgeForNode(grounding)
   const supBadge = supersessionBadgeForState(card?.supersession)
   const showSupBadge = Boolean(supBadge && card?.supersession?.band !== 'settled')
   const showDriftBadge = Boolean(drift && drift.has_drift !== false)
@@ -53,7 +49,6 @@ function SpineCard({
 
   const classes = [
     'sm-spine-card',
-    isEmerging ? 'sm-spine-card-emerging' : 'sm-spine-card-established',
     isSelected ? 'sm-spine-card-active' : '',
     isTraced ? 'sm-spine-card-traced' : '',
     isDimmed ? 'sm-spine-card-dimmed' : '',
@@ -66,7 +61,6 @@ function SpineCard({
     <div
       className={classes}
       data-spine-id={card.id}
-      data-spine-stage={isEmerging ? 'emerging' : 'established'}
       onMouseEnter={() => onHover(card.id)}
       onMouseLeave={() => onHover(null)}
       onFocus={() => onHover(card.id)}
@@ -81,9 +75,6 @@ function SpineCard({
         <div className="sm-spine-card-top">
           <span className="sm-spine-card-kind">
             {sanitizeDisplayText(card.kind_label || 'Business item', 'Business item')}
-          </span>
-          <span className={`sm-pill sm-pill-xs ${groundingBadge.tone}`}>
-            {groundingBadge.label}
           </span>
         </div>
 
@@ -230,11 +221,6 @@ export function BusinessSpineView({
     spineData?.contested_count ??
       allItems.filter((c) => c?.supersession && c.supersession.band !== 'settled').length,
   )
-  const establishedCount = Number(
-    spineData?.established_count ??
-      allItems.filter((c) => c?.grounding?.stage === 'established').length,
-  )
-  const emergingCount = Number(spineData?.emerging_count ?? Math.max(0, totalCount - establishedCount))
 
   const lookupDrift = (eid) => {
     if (!eid || !driftByEntityId) return null
@@ -258,7 +244,6 @@ export function BusinessSpineView({
     : 'Tortoise builds this map automatically as your connected AI agents work.'
 
   const selectedGrounding = selectedCard?.grounding || null
-  const selectedGroundingBadge = selectedGrounding ? groundingBadgeForNode(selectedGrounding) : null
   const selectedSup = selectedCard?.supersession || null
   const selectedSupBadge = supersessionBadgeForState(selectedSup)
   const selectedCanPromote = Boolean(selectedCard?.capabilities?.can_promote)
@@ -280,7 +265,7 @@ export function BusinessSpineView({
           <div className="sm-spine-summary">
             <h2 className="sm-card-title">Business Map</h2>
             <span className="sm-dim">
-              {totalCount} {totalCount === 1 ? 'item' : 'items'} · {establishedCount} Established · {emergingCount} Emerging
+              {totalCount} {totalCount === 1 ? 'item' : 'items'}
               {contestedCount > 0 ? ` · ${contestedCount} awaiting review` : ''}
             </span>
           </div>
@@ -294,16 +279,6 @@ export function BusinessSpineView({
               value={filters?.q || ''}
               onChange={(e) => onFilterChange?.({ q: e.target.value })}
             />
-            <select
-              className="sm-select"
-              aria-label="Filter by establishment stage"
-              value={filters?.stage || 'all'}
-              onChange={(e) => onFilterChange?.({ stage: e.target.value === 'all' ? null : e.target.value })}
-            >
-              <option value="all">All stages</option>
-              <option value="established">Established</option>
-              <option value="emerging">Emerging</option>
-            </select>
             <button
               type="button"
               className={`sm-chip-btn ${filters?.contestedOnly ? 'active' : ''}`}
@@ -685,14 +660,9 @@ export function BusinessSpineView({
               )}
 
               {selectedGrounding && (
-                <section className="sm-grounding-panel" aria-label="How well-established">
+                <section className="sm-grounding-panel" aria-label="Supporting context">
                   <div className="sm-card-header">
-                    <span className="sm-section-label">How well-established</span>
-                    {selectedGroundingBadge && (
-                      <span className={`sm-pill ${selectedGroundingBadge.tone}`}>
-                        {selectedGroundingBadge.label}
-                      </span>
-                    )}
+                    <span className="sm-section-label">Supporting context</span>
                   </div>
                   {selectedGrounding.how_established_summary && (
                     <p className="sm-dim">{selectedGrounding.how_established_summary}</p>

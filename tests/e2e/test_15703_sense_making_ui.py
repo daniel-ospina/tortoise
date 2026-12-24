@@ -596,7 +596,7 @@ def test_sense_making_goal_cascade_decision_graph_readonly_xss_and_strict_csp(br
 def test_w3a_business_spine_matrix_hover_trace_and_contested_lock_in_undo(
     e2e_server: dict, browser: Browser
 ) -> None:
-    """Wave 3A E2E: 1440px 4-column Business Spine, hover-to-trace, Emerging cue,
+    """Wave 3A E2E: 1440px 4-column Business Spine, hover-to-trace, no binary stage cue,
     Contested badge -> Approve & Lock In -> 8s Undo toast restore, and zero jargon."""
     from tortoise.probabilistic_supersession import evaluate_and_record_supersession
 
@@ -675,10 +675,13 @@ def test_w3a_business_spine_matrix_hover_trace_and_contested_lock_in_undo(
         for forbidden in ("IMPL", "NAND", "objectKind", "SPRT", "LLR", "Staging"):
             assert forbidden not in main_text
 
-        # Emerging card carries dashed visual cue
+        # No binary stage cue or stage filter dropdown on Business Map
         seg_card = page.locator(f'[data-spine-id="{seg_id}"]')
         expect(seg_card).to_be_visible()
-        assert "sm-spine-card-emerging" in (seg_card.get_attribute("class") or "")
+        assert "sm-spine-card-emerging" not in (seg_card.get_attribute("class") or "")
+        assert "sm-spine-card-established" not in (seg_card.get_attribute("class") or "")
+        assert seg_card.get_attribute("data-spine-stage") is None
+        assert page.get_by_label("Filter by establishment stage").count() == 0
 
         # Hover-to-trace highlights linked pain card and dims unrelated journey card
         seg_card.hover()
@@ -687,11 +690,11 @@ def test_w3a_business_spine_matrix_hover_trace_and_contested_lock_in_undo(
         expect(pain_card).to_have_class(re.compile(r"sm-spine-card-traced"), timeout=5_000)
         expect(journey_card).to_have_class(re.compile(r"sm-spine-card-dimmed"), timeout=5_000)
 
-        # Click contested product card -> Inspector How well-established + Approve & Lock In -> 8s Undo toast
+        # Click contested product card -> Inspector Supporting context + Approve & Lock In -> 8s Undo toast
         prod_card = page.locator(f'[data-spine-id="{prod_id}"]')
         expect(prod_card).to_contain_text(re.compile(r"Update suggested|Likely outdated"))
         prod_card.click()
-        expect(page.get_by_label("How well-established")).to_be_visible(timeout=10_000)
+        expect(page.get_by_label("Supporting context")).to_be_visible(timeout=10_000)
         approve_btn = page.get_by_role("button", name="Approve & Lock In")
         expect(approve_btn).to_be_enabled()
         approve_btn.click()
