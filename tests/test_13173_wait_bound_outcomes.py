@@ -35,10 +35,15 @@ from tortoise import monitoring
 
 
 class _Done:
-    """Minimal future stand-in for the telemetry pool's bounded submit()."""
+    """Minimal future stand-in for the telemetry pool's bounded submit().
 
-    def add_done_callback(self, _cb):
-        return None
+    A completed Future runs a registered callback immediately; a no-op here left
+    the entry in the process-global `mcp_server._pending_telemetry` after the
+    test, reddening any later telemetry test sharing the worker.
+    """
+
+    def add_done_callback(self, cb):
+        cb(self)
 
     def cancelled(self):
         return False
