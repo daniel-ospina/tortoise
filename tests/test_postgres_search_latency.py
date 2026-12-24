@@ -12,6 +12,7 @@ from tortoise import record_projection as rp
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COV_MIGRATION = "20261223010000_record_vector_coverage_indexes.sql"
 LEX_MIGRATION = "20261223020000_record_lexical_twophase_point_rpc.sql"
+TSV_MIGRATION = "20261223030000_record_point_search_tsv_and_autovacuum.sql"
 
 
 def _strip_sql_comments(sql: str) -> str:
@@ -56,7 +57,7 @@ def test_twophase_lexical_rpc_migration_preserves_16614_invariants_and_parity() 
     assert "pg_temp" not in sql.lower()
 
     fn_blocks = re.findall(
-        r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.(\w+)\s*\((.*?)\)\s*"
+        r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.(\w+)\s*\(([^)]*)\)\s*"
         r"RETURNS\s+TABLE\((.*?)\)(.*?)AS\s*\$\$(.*?)\$\$\s*;",
         sql,
         re.S | re.I,
@@ -158,3 +159,94 @@ def test_volunteer_context_passes_bounded_pool_size(monkeypatch) -> None:
         max_pointers=5,
     )
     assert captured["_search_kwargs"]["pool_size"] == 50
+
+
+def test_point_search_tsv_migration_is_metadata_only_and_preserves_16614_invariants() -> None:
+    """20261223030000 adds `public.point.search_tsv` without rewriting the table,
+    installs the write-time maintenance trigger, tunes autovacuum visibility-map
+    thresholds, and updates `record_lexical_search_point` to read
+    `coalesce(t.search_tsv, to_tsvector(...))` while keeping all five #16614
+    security invariants and GIN expression parity."""
+    assert TSV_MIGRATION in rp.RECORD_MIGRATIONS
+    assert "search_tsv" in rp.GENERATED_COLUMNS
+    assert "tsvector" in rp._DECLARED_TYPE_ALTERNATION
+
+    sql = _strip_sql_comments(
+        (REPO_ROOT / "supabase" / "migrations" / TSV_MIGRATION).read_text(encoding="utf-8")
+    )
+    norm = _norm_ws(sql)
+    assert "pg_temp" not in norm
+    # Must NOT rewrite the 3.17 GB table with GENERATED ALWAYS ... STORED
+    assert "generated always" not in norm
+    assert "concurrently" not in norm
+    assert "alter table public.point set ( autovacuum_vacuum_scale_factor = 0.02, autovacuum_analyze_scale_factor = 0.01 )" in norm
+    assert "alter table public.point add column if not exists search_tsv tsvector" in norm
+    assert "create trigger trg_point_maintain_search_tsv before insert or update of content, search_keys, quote, props on public.point" in norm
+
+    fn_blocks = re.findall(
+        r"CREATE\s+OR\s+REPLACE\s+FUNCTION\s+public\.(\w+)\s*\(([^)]*)\)\s*"
+        r"RETURNS\s+TABLE\((.*?)\)(.*?)AS\s*\$\$(.*?)\$\$\s*;",
+        sql,
+        re.S | re.I,
+    )
+    assert [name for name, *_ in fn_blocks] == ["record_lexical_search_point"]
+    fn_name, param_list, returns_cols, attrs, body = fn_blocks[0]
+    attrs_norm = _norm_ws(attrs)
+    assert "security definer" in attrs_norm
+    assert "stable" in attrs_norm
+    assert "set search_path = pg_catalog, public" in attrs_norm
+    assert "set plan_cache_mode = force_custom_plan" in attrs_norm
+    assert "org_id" not in param_list.lower()
+    assert "node_key text, hit_key text, score double precision" in _norm_ws(returns_cols)
+
+    body_norm = _norm_ws(body)
+    assert "nullif(pg_catalog.current_setting('app.current_org_id', true), '')" in body_norm
+    assert "errcode = '42501'" in body_norm
+    assert not re.search(r"\bexecute\b", body, re.I)
+    assert "t.org_id = v_org_id" in body_norm
+    # Both Phase 1 and Phase 2 read precomputed search_tsv via coalesce(...)
+    assert body_norm.count("select coalesce( t.search_tsv, to_tsvector('simple'") == 2
+    assert "t.search_tsv," in body_norm  # projected in Phase 2 cand CTE
+
+    scope = SimpleNamespace(org_id="org", graph_id="g")
+    text_expr = rl.LABEL_SERVED["point"][2]
+    assert _norm_ws(f"to_tsvector('simple', {text_expr}) @@ v_match_q") in body_norm
+    direct_sql, _ = rl.text_statement("point", scope, "dhow", 10)
+    direct_order = direct_sql.split("ORDER BY", 1)[1].split("LIMIT", 1)[0]
+    expected_tail = _norm_ws(direct_order).replace("score desc", "3 desc", 1)
+    rpc_tails = re.findall(
+        r"order by (.*?) limit (?:p_limit|\(p_limit - v_rows\))",
+        body_norm,
+    )
+    assert len(rpc_tails) == 2
+    for tail in rpc_tails:
+        assert tail == expected_tail
+
+    assert re.search(
+        rf"REVOKE\s+ALL\s+ON\s+FUNCTION\s+public\.{fn_name}\s*\([^)]+\)\s*"
+        r"FROM\s+PUBLIC\s*,\s*anon\s*,\s*authenticated\s*;",
+        sql,
+        re.I | re.S,
+    )
+    assert re.search(
+        rf"GRANT\s+EXECUTE\s+ON\s+FUNCTION\s+public\.{fn_name}\s*\([^)]+\)\s*"
+        r"TO\s+tortoise_record_app\s*;",
+        sql,
+        re.I | re.S,
+    )
+
+
+def test_backfill_point_search_tsv_script_is_importable_and_batched() -> None:
+    """Online backfill helper uses bounded key-batched UPDATEs matching
+    point_text_fts_15708."""
+    import importlib.util
+
+    script_path = REPO_ROOT / "tools" / "backfill_point_search_tsv.py"
+    spec = importlib.util.spec_from_file_location("backfill_point_search_tsv", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    norm_sql = _norm_ws(mod.BACKFILL_BATCH_SQL)
+    assert "where search_tsv is null limit %s" in norm_sql
+    assert "update public.point as p set search_tsv = pg_catalog.to_tsvector" in norm_sql
+    assert "coalesce(p.props->>'_aliastext', '')" in norm_sql
