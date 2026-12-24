@@ -1580,6 +1580,12 @@ def test_every_primary_property_the_journal_carries_is_storable():
             # pre-#13207 behaviour the CHECKs exist to forbid.
             payload = {**payload, "baseline_source": "set-by-author",
                        "baseline_alpha": 1.5, "baseline_beta": 1.0}
+        if table == "source":
+            # #17218: `public.source.version` is an INTEGER and the record
+            # boundary refuses a non-integer caller string (the 22P02 guard);
+            # the generic sentinel is not storable there, so feed a valid
+            # ordinal — the same reason as the Point baseline carve-out above.
+            payload = {**payload, "version": 1}
         record = _synthetic_record_for(table, payload)
         statements = rp.mutations_for(record, org_id="o", graph_id="g")
         stored = _stored_names(statements)
