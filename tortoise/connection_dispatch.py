@@ -1634,7 +1634,7 @@ _CONTAINMENT_INDIRECT_PREPS: frozenset[str] = frozenset({
 
 #: Topic prepositions whose object is discussed/described, not contained.
 _INDIRECT_TOPIC_PREPS: frozenset[str] = frozenset({
-    "about", "regarding", "concerning",
+    "about", "regarding", "concerning", "of", "on",
 })
 
 _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
@@ -1660,20 +1660,17 @@ _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
     "correction", "retracted", "withdrawn", "incorrect",
 })
 
-#: Co-mention/meta-document words: a sentence whose only link is that both
-#: ends were mentioned asserts no containment ("Harbor and Quickstart were
-#: both mentioned").
-_COOCCUR_MENTION_WORDS: frozenset[str] = frozenset({
-    "mention", "mentions", "mentioned", "discuss", "discusses", "discussed",
-    "refer", "refers", "referred", "co-mention", "comention",
-})
-
-#: Coordination / listing glue between two peer names with no containment verb
-#: ("Basic and SSO.", "Basic and SSO appear in the notes.", "Both Basic and
-#: SSO were listed.").
-_COOCCUR_PEER_GLUE: frozenset[str] = frozenset({
-    "and", "or", "vs", "versus", "plus", "with", "alongside", "beside",
-    "the", "a", "an", "both",
+#: Closed positive delivery/composition verbs allowed for cross-kind
+#: fast-path binding when a shared item names both the full container and
+#: part with no indirect preposition or modal/hedge marker (#14910).
+_CROSS_KIND_DELIVERY_VERBS: frozenset[str] = frozenset({
+    "ships", "ship", "shipped", "shipping",
+    "delivers", "deliver", "delivered",
+    "provides", "provide", "provided",
+    "offers", "offer", "offered",
+    "bundles", "bundle", "bundled",
+    "adds", "add", "added",
+    "introduces", "introduce", "introduced",
 })
 
 def _has_contest_word(tokens: Sequence[str]) -> bool:
@@ -1689,37 +1686,6 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
             continue
         return True
     return False
-
-
-def _has_peer_separator_between(
-    chunk: str,
-    part_tokens: frozenset[str],
-    container_tokens: frozenset[str],
-) -> bool:
-    """True when ``container`` and ``part`` sit adjacent across peer punctuation
-    (``&``, ``,``, ``/``, ``|``, ``+``, ``–``, ``—``) without being one compound
-    name (e.g. ``"Basic & SSO appear in the notes."``, ``"listed: Basic, SSO."``).
-    """
-    if container_tokens <= part_tokens or part_tokens <= container_tokens:
-        return False
-    folded = chunk.casefold().translate(_APOSTROPHES)
-    spans: list[tuple[str, int, int]] = []
-    for match in _TOKEN_RE.finditer(folded):
-        for tok in _expand_contraction(match.group(0)):
-            spans.append((tok, match.start(), match.end()))
-    toks = [t for t, _, _ in spans]
-    c_at = _anchors_at(toks, container_tokens)
-    p_at = _anchors_at(toks, part_tokens)
-    if not c_at or not p_at:
-        return False
-    lo, hi = min(
-        ((min(ci, pi), max(ci, pi)) for ci in c_at for pi in p_at),
-        key=lambda pair: pair[1] - pair[0],
-    )
-    if hi != lo + 1:
-        return False
-    gap = folded[spans[lo][2]:spans[hi][1]]
-    return any(ch in ",&/|+\u2013\u2014" for ch in gap)
 
 
 def _normalize_width_and_fold(text: object) -> str:
@@ -1904,26 +1870,34 @@ def _item_blocks_cooccurrence_containment(
     co_tagged: bool = False,
     part_tagged: bool = False,
     container_tagged: bool = False,
+    item_has_tags: bool = False,
 ) -> bool:
     """True when an item touching the candidate pair is contested for fast-path binding.
 
     Deterministic co-occurrence binding (`band` / `band_reuse`) is an
-    uncontested fast-path. Whenever an item touching either endpoint asks a
-    question, carries retraction/correction vocabulary, carries a negation/
-    exclusion/optionality word in a clause touching either endpoint, states a
-    bare peer co-mention without confirmation, or uses an unconfirmed
-    containment cue, this gate returns True so the pair routes to the
-    passage-grounded closed choice (`_ask`) — or holds fail-closed when no
-    rung is armed — instead of parsing English clause or anaphor scope in
-    Python (#14910).
+    uncontested fast-path. Whenever a relevant item (or untagged retraction)
+    asks a question, carries retraction/correction vocabulary, carries a
+    negation/exclusion/optionality/weak-contest word in a clause touching
+    either endpoint (or an anaphor), or uses an unconfirmed containment cue,
+    this gate returns True so the pair routes to the passage-grounded closed
+    choice (`_ask`) — or holds fail-closed when no rung is armed — instead of
+    parsing English clause or anaphor scope in Python (#14910).
     """
     part_tokens = _content_set(part_name)
     container_tokens = _content_set(container_name)
     # Non-ASCII or 1-char names have no token view, so no positive containment
-    # can be confirmed for them: fail closed to the grounded choice without
-    # dragging unrelated container-only items into chooser passages.
+    # can be confirmed for them: fail closed when the part is implicated or
+    # when a container-side item carries a retraction or contest word.
     if not part_tokens or not container_tokens:
-        return co_tagged or _contains_anchor(item_text, part_name)
+        if co_tagged or _contains_anchor(item_text, part_name):
+            return True
+        if container_tagged or _contains_anchor(item_text, container_name):
+            raw_toks = _raw_token_seq(item_text)
+            return (
+                any(t in _COOCCUR_RETRACTION_WORDS for t in raw_toks)
+                or _has_contest_word(raw_toks)
+            )
+        return False
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
     sentences = [
         (chunk, delim, toks, _token_set_with_possessives(toks))
@@ -1932,14 +1906,23 @@ def _item_blocks_cooccurrence_containment(
     ]
     if not sentences:
         return False
-    if any(t in _COOCCUR_RETRACTION_WORDS
-           for _, _, toks, _ in sentences for t in toks):
-        return True
     item_tset = set().union(*(tset for _, _, _, tset in sentences))
     mentions_part = part_tokens <= item_tset
-    mentions_both = mentions_part and container_tokens <= item_tset
-    if not (mentions_both or co_tagged or part_tagged or container_tagged):
-        return False
+    mentions_container = container_tokens <= item_tset
+    tagged_relevant = co_tagged or part_tagged or container_tagged
+    text_relevant = mentions_part or mentions_container
+    has_retraction = any(
+        t in _COOCCUR_RETRACTION_WORDS
+        for _, _, toks, _ in sentences for t in toks
+    )
+    # Relevance gate: an item tagged to an unrelated entity ("Payroll") that
+    # mentions neither endpoint never contaminates this pair, while untagged
+    # retractions ("Correction: that was withdrawn.") and endpoint-mentioning
+    # items ("SSO is excluded.", "Basic excludes it.") are evaluated (#14910).
+    if not (tagged_relevant or text_relevant):
+        return (not item_has_tags) and has_retraction
+    if has_retraction:
+        return True
     for chunk, delim, sent_tokens, sent_tset in sentences:
         sent_has_part = part_tokens <= sent_tset
         sent_has_container = container_tokens <= sent_tset
@@ -1948,7 +1931,6 @@ def _item_blocks_cooccurrence_containment(
                     and any(
                         t in _COOCCUR_CONTEST_WORDS
                         or t in _COOCCUR_WEAK_CONTEST_WORDS
-                        or t in _COOCCUR_MENTION_WORDS
                         for t in sent_tokens)):
                 return True
             continue
@@ -1960,23 +1942,6 @@ def _item_blocks_cooccurrence_containment(
                 {"items": [0]}, part_name, container_name)
             is not None
         ) if sent_has_part else False
-        if (not sent_confirmed and sent_has_part and sent_has_container
-                and any(t in _COOCCUR_MENTION_WORDS for t in sent_tokens)):
-            return True
-        if not sent_confirmed and sent_has_part and sent_has_container:
-            c_at = _anchors_at(sent_tokens, container_tokens)
-            p_at = _anchors_at(sent_tokens, part_tokens)
-            if c_at and p_at:
-                lo, hi = min(
-                    ((min(ci, pi), max(ci, pi))
-                     for ci in c_at for pi in p_at),
-                    key=lambda pair: pair[1] - pair[0],
-                )
-                between = sent_tokens[lo + 1:hi]
-                if between and all(t in _COOCCUR_PEER_GLUE for t in between):
-                    return True
-            if _has_peer_separator_between(chunk, part_tokens, container_tokens):
-                return True
         for clause in _split_clauses(chunk, part_tokens | container_tokens):
             ctoks = _raw_token_seq(clause)
             if not ctoks:
@@ -2028,7 +1993,7 @@ def _item_blocks_cooccurrence_containment(
 def _cross_kind_pair_supported(
     embed_list: Mapping,
     part: Mapping,
-    shared_items: set[int],
+    pair_shared: set[int],
     candidate: Mapping,
     item_texts: Mapping[int, Mapping],
 ) -> bool:
@@ -2036,10 +2001,10 @@ def _cross_kind_pair_supported(
 
     A shared mention alone is not evidence (#14910 "Stop exclusions from
     creating inclusion links"): a pair is supported only by a directional
-    containment statement, an affirmative scoped feature name, or an
-    affirmative container-subject clause naming the part (never a negation,
-    question, indirect "section/summary of" object, or non-containment
-    relation verb).
+    containment statement, or — on an item shared by both endpoints — an
+    affirmative scoped feature name or an affirmative full-container-subject
+    clause carrying a closed delivery/composition verb before the part (no
+    contest word, hedge/modal, weak contest word, or indirect preposition).
     """
     part_name = part.get("name")
     cand_name = candidate.get("name")
@@ -2051,18 +2016,14 @@ def _cross_kind_pair_supported(
         return True
     if rev is not None and fwd is None:
         return False
+    if not pair_shared:
+        return False
     container_tokens = _content_set(cand_name)
     part_tokens = _content_set(part_name)
     if not container_tokens or not part_tokens:
         return False
     scoped = _contains_anchor(str(part_name or ""), str(cand_name or ""))
-    non_containment_verbs = frozenset({
-        "supports", "support", "depends", "depend", "addresses", "address",
-        "serves", "serve", "transacts", "participates", "participate",
-        "produces", "produce", "causes", "cause", "refutes", "refute",
-        "realises", "realizes", "owns", "owned", "manages", "managed",
-    })
-    for idx in sorted(shared_items):
+    for idx in sorted(pair_shared):
         item = item_texts.get(idx) or {}
         for field_name in ("content", "quote"):
             text = str(item.get(field_name) or "")
@@ -2074,30 +2035,34 @@ def _cross_kind_pair_supported(
                 for clause in _split_clauses(
                         chunk, part_tokens | container_tokens):
                     tokens = _raw_token_seq(clause)
-                    if not tokens or _has_contest_word(tokens):
+                    if (not tokens
+                            or _has_contest_word(tokens)
+                            or any(t in _COOCCUR_WEAK_CONTEST_WORDS
+                                   for t in tokens)):
                         continue
                     tset = _token_set_with_possessives(tokens)
-                    if not (part_tokens <= tset):
-                        continue
-                    cpos = _anchors_at(tokens, container_tokens)
-                    ppos = _anchors_at(tokens, part_tokens)
-                    if not ppos:
+                    if not (part_tokens <= tset and container_tokens <= tset):
                         continue
                     if scoped:
                         return True
-                    if not cpos or min(cpos) >= min(ppos):
+                    p_span = [i for i, t in enumerate(tokens)
+                              if _anchor_matches(t, part_tokens)]
+                    c_span = [i for i, t in enumerate(tokens)
+                              if _anchor_matches(t, container_tokens)]
+                    if not p_span or not c_span:
                         continue
-                    between = tokens[min(cpos) + 1:min(ppos)]
+                    p_start = min(p_span)
+                    if any(t in _CONTAINMENT_BLOCK_BEFORE
+                           for t in tokens[:p_start]):
+                        continue
+                    prefix_tset = _token_set_with_possessives(tokens[:p_start])
+                    if not (container_tokens <= prefix_tset):
+                        continue
+                    c_end = max(i for i in c_span if i < p_start)
+                    between = tokens[c_end + 1:p_start]
                     if any(t in _CONTAINMENT_INDIRECT_PREPS for t in between):
                         continue
-                    if any(t in non_containment_verbs for t in between):
-                        continue
-                    content_between = [
-                        t for t in between
-                        if t not in _STOPWORDS
-                        and t not in {"and", "or", "the", "a", "an"}
-                    ]
-                    if content_between:
+                    if any(t in _CROSS_KIND_DELIVERY_VERBS for t in between):
                         return True
     return False
 
@@ -2372,7 +2337,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                             tokens, index, j, part_tokens)
                                         and not any(
                                             t in _INDIRECT_TOPIC_PREPS
-                                            for t in tokens[max(0, j - 4):j])
+                                            for t in tokens[max(0, j - 3):j])
                                         for j in part_at)
                                     or any(0 < j - index <= 8
                                            and not _contrast_between(
@@ -2381,7 +2346,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                                tokens, index, j, part_tokens)
                                            and not any(
                                                t in _INDIRECT_TOPIC_PREPS
-                                               for t in tokens[max(0, j - 4):j])
+                                               for t in tokens[max(index + 1, j - 3):j])
                                            for j in part_at)))
                     if container_after and part_ok:
                         return token
@@ -2836,16 +2801,6 @@ def _dispatch_part_of(
         # one population, so this is defence in depth, not a live path.
         store_backed = any(c.get("source") == SOURCE_STORE for c in candidates)
         shared_items = set(part.get("items") or ())
-        part_anchors = [str(part.get("name") or "")] + [
-            str(item_texts[idx].get("quote") or "")
-            for idx in sorted(shared_items)
-            if idx in item_texts and item_texts[idx].get("quote")
-        ]
-        part_required_quotes = [
-            str(item_texts[idx].get("quote") or "")
-            for idx in sorted(shared_items)
-            if idx in item_texts and str(item_texts[idx].get("quote") or "").strip()
-        ]
         reuse = bool(shared_items & reuse_items)
         single_candidate = len(candidates) == 1
         top = candidates[0]
@@ -2857,12 +2812,10 @@ def _dispatch_part_of(
             _part_name: object = part.get("name"),
         ) -> set[int]:
             ent = by_name.get(_fold(cand.get("name")))
-            if ent is None:
-                return set()
-            # Check ALL batch items so untagged explicit corrections,
-            # endpoint-only exclusions, and co-tagged retraction quotes block
-            # fast-path binding AND carry into the chooser passage (#14910).
-            ent_items = set(ent.get("items") or ())
+            # Scan ALL batch items even for store-backed candidates (ent is None)
+            # so untagged/container-only retractions block fast-path binding AND
+            # carry into the chooser passage without unrelated-entity leakage (#14910).
+            ent_items = set((ent or {}).get("items") or ())
             both = _shared & ent_items
             return {
                 idx
@@ -2872,14 +2825,71 @@ def _dispatch_part_of(
                         item_texts[idx].get(field), _part_name, cand.get("name"),
                         co_tagged=(idx in both),
                         part_tagged=(idx in _shared),
-                        container_tagged=(idx in ent_items))
+                        container_tagged=(idx in ent_items),
+                        item_has_tags=bool(item_texts[idx].get("about_entities")))
                     for field in ("content", "quote")
                     if item_texts[idx].get(field)
                 )
             }
 
+        def _blocking_source_turns_for(
+            cand: Mapping,
+            _part_name: object = part.get("name"),
+        ) -> list[str]:
+            if not source_turns:
+                return []
+            cand_name = cand.get("name")
+            hits: list[str] = []
+            for raw_turn in source_turns:
+                turn = str(raw_turn or "").strip()
+                if not turn:
+                    continue
+                if not (_contains_anchor(turn, _part_name)
+                        or _contains_anchor(turn, cand_name)):
+                    continue
+                if _item_blocks_cooccurrence_containment(
+                        turn, _part_name, cand_name, item_has_tags=True):
+                    hits.append(turn)
+            return hits
+
         def _blocked_for(cand: Mapping) -> bool:
-            return bool(_blocking_items_for(cand))
+            return bool(_blocking_items_for(cand) or _blocking_source_turns_for(cand))
+
+        def _build_part_passage(
+            offered_cands: Sequence[Mapping],
+            _shared: set[int] = shared_items,
+            _part_name: object = part.get("name"),
+        ) -> str | None:
+            blocking_items: set[int] = set()
+            blocking_turns: list[str] = []
+            seen_turns: set[str] = set()
+            for cand in offered_cands:
+                blocking_items |= _blocking_items_for(cand)
+                for turn in _blocking_source_turns_for(cand):
+                    if turn not in seen_turns:
+                        seen_turns.add(turn)
+                        blocking_turns.append(turn)
+            evidence_items = set(_shared) | blocking_items
+            choice_anchors = [str(_part_name or "")]
+            choice_required_quotes: list[str] = []
+            for idx in sorted(evidence_items):
+                if idx not in item_texts:
+                    continue
+                quote_text = str(item_texts[idx].get("quote") or "").strip()
+                if quote_text:
+                    choice_anchors.append(quote_text)
+                    choice_required_quotes.append(quote_text)
+                elif idx in blocking_items:
+                    content_text = str(item_texts[idx].get("content") or "").strip()
+                    if content_text:
+                        choice_anchors.append(content_text)
+                        choice_required_quotes.append(content_text)
+            for turn in blocking_turns:
+                choice_anchors.append(turn)
+                choice_required_quotes.append(turn)
+            return _choice_passage(
+                embed_list, evidence_items, source_turns,
+                anchors=choice_anchors, required_quotes=choice_required_quotes)
 
         fwd_cues: dict[str, str | None] = {}
         rev_cues: dict[str, str | None] = {}
@@ -2892,8 +2902,9 @@ def _dispatch_part_of(
                 rev_cues[cfold] = _states_containment(
                     embed_list, part, cand.get("name"), part.get("name"))
                 if not _kind_matches(cand.get("container_kind"), cand.get("part_kind")):
+                    cand_items = set((by_name.get(cfold) or {}).get("items") or ())
                     cross_supported[cfold] = _cross_kind_pair_supported(
-                        embed_list, part, shared_items, cand, item_texts)
+                        embed_list, part, shared_items & cand_items, cand, item_texts)
         top_blocked = _blocked_for(top) if not store_backed else False
         top_cross_supported = (
             cross_supported.get(_fold(top.get("name")), False)
@@ -2941,9 +2952,7 @@ def _dispatch_part_of(
                     evidence="conflicting choice label: a candidate name matches `none`",
                     candidates=candidates[:MAX_CHOICE_CANDIDATES]))
                 continue
-            passage = _choice_passage(
-                embed_list, shared_items, source_turns,
-                anchors=part_anchors, required_quotes=part_required_quotes)
+            passage = _build_part_passage(candidates[:MAX_CHOICE_CANDIDATES])
             if passage is None:
                 stats["held"] += 1
                 stats["store_parents_held"] = (
@@ -3005,12 +3014,16 @@ def _dispatch_part_of(
             # `band_reuse`.
             reuse_text = _reuse_item_text(embed_list, reuse_items)
             reuse_tokens = _raw_tokens(reuse_text)
+            reuse_has_composition = (
+                bool(reuse_tokens & _REUSE_COMPOSITION_WORDS)
+                and not bool(reuse_tokens & (_CONTAINMENT_BLOCK_BEFORE - REUSE_CUES))
+            )
             reuse_blocked = any(
                 _blocked_for(c) for c in candidates
                 if _fold(c["name"]) in reuse_tokens
             )
             reused_names = (
-                set() if reuse_blocked else {
+                set() if (reuse_blocked or not reuse_has_composition) else {
                     _fold(c["name"]) for c in candidates
                     if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
                     and _fold(c["name"]) in reuse_tokens
@@ -3054,7 +3067,8 @@ def _dispatch_part_of(
                             item_texts[idx].get(field), cand.get("name"), _part_name,
                             co_tagged=(idx in both),
                             part_tagged=(idx in ent_items),
-                            container_tagged=(idx in _shared))
+                            container_tagged=(idx in _shared),
+                            item_has_tags=bool(item_texts[idx].get("about_entities")))
                         for idx in item_texts
                         for field in ("content", "quote")
                         if item_texts[idx].get(field)
@@ -3090,27 +3104,7 @@ def _dispatch_part_of(
                         evidence="conflicting choice label: a candidate name matches `none`",
                         candidates=choice_candidates[:MAX_CHOICE_CANDIDATES]))
                     continue
-                blocking_items: set[int] = set()
-                for cand in choice_candidates[:MAX_CHOICE_CANDIDATES]:
-                    blocking_items |= _blocking_items_for(cand)
-                evidence_items = set(shared_items) | blocking_items
-                choice_anchors = [str(part.get("name") or "")]
-                choice_required_quotes: list[str] = []
-                for idx in sorted(evidence_items):
-                    if idx not in item_texts:
-                        continue
-                    quote_text = str(item_texts[idx].get("quote") or "").strip()
-                    if quote_text:
-                        choice_anchors.append(quote_text)
-                        choice_required_quotes.append(quote_text)
-                    elif idx in blocking_items:
-                        content_text = str(item_texts[idx].get("content") or "").strip()
-                        if content_text:
-                            choice_anchors.append(content_text)
-                            choice_required_quotes.append(content_text)
-                passage = _choice_passage(
-                    embed_list, evidence_items, source_turns,
-                    anchors=choice_anchors, required_quotes=choice_required_quotes)
+                passage = _build_part_passage(choice_candidates[:MAX_CHOICE_CANDIDATES])
                 if passage is None:
                     stats["held"] += 1
                     out.append(Connection(
@@ -3269,6 +3263,15 @@ CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
     "decomposes", "decompose", "decomposed", "decomposesinto",
     "partofsprint",
 })
+
+#: Positive composition/shared-usage words required for `band_reuse` so
+#: "Both Basic and Pro support/removed SSO" escalates instead of fabricating
+#: two `hasPart` edges (#14910).
+_REUSE_COMPOSITION_WORDS: frozenset[str] = (
+    CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED | _CROSS_KIND_DELIVERY_VERBS
+    | frozenset({"use", "uses", "used", "share", "shares", "shared",
+                 "reuse", "reused", "consumed"})
+)
 
 #: Possessive `has`/`have` direct-object cues — tightly guarded so a clear
 #: containment statement ("Product Y has a login feature.") passes while an

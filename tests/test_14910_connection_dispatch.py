@@ -716,7 +716,15 @@ class TestTheReuseArmIsNotASingleCue:
             "events": [], "operators": [], "relations": [],
         }
         out = dispatch_connections(batch)
-        assert _edges(out) == {("Alpha", "audit-log")}, out["relations"]
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+        assert ("Beta", "audit-log") not in _edges(out), out["relations"]
+        out_esc = dispatch_connections(
+            batch,
+            source_turns=["Alpha rotated the audit-log key once in March."],
+            escalate=lambda iid, _p, offered: "Alpha" if iid == "part_of:audit-log" and "Alpha" in offered else None,
+        )
+        assert not any(d["band"] == "band_reuse" for d in out_esc["decisions"])
+        assert _edges(out_esc) == {("Alpha", "audit-log")}, out_esc["relations"]
 
     def test_the_cue_words_that_name_sharing_are_not_stopword_dead(self) -> None:
         """`both` / `same` are stopwords AND declared reuse cues, so the cue match
@@ -2440,6 +2448,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }
         out_member = dispatch_connections(with_member_of, declared=declared)
         assert _edges(out_member) == set(), out_member["relations"]
+        with_has_member = {
+            **with_existing,
+            "relations": [{"src": "training", "dst": "report",
+                           "predicate": "hasMember"}],
+        }
+        out_has_member = dispatch_connections(with_has_member, declared=declared)
+        assert _edges(out_has_member) == set(), out_has_member["relations"]
 
     def test_declared_choice_requires_bounded_passage_and_holds_on_reserved_label(self) -> None:
         declared = {
@@ -3397,14 +3412,20 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         secret_nli = "secret-nli-fast-888"
 
         class _RaisingModel:
-            def complete(self, **_kwargs: Any) -> str:
+            def __init__(self) -> None:
+                self.systems: list[str] = []
+
+            def complete(self, **kwargs: Any) -> str:
+                self.systems.append(str(kwargs.get("system") or ""))
                 raise RuntimeError(secret_nli)
 
         stats: dict = {}
+        model = _RaisingModel()
         got = llm_choice.ask(
-            "claim pair", offered, model=_RaisingModel(), stats=stats,
+            "claim pair", offered, model=model, stats=stats,
         )
         assert got is None
+        assert model.systems == [llm_choice._SYSTEM_NLI_FAST], model.systems
         assert stats["error"] == "RuntimeError"
         assert secret_nli not in str(stats)
 
@@ -3469,6 +3490,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "A discussion about the report is part of the training.",
             "A note regarding the report is part of the training.",
             "A memo concerning the report is part of the training.",
+            "A summary of the report is part of the training.",
+            "A section on the report is part of the training.",
         ):
             assert _states_containment(
                 {"points": [{"content": text}]}, {"items": [0]}, "report", "training"
@@ -3482,3 +3505,240 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
                 "events": [], "operators": [], "relations": [],
             }, declared=declared)
             assert _edges(out) == set(), (text, out["decisions"])
+
+    @pytest.mark.parametrize("text,about,candidate,other_candidate", [
+        ("Basic prohibits SSO.", ["SSO"], "Basic", None),
+        ("Basic removed SSO.", ["SSO"], "Basic", None),
+        ("Basic may require SSO.", ["SSO"], "Basic", None),
+        ("Basic prohibits SSO.", ["Basic", "SSO"], "Basic", None),
+        ("Basic removed SSO.", ["Basic", "SSO"], "Basic", None),
+        ("Basic may require SSO.", ["Basic", "SSO"], "Basic", None),
+        ("Lumen Field ships SSO.", ["SSO"], "Lumen Core", None),
+    ])
+    def test_cross_kind_requires_full_container_and_delivery_or_containment_verb(
+        self, text: str, about: list[str], candidate: str, other_candidate: str | None,
+    ) -> None:
+        entities = [
+            {"name": candidate, "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        if other_candidate:
+            entities.append({"name": other_candidate, "kind": "product-strategy:product"})
+        batch = {
+            "entities": entities,
+            "points": [{"content": text, "quote": text, "about_entities": about}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set(), (text, about)
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(batch, source_turns=[text], escalate=spy)
+        assert _edges(out) == set() and len(calls) == 1
+
+    def test_unrelated_entity_correction_does_not_block_or_leak_into_prompt(self) -> None:
+        intro = "Basic includes SSO."
+        unrelated = "Correction: payroll closes Friday."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Payroll", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": unrelated, "quote": unrelated, "about_entities": ["Payroll"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        # Uncontested single-product batch binds deterministically with 0 calls.
+        single_batch = {
+            **batch,
+            "entities": [batch["entities"][0], batch["entities"][2]],
+        }
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str | None:
+            if iid.startswith("part_of:"):
+                calls.append(prompt)
+            return NONE
+
+        out_single = dispatch_connections(
+            single_batch, source_turns=[intro, unrelated], escalate=spy,
+        )
+        assert not calls, calls
+        assert _edges(out_single) == {("Basic", "SSO")}, out_single["decisions"]
+
+        # When another product forces escalation, Payroll's correction stays out of the prompt.
+        batch_tied = {
+            **batch,
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "Pro mentions SSO.", "quote": "Pro mentions SSO.",
+                 "about_entities": ["Pro", "SSO"]},
+                {"content": unrelated, "quote": unrelated, "about_entities": ["Payroll"]},
+            ],
+        }
+        calls.clear()
+        dispatch_connections(
+            batch_tied, source_turns=[intro, "Pro mentions SSO.", unrelated], escalate=spy,
+        )
+        assert len(calls) == 1 and unrelated not in calls[0], calls
+
+    @pytest.mark.parametrize("later,tags,in_points", [
+        ("SSO is excluded.", [], True),
+        ("Basic excludes it.", [], True),
+        ("Correction: that was withdrawn.", [], True),
+        ("Basic is unrelated to SSO.", [], True),
+        ("Correction: Basic excludes SSO.", [], False),
+    ])
+    def test_untagged_denials_and_source_turn_corrections_route_to_chooser(
+        self, later: str, tags: list[str], in_points: bool,
+    ) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        points = [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}]
+        if in_points:
+            points.append({"content": later, "quote": later, "about_entities": tags})
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": points,
+            "events": [], "operators": [], "relations": [],
+        }
+        if in_points:
+            assert _edges(dispatch_connections(batch)) == set(), (later, tags)
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if later in prompt else "Basic"
+
+        out = dispatch_connections(
+            batch, source_turns=[intro, later], escalate=choose,
+        )
+        assert _edges(out) == set() and len(calls) == 1, (later, calls)
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(later, ensure_ascii=False) in calls[0]
+
+    @pytest.mark.parametrize("part_name", ["X", "团队"])
+    def test_untokenizable_container_only_correction_reaches_chooser(
+        self, part_name: str,
+    ) -> None:
+        import json as _json
+
+        intro = f"Basic includes {part_name}."
+        correction = "Correction: Basic excludes it."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": part_name, "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", part_name]},
+                {"content": correction, "quote": correction, "about_entities": ["Basic"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if correction in prompt else "Basic"
+
+        out = dispatch_connections(
+            batch, source_turns=[intro, correction], escalate=choose,
+        )
+        assert _edges(out) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(correction, ensure_ascii=False) in calls[0]
+
+    def test_store_backed_choice_includes_and_requires_untagged_correction(self) -> None:
+        import json as _json
+
+        intro = "SSO is included in Basic."
+        correction = "Correction: Basic excludes it."
+        batch = {
+            "entities": [{"name": "SSO", "kind": "product-strategy:feature"}],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["SSO"]},
+                {"content": correction, "quote": correction, "about_entities": []},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        stored = [{"name": "Basic", "id": "b1", "kind": "product-strategy:product"}]
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if correction in prompt else "Basic"
+
+        out_missing = dispatch_connections(
+            batch, store_entities=stored, source_turns=[intro], escalate=choose,
+        )
+        assert _edges(out_missing) == set() and not calls
+
+        out_present = dispatch_connections(
+            batch, store_entities=stored,
+            source_turns=[intro, correction], escalate=choose,
+        )
+        assert _edges(out_present) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(correction, ensure_ascii=False) in calls[0]
+
+    @pytest.mark.parametrize("text", [
+        "Both Basic and Pro support SSO.",
+        "Both Basic and Pro removed SSO.",
+    ])
+    def test_band_reuse_requires_positive_composition_evidence(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), (text, out["decisions"])
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    def test_three_parent_band_reuse_blocked_when_any_container_excludes(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "Gamma", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Alpha, Beta, and Gamma use the same SSO module.",
+                 "about_entities": ["Alpha", "Beta", "Gamma", "SSO"]},
+                {"content": "Alpha excludes SSO.", "about_entities": ["Alpha"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), out["decisions"]
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
