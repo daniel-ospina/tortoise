@@ -1013,6 +1013,14 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
         parent_goal = sdk.create_entity(
             "object", "URL Parent Goal", objectKind="core:goal", status="live"
         )["node"]["id"]
+        parent_goal_url = "https://ex.test/parent-goal-url"
+        _write(
+            sdk,
+            "CREATE (pg:Object {url:$u, name:'URL Parent Goal', objectKind:'core:goal', status:'live'}) "
+            "WITH pg MATCH (p:Object {url:'https://ex.test/parent'}) "
+            "CREATE (pg)-[:hasPart]->(p)",
+            {"u": parent_goal_url},
+        )
         rel_item = sdk.create_entity(
             "object", "URL Related Note", objectKind="core:goal", status="live"
         )["node"]["id"]
@@ -1072,6 +1080,9 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
         assert cascade["root"]["id"] == url
         assert any(node["id"] == epic for node in cascade["nodes"])
         assert any(ctx["id"] == parent_goal for ctx in cascade["parent_contexts"])
+        assert any(ctx["id"] == parent_goal_url for ctx in cascade["parent_contexts"]), (
+            cascade["parent_contexts"]
+        )
         assert any(nbr["id"] == rel_item for nbr in cascade["related_neighbors"])
         ind_entry = next((ind for ind in cascade["indicators"] if ind["id"] == ind_url), None)
         assert ind_entry is not None, cascade["indicators"]
