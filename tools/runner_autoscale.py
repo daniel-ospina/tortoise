@@ -86,14 +86,19 @@ WHAT IT DOES, IN ORDER (every step idempotent; safe to run every few minutes)
   1. MEASURE   cores, MemAvailable. Unreadable ⇒ exit 2 and NO action — "cannot verify" is
                never a pass and never a guess.
   2. DISCOVER  local runner installs (`<root>/gh-runner*` holding a `.runner` config) and their
-               agent names: the box's own inventory, attributable to a name and a repo.
+               agent names: the box's own inventory, attributable to a name and a repo. An
+               install whose `.runner` is ZERO BYTES has lost its identity — CONFIG-LOST below,
+               not an unmeasurable box.
   3. READ      the repo's pool (`gh api …/actions/runners`): name, status, busy, labels.
   4. CLASSIFY  each local install — the ORDER of these checks is the safety property
-               OTHER-REPO  its `.runner` names a DIFFERENT repo. Checked FIRST: this repo's pool
-                         cannot see that registration at all, so the absence below would
-                         otherwise read as ORPHANED and re-register it HERE with `--replace`,
-                         deleting another repo's registration and cancelling its job. Reported,
-                         never touched.
+               CONFIG-LOST its `.runner` is EMPTY (0 bytes). Checked FIRST: it has no agentName,
+                         so it cannot be matched to a pool row or re-registered under its old
+                         name. Reported (`config_lost` + `notes`), never repaired.
+               OTHER-REPO  its `.runner` names a DIFFERENT repo. Checked before the pool's own
+                         view: this repo's pool cannot see that registration at all, so the
+                         absence below would otherwise read as ORPHANED and re-register it HERE
+                         with `--replace`, deleting another repo's registration and cancelling
+                         its job. Reported, never touched.
                BUSY      in the pool and busy, OR a live `Runner.Worker` in its tree (checked
                          before the pool read, so a runner the pool does not list is still
                          recognised as working)
@@ -269,6 +274,15 @@ EXIT  0 converged / at-ceiling / over-ceiling / nothing to do / a REFUSAL (an an
         three days. ⛔ `fill-blocked` USED TO BE ABSENT FROM THIS
         LIST, which made the sentence false in the other direction: that branch is taken before
         any count is looked at, so a wedged pool on a box with no provisioner reported exit 0.
+      7 `config-lost` — one or more local installs carry a ZERO-BYTE `.runner`. The install has
+        lost its identity (no agentName, no URL), so this tool cannot re-register it and the box
+        cannot converge until a human does; the slot is named in `record["config_lost"]` and in
+        `notes`. It overrides the BENIGN verdicts only (the same rule as exit 6 — a pass that
+        already reports its own failure keeps that code) and it is a REAL-pass code: a
+        `--status`/`--dry-run` pass reports the verdict and stays exit 0, for the reason the
+        probe contract states above. Measured on cell `cmux` 2026-11-03: one 0-byte `.runner`
+        made every pass exit 2 UNMEASURABLE for 6 hours while 111 jobs queued; the box's unit
+        read `active (running)` the whole time, so only GitHub's runner list showed it offline.
 """
 
 from __future__ import annotations
@@ -496,6 +510,8 @@ class LocalRunner:
     name: str
     repo: str
     alive: bool = False
+    #: A `.runner` that exists and is ZERO BYTES — the install has lost its identity (#6880).
+    config_lost: bool = False
 
     @property
     def unit(self) -> str:
@@ -531,6 +547,14 @@ def _read_runner_config(directory: Path) -> tuple[str, str]:
         data = json.loads(cfg.read_text(encoding="utf-8-sig", errors="replace"))
     except (OSError, ValueError) as exc:
         raise Unmeasurable(f"{cfg} is not a readable runner config ({exc})") from exc
+    if not isinstance(data, dict):
+        # Valid JSON that is not an object (`null`, `[]`) is unreadable in the same sense as a
+        # truncated one — leave through the same door rather than raising AttributeError past
+        # the Unmeasurable contract.
+        raise Unmeasurable(
+            f"{cfg} is not a readable runner config (top-level JSON is not an object: "
+            f"{type(data).__name__})"
+        )
     name = str(data.get("agentName") or "").strip()
     repo = str(data.get("gitHubUrl") or "").strip()
     if not name or not repo:
@@ -586,9 +610,19 @@ def discover(root: str | Path, alive: set[str] | None = None) -> list[LocalRunne
     """Every runner install under `root/gh-runner*`, sorted by directory name.
 
     A sibling directory with no `.runner` is SKIPPED (a download that never registered is a fact
-    about the box, not a reason to abort the pass). A `.runner` that exists and cannot be parsed
-    RAISES: silently dropping it would make the box think it has one fewer runner than it has,
-    and it would then register a duplicate under a new name.
+    about the box, not a reason to abort the pass). A `.runner` that exists, is NON-EMPTY and
+    cannot be parsed RAISES: silently dropping it would make the box think it has one fewer
+    runner than it has, and it would then register a duplicate under a new name.
+
+    ⛔ A ZERO-BYTE `.runner` IS NOT THAT CASE (#6880). An empty config carries no agentName and
+    no URL, so it cannot describe a live registration — while raising on it made ONE destroyed
+    install fatal to the whole pass: the box was never measured, the ceiling predicate never ran,
+    and nothing was repaired. Measured on cell `cmux` 2026-11-03: `/opt/gh-runner-x64/.runner`
+    was truncated to 0 bytes by the ENOSPC that also killed `runsvc.sh`, and every autoscale pass
+    after it exited 2 `UNMEASURABLE (nothing changed)` while 111 jobs sat queued. That install is
+    reported as `CONFIG-LOST` instead — named in `config_lost` and `notes`, never repaired (its
+    identity is gone), and its liveness still MEASURED (a truncated config does not stop a
+    listener that is already up).
 
     ⛔ `alive` is the caller's MEASURED listener set, not a second reading taken here: this
     function answers "which installs does the inventory name", and the live count the guard acts
@@ -603,7 +637,25 @@ def discover(root: str | Path, alive: set[str] | None = None) -> list[LocalRunne
         alive = _listener_dirs()
     found: list[LocalRunner] = []
     for entry in sorted(base.glob("gh-runner*")):
-        if not entry.is_dir() or not (entry / ".runner").exists():
+        cfg = entry / ".runner"
+        if not entry.is_dir() or not cfg.exists():
+            continue
+        try:
+            size = cfg.stat().st_size
+        except OSError:
+            continue
+        if size == 0:
+            # Before `_read_runner_config`: its raise is load-bearing for a config that might
+            # describe a live registration, and only the EMPTY case is exempt.
+            found.append(
+                LocalRunner(
+                    directory=entry,
+                    name="",
+                    repo="",
+                    alive=str(entry) in alive,
+                    config_lost=True,
+                )
+            )
             continue
         name, repo = _read_runner_config(entry)
         found.append(LocalRunner(directory=entry, name=name, repo=repo, alive=str(entry) in alive))
@@ -1410,6 +1462,10 @@ def converge(
     for r in local:
         entry = pool.get(r.name)
         # ⛔ THE ORDER OF THESE BRANCHES IS THE SAFETY PROPERTY (review rounds 1–2).
+        #  0. CONFIG-LOST first, before any pool comparison: an empty `.runner` has no agentName,
+        #     so `pool.get("")` would answer None and the empty `repo` would fall into OTHER-REPO
+        #     — reported as another repo's runner when the truth is that this slot's identity is
+        #     gone. Reported (`config_lost` + `notes`) and never repaired.
         #  1. ANOTHER REPO first: `pool` is ONE repo's pool, so an install whose `.runner` names
         #     a different repo is simply ABSENT from it — indistinguishable from ORPHANED by the
         #     pool read alone. Treating that absence as ORPHANED re-registers it against `--repo`
@@ -1419,7 +1475,9 @@ def converge(
         #     runner the pool does not list at all — a listener that lost its broker connection
         #     can be executing while the API says nothing about it, and `--replace` would kill it.
         #  3. Only then the pool's own view.
-        if _repo_slug(r.repo) != _repo_slug(repo):
+        if r.config_lost:
+            state = "CONFIG-LOST"
+        elif _repo_slug(r.repo) != _repo_slug(repo):
             state = "OTHER-REPO"
         elif _worker_alive(r) or (entry is not None and entry.busy):
             state = "BUSY"
@@ -1451,11 +1509,28 @@ def converge(
         ceiling=ceil,
         reading=reading,
         runners=classified,
+        # Derived from `classified` here, not appended in the repair loop: the loop can be left
+        # early (a `--want` refusal, a `stop_pass` break) and the class-level channel a machine
+        # reader asks "is any slot dead?" must still be present and true.
+        config_lost=[str(c["dir"]) for c in classified if c["state"] == "CONFIG-LOST"],
         local=[{"dir": str(r.directory), "name": r.name} for r in local],
         pool_total=len(pool),
         pool_online=sum(1 for e in pool.values() if e.online),
         pool_busy=sum(1 for e in pool.values() if e.busy),
     )
+    for c in classified:
+        if c["state"] != "CONFIG-LOST":
+            continue
+        record["notes"].append(
+            f"CONFIG-LOST {c['dir']}: .runner is EMPTY (0 bytes) — the install has lost its "
+            "identity, so it cannot be re-registered under its old name and nothing was repaired. "
+            "To re-register deliberately: STOP that slot's listener/service FIRST (its config is "
+            "gone but the process is not), THEN move the empty .runner aside — the installer "
+            "treats any .runner as an OCCUPIED slot, so a re-registration over it looks like a "
+            "silent no-op. Order matters: removing it while the listener is still up makes the "
+            "slot look FREE to the provisioner, which then installs a SECOND runner into the "
+            "directory that listener is still running from."
+        )
 
     if want is not None and want > ceil:
         # ⛔ THE GUARD THE OWNER ASKED FOR, in its explicit-request form: nothing changes and the
@@ -1466,7 +1541,7 @@ def converge(
 
     target = ceil if want is None else want
 
-    # 5. REPAIR (DEAD / ORPHANED) — NEVER a BUSY, SERVING or OTHER-REPO runner ------------------
+    # 5. REPAIR (DEAD / ORPHANED) — NEVER a BUSY, SERVING, OTHER-REPO or CONFIG-LOST runner ----
     # ⛔ `live` IS THE BOX TOTAL, MEASURED — not a count of our own repairs. `ceiling` is also a box
     # total (`running` includes every listener alive on this box, another repo's included, because
     # their memory is really gone from MemAvailable), so the fill decision must compare like with
@@ -1477,7 +1552,7 @@ def converge(
     live = sum(1 for c in classified if c["alive"])
     stop_pass = False
     for c in classified:
-        if c["state"] in ("SERVING", "BUSY", "OTHER-REPO"):
+        if c["state"] in ("SERVING", "BUSY", "OTHER-REPO", "CONFIG-LOST"):
             # OTHER-REPO is reported and never repaired: it is not this repo's runner, so
             # `register(..., repo)` would move it here (`--replace` deletes the other repo's
             # registration). It still counts in `live` above — it occupies the box.
@@ -1776,7 +1851,10 @@ def converge(
             f"over-ceiling: {live} live against a measured ceiling of {ceil} — {reading}; nothing "
             "removed (a runner that may be serving is never removed)"
         )
-    elif live >= target and record["actions"]:
+    elif live >= target and record["actions"] and not record["dry_run"]:
+        # A read-only plan converged nothing — its `actions` are "would …" lines, and taking those
+        # as a convergence reported `converged` for a box with a DEAD registration it never
+        # touched.
         record["verdict"] = "converged"
     elif live >= target:
         record["verdict"] = "at-ceiling"
@@ -1814,6 +1892,27 @@ def converge(
     # looked at, so a wedged pool on such a box reported that verdict and exited 0 — the same
     # false PASS one verdict over, on a box whose registrations serve nothing. It is in the tuple
     # for the same reason `under-target` is: it is a benign statement about something ELSE.
+    # ⛔ A BOX WHOSE ONLY FAULT IS A DESTROYED CONFIG MUST NOT REPORT HEALTHY. `config_lost` is
+    # NOT a `problem` (that branch sits above and would already fail the pass with
+    # `action-failed`), so without this override a box with a 0-byte `.runner` and nothing else
+    # wrong falls through to `at-ceiling` and exits 0 — byte-identical to a fully converged box,
+    # for an install no pass can repair and only a human can re-register. It overrides the BENIGN
+    # verdicts only, for the same reason `wedged` does: a pass that already reports a failure of
+    # its own (exit 1/2/3/4/5) keeps that cause, and `record["config_lost"]` still names the slot.
+    if (
+        record.get("config_lost")
+        and record["verdict"]
+        in ("converged", "at-ceiling", "over-ceiling", "under-target", "fill-blocked")
+        and record.get("problem_kind") != "no-listener"
+    ):
+        record["verdict"] = "config-lost"
+        record["error"] = (
+            f"CONFIG-LOST: {len(record['config_lost'])} install(s) carry a DESTROYED config "
+            f"({', '.join(record['config_lost'])}) — a 0-byte `.runner` holds no agentName and no "
+            "URL, so this tool cannot re-register it and the box cannot converge until a human "
+            "does. Nothing was changed for that slot; its listener may still be up and is still "
+            "counted in `running`/`live`"
+        )
     if (
         wedged
         and record["verdict"]
@@ -1828,6 +1927,19 @@ def converge(
         "fill-blocked",
     ):
         record["verdict"] = "uncertified"
+    # ⛔ A READ-ONLY PLAN MAY NOT CALL A BOX WITH AN OUTSTANDING REPAIR "CONVERGED". A DEAD
+    # registration is `offline` in the repo's runner list while its unit reads `active (running)`
+    # — the one reading this file calls capacity must not come from the unit — and a real pass
+    # would restart/re-register it. `--status` changes nothing, so its verdict is the capacity
+    # answer, but the outstanding repair is NAMED or the plan reads as a clean bill of health.
+    if record["dry_run"] and record["verdict"] in ("at-ceiling", "converged", "over-ceiling"):
+        degraded = [c for c in classified if c["state"] in ("DEAD", "ORPHANED")]
+        if degraded:
+            named = ", ".join(c["name"] + " (" + c["state"] + ")" for c in degraded)
+            record["notes"].append(
+                f"NOT converged: {len(degraded)} install(s) a real pass would repair ({named}) — "
+                "this pass was read-only, so nothing was done"
+            )
     # ⛔ A NO-CHANGE PASS REPORTS THE STATE AND STAYS EXIT 0 — see the EXIT block. The verdict is
     # still `wedged`/`uncertified` (a reader cannot mistake the pool for `converged`), but
     # `--status`/`--dry-run` change nothing by design and the autoscaler installer PROBES exactly
@@ -1840,12 +1952,13 @@ def converge(
     # grow_keeps_exit_4` pins exactly that), and `main`'s ladder returns 1/3/2/4/5 BEFORE the
     # exit-6 arm. The notes are what the INSTALLER's operator-facing advisory is written from, so
     # an unconditional number here becomes an unconditional number there.
-    if record["dry_run"] and record["verdict"] in ("wedged", "uncertified"):
+    if record["dry_run"] and record["verdict"] in ("wedged", "uncertified", "config-lost"):
+        real_code = {"wedged": "6", "uncertified": "2", "config-lost": "7"}[record["verdict"]]
         record["notes"].append(
             f"{record['verdict']} is REPORTED, not returned: --status/--dry-run change nothing by "
             "design, so this pass exits 0 (the installer's install-time probe runs exactly this "
             "mode and a non-zero exit reads as 'the guard cannot MEASURE'). A REAL pass on this "
-            f"box exits {'6' if record['verdict'] == 'wedged' else '2'} when nothing else about it "
+            f"box exits {real_code} when nothing else about it "
             "has already decided the code — a pass that is refused, cannot measure, fails an "
             "action, fails to grow, or is refused by the provisioner reports ITS OWN code and "
             "still names this state (see the EXIT block)."
@@ -2060,6 +2173,12 @@ def main(argv: list[str] | None = None) -> int:
     # pool), naming a measurement failure that did not happen. The state is not hidden: the
     # verdict, `record["wedged"]` and the pass note all still say `wedged`, and the installer
     # prints it as an advisory. A REAL pass (what the timer fires) is non-zero as below.
+    # ⛔ EXIT 7: one or more installs carry a ZERO-BYTE `.runner` (CONFIG-LOST). The pass cannot
+    # repair it (its identity is gone) and must not report healthy: a box that needs a human is
+    # not "nothing to do". A --status/--dry-run pass stays exit 0 for the reason documented on
+    # the dry-run note above.
+    if record["verdict"] == "config-lost" and not record["dry_run"]:
+        return 7
     if record["verdict"] == "wedged" and not record["dry_run"]:
         return 6
     if record["verdict"] == "uncertified" and not record["dry_run"]:

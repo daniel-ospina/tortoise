@@ -262,6 +262,7 @@ class Env:
         sudo_fails: bool = False,
         sudo_scoped: bool = False,
         os_label: str | None = None,
+        empty_configs: list[str] | None = None,
     ) -> None:
         self.os_label = os_label
         self.tmp = tmp
@@ -352,6 +353,9 @@ class Env:
             bare = self.root / ("gh-runner-x64" if slot == 1 else f"gh-runner-x64-{slot}")
             bare.mkdir(parents=True, exist_ok=True)
         live_dirs = [d for d in dirs if Path(d).name not in (not_alive or [])]
+        for dirname in empty_configs or []:
+            # A `.runner` that exists and is ZERO BYTES — the install has lost its identity.
+            (self.root / dirname / ".runner").write_text("", encoding="utf-8")
         self.not_alive = not_alive or []
         self.alive_file.write_text(
             "\n".join(live_dirs) + ("\n" if live_dirs else ""), encoding="utf-8"
@@ -2105,6 +2109,55 @@ MUTATIONS = {
         args=(),
         wrong=lambda r: r.get("verdict") == "fill-refused-by-provisioner" and r.get("_rc") == 0,
     ),
+    # ⛔ #6880. A 0-byte `.runner` must be a REPORTED slot, not a pass-wide `Unmeasurable`.
+    "empty-runner-config-aborts-the-pass": dict(
+        old="        if size == 0:",
+        new="        if False:",
+        kwargs=dict(
+            pool=[("r1", "online", False, ""), ("r2", "online", False, "")],
+            installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2")],
+            empty_configs=["gh-runner-x64-2"],
+        ),
+        args=(),
+        wrong=lambda r: r.get("verdict") == "unmeasurable",
+    ),
+    "config-lost-classified-as-another-repo": dict(
+        old='        if r.config_lost:\n            state = "CONFIG-LOST"',
+        new='        if False:\n            state = "CONFIG-LOST"',
+        kwargs=dict(
+            pool=[("r1", "online", False, "")],
+            installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2")],
+            empty_configs=["gh-runner-x64-2"],
+        ),
+        args=(),
+        wrong=lambda r: r.get("verdict") != "config-lost" or r.get("_rc") != 7,
+    ),
+    "config-lost-verdict-exits-zero": dict(
+        old='    if record["verdict"] == "config-lost" and not record["dry_run"]:\n        return 7',
+        new="    if False:\n        return 7",
+        kwargs=dict(
+            pool=[("r1", "online", False, "")],
+            installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2")],
+            empty_configs=["gh-runner-x64-2"],
+        ),
+        args=(),
+        wrong=lambda r: r.get("verdict") == "config-lost" and r.get("_rc") == 0,
+    ),
+    "dry-run-converged-with-an-outstanding-repair": dict(
+        old='    elif live >= target and record["actions"] and not record["dry_run"]:',
+        new='    elif live >= target and record["actions"]:',
+        kwargs=dict(
+            ncpu=8,
+            pool=[("r1", "online", False, ""), ("r2", "offline", False, "")],
+            installs=[
+                ("gh-runner-x64-1", "r1"),
+                ("gh-runner-x64-2", "r2"),
+                ("gh-runner-x64-3", "r3"),
+            ],
+        ),
+        args=("--status",),
+        wrong=lambda r: r.get("verdict") == "converged",
+    ),
 }
 
 
@@ -2663,3 +2716,100 @@ def test_a_peer_boxs_job_does_not_count_as_observing_THIS_box(env):
     assert any(
         "ZERO jobs on this box's registrations" in n for n in rec["notes"]
     ), rec["notes"]
+
+
+# ── CONFIG-LOST: a 0-byte `.runner` is a reported slot, not an unmeasurable box (#6880) ───────
+
+def test_a_zero_byte_runner_config_is_reported_as_CONFIG_LOST_not_an_unmeasurable_box(env):
+    """⛔ ONE DESTROYED INSTALL MUST NOT MAKE THE WHOLE BOX UNMEASURABLE.
+
+    Measured on cell `cmux` 2026-11-03: `/opt/gh-runner-x64/.runner` was truncated to 0 bytes by
+    the ENOSPC that also killed `runsvc.sh`, and every autoscale pass after it exited 2
+    `UNMEASURABLE (nothing changed)` while 111 jobs sat queued — the box was never measured, the
+    ceiling predicate never ran, and no other slot was repaired. The install's registration is
+    still in the repo's runner list as `offline` while its unit reads `active (running)`, which is
+    exactly the state the issue forbids `systemctl is-active` from certifying.
+
+    The pass must measure the rest of the box, name the slot CONFIG-LOST, never touch it, and
+    FAIL (verdict `config-lost`, exit 7) rather than report a green box.
+    """
+    e = env(
+        ncpu=8,
+        pool=[("r1", "online", False, ""), ("r2", "offline", False, "")],
+        installs=[
+            ("gh-runner-x64-1", "r1"),
+            ("gh-runner-x64-2", "r2"),
+            ("gh-runner-x64-3", "r3"),
+        ],
+        empty_configs=["gh-runner-x64-3"],
+    )
+    rec = e.record()
+    lost_dir = str(e.root / "gh-runner-x64-3")
+    assert rec["verdict"] == "config-lost", rec
+    assert rec["_rc"] == 7, rec
+    assert rec["config_lost"] == [lost_dir], rec
+    states = {c["dir"]: c["state"] for c in rec["runners"]}
+    assert states[lost_dir] == "CONFIG-LOST", states
+    assert rec["error"].startswith("CONFIG-LOST"), rec
+    assert any("CONFIG-LOST" in n and lost_dir in n for n in rec["notes"]), rec["notes"]
+    # the rest of the box was still measured and the other DEAD slot was still repaired
+    assert any("restart r2" in a for a in rec["actions"]), rec["actions"]
+    assert any(c["state"] == "SERVING" for c in rec["runners"]), rec["runners"]
+    # the lost slot was never restarted, replaced, or re-registered — its identity is gone
+    assert not any(lost_dir in a for a in rec["actions"]), rec["actions"]
+    assert not e.config(), f"a CONFIG-LOST slot was re-registered: {e.config()}"
+    # its listener is still counted: a truncated config does not stop a running process
+    assert rec["live"] == 3, rec
+    assert (e.root / "gh-runner-x64-3" / ".runner").read_text() == "", (
+        "the empty .runner must be left for the operator's ordered repair"
+    )
+
+
+def test_a_status_read_of_a_config_lost_box_reports_it_and_stays_exit_0(env):
+    """`--status` is the operator's diagnostic and the installer's probe: it must RETURN the
+    record (not `UNMEASURABLE` on stderr with empty stdout) and stay exit 0, naming the real
+    pass's code."""
+    e = env(
+        ncpu=8,
+        pool=[("r1", "online", False, "")],
+        installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2")],
+        empty_configs=["gh-runner-x64-2"],
+    )
+    rec = e.record("--status")
+    assert rec["verdict"] == "config-lost", rec
+    assert rec["_rc"] == 0, rec
+    assert rec["_stdout"].strip(), "the diagnostic must deliver a record, not nothing"
+    assert rec["config_lost"] == [str(e.root / "gh-runner-x64-2")], rec
+    assert any("exits 7" in n for n in rec["notes"]), rec["notes"]
+
+
+def test_the_runbook_documents_the_config_lost_check_and_its_ordered_repair():
+    """The runbook is what the next operator reads: the verdict/exit pair and the stop-first
+    order (removing a 0-byte `.runner` under a live listener makes the provisioner install a
+    second runner into the same directory)."""
+    doc = (REPO_ROOT / "docs" / "ops" / "ci-runner-x64.md").read_text()
+    section = doc.split("the zero-byte `.runner` (CONFIG-LOST)", 1)[1].split("## A runner can be ONLINE", 1)[0]
+    flat = " ".join(section.split())
+    assert "verdict=config-lost" in section and "**7**" in section, section[:400]
+    assert "`systemctl is-active` is never evidence" in section, section[:400]
+    assert "systemctl stop" in section, section
+    assert "a no-change pass cannot be a failed pass" in flat, flat[:600]
+
+
+def test_a_status_read_never_calls_a_box_with_a_DEAD_install_converged(env):
+    """A DEAD registration is `offline` in the repo's runner list while its unit reads active.
+
+    `--status` changes nothing, so its verdict is the capacity answer — but `converged` is the
+    word a monitor keys on, and a read-only plan converged nothing. It must not claim it, and the
+    outstanding repair must be NAMED.
+    """
+    e = env(
+        ncpu=8,
+        pool=[("r1", "online", False, ""), ("r2", "offline", False, "")],
+        installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2"), ("gh-runner-x64-3", "r3")],
+    )
+    rec = e.record("--status")
+    assert rec["_rc"] == 0, rec
+    assert rec["verdict"] == "at-ceiling", rec
+    assert any("NOT converged" in n and "r2 (DEAD)" in n for n in rec["notes"]), rec["notes"]
+    assert any("would repair r2" in a for a in rec["actions"]), rec["actions"]

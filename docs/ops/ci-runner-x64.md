@@ -921,7 +921,7 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
    ⛔ **WHAT THE UNION DOES AND DOES NOT BUY, stated plainly so the next stall is not read as
    closed.** The repair hardening fixed the *manual* and *provisioner-adjacent* path only: a repair
    can no longer strip `ubuntu-latest`, and nothing else in this repo calls `--repair-labels`
-   (`tools/runner_autoscale.py:1299` invokes the installer as `--count … --fallback auto`, never
+   (`tools/runner_autoscale.py:1351` invokes the installer as `--count … --fallback auto`, never
    `--repair-labels`, and its own `_preserve_labels` already kept the label). It does NOT stop the
    remover above: the gate's `fallback_off` still strips `ubuntu-latest` from this pool on its next
    tick, from `scripts/ci_runner_gate.sh` in **agent-infra**, which is not in this checkout. So the
@@ -1347,6 +1347,60 @@ job of every workflow, by effective check name), and `gate_digest` is a hash ove
 workflow re-cuts the digest — the shape `91ff165f43` took for its two `prune` jobs. The guard job
 appears in `emitters` and is absent from `required_contexts`; those two facts are the record working
 as designed, which is why the re-cut belongs in the same commit as the pin.
+
+## A runner can be `active (running)` and OFFLINE — the zero-byte `.runner` (CONFIG-LOST)
+
+⛔ **`systemctl is-active` is never evidence a runner is serving.** A unit can read
+`active (running)` for days while the listener inside it crash-loops every 5 s and GitHub's
+runner list says **`offline`**. Measured on cell `cmux` 2026-12-05: five units
+(`/opt/gh-runner-x64-{4..8}`) reported `active (running)` with 3 h 44 m of CPU each, while
+every one of their `.runner` files was **0 bytes** and the listener threw:
+
+```text
+runsvc.sh: Unhandled exception. System.ArgumentNullException: Value cannot be null.
+  (Parameter 'File /opt/gh-runner-x64-5/.runner is empty')
+```
+
+`runsvc.sh` is the **supervisor** (its `ExecStart`), not the listener: it never exits, so
+systemd has no exit code to observe at any layer. The only authoritative reading is
+`gh api repos/daniel-ospina/tortoise/actions/runners` — `status` and `busy`.
+
+A 0-byte `.runner` (with `.credentials`/`.credentials_rsaparams` emptied in the same breath) is
+what a disk that fills mid-write leaves behind — the repair path itself produced the first
+instance when its `config.sh --replace` put-back failed with `ENOSPC`. That install has **lost
+its identity**: the file holds no `agentName` and no URL, so nothing can re-register it under
+its old name, and nothing may guess one.
+
+**How the converger reports it.** `tools/runner_autoscale.py` classifies the slot
+`CONFIG-LOST` — named per install in `runners[]`, in the class-level `config_lost[]`, and in
+`notes` — and **never repairs it**. A REAL pass (`runner-autoscale.timer`) reports
+`verdict=config-lost` and exits **7** when nothing else about the pass has already decided the
+code; a `--status`/`--dry-run` plan reports the same verdict and exits **0** (a no-change pass
+cannot be a failed pass — the installer probes `--json --status`).
+
+⛔ **A single 0-byte `.runner` used to abort the whole pass (`UNMEASURABLE`, exit 2)**, so the
+box was never measured and no other slot was repaired — measured 2026-11-03 on `cmux`: 42
+consecutive failed passes over ~6 h while 111 jobs sat queued, and `--status` printed nothing.
+The slot is now reported instead, and its listener is still counted in `running`/`live` (a
+truncated config does not stop a process that is already up).
+
+**Repair (order matters — a human step).** The empty config cannot be restored in place; stop
+that slot's unit FIRST (its config is gone but its listener is not), THEN move the 0-byte
+`.runner` aside, THEN let the sanctioned installer re-register it:
+
+```bash
+# run ON the box that hosts the install
+unit="actions.runner.daniel-ospina-tortoise.pi-runner-x64-1"
+sudo systemctl stop "$unit.service"
+sudo mv /opt/gh-runner-x64/.runner /opt/gh-runner-x64/.runner_dead-$(date +%Y%m%d)-empty
+# --count must reach the instance: --repair-labels / install's default COUNT is 2
+tools/install-ci-runner-x64.sh --count 8
+```
+
+⛔ **Do not remove the `.runner` while the listener is still up.** The installer treats any
+`.runner` file as an OCCUPIED slot; removing it while the process runs makes the slot look FREE
+to the provisioner, which then installs a SECOND runner into the directory that live listener
+is running from.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 

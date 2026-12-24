@@ -639,6 +639,10 @@ status() {
           echo "NOTE: the job outcomes were UNREADABLE — capacity cannot be certified either way. A" >&2
           echo "      fire exits 2 when nothing else about it has already decided the code, and keeps" >&2
           echo "      doing so until 'gh' can read them (a --status probe stays exit 0 by design)." >&2 ;;
+        *config-lost*)
+          echo "NOTE: an install has CONFIG-LOST its .runner (0 bytes) — a REAL pass exits 7 when" >&2
+          echo "      nothing else about it has already decided the code, and no pass can repair it:" >&2
+          echo "      re-registration needs a human. See docs/ops/ci-runner-x64.md." >&2 ;;
       esac
     else
       echo "probe: FAILED (exit $probe_rc) — this schedule would fire and do NOTHING:" >&2
