@@ -1411,3 +1411,57 @@ def test_post_restore_refuses_stale_transition_and_enforces_current_successor_vi
         ).result_set == [[chal["transition_id"], new_id]]
     finally:
         orig_close()
+
+
+def test_post_restore_refuses_explicit_transition_when_candidate_metadata_absent(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When supersessionCandidateId is absent (e.g. update_knowledge with
+    status='superseded'), an explicit restore naming an unrelated object must
+    return sanitized 409 before mutating either node, while predecessor-only
+    restore still succeeds cleanly."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "no_cand.db"), namespace="no_cand")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="no_cand")
+        old_id = sdk.create_entity("object", "Legacy Old", objectKind="core:goal", status="live")["node"]["id"]
+        other_id = sdk.create_entity("object", "Unrelated Obj", objectKind="core:goal", status="live")["node"]["id"]
+        sdk.update_knowledge(old_id, status="superseded", supersededBy="New policy")
+
+        tid = make_transition_id(old_id, other_id)
+        resp = client.post(
+            f"/v1/sense-making/supersessions/{tid}/restore",
+            json={"reason": "explicit"},
+        )
+        assert resp.status_code == 409, resp.text
+        assert other_id not in resp.text
+        assert graph.ro_query(
+            "MATCH (o:Object {id:$oid}) RETURN o.status, o.supersededBy",
+            params={"oid": old_id},
+        ).result_set == [["superseded", "New policy"]]
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) "
+            "RETURN n.supersessionLockedIn, n.supersessionUpdatedAt, n.supersessionTargetId",
+            params={"nid": other_id},
+        ).result_set == [[None, None, None]]
+
+        with pytest.raises(ValueError, match="does not match the current candidate"):
+            restore_superseded_node(sdk, tid)
+
+        r_ok = client.post(
+            f"/v1/sense-making/supersessions/{old_id}/restore",
+            json={"reason": "undo"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        assert r_ok.json()["previous_successor_id"] is None
+        assert graph.ro_query(
+            "MATCH (o:Object {id:$oid}) RETURN o.status", params={"oid": old_id}
+        ).result_set == [["live"]]
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) "
+            "RETURN n.supersessionLockedIn, n.supersessionUpdatedAt",
+            params={"nid": other_id},
+        ).result_set == [[None, None]]
+    finally:
+        orig_close()

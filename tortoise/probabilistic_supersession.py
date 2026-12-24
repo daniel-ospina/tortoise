@@ -1412,6 +1412,11 @@ def restore_superseded_node(
                 f"candidate {current_cand!r} for {old_id!r}"
             )
         cand_id = current_cand
+    elif cand_id:
+        raise ValueError(
+            f"Transition successor {cand_id!r} does not match the current "
+            f"candidate None for {old_id!r}"
+        )
     status_norm = str(props.get("status") or "").strip().lower()
     band_norm = str(props.get("supersessionBand") or "").strip().lower()
     # A terminal word other than 'superseded' means the record was retired by
