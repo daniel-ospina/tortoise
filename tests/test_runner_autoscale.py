@@ -2855,6 +2855,39 @@ def test_a_trailing_slash_on_the_base_dir_still_blocks_the_fill_over_CONFIG_LOST
     assert rec["verdict"] == "config-lost", rec
 
 
+def test_a_config_lost_box_that_is_ALSO_wedged_reports_config_lost_exit_7(env):
+    """The override runs BEFORE the `wedged` arm: a CONFIG-LOST box whose pool is also wedged
+    reports `config-lost` / exit 7, and the wedged registrations are still named."""
+    e = env(
+        pool=[("r1", "online", False, "")],
+        installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2")],
+        empty_configs=["gh-runner-x64-2"],
+    )
+    e.run_ids = "1\n2\n3\n"
+    e.jobs_tsv.write_text(_outcomes(SETUP_FAIL), encoding="utf-8")
+    rec = e.record()
+    assert rec["verdict"] == "config-lost", rec
+    assert rec["_rc"] == 7, rec
+    assert rec["wedged"] == ["r1"], rec
+
+
+def test_a_config_lost_box_that_ALSO_failed_to_grow_keeps_exit_4(env):
+    """The other half of the stated precedence: CONFIG-LOST overrides the BENIGN verdicts only —
+    a pass that already failed on its own (`under-target` + `no-listener`, exit 4) keeps that
+    code, and `config_lost[]` still names the slot."""
+    e = env(
+        pool=[("r1", "online", False, "")],
+        installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2")],
+        empty_configs=["gh-runner-x64-2"],
+    )
+    e.provisioner_adds = 0
+    rec = e.record()
+    assert rec["problem_kind"] == "no-listener", rec
+    assert rec["verdict"] == "under-target", rec
+    assert rec["_rc"] == 4, rec
+    assert rec["config_lost"] == [str(e.root / "gh-runner-x64-2")], rec
+
+
 def test_a_status_read_never_calls_a_box_with_a_DEAD_install_converged(env):
     """A DEAD registration is `offline` in the repo's runner list while its unit reads active.
 

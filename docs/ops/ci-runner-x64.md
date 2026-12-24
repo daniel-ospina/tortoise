@@ -1434,11 +1434,24 @@ else
       echo "$unit is not inactive — STOP, nothing done" >&2
     else
       sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
+      # ⛔ THE INSTALL TREE IS OWNED BY THE SERVICE ACCOUNT, and the installer's missing-.runner
+      #    branch chowns only the TOP dir back to you and then untars into the rest
+      #    (tools/install-ci-runner-x64.sh — chown at :1878, `tar xzf` at :1884), which fails and
+      #    leaves the slot stopped with NO .runner: `discover()` then skips the dir, config_lost[]
+      #    empties and the outage goes silent. Hand it the whole tree; the installer re-chowns to
+      #    the service user after config.sh. If the old unit runs as some OTHER account, uninstall
+      #    it first (`( cd "$dir" && sudo ./svc.sh uninstall )`) so the installer installs a fresh
+      #    slot unit as its own service user.
+      sudo chown -R "$(id -un):$(id -gn)" "$dir"
       tools/install-ci-runner-x64.sh --count "$SLOT"
     fi
   fi
 fi
 ```
+
+⛔ **Only EXACTLY 0 bytes is CONFIG-LOST.** A `.runner` truncated mid-write to a NON-empty
+invalid document (a lone `{`, a partial JSON line) still raises `UNMEASURABLE` and aborts the
+whole pass with exit 2 — it may still describe a live registration, so it is not exempt.
 
 ⛔ **The lost install's OLD REGISTRATION survives in the pool.** The new registration is
 `--replace`d under `pi-runner-x64-<SLOT>`, which only adopts a registration of the SAME name; when

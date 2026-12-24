@@ -2200,7 +2200,9 @@ def _slot_index(root: str, directory: str) -> int | None:
     if directory == base:
         return 1
     prefix = base + "-"
-    return int(directory[len(prefix):]) if directory.startswith(prefix) and directory[len(prefix):].isdigit() else None
+    rest = directory[len(prefix):] if directory.startswith(prefix) else ""
+    # `<base>-1` is NOT instance 1 (instance 1 IS the base dir) — it has no index in this numbering.
+    return int(rest) if rest.isdigit() and int(rest) >= 2 else None
 
 
 def _fill_would_walk_a_config_lost_slot(root: str, record: dict, index: int) -> bool:
