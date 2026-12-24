@@ -136,7 +136,14 @@ EXEMPTION_PY = REPO / "scripts" / "ci_exemption.py"
 #:            verdict DIRECTION is untouched (fail-closed, exit 2 unchanged); the constant
 #:            is re-cut because a leg joined the set the green-run shortcut may credit.
 #:            Why that leg exists is in `python-ci.yml`'s `ruff` job header.
-_GATE_MODULE_SHA256 = "b34f9583892d276f09eb8ec0346aecca8fed0ecb0c34b12f1bca419445db5d4c"
+#:   #4588 (tortoise #10230) — re-cut IN THE SAME COMMIT: a job whose log yields NO
+#:            identity but carries a substantive Actions error annotation is reported
+#:            by class as `guard-step::unattributed::<job>` instead of the bare
+#:            `job-unreadable::<slug>`. The verdict DIRECTION is unchanged: both rows
+#:            carry no signature, so the shared decision still BLOCKS (fail closed);
+#:            only the residual class is named. `guard_step_shaped` is classification
+#:            only and never mints an identity.
+_GATE_MODULE_SHA256 = "1f5d694eff1129b03cdd223570edeba33db5674a1e67a3de384ee5275db5bcee"
 
 #: The shared decision, reached through the machine-local `scripts/` pointer
 #: (`$AGENT_INFRA_PATH`, gitignored, NOT tracked — #9475). Missing off a developer box
@@ -758,6 +765,53 @@ def test_a_same_id_different_signature_is_not_exempt(tmp_path):
     proc = box.run(jobs=_jobs((1, "test (d)", "failure")), logs={1: MAIN_RED_LOG})
     assert proc.returncode == 1, proc.stdout
     assert "signature differs from main's" in proc.stdout
+
+
+#: A guard-step-ONLY job log as the jobs endpoint delivers it: no pytest nodeid,
+#: only the step's own substantive error annotation (plus the runner's generic exit
+#: wrapper). Measured shape from test-record-postgres (#12781/#4588).
+_BARE_GUARD_STEP_LOG = """\
+Current runner version: '2.338.0'
+##[group]Run .github/scripts/test-legs-ran.sh
+##[error]12 failing/erroring leg(s) — see the run step
+##[error]Process completed with exit code 1.
+"""
+GUARD_STEP_LOG = _api_capture(_BARE_GUARD_STEP_LOG)
+GENERIC_ONLY_LOG = _api_capture(
+    "Current runner version: '2.338.0'\n"
+    "##[error]Process completed with exit code 1.\n")
+
+
+@pytest.mark.skipif(not RAIL_AVAILABLE, reason=RAIL_ABSENT_REASON)
+def test_a_guard_step_only_failure_is_named_not_buried_as_job_unreadable(tmp_path):
+    """#4588 (tortoise #10230): a guard-step-only failure names its class.
+
+    The jobs-endpoint log carries no step column, so `guard_step_failures` skips its
+    annotation and the gate gets no id. The residual must not hide behind a bare
+    `job-unreadable::<slug>`: it is reported as `guard-step::unattributed::<job>`,
+    which still BLOCKS (no signature, never exemptible) but names the class. A log
+    whose only annotation is the runner's generic exit wrapper is not guard-step-shaped
+    and keeps the `job-unreadable::` class.
+    """
+    box = Sandbox(tmp_path)
+    proc = box.run(
+        jobs=_jobs((13, "test-record-postgres", "failure")),
+        logs={13: GUARD_STEP_LOG},
+        red_legs="test-record-postgres",
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "guard-step::unattributed::test-record-postgres" in proc.stdout, proc.stdout
+    assert "job-unreadable::" not in proc.stdout, proc.stdout
+    assert "guard-step-shaped" in proc.stdout
+
+    generic = box.run(
+        jobs=_jobs((13, "test-record-postgres", "failure")),
+        logs={13: GENERIC_ONLY_LOG},
+        red_legs="test-record-postgres",
+    )
+    assert generic.returncode == 1, generic.stdout + generic.stderr
+    assert "job-unreadable::test-record-postgres" in generic.stdout, generic.stdout
+    assert "guard-step::unattributed::" not in generic.stdout, generic.stdout
 
 
 @pytest.mark.skipif(not RAIL_AVAILABLE, reason=RAIL_ABSENT_REASON)
