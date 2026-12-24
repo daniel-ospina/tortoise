@@ -63035,7 +63035,8 @@ class TortoiseSDK:
         from .search_engine import belief_mirror as _belief_mirror
 
         vis = _resolve_visible_ids(visible_ids)
-        vis_list = sorted(vis) if vis is not None else None
+        _VIS_IN_THRESHOLD = 500
+        vis_list = sorted(vis) if (vis is not None and len(vis) <= _VIS_IN_THRESHOLD) else None
 
         proj = self._get_proj()
         _g_query = proj.g.query
@@ -63073,48 +63074,141 @@ class TortoiseSDK:
                 ).result_set
             ]
         else:
-            _vis_params = {"vis_ids": vis_list}
-            diary_entries = [
-                row for r in _g_query(
-                    "MATCH (n:Point {pointKind:'diary'}) "
-                    f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
-                    "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 10",
-                    params=_vis_params,
+            # Adaptive fail-closed visibility strategy (tortoise-hosted#32):
+            # - Narrow spaces (len(vis) <= 500, e.g. public_product key): use
+            #   direct `IN $vis_ids` (small payload, exact top-K).
+            # - Large spaces (len(vis) > 500, e.g. 20k+ team_workspace/owner):
+            #   avoid shipping ~700 KB `$vis_ids` arrays into every Cypher query;
+            #   fetch a bounded overfetched recency window without `$vis_ids` and
+            #   filter with O(1) `_is_id_visible(id, vis)` in Python, falling back
+            #   to chunked `IN $vis_ids` ONLY if the overfetch saturated without
+            #   filling `limit`. Preserves strict D5-E fail-closed semantics.
+            _wide_vis = len(vis) > _VIS_IN_THRESHOLD
+            _sorted_vis_cache: list[str] | None = vis_list
+
+            def _get_vis_list() -> list[str]:
+                nonlocal _sorted_vis_cache
+                if _sorted_vis_cache is None:
+                    _sorted_vis_cache = sorted(vis)
+                return _sorted_vis_cache
+
+            def _vis_chunked_rows(
+                cypher_in: str,
+                *,
+                base_params: dict | None = None,
+                sort_key,
+                secondary_asc_key=None,
+                limit: int,
+            ) -> list:
+                merged: list = []
+                all_ids = _get_vis_list()
+                for _off in range(0, len(all_ids), _VIS_IN_THRESHOLD):
+                    _p = dict(base_params or {})
+                    _p["vis_ids"] = all_ids[_off:_off + _VIS_IN_THRESHOLD]
+                    merged.extend(_g_query(cypher_in, params=_p).result_set or ())
+                if secondary_asc_key is not None:
+                    merged.sort(key=secondary_asc_key)
+                merged.sort(key=sort_key, reverse=True)
+                return merged[:limit]
+
+            def _fetch_vis_prop_nodes(
+                cypher_unfiltered: str,
+                cypher_in: str,
+                *,
+                limit: int,
+                id_getter,
+                sort_key,
+                overfetch: int = 200,
+            ) -> list[dict]:
+                if not _wide_vis:
+                    raw = _g_query(cypher_in, params={"vis_ids": vis_list}).result_set
+                else:
+                    raw = _g_query(
+                        cypher_unfiltered.replace("__LIMIT__", str(overfetch)),
+                    ).result_set
+                out = [
+                    row for r in (raw or ())
+                    for row in (_drop_vector_props(r[0], visible_ids=vis),)
+                    if isinstance(row, dict) and _is_id_visible(id_getter(row), vis)
+                ]
+                if _wide_vis and len(out) < limit and len(raw or ()) >= overfetch:
+                    chunk_raw = _vis_chunked_rows(
+                        cypher_in,
+                        sort_key=lambda r: sort_key(r[0] if isinstance(r[0], dict) else {}),
+                        limit=limit,
+                    )
+                    out = [
+                        row for r in chunk_raw
+                        for row in (_drop_vector_props(r[0], visible_ids=vis),)
+                        if isinstance(row, dict) and _is_id_visible(id_getter(row), vis)
+                    ]
+                return out[:limit]
+
+            diary_entries = _fetch_vis_prop_nodes(
+                "MATCH (n:Point {pointKind:'diary'}) "
+                f"WHERE n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT __LIMIT__",
+                "MATCH (n:Point {pointKind:'diary'}) "
+                f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 10",
+                limit=10,
+                id_getter=lambda row: row.get("id"),
+                sort_key=lambda row: str(row.get("createdAt") or ""),
+            )
+            recent_points = _fetch_vis_prop_nodes(
+                "MATCH (n:Point) "
+                f"WHERE n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT __LIMIT__",
+                "MATCH (n:Point) "
+                f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 20",
+                limit=20,
+                id_getter=lambda row: row.get("id"),
+                sort_key=lambda row: str(row.get("createdAt") or ""),
+            )
+            recent_events = _fetch_vis_prop_nodes(
+                f"MATCH (e:Event) WHERE {live_e} "
+                "RETURN properties(e) ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC LIMIT __LIMIT__",
+                f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids AND {live_e} "
+                "RETURN properties(e) ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC LIMIT 20",
+                limit=20,
+                id_getter=lambda row: row.get("id") or row.get("eventId"),
+                sort_key=lambda row: str(row.get("endedAt") or row.get("startedAt") or ""),
+            )
+            _cc_in_sql = (
+                "MATCH (n:Point) WHERE n.id IN $vis_ids AND n.confidence IS NOT NULL "
+                f"AND n.is_operator = false AND {live_n} "
+                "RETURN n.id, n.content, n.pointKind, n.confidence, n.updatedAt "
+                "ORDER BY n.updatedAt DESC LIMIT 20"
+            )
+            if not _wide_vis:
+                _cc_raw = _g_query(_cc_in_sql, params={"vis_ids": vis_list}).result_set
+            else:
+                _cc_raw = _g_query(
+                    "MATCH (n:Point) WHERE n.confidence IS NOT NULL "
+                    f"AND n.is_operator = false AND {live_n} "
+                    "RETURN n.id, n.content, n.pointKind, n.confidence, n.updatedAt "
+                    "ORDER BY n.updatedAt DESC LIMIT 200",
                 ).result_set
-                for row in (_drop_vector_props(r[0], visible_ids=vis),)
-                if isinstance(row, dict) and _is_id_visible(row.get("id"), vis)
-            ]
-            recent_points = [
-                row for r in _g_query(
-                    "MATCH (n:Point) "
-                    f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
-                    "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 20",
-                    params=_vis_params,
-                ).result_set
-                for row in (_drop_vector_props(r[0], visible_ids=vis),)
-                if isinstance(row, dict) and _is_id_visible(row.get("id"), vis)
-            ]
-            recent_events = [
-                row for r in _g_query(
-                    f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids AND {live_e} "
-                    "RETURN properties(e) ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC LIMIT 20",
-                    params=_vis_params,
-                ).result_set
-                for row in (_drop_vector_props(r[0], visible_ids=vis),)
-                if isinstance(row, dict) and _is_id_visible(row.get("id") or row.get("eventId"), vis)
-            ]
             confidence_changes = [
                 {"id": r[0], "content": r[1], "pointKind": r[2],
                  "confidence": _belief_mirror(r[3]), "updatedAt": r[4]}
-                for r in _g_query(
-                    "MATCH (n:Point) WHERE n.id IN $vis_ids AND n.confidence IS NOT NULL "
-                    f"AND n.is_operator = false AND {live_n} "
-                    "RETURN n.id, n.content, n.pointKind, n.confidence, n.updatedAt "
-                    "ORDER BY n.updatedAt DESC LIMIT 20",
-                    params=_vis_params,
-                ).result_set
+                for r in (_cc_raw or ())
                 if _is_id_visible(r[0], vis)
             ]
+            if _wide_vis and len(confidence_changes) < 20 and len(_cc_raw or ()) >= 200:
+                _cc_chunked = _vis_chunked_rows(
+                    _cc_in_sql,
+                    sort_key=lambda r: str(r[4] or ""),
+                    limit=20,
+                )
+                confidence_changes = [
+                    {"id": r[0], "content": r[1], "pointKind": r[2],
+                     "confidence": _belief_mirror(r[3]), "updatedAt": r[4]}
+                    for r in _cc_chunked
+                    if _is_id_visible(r[0], vis)
+                ]
+            confidence_changes = confidence_changes[:20]
 
         # Active :Object commitments (goals/targets/strategies/plans) — fail-open
         # 800ms bound; FalkorDB-hot-resident until #13989 adds Postgres enumeration.
@@ -63224,6 +63318,14 @@ class TortoiseSDK:
         if vis is None or vis:
             try:
                 _decision_kinds = list(self._read_filter_kinds("decision")) or ["decision"]
+                _dec_in_sql = (
+                    f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids "
+                    f"AND e.eventKind IN $kinds AND {live_e} "
+                    "RETURN coalesce(e.id, e.eventId), coalesce(e.name, e.subject, ''), "
+                    "e.eventKind, e.status, e.endedAt, e.startedAt "
+                    "ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC, "
+                    "coalesce(e.id, e.eventId, '') ASC LIMIT 5"
+                )
                 if vis is None:
                     _dec_rows = _g_query(
                         f"MATCH (e:Event) WHERE e.eventKind IN $kinds AND {live_e} "
@@ -63233,16 +63335,32 @@ class TortoiseSDK:
                         "coalesce(e.id, e.eventId, '') ASC LIMIT 5",
                         params={"kinds": _decision_kinds},
                     ).result_set
-                else:
+                elif len(vis) <= 500:
                     _dec_rows = _g_query(
-                        f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids "
-                        f"AND e.eventKind IN $kinds AND {live_e} "
+                        _dec_in_sql,
+                        params={"kinds": _decision_kinds, "vis_ids": vis_list},
+                    ).result_set
+                else:
+                    _dec_raw = _g_query(
+                        f"MATCH (e:Event) WHERE e.eventKind IN $kinds AND {live_e} "
                         "RETURN coalesce(e.id, e.eventId), coalesce(e.name, e.subject, ''), "
                         "e.eventKind, e.status, e.endedAt, e.startedAt "
                         "ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC, "
-                        "coalesce(e.id, e.eventId, '') ASC LIMIT 5",
-                        params={"kinds": _decision_kinds, "vis_ids": vis_list},
+                        "coalesce(e.id, e.eventId, '') ASC LIMIT 100",
+                        params={"kinds": _decision_kinds},
                     ).result_set
+                    _dec_rows = [
+                        r for r in (_dec_raw or ())
+                        if r and r[0] and r[1] and _is_id_visible(r[0], vis)
+                    ]
+                    if len(_dec_rows) < 5 and len(_dec_raw or ()) >= 100:
+                        _dec_rows = _vis_chunked_rows(
+                            _dec_in_sql,
+                            base_params={"kinds": _decision_kinds},
+                            sort_key=lambda r: str(r[4] or r[5] or ""),
+                            secondary_asc_key=lambda r: str(r[0] or ""),
+                            limit=5,
+                        )
                 for r in _dec_rows:
                     eid, ename = r[0] or "", r[1] or ""
                     if eid and ename and _is_id_visible(eid, vis):
@@ -63252,6 +63370,8 @@ class TortoiseSDK:
                             "eventKind": r[2] or "decision",
                             "status": _live.status_as_reported(r[3]),
                         })
+                        if len(recent_decisions) >= 5:
+                            break
             except Exception as _de:  # noqa: BLE001, RUF100 — fail-open
                 _logger.warning("session_context recent_decisions read failed: %s", _de)
                 recent_decisions = []
@@ -63290,25 +63410,46 @@ class TortoiseSDK:
                     # #16596: gate both target and counter-claim endpoints on caller
                     # visibility so hidden NANDs neither surface a public claim as
                     # disputed nor inflate its visible `nand_count`.
-                    _vis_disp_rows = _g_query(
-                        "MATCH (n:Point) "
-                        f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
-                        "WITH n "
-                        "MATCH (c)-[r:NAND]->(n) "
-                        f"WHERE id(c) <> id(n) AND {live_c} "
-                        "AND coalesce(r.direction, 'bidirectional') <> '-' "
-                        "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
-                        f"WHERE id(src) <> id(n) AND {live_src} "
-                        "WITH n, c, r, src, ri "
-                        "WHERE ((c.is_operator = true AND coalesce(c.direction, 'bidirectional') <> '-' "
-                        "AND r.idx > 0 AND ri.idx = 0) "
-                        "OR ((c.is_operator = false OR c.is_operator IS NULL) AND c.op_type IS NULL)) "
-                        "RETURN n.id, n.content, n.confidence, "
-                        "(c.is_operator = true), "
-                        f"{_live.epistemic_identity('src')}, "
-                        f"{_live.epistemic_identity('c')}",
-                        params={"vis_ids": vis_list},
-                    ).result_set
+                    # When `len(vis) > 500`, start from the sparse `:NAND` edge set
+                    # instead of shipping a 20k+ `$vis_ids` list over Redis — the
+                    # exact same Python visibility checks below enforce D5-E.
+                    if len(vis) <= 500:
+                        _vis_disp_rows = _g_query(
+                            "MATCH (n:Point) "
+                            f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
+                            "WITH n "
+                            "MATCH (c)-[r:NAND]->(n) "
+                            f"WHERE id(c) <> id(n) AND {live_c} "
+                            "AND coalesce(r.direction, 'bidirectional') <> '-' "
+                            "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+                            f"WHERE id(src) <> id(n) AND {live_src} "
+                            "WITH n, c, r, src, ri "
+                            "WHERE ((c.is_operator = true AND coalesce(c.direction, 'bidirectional') <> '-' "
+                            "AND r.idx > 0 AND ri.idx = 0) "
+                            "OR ((c.is_operator = false OR c.is_operator IS NULL) AND c.op_type IS NULL)) "
+                            "RETURN n.id, n.content, n.confidence, "
+                            "(c.is_operator = true), "
+                            f"{_live.epistemic_identity('src')}, "
+                            f"{_live.epistemic_identity('c')}",
+                            params={"vis_ids": vis_list},
+                        ).result_set
+                    else:
+                        _vis_disp_rows = _g_query(
+                            "MATCH (c)-[r:NAND]->(n:Point) "
+                            f"WHERE n.is_operator = false AND {live_n} "
+                            f"AND id(c) <> id(n) AND {live_c} "
+                            "AND coalesce(r.direction, 'bidirectional') <> '-' "
+                            "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+                            f"WHERE id(src) <> id(n) AND {live_src} "
+                            "WITH n, c, r, src, ri "
+                            "WHERE ((c.is_operator = true AND coalesce(c.direction, 'bidirectional') <> '-' "
+                            "AND r.idx > 0 AND ri.idx = 0) "
+                            "OR ((c.is_operator = false OR c.is_operator IS NULL) AND c.op_type IS NULL)) "
+                            "RETURN n.id, n.content, n.confidence, "
+                            "(c.is_operator = true), "
+                            f"{_live.epistemic_identity('src')}, "
+                            f"{_live.epistemic_identity('c')}",
+                        ).result_set
                     _disp_agg: dict[str, tuple[str, object, set[str]]] = {}
                     for r in _vis_disp_rows:
                         did, dcontent = r[0] or "", r[1] or ""
@@ -67346,7 +67487,7 @@ class TortoiseSDK:
                 _fb_skip_neural = (
                     _vec_reason == QUERY_EMBED_BUDGET_EXCEEDED
                 )
-                if claim_class is not None or _fb_vis_ids is not None:
+                if claim_class is not None:
                     _snap = None
                 else:
                     with skip_neural_snapshot(_fb_skip_neural):
@@ -67369,6 +67510,10 @@ class TortoiseSDK:
                             # turn-echo exclusion — a degraded read must not leak a
                             # capture's own transcript echoes as S3 priors.
                             exclude_turn_echo_session=exclude_turn_echo_session,
+                            # Fail-closed pre-ranking space visibility filter
+                            # (tortoise-hosted#32): keeps snapshot fast path active
+                            # under enforce mode without leaking hidden points.
+                            visible_ids=_fb_vis_ids,
                         )
                     # #16914: the degraded snapshot row carries its raw score
                     # on the arm that produced it (``vector`` for dense
