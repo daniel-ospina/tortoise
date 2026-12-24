@@ -1594,6 +1594,35 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # A tag-only runtime metadata turn is synthetic even without a reminder.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 14},
+                    "content": {
+                        "type": "text",
+                        "text": "<user_info>\nOS: linux\n</user_info>",
+                    },
+                }
+            },
+        },
+        # A non-text attachment with displayText is still not a user turn.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 15},
+                    "content": {
+                        "type": "image",
+                        "data": "...",
+                        "_meta": {"displayText": "typed caption"},
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -2039,13 +2068,86 @@ def test_parse_cursor_grok_build_legacy_chat_history_jsonl(tmp_path):
     ]
 
 
+def test_parse_cursor_grok_build_prompt_index_attribution(tmp_path):
+    """A reply and an interjection carry prompt-index attribution that a
+    subsequent rewind honours."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    def envelope(update):
+        return {"method": "session/update", "params": {"update": update}}
+
+    # A skipped prompt sets the current index (0); the unmarked user turn and
+    # its reply must not inherit a stale index (rewind 0 keeps None-indexed).
+    reply_path = tmp_path / "reply.jsonl"
+    reply_records = [
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"promptIndex": 0, "hostTurn": True},
+            "content": {"type": "text", "text": "host"},
+        }),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "question"},
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "answer"},
+        }),
+        {"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 0,
+        }}},
+    ]
+    reply_path.write_text(
+        "\n".join(json.dumps(r) for r in reply_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(reply_path) == [
+        {"role": "user", "content": "question"},
+        {"role": "assistant", "content": "answer"},
+    ]
+
+    # An interjection after a skipped prompt inherits index 0, so rewind 0
+    # drops it (a None-indexed interjection would survive).
+    interj_path = tmp_path / "interj.jsonl"
+    interj_records = [
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"promptIndex": 0, "hostTurn": True},
+            "content": {"type": "text", "text": "host"},
+        }),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"interjection": True},
+            "content": {
+                "type": "text",
+                "text": "wrapped",
+                "_meta": {"displayText": "steer"},
+            },
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "ans"},
+        }),
+        {"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 0,
+        }}},
+    ]
+    interj_path.write_text(
+        "\n".join(json.dumps(r) for r in interj_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(interj_path) == []
+
+
 def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
     allow-list for human ``synthetic_reason`` values and skipping non-dialogue
     ``ConversationItem`` types."""
-    from tortoise.session_import.parsers import (
-        _GROK_AUTO_CONTINUE_PROMPT,
-        parse_cursor,
+    from tortoise.session_import.parsers import parse_cursor
+
+    auto_continue_prompt = (
+        "Continue the conversation from where it left off without asking the user any "
+        "further questions. Resume directly - do not acknowledge the summary, do not "
+        "recap what was happening, do not preface with \"I'll continue\" or similar.\n"
+        "Pick up the last task as if the break never happened."
     )
 
     history = tmp_path / "chat_history.jsonl"
@@ -2077,7 +2179,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"type": "user", "content": [{"type": "text", "text": "__auto_continue__"}],
          "synthetic_reason": "human"},
         {"type": "user", "content": [{
-            "type": "text", "text": _GROK_AUTO_CONTINUE_PROMPT}],
+            "type": "text", "text": auto_continue_prompt}],
          "synthetic_reason": "human"},
         {"type": "user", "content": [{"type": "text", "text": "future"}],
          "synthetic_reason": "some_future_synthetic_reason"},
@@ -2111,6 +2213,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         # A prompt that is only an interrupt note yields no turn.
         {"type": "user", "content": [{"type": "text", "text": (
             "The user interrupted the previous turn:\n"
+        )}]},
+        # A peeled prefix with an unwrapped prompt returns the remaining text.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<image_files>\n- /tmp/a.png\n</image_files>\n\nrun without wrapper"
         )}]},
         # An interrupt note precedes the image_files block.
         {"type": "user", "content": [{"type": "text", "text": (
@@ -2213,6 +2319,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "describe this"},
+        {"role": "user", "content": "run without wrapper"},
         {"role": "user", "content": "fix the bug"},
         {"role": "user", "content": "fix the parser"},
         {"role": "user", "content": "why does </user_query> break?"},
@@ -2658,6 +2765,54 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     lines_o = log_o.read_text(encoding="utf-8").splitlines()
     assert str(chat_o) in lines_o, lines_o
     assert str(decoy_o) not in lines_o, lines_o
+
+    # (p) '?' in session_id is rejected (case g only covers '*')
+    home_p = tmp_path / "home_p"
+    grok_home_p = tmp_path / "grok_p"
+    bin_p = tmp_path / "bin_p"
+    log_p = tmp_path / "log_p.txt"
+    home_p.mkdir()
+    bin_p.mkdir()
+    _fake_tortoise(bin_p, log_p)
+    q_file = grok_home_p / "sessions" / "ws" / "gbAx" / "updates.jsonl"
+    q_file.parent.mkdir(parents=True)
+    q_file.write_text('{"type":"user","content":"other"}\n', encoding="utf-8")
+    proc_p, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb?x",
+            "cwd": "/repo",
+            "transcript_path": None,
+        }),
+        home=home_p, bindir=bin_p, extra_env={"GROK_HOME": str(grok_home_p)},
+    )
+    assert proc_p.returncode == 0
+    _wait_for_worker(bin_p / "nohup.log")
+    assert not log_p.exists(), "'?' session_id must be rejected"
+
+    # (q) '[' and ']' in session_id are rejected
+    home_q = tmp_path / "home_q"
+    grok_home_q = tmp_path / "grok_q"
+    bin_q = tmp_path / "bin_q"
+    log_q = tmp_path / "log_q.txt"
+    home_q.mkdir()
+    bin_q.mkdir()
+    _fake_tortoise(bin_q, log_q)
+    b_file = grok_home_q / "sessions" / "ws" / "gb1" / "updates.jsonl"
+    b_file.parent.mkdir(parents=True)
+    b_file.write_text('{"type":"user","content":"other"}\n', encoding="utf-8")
+    proc_q, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb[1]",
+            "cwd": "/repo",
+            "transcript_path": None,
+        }),
+        home=home_q, bindir=bin_q, extra_env={"GROK_HOME": str(grok_home_q)},
+    )
+    assert proc_q.returncode == 0
+    _wait_for_worker(bin_q / "nohup.log")
+    assert not log_q.exists(), "bracket session_id must be rejected"
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
