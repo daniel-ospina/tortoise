@@ -251,17 +251,19 @@ def test_two_documents_that_normalise_onto_one_identity_are_not_both_taken(graph
 
     # The graph does NOT say which of two pre-D10 duplicates is the real
     # document, so the load-bearing assertions are the SPLIT (exactly one taken,
-    # exactly one refused, the refusal naming the winner). The specific winner is
-    # then pinned too, because `candidates` orders by `ID(n)`: that is a
-    # deliberate determinism guarantee (a re-run picks the same node), not an
-    # engine scan order.
+    # exactly one refused, the refusal naming the winner). Which spelling wins
+    # is arbitrary (candidates order by `ID(n)`), so the winner is NOT pinned to
+    # a specific URL — that would pin the engine's ID allocation, not behaviour.
     assert len(report["relabelled"]) == 1, (
         "exactly ONE of two spellings of one identity may be taken")
     assert len(report["collision"]) == 1
     assert report["relabelled"][0] not in [
         c["url"] for c in report["collision"]]
     assert report["collision"][0]["incumbent"] == report["relabelled"][0]
-    assert report["relabelled"] == ["https://example.com/a/b/"]
+    assert report["relabelled"][0] in {
+        "https://example.com/a/b/",
+        "https://Example.COM/a/b?utm_source=x#frag",
+    }
     assert _row(proj, "MATCH (s:Source) RETURN count(s)")[0][0] == 1
     assert _row(proj, "MATCH (n:Document) RETURN count(n)")[0][0] == 1, (
         "the refused node is left in place — recoverable by the operator")

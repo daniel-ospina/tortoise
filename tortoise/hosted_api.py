@@ -46640,10 +46640,10 @@ def _redact_export_value(val, *, counts: dict[str, int] | None = None):
     null-valued props, and edges whose endpoints did not survive, all before this
     count is taken.
     """
-    from tortoise.security import redact_secrets
+    from tortoise.sdk import _redact_payload_text
 
     if isinstance(val, str):
-        redacted, found = redact_secrets(val)
+        redacted, found = _redact_payload_text(val)
         if counts is not None:
             for kind, n in found.items():
                 counts[kind] = counts.get(kind, 0) + n
@@ -62020,7 +62020,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
         from tortoise.file_indexer import derive_source_url, parse_frontmatter
         from tortoise.ids import content_hash
         from tortoise.metering import record_capture_usage
-        from tortoise.security import redact_secrets
+        from tortoise.sdk import _redact_payload_text
 
         def _normalize_topics(raw: Any) -> list[str] | None:
             if isinstance(raw, (list, tuple)):
@@ -62030,7 +62030,7 @@ async def _run_docs_indexing(job_id: str, org_id: str, org: str,
             return None
 
         def _doc_hash(text: str) -> str:
-            scrubbed, _ = redact_secrets(text)
+            scrubbed, _ = _redact_payload_text(text)
             return content_hash(scrubbed)
 
         def _read_staged_text(rec: dict) -> str | None:

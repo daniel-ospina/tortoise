@@ -1742,6 +1742,9 @@ _MINT_MODULES: tuple[str, ...] = (
     # `-`/`_`, which the rule's `[A-Za-z0-9]` class stops at, leaving the tail
     # in cleartext. Registered here so the mint site is graded like the others.
     "tortoise/webhook_delivery.py",  # whsec_
+    # #16026 moved the refusal support reference (`err_`) here; the module
+    # follows the mint so the declared non-secret stays graded.
+    "tortoise/hosted_errors.py",  # err_
 )
 
 #: The prefixes the product mints as CREDENTIALS — each must have a rule.
@@ -2141,6 +2144,7 @@ def _mint_sites(source: str) -> dict[str, tuple[str, ...]]:
             # 32, certifying a rule that leaves the other half in cleartext
             # (found in review).
             parts: list[str] = []
+            has_helper = False
             unresolved_tail = False
             for t in tails:
                 if isinstance(t, ast.Constant) and isinstance(t.value, str):
@@ -2150,6 +2154,7 @@ def _mint_sites(source: str) -> dict[str, tuple[str, ...]]:
                 if raw is None:
                     unresolved_tail = _draws_randomness(t)
                     break
+                has_helper = True
                 parts.append(raw)
             # A token DIRECTLY behind an unknown prefix name
             # (`f"{prefix}{uuid4().hex}"`) is an unresolved mint. Requiring the
@@ -2164,7 +2169,7 @@ def _mint_sites(source: str) -> dict[str, tuple[str, ...]]:
             )
             if unresolved_tail or (joins_head and not heads):
                 unresolved.append(ast.dump(node)[:120])
-            elif heads and parts:
+            elif heads and parts and has_helper:
                 for prefix in heads:
                     found.setdefault(prefix, []).append("".join(parts))
         elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):

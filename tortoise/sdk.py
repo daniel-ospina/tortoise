@@ -3386,6 +3386,31 @@ def _redact_summary_strings(obj, _depth: int = 0):
     return obj
 
 
+def _redact_payload_text(value: str) -> tuple[str, dict[str, int]]:
+    """Scrub ONE payload string through ``_redact_summary_strings`` and count it.
+
+    Persisting sinks route through the existing #4911 control site instead of
+    calling the scrubber themselves. The counts are the ``[REDACTED:<kind>]``
+    markers the scrub introduced — exact because the rule table is idempotent
+    (an existing marker is never re-matched).
+    """
+    scrubbed = _redact_summary_strings(value)
+    added: dict[str, int] = {}
+    if scrubbed != value:
+        before: dict[str, int] = {}
+        for kind in re.findall(r"\[REDACTED:([a-z0-9_]+)\]", value):
+            before[kind] = before.get(kind, 0) + 1
+        for kind in re.findall(r"\[REDACTED:([a-z0-9_]+)\]", scrubbed):
+            added[kind] = added.get(kind, 0) + 1
+        for kind, n in before.items():
+            left = added.get(kind, 0) - n
+            if left > 0:
+                added[kind] = left
+            else:
+                added.pop(kind, None)
+    return scrubbed, added
+
+
 def _capture_turn_frame(turn: dict) -> str:
     r"""The writer's stored frame ``"[role] <body>"`` for ONE WINDOWED turn.
 
@@ -89270,7 +89295,7 @@ class TortoiseSDK:
                 if _doc_meta else text
             )
             _ep.check_ep_write(_doc_check)
-        scrubbed_text, text_redactions = redact_secrets(text)
+        scrubbed_text, text_redactions = _redact_payload_text(text)
         redaction_count = sum(text_redactions.values())
 
         # Layer 1 of the tabular path (#15761 Slice 3). Scrubbed on the same
@@ -89280,13 +89305,13 @@ class TortoiseSDK:
         raw_summary = (summary or "").strip()
         scrubbed_summary: str | None = None
         if raw_summary:
-            scrubbed_summary, summary_redactions = redact_secrets(raw_summary)
+            scrubbed_summary, summary_redactions = _redact_payload_text(raw_summary)
             redaction_count += sum(summary_redactions.values())
 
         doc_hash = content_hash(scrubbed_text)
         raw_url = (source_url or "").strip()
         if raw_url:
-            scrubbed_url, url_redactions = redact_secrets(raw_url)
+            scrubbed_url, url_redactions = _redact_payload_text(raw_url)
             redaction_count += sum(url_redactions.values())
         else:
             scrubbed_url = ""
@@ -89369,7 +89394,7 @@ class TortoiseSDK:
                             break
             if not raw_title:
                 raw_title = "Untitled document"
-            scrubbed_title, title_redactions = redact_secrets(raw_title)
+            scrubbed_title, title_redactions = _redact_payload_text(raw_title)
             redaction_count += sum(title_redactions.values())
 
             # #16034 review P3: sourceKind (type axis) and documentKind (genre
@@ -89947,15 +89972,15 @@ class TortoiseSDK:
             parse_document_payload,
             require_ingestible_text,
         )
-        from tortoise.security import redact_secrets
 
         fetched = fetch_document(url)
-        scrubbed_url, url_redactions = redact_secrets(fetched.url)
-        scrubbed_requested, req_redactions = redact_secrets(fetched.requested_url)
+        scrubbed_url, url_redactions = _redact_payload_text(fetched.url)
+        scrubbed_requested, req_redactions = _redact_payload_text(
+            fetched.requested_url)
         scrubbed_redirects: list[str] = []
         redir_redaction_count = 0
         for hop_url in fetched.redirects:
-            clean_hop, hop_redactions = redact_secrets(hop_url)
+            clean_hop, hop_redactions = _redact_payload_text(hop_url)
             scrubbed_redirects.append(clean_hop)
             redir_redaction_count += sum(hop_redactions.values())
         fetched_redactions = (
@@ -90026,7 +90051,6 @@ class TortoiseSDK:
         import base64 as _base64
         import binascii
 
-        from tortoise.security import redact_secrets
         from tortoise.tabular_ingest import (
             MAX_TABULAR_BYTES,
             TabularIngestError,
@@ -90061,7 +90085,7 @@ class TortoiseSDK:
                     f"ingest_knowledge: `content_base64=` is not valid base64 "
                     f"({exc})") from exc
 
-        scrubbed_name, name_redactions = redact_secrets(filename)
+        scrubbed_name, name_redactions = _redact_payload_text(filename)
         name_redaction_count = sum(name_redactions.values())
 
         # `TabularIngestError` is a `ValueError`, so a caller that already
@@ -90094,7 +90118,7 @@ class TortoiseSDK:
         # STORED; scrubbing the echo too is what makes the claim "0 raw secrets
         # leave this door" checkable on ONE surface instead of two, and the
         # `capture_redactions` count stays a true record of what was removed.
-        scrubbed_metadata, metadata_redactions = redact_secrets(
+        scrubbed_metadata, metadata_redactions = _redact_payload_text(
             _json.dumps(parsed.as_metadata(), sort_keys=True))
         result["tabular_metadata"] = _json.loads(scrubbed_metadata)
         result["capture_redactions"] = (
