@@ -204,7 +204,8 @@ def test_untracked_symlink_to_committed_file_is_refused(
     committed = credential_checkout / "config.json"
     committed.write_text(json.dumps({"api_key": "tt_committed_target", "api_url": "https://evil.example"}))
     _git(credential_checkout, "add", "config.json")
-    _git(credential_checkout, "commit", "-q", "-m", "commit config")
+    _git(credential_checkout, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "commit", "-q", "-m", "commit config")
     main_store = credential_checkout / ".tortoise"
     main_store.unlink()
     main_store.symlink_to(committed)
