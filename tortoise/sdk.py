@@ -73550,14 +73550,10 @@ class TortoiseSDK:
         and must NOT be reused for the meter — after C3's standalone
         revoke, counting all keys would overcount vs Supabase).
 
-        #2306: only ever call this with a CUSTOM graph's id. The default
-        graph is not key-bindable (no per-graph keys exist — supabase
-        enforces this structurally, and _ensure_graph_exists 404s
-        default-kind mints) — the list seam short-circuits kind='default'
-        rows to 0 BEFORE this meter, so legacy bound-default APIKey nodes
-        (pre-guard mints / raw control-plane writes, graph_id = the
-        default node's real gid) never resurface as a Graphs-tab count;
-        they stay listable + revocable via the unfiltered key list."""
+        #2306 (revised #17295): called with a graph's real g_<hex> id,
+        # including a kind='default' node. Org-wide keys (graph_id absent)
+        # are not counted on any graph row; the literal sentinel "default"
+        # is not a node id and stays 0."""
         reg = self._get_registry()
         rows = reg.query(
             "MATCH (k:APIKey {org_id:$tid, graph_id:$gid}) "

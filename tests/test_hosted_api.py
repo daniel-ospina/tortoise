@@ -2685,6 +2685,23 @@ class TestKeysExpiry2426:
             assert "expires_at" not in r.json(), f"Never mint must not echo expires_at: {r.json()}"
             assert _listed_key(client, r.json()["id"]).get("expires_at") is None
 
+    def test_malformed_non_empty_mint_body_422(self, client):
+        """#17314: malformed non-empty JSON mint bodies must 422, never
+        silently degrade to legacy full-access tt_ issuance. Truly empty body
+        and {} stay backward-compatible (covered above and by the legacy
+        body test)."""
+        for raw in (b"{not json", b"[]", b'"str"', b"null", b"42"):
+            r = client.post(
+                "/v1/team/keys", content=raw,
+                headers={"Content-Type": "application/json"},
+            )
+            assert r.status_code == 422, f"raw={raw!r} -> {r.status_code}: {r.text}"
+        # Empty body remains the legacy owner mint.
+        r = client.post("/v1/team/keys", content=b"",
+                        headers={"Content-Type": "application/json"})
+        assert r.status_code == 200, r.text
+        assert r.json()["key"].startswith("tt_")
+
     @pytest.mark.parametrize("body", [
         {"expires_in": 0},
         {"expires_in": -1},
@@ -10853,24 +10870,13 @@ class TestGraphLifecycle:
         finally:
             gen.close()
 
-    def test_default_row_key_count_zero_with_bound_default_key(self, tmp_path):
-        """#2306 lane-consistency half (registry): the default graph has NO
-        per-graph keys — GET /v1/graphs reports key_count 0 for the
-        kind='default' row even when a legacy bound-default APIKey node
-        (graph_id = the default node's real gid — minted pre-#2112 guard
-        or via a raw control-plane write) exists. Pre-fix the registry lane
-        surfaced such nodes as a count on the default row (the capstone
-        "1") while the supabase lane refuses such a bind (api_keys.graph_id
-        REFERENCES graphs(id), and since #10025 the default row HAS a real
-        g_<16hex> id a key column COULD reference — the `kind != 'default'`
-        guard in `_ensure_graph_exists` is what refuses it, not the schema) —
-        the two lanes disagreed about the same cell.
-
-        Manageability half: the bound-default key stays LISTABLE and
-        REVOCABLE via the unfiltered key list (the API-Keys tab read) —
-        the default row has no per-graph key surface by design
-        (_ensure_graph_exists 404s default-kind mints; canManageGraphKeys is
-        kind-gated), so the key list is its management path."""
+    def test_default_row_key_count_counts_real_id_bound_keys(self, tmp_path):
+        """#2306 (revised #17295, registry lane): GET /v1/graphs counts active
+        keys bound to the default node's real g_<hex> id, including the
+        kind='default' row; org-wide (graph_id NULL) keys stay separate; a
+        revoked bound key is excluded; a custom graph's meter is unaffected.
+        The bound-default key stays listable and revocable via the API-Keys
+        tab read."""
         import uuid as _uuid
 
         import tortoise.hosted_api as ha_mod
@@ -10889,21 +10895,29 @@ class TestGraphLifecycle:
             )
             default = next(g for g in sdk.list_memory_graphs(tid)
                            if g["kind"] == "default")
-            # Legacy bound-default key (raw registry write — the pre-guard
-            # artifact shape the capstone showed as a default-row "1").
             token = "tt_bd_" + _uuid.uuid4().hex[:16]
             kid = "bd-key-" + _uuid.uuid4().hex[:12]
+            revoked_token = "tt_bdr_" + _uuid.uuid4().hex[:15]
             sdk._get_registry().query(
                 "CREATE (k:APIKey {id:$id, org_id:$tid, key_hash:$kh, "
-                "key_prefix:$kp, created_by:'legacy', graph_id:$gid})",
+                "key_prefix:$kp, created_by:'legacy', graph_id:$gid}), "
+                "(kr:APIKey {id:$rid, org_id:$tid, key_hash:$rkh, "
+                "key_prefix:$rkp, created_by:'legacy', graph_id:$gid, "
+                "revoked_at:'2026-09-01T00:00:00Z'}), "
+                "(ow:APIKey {id:$oid, org_id:$tid, key_hash:$okh, "
+                "key_prefix:$okp, created_by:'legacy'})",
                 params={"id": kid, "tid": tid, "kh": hash_api_key(token),
-                        "kp": token[:10], "gid": default["graph_id"]},
+                        "kp": token[:10], "gid": default["graph_id"],
+                        "rid": "bd-revoked", "rkh": hash_api_key(revoked_token),
+                        "rkp": revoked_token[:10],
+                        "oid": "org-wide", "okh": hash_api_key("tt_ow"),
+                        "okp": "tt_ow"},
             )
             r = tc.get(f"/v1/graphs?org_id={tid}")
             assert r.status_code == 200, r.text
             rows = r.json()
             dflt = next(x for x in rows if x["kind"] == "default")
-            assert dflt["key_count"] == 0, rows  # no per-graph keys
+            assert dflt["key_count"] == 1, rows  # active real-id bind counted
             # A custom graph's per-graph meter is unaffected (still counts).
             key = _mint_caller_key(sdk, tid, scopes=["graphs:create"])
             r = self._provision(tc, tid, key, "metered")
@@ -10918,9 +10932,9 @@ class TestGraphLifecycle:
             assert kr.status_code == 200, kr.text
             listed = [k for k in kr.json()["keys"]
                       if k.get("graph_id") == default["graph_id"]]
-            assert [k["id"] for k in listed] == [kid]
-            # …and revoking it by id from the API-Keys tab works (no
-            # default-row dead end).
+            assert kid in [k["id"] for k in listed]
+            assert "bd-revoked" in [k["id"] for k in listed]
+            # …and revoking it by id from the API-Keys tab works.
             dr = tc.delete(f"/v1/team/keys/{kid}?org_id={tid}")
             assert dr.status_code == 200, dr.text
             assert dr.json()["revoked"] is True
@@ -11145,13 +11159,10 @@ class TestC3KeyLifecycle:
 
     def test_unknown_scope_422_and_unknown_graph_404(self, tmp_path):
         """422 on an off-allowlist scope; 404 on a graph-bound mint to an
-        unknown graph OR the literal "default" (the default graph is bound
-        by a team-wide key — graph_id absent — never a per-graph mint; the
-        literal "default" is not a `graphs.id` at all, and since #10025 the
-        default row's REAL g_ id is refused by `_ensure_graph_exists`'s
-        `kind='default'` guard — the FK no longer refuses it)."""
+        unknown graph OR the literal "default" sentinel. #17295: the default
+        graph's REAL g_<hex> id IS bindable (active kind='default' row)."""
         gen = self._setup(tmp_path)
-        _sdk, tid, tc = next(gen)
+        sdk, tid, tc = next(gen)
         try:
             r = self._session_mint(tc, tid, {"scopes": ["graphs:explode"]})
             assert r.status_code == 422, r.text
@@ -11159,9 +11170,40 @@ class TestC3KeyLifecycle:
                 "graph_id": "g_no_such_graph", "scopes": ["graphs:read"],
             })
             assert r.status_code == 404, r.text
-            # Literal "default" is not key-bindable (custom-only).
+            # Literal "default" is not a graph id (still refused).
             r = self._session_mint(tc, tid, {
                 "graph_id": "default", "scopes": ["graphs:read"],
+            })
+            assert r.status_code == 404, r.text
+            # The default row's REAL g_<hex> id is accepted.
+            default = next(g for g in sdk.list_memory_graphs(tid)
+                           if g["kind"] == "default")
+            assert default["graph_id"] != "default"
+            r = self._session_mint(tc, tid, {
+                "graph_id": default["graph_id"], "scopes": ["graphs:read"],
+            })
+            assert r.status_code == 200, r.text
+            body = r.json()
+            assert body["key"].startswith("tk_")
+            assert body["graph_id"] == default["graph_id"]
+            assert body["scopes"] == ["graphs:read"]
+        finally:
+            gen.close()
+
+    def test_graph_bound_mint_requires_active_status(self, tmp_path):
+        """#17295: _ensure_graph_exists requires an ACTIVE row, not merely a
+        non-deleted one — a suspended graph is refused 404."""
+        gen = self._setup(tmp_path)
+        sdk, tid, tc = next(gen)
+        try:
+            g = sdk._graph_create(tid, "suspended", kind="custom")
+            sdk._get_registry().query(
+                "MATCH (g:Graph {id:$gid, org_id:$tid}) "
+                "SET g.status = 'suspended'",
+                params={"gid": g["graph_id"], "tid": tid},
+            )
+            r = self._session_mint(tc, tid, {
+                "graph_id": g["graph_id"], "scopes": ["graphs:read"],
             })
             assert r.status_code == 404, r.text
         finally:

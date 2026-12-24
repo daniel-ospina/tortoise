@@ -1116,6 +1116,25 @@ input::placeholder, textarea::placeholder {
 
 /* #1003: new-key modal — wider than the standard modal because it holds the key-value <code> block */
 .modal.key-create-modal { max-width: 540px; }
+/* #17295 (Wave 0): access/graph scope selectors in the create-key modal and
+   plain-English access/graph badges on the API Keys table rows. */
+.key-create-options { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.key-create-option {
+  display: flex; flex-direction: column; gap: 4px;
+  flex: 1 1 140px; min-width: 0;
+  font-size: 12px; color: var(--text-dim);
+}
+.key-access-badge, .key-graph-badge {
+  display: inline-block;
+  font-size: 11px; font-weight: 600;
+  padding: 2px 8px; border-radius: 4px;
+  border: 1px solid rgba(255,255,255,0.12);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.key-access-badge[data-key-access="Read-only"] { color: var(--accent, #06b6d4); }
+.key-access-badge[data-key-access="Read + Write"] { color: var(--green, #4ade80); }
+.key-access-badge[data-key-access="Full access"] { color: var(--amber, #fbbf24); }
 /* #9660 polish: the reveal is a BLOCK, not an inline <code>.  As an inline
    element the padded box sat inside the caption's line box — it overlapped the
    "Copy this key now" line (clipping its descenders) and ran on the same line as

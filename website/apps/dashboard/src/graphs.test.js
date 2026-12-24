@@ -9,6 +9,7 @@ import {
   graphAutoInjectLabel,
   graphAutoInjectState,
   graphCanDelete,
+  graphKeyApiId,
   graphKeyPanelEmptyLine,
   graphKeysSuppressed,
   graphMintBody,
@@ -63,25 +64,29 @@ test('tierCreateLocked: free/anon locked; solo/pro/team/unknown open', () => {
   assert.equal(tierCreateLocked(null), false)
 })
 
-test('graphKeysSuppressed: default rows suppress the Keys cell (its count is 0 in both lanes; keys live on the API Keys tab)', () => {
-  // The server reports key_count 0 for default-kind rows in BOTH lanes and
-  // the UI must never render a bound-default artifact (e.g. the registry
-  // capstone "1") on a row it cannot act on — suppress the whole cell.
+test('graphKeysSuppressed: suppress only rows with no real bindable id', () => {
+  // #2306 (revised #17295): real graph rows (including a default row with a
+  // real stable_id) report their count; only the derived literal 'default'
+  // sentinel with no stable_id is suppressed (its keys live on API Keys).
   assert.equal(graphKeysSuppressed(DEFAULT), true)
-  assert.equal(graphKeysSuppressed({ ...DEFAULT, key_count: 1 }), true) // capstone bound-default "1" still suppressed
+  assert.equal(graphKeysSuppressed({ ...DEFAULT, key_count: 1 }), true)
+  assert.equal(graphKeysSuppressed({ ...DEFAULT, stable_id: 'g_def0000001', key_count: 1 }), false)
   assert.equal(graphKeysSuppressed(CUSTOM('a')), false)
   assert.equal(graphKeysSuppressed({ ...CUSTOM('a'), key_count: 3 }), false)
   assert.equal(graphKeysSuppressed(null), true)
   assert.equal(graphKeysSuppressed(undefined), true)
   assert.equal(graphKeysSuppressed({ kind: 'default' }), true)
-  assert.equal(graphKeysSuppressed({ kind: 'custom' }), false)
+  assert.equal(graphKeysSuppressed({ kind: 'custom' }), true)
 })
 
-test('canManageGraphKeys: custom graphs only (default keys live on API Keys)', () => {
+test('canManageGraphKeys: every graph with a real bindable id, including default', () => {
   assert.equal(canManageGraphKeys(DEFAULT), false)
+  assert.equal(canManageGraphKeys({ ...DEFAULT, stable_id: 'g_def0000001' }), true)
   assert.equal(canManageGraphKeys(CUSTOM('a')), true)
   assert.equal(canManageGraphKeys(null), false)
-  assert.equal(canManageGraphKeys({ kind: 'custom' }), true)
+  assert.equal(canManageGraphKeys({ kind: 'custom' }), false)
+  assert.equal(graphKeyApiId({ graph_id: 'default', stable_id: 'g_def0000001' }), 'g_def0000001')
+  assert.equal(graphKeyApiId({ graph_id: 'default' }), null)
 })
 
 test('graphCanDelete: default locked, custom deletable', () => {
@@ -134,9 +139,9 @@ test('graphMintBody: blank name omitted, scopes always explicit', () => {
 })
 
 test('graphMintBody: no graph_id (team-wide legacy shape impossible from the panel) ', () => {
-  // The panel only ever mints against an EXISTING CUSTOM graph's graph_id
-  // (canManageGraphKeys gates the [Keys] action); the default graph has no
-  // per-graph key surface (server 404s default-kind nodes).
+  // The panel only ever mints against an EXISTING graph's real id
+  // (canManageGraphKeys gates the [Keys] action; the default graph's real
+  // g_<hex> id is bindable since #17295, literal 'default' is refused).
   const b = graphMintBody('g_prod', '')
   assert.equal(b.graph_id, 'g_prod')
   assert.ok(b.scopes.length === 2)

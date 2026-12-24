@@ -255,6 +255,42 @@ def test_promote_moves_the_kind_and_the_org_namespace(sb):
     assert len(_defaults(fake)) == 1
 
 
+def test_promote_preserves_physical_graph_bindings(sb):
+    """#17295: promotion flips kind/namespace on the SAME graph rows; it never
+    retargets a key. Keys bound by real g_<hex> id stay bound to their physical
+    row, and the promoted row becomes undeletable as the default."""
+    from tortoise.supabase_control import (
+        count_graph_keys,
+        graph_metadata,
+    )
+    tc, fake, _ = sb
+    fake.seed("api_keys", [
+        {"id": "k-old", "org_id": TEAM, "lookup_hash": "hold",
+         "graph_id": OLD_ID, "revoked_at": None},
+        {"id": "k-new", "org_id": TEAM, "lookup_hash": "hnew",
+         "graph_id": NEW_ID, "revoked_at": None},
+        {"id": "k-org", "org_id": TEAM, "lookup_hash": "horg",
+         "graph_id": None, "revoked_at": None},
+    ])
+    _as_session()
+    r = tc.post(f"/v1/graphs/{NEW_ID}/promote?org_id={TEAM}")
+    assert r.status_code == 200, r.text
+    by_id = {row["id"]: row for row in fake.tables["api_keys"]}
+    assert by_id["k-old"]["graph_id"] == OLD_ID
+    assert by_id["k-new"]["graph_id"] == NEW_ID
+    assert by_id["k-org"]["graph_id"] is None
+    default = next(g for g in graph_metadata(fake, TEAM) if g["kind"] == "default")
+    assert default["stable_id"] == NEW_ID
+    assert default["namespace"] == f"org_{TEAM}_{NEW_ID}"
+    assert count_graph_keys(fake, TEAM, NEW_ID) == 1
+    assert count_graph_keys(fake, TEAM, OLD_ID) == 1
+    # The promoted row is the default and cannot be deleted (403); the old,
+    # now-custom row is still its own graph.
+    r = tc.delete(f"/v1/graphs/{NEW_ID}?org_id={TEAM}")
+    assert r.status_code == 403, r.text
+    assert next(g for g in fake.tables["graphs"] if g["id"] == NEW_ID)["kind"] == "default"
+
+
 def test_graph_metadata_publishes_the_defaults_own_namespace_and_id():
     """#10452 review P2: the default's `namespace` and its `stable_id` are answers
     about ONE `public.graphs` row, so one read must answer both.

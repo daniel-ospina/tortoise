@@ -376,6 +376,24 @@ class TestClaimEndpoint:
         )
         assert r.status_code == 401, r.text
 
+    def test_scoped_or_graph_bound_key_rejected_on_claim(self, client, fake,
+                                                         monkeypatch):
+        """#17314 sibling session-exchange path: a scoped/graph-bound key must
+        not be exchanged for identity linkage on /v1/claim either."""
+        key, org_id = _provision_anon(client, fake)
+        _patch_verify(monkeypatch, _jwt(_U_A, email="a@example.com",
+                                        providers=["github"]))
+        row = next(k for k in fake.tables["api_keys"] if k["org_id"] == org_id)
+        row["scopes"] = ["graphs:read"]
+        row["graph_id"] = "g_default0000001"
+        r = client.post(
+            "/v1/claim",
+            headers={"Authorization": "Bearer abc.def.ghi"},
+            json={"api_key": key},
+        )
+        assert r.status_code == 403, r.text
+        assert r.json()["detail"]["error_code"] == "KEY_NOT_USER_MINTED"
+
     def test_email_confirmed_conjunct_fail_closed(self, client, fake,
                                                   monkeypatch):
         """email_confirmed_at is an AND conjunct (never OR): a token with the

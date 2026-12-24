@@ -68,6 +68,7 @@ def _graph(gid, name, *, kind="custom", namespace=None, status="active"):
 
 
 DEFAULT = _graph("default", "default", kind="default", namespace=f"org_{ORG_A}")
+DEFAULT["stable_id"] = "g_default0000001"
 FUND_A = _graph("g_fund_a", "Fund A / Research")
 FUND_B = _graph("g_fund_b", "Fund B / Research")
 DELETED = _graph("g_gone", "Gone", status="deleted")
@@ -333,6 +334,22 @@ def test_a_credential_bound_to_the_default_graph_is_not_called_its_own_graph():
     message = ms._graph_disclosure_message(info)
     assert "this workspace's default graph" in message, message
     assert "not the workspace default" not in message, message
+
+
+@pytest.mark.asyncio
+async def test_stable_id_bound_default_credential_discloses_workspace_default(probe):
+    """#17295/#10084: a key bound by real g_<hex> stable_id to the kind='default'
+    graph lands on the workspace default and must be disclosed as such (not
+    misidentified as credential-graph / 'not the workspace default')."""
+    with _workspace(graph_id="g_default0000001", namespace=f"org_{ORG_A}"):
+        result = await ms.mcp.call_tool(PROBE, {"note": "hi"})
+    assert probe == [{"graph_id": "g_default0000001",
+                      "namespace": f"org_{ORG_A}"}], probe
+    disclosure = _disclosure(result)
+    assert disclosure["source"] == "workspace-default", disclosure
+    assert disclosure["graph"] == "default", disclosure
+    assert "this workspace's default graph" in _text(result)
+    assert "not the workspace default" not in _text(result)
 
 
 @pytest.mark.asyncio

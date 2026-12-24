@@ -3043,18 +3043,22 @@ def _graph_disclosure(graph_ref: str | None,
                     "omitted": True, "source": "server-configured"}
         else:
             bound = _mcp_auth._current_graph_id.get()
+            bound_is_default = (
+                not bound
+                or bound == _mcp_auth._DEFAULT_GRAPH_ID
+                or _bound_graph_is_workspace_default(
+                    org, bound, _mcp_auth._current_graph_namespace.get())
+            )
             info = {
-                "graph": bound or _mcp_auth._DEFAULT_GRAPH_ID,
+                "graph": (_mcp_auth._DEFAULT_GRAPH_ID
+                          if bound_is_default else bound),
                 "requested": None, "omitted": True,
-                # Classified by WHERE IT LANDS, not by whether a binding
-                # exists: a credential bound to the default graph is told its
-                # own graph is `"default"` AND `"not the workspace default"`
-                # by the other spelling — a self-contradiction in a served
-                # sentence (#10084 review P3). `plan_graph_target` contemplates
-                # that state explicitly (`mcp_auth.py:533-536`).
-                "source": ("credential-graph"
-                           if bound and bound != _mcp_auth._DEFAULT_GRAPH_ID
-                           else "workspace-default"),
+                # Classified by WHERE IT LANDS: a credential bound by real
+                # stable_id to the kind='default' graph lands on the workspace
+                # default and is disclosed as such (#10084/#17295), not as a
+                # contradictory "its own graph — not the workspace default".
+                "source": ("workspace-default"
+                           if bound_is_default else "credential-graph"),
             }
         if named:
             # Same resolution, stated as NAMED: the caller did send the argument,
@@ -3071,6 +3075,23 @@ def _graph_disclosure(graph_ref: str | None,
         # the prose must not suggest passing one.
         info["excluded"] = True
     return info
+
+
+def _bound_graph_is_workspace_default(
+        org_id: str, bound: str, bound_namespace: str | None) -> bool:
+    """True when a graph-bound credential's real id names the workspace's
+    ``kind='default'`` graph (#10084/#17295). Uses the same reachable-row
+    match the graph resolver uses; a failed read fails closed to False
+    (the credential-graph arm) without failing a successful write."""
+    try:
+        rows = _mcp_auth.reachable_graph_rows(org_id)
+    except Exception:
+        return False
+    return any(
+        (r.get("kind") or "") == _mcp_auth._DEFAULT_GRAPH_ID
+        and _mcp_auth._row_matches_bound_graph(r, bound, bound_namespace)
+        for r in rows if isinstance(r, dict)
+    )
 
 
 def _graph_disclosure_message(info: dict[str, Any]) -> str:

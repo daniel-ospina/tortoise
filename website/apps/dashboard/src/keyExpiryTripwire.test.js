@@ -64,7 +64,7 @@ test('#2426: Custom dates are clamped to the 1-366-day window (server 422 parity
 
 // 2. Keys-table columns (Name | Prefix | Created | Last used | Expires |
 // Status) + fmtExpiry states.
-test('#2476/#2426: the keys table is Name | Prefix | Created | Last used | Expires | Status', () => {
+test('#2476/#2426: the keys table is Name | Prefix | Created | Last used | Expires | Status (+ Access/Graph)', () => {
   const header = mainJsx.match(/<th scope="col">Name<\/th>.*<\/thead>/s)
   assert.ok(header, 'keys-table thead found')
   const cols = header[0].match(/<th scope="col">([^<]*)<\/th>/g) || []
@@ -75,7 +75,9 @@ test('#2476/#2426: the keys table is Name | Prefix | Created | Last used | Expir
   assert.ok(names.indexOf('Created') < names.indexOf('Last used'), 'Last used after Created')
   assert.ok(names.indexOf('Last used') < names.indexOf('Expires'), 'Expires after Last used')
   assert.ok(names.indexOf('Expires') < names.indexOf('Status'), 'Expires before Status')
-  assert.match(mainJsx, /colSpan="7"/, 'empty-state colSpan widened for the 7th column')
+  assert.ok(names.indexOf('Access') > names.indexOf('Status'), 'Access badge after Status')
+  assert.ok(names.indexOf('Graph') > names.indexOf('Access'), 'Graph badge after Access')
+  assert.match(mainJsx, /colSpan="9"/, 'empty-state colSpan widened for the 9th column')
 })
 
 test('#2476: the Last-used cell renders formatRelativeTime output and a plain-text Never', () => {
