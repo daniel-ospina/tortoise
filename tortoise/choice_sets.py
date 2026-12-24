@@ -1898,7 +1898,19 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
     desired = ([] if not _priceable(nodes.get(source_id)) else
                _pairs_for_charge(charge, source_id, priceable))
     priced = _priced_pairs_of_operator(proj, state.inventory)
-    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    # Exclude operators owned by `retire_targets` from `have` so a retired-and-
+    # readded member's replacement pair is validated in pre-flight AND minted
+    # before the old operator is deleted or `MemberRetired` is emitted (#15195).
+    retire_op_ids = {
+        oid for member in retire_targets
+        for oid in state.snapshot_for(member) if oid
+    }
+    have = {
+        frozenset(p)
+        for oid, pairs in priced.items()
+        if oid not in retire_op_ids
+        for p in pairs
+    }
     own = set(state.inventory)
     missing_pairs = _missing_pairs(desired, have)
     for pair in missing_pairs:
@@ -1911,54 +1923,32 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
     lost: set[str] = set()
     skipped: list[tuple[int, str]] = []
     with _cache_write_authorized(WRITE_LANE):
-        if not readded:
-            # Mint post-retire operators BEFORE emitting retire/create/member
-            # records so an unexpected operator error leaves live state intact.
-            couplings, created_ops = _mint_missing_pairs(
-                sdk, charge, word, missing_pairs)
-            try:
-                if minting:
-                    _emit_journal(sdk, SET_CREATED, state.set_id,
-                                  source=source_id, word=word, charge=charge)
-                    sets[state.set_id] = state
-                for member in retire_targets:
-                    ops = [oid for oid in state.snapshot_for(member) if oid]
-                    lost |= _mitigations_of(proj, ops)
-                    _emit_journal(sdk, MEMBER_RETIRED, state.set_id,
-                                  member=member)
-                    state.live.pop(member, None)
-                    state.retired.add(member)
-                    n, _m = _delete_operators(sdk, ops)
-                    removed += n
-                added, already, _new = _write_membership(
-                    sdk, proj, state, resolved)
-                _record_snapshots(sdk, proj, state, extra_ops=created_ops)
-            except BaseException:
-                if created_ops:
-                    _delete_operators(sdk, created_ops)
-                raise
-        else:
+        # Mint ALL missing/replacement operators BEFORE emitting create/retire/
+        # member records or deleting prior operators, so any unexpected failure
+        # leaves existing membership and operators intact (including `readded`).
+        couplings, created_ops = _mint_missing_pairs(
+            sdk, charge, word, missing_pairs)
+        try:
             if minting:
-                _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
-                              word=word, charge=charge)
+                _emit_journal(sdk, SET_CREATED, state.set_id,
+                              source=source_id, word=word, charge=charge)
                 sets[state.set_id] = state
             for member in retire_targets:
                 ops = [oid for oid in state.snapshot_for(member) if oid]
                 lost |= _mitigations_of(proj, ops)
-                _emit_journal(sdk, MEMBER_RETIRED, state.set_id, member=member)
+                _emit_journal(sdk, MEMBER_RETIRED, state.set_id,
+                              member=member)
                 state.live.pop(member, None)
                 state.retired.add(member)
                 n, _m = _delete_operators(sdk, ops)
                 removed += n
-            remaining = {
-                frozenset(p)
-                for pairs in _priced_pairs_of_operator(proj, state.inventory).values()
-                for p in pairs
-            }
-            couplings, created_ops = _mint_missing_pairs(
-                sdk, charge, word, _missing_pairs(desired, remaining))
-            added, already, _new = _write_membership(sdk, proj, state, resolved)
+            added, already, _new = _write_membership(
+                sdk, proj, state, resolved)
             _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+        except BaseException:
+            if created_ops:
+                _delete_operators(sdk, created_ops)
+            raise
 
     live_now = len([m for m in state.live if m])
     lines: list[str] = []

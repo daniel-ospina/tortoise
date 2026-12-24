@@ -2141,6 +2141,81 @@ class TestAtomicKindPairPreflight:
         assert lane.members(suite) == []
         assert lane.set_records() == []
 
+    def test_merge_readd_preflights_changed_kind_before_retiring(self, lane):
+        """A `readded` member whose kind changed to an invalid pair must be
+        refused in pre-flight before emitting `MemberRetired` or deleting its
+        prior operator."""
+        suite = lane.product("Suite")
+        cal = lane.feature("Calendar")
+        srch = lane.feature("Search")
+
+        first = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[cal])
+        assert first["ok"], first
+        ops_before = lane.operators()
+        records_before = sorted(lane.set_records())
+        lane.cypher(
+            "MATCH (o:Object {id: $id}) SET o.objectKind = 'product-strategy:product'",
+            id=cal,
+        )
+
+        bad = lane.write(operation="merge", word="hasPart", source=suite,
+                         retire=[cal], members=[cal, srch])
+
+        assert not bad["ok"], bad
+        assert cs.REFUSAL_KIND_PAIR in _receipt(bad), bad
+        assert lane.members(suite) == [cal]
+        assert lane.operators() == ops_before
+        assert sorted(lane.set_records()) == records_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+        lane.rebuild()
+        assert lane.members(suite) == [cal]
+        assert lane.operators() == ops_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+    def test_merge_readd_operator_failure_keeps_prior_member_and_operator(
+        self, lane, monkeypatch
+    ):
+        """In `_merge` with `readded`, an unexpected failure during operator
+        minting must roll back new mints and leave the prior member, operator,
+        and journal intact across `rebuild_all`."""
+        suite = lane.product("Suite")
+        cal = lane.feature("Calendar")
+        srch = lane.feature("Search")
+
+        first = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[cal])
+        assert first["ok"], first
+        ops_before = lane.operators()
+        records_before = sorted(lane.set_records())
+        real_create = lane.sdk._create_operator
+        calls = 0
+
+        def flaky_create(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("boom on 2nd mint in readded")
+            return real_create(*args, **kwargs)
+
+        monkeypatch.setattr(lane.sdk, "_create_operator", flaky_create)
+
+        with pytest.raises(RuntimeError, match="boom on 2nd mint in readded"):
+            lane.write(operation="merge", word="hasPart", source=suite,
+                       retire=[cal], members=[cal, srch])
+
+        assert calls == 2
+        assert lane.members(suite) == [cal]
+        assert lane.operators() == ops_before
+        assert sorted(lane.set_records()) == records_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+        lane.rebuild()
+        assert lane.members(suite) == [cal]
+        assert lane.operators() == ops_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
+
     def test_preflight_preserves_full_namespaced_kind(self, lane):
         """`NodeInfo.kind` strips the namespace; pre-flight must pass full
         namespaced kinds (`extract_kind_from_props`) so `_pair_refusal` agrees
