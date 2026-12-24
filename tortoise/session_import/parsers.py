@@ -247,7 +247,9 @@ def parse_claude_desktop(path: str | Path) -> list[dict]:
     return _walk_codex_records(Path(path), role_key="message")
 
 
-_GROK_HUMAN_REASONS = frozenset({"human", "interjection", "parent_human_message"})
+_GROK_HUMAN_REASONS = frozenset(
+    {"human", "interjection", "parent_human_message", "agent_message"}
+)
 _GROK_CONTEXT_WRAPPER_RE = re.compile(
     r"^\s*<(?:fork|resume)-context>[\s\S]*?</(?:fork|resume)-context>"
 )
@@ -312,14 +314,24 @@ _GROK_QUERY_PREFIXES = (
 )
 
 
+def _strip_leading_grok_image_files(text: str) -> str:
+    """Drop a leading runtime ``<image_files>`` block from a prompt."""
+    while True:
+        match = re.match(r"\s*<image_files>[\s\S]*?</image_files>", text)
+        if match is None:
+            return text.lstrip()
+        text = text[match.end() :]
+
+
 def _extract_grok_user_query(text: str) -> str:
     """Recover the typed query from Grok's model-facing user prompt envelope.
 
-    Strip runtime system-tag blocks first, then unwrap a leading
-    ``<user_query>`` envelope (optionally preceded by the interjection /
-    interrupt note). Literal tags in unwrapped user text are preserved.
+    Strip runtime system-tag and ``<image_files>`` blocks first, then unwrap
+    a leading ``<user_query>`` envelope (optionally preceded by the
+    interjection / interrupt note). Literal tags in unwrapped user text are
+    preserved.
     """
-    stripped = _strip_grok_system_tags(text)
+    stripped = _strip_leading_grok_image_files(_strip_grok_system_tags(text))
     open_tag = "<user_query>"
     for prefix in _GROK_QUERY_PREFIXES:
         lead = prefix + open_tag

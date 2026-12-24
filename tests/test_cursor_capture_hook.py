@@ -1963,6 +1963,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\na <user_query>x</user_query> b\n</user_query>"
         )}], "synthetic_reason": "human"},
+        # An image prompt prepends <image_files> before the query envelope.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<image_files>\n- /tmp/a.png\n</image_files>\n\n"
+            "<user_query>\ndescribe this\n</user_query>"
+        )}]},
         # A runtime-injected reminder inside the query is stripped.
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\n<system-reminder>\nScheduled task\n"
@@ -1985,7 +1990,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "<user_query>\n<fork-context>old</fork-context>From parent\n</user_query>\n"
             "<skill_information>expanded skill body</skill_information>"
         )}],
-         "synthetic_reason": "parent_human_message"},
+         "synthetic_reason": "agent_message"},
         {"type": "assistant", "content": [{"type": "text", "text": "Done."}]},
     ]
     history.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
@@ -2001,6 +2006,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         )},
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "a <user_query>x</user_query> b"},
+        {"role": "user", "content": "describe this"},
         {"role": "user", "content": "print free memory"},
         {"role": "user", "content": "Primary prompt"},
         {"role": "assistant", "content": "Initial answer"},
