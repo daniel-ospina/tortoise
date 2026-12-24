@@ -355,6 +355,7 @@ def fetch_node_grounding(
     has_scope = visibility is not None or vis_set is not None
     meta_rows = proj.g.ro_query(
         "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+        "AND (n:Point OR n:Object OR n:Subject OR n:Event) "
         "RETURN coalesce(n.id, n.eventId, n.url), n.createdAt, n.updatedAt, "
         "       coalesce(n.supersessionLockedIn, false), labels(n) "
         "LIMIT 1",
@@ -402,8 +403,6 @@ def fetch_node_grounding(
         "MATCH (n)-[r]-(m) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "AND m <> n "
         "AND coalesce(m.id, m.eventId, m.url) IS NOT NULL "
-        "AND coalesce(m.id, '') <> $nid AND coalesce(m.eventId, '') <> $nid "
-        "AND coalesce(m.url, '') <> $nid "
         "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
         "RETURN DISTINCT coalesce(m.id, m.eventId, m.url), labels(m), "
         "       m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
@@ -619,9 +618,11 @@ def _canonical_node_id(proj: Any, raw_id: str) -> str:
 
 
 def _node_identity_keys(raw_id: str, props: Mapping[str, Any] | None) -> set[str]:
+    # `url` is a LOOKUP property, not identity, outside :Source — two distinct
+    # nodes may share a url, so it must not let the same-node guard conflate them.
     keys = {str(raw_id)} if raw_id else set()
     if props:
-        for key in ("id", "eventId", "url"):
+        for key in ("id", "eventId"):
             val = props.get(key)
             if val is not None and str(val):
                 keys.add(str(val))

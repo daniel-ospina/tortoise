@@ -339,6 +339,18 @@ def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
     assert dual_g_by_eid["recency_factor"] < 1.0, dual_g_by_eid
     assert float(dual_g_by_eid.get("score") or 0.0) > 0.0, dual_g_by_eid
 
+    # A :Source sharing the Event's url must not win the meta lookup
+    # (the Event stays locked-in; the Source carries no lock-in flag).
+    shared_url = "https://docs.example.test/shared-url"
+    sdk.register_source(shared_url, "document", title="Shared source")
+    _graph_query(
+        proj.g,
+        "MATCH (e:Event {id:$cid}) SET e.url = $u",
+        {"cid": dual_canonical_id, "u": shared_url},
+    )
+    _by_url, locked_by_url = fetch_node_grounding(proj, shared_url)
+    assert locked_by_url is True
+
 
 # ── 3. Decision Event supersession / Lock-In / Restore ───────────────────────
 
@@ -673,6 +685,16 @@ def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
     dual_new_props = _node_row(sdk, dual_new)["props"]
     assert dual_new_props.get("supersessionLockedIn") is True
     assert dual_new_props.get("supersessionBand") == BAND_SETTLED
+
+    # Two distinct nodes may share a url; a shared lookup key is not identity.
+    shared_a = sdk.create_entity(
+        "point", "Shared url A", url="https://ex.test/shared"
+    )["node"]["id"]
+    shared_b = sdk.create_entity(
+        "point", "Shared url B", url="https://ex.test/shared"
+    )["node"]["id"]
+    sdk.supersede_knowledge(shared_a, shared_b)
+    assert _node_row(sdk, shared_a)["props"]["status"] == "superseded"
 
 
 def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
