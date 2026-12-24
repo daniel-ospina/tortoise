@@ -9397,6 +9397,12 @@ def _correlate_batch_ingest(method):
     """Stamp a bundle's ``batch_id`` onto every event its write emits (#16917)."""
     @functools.wraps(method)
     def wrapper(self, bundle, *args, **kwargs):
+        # Take the raw entity snapshot before even the first batch-id derivation.
+        # A hook can mutate the caller's list or nested props during preflight.
+        if isinstance(bundle, dict):
+            bundle = dict(_raw_items(bundle))
+            if "entities" in bundle:
+                bundle["entities"] = _materialize_exact_dicts(bundle["entities"], detach=True)
         try:
             batch_id = derive_batch_id(bundle)
         except Exception:  # a malformed bundle fails in the method itself
@@ -10127,7 +10133,7 @@ def _raw_items(mapping):
     return mapping.items()
 
 
-def _materialize_exact_dicts(obj, _seen=None):
+def _materialize_exact_dicts(obj, _seen=None, *, detach=False):
     """Recursively rebuild every `dict` subclass as an exact `dict` from its RAW table.
 
     #16610: the Event fold reads the connector coordinates through the VIRTUAL
@@ -10144,7 +10150,7 @@ def _materialize_exact_dicts(obj, _seen=None):
     Recurses through `dict` / `list` / `tuple` containers so a subclass nested
     anywhere in a payload is materialized before it can reach the fold or
     ``json.dumps``. Returns the ORIGINAL object untouched when no subclass is
-    present anywhere (identity preserved, no retained copy) — plain payloads
+    present anywhere unless ``detach`` requests a snapshot of all containers. Plain payloads
     pay only an O(n) walk. Cycle-safe: a container already being rebuilt is
     returned as-is (event payloads never carry cycles; this only prevents
     unbounded recursion on a pathological input).
@@ -10162,27 +10168,27 @@ def _materialize_exact_dicts(obj, _seen=None):
             # ``changed`` starts true for a SUBCLASS (``type(obj) is not dict``),
             # so a subclass is always rebuilt from its raw table; a plain dict is
             # rebuilt only when one of its values was materialized.
-            changed = type(obj) is not dict
+            changed = detach or type(obj) is not dict
             out = {}
             for _k, _v in dict.items(obj):
-                _nv = _materialize_exact_dicts(_v, _seen)
+                _nv = _materialize_exact_dicts(_v, _seen, detach=detach)
                 if _nv is not _v:
                     changed = True
                 out[_k] = _nv
             return out if changed else obj
         if isinstance(obj, list):
-            changed = False
+            changed = detach
             out = []
             for _v in obj:
-                _nv = _materialize_exact_dicts(_v, _seen)
+                _nv = _materialize_exact_dicts(_v, _seen, detach=detach)
                 if _nv is not _v:
                     changed = True
                 out.append(_nv)
             return out if changed else obj
-        changed = False
+        changed = detach
         out = []
         for _v in obj:
-            _nv = _materialize_exact_dicts(_v, _seen)
+            _nv = _materialize_exact_dicts(_v, _seen, detach=detach)
             if _nv is not _v:
                 changed = True
             out.append(_nv)
@@ -28974,44 +28980,14 @@ class TortoiseSDK:
 
         from tortoise import live_write as _live_write
         from tortoise.api import EventAPI
+        from tortoise.mining import _GuardedExtraction
         from tortoise.projection import fold, split
 
         log = _InMemoryEventLog()
-
-        api_type = EventAPI
-        m2_hook_active = _ep.get_ep_write_hook() is not None
-        m2_point_meta: dict[str, tuple[str, str | None]] = {}
-        applied_m2_ids: dict[str, None] = {}
-        notified_m2_ids: set[str] = set()
-
-        def _notify_m2_id(item_id: str) -> None:
-            if not item_id or item_id in notified_m2_ids or item_id not in m2_point_meta:
-                return
-            notified_m2_ids.add(item_id)
-            pt_content, pt_target = m2_point_meta[item_id]
-            _ep.notify_ep_write(
-                "item_written",
-                item_id=item_id,
-                content=pt_content,
-                target_scope_id=pt_target,
-            )
-
-        if m2_hook_active:
-            class CaptureEventAPI(EventAPI):
-                def add_point(self, content, provenance, **fields):
-                    pt_text = str(content or "")
-                    quote = fields.get("quote")
-                    if isinstance(quote, str) and quote.strip():
-                        pt_text = f"{pt_text}\n{quote}" if pt_text else quote
-                    target = _ep.check_ep_write(pt_text)
-                    pid = super().add_point(content, provenance, **fields)
-                    if isinstance(pid, str) and pid:
-                        m2_point_meta[pid] = (pt_text, target)
-                    return pid
-
-            api_type = CaptureEventAPI
-        api = api_type(log, initiated_by="extractor", agent_id=extractor.version,
+        api = EventAPI(log, initiated_by="extractor", agent_id=extractor.version,
                        projection=self._get_proj())
+        applied_m2_ids: dict[str, None] = {}
+        guarded = _GuardedExtraction(api, applied_m2_ids) if _ep.get_ep_write_hook() is not None else None
         source_id = f"session:{session_id}"
         # P1 #1529 (D4): no extraction-stage exception escapes the seam — a
         # run() failure is recorded with its class name preserved (P2's fatal-
@@ -29020,7 +28996,7 @@ class TortoiseSDK:
         # reported, never lost, never a raw exception after partial writes).
         errors: list[str] = []
         _m2_obs_tok = None
-        if m2_hook_active:
+        if guarded is not None:
             def _observe_m2_fold(ev: dict) -> None:
                 if isinstance(ev, dict) and ev.get("type") == "PointAdded":
                     pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
@@ -29030,10 +29006,11 @@ class TortoiseSDK:
 
             _m2_obs_tok = _live_write._CACHE_FOLD_OBSERVER.set(_observe_m2_fold)
         try:
-            extractor.run(transcript, source_id, api)
+            extractor.run(transcript, source_id, guarded or api)
         except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError):
-            for _applied_pid in applied_m2_ids:
-                _notify_m2_id(_applied_pid)
+            if guarded is not None:
+                for pid in applied_m2_ids:
+                    guarded.report(pid)
             raise
         except Exception as e:
             errors.append(f"{type(e).__name__}: {e}")
@@ -29225,8 +29202,8 @@ class TortoiseSDK:
                 if dedup == DEDUP_NEW:
                     canonical_by_hash[_content_hash(content)] = pid
                     canonical_contents.append((pid, content))
-                    if m2_hook_active and pid in applied_m2_ids:
-                        _notify_m2_id(pid)
+                    if guarded is not None and pid in applied_m2_ids:
+                        guarded.report(pid)
                     link_session_point(proj, session_id, pid, sdk=self, new_point=p)
                 # #3778: report what the NODE holds — never the folded
                 # statement dict's payload. This lane's write is the shared
@@ -29269,19 +29246,8 @@ class TortoiseSDK:
                     "dedup": dedup,
                 })
         except Exception as e:
-            if m2_hook_active:
-                for _applied_pid in applied_m2_ids:
-                    if _applied_pid in notified_m2_ids:
-                        continue
-                    try:
-                        _exists = proj.g.query(
-                            "MATCH (n:Point {id:$id}) RETURN n.id LIMIT 1",
-                            params={"id": _applied_pid},
-                        ).result_set
-                    except Exception:
-                        _exists = None
-                    if _exists:
-                        _notify_m2_id(_applied_pid)
+            if guarded is not None:
+                guarded.report_survivors()
             errors.append(f"{type(e).__name__}: {e}")
 
         if not errors and not extracted and not warnings:
@@ -49891,10 +49857,8 @@ class TortoiseSDK:
             self._check_item_shape("entities", i, item, viols)
             if viols:
                 raise Phase2Error(viols[0]["message"], batch_id=batch_id)
-            # ⛔ Copy the RAW table (see the sources loop above); recursive
-            # materialization also drops nested dict-subclass `.get` forgeries,
-            # and the COPY keeps the pops below off the caller's bundle item.
-            item = _materialize_exact_dicts(dict(_raw_items(item)))
+            # The correlation wrapper detached the raw entities before validation.
+            item = item.copy()
             ref = item.pop("ref", None)
             etype = _type_text(item.pop("type", None))
             name = item.pop("name", None)
@@ -49905,17 +49869,16 @@ class TortoiseSDK:
                         "aboutDocument"):
                 if isinstance(item.get(key), str) and item[key] in refs:
                     item[key] = refs[item[key]]
-            # Probe the label selected by the kind. Events and documents are append-only.
-            existed = _existing_entity_ids(proj.g, etype, item, name) if etype in ("subject", "object") else []
             ent_text, ent_scope = entity_scopes[i] if entity_scopes is not None else ("", None)
-            with _ep.bind_ep_point_writer(
-                ent_text, ent_scope, active=entity_scopes is not None and not existed,
-            ):
-                if etype == "subject":
-                    node = self._create_subject(name, **item)
-                    canonical = node.get("id") or name
-                elif etype == "object":
-                    node = self._create_object(name, **item)
+            existed = False  # Events and documents are append-only.
+            with _ep.bind_ep_point_writer(ent_text, ent_scope, active=entity_scopes is not None):
+                if etype in ("subject", "object"):
+                    # Use the identity decision made under the writer lock. A retired
+                    # holder of this name can coexist with a freshly minted id.
+                    create = self._create_subject_result if etype == "subject" else self._create_object_result
+                    result = create(name, **item)
+                    existed = result["identity"]["outcome"] == "resolved"
+                    node = self._flat_entity_result(result)
                     canonical = node.get("id") or name
                 elif etype == "event":
                     event_kind = item.pop("eventKind", None)
@@ -75750,10 +75713,10 @@ class TortoiseSDK:
                         emitted=_sd_ok,
                     )
                     _strict_pre_emitted = True
-                    if _notify_ep_committed:
-                        _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
-                        if _entity_report is not None and id_val:
-                            _entity_report(id_val)
+                if _strict_pre_emitted and _notify_ep_committed:
+                    _entity_report = _ep._QUESTION_EVIDENCE_WRITER.get()
+                    if _entity_report is not None and id_val:
+                        _entity_report(id_val)
 
             def _apply_entity_to_cache() -> dict | tuple[dict, object]:
                 with self._record_tenant_scope(), _live_write_scope("create_entity"):
@@ -83146,6 +83109,11 @@ class TortoiseSDK:
         (#9572 review P2): ``kind_fallbacks.named_kind`` normalizes it, so it
         can neither reset a stored kind nor store ``""``.
         """
+        return self._flat_entity_result(self._create_subject_result(
+            name, subjectKind, intent=intent, **props))
+
+    def _create_subject_result(self, name: str, subjectKind: str | None = None,
+                               *, intent: str | None = None, **props) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
@@ -83165,8 +83133,7 @@ class TortoiseSDK:
         _kw = dict(props)
         if intent is not None:
             _kw["intent"] = intent
-        return self._flat_entity_result(
-            self.create_entity("subject", name, **_kw))
+        return self.create_entity("subject", name, **_kw)
 
     def _create_object(self, name: str, objectKind: str | None = None,
                        *, intent: str | None = None,
@@ -83189,6 +83156,12 @@ class TortoiseSDK:
         right kind/layer with ``kind_redirect`` on the node; ``intent=
         "as_declared"`` keeps it as asked and records the override.
         """
+        return self._flat_entity_result(self._create_object_result(
+            name, objectKind, intent=intent, _server_id=_server_id, **props))
+
+    def _create_object_result(self, name: str, objectKind: str | None = None,
+                              *, intent: str | None = None,
+                              _server_id: str | None = None, **props) -> dict:
         _coerce_props(props)  # accept MCP-style nested props= dict (#218)
         _drop_reserved_emit_props(props)  # #2296: strip BEFORE the relay splat
         if "is_episodic" in props:  # #1486: server-managed (quota discriminator)
@@ -83204,8 +83177,7 @@ class TortoiseSDK:
         _kw = dict(props)  # the same relay-collision guard as create_subject
         if intent is not None:
             _kw["intent"] = intent
-        return self._flat_entity_result(
-            self.create_entity("object", name, _server_id=_server_id, **_kw))
+        return self.create_entity("object", name, _server_id=_server_id, **_kw)
 
     def _create_event(self, name: str, eventKind: str, *, is_episodic: bool | None = None,
                       _server_id: str | None = None,

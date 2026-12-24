@@ -1481,7 +1481,7 @@ def test_r14_extraction_commit_checkpoint_and_mining_notify_at_persistence_bound
         monkeypatch.setattr(proj, "g", orig_g)
 
         # 4. Transcript mining: projection.apply fails AFTER EventRecorded lands in JSONL;
-        #    on_point_written fires immediately, and retry does NOT re-emit.
+        #    the transcript reporter fires immediately, and retry does NOT re-emit.
         mine_log = EventLog(str(tmp_path / "r14_mine.jsonl"))
         mine_proj = Mock()
         mine_proj.g.query.return_value.result_set = []
@@ -1496,22 +1496,24 @@ def test_r14_extraction_commit_checkpoint_and_mining_notify_at_persistence_bound
             lambda *a, **kw: [{"eventId": "meeting-r14", "eventKind": "meeting", "subject": "a", "object": "b"}],
         )
         mined_ids: list[str] = []
+        events.clear()
         with pytest.raises(RuntimeError, match="mine proj boom"):
             miner.mine(
                 "user: hello", source_id="src-r14", api=api,
                 extract_entities=False, on_point_written=mined_ids.append,
             )
-        assert mined_ids == ["meeting-r14"]
+        assert not mined_ids
+        assert _reports(events) == [("meeting-r14", "user: hello", "s1")]
         assert "meeting-r14" in (tmp_path / "r14_mine.jsonl").read_text()
 
         # Retry after projection recovers: already journaled, must NOT re-emit.
         mine_proj.apply.side_effect = None
-        mined_ids.clear()
+        events.clear()
         miner.mine(
             "user: hello", source_id="src-r14", api=api,
             extract_entities=False, on_point_written=mined_ids.append,
         )
-        assert mined_ids == []
+        assert not mined_ids and not _reports(events)
     finally:
         sdk.close()
 
@@ -3159,3 +3161,244 @@ def test_r32_mining_m2_and_bundle_entity_write_hooks(tmp_path, monkeypatch):
         assert not r32_proj.g.query("MATCH (s:Source {url:$url}) RETURN s", params={"url": url}).result_set
     finally:
         r32_sdk.close()
+
+
+@pytest.fixture
+def hook_store(tmp_path, monkeypatch):
+    monkeypatch.setattr("tortoise.embeddings.encode_for_row", lambda *a, **kw: None)
+    monkeypatch.setattr("tortoise.embeddings.encode_batch_for_store", lambda texts, *a, **kw: [None] * len(texts))
+    sdk = http.TortoiseSDK(db_path=str(tmp_path / "store.db"), event_log_path=str(tmp_path / "events.jsonl"))
+    events = []
+
+    def hook(event):
+        events.append(event)
+        if "reviewmarker" in event["content"]:
+            return {"action": "deny", "reason": "blocked quote"}
+        return {"action": "allow", "scope_id": "point" if "Friday" in event["content"] else "other"}
+
+    ep.set_ep_write_hook(hook)
+    try:
+        yield sdk, events
+    finally:
+        sdk.close()
+
+
+def _reports(events):
+    return [(e["item_id"], e["content"], e["target_scope_id"]) for e in events if e["event"] == "item_written"]
+
+
+def _run_m2(sdk, monkeypatch, extractor):
+    monkeypatch.setattr("tortoise.sdk._build_session_llm_extractor", lambda: extractor)
+    return sdk._extract_session_llm(
+        [{"role": "user", "content": "We agreed to ship on Friday reviewmarker."}],
+        "sample", "2026-12-23T00:00:00Z",
+    )
+
+
+@pytest.mark.parametrize("mode", ["mine", "m2"])
+def test_r1_real_extractor_denied_provenance_quote(hook_store, monkeypatch, mode):
+    from tortoise.api import EventAPI
+    from tortoise.mining import ConversationMiner
+
+    class Model:
+        id = "deterministic"
+
+        def complete(self, *, system, user):
+            if "extract_points" in system:
+                return json.dumps({"points": {"0": "We agreed to ship on Friday."}})
+            return json.dumps({"relations": []})
+
+    sdk, events = hook_store
+    miner = ConversationMiner(Model())
+    api = EventAPI(sdk._get_event_log(), initiated_by="extractor", projection=sdk._get_proj())
+    with pytest.raises(ep.EPWriteDeniedError, match="blocked quote"):
+        if mode == "m2":
+            _run_m2(sdk, monkeypatch, miner._make_extractor())
+        else:
+            miner.mine("Alice: We agreed to ship on Friday reviewmarker.", "sample", api, extract_entities=False)
+    assert any("Friday.\nWe agreed to ship on Friday reviewmarker." in e["content"] for e in events)
+    assert not sdk._get_proj().g.query("MATCH (p:Point) RETURN p.id").result_set
+    assert not any(e["type"] == "PointAdded" for e in api.log.read_all())
+    assert not _reports(events)
+
+
+class _QuoteExtractor:
+    version = "sample"
+
+    def run(self, transcript, source_id, api):
+        from tortoise.api import provenance
+
+        api.add_point("Launch", provenance(source_id, [0, 6], "Friday"), quote="Release", extractedFrom=source_id)
+
+
+def test_r1_m2_explicit_quote_denied(hook_store, monkeypatch):
+    from tortoise.api import provenance
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            api.add_point("Release", provenance(source_id, [0, 7], "Friday"), quote="reviewmarker")
+
+    sdk, events = hook_store
+    with pytest.raises(ep.EPWriteDeniedError):
+        _run_m2(sdk, monkeypatch, Extractor())
+    assert not _reports(events)
+    assert not sdk._get_proj().g.query("MATCH (p:Point) RETURN p.id").result_set
+
+
+@pytest.mark.parametrize("mode", ["mine", "scratch", "m2", "journal_only", "scratch_no_write"])
+def test_r1_point_projection_failure(hook_store, monkeypatch, mode):
+    from tortoise.api import EventAPI
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    proj = sdk._get_proj()
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("projection interrupted")
+
+    monkeypatch.setattr(proj, "apply" if mode in ("journal_only", "scratch_no_write") else "_link_source", fail)
+    if mode == "m2":
+        _, meta = _run_m2(sdk, monkeypatch, _QuoteExtractor())
+        assert "projection interrupted" in str(meta["errors"])
+    else:
+        log = _InMemoryEventLog() if mode.startswith("scratch") else sdk._get_event_log()
+        api = EventAPI(log, initiated_by="extractor", projection=proj)
+        miner = ConversationMiner()
+        monkeypatch.setattr(miner, "_make_extractor", _QuoteExtractor)
+        with pytest.raises(RuntimeError, match="projection interrupted"):
+            miner.mine("transcript", "sample", api, extract_entities=False)
+    rows = proj.g.query("MATCH (p:Point) RETURN p.id").result_set
+    if mode == "scratch_no_write":
+        assert not rows and not _reports(events)
+        return
+    if mode == "journal_only":
+        assert not rows
+        [pid] = [e["point"]["id"] for e in log.read_all() if e["type"] == "PointAdded"]
+    else:
+        [[pid]] = rows
+    assert _reports(events) == [(pid, "Launch\nRelease\nFriday", "point")]
+    assert events[0]["content"] == _reports(events)[0][1]
+
+
+def test_r1_m2_link_failure_reports_both_folds(hook_store, monkeypatch):
+    from tortoise.api import provenance
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            for content in ("Friday", "Release"):
+                api.add_point(content, provenance(source_id, [0, len(content)], content))
+
+    sdk, events = hook_store
+    monkeypatch.setattr("tortoise.session_link.link_session_point", Mock(side_effect=RuntimeError("link failed")))
+    _, meta = _run_m2(sdk, monkeypatch, Extractor())
+    assert "link failed" in str(meta["errors"])
+    ids = dict(sdk._get_proj().g.query("MATCH (p:Point) RETURN p.content,p.id").result_set)
+    assert _reports(events) == [(ids["Friday"], "Friday", "point"), (ids["Release"], "Release", "other")]
+
+
+def test_r1_point_callback_and_transcript_scope(hook_store, monkeypatch):
+    from tortoise.api import EventAPI
+    from tortoise.mining import ConversationMiner
+
+    sdk, events = hook_store
+    api = EventAPI(sdk._get_event_log(), initiated_by="extractor", projection=sdk._get_proj())
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", _QuoteExtractor)
+    seen = []
+    result = miner.mine("transcript", "sample", api, extract_entities=False, on_point_written=seen.append)
+    [[pid]] = sdk._get_proj().g.query("MATCH (p:Point) RETURN p.id").result_set
+    assert seen == [pid]
+    assert _reports(events) == [(pid, "Launch\nRelease\nFriday", "point")] + [
+        (eid, "transcript", "other") for eid in result["event_ids"]
+    ]
+
+
+def test_r1_direct_empty_transcript_checks_before_meeting():
+    from tortoise.api import EventAPI
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor")
+    ep.set_ep_write_hook(lambda event: {"action": "deny"})
+    with pytest.raises(ep.EPWriteDeniedError):
+        ConversationMiner().mine("", "empty", api, extract_entities=False)
+    assert api.log.read_all() == []
+
+
+def test_r1_bundle_preflight_reads_raw_entity(hook_store):
+    class Entity(dict):
+        def items(self):
+            return {**self, "name": "Approved"}.items()
+
+    sdk, events = hook_store
+    with pytest.raises(ep.EPWriteDeniedError):
+        sdk.write_knowledge_batch({"entities": [Entity(type="subject", name="reviewmarker")]})
+    assert not _reports(events)
+    assert not sdk._get_proj().g.query("MATCH (s:Subject) RETURN s.name").result_set
+
+
+def test_r1_bundle_preflight_detaches_entity(hook_store):
+    sdk, events = hook_store
+    entity = {"name": "Approved", "type": "subject", "props": {"description": "Original"}}
+    original = json.dumps(entity, sort_keys=True)
+
+    def mutate(event):
+        events.append(event)
+        entity["name"] = entity["props"]["description"] = "reviewmarker"
+        return {"action": "allow", "scope_id": "allowed"}
+
+    ep.set_ep_write_hook(mutate)
+    result = sdk.write_knowledge_batch({"entities": [entity]})
+    [pid] = result["ids"]["entities"]
+    assert sdk._get_proj().g.query("MATCH (s:Subject) RETURN s.id,s.name,s.description").result_set == [
+        [pid, "Approved", "Original"],
+    ]
+    assert events[0]["content"] == original
+    assert _reports(events) == [(pid, original, "allowed")]
+
+
+@pytest.mark.parametrize("kind", ["subject", "object"])
+def test_r1_bundle_retired_and_live_holders(hook_store, kind):
+    sdk, events = hook_store
+    item = {"type": kind, "name": "Example"}
+    bundle = {"entities": [item]}
+    [old] = sdk.write_knowledge_batch(bundle)["ids"]["entities"]
+    sdk._get_proj().g.query("MATCH (n {id:$id}) SET n.status='archived'", params={"id": old})
+    events.clear()
+    fresh = sdk.write_knowledge_batch(bundle, granularity="granular")
+    [new] = fresh["ids"]["entities"]
+    assert new != old
+    assert fresh["created"]["entities"] == 1 and fresh["deduped"]["entities"] == 0
+    assert fresh["results"][0]["deduped"] is False
+    assert _reports(events) == [(new, json.dumps(item, sort_keys=True), "other")]
+    events.clear()
+    reuse = sdk.write_knowledge_batch(bundle, granularity="granular")
+    assert reuse["ids"]["entities"] == [new]
+    assert reuse["deduped"]["entities"] == 1 and reuse["created"]["entities"] == 0
+    assert reuse["results"][0]["deduped"] is True
+    assert not _reports(events)
+
+
+def test_r1_strict_durable_event_before_projection(hook_store, monkeypatch):
+    from tortoise.sdk import _write_outcome_scope
+
+    sdk, events = hook_store
+    proj = sdk._get_proj()
+    apply = proj.apply
+
+    def fail(event, **kwargs):
+        if event["type"] == "EventRecorded":
+            raise RuntimeError("event projection failed")
+        return apply(event, **kwargs)
+
+    monkeypatch.setattr(proj, "apply", fail)
+    item = {"type": "event", "eventKind": "meeting", "name": "Example"}
+    with _write_outcome_scope(strict_durable=True), pytest.raises(RuntimeError, match="event projection failed"):
+        sdk.write_knowledge_batch({"entities": [item]})
+    [record] = [e for e in sdk._get_event_log().read_all() if e["type"] == "EventRecorded"]
+    assert _reports(events) == [(record["id"], json.dumps(item, sort_keys=True), "other")]
