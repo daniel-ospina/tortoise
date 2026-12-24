@@ -20,7 +20,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, asdict, field
 from typing import Any, Literal
 
-from .calendar_date import calendar_datetime as _calendar_datetime  # #11646
+from .calendar_date import (  # #11646
+    _offset_is_impossible,
+    calendar_datetime as _calendar_datetime,
+)
 from .env_truthy import is_truthy
 from .ep_visibility import (
     is_id_visible,
@@ -6756,6 +6759,11 @@ def _created_sort_key(value):
             return (0, float(value))
         return (1, str(value))
     s = str(value or "")
+    # #11735: a stated-but-impossible offset (``+00:99``, ``+00:00:60``) is
+    # refused BEFORE the stdlib parse, which would otherwise NORMALISE the
+    # out-of-range field into a real offset and fabricate an instant.
+    if s and _offset_is_impossible(s):
+        return (1, s)
     if s and s[0].isdigit() and len(s) >= 10 and (
             "-" in s or "T" in s or "/" in s):
         if "/" in s:

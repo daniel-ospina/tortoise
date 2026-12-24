@@ -291,7 +291,24 @@ _COMPACT_DATE_OFFSET_RE = re.compile(
 
 _OFFSET_RE = re.compile(
     r"^(?P<sign>[+-])(?P<hours>\d{2})"
-    r"(?::?(?P<minutes>\d{2})(?::?(?P<seconds>\d{2})(?:[.,]\d+)?)?)?$")
+    r"(?:"
+    r"(?P<hour_fraction>[.,]\d+)"
+    r"|:?(?P<minutes>\d{2})"
+    r"(?:"
+    r"(?P<minute_fraction>[.,]\d+)"
+    r"|:?(?P<seconds>\d{2})(?P<second_fraction>[.,]\d+)?"
+    r")?"
+    r")?$")
+
+#: The trailing offset token of an ISO-shaped value. The preceding head is
+#: validated by the stdlib itself (``_is_date_or_datetime``), so the time
+#: separator and fractional-component tolerance stay exactly what
+#: ``datetime.fromisoformat`` accepts — no second grammar to drift from it.
+#: The offset is still validated by ``_match_offset`` (ONE bounds check).
+_OFFSET_TAIL_RE = re.compile(
+    r"(?P<offset>[Zz]|[+-]\d{2}"
+    r"(?:[.,]\d+|:?\d{2}(?:[.,]\d+|:?\d{2}(?:[.,]\d+)?)?)?)\Z"
+)
 
 #: A pure-number string in the SECONDS-epoch range (9-10 digits, optional
 #: fraction). 8 digits is a compact date; 11+ is a millisecond epoch. The sign
@@ -519,22 +536,16 @@ def _string_instant(s: str) -> datetime | None:
     #        and refusing it is what keeps ``END_UNKNOWN`` honest (see item 3
     #        above). ⚠ EVERY spelling of the CALENDAR family reaches this guard —
     #        dashed and slashed alike: ``2023-05-20T02:00:00+00:99`` and the
-    #        ``/`` form are both ``None``. The COMPACT DATE+TIME form does NOT: it
-    #        never reaches this guard — neither ``_INSTANT_RE`` nor
-    #        ``_BASIC_TIME_INSTANT_RE`` matches it, so its own arm below
-    #        (``_COMPACT_DATETIME_RE``) accepts it, and that arm's
-    #        ``fromisoformat`` NORMALISES an out-of-range MINUTES field
-    #        (``+00:99`` → ``+01:39``) instead of refusing it, so for the compact
-    #        spelling the #9202 false PASS is live on BOTH gates. The DASHED
-    #        spelling keeps it on the OTHER gate: ``_created_sort_key`` parses it
-    #        with its own ``fromisoformat`` arm and the same normalisation, so
-    #        ``validity._names_an_instant`` reports ``True`` and ``end_state``
-    #        says ``END_KNOWN``. The ``/`` form does NOT: ``fromisoformat``
-    #        rejects the slash separator, so that arm buckets and ``end_state``
-    #        stays ``END_UNKNOWN`` — the slashed spelling has NO false PASS.
-    #        Tracked as #11735. (The COMPACT DATE-ONLY + impossible offset —
-    #        ``20230520+00:99`` — is the time-less family above: no arm at all, so
-    #        BOTH gates refuse it and ``end_state`` stays ``END_UNKNOWN``.)
+    #        ``/`` form are both ``None``. The COMPACT DATE+TIME form reaches the
+    #        guard through ``_offset_is_impossible`` (reusing ``_match_offset``),
+    #        and ``search_engine._created_sort_key`` calls the same helper before
+    #        its own ``fromisoformat`` arm, so dashed and compact spellings refuse
+    #        an out-of-range MINUTES/SECONDS field exactly as the slash spelling
+    #        does (#11735 fixed; measured before: ``+00:99`` normalised to
+    #        ``+01:39`` so ``_names_an_instant`` read ``True`` and ``end_state``
+    #        said ``END_KNOWN``). (The COMPACT DATE-ONLY + impossible offset —
+    #        ``20230520+00:99`` — remains in the time-less family above: no arm at
+    #        all, so BOTH gates refuse it.)
     #
     # B. ORDERABILITY. A DIFFERENT gate, and it is about ``_created_sort_key``,
     #    not about acceptance: its gate is ``s[0].isdigit() and len(s) >= 10
@@ -551,6 +562,8 @@ def _string_instant(s: str) -> datetime | None:
     #    all. Both gaps are untouched by THIS PR, and are named rather than left
     #    to be rediscovered as violations of this comment.
     if _COMPACT_DATETIME_RE.match(s) is not None:
+        if _offset_is_impossible(s):
+            return None
         try:
             return datetime.fromisoformat(s.replace("Z", "+00:00"))
         except ValueError:
@@ -677,6 +690,42 @@ def _match_naive(match: re.Match[str]) -> datetime | None:
     except ValueError:
         return None
 
+def _is_date_or_datetime(head: str) -> bool:
+    if not head:
+        return False
+    head = head.rstrip()
+    try:
+        datetime.fromisoformat(head)
+        return True
+    except ValueError:
+        try:
+            date.fromisoformat(head)
+            return True
+        except ValueError:
+            return False
+
+
+def _offset_is_impossible(value: object) -> bool:
+    """True when ``value`` states an offset ``_match_offset`` refuses.
+
+    ``datetime.fromisoformat`` NORMALISES an out-of-range offset minutes or
+    seconds field (``+00:99`` -> ``+01:39``, ``+00:00:60`` -> ``+00:01``)
+    instead of refusing it, so every consumer that parses with the stdlib must
+    ask this first: a stated-but-impossible offset names no instant (#9202,
+    #11735). The bounds check is ``_match_offset``'s own (``hours > 23``,
+    ``minutes > 59``, ``seconds > 59``), never a second parser.
+    """
+    if not isinstance(value, str):
+        return False
+    s = value.strip()
+    tail = _OFFSET_TAIL_RE.search(s)
+    if tail is None:
+        return False
+    if not _is_date_or_datetime(s[:tail.start()]):
+        return False
+    return _match_offset(tail) is None
+
+
 def _match_offset(match: re.Match[str]) -> timezone | None:
     raw = match.group("offset")
     if not raw:
@@ -691,5 +740,9 @@ def _match_offset(match: re.Match[str]) -> timezone | None:
     seconds = int(parts.group("seconds") or 0)
     if hours > 23 or minutes > 59 or seconds > 59:
         return None
-    delta = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    frac = (parts.group("second_fraction") or parts.group("minute_fraction")
+            or parts.group("hour_fraction"))
+    micro = int(frac[1:][:6].ljust(6, "0")) if frac else 0
+    delta = timedelta(hours=hours, minutes=minutes, seconds=seconds,
+                      microseconds=micro)
     return timezone(-delta if parts.group("sign") == "-" else delta)

@@ -802,6 +802,12 @@ def main():
                         }),
                         "eventStatus": "indexed",
                         "classificationLevel": "internal",
+                        # #12949: the fold's Event create-time props, on the
+                        # live node and the journaled record alike.
+                        "subject": "",
+                        "object": "",
+                        "participants": [],
+                        "format": "markdown",
                     }
                     # #9122 (§17.1): this CLI wrote `:Event` nodes straight at
                     # the projection's write handle with NO journal record, so
@@ -817,6 +823,13 @@ def main():
                     if exists:
                         statement = _event_statement
                         stored = exists[0][0] or {}
+                        # #12949 review: a re-index must keep stated
+                        # create-time fields rather than overwrite them with
+                        # the fold's defaults (SDK update arm parity).
+                        props["subject"] = stored.get("subject") or ""
+                        props["object"] = stored.get("object") or ""
+                        props["participants"] = stored.get("participants") or []
+                        props["format"] = stored.get("format") or "markdown"
                     else:
                         props["startedAt"] = __import__('datetime').datetime.now(__import__('datetime').timezone.utc).isoformat()
                         # #15734: keyed on the canonical `id`; `props` carries

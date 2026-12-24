@@ -755,77 +755,29 @@ ADDITIONAL_PRIMARY_COLUMNS: dict[str, dict[str, str]] = {
 #:   from the row, so a derived `1` would be WRONG on any re-polled source —
 #:   #9710 residual. `id` needs no rule: it is the contract key since #15702.
 #:
-#: ✅ `:Event` IS DECLARED HERE — ONE NAME OF SEVEN (#9721). `_upsert_event`
+#: ✅ `:Event` IS DECLARED HERE — ONE NAME (#9721). `_upsert_event`
 #: (`projection/entities.py`) builds a `props` dict of DEFAULTS — `eventKind`
 #: `''`, `subject`/`object` `''`, `startedAt` `''`, `participants` `[]`,
 #: `classificationLevel` `'internal'`, `format` `'jsonl'` — and writes ALL of it
 #: unconditionally with `e += $props` on BOTH arms (the plain merge and the
-#: meeting guard). Only `eventKind` is declared, and the reason is the
-#: DECIDABILITY rule this very block states for `Source`: the value must be
-#: DECIDABLE FROM THE ROW.
+#: meeting guard). `eventKind` is the one value declared here because it is
+#: DECIDABLE FROM THE ROW: ONTOLOGY §4.5-REQUIRED, supplied by every
+#: record-producing `:Event` writer, and only the fold writes `''`.
 #:
-#: ⛔ `:Event` HAS MORE THAN ONE RECORD-PRODUCING WRITER, and they do not agree
-#: on their create-time props. `_upsert_event` is ONE of them; each of the
-#: others writes a `:Event` through the raw-Event door, which journals
-#: FIRST (`_journal_event_raw_write`), so a `public.event` row exists and the
-#: column for a name it never wrote is NULL:
-#:
-#:   | record-producing writer | `subject`/`object`/`participants` | `startedAt` | `format` | `classificationLevel` |
-#:   |---|---|---|---|---|
-#:   | `_upsert_event` (the fold) | yes (`''`/`''`/`[]`) | `''` | `'jsonl'` | `'internal'` |
-#:   | `sdk._session_event_write` | no | the instant | `'markdown'` | `'internal'` |
-#:   | `sdk`'s corpus `DocumentCreated` | no | no | `'markdown'` | `'internal'` |
-#:   | `session_indexer` | no | the instant (create arm) | no | `'internal'` |
-#:
-#:   ⇒ Per NAME, the obstacle is different and is stated per name rather than
-#:   as one claim:
-#:
-#:   * `subject`, `object`, `participants`, `startedAt`, `format` — a NULL
-#:     column names EITHER "the fold wrote its default" OR "another writer
-#:     wrote nothing", and the row cannot tell them apart. Filling one would
-#:     put a property on a node the LIVE writer left bare, which is a
-#:     warm/cold disagreement `parity_difference` could not even see (it skips
-#:     a declared default in BOTH directions).
-#:   * `classificationLevel` — every record-producing writer above SUPPLIES
-#:     `'internal'`, so the writer class is not the obstacle here; it is the
-#:     fold's own absent-vs-present-null split, which `#9721` closed in
-#:     `_upsert_event` (`_or_absent(inner.get(k), d)`). With that closed, this name is
-#:     decidable — and it is left undeclared because the REST of the residual
-#:     must close first: a table that declares one of a set whose siblings still
-#:     fabricate is a rule an editor cannot re-derive, and the honest unit here
-#:     is "the fold's `props` map, once every name in it is decidable".
-#:
-#:   ⚠️ The `hosted_api` capture writer is NOT in the table on purpose: it
-#:   writes its two `:Event` nodes by raw Cypher and journals no `EventRecorded`
-#:   at all, so it produces no `public.event` row and cannot make a column NULL.
-#:   It is out of scope for this gap (#9721 review cycle 5, P3-1 — an earlier
-#:   revision cited it, wrongly).
-#:
-#:   Those six are therefore a DECLARED RESIDUAL, and they do not share ONE
-#:   repair: the five writer-class names are fixed on the WRITE side (make every
-#:   record-producing writer emit the same create-time props, or teach the fold
-#:   to stop emitting them), while `classificationLevel` needs no write-side
-#:   change and is simply declared LAST — when the five are decidable. Neither
-#:   belongs in this table yet: `#15937` review finding 1 / `#15940`.
-#:
-#: ⛔ `eventKind` IS decidable, and it is the one the issue was opened for. It
-#: is ONTOLOGY §4.5-REQUIRED, EVERY writer above supplies it, and the only
-#: resource that can leave `public.event.event_kind` NULL is a bare
-#: `_upsert_event` — whose live node carries `''`. So a NULL column means the
-#: fold's own default, and the fill reproduces the fold instead of overriding
-#: it. `tests/test_cache_projection.py` pins that premise: it asserts every
-#: other `:Event` writer still supplies a kind.
-#:
-#: `endedAt` / `parentEvent` are deliberately NOT in the table, and that is
-#: measured rather than forgotten: `_upsert_event` sets them from
-#: `inner.get(...)` with NO default, so they ride `$props` as Cypher `null`, and
-#: `SET e += $props` REMOVES a null-valued key (Neo4j, *SET*: *"keys whose map
-#: value is `null` are removed"*). A record row silent about them is therefore
-#: already AT PARITY — filling one would be the fabrication this table forbids.
+#: The other six are not declared here (#12949). Every record-producing `:Event`
+#: writer now states them in the journal payload — the fold doors stamp the
+#: fold's defaults before journaling, and the raw writers carry them in props —
+#: so a newly-written record row carries them. The record placement records
+#: only what the payload states and does NOT fabricate them; a historical
+#: pre-#12949 row whose payload omitted them keeps NULL columns, matching the
+#: live node that writer left bare (no backfill). `classificationLevel` follows
+#: the same write-side rule, not a table entry. `endedAt` / `parentEvent` are
+#: deliberately NOT in the table: `_upsert_event` sets them from `inner.get(...)`
+#: with NO default, so they ride `$props` as Cypher `null` and `SET e += $props`
+#: REMOVES a null-valued key — a silent record row is already AT PARITY.
 #:
 #: ⚠️ **STILL NOT TOTAL, and the bound is named rather than implied.** Besides
-#: the five writer-class `:Event` names above (plus the sequenced
-#: `classificationLevel`), the remaining `:Source` create family
+#: the `:Event` names above, the remaining `:Source` create family
 #: (`_materialize_connector_source`, `_upsert_document`, `_mint_source_stub`:
 #: the prefix-conditional `sourceKind`/`documentKind`, `_stub` adoption marker)
 #: is not carried by this constants table — the `:Source` values #9710 declared
@@ -845,9 +797,9 @@ FOLD_ON_CREATE_DEFAULTS: dict[str, dict[str, Any]] = {
     "Object": {"objectKind": "other", "title": ""},
     # #9721 — the ONE `:Event` create value the record can DECIDE: §4.5-REQUIRED,
     # supplied by every `:Event` writer, and `''` only ever written by
-    # `_upsert_event`. The other six `props` defaults are the declared residual
-    # above (`#15940`) — filling five of them would fabricate on another writer's
-    # node, and `classificationLevel` is sequenced behind those five.
+    # `_upsert_event`. The other six create values are stated in the journal
+    # payload by every record-producing writer since #12949; a historical row
+    # that omitted them keeps NULL columns (the placement never fabricates).
     "Event": {"eventKind": ""},
 }
 

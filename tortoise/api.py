@@ -35,6 +35,7 @@ from .live import (
     READING_MUTATION_FIELDS,
     READING_VALUE_FIELDS,
     ReadingValueImmutableError,
+    fill_event_fold_defaults,
     label_names_an_event,
     reading_event_lock_for,
     refuse_event_lifecycle_state,
@@ -3204,6 +3205,10 @@ class EventAPI:
         # `add_point`) funnels through. Plain payloads are returned untouched.
         from .sdk import _materialize_exact_dicts
         event = _materialize_exact_dicts(event)
+        if type_ == "EventRecorded":
+            # #12949: the fold writes these six defaults; state them on the
+            # journaled payload so the record row matches the node.
+            fill_event_fold_defaults(event)
 
         live_write.write(
             event, log=self.log, durable=getattr(self.log, "durable", True),

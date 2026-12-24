@@ -536,6 +536,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # Contributes `point.search_tsv` (DB-trigger-maintained, listed in
     # `GENERATED_COLUMNS` so journal projection never binds it).
     "20261223030000_record_point_search_tsv_and_autovacuum.sql",
+    # Three-phase bounded `record_lexical_search_point` (Phase 1A exact-AND ->
+    # Phase 1B bounded pairwise-AND LIMIT 1500 -> Phase 2 bounded single-term OR
+    # LIMIT 1500) so multi-term natural prompts cannot score tens of thousands
+    # of unbackfilled rows under 'simple' config (#17222). Contributes no column
+    # or table; listed for registry closure.
+    "20261224000000_record_lexical_point_bounded_phase1.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -3965,6 +3971,23 @@ _RECORD_ONLY_KEYS: frozenset[str] = frozenset({
     "provenance_source_url",
     "provenance_source_kind",
 })
+
+#: #12949: the Point operator's INPUT descriptor is an edge rendering, never a
+#: Point node property — the live fold encodes it as IMPL/INPUT edges and
+#: `_POINT_HANDLED` skips it, while `_operator_relation_statements` reads it
+#: from the raw snapshot into `public.relation` rows. On any OTHER label
+#: (`:Object`/`:Subject`/`:Event`/`:Source`) `operator` is an ordinary user
+#: property the live fold persists, so the exclusion is label-scoped here and
+#: only a `Point` row may drop it.
+_LABEL_SCOPED_RECORD_ONLY_KEYS: dict[str, frozenset[str]] = {
+    "Point": frozenset({"operator"}),
+}
+
+
+def _record_only_keys_for(label: str) -> frozenset[str]:
+    """The record-only strip set for a node of ``label`` (label-scoped #12949)."""
+    return _RECORD_ONLY_KEYS | _LABEL_SCOPED_RECORD_ONLY_KEYS.get(
+        label, frozenset())
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -8876,7 +8899,8 @@ def _turn_row_statements(
                 f"{TURNS_RECORD_TYPE!r} turns[{index}] is "
                 f"{type(snapshot).__name__}, not a snapshot mapping")
         key = _key_value(node, snapshot, "id")
-        props = {k: v for k, v in snapshot.items() if k not in _RECORD_ONLY_KEYS}
+        _keys = _record_only_keys_for(node.label)
+        props = {k: v for k, v in snapshot.items() if k not in _keys}
         props["id"] = key
         col_values, tail = _split_properties(
             node.table, props, columns=columns, refused=refused)
@@ -10244,14 +10268,16 @@ def _declared_mutations(
             if nested is None:
                 raise
             key = _key_value(node, nested, effect.key_from)
-            props = {k: v for k, v in nested.items() if k not in _RECORD_ONLY_KEYS}
+            _keys = _record_only_keys_for(node.label)
+            props = {k: v for k, v in nested.items() if k not in _keys}
             props.setdefault(effect.key_from, key)
         else:
+            _keys = _record_only_keys_for(node.label)
             if effect.path is None:
-                props = {k: v for k, v in record.items() if k not in _RECORD_ONLY_KEYS}
+                props = {k: v for k, v in record.items() if k not in _keys}
                 props.setdefault(effect.key_from, key)
             else:
-                props = {k: v for k, v in snapshot.items() if k not in _RECORD_ONLY_KEYS}
+                props = {k: v for k, v in snapshot.items() if k not in _keys}
                 props[effect.key_from] = key
         # ── #15708: the alias MIRROR on the SNAPSHOT arm too ──
         # `ObjectRegistered`/`SubjectAdded`/`PointAdded` carry a node's `aliases`
@@ -10575,10 +10601,11 @@ def _declared_mutations(
     if isinstance(effect, NodePatch):
         node = effect.node
         key = _key_value(node, record, effect.key_from)
+        _keys = _record_only_keys_for(node.label)
         props: dict[str, Any] = dict(effect.literals)
         if effect.from_payload:
             props.update({k: v for k, v in record.items()
-                          if k not in _RECORD_ONLY_KEYS and k in effect.from_payload})
+                          if k not in _keys and k in effect.from_payload})
         elif effect.from_payload is None:
             # `PointRevised` / `OperatorAnnotated`: the extras ride the flat
             # payload VERBATIM, so every non-record key is a node property —
@@ -10586,7 +10613,7 @@ def _declared_mutations(
             # names the revised `content`; it is not a property of its own).
             renamed_sources = {src for _, src in effect.renames}
             props.update({k: v for k, v in record.items()
-                          if k not in _RECORD_ONLY_KEYS
+                          if k not in _keys
                           and k not in renamed_sources})
         for column, source_key in effect.renames:
             if source_key in record:

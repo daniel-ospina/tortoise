@@ -1186,6 +1186,7 @@ def _participates_in_orientation(
             and isinstance(dst_kind, str) and dst_kind.strip()):
         return None
     try:
+        from .kind_layers import declares_subject
         from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
@@ -1195,7 +1196,11 @@ def _participates_in_orientation(
         return None
     src_norm = src_kind.strip().casefold()
     dst_norm = dst_kind.strip().casefold()
-    if not (src_norm in event_folded and dst_norm in subj_folded):
+    # Preserve legacy layer labels, and orient declared pack subtypes using
+    # the same namespace-aware check as the SDK Subject writer.
+    if src_norm not in event_folded:
+        return None
+    if dst_norm not in subj_folded and not declares_subject(dst_kind):
         return None
     return {
         "outcome": ORIENTATION_REVERSED,
@@ -1615,12 +1620,15 @@ def plan_relation_edges(
     entity_index: dict,
     registry=None,
     *,
+    event_index: dict | None = None,
     declared=None,
 ) -> tuple[list[RelationEdge], list[RelationDrop]]:
     """``(edges, drops)`` for the narrative's relations — the plan, no writes.
 
     ``entity_index`` is ``{name: [(graph_id, kind), …]}``: every entity THIS
-    capture wrote, keyed by the name the story used. ``registry``/``declared``
+    capture wrote, keyed by the name the story used. When provided,
+    ``event_index`` supplies only the destination of oriented participation
+    edges, keyed by Event content in the same format. ``registry``/``declared``
     are the ``pack_hierarchy`` seams (a test passes its own catalog).
 
     Pure: same inputs → same plan, so the plan is comparable across runs (the
@@ -1765,8 +1773,13 @@ def plan_relation_edges(
             predicate = "hasPart"
             if semantics is None or isinstance(semantics, str):
                 semantics = "hasPart"
-        reason = _endpoint_reason(entity_index, src) \
-            or _endpoint_reason(entity_index, dst)
+        # v2 has already oriented participation. Keep Event IDs private to
+        # its destination, even if a stored product has the very same name.
+        endpoints = entity_index
+        if predicate == "participatesIn" and event_index is not None:
+            endpoints = {src: entity_index.get(src), dst: event_index.get(dst)}
+        reason = _endpoint_reason(endpoints, src) \
+            or _endpoint_reason(endpoints, dst)
         if reason is not None:
             _drop_once(drops, seen_drops, src=src, dst=dst, predicate=predicate,
                        semantics=semantics, reason=reason)
@@ -1812,8 +1825,8 @@ def plan_relation_edges(
         _guard_dst = (_stated_dst.strip()
                       if isinstance(_stated_dst, str) and _stated_dst.strip()
                       else dst)
-        _guard_src_id, _guard_src_kind = _entity_kind(entity_index, _guard_src)
-        _guard_dst_id, _guard_dst_kind = _entity_kind(entity_index, _guard_dst)
+        _guard_src_id, _guard_src_kind = _entity_kind(endpoints, _guard_src)
+        _guard_dst_id, _guard_dst_kind = _entity_kind(endpoints, _guard_dst)
         _is_produces = _relation_meaning(predicate, semantics) == "produces"
         if _is_produces:
             # The twin identity is the STORED direction of the produces row —
@@ -1847,8 +1860,8 @@ def plan_relation_edges(
         # Where the twin wrote NOTHING (refused, or routed to a writer this leg
         # does not call) this statement is the only carrier of the fact, and it
         # falls through to be planned like any other `dependsOn`.
-        src_id, src_kind = _entity_kind(entity_index, src)
-        dst_id, dst_kind = _entity_kind(entity_index, dst)
+        src_id, src_kind = _entity_kind(endpoints, src)
+        dst_id, dst_kind = _entity_kind(endpoints, dst)
 
         # #14936 (Owner Decision 1, 2026-12-16): `memberOf` (member -> group)
         # normalises onto `hasPart` (group -> member) by reversing its endpoints
@@ -2197,6 +2210,7 @@ def apply_relation_edges(
     entity_index: dict,
     registry=None,
     *,
+    event_index: dict | None = None,
     declared=None,
     warn=None,
 ) -> dict:
@@ -2238,7 +2252,7 @@ def apply_relation_edges(
     next relation is still attempted.
     """
     plan, drops = plan_relation_edges(
-        relations, entity_index, registry, declared=declared)
+        relations, entity_index, registry, event_index=event_index, declared=declared)
     written: list[dict] = []
     collapsed: list[dict] = []
 

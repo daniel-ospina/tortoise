@@ -152,7 +152,7 @@ from .live import (
     READING_MUTATION_FIELDS,
     refuse_reading_value_change,
 )
-from .live import lifecycle_props_by_rendering, keys_rendering_as, reading_event_lock_for  # #9649 review 13: shape-independent presence
+from .live import fill_event_fold_defaults, keys_rendering_as, lifecycle_props_by_rendering, reading_event_lock_for  # #9649 review 13: shape-independent presence
 from .live import normalized_rendered_view, refuse_ambiguous_rendered_keys  # #16297 review 3: duplicate-rendered-key refusal
 from .live import TERMINAL_EXCLUDED_STATUSES  # EP terminal vocabulary (shared)
 from .live import ending_axes  # #13450: the ONE currency rule — both axes, named
@@ -23842,9 +23842,9 @@ class TortoiseSDK:
             # longer fabricates a label on top of it. (The display label is
             # derived at the point of display, `api._point`; nothing reads an
             # operator's content back off the node.)
-            # Similarly, operators may lack 'pointKind' — default to empty.
-            if "pointKind" not in clean:
-                clean["pointKind"] = ""
+            # #12949: an operator payload carries no `pointKind` and the live
+            # node has no such property; fabricating an empty one here gave the
+            # record a `point_kind` column the cache never held.
             event["point"] = clean
         if id is not None:
             event["id"] = id
@@ -24440,6 +24440,11 @@ class TortoiseSDK:
         # replay cannot resurrect it. Gated against `proj`'s graph — the write
         # TARGET — not this SDK's bound graph (see the reader's docstring).
         self._refuse_unapproved_kinds_in_record(event, getattr(proj, "g", None))
+        if event.get("type") == "EventRecorded":
+            # #12949: the fold (`_upsert_event`) writes these six defaults; stamp
+            # them on the payload before journaling so the record row carries
+            # what the live node will hold.
+            fill_event_fold_defaults(event)
         if journal:
             # (#7951 P1-b) Mirror `_create_entity`'s `createdAt` synthesis on
             # the journaling path, BEFORE the append (so the record and the
@@ -29560,7 +29565,11 @@ class TortoiseSDK:
                 "source_change_notices": [],
             }
 
-        from tortoise.extractor_v2 import extract_session_v2
+        from tortoise.extractor_v2 import (
+            _endpoint_fold_hits,
+            _endpoint_fold_index,
+            extract_session_v2,
+        )
         if model_override is not None:
             model = model_override
         elif _session_llm_mock_enabled():
@@ -29787,6 +29796,13 @@ class TortoiseSDK:
         # edge, and the two consumers below (the claim attachment and the merge
         # union) must ask the graph's answer, not the payload's guess.
         _landed_layers: dict[str, set[str]] = {}
+        _event_content_names = {
+            str(_ev.get("content") or "").strip()
+            for _ev in (payload.get("events") or [])
+            if isinstance(_ev, dict)
+        }
+        _event_content_names.discard("")
+        _event_folds = _endpoint_fold_index(_event_content_names)
         for e in payload.get("entities", []) or []:
             name = str(e.get("name", "")).strip()
             if not name:
@@ -29796,6 +29812,17 @@ class TortoiseSDK:
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
             _is_subject = is_subject_kind(_ekind or "")
+            # Any matching Event rules out a duplicate meeting Object.
+            # Only attaching attendance requires choosing a unique Event.
+            if (_event_folds and _ekind and not _is_subject
+                    and _endpoint_fold_hits(name, _event_folds)):
+                from tortoise.kind_layers import section_of
+
+                if section_of(_ekind) == "events" or section_of(f"core:{_ekind}") == "events":
+                    warnings.append(
+                        f"entity '{name[:60]}' also emitted in events[] — "
+                        "not duplicated as an Object")
+                    continue
             if _is_subject:
                 # ⛔ The FOLDED set is NOT maintained here (review round 23): it is
                 # derived once, AFTER the `#12060` landed-layer correction below,
@@ -30821,6 +30848,7 @@ class TortoiseSDK:
         # hole vs the hosted §7 path (commit_ops #1532 D3) and vs the points
         # loop below it, which passes the payload id (``id=pid``).
         event_failures: list[str] = []
+        event_endpoint_index: dict[str, list[tuple[str, str | None]]] = {}
         for ev in payload.get("events", []) or []:
             content = str(ev.get("content", "")).strip()
             if not content:
@@ -30855,9 +30883,10 @@ class TortoiseSDK:
                 }
                 if not is_document:
                     event_props["sessionId"] = session_id
+                _ev_kind_written = str(ev.get("eventKind", "core:occurrence")).rsplit(":", 1)[-1]
                 _ev_res = self._create_event(
                     content[:80],
-                    str(ev.get("eventKind", "core:occurrence")).rsplit(":", 1)[-1],
+                    _ev_kind_written,
                     is_episodic=(None if is_document else True),
                     _server_id=ev_id or None,
                     _provenance_source_url=source_key,
@@ -30870,6 +30899,9 @@ class TortoiseSDK:
                     (_ev_res.get("id") or _ev_res.get("eventId"))
                     if isinstance(_ev_res, dict) else None
                 ) or ev_id
+                if _written_ev_id:
+                    event_endpoint_index.setdefault(content, []).append(
+                        (str(_written_ev_id), _ev_kind_written))
                 if source_key and _written_ev_id:
                     _record_write_link(source_key, _written_ev_id, "references")
                 if event_props["about_entities"] and _written_ev_id:
@@ -31038,6 +31070,8 @@ class TortoiseSDK:
                 # carries more than one entry, so appending would turn this capture's
                 # own entity into a refusal. ⛔ And NO `create_entity` call — the node
                 # exists, so re-creating it is a duplicate, not a link.
+                # Store lookups are not new entities in the capture receipt.
+                relation_endpoint_index = entity_index.copy()
                 store_ids = out.get("resolved_store_entities") or {}
                 if isinstance(store_ids, dict):
                     for _name, _info in store_ids.items():
@@ -31045,12 +31079,13 @@ class TortoiseSDK:
                             continue
                         _sid = str(_info.get("id") or "")
                         _sname = str(_info.get("name") or _name).strip()
-                        if not (_sid and _sname) or _sname in entity_index:
+                        if not (_sid and _sname) or _sname in relation_endpoint_index:
                             continue
-                        entity_index[_sname] = [(_sid, _info.get("kind") or None)]
+                        relation_endpoint_index[_sname] = [
+                            (_sid, _info.get("kind") or None)]
                 relation_write = apply_relation_edges(
-                    self, out.get("relations") or [], entity_index,
-                    warn=warnings.append)
+                    self, out.get("relations") or [], relation_endpoint_index,
+                    event_index=event_endpoint_index, warn=warnings.append)
                 for _rw_edge in (relation_write.get("edges") or []):
                     if (
                         isinstance(_rw_edge, dict)
@@ -62429,6 +62464,9 @@ class TortoiseSDK:
     
                         update_props = {
                             "name": _new_name,
+                            "subject": existing_props.get("subject") or "",
+                            "object": existing_props.get("object") or "",
+                            "participants": existing_props.get("participants") or [],
                             "keywords": merged_keywords,
                             "topics": _new_topics,
                             "file_hash": file_hash,
@@ -62563,6 +62601,12 @@ class TortoiseSDK:
                         props = {
                             "name": metadata.get("summary", name),
                             "eventKind": eventKind,
+                            # #12949: the same six create-time props the fold
+                            # writes, so the live node, the record row and a
+                            # record-sourced rebuild carry one property map.
+                            "subject": "",
+                            "object": "",
+                            "participants": [],
                             "session_id": session_id,
                             "agent": frontmatter.get("agent", "pi"),
                             "source_file": rel_path,
@@ -62672,6 +62716,12 @@ class TortoiseSDK:
                     # mirrored alias must ride `$props`.
                     "eventId": doc_id,
                     "classificationLevel": "internal",
+                    # #12949: the fold's Event create-time props, on the live
+                    # node and the journaled record alike.
+                    "subject": "",
+                    "object": "",
+                    "participants": [],
+                    "startedAt": "",
                     "file_hash": file_hash,
                 }
                 # #4647: the DEFAULT ingest branch (and the path the MCP
@@ -63015,7 +63065,8 @@ class TortoiseSDK:
         from .search_engine import belief_mirror as _belief_mirror
 
         vis = _resolve_visible_ids(visible_ids)
-        vis_list = sorted(vis) if vis is not None else None
+        _VIS_IN_THRESHOLD = 500
+        vis_list = sorted(vis) if (vis is not None and len(vis) <= _VIS_IN_THRESHOLD) else None
 
         proj = self._get_proj()
         _g_query = proj.g.query
@@ -63053,48 +63104,141 @@ class TortoiseSDK:
                 ).result_set
             ]
         else:
-            _vis_params = {"vis_ids": vis_list}
-            diary_entries = [
-                row for r in _g_query(
-                    "MATCH (n:Point {pointKind:'diary'}) "
-                    f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
-                    "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 10",
-                    params=_vis_params,
+            # Adaptive fail-closed visibility strategy (tortoise-hosted#32):
+            # - Narrow spaces (len(vis) <= 500, e.g. public_product key): use
+            #   direct `IN $vis_ids` (small payload, exact top-K).
+            # - Large spaces (len(vis) > 500, e.g. 20k+ team_workspace/owner):
+            #   avoid shipping ~700 KB `$vis_ids` arrays into every Cypher query;
+            #   fetch a bounded overfetched recency window without `$vis_ids` and
+            #   filter with O(1) `_is_id_visible(id, vis)` in Python, falling back
+            #   to chunked `IN $vis_ids` ONLY if the overfetch saturated without
+            #   filling `limit`. Preserves strict D5-E fail-closed semantics.
+            _wide_vis = len(vis) > _VIS_IN_THRESHOLD
+            _sorted_vis_cache: list[str] | None = vis_list
+
+            def _get_vis_list() -> list[str]:
+                nonlocal _sorted_vis_cache
+                if _sorted_vis_cache is None:
+                    _sorted_vis_cache = sorted(vis)
+                return _sorted_vis_cache
+
+            def _vis_chunked_rows(
+                cypher_in: str,
+                *,
+                base_params: dict | None = None,
+                sort_key,
+                secondary_asc_key=None,
+                limit: int,
+            ) -> list:
+                merged: list = []
+                all_ids = _get_vis_list()
+                for _off in range(0, len(all_ids), _VIS_IN_THRESHOLD):
+                    _p = dict(base_params or {})
+                    _p["vis_ids"] = all_ids[_off:_off + _VIS_IN_THRESHOLD]
+                    merged.extend(_g_query(cypher_in, params=_p).result_set or ())
+                if secondary_asc_key is not None:
+                    merged.sort(key=secondary_asc_key)
+                merged.sort(key=sort_key, reverse=True)
+                return merged[:limit]
+
+            def _fetch_vis_prop_nodes(
+                cypher_unfiltered: str,
+                cypher_in: str,
+                *,
+                limit: int,
+                id_getter,
+                sort_key,
+                overfetch: int = 200,
+            ) -> list[dict]:
+                if not _wide_vis:
+                    raw = _g_query(cypher_in, params={"vis_ids": vis_list}).result_set
+                else:
+                    raw = _g_query(
+                        cypher_unfiltered.replace("__LIMIT__", str(overfetch)),
+                    ).result_set
+                out = [
+                    row for r in (raw or ())
+                    for row in (_drop_vector_props(r[0], visible_ids=vis),)
+                    if isinstance(row, dict) and _is_id_visible(id_getter(row), vis)
+                ]
+                if _wide_vis and len(out) < limit and len(raw or ()) >= overfetch:
+                    chunk_raw = _vis_chunked_rows(
+                        cypher_in,
+                        sort_key=lambda r: sort_key(r[0] if isinstance(r[0], dict) else {}),
+                        limit=limit,
+                    )
+                    out = [
+                        row for r in chunk_raw
+                        for row in (_drop_vector_props(r[0], visible_ids=vis),)
+                        if isinstance(row, dict) and _is_id_visible(id_getter(row), vis)
+                    ]
+                return out[:limit]
+
+            diary_entries = _fetch_vis_prop_nodes(
+                "MATCH (n:Point {pointKind:'diary'}) "
+                f"WHERE n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT __LIMIT__",
+                "MATCH (n:Point {pointKind:'diary'}) "
+                f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 10",
+                limit=10,
+                id_getter=lambda row: row.get("id"),
+                sort_key=lambda row: str(row.get("createdAt") or ""),
+            )
+            recent_points = _fetch_vis_prop_nodes(
+                "MATCH (n:Point) "
+                f"WHERE n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT __LIMIT__",
+                "MATCH (n:Point) "
+                f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
+                "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 20",
+                limit=20,
+                id_getter=lambda row: row.get("id"),
+                sort_key=lambda row: str(row.get("createdAt") or ""),
+            )
+            recent_events = _fetch_vis_prop_nodes(
+                f"MATCH (e:Event) WHERE {live_e} "
+                "RETURN properties(e) ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC LIMIT __LIMIT__",
+                f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids AND {live_e} "
+                "RETURN properties(e) ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC LIMIT 20",
+                limit=20,
+                id_getter=lambda row: row.get("id") or row.get("eventId"),
+                sort_key=lambda row: str(row.get("endedAt") or row.get("startedAt") or ""),
+            )
+            _cc_in_sql = (
+                "MATCH (n:Point) WHERE n.id IN $vis_ids AND n.confidence IS NOT NULL "
+                f"AND n.is_operator = false AND {live_n} "
+                "RETURN n.id, n.content, n.pointKind, n.confidence, n.updatedAt "
+                "ORDER BY n.updatedAt DESC LIMIT 20"
+            )
+            if not _wide_vis:
+                _cc_raw = _g_query(_cc_in_sql, params={"vis_ids": vis_list}).result_set
+            else:
+                _cc_raw = _g_query(
+                    "MATCH (n:Point) WHERE n.confidence IS NOT NULL "
+                    f"AND n.is_operator = false AND {live_n} "
+                    "RETURN n.id, n.content, n.pointKind, n.confidence, n.updatedAt "
+                    "ORDER BY n.updatedAt DESC LIMIT 200",
                 ).result_set
-                for row in (_drop_vector_props(r[0], visible_ids=vis),)
-                if isinstance(row, dict) and _is_id_visible(row.get("id"), vis)
-            ]
-            recent_points = [
-                row for r in _g_query(
-                    "MATCH (n:Point) "
-                    f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
-                    "RETURN properties(n) ORDER BY n.createdAt DESC LIMIT 20",
-                    params=_vis_params,
-                ).result_set
-                for row in (_drop_vector_props(r[0], visible_ids=vis),)
-                if isinstance(row, dict) and _is_id_visible(row.get("id"), vis)
-            ]
-            recent_events = [
-                row for r in _g_query(
-                    f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids AND {live_e} "
-                    "RETURN properties(e) ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC LIMIT 20",
-                    params=_vis_params,
-                ).result_set
-                for row in (_drop_vector_props(r[0], visible_ids=vis),)
-                if isinstance(row, dict) and _is_id_visible(row.get("id") or row.get("eventId"), vis)
-            ]
             confidence_changes = [
                 {"id": r[0], "content": r[1], "pointKind": r[2],
                  "confidence": _belief_mirror(r[3]), "updatedAt": r[4]}
-                for r in _g_query(
-                    "MATCH (n:Point) WHERE n.id IN $vis_ids AND n.confidence IS NOT NULL "
-                    f"AND n.is_operator = false AND {live_n} "
-                    "RETURN n.id, n.content, n.pointKind, n.confidence, n.updatedAt "
-                    "ORDER BY n.updatedAt DESC LIMIT 20",
-                    params=_vis_params,
-                ).result_set
+                for r in (_cc_raw or ())
                 if _is_id_visible(r[0], vis)
             ]
+            if _wide_vis and len(confidence_changes) < 20 and len(_cc_raw or ()) >= 200:
+                _cc_chunked = _vis_chunked_rows(
+                    _cc_in_sql,
+                    sort_key=lambda r: str(r[4] or ""),
+                    limit=20,
+                )
+                confidence_changes = [
+                    {"id": r[0], "content": r[1], "pointKind": r[2],
+                     "confidence": _belief_mirror(r[3]), "updatedAt": r[4]}
+                    for r in _cc_chunked
+                    if _is_id_visible(r[0], vis)
+                ]
+            confidence_changes = confidence_changes[:20]
 
         # Active :Object commitments (goals/targets/strategies/plans) — fail-open
         # 800ms bound; FalkorDB-hot-resident until #13989 adds Postgres enumeration.
@@ -63204,6 +63348,14 @@ class TortoiseSDK:
         if vis is None or vis:
             try:
                 _decision_kinds = list(self._read_filter_kinds("decision")) or ["decision"]
+                _dec_in_sql = (
+                    f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids "
+                    f"AND e.eventKind IN $kinds AND {live_e} "
+                    "RETURN coalesce(e.id, e.eventId), coalesce(e.name, e.subject, ''), "
+                    "e.eventKind, e.status, e.endedAt, e.startedAt "
+                    "ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC, "
+                    "coalesce(e.id, e.eventId, '') ASC LIMIT 5"
+                )
                 if vis is None:
                     _dec_rows = _g_query(
                         f"MATCH (e:Event) WHERE e.eventKind IN $kinds AND {live_e} "
@@ -63213,16 +63365,32 @@ class TortoiseSDK:
                         "coalesce(e.id, e.eventId, '') ASC LIMIT 5",
                         params={"kinds": _decision_kinds},
                     ).result_set
-                else:
+                elif len(vis) <= 500:
                     _dec_rows = _g_query(
-                        f"MATCH (e:Event) WHERE coalesce(e.id, e.eventId) IN $vis_ids "
-                        f"AND e.eventKind IN $kinds AND {live_e} "
+                        _dec_in_sql,
+                        params={"kinds": _decision_kinds, "vis_ids": vis_list},
+                    ).result_set
+                else:
+                    _dec_raw = _g_query(
+                        f"MATCH (e:Event) WHERE e.eventKind IN $kinds AND {live_e} "
                         "RETURN coalesce(e.id, e.eventId), coalesce(e.name, e.subject, ''), "
                         "e.eventKind, e.status, e.endedAt, e.startedAt "
                         "ORDER BY coalesce(e.endedAt, e.startedAt, '') DESC, "
-                        "coalesce(e.id, e.eventId, '') ASC LIMIT 5",
-                        params={"kinds": _decision_kinds, "vis_ids": vis_list},
+                        "coalesce(e.id, e.eventId, '') ASC LIMIT 100",
+                        params={"kinds": _decision_kinds},
                     ).result_set
+                    _dec_rows = [
+                        r for r in (_dec_raw or ())
+                        if r and r[0] and r[1] and _is_id_visible(r[0], vis)
+                    ]
+                    if len(_dec_rows) < 5 and len(_dec_raw or ()) >= 100:
+                        _dec_rows = _vis_chunked_rows(
+                            _dec_in_sql,
+                            base_params={"kinds": _decision_kinds},
+                            sort_key=lambda r: str(r[4] or r[5] or ""),
+                            secondary_asc_key=lambda r: str(r[0] or ""),
+                            limit=5,
+                        )
                 for r in _dec_rows:
                     eid, ename = r[0] or "", r[1] or ""
                     if eid and ename and _is_id_visible(eid, vis):
@@ -63232,6 +63400,8 @@ class TortoiseSDK:
                             "eventKind": r[2] or "decision",
                             "status": _live.status_as_reported(r[3]),
                         })
+                        if len(recent_decisions) >= 5:
+                            break
             except Exception as _de:  # noqa: BLE001, RUF100 — fail-open
                 _logger.warning("session_context recent_decisions read failed: %s", _de)
                 recent_decisions = []
@@ -63270,25 +63440,46 @@ class TortoiseSDK:
                     # #16596: gate both target and counter-claim endpoints on caller
                     # visibility so hidden NANDs neither surface a public claim as
                     # disputed nor inflate its visible `nand_count`.
-                    _vis_disp_rows = _g_query(
-                        "MATCH (n:Point) "
-                        f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
-                        "WITH n "
-                        "MATCH (c)-[r:NAND]->(n) "
-                        f"WHERE id(c) <> id(n) AND {live_c} "
-                        "AND coalesce(r.direction, 'bidirectional') <> '-' "
-                        "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
-                        f"WHERE id(src) <> id(n) AND {live_src} "
-                        "WITH n, c, r, src, ri "
-                        "WHERE ((c.is_operator = true AND coalesce(c.direction, 'bidirectional') <> '-' "
-                        "AND r.idx > 0 AND ri.idx = 0) "
-                        "OR ((c.is_operator = false OR c.is_operator IS NULL) AND c.op_type IS NULL)) "
-                        "RETURN n.id, n.content, n.confidence, "
-                        "(c.is_operator = true), "
-                        f"{_live.epistemic_identity('src')}, "
-                        f"{_live.epistemic_identity('c')}",
-                        params={"vis_ids": vis_list},
-                    ).result_set
+                    # When `len(vis) > 500`, start from the sparse `:NAND` edge set
+                    # instead of shipping a 20k+ `$vis_ids` list over Redis — the
+                    # exact same Python visibility checks below enforce D5-E.
+                    if len(vis) <= 500:
+                        _vis_disp_rows = _g_query(
+                            "MATCH (n:Point) "
+                            f"WHERE n.id IN $vis_ids AND n.is_operator = false AND {live_n} "
+                            "WITH n "
+                            "MATCH (c)-[r:NAND]->(n) "
+                            f"WHERE id(c) <> id(n) AND {live_c} "
+                            "AND coalesce(r.direction, 'bidirectional') <> '-' "
+                            "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+                            f"WHERE id(src) <> id(n) AND {live_src} "
+                            "WITH n, c, r, src, ri "
+                            "WHERE ((c.is_operator = true AND coalesce(c.direction, 'bidirectional') <> '-' "
+                            "AND r.idx > 0 AND ri.idx = 0) "
+                            "OR ((c.is_operator = false OR c.is_operator IS NULL) AND c.op_type IS NULL)) "
+                            "RETURN n.id, n.content, n.confidence, "
+                            "(c.is_operator = true), "
+                            f"{_live.epistemic_identity('src')}, "
+                            f"{_live.epistemic_identity('c')}",
+                            params={"vis_ids": vis_list},
+                        ).result_set
+                    else:
+                        _vis_disp_rows = _g_query(
+                            "MATCH (c)-[r:NAND]->(n:Point) "
+                            f"WHERE n.is_operator = false AND {live_n} "
+                            f"AND id(c) <> id(n) AND {live_c} "
+                            "AND coalesce(r.direction, 'bidirectional') <> '-' "
+                            "OPTIONAL MATCH (src)-[ri:INPUT]->(c) "
+                            f"WHERE id(src) <> id(n) AND {live_src} "
+                            "WITH n, c, r, src, ri "
+                            "WHERE ((c.is_operator = true AND coalesce(c.direction, 'bidirectional') <> '-' "
+                            "AND r.idx > 0 AND ri.idx = 0) "
+                            "OR ((c.is_operator = false OR c.is_operator IS NULL) AND c.op_type IS NULL)) "
+                            "RETURN n.id, n.content, n.confidence, "
+                            "(c.is_operator = true), "
+                            f"{_live.epistemic_identity('src')}, "
+                            f"{_live.epistemic_identity('c')}",
+                        ).result_set
                     _disp_agg: dict[str, tuple[str, object, set[str]]] = {}
                     for r in _vis_disp_rows:
                         did, dcontent = r[0] or "", r[1] or ""
@@ -67326,7 +67517,7 @@ class TortoiseSDK:
                 _fb_skip_neural = (
                     _vec_reason == QUERY_EMBED_BUDGET_EXCEEDED
                 )
-                if claim_class is not None or _fb_vis_ids is not None:
+                if claim_class is not None:
                     _snap = None
                 else:
                     with skip_neural_snapshot(_fb_skip_neural):
@@ -67349,6 +67540,10 @@ class TortoiseSDK:
                             # turn-echo exclusion — a degraded read must not leak a
                             # capture's own transcript echoes as S3 priors.
                             exclude_turn_echo_session=exclude_turn_echo_session,
+                            # Fail-closed pre-ranking space visibility filter
+                            # (tortoise-hosted#32): keeps snapshot fast path active
+                            # under enforce mode without leaking hidden points.
+                            visible_ids=_fb_vis_ids,
                         )
                     # #16914: the degraded snapshot row carries its raw score
                     # on the arm that produced it (``vector`` for dense
@@ -75045,6 +75240,10 @@ class TortoiseSDK:
                 props["canonical_name"] = normalize_entity_name(_ent_name)
         event = {"type": event_type, "id": id_val, **props}
         event["type"] = event_type
+        if event_type == "EventRecorded":
+            # #12949: the live fold writes these six defaults; state them on the
+            # journaled payload so the record row matches the node.
+            fill_event_fold_defaults(event)
         # Normalize field names for projection compatibility
         if label == "Subject" and "subjectKind" in props:
             event["subject_kind"] = props["subjectKind"]
@@ -84745,6 +84944,11 @@ class TortoiseSDK:
             "eventStatus": "indexed",
             "classificationLevel": "internal",
             "format": "markdown",
+            # #12949: the fold's Event create-time props, on the live node and
+            # the journaled record alike.
+            "subject": "",
+            "object": "",
+            "participants": [],
         }
         # #4647: this writer reaches the store directly (the MERGE below takes
         # $props as raw parameters) AND journals the SAME dict verbatim, so an
@@ -84753,6 +84957,26 @@ class TortoiseSDK:
         # write or emit.
         for _k, _v in props.items():
             _reject_unrepresentable_number(_k, _v)
+        # #12949 review: an ON MATCH re-index of an existing AgentSession must
+        # not overwrite stated create-time fields with the fold's defaults
+        # (mirrors the ingest update arm's `existing_props.get(...) or ...`).
+        existing_rows = proj.g.query(
+            "MATCH (e:Event {id:$eid}) RETURN properties(e)",
+            params={"eid": event_id},
+        ).result_set
+        existing = existing_rows[0][0] if existing_rows else {}
+        if existing:
+            props["subject"] = existing.get("subject") or ""
+            props["object"] = existing.get("object") or ""
+            props["participants"] = existing.get("participants") or []
+            props["format"] = existing.get("format") or "markdown"
+            # ON MATCH preserves the stored timestamps live, so the journaled
+            # payload must carry the SAME stored values (never the new `now`).
+            props["startedAt"] = existing.get("startedAt", props["startedAt"])
+            if "capturedAt" in existing:
+                props["capturedAt"] = existing["capturedAt"]
+            else:
+                props.pop("capturedAt", None)
         # embedding — short-circuited to None under extract_metadata=False
         # (I15 pin) or NO_NETWORK; CASE-guarded $embedding is the ONLY node-
         # write surface (never rides $props).
@@ -84860,6 +85084,7 @@ class TortoiseSDK:
             "classificationLevel": "internal",
             "eventStatus": "indexed",
         }
+        fill_event_fold_defaults(inner)
         resolved, rejected = proj._upsert_event(
             inner, guard=True, guard_source_file=sf_rel)
         # journal: emit-on-every-write with the RESOLVED id (candidate on hit,

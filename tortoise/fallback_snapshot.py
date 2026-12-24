@@ -984,6 +984,7 @@ def search_snapshot(
     exclude_turn_echo_session: str | None = None,
     include_terminal: bool = False,
     threshold: float = 0.0,
+    visible_ids: frozenset[str] | None = None,
 ) -> list[dict]:
     """Score the snapshot corpus against ``query``.
 
@@ -1023,6 +1024,10 @@ def search_snapshot(
     if exclude_status:
         _ex = set(exclude_status)
         _filter(lambda p: p["status"] not in _ex)
+    if visible_ids is not None:
+        # Fail-closed pre-ranking / pre-truncation space visibility filter
+        # (D5-E / #16596): hidden points neither score nor consume limit slots.
+        _filter(lambda p: bool(p.get("id")) and p["id"] in visible_ids)
     if exclude_turn_echo_session:
         # #4509: pre-RANKING/pre-truncation, mirroring the primary path's seam.
         # Lazy import keeps this stdlib-light leaf's import graph unchanged on
