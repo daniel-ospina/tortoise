@@ -141,6 +141,7 @@ function ConnectorModal({
   })
   const [formValues, setFormValues] = useState({})
   const [busy, setBusy] = useState(false)
+  const [confirming, setConfirming] = useState(false)
   const [error, setError] = useState(
     initialReturnStatus === 'error'
       ? (initialReturnReason || 'Connection failed. Please try again.')
@@ -250,7 +251,7 @@ function ConnectorModal({
       if (e.key === 'Escape' && !busyRef.current) closeModal()
     }
     document.addEventListener('keydown', onKeyDown)
-    if (closeRef.current && typeof closeRef.current.focus === 'function') {
+    if (closeRef.current && !closeRef.current.disabled && typeof closeRef.current.focus === 'function') {
       closeRef.current.focus()
     } else if (el && typeof el.focus === 'function') {
       el.focus()
@@ -595,6 +596,7 @@ function ConnectorModal({
     const safeConfirm = safeConnectorApiPath(setup?.confirm_url)
     if (!safeConfirm || busy || !confirmReady || !preview?.preview_ticket) return
     setBusy(true)
+    setConfirming(true)
     setError('')
     setNotice('')
     try {
@@ -619,7 +621,10 @@ function ConnectorModal({
       if (!mountedRef.current) return
       setError(err?.message || 'Could not save and sync.')
     } finally {
-      if (mountedRef.current) setBusy(false)
+      if (mountedRef.current) {
+        setConfirming(false)
+        setBusy(false)
+      }
     }
   }
 
@@ -786,7 +791,7 @@ function ConnectorModal({
       >
         <div className="integration-source-modal-head">
           <h3 id={`hosted-connector-title-${connector.source_type}`}>{connector.name}</h3>
-          <button ref={closeRef} type="button" className="ghost small" onClick={closeModal} aria-label="Close">Close</button>
+          <button ref={closeRef} type="button" className="ghost small" disabled={busy} onClick={() => { if (!busy) closeModal() }} aria-label="Close">Close</button>
         </div>
 
         <div style={{ padding: '1rem' }}>
@@ -831,6 +836,7 @@ function ConnectorModal({
                             type="radio"
                             name={`region-${connector.source_type}-${selectedMethod.id}`}
                             value={opt.value}
+                            disabled={busy}
                             checked={(regionValues[selectedMethod.id] || selectedMethod.region_field.default) === opt.value}
                             onChange={() => setRegionValues((prev) => ({ ...prev, [selectedMethod.id]: opt.value }))}
                           />
@@ -870,6 +876,7 @@ function ConnectorModal({
                         <input
                           type={f.type || 'text'}
                           required={Boolean(f.required)}
+                          disabled={busy}
                           placeholder={f.placeholder || ''}
                           autoComplete="off"
                           value={formValues[f.name] || ''}
@@ -931,7 +938,7 @@ function ConnectorModal({
                 >
                   Confirm & sync
                 </button>
-                <button type="button" className="ghost small" onClick={enterChooseView}>
+                <button type="button" className="ghost small" disabled={confirming} onClick={() => { if (!confirming) enterChooseView() }}>
                   Change connection method
                 </button>
               </div>

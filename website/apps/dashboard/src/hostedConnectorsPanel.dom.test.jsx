@@ -577,14 +577,16 @@ describe('HostedConnectorsPanel', () => {
     fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true })
     expect(document.activeElement).toBe(changeBtn)
 
-    // Start in-flight preview -> Escape must NOT close while busy
+    // Start in-flight preview -> Escape must NOT close and Close must be disabled while busy
     fireEvent.click(screen.getByLabelText(/After start/i))
     fireEvent.click(screen.getByRole('button', { name: /Preview \(nothing saved yet\)/i }))
+    expect(closeBtn.disabled).toBe(true)
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.getByRole('dialog')).toBeTruthy()
 
     pendingPreview.resolve({ nothing_saved: true, preview_ticket: 't_done' })
     await waitFor(() => expect(screen.getByRole('button', { name: /Confirm & sync/i }).disabled).toBe(false))
+    await waitFor(() => expect(closeBtn.disabled).toBe(false))
 
     // Idle Escape closes modal and restores focus to matching connector tile
     fireEvent.keyDown(document, { key: 'Escape' })
@@ -931,11 +933,17 @@ describe('HostedConnectorsPanel', () => {
     const oauthBtn = screen.getByRole('button', { name: /Opening authorization/i })
     const cloudCard = screen.getByRole('button', { name: /Alpha Cloud/i })
     const selfHostedCard = screen.getByRole('button', { name: /Self-Hosted Alpha/i })
+    const oauthCloseBtn = screen.getByRole('button', { name: 'Close' })
     expect(oauthBtn.disabled).toBe(true)
     expect(cloudCard.disabled).toBe(true)
     expect(selfHostedCard.disabled).toBe(true)
+    expect(oauthCloseBtn.disabled).toBe(true)
     fireEvent.click(oauthBtn)
     fireEvent.click(selfHostedCard)
+    fireEvent.click(oauthCloseBtn)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(document.querySelector('.integration-source-modal-backdrop'))
+    expect(screen.getByRole('dialog')).toBeTruthy()
     expect(oauthStartCalls).toBe(0)
     expect(oauthDiscoverCalls).toBe(0)
     expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
@@ -943,6 +951,7 @@ describe('HostedConnectorsPanel', () => {
     oauthRefresh.resolve(preConnectedCatalog)
     await waitFor(() => expect(oauthDiscoverCalls).toBe(1))
     expect(await screen.findByRole('option', { name: 'After OAuth Refresh' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' }).disabled).toBe(false))
     unmount()
 
     // (b) Form reconnect with deferred post-connect catalog refresh
@@ -979,11 +988,17 @@ describe('HostedConnectorsPanel', () => {
     const submitBtn = screen.getByRole('button', { name: /Verifying/i })
     const formCloudCard = screen.getByRole('button', { name: /Alpha Cloud/i })
     const formSelfCard = screen.getByRole('button', { name: /Self-Hosted Alpha/i })
+    const formCloseBtn = screen.getByRole('button', { name: 'Close' })
     expect(submitBtn.disabled).toBe(true)
     expect(formCloudCard.disabled).toBe(true)
     expect(formSelfCard.disabled).toBe(true)
+    expect(formCloseBtn.disabled).toBe(true)
     fireEvent.click(submitBtn)
     fireEvent.click(formCloudCard)
+    fireEvent.click(formCloseBtn)
+    fireEvent.keyDown(document, { key: 'Escape' })
+    fireEvent.click(document.querySelector('.integration-source-modal-backdrop'))
+    expect(screen.getByRole('dialog')).toBeTruthy()
     expect(formConnectCalls).toBe(1)
     expect(formDiscoverCalls).toBe(0)
     expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
@@ -991,5 +1006,6 @@ describe('HostedConnectorsPanel', () => {
     formRefresh.resolve(preConnectedCatalog)
     await waitFor(() => expect(formDiscoverCalls).toBe(1))
     expect(await screen.findByRole('option', { name: 'After Form Refresh' })).toBeTruthy()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Close' }).disabled).toBe(false))
   })
 })
