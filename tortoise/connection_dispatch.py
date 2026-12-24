@@ -2085,12 +2085,14 @@ def _item_blocks_cooccurrence_containment(
                         or t in _COOCCUR_WEAK_CONTEST_WORDS
                         for t in sent_tokens)):
                 return True
-            if had_endpoint_before and any(
-                    t in _COOCCUR_CONTEST_WORDS
-                    or t in _COOCCUR_WEAK_CONTEST_WORDS
-                    or t in _COOCCUR_HEDGE_WORDS
-                    or t in _CONTAINMENT_POST_CONDITIONAL
-                    for t in sent_tokens):
+            if had_endpoint_before and (
+                    "?" in delim
+                    or any(
+                        t in _COOCCUR_CONTEST_WORDS
+                        or t in _COOCCUR_WEAK_CONTEST_WORDS
+                        or t in _COOCCUR_HEDGE_WORDS
+                        or t in _CONTAINMENT_POST_CONDITIONAL
+                        for t in sent_tokens)):
                 return True
             continue
         if "?" in delim:
@@ -2125,6 +2127,8 @@ def _item_blocks_cooccurrence_containment(
                     return True
                 continue
             if _has_contest_word(ctoks) or (
+                any(tok in _COOCCUR_HEDGE_WORDS for tok in ctoks)
+            ) or (
                 has_part and has_container
                 and any(tok in _COOCCUR_WEAK_CONTEST_WORDS for tok in ctoks)
             ):
