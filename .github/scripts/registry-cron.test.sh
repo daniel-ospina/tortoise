@@ -639,7 +639,10 @@ case "$url" in
     if [ "${STUB_SWEEP_FAIL_FIRST:-0}" = "1" ] && [ "$call_n" = "0" ]; then
       printf ''; exit "${STUB_SWEEP_FAIL_FIRST_RC:-0}"
     fi
-    if [ -n "${STUB_SWEEP_RC:-}" ]; then printf ''; exit "$STUB_SWEEP_RC"; fi
+    if [ -n "${STUB_SWEEP_RC:-}" ]; then
+      [ -n "${STUB_SWEEP_RC_BODY:-}" ] && printf '%s' "$STUB_SWEEP_RC_BODY"
+      exit "$STUB_SWEEP_RC"
+    fi
     sbody="${STUB_SWEEP_BODY:-$DEFAULT_SWEEP}"; emit "$sbody" ;;
   *"/v1/internal/backups/purge"*)
     # #4612: STUB_PURGE_RC models curl's OWN exit for the purge call. A real
@@ -696,7 +699,7 @@ export SWEEP_RETRY_DELAY_S=0
 reset_case() {
   : > "$LOG"
   rm -f "${LOG}.sweep_calls"
-  unset STUB_STATUS_BODY STUB_SWEEP_BODY STUB_SWEEP_RC STUB_SWEEP_FAIL_FIRST STUB_SWEEP_FAIL_FIRST_RC \
+  unset STUB_STATUS_BODY STUB_SWEEP_BODY STUB_SWEEP_RC STUB_SWEEP_RC_BODY STUB_SWEEP_FAIL_FIRST STUB_SWEEP_FAIL_FIRST_RC \
         STUB_PURGE_BODY STUB_PURGE_CODE \
         STUB_PURGE_RC STUB_RECONCILE_CODE STUB_RECONCILE_RC STUB_412 STUB_APP_DOWN STUB_R2_DOWN STUB_GET_BODY \
         SIMULATE_APP_DOWN STUB_GH_LIST_FAIL STUB_GH_LIST_BODY \
@@ -6603,6 +6606,18 @@ run_driver
 assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 1 "164. a readable error report is never retried"
 assert_not_contains "$OUT" "retrying in" "164. no retry was attempted for a readable report"
 assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. a readable error still files SWEEP_NO_COVERAGE"
+
+# A readable report delivered with a NON-ZERO transport rc is still terminal:
+# the sweep already ran and reported, so a retry must not re-run it.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=56
+export STUB_SWEEP_RC_BODY='{"status":"backed_up","teams_backed_up":1}'
+run_driver
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 1 "164. a readable report on a non-zero transport rc is never retried"
+assert_not_contains "$OUT" "retrying in" "164. no second sweep is issued after a readable report"
 
 # A retry that ends in rc=28 preserves the earlier transport failure rather
 # than letting driver_timeout soften the classification.
