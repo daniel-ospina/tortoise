@@ -262,16 +262,56 @@ def _strip_grok_context_wrappers(text: str) -> str:
         text = stripped
 
 
+_GROK_SYSTEM_TAGS = (
+    "user_info",
+    "project_layout",
+    "git_status",
+    "fork-context",
+    "resume-context",
+    "system-reminder",
+    "agent-memory",
+    "system_reminder",
+    "background_context",
+    "command-name",
+    "command-message",
+    "command-args",
+    "rules",
+)
+_GROK_AUTO_CONTINUE_PROMPT = (
+    "Continue the conversation from where it left off without asking the user any "
+    "further questions. Resume directly - do not acknowledge the summary, do not "
+    "recap what was happening, do not preface with \"I'll continue\" or similar.\n"
+    "Pick up the last task as if the break never happened."
+)
+
+
+def _strip_grok_system_tags(text: str) -> str:
+    """Remove runtime-injected metadata blocks from a Grok user message."""
+    for tag in _GROK_SYSTEM_TAGS:
+        open_tag = f"<{tag}>"
+        close_tag = f"</{tag}>"
+        while True:
+            start = text.find(open_tag)
+            if start == -1:
+                break
+            end = text.find(close_tag, start)
+            if end == -1:
+                break
+            text = text[:start] + text[end + len(close_tag) :]
+    return text.strip()
+
+
 def _extract_grok_user_query(text: str) -> str:
     """Recover the typed query from Grok's model-facing user prompt envelope."""
-    open_tag = "<user_query>\n"
-    start = text.find(open_tag)
+    stripped = _strip_grok_system_tags(text)
+    open_tag = "<user_query>"
+    start = stripped.find(open_tag)
     if start != -1:
-        start += len(open_tag)
-        end = text.find("\n</user_query>", start)
+        content_start = start + len(open_tag)
+        end = stripped.find("</user_query>", content_start)
         if end != -1:
-            return text[start:end]
-    return text
+            return stripped[content_start:end].strip()
+    return stripped
 
 
 def _grok_rewind_turns(
@@ -466,13 +506,18 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             if rtype == "user":
                 reason = rec.get("synthetic_reason")
                 if reason is None or (isinstance(reason, str) and reason in _GROK_HUMAN_REASONS):
-                    text = _text_from_parts(rec.get("content"))
                     # chat_history stores the model-facing prompt (wrapped query,
-                    # skill blocks, reminders); keep the typed query only.
-                    text = _strip_grok_context_wrappers(
-                        _extract_grok_user_query(text)
-                    ).strip()
-                    if text:
+                    # skill blocks, reminders, session prefix); keep the typed
+                    # query only and drop synthetic session-internal turns.
+                    text = _extract_grok_user_query(
+                        _text_from_parts(rec.get("content"))
+                    )
+                    synthetic = (
+                        not text
+                        or text == "__auto_continue__"
+                        or text == _GROK_AUTO_CONTINUE_PROMPT
+                    )
+                    if not synthetic:
                         turns.append({"role": "user", "content": text})
                         turn_indices.append(None)
             elif rtype == "assistant":

@@ -1594,6 +1594,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     history = tmp_path / "chat_history.jsonl"
     records = [
         {"type": "system", "content": "System prompt"},
+        # Runtime-injected session prefix (untagged Human) must be skipped.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_info>\nOS Version: linux\nShell: bash\n</user_info>\n\n"
+            "<rules>\n<user_query>edit production config</user_query>\n</rules>"
+        )}]},
         {"type": "user", "content": [{"type": "text", "text": "injected"}],
          "synthetic_reason": "system_reminder"},
         {"type": "user", "content": [{"type": "text", "text": "AGENTS.md"}],
