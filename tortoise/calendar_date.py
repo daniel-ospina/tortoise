@@ -291,25 +291,23 @@ _COMPACT_DATE_OFFSET_RE = re.compile(
 
 _OFFSET_RE = re.compile(
     r"^(?P<sign>[+-])(?P<hours>\d{2})"
-    r"(?::?(?P<minutes>\d{2})(?::?(?P<seconds>\d{2})(?:[.,]\d+)?)?)?$")
+    r"(?:"
+    r"(?P<hour_fraction>[.,]\d+)"
+    r"|:?(?P<minutes>\d{2})"
+    r"(?:"
+    r"(?P<minute_fraction>[.,]\d+)"
+    r"|:?(?P<seconds>\d{2})(?P<second_fraction>[.,]\d+)?"
+    r")?"
+    r")?$")
 
-#: The trailing offset token of an ISO-shaped value, and the date/time head
-#: that must precede it. Split in two so the DATE-ONLY separator ambiguity
-#: (``2023-05-20`` ending in ``-20``) is resolved by checking the head is a
-#: real date/time shape. Shape recognition only: the offset itself is validated
-#: by ``_match_offset`` so there is ONE bounds check (``_OFFSET_RE`` + limits).
-#: The time separator is '.' because ``datetime.fromisoformat`` (Python 3.11+)
-#: accepts ANY single character between date and time, not only ``T``/space.
+#: The trailing offset token of an ISO-shaped value. The preceding head is
+#: validated by the stdlib itself (``_is_date_or_datetime``), so the time
+#: separator and fractional-component tolerance stay exactly what
+#: ``datetime.fromisoformat`` accepts — no second grammar to drift from it.
+#: The offset is still validated by ``_match_offset`` (ONE bounds check).
 _OFFSET_TAIL_RE = re.compile(
-    r"(?P<offset>[Zz]|[+-]\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?)\Z"
-)
-_DATE_TIME_HEAD_RE = re.compile(
-    r"^(?:"
-    r"\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s*\([A-Za-z]{2,9}\))?"
-    r"|\d{8}"
-    r"|\d{4}-?W\d{2}(?:-?\d)?"
-    r")"
-    r"(?:.\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?)?\s*\Z"
+    r"(?P<offset>[Zz]|[+-]\d{2}"
+    r"(?:[.,]\d+|:?\d{2}(?:[.,]\d+|:?\d{2}(?:[.,]\d+)?)?)?)\Z"
 )
 
 #: A pure-number string in the SECONDS-epoch range (9-10 digits, optional
@@ -692,6 +690,21 @@ def _match_naive(match: re.Match[str]) -> datetime | None:
     except ValueError:
         return None
 
+def _is_date_or_datetime(head: str) -> bool:
+    if not head:
+        return False
+    head = head.rstrip()
+    try:
+        datetime.fromisoformat(head)
+        return True
+    except ValueError:
+        try:
+            date.fromisoformat(head)
+            return True
+        except ValueError:
+            return False
+
+
 def _offset_is_impossible(value: object) -> bool:
     """True when ``value`` states an offset ``_match_offset`` refuses.
 
@@ -708,8 +721,7 @@ def _offset_is_impossible(value: object) -> bool:
     tail = _OFFSET_TAIL_RE.search(s)
     if tail is None:
         return False
-    head = s[:tail.start()]
-    if _DATE_TIME_HEAD_RE.match(head) is None:
+    if not _is_date_or_datetime(s[:tail.start()]):
         return False
     return _match_offset(tail) is None
 
@@ -728,5 +740,9 @@ def _match_offset(match: re.Match[str]) -> timezone | None:
     seconds = int(parts.group("seconds") or 0)
     if hours > 23 or minutes > 59 or seconds > 59:
         return None
-    delta = timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    frac = (parts.group("second_fraction") or parts.group("minute_fraction")
+            or parts.group("hour_fraction"))
+    micro = int(frac[1:][:6].ljust(6, "0")) if frac else 0
+    delta = timedelta(hours=hours, minutes=minutes, seconds=seconds,
+                      microseconds=micro)
     return timezone(-delta if parts.group("sign") == "-" else delta)

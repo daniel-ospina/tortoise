@@ -470,6 +470,13 @@ def test_impossible_offsets_are_refused_on_dashed_and_compact_spellings():
         "2023-05-20_02:00:00+00:99",
         "2023-W43-2t11:00:00+00:99",
         "20230520t02:00:00-00:99",
+        "2023-05-20\n02:00:00+00:99",
+        "20230520\n02:00:00+00:99",
+        "2023-W43\n02:00:00+00:99",
+        "2023-05-20T02:00.5+00:99",
+        "20230520T02:00.5+00:99",
+        "2023-05-20T02:00:00+22:60.5",
+        "2023-05-20T02:00:00+05:60,5",
     ):
         assert calendar_datetime(bad) is None, bad
         assert _created_sort_key(bad)[0] == 1, bad
@@ -524,7 +531,14 @@ def test_valid_offset_boundaries_and_union_shapes_still_parse():
         assert _created_sort_key(value)[0] == 0, value
     # stdlib-only separators (Python 3.11+ accepts any single character) stay
     # accepted by the ordering measure
-    for value in ("2023-05-20t02:00:00+05:00", "2023-05-20_02:00:00+05:00"):
+    for value in (
+        "2023-05-20t02:00:00+05:00",
+        "2023-05-20_02:00:00+05:00",
+        "2023-05-20\n02:00:00+05:00",
+        "2023-05-20T02:00:00+05.5",
+        "2023-05-20T02:00:00+23.5",
+        "2023-05-20T02:00.5+05:00",
+    ):
         assert _created_sort_key(value)[0] == 0, value
     # #11708 is deliberately NOT absorbed: compact / ISO-week date-only + offset
     # stays refused by the instant view
