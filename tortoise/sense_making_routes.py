@@ -3131,10 +3131,12 @@ async def post_restore_supersession(
                 reason=req.reason if req else None,
             )
         except ValueError as exc:
-            raise HTTPException(
-                status_code=409,
-                detail="Only a superseded item can be restored as active",
-            ) from exc
+            if "no supersession state" in str(exc).lower():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only a superseded item can be restored as active",
+                ) from exc
+            raise
         ws_url = build_workspace_url(
             "entity",
             canonical_old,

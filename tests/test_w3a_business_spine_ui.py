@@ -458,3 +458,75 @@ def test_restore_requires_supersession_state(tmp_path: Path, layer: str, status:
         assert rows == [[status]]
     finally:
         sdk.close()
+
+
+def test_post_restore_supersession_returns_409_for_non_superseded_entity(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """POST /v1/sense-making/supersessions/{id}/restore returns HTTP 409 without
+    reactivating an archived non-superseded entity, and does not mask unrelated ValueErrors."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "restore_route.db"), namespace="restore_route")
+    orig_close = sdk.close
+    try:
+        node_id = sdk.create_entity(
+            "object", "Archived non-superseded item", objectKind="core:goal", status="live"
+        )["node"]["id"]
+        graph = sdk._get_proj().g
+        graph.query(
+            "MATCH (n:Object {id:$nid}) SET n.status = 'archived'",
+            params={"nid": node_id},
+        )
+
+        app = FastAPI()
+        app.include_router(smr.router)
+        monkeypatch.setattr(sdk, "close", lambda: None)
+        monkeypatch.setattr(ha, "_data_sdk", lambda _org, attach_projection=False: sdk)
+        monkeypatch.setattr(ha, "_require_scope", lambda *_a, **_kw: None)
+        monkeypatch.setattr(ha, "_record_write_op", lambda *_a, **_kw: None)
+        monkeypatch.setattr(ha, "_enqueue_dream", lambda *_a, **_kw: None)
+
+        async def _sync_offload(fn, op="", **_kw):
+            return fn()
+
+        async def _noop_limit(*_a, **_kw):
+            return {"allowed": True}
+
+        monkeypatch.setattr(ha, "_read_offload", _sync_offload)
+        monkeypatch.setattr(ha, "_graph_offload", _sync_offload)
+        monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
+        app.dependency_overrides[ha.get_current_org_session_ungated] = lambda: {
+            "org_id": "org-restore",
+            "key_id": None,
+            "actor_user_id": "user-1",
+            "membership_role": "owner",
+            "graph_id": None,
+            "graph_namespace": "restore_route",
+        }
+
+        client = TestClient(app)
+        resp = client.post(
+            f"/v1/sense-making/supersessions/{node_id}/restore",
+            json={"reason": "undo"},
+        )
+        assert resp.status_code == 409, resp.text
+        assert "superseded" in resp.json()["detail"].lower()
+        rows = graph.ro_query(
+            "MATCH (n:Object {id:$nid}) RETURN n.status", params={"nid": node_id}
+        ).result_set
+        assert rows == [["archived"]]
+
+        # Unrelated ValueError must not be masked as HTTP 409.
+        from tortoise import probabilistic_supersession as ps
+
+        def _boom(*_a, **_kw):
+            raise ValueError("unexpected failure")
+
+        monkeypatch.setattr(ps, "restore_superseded_node", _boom)
+        boom_resp = client.post(
+            f"/v1/sense-making/supersessions/{node_id}/restore",
+            json={"reason": "undo"},
+        )
+        assert boom_resp.status_code == 422, boom_resp.text
+        assert "unexpected failure" in boom_resp.json()["detail"]
+    finally:
+        orig_close()
