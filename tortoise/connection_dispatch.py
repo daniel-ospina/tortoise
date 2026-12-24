@@ -1238,6 +1238,12 @@ def _ask(
                         "stage1_proposed": answer,
                         "confirm_held": True,
                     }
+                if getattr(escalate, "confirms_on_write", None) is False:
+                    return None, "held", {
+                        **stats,
+                        "escalate_declined_confirm": True,
+                        "proposed_unconfirmed": answer,
+                    }
             return answer, "jev", stats
     else:
         stats = {}
@@ -1254,9 +1260,12 @@ def _ask(
             # marker at all is the documented caller contract (see the rung docstring)
             # and a `True` slot already ran Stage 2 inside `ask` — holding either here
             # would either break a hand-rolled rung or double-confirm a real one.
-            if (is_nli
-                    and _canonical_label(answer) in NLI_MUTATING_LABELS
-                    and getattr(escalate, "confirms_on_write", None) is False):
+            mutating = (
+                (is_nli and _canonical_label(answer) in NLI_MUTATING_LABELS)
+                or (not is_nli
+                    and item_id.split(":", 1)[0] in ("part_of", "declared")
+                    and _fold(answer) != NONE))
+            if mutating and getattr(escalate, "confirms_on_write", None) is False:
                 # ⛔ DISTINCT KEYS from the decider hold above. Reusing
                 # `unconfirmed_write_held` made the receipt render "the decider proposed
                 # X ... no Stage-2 confirm model was wired" — two false statements on
@@ -1481,10 +1490,19 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "maybe", "perhaps", "probably", "usually",
     "except", "unlike", "instead", "rather",
     "separate", "separately", "optional",
-    "error", "wrong", "false", "denied", "withdrawn", "retracted",
+    "error", "wrong", "false", "untrue", "incorrect", "denied", "denies",
+    "deny", "refuted", "refute", "refutes", "disputed", "nope",
+    "withdrawn", "withdraw", "withdrew", "retracted", "retract",
+    "correction", "scratch", "disregard", "nevermind",
     "formerly", "former", "left", "planned", "roadmap",
-    "add-on", "addon", "exclude", "excludes", "excluded", "excluding",
-    "lacks", "lack", "missing", "removed", "deprecated", "discontinued",
+    "add-on", "addon", "add-ons", "addons", "exclude", "excludes",
+    "excluded", "excluding", "lacks", "lack", "lacked", "lacking",
+    "missing", "absent", "unavailable", "removed", "remove", "deleted",
+    "delete", "retired", "retire", "deprecated", "deprecate",
+    "discontinued", "discontinue", "dropped", "drop", "eliminated",
+    "eliminate", "cancelled", "canceled", "disabled", "disable",
+    "replaced", "replace", "omitted", "omit", "omits", "omitting",
+    "prerequisite", "prerequisites", "unrelated",
     "rumor", "allegedly",
 })
 
@@ -1578,12 +1596,71 @@ _CORRECTION_ANAPHOR_WORDS: frozenset[str] = frozenset({
     "that", "it", "this", "no", "never", "not",
     "scratch", "disregard", "withdrawn", "retracted",
 })
+#: A bare anaphor opener (“It …”) alone does not make a follow-up turn a
+#: continuation of the anchored claim: an unrelated private turn opens the same
+#: way. Require a containment or retraction/contest signal in the turn.
+_CONTINUATION_CONTAINMENT_CUES: frozenset[str] = frozenset({
+    "part", "partof", "partofsprint", "haspart", "member", "submodule",
+    "component", "module", "feature", "interface", "inside", "within",
+    "include", "includes", "included", "including",
+    "contain", "contains", "contained", "containing",
+    "comprise", "comprises", "comprised", "comprising",
+    "embed", "embeds", "embedded", "embedding",
+    "bundle", "bundles", "bundled", "bundling",
+    "ship", "ships", "shipped", "deliver", "delivers", "delivered",
+    "provide", "provides", "provided", "offer", "offers", "offered",
+    "exclude", "excludes", "excluded", "excluding", "exclusion",
+})
+_CONTINUATION_RETRACTION_CUES: frozenset[str] = frozenset({
+    "false", "untrue", "wrong", "incorrect", "error",
+    "refute", "refutes", "refuted", "deny", "denies", "denied",
+    "withdraw", "withdraws", "withdrawn", "retract", "retracts", "retracted",
+    "disputed", "nope", "cancelled", "canceled", "discontinued",
+    "deprecated", "removed", "dropped", "optional", "separate",
+    "separately", "unrelated", "independent", "independently", "disjoint",
+    "prerequisite", "prerequisites", "absent", "unavailable", "missing",
+    "nevermind", "scratch", "disregard",
+})
+_CONTINUATION_NEGATED_CUES: frozenset[tuple[str, str]] = frozenset({
+    ("not", "true"), ("not", "right"), ("not", "correct"),
+    ("no", "longer"), ("not", "available"), ("not", "supported"),
+})
+
+
+def _cue_prefix_match(tok: str, cue: str) -> bool:
+    """Shared-prefix match so `address` matches the declared `addresses`."""
+    if tok == cue:
+        return True
+    n = min(len(tok), len(cue), 6)
+    return n >= 4 and tok[:n] == cue[:n]
+
+
+def _continuation_has_signal(
+    text: str, extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
+    """True when a turn carries a containment or retraction/contest signal."""
+    toks = _raw_token_seq(text)
+    if not toks:
+        return False
+    if any(t in _CONTINUATION_CONTAINMENT_CUES for t in toks):
+        return True
+    if any(t in _CONTINUATION_RETRACTION_CUES for t in toks):
+        return True
+    if any(_cue_prefix_match(t, c) for t in toks for c in extra_cues):
+        return True
+    return any((toks[i], toks[i + 1]) in _CONTINUATION_NEGATED_CUES
+               for i in range(len(toks) - 1))
+
+
 _MULTICLAUSE_COORD_RE = re.compile(
     r",\s*(?:and|but|while|whereas|although|though)\b", re.IGNORECASE
 )
 
 
-def _is_followup_continuation(turn: str, other_entities: Sequence[str]) -> bool:
+def _is_followup_continuation(
+    turn: str, other_entities: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
     """True ONLY when an unanchored follow-up turn structurally depends on the prior turn.
 
     Used exclusively to attach ``t_{k+1}`` after an anchored turn ``t_k`` into the
@@ -1601,16 +1678,19 @@ def _is_followup_continuation(turn: str, other_entities: Sequence[str]) -> bool:
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
         if not clow:
             continue
-        if ((clow.startswith(_CONTINUATION_OPENERS)
-             or clow.startswith(_BARE_ANAPHOR_OPENERS))
-                and (s_idx == 0 or (":" not in low and not any(ch.isdigit() for ch in low)))):
+        pos_ok = s_idx == 0 or (":" not in low and not any(ch.isdigit() for ch in low))
+        if clow.startswith(_CONTINUATION_OPENERS) and pos_ok:
+            return True
+        if (clow.startswith(_BARE_ANAPHOR_OPENERS) and pos_ok
+                and _continuation_has_signal(clow, extra_cues)):
             return True
         if clow.strip(" .!?") in _BARE_FRAGMENT_PHRASES:
             return True
     m = re.match(r"^(?:correction|update|note)\s*:\s*(.*)$", low)
     if m:
         words = re.findall(r"[a-z]+", m.group(1))
-        return bool(words and words[0] in _CORRECTION_ANAPHOR_WORDS)
+        return bool(words and words[0] in _CORRECTION_ANAPHOR_WORDS
+                    and _continuation_has_signal(low, extra_cues))
     return False
 
 
@@ -1618,6 +1698,7 @@ def _relevant_turns_for(
     source_turns: Sequence[str] | None,
     anchors: Sequence[str],
     other_entities: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> tuple[list[str], list[str]]:
     """Return ``(relevant_turns, extra_continuation_turns)`` for an anchored choice."""
     if source_turns is None:
@@ -1635,7 +1716,7 @@ def _relevant_turns_for(
     for i in anchored_idx:
         j = i + 1
         while j < len(non_empty) and j not in selected_idx:
-            if _is_followup_continuation(non_empty[j], other_entities):
+            if _is_followup_continuation(non_empty[j], other_entities, extra_cues):
                 selected_idx.add(j)
                 extra_idx.add(j)
                 j += 1
@@ -2409,6 +2490,7 @@ def _dispatch_part_of(
     stats: dict,
     store_entities: Sequence[Mapping] | None = None,
     source_turns: Sequence[str] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> list[Connection]:
     """The ``part_of`` search: for every part-candidate entity, identify its
     parent from DOCUMENT CONTEXT and bind it — or hold it.
@@ -2802,7 +2884,7 @@ def _dispatch_part_of(
                     + (f" — {c['summary']}" if c.get("summary") else "")
                     for c in offered_cands)
                 + ". Which parent contains or includes this element, or none?",
-                offered, decider=decider, escalate=escalate)
+                offered, decider=decider, escalate=escalate, confirm=confirm)
             if answer is None or answer == NONE:
                 stats["held"] += 1
                 stats["store_parents_held"] = int(stats.get("store_parents_held") or 0) + 1
@@ -2975,7 +3057,7 @@ def _dispatch_part_of(
                     f"Candidate parent that might contain or include this element: "
                     f"{cand['name']} ({cand['kind']})",
                     [str(cand["name"]), NONE],
-                    decider=decider, escalate=escalate)
+                    decider=decider, escalate=escalate, confirm=confirm)
                 if ans == str(cand["name"]):
                     _emit_chosen([cand], "choice", rung, ch)
                 else:
@@ -2997,7 +3079,7 @@ def _dispatch_part_of(
             f"Source passage:\n{passage}\n"
             "Candidate parent(s) that might contain or include this element: "
             + ", ".join(f"{c['name']} ({c['kind']})" for c in filtered_cands),
-            offered, decider=decider, escalate=escalate)
+            offered, decider=decider, escalate=escalate, confirm=confirm)
         if answer is None or answer == NONE:
             stats["held"] += 1
             if answer is None and single_candidate:
@@ -3096,6 +3178,7 @@ def _dispatch_declared(
     stats: dict,
     store_entities: Sequence[Mapping] | None = None,
     source_turns: Sequence[str] | None = None,
+    confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
 ) -> list[Connection]:
     """The generic declared-relation search (``memberOf``, ``performs``,
     ``owns``, ``dependsOn``, ``addresses`` …).
@@ -3206,6 +3289,8 @@ def _dispatch_declared(
     out: list[Connection] = []
     item_texts = {index: item for index, item in _batch_items(embed_list)}
     all_entity_names = [str(e.get("name") or "") for e in entities if e.get("name")]
+    declared_cue_tokens = frozenset(
+        tok for name in (declared or ()) for tok in _raw_token_seq(name))
 
     def _item_contested_decl(idx: int) -> bool:
         item = item_texts.get(idx)
@@ -3233,7 +3318,13 @@ def _dispatch_declared(
             val = _verified_item_text(item_texts[idx], source_turns)
             if not val or _has_framed_quote(val) or "?" in val:
                 continue
-            for chunk, delim in _split_sentences(val):
+            sentences = [(sc, sd) for sc, sd in _split_sentences(val) if sc.strip()]
+            for s_idx, (chunk, delim) in enumerate(sentences):
+                # A following sentence in the same item may retract, qualify,
+                # or negate the cue; only the last sentence can be the direct
+                # statement (mirrors _states_containment).
+                if s_idx < len(sentences) - 1:
+                    continue
                 if "?" in delim or _has_framed_quote(chunk):
                     continue
                 toks = _raw_token_seq(chunk)
@@ -3316,7 +3407,7 @@ def _dispatch_declared(
             if _fold(n) != _fold(src) and _fold(n) != _fold(dst)
         ]
         relevant_turns, extra_turns = _relevant_turns_for(
-            source_turns, decl_anchors, other_names)
+            source_turns, decl_anchors, other_names, declared_cue_tokens)
         for t in extra_turns:
             decl_anchors.append(t)
             decl_required_quotes.append(t)
@@ -3372,7 +3463,8 @@ def _dispatch_declared(
                  f"{src} ({src_kind}) and existing {dst} ({dst_kind}) are mentioned.\n"
                  f"Source passage:\n{passage}\n"
                  f"Does a declared relation hold from {src} to {dst}?"),
-                [*offered, NONE], decider=decider, escalate=escalate)
+                [*offered, NONE], decider=decider, escalate=escalate,
+                confirm=confirm)
             if answer is None or answer == NONE:
                 stats["held"] += 1
                 if from_store:
@@ -5646,11 +5738,13 @@ def dispatch_connections(
         (FAMILY_PART_OF, lambda: _dispatch_part_of(
             embed_list, entities, containment_declarations(declared),
             decider=decider, escalate=bounded_escalate, stats=stats,
-            store_entities=stored, source_turns=source_turns)),
+            store_entities=stored, source_turns=source_turns,
+            confirm=bounded_confirm)),
         (FAMILY_DECLARED, lambda: _dispatch_declared(
             embed_list, entities, declared, decider=decider,
             escalate=bounded_escalate, stats=stats,
-            store_entities=stored, source_turns=source_turns)),
+            store_entities=stored, source_turns=source_turns,
+            confirm=bounded_confirm)),
         (FAMILY_IMPL, lambda: _dispatch_impl(
             embed_list, entities, decider=decider, escalate=bounded_escalate,
             stats=stats)),

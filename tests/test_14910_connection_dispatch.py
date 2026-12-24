@@ -4592,6 +4592,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _json.dumps(later, ensure_ascii=False) in calls[0]
 
     @pytest.mark.parametrize("unrelated", [
+        "It does not close Friday.",
+        "It is confidential salary data.",
         "If payroll closes Friday, notify finance.",
     ])
     def test_unrelated_anaphor_and_full_conditional_do_not_block_or_leak(
@@ -4662,6 +4664,88 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             dst_kind="product-strategy:feature")
         assert res_false["applicable"] is True, res_false
         assert res_false["grounded"] is False, res_false
+
+    def test_retraction_cues_block_fast_path_for_containment_and_declared(self) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        cont_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "Basic includes SSO, which is incorrect.",
+                        "quote": "Basic includes SSO, which is incorrect.",
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(cont_batch)) == set()
+        for text in (
+            "SSO addresses Banks. SSO is unrelated to Banks.",
+            "SSO addresses Banks. That is incorrect.",
+        ):
+            out = dispatch_connections({
+                "entities": [
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                    {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                ],
+                "points": [{"content": text, "quote": text,
+                            "about_entities": ["SSO", "Banks"]}],
+                "events": [], "operators": [], "relations": [],
+            }, declared=declared, source_turns=[text])
+            assert _edges(out) == set(), (text, out["decisions"])
+
+    def test_dispatch_connections_forwards_explicit_confirm_to_part_of_and_declared(self) -> None:
+        part_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.",
+                 "about_entities": ["Basic"]},
+                {"content": "Pro mentions SSO.", "quote": "Pro mentions SSO.",
+                 "about_entities": ["Pro"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def confirm(iid, _text, _offered, _proposed):
+            calls.append(iid)
+            return NONE
+
+        out = dispatch_connections(
+            part_batch,
+            decider=StubDecider({("part_of:SSO", "any"): ["Basic"]}),
+            confirm=confirm,
+        )
+        assert calls and all(i.startswith("part_of:") for i in calls), calls
+        assert _edges(out) == set(), out["relations"]
+
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+            "targets": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        declared_batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": "SSO is linked to Banks.",
+                        "quote": "SSO is linked to Banks.",
+                        "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls.clear()
+        out_decl = dispatch_connections(
+            declared_batch, declared=declared,
+            decider=StubDecider({("declared:SSO->Banks", "any"): ["addresses"]}),
+            confirm=confirm,
+        )
+        assert calls and all(i.startswith("declared:") for i in calls), calls
+        assert _edges(out_decl) == set(), out_decl["relations"]
 
     def test_declared_singleton_requires_contiguous_destination_span(self) -> None:
         declared = {
