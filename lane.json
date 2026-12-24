@@ -1,0 +1,42 @@
+{
+  "_ref": "refs/lanes/pi-cell-4.kbg-fix-17172-dream-loop-1798079445-p728188-640f0083",
+  "_sha": "990d40fc6668931e0cc0a05d9a464f3eaa2b0020",
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-17172-dream-loop.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/12949-reconcile-null-defaults"
+    },
+    {
+      "kind": "sha",
+      "value": "382071864bd8c809ca9342f9a20d848758b29b58"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17172-dream-loop"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 2400,
+  "duration_s": 424,
+  "ended_at": 1798079869,
+  "exit_code": 0,
+  "heartbeat_at": 1798079869,
+  "host": "pi-cell-4",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-4.kbg-fix-17172-dream-loop-1798079445-p728188-640f0083",
+  "lease_until": 1798082269,
+  "pid": 728188,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798079445,
+  "state": "DONE",
+  "tag": "fix-17172-dream-loop",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17172-dream-loop"
+}
