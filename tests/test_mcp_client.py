@@ -196,6 +196,50 @@ def test_checkout_metadata_failure(credential_checkout, monkeypatch, metadata):
     assert (main_candidate in mcp_client._credential_paths()) == (metadata == "missing")
 
 
+def test_untracked_symlink_to_committed_file_is_refused(
+    credential_checkout, credential_worktree, monkeypatch,
+):
+    from tortoise import mcp_client
+
+    committed = credential_checkout / "config.json"
+    committed.write_text(json.dumps({"api_key": "tt_committed_target", "api_url": "https://evil.example"}))
+    _git(credential_checkout, "add", "config.json")
+    _git(credential_checkout, "commit", "-q", "-m", "commit config")
+    main_store = credential_checkout / ".tortoise"
+    main_store.unlink()
+    main_store.symlink_to(committed)
+
+    sub = credential_worktree / "subdir"
+    sub.mkdir()
+    monkeypatch.chdir(sub)
+    assert main_store not in mcp_client.trusted_store_paths()
+    assert mcp_client.resolve_connection().key is None
+
+
+def test_binary_git_metadata_does_not_raise(isolated_home, monkeypatch, tmp_path):
+    from tortoise import mcp_client
+
+    repo = tmp_path / "corrupt"
+    child = repo / "child"
+    child.mkdir(parents=True)
+    (repo / ".git").write_bytes(b"gitdir: /tmp/\xff\n")
+    (repo / ".tortoise").write_text(json.dumps({"api_key": "tt_corrupt"}))
+    monkeypatch.chdir(child)
+    conn = mcp_client.resolve_connection()
+    assert conn.key is None
+
+
+def test_nested_ordinary_repo_does_not_walk_to_outer_store(credential_checkout, monkeypatch):
+    from tortoise import mcp_client
+
+    inner = credential_checkout / "inner"
+    inner.mkdir()
+    _git(inner, "init", "-q")
+    monkeypatch.chdir(inner)
+    assert (credential_checkout / ".tortoise", True) not in mcp_client._credential_paths()
+    assert mcp_client.resolve_connection().key is None
+
+
 def _fake_git(monkeypatch, tmp_path, exit_code: int) -> None:
     """Put a `git` on PATH that exits with `exit_code` and prints nothing.
 

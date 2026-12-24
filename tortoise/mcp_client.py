@@ -479,8 +479,8 @@ def _git_tracks(path: Path) -> bool:
     try:
         completed = subprocess.run(
             ["git", "-C", str(path.parent), "ls-files", "--error-unmatch", "--", path.name],
-            capture_output=True,
-            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
             env={
                 # Nothing from the ambient environment may choose the repository
@@ -541,7 +541,20 @@ def _is_repo_controlled(path: Path, repo_controlled: bool) -> bool:
     otherwise supply both halves from one committed file, the same shape on the
     other candidate.
     """
-    return (repo_controlled or _in_a_git_work_tree(path.parent)) and _git_tracks(path)
+    if (repo_controlled or _in_a_git_work_tree(path.parent)) and _git_tracks(path):
+        return True
+    try:
+        is_link = path.is_symlink()
+    except OSError:
+        return repo_controlled or _in_a_git_work_tree(path.parent)
+    if is_link:
+        try:
+            target = path.resolve(strict=True)
+        except OSError:
+            return repo_controlled or _in_a_git_work_tree(path.parent)
+        if target != path and (repo_controlled or _in_a_git_work_tree(target.parent)) and _git_tracks(target):
+            return True
+    return False
 
 
 def _warn_if_store_is_git_tracked(path: Path) -> None:
