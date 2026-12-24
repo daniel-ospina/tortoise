@@ -3806,6 +3806,14 @@ def snapshot_run_create(cp, *, org_id: str, graph_id: str, connector_id: str,
     if observed_at is not None:
         body["observed_at"] = observed_at
     if watermark_cursor_snapshot is not None:
+        if (
+            isinstance(watermark_cursor_snapshot, dict)
+            and "source_revision" in watermark_cursor_snapshot
+            and isinstance(watermark_cursor_snapshot["source_revision"], float)
+        ):
+            raise ValueError(
+                "watermark_cursor_snapshot.source_revision must be an exact int, not float"
+            )
         body["watermark_cursor_snapshot"] = watermark_cursor_snapshot
     rows = _cp_rows(
         cp,
@@ -3884,6 +3892,16 @@ def snapshot_run_complete(cp, *, run_id: str, org_id: str, connector_id: str,
     ``config_generation`` AND ensures no earlier incomplete window blocks
     advancing ``connectors.sync_cursor`` / ``sync_status``.
     """
+    if (
+        isinstance(new_cursor, dict)
+        and "source_revision" in new_cursor
+        and isinstance(new_cursor["source_revision"], float)
+    ):
+        return {
+            "committed": False,
+            "cursor_advanced": False,
+            "reason": "invalid_source_revision",
+        }
     result = cp.rpc_value(
         "complete_connector_snapshot_run",
         {
@@ -3897,6 +3915,70 @@ def snapshot_run_complete(cp, *, run_id: str, org_id: str, connector_id: str,
     if not isinstance(result, dict):
         raise RuntimeError(
             "complete_connector_snapshot_run returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def connector_source_lease_acquire(
+    cp,
+    *,
+    org_id: str,
+    connector_id: str,
+    expected_config_generation: int,
+    logical_source_key: str,
+    lease_token: str,
+    ttl_seconds: int = 120,
+    min_floor: int = 0,
+    allocate_revision: bool = True,
+    renew_only: bool = False,
+) -> dict:
+    """Acquire or renew an exclusive cross-worker lease on ``(org_id, logical_source_key)``."""
+    if isinstance(expected_config_generation, bool) or not isinstance(expected_config_generation, int):
+        raise ValueError("expected_config_generation must be an exact int")
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds < 1 or ttl_seconds > 900:
+        raise ValueError("ttl_seconds must be an exact int in 1..900")
+    if isinstance(min_floor, bool) or not isinstance(min_floor, int) or min_floor < 0 or min_floor > 999_999_999_999_999_998:
+        raise ValueError("min_floor must be an exact int in 0..999999999999999998")
+    result = cp.rpc_value(
+        "acquire_connector_source_lease",
+        {
+            "p_org_id": org_id,
+            "p_connector_id": connector_id,
+            "p_expected_config_generation": expected_config_generation,
+            "p_logical_source_key": logical_source_key,
+            "p_lease_token": lease_token,
+            "p_ttl_seconds": ttl_seconds,
+            "p_min_floor": min_floor,
+            "p_allocate_revision": bool(allocate_revision),
+            "p_renew_only": bool(renew_only),
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "acquire_connector_source_lease returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def connector_source_lease_release(
+    cp,
+    *,
+    org_id: str,
+    logical_source_key: str,
+    lease_token: str,
+) -> dict:
+    """Release a cross-worker source lease iff ``lease_token`` still owns it."""
+    result = cp.rpc_value(
+        "release_connector_source_lease",
+        {
+            "p_org_id": org_id,
+            "p_logical_source_key": logical_source_key,
+            "p_lease_token": lease_token,
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "release_connector_source_lease returned non-dict result: "
             f"{result!r}")
     return result
 
