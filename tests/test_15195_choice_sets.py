@@ -2216,6 +2216,42 @@ class TestAtomicKindPairPreflight:
         assert lane.operators() == ops_before
         assert lane.set_records(cs.MEMBER_RETIRED) == []
 
+    def test_merge_readd_rolls_back_minted_pairs_when_membership_write_fails(
+        self, lane, monkeypatch
+    ):
+        """A failure AFTER a re-add mints operators must not leave them unowned,
+        or a re-run would price the same pair a second time (§6.2 merge re-run)."""
+        suite = lane.product("Suite")
+        f1 = lane.feature("Calendar")
+        f2 = lane.feature("Search")
+
+        first = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[f1, f2])
+        assert first["ok"], first
+        ops_before = len(lane.operators())
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("simulated membership write failure")
+
+        monkeypatch.setattr(cs, "_write_membership", boom)
+
+        with pytest.raises(RuntimeError,
+                           match="simulated membership write failure"):
+            lane.write(operation="merge", word="hasPart", source=suite,
+                       retire=[f1], members=[f1])
+
+        monkeypatch.undo()
+        survivors = lane.operators()
+        lane.rebuild()
+        assert lane.operators() == survivors, "no operator outlives the journal"
+
+        again = lane.write(operation="merge", word="hasPart", source=suite,
+                           retire=[f1], members=[f1])
+        assert again["ok"], again
+        assert len(lane.operators()) == ops_before
+        lane.rebuild()
+        assert len(lane.operators()) == ops_before
+
     def test_preflight_preserves_full_namespaced_kind(self, lane):
         """`NodeInfo.kind` strips the namespace; pre-flight must pass full
         namespaced kinds (`extract_kind_from_props`) so `_pair_refusal` agrees

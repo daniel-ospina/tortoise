@@ -1370,49 +1370,6 @@ def _mint_missing_pairs(
     return len(created), created
 
 
-def _expand(sdk, proj, state: SetState, members: list[str],
-            sets: dict[str, SetState]) -> tuple[int, list[tuple[int, str]], list[str]]:
-    """Create the pairs this set is missing.
-
-    Returns ``(couplings added, [(count, reason)] skips, [new operator ids])``.
-
-    EXPANSION IS A DIFF (§6.1): it adds the pairs that are missing and deletes
-    only the pairs the fold no longer produces, so unchanged pairs and their
-    mitigations survive any re-derivation. A pair the pre-flight would refuse is
-    SKIPPED (a caller write is refused instead, in `_add`/`_merge`, before any
-    journal record exists).
-    """
-    if state.charge == NONE_CHARGE:
-        return 0, [], []
-    # Only PRICEABLE members price pairs, so the write that adds a draft creates no
-    # coupling for it and the promotion is what does (§6.1/§6.3).
-    live = _current_member_ids(proj, state)
-    nodes = read_nodes(proj, [state.source, *live])
-    desired = _pairs_for_charge(state.charge, state.source, live)
-    own = set(state.inventory)
-    priced = _priced_pairs_of_operator(proj, own)
-    have: set[frozenset] = set()
-    for pairs in priced.values():
-        for pair in pairs:
-            have.add(frozenset(pair))
-    created: list[str] = []
-    skipped: list[tuple[int, str]] = []
-    for pair in desired:
-        if frozenset(pair) in have:
-            continue
-        refusal = _pair_refusal(
-            sdk, proj, pair, state.charge, own, sets,
-            word=state.word, nodes=nodes)
-        if refusal is not None:
-            skipped.append((1, refusal[1]))
-            continue
-        op_id = _create_pair_operator(sdk, pair, state.charge, state.word)
-        if op_id:
-            created.append(op_id)
-            have.add(frozenset(pair))
-    return len(created), skipped, created
-
-
 def _record_snapshots(sdk, proj, state: SetState,
                       members: Iterable[str] | None = None,
                       extra_ops: Iterable[str] = ()) -> None:
