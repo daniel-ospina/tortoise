@@ -54353,14 +54353,23 @@ class TortoiseSDK:
         if not versions:
             return None
         candidates = {}
-        if sid is not None:
-            if (not isinstance(sid, str) or not sid.strip() or is_demo_session_id(sid)
-                    or origin != f"session:{sid}"):
-                return None
-            candidates[origin] = sid
         recorded: defaultdict[str, list[str]] = defaultdict(list)
         for ref, digest in versions:
             recorded[ref].append(digest)
+        stamp = origin
+        if sid is not None:
+            if not isinstance(sid, str) or not sid.strip() or is_demo_session_id(sid):
+                return None
+            stamp = f"session:{sid}"
+            if origin == stamp:
+                candidates[origin] = sid
+            # Removing the creator's evidence promotes a surviving link, but
+            # never changes who created the point. Reject a mere primary swap.
+            elif (not isinstance(origin, str) or not origin.startswith("session:")
+                  or origin not in folded or origin not in recorded
+                  or stamp in folded or stamp in recorded or any(link["url"] == stamp for link in links)):
+                return None
+        promoted = stamp != origin
         detached = historical and not links
         refs = _point_source_refs(origin)
         if refs and all(isinstance(ref, str) and ref in folded for ref in refs):
@@ -54374,8 +54383,10 @@ class TortoiseSDK:
             # the versions it read. Only those can stand in for a lost edge.
             if detached:
                 anchored_refs |= set(recorded)
-            for ref in anchored_refs.intersection(folded).difference(refs):
-                if not ref.startswith("session:") or (sid is None and ref not in recorded):
+            for ref in anchored_refs.intersection(folded):
+                if not promoted and ref in refs:
+                    continue
+                if not ref.startswith("session:") or ((sid is None or promoted) and ref not in recorded):
                     continue
                 other = ref.removeprefix("session:")
                 if other.strip() and not is_demo_session_id(other):
@@ -54404,19 +54415,19 @@ class TortoiseSDK:
             "RETURN 'source' AS kind, src.url AS key, [labels(p), labels(src), "
             "src.sessionId, src.eventId, src.sourceKind, "
             "p.extractedFrom = $primary AND p.sourceVersionTransit = $versions "
-            "AND (p.provenanceSource IS NULL OR p.provenanceSource = $primary) "
+            "AND (p.provenanceSource IS NULL OR p.provenanceSource = $stamp) "
             # A later attachment to an authored point does not stamp the
             # point as a new capture. Never reinterpret a damaged stamp.
             "AND CASE WHEN $owner IS NULL THEN p.source_session IS NULL AND p.eventId IS NULL "
             "AND (p.session_id IS NULL OR p.session_id = $supplier) AND src.url IN p.extractedFromAll "
             "ELSE p.source_session = $owner AND p.eventId = $owner_event "
-            "AND (p.session_id = $owner OR (p.session_id IS NULL AND p.provenanceSource = $primary)) END "
+            "AND (p.session_id = $owner OR (p.session_id IS NULL AND p.provenanceSource = $stamp)) END "
             "AND (capture IS NULL OR capture.eventId = src.eventId), "
             # Transfer moves the edge without its version. The original
             # retains its own stamp and version, even without CONTAINS.
             "CASE WHEN link IS NULL THEN p.outdated = true AND "
             "(src.url = $primary OR ($detached AND src.url IN p.extractedFromAll)) "
-            "ELSE src.url = $primary OR src.url IN p.extractedFromAll END, "
+            "ELSE src.url = $stamp OR src.url IN p.extractedFromAll END, "
             "link IS NULL, link.sourceVersion, "
             "src.contentHash, src.rawState, src.rawStateAt, p.createdAt, "
             "src.updatedAt, src.capturedAt] AS evidence",
@@ -54434,11 +54445,11 @@ class TortoiseSDK:
             "UNWIND [e.session_id, e.sessionId] AS name WITH name WHERE name IN $sids "
             "RETURN DISTINCT 'shadow' AS kind, 'session:' + name AS key, null AS evidence",
         ]
-        if sid is None or len(candidates) > 1:
+        if sid is None or promoted or len(candidates) > 1:
             # #15700: an independently attached capture also lists this
             # exact statement. Membership alone cannot establish a version.
             queries.append(
-                "MATCH (p:Point {id:$pid})<-[:CONTAINS]-(c:Session) WHERE c.id IN $sids "
+                "MATCH (p:Point {id:$pid})<-[:CONTAINS]-(c:Session) WHERE c.id IN $sids OR c.id = $owner "
                 "RETURN DISTINCT 'member' AS kind, c.id AS key, true AS evidence")
         if sid is not None and len(candidates) > 1:
             # A transferred source does not establish which point was revised.
@@ -54456,7 +54467,8 @@ class TortoiseSDK:
                 f"MATCH (n:{label}) WHERE n.{prop} IN $refs{exclude_self} "
                 f"RETURN DISTINCT 'shadow' AS kind, n.{prop} AS key, null AS evidence")
         rows = proj.g.ro_query(" UNION ALL ".join(queries), params={
-            "pid": point_id, "primary": origin, "owner": sid, "owner_event": events.get(sid),
+            "pid": point_id, "primary": origin, "stamp": stamp, "owner": sid,
+            "owner_event": _session_capture_event_id(sid) if promoted else events.get(sid),
             "supplier": (origin.removeprefix("session:")
                          if isinstance(origin, str) and origin.startswith("session:") else None),
             "versions": versions, "refs": list(candidates), "sids": list(events),
@@ -54465,6 +54477,8 @@ class TortoiseSDK:
         matches: defaultdict[tuple[str, str], list] = defaultdict(list)
         for kind, key, evidence in rows:
             matches[kind, key].append(evidence)
+        if promoted and matches["member", sid]:
+            return None
         confirmed: dict[str, str] = {}
         repeats: dict[str, str] = {}
         available = {}
@@ -54497,20 +54511,22 @@ class TortoiseSDK:
                 continue
             current = version == digest
             entry = {"url": ref, "contentHash": digest, "rawState": state, "rawStateAt": at}
-            if ref == origin and current:
+            if ref == stamp and current:
                 if prefer_origin or len(candidates) == 1:
                     return entry
                 available[ref] = entry
             versioned_member = ref in recorded and bool(matches["member", name])
+            if promoted and (missing or not versioned_member):
+                continue
             if (sid is None and not versioned_member) or captured != captures[0][3]:
                 continue
             _, ok, started, diagnostic = sessions[0]
             observed = self._capture_read_time(
-                created, started, version_at, captured, primary=ref == origin,
+                created, started, version_at, captured, primary=ref == stamp,
                 current=current, versioned_member=versioned_member)
             if observed is None:
                 continue
-            if ref == origin:
+            if ref == stamp:
                 # A failed review can follow a saved ADD or UPDATE. Only the
                 # stamped owner's first capture can attest that read.
                 direct = ok is True or (
@@ -54533,7 +54549,7 @@ class TortoiseSDK:
             # both membership and a pair for the wrong statement. Require
             # an earlier, independent read of this version on this point.
             if not direct:
-                if not (current and versioned_member and diagnostic is None):
+                if promoted or not (current and versioned_member and diagnostic is None):
                     continue
                 repeats[ref] = observed
             elif ref in recorded:

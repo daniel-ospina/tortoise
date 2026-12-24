@@ -26,7 +26,7 @@ def _sdk(root, tag, *, journal=None):
                        _skip_embed_warmup=True)
 
 
-def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprint=False, fact=FACT, reply="Understood."):
+def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprint=False, fact=FACT, reply="Understood.", witness=None):
     point = dict(content=fact, pointKind="statement", confidence=0.8, c_cal=0.8,
                  id=pid or "pt_local", quote=fact, about_entities=[], reason="NEW",
                  source_ref="session.md", status="live")
@@ -37,7 +37,7 @@ def _capture(sdk, monkeypatch, sid, route, pid=None, *, success=True, fingerprin
                   noops=[prior] if route == "noop" else [],
                   merges=[prior] if route == "merge" else [],
                   minted_kinds=[], supersessions=[], chain_notes=[], link_before_create=[],
-                  story_arc="", errors=[], warnings=[], stats={}, search={})
+                  story_arc="", errors=[], warnings=[], stats={}, search={}, consolidation=witness)
     monkeypatch.setattr(extractor_v2, "extract_session_v2", lambda *a, **kw: result)
     receipt = sdk._capture_session([{"role": "user", "content": fact},
                                     {"role": "assistant", "content": reply}],
@@ -555,3 +555,35 @@ def _evidence(sdk, pid):
         "MATCH (p:Point {id:$pid}) RETURN p.extractedFrom, p.extractedFromAll, p.sourceVersionTransit",
         params={"pid": pid}).result_set
     return row
+
+
+@pytest.mark.parametrize("case", ["confirmed", "other-point", "merge", "fingerprint", "changed", "third"])
+def test_raw_source_after_creator_deletion(tmp_path, monkeypatch, case):
+    """The surviving transcript has to corroborate this statement independently."""
+    with closing(_sdk(tmp_path, "live")) as live:
+        _capture(live, monkeypatch, "first", "new", fingerprint=True)
+        [(pid, _)] = _listing(live, "first")[0]
+        if case == "fingerprint":
+            _capture(live, monkeypatch, "second", "fingerprint", pid)
+        else:
+            if case in ("merge", "third"):
+                _capture(live, monkeypatch, "second", "merge", pid, reply="Recorded.")
+            if case != "merge":
+                prior = "unrelated" if case == "other-point" else pid
+                witness = {"candidates": [{"decision": "NOOP", "surface": "point", "prior_id": prior}]}
+                _capture(live, monkeypatch, "third" if case == "third" else "second",
+                         "noop", pid, reply="Noted.", witness=witness)
+        _delete(live, "first", monkeypatch, {"org_id": "isolated"})
+        if case == "changed":
+            live.register_source("session:second", "agentSession", contentHash="b" * 64)
+        with closing(_sdk(tmp_path, "cold")) as cold:
+            _restore(cold, tmp_path / "live")
+            for sdk in (live, cold):
+                assert _listing(sdk, "second")[0] == [(pid, FACT)]
+                raw = sdk._provenance(pid)["raw"]
+                if case in ("confirmed", "third"):
+                    ref = "session:third" if case == "third" else "session:second"
+                    digest = sdk.get_entity(ref)["contentHash"]
+                    assert raw["available"] and (raw["source_id"], raw["content_hash"]) == (ref, digest)
+                else:
+                    assert not raw["available"] and raw["source_id"] is None and raw["content_hash"] is None
