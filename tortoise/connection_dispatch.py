@@ -111,10 +111,13 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from .relation_guards import (
     REVERSED_PAIR,
+    _declared_endpoint_locals,
+    _skos_broader_ancestors,
     canonical_predicate,
     declared_relation_pairs,
     relation_pair_verdict,
@@ -471,6 +474,7 @@ CONTRACTIONS: dict[str, tuple[str, ...]] = {
 #: Typographic apostrophes folded to ``'`` before tokenising, so a capture that used
 #: ``hasn’t`` is the SAME token as ``hasn't`` instead of ``hasn`` + a lost ``t``.
 _APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
+_APOSTROPHE_RE = re.compile("[" + "".join(chr(k) for k in _APOSTROPHES) + "]")
 
 
 # ── the declared declarations, read in one place ───────────────────────────
@@ -661,11 +665,26 @@ def admissible_predicates(
         declared = declared_relation_pairs()
     if declared is None:
         return []
+    in_scope = _declared_endpoint_locals(declared)
+    from_anc = (
+        _skos_broader_ancestors(from_kind.strip())
+        if isinstance(from_kind, str) and from_kind.strip()
+        else frozenset()
+    )
+    to_anc = (
+        _skos_broader_ancestors(to_kind.strip())
+        if isinstance(to_kind, str) and to_kind.strip()
+        else frozenset()
+    )
     out: list[dict] = []
     for predicate in declared:
         verdict = relation_pair_verdict(
             predicate, from_kind, to_kind, declared=declared,
-            inherit_skos_broader=True)
+            inherit_skos_broader=True,
+            _in_scope=in_scope,
+            _from_ancestors=from_anc,
+            _to_ancestors=to_anc,
+            _build_payload=False)
         if verdict.accepted:
             spelling = canonical_predicate(verdict.predicate, declared) \
                 or verdict.predicate
@@ -726,9 +745,11 @@ def _tokenise(text: object) -> list[str]:
     :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
     clause reads below.
     """
+    s = str(text or "").casefold()
+    if not s.isascii() and _APOSTROPHE_RE.search(s):
+        s = s.translate(_APOSTROPHES)
     out: list[str] = []
-    for token in _TOKEN_RE.findall(
-            str(text or "").casefold().translate(_APOSTROPHES)):
+    for token in _TOKEN_RE.findall(s):
         out.extend(_expand_contraction(token))
     return out
 
@@ -1778,6 +1799,17 @@ def _relevant_turns_for(
     extra = [non_empty[i] for i in sorted(extra_idx)]
     return relevant, extra
 
+#: Full-width/half-width codepoint -> its NFC decomposition, precomputed once
+#: (``unicodedata.decomposition`` per character was a measured CPU hot spot, #17245).
+_WIDTH_TRANSLATE_TABLE: dict[int, str] = {
+    _cp: "".join(chr(int(_part, 16)) for _part in _decomp.split()[1:])
+    for _cp in range(0x0080, 0x10000)
+    if (_decomp := unicodedata.decomposition(chr(_cp))).startswith(("<wide> ", "<narrow> "))
+}
+
+_WIDTH_CHAR_RE = re.compile(r"[\u3000\uff01-\uffee]")
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -1788,14 +1820,9 @@ def _normalize_width_and_fold(text: object) -> str:
     s = str(text or "")
     if s.isascii():
         return s.casefold()
-    mapped: list[str] = []
-    for ch in s:
-        decomp = unicodedata.decomposition(ch)
-        if decomp.startswith(("<wide> ", "<narrow> ")):
-            mapped.extend(chr(int(cp, 16)) for cp in decomp.split()[1:])
-        else:
-            mapped.append(ch)
-    return unicodedata.normalize("NFC", "".join(mapped)).casefold()
+    if _WIDTH_CHAR_RE.search(s):
+        s = s.translate(_WIDTH_TRANSLATE_TABLE)
+    return unicodedata.normalize("NFC", s).casefold()
 
 
 def _script_family(ch: str) -> str:
@@ -1857,9 +1884,27 @@ def _has_word_char(text: str) -> bool:
     return any(unicodedata.category(ch)[0] in ("L", "N") for ch in text)
 
 
+_WS_RE = re.compile(r"\s+")
+
+
+@lru_cache(maxsize=1024)
+def _norm_ws_fold_cached(text: str) -> str:
+    return _WS_RE.sub(" ", _normalize_width_and_fold(text))
+
+
+def _norm_ws_fold(text: object) -> str:
+    """Width-normalize, NFC-compose, casefold, and collapse whitespace runs.
+
+    Bounded memo: the same source turn is anchor-matched for every candidate
+    pair and every entity, and re-normalizing a 3KB turn each time was the
+    dominant cost of a 300-turn dispatch (#17245).
+    """
+    return _norm_ws_fold_cached(str(text or ""))
+
+
 def _contains_anchor_norm(norm_text: str, anchor: object) -> bool:
     """Match ``anchor`` inside already-normalized ``norm_text``."""
-    norm_anchor = re.sub(r"\s+", " ", _normalize_width_and_fold(anchor).strip())
+    norm_anchor = _norm_ws_fold(anchor).strip()
     if not norm_anchor or not _has_word_char(norm_anchor):
         return False
     start = 0
@@ -1875,8 +1920,7 @@ def _contains_anchor_norm(norm_text: str, anchor: object) -> bool:
 
 def _contains_anchor(text: object, anchor: object) -> bool:
     """Match ``anchor`` inside ``text`` across width, NFC, and script boundaries."""
-    norm_text = re.sub(r"\s+", " ", _normalize_width_and_fold(text))
-    return _contains_anchor_norm(norm_text, anchor)
+    return _contains_anchor_norm(_norm_ws_fold(text), anchor)
 
 
 def _choice_passage(
@@ -1976,11 +2020,11 @@ def _normalize_sentence_key(text: object) -> str:
     return " ".join(_normalize_width_and_fold(text).split()).strip(" .!?;:\"'")
 
 
-def _source_sentence_keys(source_turns: Sequence[str]) -> frozenset[str]:
-    """Exact normalized turn and sentence keys for grounding fast-path evidence."""
+@lru_cache(maxsize=16)
+def _source_sentence_keys_cached(turns: tuple[str, ...]) -> frozenset[str]:
     keys: set[str] = set()
-    for raw_turn in source_turns:
-        turn = str(raw_turn or "").strip()
+    for raw_turn in turns:
+        turn = raw_turn.strip()
         if not turn:
             continue
         collapsed = re.sub(r"(?<!\n)\n(?!\n)", " ", turn)
@@ -1992,6 +2036,15 @@ def _source_sentence_keys(source_turns: Sequence[str]) -> frozenset[str]:
             if chunk_key:
                 keys.add(chunk_key)
     return frozenset(keys)
+
+
+def _source_sentence_keys(source_turns: Sequence[str]) -> frozenset[str]:
+    """Exact normalized turn and sentence keys for grounding fast-path evidence.
+
+    Cached on the turn tuple: the key set is a property of the source turns, and
+    recomputing it per item made a 300-turn dispatch O(items x turns) (#17245).
+    """
+    return _source_sentence_keys_cached(tuple(str(t or "") for t in source_turns))
 
 
 def _verified_item_text(item: Mapping, source_turns: Sequence[str] | None) -> str:
@@ -2063,13 +2116,31 @@ def _span_matches_verb_subject(tokens: Sequence[str], c_start: int, c_end: int, 
 
 
 def _span_matches_verb_object(tokens: Sequence[str], verb_pos: int, p_start: int) -> bool:
-    """Part sits directly after ``verb_pos`` (or after ``[a|an|the] <generic> called``)."""
+    """Part sits directly after ``verb_pos`` (or after ``[a|an|the] <generic> called``).
+
+    A coordinated object list ("includes Mail and Docs", "includes Mail, Docs, and
+    X") also qualifies: the conjuncts before ``and``/``or`` must be plain noun
+    tokens with no verb, preposition, or stop word in them.
+    """
     between = list(tokens[verb_pos + 1:p_start])
     while between and between[0] in {"the", "a", "an", "its", "our", "their", "one"}:
         between.pop(0)
     if not between:
         return True
-    return len(between) == 2 and between[0] in _GENERIC_PART_NOUNS and between[1] == "called"
+    if len(between) == 2 and between[0] in _GENERIC_PART_NOUNS and between[1] == "called":
+        return True
+    if between[-1] in {"and", "or"}:
+        head = list(between[:-1])
+        while head and head[-1] == ",":
+            head.pop()
+        pair_heads = {first for first, _second in _FAST_PREP_PAIR}
+        return bool(head) and all(
+            t not in _FAST_VERB_CUES
+            and t not in _FAST_PREP_SINGLE
+            and t not in _FAST_STOP_WORDS
+            and t not in pair_heads
+            for t in head)
+    return False
 
 
 def _states_containment(embed_list: Mapping, part: Mapping,
@@ -2624,6 +2695,8 @@ def _dispatch_part_of(
         obj_fillers = frozenset({"the", "same", "common", "shared"})
         matched_folds: set[str] = set()
         for idx in sorted(shared_set & reuse_items):
+            if idx not in item_texts:
+                continue
             text_val = _verified_item_text(item_texts[idx], source_turns)
             if not text_val or _has_framed_quote(text_val) or "?" in text_val:
                 continue
@@ -2720,9 +2793,36 @@ def _dispatch_part_of(
             part, entities, declarations,
             store_entities=() if already_scoped else store_entities,
             claim_tokens=claim_tokens)
-        if not candidates:
-            stats["no_candidate"] += 1
+        # Peer-default same-kind pairs (a product bundle) are peers by default:
+        # a candidate with no stated containment cue in either direction is not
+        # offered at all — a bare co-mention is not evidence of containment.
+        peer_dropped = 0
+        kept_candidates = []
+        for c in candidates:
+            if (c.get("source") != SOURCE_STORE
+                    and _is_peer_default_pair(
+                        c.get("container_kind"), c.get("part_kind"))
+                    and _states_containment(
+                        embed_list, part, part.get("name"), c.get("name"),
+                        source_turns=source_turns) is None
+                    and _states_containment(
+                        embed_list, part, c.get("name"), part.get("name"),
+                        source_turns=source_turns) is None):
+                peer_dropped += 1
+                continue
+            kept_candidates.append(c)
+        if not kept_candidates:
+            if peer_dropped:
+                stats["held"] += 1
+                out.append(Connection(
+                    family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                    predicate="", band="held", rung="held",
+                    evidence="same-kind peers with no stated containment cue — held",
+                    candidates=candidates[:MAX_CHOICE_CANDIDATES]))
+            else:
+                stats["no_candidate"] += 1
             continue
+        candidates = kept_candidates
         store_backed = any(c.get("source") == SOURCE_STORE for c in candidates)
         shared_items = set(part.get("items") or ())
         reuse = bool(shared_items & reuse_items)
@@ -2759,11 +2859,12 @@ def _dispatch_part_of(
                     evidence_items.add(idx)
             part_items_ev = {
                 idx for idx in evidence_items
-                if idx in _shared
-                or _contains_anchor(
-                    f"{item_texts[idx].get('content') or ''} {item_texts[idx].get('quote') or ''}",
-                    _part_name,
-                )
+                if idx in item_texts and (
+                    idx in _shared
+                    or _contains_anchor(
+                        f"{item_texts[idx].get('content') or ''} {item_texts[idx].get('quote') or ''}",
+                        _part_name,
+                    ))
             }
             choice_anchors = [str(_part_name or "")]
             required_quotes: list[str] = []
@@ -2828,7 +2929,7 @@ def _dispatch_part_of(
             contested = any(_item_has_part_or_anaphor_contest(idx) for idx in evidence_items)
             pair_items_ev = {
                 idx for idx in part_items_ev
-                if any(
+                if idx in item_texts and any(
                     _contains_anchor(
                         f"{item_texts[idx].get('content') or ''} {item_texts[idx].get('quote') or ''}",
                         cn,
@@ -3029,43 +3130,30 @@ def _dispatch_part_of(
                 continue
 
         # Closed-choice path: filter out uncontested inverse same-kind candidates only
-        # when a single clean turn states the reverse direction without contesting it,
-        # and drop peer-default same-kind pairs (product bundles) with no stated
-        # containment cue at all.
-        peer_only_without_cue = True
+        # when a single clean turn states the reverse direction without contesting it.
         if not multi_turn:
-            filtered_cands: list[dict] = []
-            for c in choice_cands:
-                same = _kind_matches(c.get("container_kind"), c.get("part_kind"))
-                fwd = _states_containment(
-                    embed_list, part, part.get("name"), c.get("name"),
-                    source_turns=source_turns)
-                rev = _states_containment(
-                    embed_list, part, c.get("name"), part.get("name"),
-                    source_turns=source_turns)
-                if (same and _is_peer_default_pair(
-                        c.get("container_kind"), c.get("part_kind"))
-                        and fwd is None and rev is None):
-                    continue
-                if same and rev is not None and fwd is None:
-                    peer_only_without_cue = False
-                    continue
-                peer_only_without_cue = False
-                filtered_cands.append(c)
+            filtered_cands = [
+                c for c in choice_cands
+                if not (
+                    _kind_matches(c.get("container_kind"), c.get("part_kind"))
+                    and _states_containment(
+                        embed_list, part, c.get("name"), part.get("name"),
+                        source_turns=source_turns) is not None
+                    and _states_containment(
+                        embed_list, part, part.get("name"), c.get("name"),
+                        source_turns=source_turns) is None
+                )
+            ]
         else:
             filtered_cands = list(choice_cands)
-            peer_only_without_cue = False
         if not filtered_cands:
             stats["held"] += 1
-            evidence = (
-                "same-kind peers with no stated containment cue — held"
-                if peer_only_without_cue
-                else "all same-kind candidates contradict stated "
-                     "containment direction — held")
             out.append(Connection(
                 family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                 predicate="", band="held", rung="held",
-                evidence=evidence,
+                evidence=(
+                    "all same-kind candidates contradict stated containment "
+                    "direction — held"),
                 candidates=choice_cands))
             continue
         if any(_fold(str(c["name"])) == _fold(NONE) for c in filtered_cands):
@@ -3362,6 +3450,8 @@ def _dispatch_declared(
         if not variants:
             return False
         for idx in sorted(shared):
+            if idx not in item_texts:
+                continue
             val = _verified_item_text(item_texts[idx], source_turns)
             if not val or _has_framed_quote(val) or "?" in val:
                 continue

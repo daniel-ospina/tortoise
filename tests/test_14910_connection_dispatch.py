@@ -5721,7 +5721,12 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             ("Auth Service", "Token Validator"),
             ("API Gateway", "Token Validator"),
         }, out["decisions"]
-        part_of_prompts = [p for p in seen_prompts if p[0].startswith("part_of:")]
+        # Sibling components may also be asked as cross-sentence candidates
+        # (#17246 keeps that hierarchy resolution); the shared part asks both
+        # parents independently.
+        part_of_prompts = [
+            p for p in seen_prompts if p[0] == "part_of:Token Validator"
+        ]
         assert part_of_prompts == [
             ("part_of:Token Validator", ["API Gateway", "none"]),
             ("part_of:Token Validator", ["Auth Service", "none"]),
