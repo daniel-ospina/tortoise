@@ -30,6 +30,7 @@ import {
   packRows,
   packSaveBody,
   removeFromDraft,
+  resolveGraphRowId,
   revisionMovedAfterSave,
   selectorGraphs,
   sourceLabel,
@@ -369,6 +370,17 @@ test('graphLabel: falls back to the id, never to an empty label', () => {
   assert.equal(graphLabel({ graph_id: 'g1', name: 'alpha' }), 'alpha')
   assert.equal(graphLabel({ graph_id: 'g1' }), 'g1')
   assert.equal(graphLabel(null), 'this graph')
+})
+
+test('resolveGraphRowId: a deep-linked stable_id resolves to its row graph_id', () => {
+  const rows = [
+    { graph_id: 'default', stable_id: 'g_promoted', name: 'live-v4', kind: 'default' },
+    { graph_id: 'g_custom', stable_id: 'g_custom', name: 'Custom' },
+  ]
+  assert.equal(resolveGraphRowId(rows, 'g_promoted'), 'default')
+  assert.equal(resolveGraphRowId(rows, 'default'), 'default')
+  assert.equal(resolveGraphRowId(rows, 'g_custom'), 'g_custom')
+  assert.equal(resolveGraphRowId(rows, 'g_unknown'), 'g_unknown')
 })
 
 test('draftFromBody: the draft is the WHOLE set with statuses only', () => {

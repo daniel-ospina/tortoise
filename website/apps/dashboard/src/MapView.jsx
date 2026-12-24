@@ -21,7 +21,7 @@ import {
   statusBadgeForNode,
 } from './sense-making-ui/index.js'
 import { createWorkspaceApi } from './workspaceApi.js'
-import { graphLabel, selectorGraphs } from './packs.js'
+import { graphLabel, resolveGraphRowId, selectorGraphs } from './packs.js'
 import { buildMapHash, normalizeMapKind } from './workspaceRoute.js'
 
 function isStructuredDecision(d) {
@@ -266,15 +266,16 @@ export function MapView({
   // not fetch once with 'default' and then again after the reconcile sets the
   // state — the effective id is what the api/reload deps key on.
   const resolvedGraphId = useMemo(() => {
+    const matched = resolveGraphRowId(orderedGraphs, graphId)
     if (
-      graphId === 'default' &&
+      matched === 'default' &&
       orderedGraphs.length > 0 &&
       !orderedGraphs.some((g) => g.graph_id === 'default')
     ) {
       const defaultRow = orderedGraphs.find(isDefaultGraphRow) || orderedGraphs[0]
       if (defaultRow?.graph_id) return defaultRow.graph_id
     }
-    return graphId
+    return matched
   }, [orderedGraphs, graphId])
   // The dashboard loads /v1/graphs asynchronously after MapView mounts. While
   // the default graph id is still unresolved (graphs loading, list empty), do

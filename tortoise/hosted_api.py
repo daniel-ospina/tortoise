@@ -41586,7 +41586,8 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
     literal ``"default"`` resolves by KIND, not by id: in registry mode the
     default node carries a real gid as its id, while in Supabase mode the
     derived default row's id IS the literal — reading the ``list_memory_graphs`` seam
-    makes both lanes agree without a second resolution path.
+    makes both lanes agree without a second resolution path. A non-``default``
+    id matches a row's ``graph_id`` OR its canonical ``stable_id`` (#17260).
     """
     try:
         rows = await asyncio.to_thread(_registry_graph_list, org_id)
@@ -41628,7 +41629,10 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
                 return _openable_data_namespace(
                     row.get("namespace") or f"org_{org_id}",
                     org_id=org_id, graph_id=_claimed_id)
-        elif row.get("graph_id") == graph_id:
+        elif graph_id in (row.get("graph_id"), row.get("stable_id")):
+            # #17260: the Supabase promoted default row keeps the `graph_id`
+            # sentinel "default" and carries its real id (`g_…`) in `stable_id`
+            # — the canonical id MCP workspace_url deep links emit.
             return _openable_data_namespace(
                 row.get("namespace"), org_id=org_id, graph_id=graph_id)
     return None
@@ -43884,7 +43888,12 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
         else:
             key_count = sdk._graph_active_key_count(org_id, g["graph_id"])
         out.append({
-            "graph_id": g["graph_id"], "name": g["name"],
+            "graph_id": g["graph_id"],
+            # #17260: the row's canonical id (Supabase promoted default keeps
+            # graph_id "default" and carries its real id here) — the id MCP
+            # workspace_url deep links emit, so the dashboard can match it.
+            "stable_id": g.get("stable_id"),
+            "name": g["name"],
             "kind": g["kind"], "status": g.get("status", "active"),
             # C6 #2115 (round-1 P2): recording read-back — the seam carries
             # it in both lanes (registry node prop / supabase row); closes

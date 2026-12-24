@@ -806,6 +806,33 @@ describe('MapView', () => {
     expect(String(goalListCalls[0][0])).toContain('graph_id=g_reg_default')
   })
 
+  test('resolves a deep-linked promoted-default stable_id to the default graph row and its display name', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) return jsonResponse({ goals: [], capabilities: { can_write: false } })
+      if (s.includes('/sense-making/decisions?')) return jsonResponse({ decisions: [], capabilities: { can_write: false } })
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-supabase"
+        graphs={[{ graph_id: 'default', stable_id: 'g_promoted', name: 'Live Graph', kind: 'default' }]}
+        graphsStatus="ok"
+        initialRoute={{ kind: 'goals', id: null, graphId: 'g_promoted' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByLabelText('Active graph').value).toBe('default'))
+    expect(screen.getByRole('option', { name: 'Live Graph (default)' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'g_promoted' })).toBeNull()
+    const goalCalls = fetchMock.mock.calls.filter(([u]) => String(u).includes('/sense-making/goals?'))
+    expect(goalCalls.length).toBeGreaterThan(0)
+    expect(goalCalls.every(([u]) => !String(u).includes('graph_id=g_promoted'))).toBe(true)
+  })
+
   test('lands on All-Goals overview for multi-goal graphs and supports Zoom in, All goals back button, and mode toggle', async () => {
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
