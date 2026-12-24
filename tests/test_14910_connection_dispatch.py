@@ -2340,6 +2340,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         ("Punctuation only.", "...", False),
         ("제품은 SSO를 포함합니다.", "제품", True),
         ("训练包含报告", "训练", True),
+        ("test q\u0301 here", "q\u0301", True),
     ])
     def test_unicode_width_nfc_script_anchor_boundaries(
         self, text: str, anchor: str, should_match: bool,
@@ -2900,6 +2901,61 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         part_dec = next(d for d in out_part["decisions"] if d["family"] == "part_of")
         assert part_dec["choice"]["error"] == "RuntimeError"
         assert secret not in str(part_dec)
+
+    @pytest.mark.parametrize("text", [
+        "Basic denies SSO.",
+        "Basic rejects SSO.",
+        "Basic avoids SSO.",
+        "Basic is bigger than SSO.",
+    ])
+    def test_unlisted_verbs_never_bind_containment(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set()
+
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO. It is not included.",
+        "Basic includes SSO. It is optional.",
+        "Basic includes SSO. This is a separate add-on.",
+    ])
+    def test_anaphoric_follow_up_denial_blocks_binding(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set()
+
+    def test_cross_kind_inverse_choice_is_held_without_call(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Harbor", "kind": "product-strategy:product"},
+                {"name": "Quickstart", "kind": "product-strategy:feature"},
+            ],
+            "points": [{
+                "content": "Quickstart contains Harbor.",
+                "about_entities": ["Harbor", "Quickstart"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(_iid: str, prompt: str, _offered: Any) -> str:
+            calls.append(prompt)
+            return "Harbor"
+
+        out = dispatch_connections(
+            batch, source_turns=["Quickstart contains Harbor."], escalate=choose)
+        assert not calls and _edges(out) == set(), out["decisions"]
 
     @pytest.mark.parametrize("text", [
         "Basic ships without SSO.",

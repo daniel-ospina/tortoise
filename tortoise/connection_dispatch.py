@@ -1676,6 +1676,37 @@ _COOCCUR_PEER_GLUE: frozenset[str] = frozenset({
     "the", "a", "an", "both",
 })
 
+#: Affirmative feature verbs that may state a container-subject containment
+#: clause. Closed: an unlisted verb (denies/refuses/rejects/kills/costs ...)
+#: is never read as containment.
+_AFFIRMATIVE_FEATURE_VERBS: frozenset[str] = frozenset({
+    "ships", "ship", "offers", "offer", "provides", "provide",
+    "delivers", "deliver", "bundles", "bundle", "launches", "launch",
+    "releases", "release", "introduces", "introduce", "includes",
+    "include", "contains", "contain", "has", "have", "adds", "add",
+    "uses", "use", "powers", "power", "rotated",
+})
+
+#: Relation-state words that make a pronoun-only follow-up sentence a denial.
+_ANAPHORIC_DENIAL_STATE_WORDS: frozenset[str] = frozenset({
+    "include", "includes", "included", "exclude", "excludes", "excluded",
+    "optional", "unavailable", "available", "separate", "separately",
+    "add-on", "addon", "add-ons", "addons", "prerequisite",
+    "prerequisites", "missing", "absent", "contained", "contains",
+    "contain", "supported", "offered", "part",
+})
+
+
+def _is_anaphoric_denial(tokens: Sequence[str]) -> bool:
+    if not tokens or tokens[0] not in {
+            "it", "its", "this", "that", "they", "these", "those"}:
+        return False
+    if not any(t in _COOCCUR_CONTEST_WORDS or t in _COOCCUR_WEAK_CONTEST_WORDS
+               for t in tokens):
+        return False
+    return any(t in _ANAPHORIC_DENIAL_STATE_WORDS for t in tokens)
+
+
 def _has_contest_word(tokens: Sequence[str]) -> bool:
     """True when ``tokens`` carries a negation/exclusion/optionality cue.
 
@@ -1780,14 +1811,14 @@ def _anchor_boundary(text: str, start: int, end: int) -> bool:
     if start > 0:
         lf = _script_family(text[start - 1])
         ff = _script_family(text[start])
-        if lf == "mark" or ff == "mark":
+        if lf == "mark":
             return False
         if lf != "other" and lf == ff and lf not in _NO_DELIM_FAMILIES:
             return False
     if end < len(text):
         rf = _script_family(text[end])
         ef = _script_family(text[end - 1])
-        if rf == "mark" or ef == "mark":
+        if rf == "mark":
             return False
         if rf != "other" and rf == ef and rf not in _NO_DELIM_FAMILIES:
             return False
@@ -1940,10 +1971,12 @@ def _item_blocks_cooccurrence_containment(
     mentions_both = mentions_part and container_tokens <= item_tset
     if not (mentions_both or co_tagged or part_tagged or container_tagged):
         return False
+    prior_both = False
     for chunk, delim, sent_tokens, sent_tset in sentences:
         sent_has_part = part_tokens <= sent_tset
         sent_has_container = container_tokens <= sent_tset
         if not (sent_has_part or sent_has_container):
+<<<<<<< HEAD
             if (any(t in CONTAINMENT_ANAPHORA for t in sent_tokens)
                     and any(
                         t in _COOCCUR_CONTEST_WORDS
@@ -1951,7 +1984,13 @@ def _item_blocks_cooccurrence_containment(
                         or t in _COOCCUR_MENTION_WORDS
                         for t in sent_tokens)):
                 return True
+||||||| parent of 18c940d7e2 (fix(14910): close verb whitelist, cross-kind inverse choice, mark anchors)
+=======
+            if prior_both and _is_anaphoric_denial(sent_tokens):
+                return True
+>>>>>>> 18c940d7e2 (fix(14910): close verb whitelist, cross-kind inverse choice, mark anchors)
             continue
+        prior_both = prior_both or (sent_has_part and sent_has_container)
         if "?" in delim:
             return True
         sent_confirmed = (
@@ -2056,12 +2095,6 @@ def _cross_kind_pair_supported(
     if not container_tokens or not part_tokens:
         return False
     scoped = _contains_anchor(str(part_name or ""), str(cand_name or ""))
-    non_containment_verbs = frozenset({
-        "supports", "support", "depends", "depend", "addresses", "address",
-        "serves", "serve", "transacts", "participates", "participate",
-        "produces", "produce", "causes", "cause", "refutes", "refute",
-        "realises", "realizes", "owns", "owned", "manages", "managed",
-    })
     for idx in sorted(shared_items):
         item = item_texts.get(idx) or {}
         for field_name in ("content", "quote"):
@@ -2090,14 +2123,7 @@ def _cross_kind_pair_supported(
                     between = tokens[min(cpos) + 1:min(ppos)]
                     if any(t in _CONTAINMENT_INDIRECT_PREPS for t in between):
                         continue
-                    if any(t in non_containment_verbs for t in between):
-                        continue
-                    content_between = [
-                        t for t in between
-                        if t not in _STOPWORDS
-                        and t not in {"and", "or", "the", "a", "an"}
-                    ]
-                    if content_between:
+                    if any(t in _AFFIRMATIVE_FEATURE_VERBS for t in between):
                         return True
     return False
 
@@ -3063,20 +3089,30 @@ def _dispatch_part_of(
                 choice_candidates = [
                     c for c in candidates
                     if not (
-                        _kind_matches(c.get("container_kind"), c.get("part_kind"))
-                        and rev_cues.get(_fold(c.get("name"))) is not None
+                        rev_cues.get(_fold(c.get("name"))) is not None
                         and fwd_cues.get(_fold(c.get("name"))) is None
                         and not _inverse_contested(c)
                     )
                 ]
                 if not choice_candidates:
                     stats["held"] += 1
+                    removed_same_kind = any(
+                        c not in choice_candidates
+                        and _kind_matches(c.get("container_kind"),
+                                          c.get("part_kind"))
+                        for c in candidates)
+                    why = (
+                        "all same-kind candidates contradict stated "
+                        "containment direction — held"
+                        if removed_same_kind
+                        else "no document-context evidence: the document "
+                             "mentions this part beside its one declared "
+                             "container candidate but states no anchored "
+                             "containment")
                     out.append(Connection(
                         family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                         predicate="", band="held", rung="held",
-                        evidence=(
-                            "all same-kind candidates contradict stated "
-                            "containment direction — held"),
+                        evidence=why,
                         candidates=candidates[:MAX_CHOICE_CANDIDATES]))
                     continue
                 offered = [str(c["name"])
