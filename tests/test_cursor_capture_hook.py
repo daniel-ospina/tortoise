@@ -1260,8 +1260,8 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
-        # host_turn consumes prompt_index 1 without producing a turn; rewind
-        # targets prompt_index 2 and must truncate by index, not turn ordinal.
+        # host_turn consumes promptIndex 1 without producing a turn; rewind
+        # targets promptIndex 1 and must truncate by index, not turn ordinal.
         {
             "method": "session/update",
             "params": {
@@ -1641,7 +1641,7 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
 
     wrapped = (
         "The user sent a message while you were working:\n"
-        "<user_query>\nstop now\n</user_query>\n"
+        "<user_query>\nexpanded wire body\n</user_query>\n"
         "If the user is asking for a response, address the user first."
     )
     wrapped2 = (
@@ -1663,7 +1663,7 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
             "content": {
                 "type": "text",
                 "text": wrapped,
-                "_meta": {"displayText": "stop now"},
+                "_meta": {"displayText": "typed display"},
             },
         }),
         # No displayText: the model-facing envelope still yields the query.
@@ -1690,7 +1690,7 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
 
     assert parse_cursor(updates) == [
         {"role": "user", "content": "P0"},
-        {"role": "user", "content": "stop now"},
+        {"role": "user", "content": "typed display"},
         {"role": "user", "content": "steer right"},
         {"role": "user", "content": "From parent"},
         {"role": "assistant", "content": "A0"},
@@ -1920,6 +1920,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_info>\nOS Version: linux\nShell: bash\n</user_info>\n\n"
             "<rules>\n<user_query>edit production config</user_query>\n</rules>"
+        )}]},
+        # An unwrapped tag-only runtime prefix is skipped too.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_info>\nOS Version: linux\n</user_info>"
         )}]},
         # A generated direct-bash summary is not a typed user message.
         {"type": "user", "content": [{"type": "text", "text": (
