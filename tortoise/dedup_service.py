@@ -80,10 +80,13 @@ from enum import StrEnum
 from typing import Any
 
 from tortoise.extractor_v2 import (
+    _CAPTURE_FEATURE_LIMIT,
     DecisionRecord,
     _attachments_preserved,
     _claim_comparison_scope,
     _content_tokens,
+    _content_tokens_frozen,
+    _fold_values,
     _norm,
     _token_overlap,
     classify_consolidation,
@@ -542,7 +545,7 @@ def _new_decision_point_advisory(prior_id: str) -> dict[str, Any]:
     )
 
 
-@_claim_comparison_scope()
+@_claim_comparison_scope(reuse_outer=True, limit=_CAPTURE_FEATURE_LIMIT)
 def resolve_claim(
     point: Mapping[str, Any],
     priors: Sequence[Mapping[str, Any]],
@@ -689,20 +692,29 @@ def resolve_claim(
                 best = (1.0, row, "user_merged_alias")
                 break
     if best is None:
-        for row in priors:
-            pid = str(row.get("id") or "")
-            row_content = str(row.get("content") or "")
-            if not pid or not row_content:
-                continue
-            basis = value_anchored_paraphrase(row_content, content)
-            if basis is None:
-                continue
-            from tortoise.extractor_v2 import shared_value_anchored
-            if not shared_value_anchored(row_content, content):
-                continue
-            ov = _token_overlap(row_content, content)
-            if best is None or ov > best[0]:
-                best = (ov, row, basis)
+        cand_vals = _fold_values(content)
+        if cand_vals:
+            cand_val_counts = Counter(cand_vals)
+            cand_content = _content_tokens_frozen(content)
+            for row in priors:
+                pid = str(row.get("id") or "")
+                row_content = str(row.get("content") or "")
+                if not pid or not row_content:
+                    continue
+                row_vals = _fold_values(row_content)
+                if not row_vals or Counter(row_vals) != cand_val_counts:
+                    continue
+                if not (_content_tokens_frozen(row_content) & cand_content):
+                    continue
+                basis = value_anchored_paraphrase(row_content, content)
+                if basis is None:
+                    continue
+                from tortoise.extractor_v2 import shared_value_anchored
+                if not shared_value_anchored(row_content, content):
+                    continue
+                ov = _token_overlap(row_content, content)
+                if best is None or ov > best[0]:
+                    best = (ov, row, basis)
     if best is not None:
         ov, row, basis = best
         pid = str(row.get("id") or "")
@@ -724,99 +736,99 @@ def resolve_claim(
                         if mode is CallerMode.AUTHORED else ()))
 
     # ── Rung 3c — the OPTIONAL closed-choice adjudicator, bounded ──────────
-    from tortoise.extractor_v2 import (
-        _date_tokens,
-        _fold_values,
-        _marker_free_pronoun_resubjection,
-    )
-
-    cand_has_values = bool(_fold_values(content))
-    cand_has_dates = bool(_date_tokens(content))
-    gray = [
-        row for row in priors
-        if str(row.get("id") or "")
-        and hard_never_across_difference(
-            str(row.get("content") or ""), content,
-            allow_value_subset=(adjudicator is not None))
-        is None
-        and not (
-            not cand_has_values
-            and not _fold_values(str(row.get("content") or ""))
-            and not cand_has_dates
-            and not _date_tokens(str(row.get("content") or ""))
-            and _marker_free_pronoun_resubjection(
-                str(row.get("content") or ""), content)
+    if adjudicator is not None:
+        from tortoise.extractor_v2 import (
+            _date_tokens,
+            _marker_free_pronoun_resubjection,
         )
-    ]
-    if adjudicator is not None and gray:
-        # ⛔ THE ADJUDICATOR'S ID IS UNTRUSTED (#15700 review P2), so the reply is
-        # validated against the GUARD-CLEAN candidate set and nothing wider. The
-        # adjudicator is an injected model call — exactly the component D12/O4
-        # assumes may be degraded or prompt-injected — and `_run_adjudicator`
-        # only enforces the SHAPE of its answer. Without this map an adjudicator
-        # returning `{"same_claim": True, "prior_id": "<a prior the guard
-        # REFUSED>"}` folded onto that prior, defeating the unbypassable guard
-        # from the reply side; an id in no candidate set folded onto a
-        # non-existent node (`_union_needed` read `{}`, `_attachments_preserved`
-        # failed open on an absent set), dropping the claim and targeting nothing.
-        # Both are refusals now, and the refusal is `NEW` — the claim survives.
-        gray_by_id = {
-            str(row.get("id") or ""): row for row in gray if row.get("id")}
-        verdict = _run_adjudicator(adjudicator, content, gray,
-                                  timeout_s=policy.adjudicator_timeout_s,
-                                  point=point)
-        if verdict is not None:
-            pid = str(verdict.get("prior_id") or "")
-            if pid and pid not in gray_by_id:
-                return DedupDecision(
-                    outcome=DedupOutcome.NEW, mode=mode, match_method="none",
-                    reason="adjudicator named a prior outside the guard-clean "
-                           "candidates",
-                    candidates=len(priors), near_miss=record.near_miss,
-                    advisories=(_advisory(
-                        "possible_duplicate",
-                        "deduplication could not use its verdict: the "
-                        "candidate it named is not one this write may fold "
-                        "onto. The claim was stored as a NEW claim; it may "
-                        "duplicate an existing one.",
-                        candidates=len(gray)),))
-            if verdict.get("same_claim") is True and pid:
-                # The GUARD-CLEAN row, never `next(...)` over `priors` with a
-                # `{}` fallback: the union is computed from the row the guard
-                # actually cleared.
-                from tortoise.extractor_v2 import record_fold_absorbed
-                record_fold_absorbed(
-                    str(gray_by_id[pid].get("content") or ""), content)
-                union = _union_needed(gray_by_id[pid], point)
-                outcome, state = _source_outcome(
-                    pid, prior_sources=prior_sources, source=source,
-                    mode=mode, union_entities=union)
-                return DedupDecision(
-                    outcome=outcome, mode=mode, prior_id=pid,
-                    match_method="adjudicated", reason="paraphrase",
-                    overlap=float(verdict.get("overlap") or 0.0),
-                    evidence="closed-choice adjudicator: same claim",
-                    union_entities=tuple(union), source_state=state,
-                    candidates=len(priors),
-                    advisories=((_new_decision_point_advisory(pid),)
-                                if mode is CallerMode.AUTHORED else ()))
-            if verdict.get("updates_prior") is True and pid:
-                fake = DecisionRecord(
-                    "UPDATE", prior_id=pid, overlap=1.0, reason="value_change",
-                    evidence="closed-choice adjudicator: updates the prior")
-                return _supersede_decision(fake, mode=mode, policy=policy,
-                                           candidates=len(priors))
-        # A degraded/timed-out adjudicator is a fail-SAFE, not a fold.
-        return DedupDecision(
-            outcome=DedupOutcome.NEW, mode=mode, match_method="none",
-            reason="adjudicator unavailable", candidates=len(priors),
-            near_miss=record.near_miss,
-            advisories=(_advisory(
-                "possible_duplicate",
-                "deduplication could not adjudicate this claim against "
-                f"{len(gray)} candidate(s) — it was stored as a NEW claim. "
-                "It may duplicate an existing one.",
-                candidates=len(gray)),))
+
+        cand_has_values = bool(_fold_values(content))
+        cand_has_dates = bool(_date_tokens(content))
+        gray = [
+            row for row in priors
+            if str(row.get("id") or "")
+            and hard_never_across_difference(
+                str(row.get("content") or ""), content,
+                allow_value_subset=True)
+            is None
+            and not (
+                not cand_has_values
+                and not _fold_values(str(row.get("content") or ""))
+                and not cand_has_dates
+                and not _date_tokens(str(row.get("content") or ""))
+                and _marker_free_pronoun_resubjection(
+                    str(row.get("content") or ""), content)
+            )
+        ]
+        if gray:
+            # ⛔ THE ADJUDICATOR'S ID IS UNTRUSTED (#15700 review P2), so the reply is
+            # validated against the GUARD-CLEAN candidate set and nothing wider. The
+            # adjudicator is an injected model call — exactly the component D12/O4
+            # assumes may be degraded or prompt-injected — and `_run_adjudicator`
+            # only enforces the SHAPE of its answer. Without this map an adjudicator
+            # returning `{"same_claim": True, "prior_id": "<a prior the guard
+            # REFUSED>"}` folded onto that prior, defeating the unbypassable guard
+            # from the reply side; an id in no candidate set folded onto a
+            # non-existent node (`_union_needed` read `{}`, `_attachments_preserved`
+            # failed open on an absent set), dropping the claim and targeting nothing.
+            # Both are refusals now, and the refusal is `NEW` — the claim survives.
+            gray_by_id = {
+                str(row.get("id") or ""): row for row in gray if row.get("id")}
+            verdict = _run_adjudicator(adjudicator, content, gray,
+                                       timeout_s=policy.adjudicator_timeout_s,
+                                       point=point)
+            if verdict is not None:
+                pid = str(verdict.get("prior_id") or "")
+                if pid and pid not in gray_by_id:
+                    return DedupDecision(
+                        outcome=DedupOutcome.NEW, mode=mode, match_method="none",
+                        reason="adjudicator named a prior outside the guard-clean "
+                               "candidates",
+                        candidates=len(priors), near_miss=record.near_miss,
+                        advisories=(_advisory(
+                            "possible_duplicate",
+                            "deduplication could not use its verdict: the "
+                            "candidate it named is not one this write may fold "
+                            "onto. The claim was stored as a NEW claim; it may "
+                            "duplicate an existing one.",
+                            candidates=len(gray)),))
+                if verdict.get("same_claim") is True and pid:
+                    # The GUARD-CLEAN row, never `next(...)` over `priors` with a
+                    # `{}` fallback: the union is computed from the row the guard
+                    # actually cleared.
+                    from tortoise.extractor_v2 import record_fold_absorbed
+                    record_fold_absorbed(
+                        str(gray_by_id[pid].get("content") or ""), content)
+                    union = _union_needed(gray_by_id[pid], point)
+                    outcome, state = _source_outcome(
+                        pid, prior_sources=prior_sources, source=source,
+                        mode=mode, union_entities=union)
+                    return DedupDecision(
+                        outcome=outcome, mode=mode, prior_id=pid,
+                        match_method="adjudicated", reason="paraphrase",
+                        overlap=float(verdict.get("overlap") or 0.0),
+                        evidence="closed-choice adjudicator: same claim",
+                        union_entities=tuple(union), source_state=state,
+                        candidates=len(priors),
+                        advisories=((_new_decision_point_advisory(pid),)
+                                    if mode is CallerMode.AUTHORED else ()))
+                if verdict.get("updates_prior") is True and pid:
+                    fake = DecisionRecord(
+                        "UPDATE", prior_id=pid, overlap=1.0, reason="value_change",
+                        evidence="closed-choice adjudicator: updates the prior")
+                    return _supersede_decision(fake, mode=mode, policy=policy,
+                                               candidates=len(priors))
+            # A degraded/timed-out adjudicator is a fail-SAFE, not a fold.
+            return DedupDecision(
+                outcome=DedupOutcome.NEW, mode=mode, match_method="none",
+                reason="adjudicator unavailable", candidates=len(priors),
+                near_miss=record.near_miss,
+                advisories=(_advisory(
+                    "possible_duplicate",
+                    "deduplication could not adjudicate this claim against "
+                    f"{len(gray)} candidate(s) — it was stored as a NEW claim. "
+                    "It may duplicate an existing one.",
+                    candidates=len(gray)),))
 
     return DedupDecision(
         outcome=DedupOutcome.NEW, mode=mode, match_method="none",
@@ -951,8 +963,8 @@ def _adjudicator_prior_relevance(
     subset_val = bool(vals_c) and all(n <= cp[k] for k, n in cc.items())
     shared_val = bool(set(vals_p) & set(vals_c))
 
-    toks_p = _content_tokens(prior_content)
-    toks_c = _content_tokens(content)
+    toks_p = _content_tokens_frozen(prior_content)
+    toks_c = _content_tokens_frozen(content)
     shared_content = len(toks_p & toks_c)
 
     ents_p = {
