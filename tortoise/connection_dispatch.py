@@ -1981,50 +1981,60 @@ def _is_bare_retraction_or_anaphor(
             )
         ):
             return True
-    if not has_comma and body:
-        has_anaph = any(t in CONTAINMENT_ANAPHORA for t in body)
+    if not has_comma and body and len(body) <= 6:
+        cond_generic_subjs = frozenset({
+            "users", "user", "customers", "customer", "teams", "team",
+            "admins", "admin", "accounts", "account", "orgs", "org",
+            "clients", "client", "members", "member", "plans", "plan",
+            "tiers", "tier",
+        })
+        cond_pronouns = CONTAINMENT_ANAPHORA | frozenset({
+            "it's", "that's", "they're", "they", "you", "we", "i",
+            "not", "never", "still", "already",
+        })
+        cond_pred_words = bare_pred | frozenset({
+            "upgrade", "upgraded", "upgrades", "pay", "paid", "paying",
+            "purchase", "purchased", "buy", "bought", "extra", "addon",
+            "add-on", "subscribe", "subscribed", "enable", "enabled",
+            "activate", "activated", "opt", "opted", "license", "licensed",
+            "request", "requested", "configure", "configured", "approve",
+            "approved", "install", "installed", "enterprise", "pro",
+            "plan", "tier", "trial",
+        })
         if (
             body[0] in {"only", "not"}
             and len(body) > 1
             and body[1] in {"if", "unless", "when", "provided", "assuming"}
-            and len(body) <= (5 if has_anaph else 4)
+            and len(body) <= 6
         ):
             return True
-        cond_3_starts = (
-            CONTAINMENT_ANAPHORA
-            | frozenset({
-                "it's", "that's", "they're", "they", "you", "we",
-                "not", "never", "still", "already",
-                "users", "user", "customers", "customer", "teams", "team",
-                "admins", "admin", "accounts", "account", "orgs", "org",
-                "clients", "client", "members", "member", "plans", "plan",
-                "tiers", "tier",
-            })
-        )
-        cond_4_qual = bare_anaphor_preds | bare_pred | frozenset({
-            "pay", "paid", "extra", "upgrade", "upgraded", "purchase",
-            "purchased", "separately", "add", "added", "enable", "enabled",
-            "renew", "renewed", "subscribe", "subscribed", "opt", "in",
-            "for", "more", "pro", "enterprise", "plan", "tier", "addon",
-            "add-on", "it", "that", "to", "an", "a", "the",
-        })
         if body[0] in {"if", "unless", "provided", "assuming"} and len(body) >= 2:
-            if len(body) == 2:
+            rest = body[1:]
+            if len(rest) == 1:
                 return True
-            if len(body) == 3 and (
-                body[1] in cond_3_starts
-                or body[1].endswith("ed")
-                or (body[1] in {"this", "that"} and body[2] in bare_subj_next)
+            if rest[0] == "otherwise" and len(body) <= 5:
+                return True
+            if (
+                rest[0] in cond_pronouns
+                and len(body) <= 4
+                and all(t in cond_pred_words for t in rest[1:])
             ):
                 return True
-            if len(body) == 4 and (
-                has_anaph
-                or (
-                    body[1] in {"you", "we", "they"}
-                    and all(t in cond_4_qual for t in body[2:])
+            if (
+                rest[0] in cond_generic_subjs
+                and len(body) <= 4
+                and all(t in cond_pred_words for t in rest[1:])
+            ):
+                return True
+            if (
+                rest[0].endswith(("ed", "en"))
+                and rest[0] not in {"need", "speed", "feed", "seed", "weed", "deed"}
+            ):
+                return all(
+                    t in (_PART_OBJECT_TAIL_ALLOWED | _NOT_DENIAL_TAILS)
+                    for t in rest[1:]
                 )
-            ):
-                return True
+            return False
     if content and content <= (
         _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS
         | frozenset({"really", "anymore", "longer"})
@@ -4516,6 +4526,15 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     # "unable to include", "refuses to include", "lacks".
     "fail", "fails", "failed", "failing", "unable", "refuse", "refuses",
     "refused", "refusing", "lack", "lacks", "lacked", "lacking",
+    # Prohibition / rejection verbs, including base forms that have no -s/-ed
+    # shape a verb detector would catch (coordinated-subject denials).
+    "prohibit", "prohibits", "prohibited", "prohibiting",
+    "forbid", "forbids", "forbidden", "forbidding",
+    "reject", "rejects", "rejected", "rejecting",
+    "ban", "bans", "banned", "banning",
+    "prevent", "prevents", "prevented", "preventing",
+    "disallow", "disallows", "disallowed", "disallowing",
+    "restrict", "restricts", "restricted", "restricting",
     # Modal / reportative hedges: a hedged clause asserts no containment fact.
     "can", "likely", "unlikely", "probably", "possibly", "perhaps", "should",
     "shall", "ought", "must", "seem", "seems", "seemed", "appear", "appears",
@@ -4654,7 +4673,7 @@ _PART_PREDICATIVE_ADJS: frozenset[str] = frozenset({
 
 
 def _has_punct_between(clause: str, k: int) -> bool:
-    """True when a comma or semicolon separates token ``k - 1`` and token ``k``."""
+    """True when clause punctuation separates token ``k - 1`` and token ``k``."""
     if not clause or k <= 0:
         return False
     norm = str(clause).casefold().translate(_APOSTROPHES)

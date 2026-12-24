@@ -5531,6 +5531,28 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }, source_turns=[intro, later])
         assert _edges(out) == set(), (later, out["decisions"])
 
+    @pytest.mark.parametrize("later", [
+        "Both Basic and Pro prohibit bundled SSO.",
+        "Both Basic and Pro reject offered SSO.",
+        "Both Basic and Pro forbid added SSO.",
+    ])
+    def test_coordinated_subject_denials_block_fast_path(self, later: str) -> None:
+        intro = "Basic includes SSO."
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": later, "quote": later,
+                 "about_entities": ["Basic", "Pro", "SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[intro, later])
+        assert _edges(out) == set(), (later, out["decisions"])
+
     def test_reuse_rejects_that_indirect_object(self) -> None:
         text = "Both Basic and Pro ship the feature that SSO uses."
         out = dispatch_connections({
@@ -5592,6 +5614,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
 
     @pytest.mark.parametrize("later", [
         "If you pay extra.",
+        "If possible.",
+        "If available.",
+        "If applicable.",
+        "Unless otherwise noted.",
         "Not unless you upgrade.",
         "It is only included if upgraded.",
         "That was a lie.",
@@ -5624,6 +5650,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
 
     @pytest.mark.parametrize("unrelated", [
         "If payroll fails.",
+        "If upgraded contact Jane.",
+        "If you upgrade contact Jane.",
+        "If speed matters.",
+        "If need be.",
         "Is this invoice included in the payroll run for PIN 1234?",
     ])
     def test_unrelated_if_clause_and_demonstrative_np_question_do_not_leak(
