@@ -5134,6 +5134,9 @@ def _upsert_statement(
     })
 
     def assignment(column: str) -> str:
+        if node.table == "session" and column == "actor_user_id":
+            # A later commit can update a session without changing who created it.
+            return "actor_user_id = COALESCE(session.actor_user_id, EXCLUDED.actor_user_id)"
         if column == "created_at" and node.table in ("object", "subject", "session"):
             # First creation time is first-wins on the live fold
             # (`coalesce(existing, incoming)`); adopt only when a legacy/stub row lacks it.
@@ -10079,6 +10082,16 @@ def _declared_mutations(
         return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns, source_position)
     if isinstance(effect, RelationUpsert):
         if record_type == "EntityLinked":
+            if (record.get("edge_type") or record.get("type_of_edge")) == "CONTAINS":
+                # No fallback labels or endpoint aliases for session membership.
+                if (record.get("edge_type") != "CONTAINS" or "point" in record
+                        or record.get("source_label") != "Session" or record.get("target_label") != "Point"
+                        or record.get("op") not in (None, "link")
+                        or not _writable_endpoint_id(record.get("source_id"))
+                        or not _writable_endpoint_id(record.get("target_id"))):
+                    return []
+                record = {k: record[k] for k in (
+                    "source_label", "source_id", "target_label", "target_id", "edge_type")}
             op = record.get("op")
             if op == "unlink":
                 # #16552 review P2: the retraction half of EntityLinked — DELETE

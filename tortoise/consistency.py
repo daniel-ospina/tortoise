@@ -5920,7 +5920,8 @@ def recover_from_log(events_dir: str, projection) -> dict:
                     "recovery (#7719)")
         deferred_corrects: list[tuple[int, str, str]] = []
         for seq, ev in enumerate(events):
-            if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
+            if (isinstance(ev, dict) and ev.get("type") == "EntityLinked"
+                    and ev.get("edge_type") != "CONTAINS"):
                 entity_link_events.append((seq, ev))
                 continue
             if (isinstance(ev, dict) and ev.get("type") in (

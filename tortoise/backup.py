@@ -783,7 +783,8 @@ def restore(backup_dir: str, db_path: str,
                 # the restore loudly instead of returning `{"status": "ok"}`.
                 with collect_non_folded() as _nf_entries:
                     for seq, ev in enumerate(records):
-                        if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
+                        if (isinstance(ev, dict) and ev.get("type") == "EntityLinked"
+                                and ev.get("edge_type") != "CONTAINS"):
                             deferred_links.append((seq, ev))
                             continue
                         # Keyed on the PLAN, not the raw envelope type — the plan

@@ -28888,6 +28888,8 @@ class TortoiseSDK:
         and no-key SKIPS EXTRACTION (the caller short-circuits with
         extraction_mode "no-provider" before reaching here, #3892).
         """
+        from .session_link import link_session_point
+
         extractor = _build_session_llm_extractor()
         if extractor is None:
             raise ValueError(
@@ -29155,11 +29157,7 @@ class TortoiseSDK:
                 if dedup == DEDUP_NEW:
                     canonical_by_hash[_content_hash(content)] = pid
                     canonical_contents.append((pid, content))
-                    proj.g.query(
-                        "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-                        "MERGE (s)-[:CONTAINS]->(p)",
-                        params={"sid": session_id, "pid": pid},
-                    )
+                    link_session_point(proj, session_id, pid, sdk=self, new_point=p)
                 # #3778: report what the NODE holds — never the folded
                 # statement dict's payload. This lane's write is the shared
                 # EventAPI → projection path (``proj.g``, the projection handed
@@ -29364,6 +29362,8 @@ class TortoiseSDK:
         edge is written, and the session Rung-0 document fingerprint is disabled
         (document idempotency is URL+contentHash in ``_ingest_document_text``).
         """
+        from .session_link import link_session_point
+
         is_document = (extract_mode == "document")
         if is_document:
             document_source = (source_url or "").strip() or None
@@ -29518,37 +29518,40 @@ class TortoiseSDK:
         else:
             _fp_sources_ok = False
         if _fp_sources_ok and _fingerprint_hit and _fingerprint_hit.get("points"):
+            # Attach provenance only for the claims this session accepted.
+            _fp_errors = []
+            _matched = []
+            for pid in _fp_point_ids:
+                try:
+                    if link_session_point(self._get_proj(), session_id, pid, sdk=self):
+                        _matched.append(pid)
+                    else:
+                        _fp_errors.append(f"fingerprint membership missing for {pid}")
+                except Exception as exc:
+                    _fp_errors.append(f"fingerprint membership failed for {pid}: {exc}")
             _folded = apply_document_fingerprint_hit(
-                _fingerprint_hit,
+                {**_fingerprint_hit, "point_ids": _matched},
                 new_source_key=source_key,
                 link_source=lambda pid, src: self._fold_source_evidence(
                     pid,
                     sorted(_fp_present_sources.get(str(pid), ())),
                     [src]),
-                # `_query` is the vendor's own write verb (both the projection
-                # handle and `cypher_guard`'s handles implement it with the same
-                # refusals `query` has), so this is the same statement on the
-                # same door without a new untyped `.query(` receiver in the
-                # surface ratchet (`tools/sdk_privatise.py --check`).
-                contains=lambda pid: self._get_proj().g._query(
-                    "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-                    "MERGE (s)-[:CONTAINS]->(p)",
-                    params={"sid": session_id, "pid": pid}),
             )
+            _matched_ids = set(_matched)
             _rows = [{
                 "id": row["id"], "kind": "statement",
                 "text": str(row.get("content") or "")[:200],
                 "dedup": DEDUP_CONTENT_HASH_HIT,
                 "extraction": "fingerprint_hit",
-            } for row in _fingerprint_hit["points"]]
+            } for row in _fingerprint_hit["points"] if row["id"] in _matched_ids]
             return _rows, {
                 "provider": "fingerprint", "route": "fingerprint",
-                "failover_used": False, "errors": [],
+                "failover_used": False, "errors": _fp_errors,
                 "warnings": [
                     "document fingerprint hit: identical bytes were already "
                     f"extracted ({len(_rows)} claim(s)), so no LLM extraction "
-                    "ran; the new source was attached to the surviving claims"],
-                "mode": "fingerprint",
+                    f"ran. Sources attached: {len(_folded['sources_attached'])}"],
+                "mode": "error" if _fp_errors else "fingerprint",
                 "stats": {},
                 "sources_attached": len(_folded.get("sources_attached") or ()),
                 "admission": {}, "connection_dispatch": {},
@@ -30389,10 +30392,7 @@ class TortoiseSDK:
                                     "MERGE (p)-[:aboutObject]->(o)",
                                     params={"pid": pid, **_space_params})
                 if not is_document:
-                    proj.g.query(
-                        "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-                        "MERGE (s)-[:CONTAINS]->(p)",
-                        params={"sid": session_id, "pid": pid})
+                    link_session_point(proj, session_id, pid, sdk=self)
                 # #1370: write-time, confidence-gated, fail-closed subject
                 # binding. Only on a genuine create — a dedup hit resolved to
                 # a canonical whose binding was set when IT was created
@@ -30600,10 +30600,11 @@ class TortoiseSDK:
                     continue
                 content_txt, _event_id = row
                 if not is_document:
-                    proj.g.query(
-                        "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-                        "MERGE (s)-[:CONTAINS]->(p)",
-                        params={"sid": session_id, "pid": nid})
+                    try:
+                        link_session_point(proj, session_id, nid, sdk=self)
+                    except Exception as exc:
+                        errors.append(f"NOOP membership failed for {nid}: {exc}")
+                        continue
                 # #14910 stage 2 / #15700 Rung 3 — the SOURCE axis through the
                 # one service. `identity_outcome` no longer derives it here; it
                 # DELEGATES to `dedup_service._source_outcome`, so this seam, the
@@ -30764,6 +30765,9 @@ class TortoiseSDK:
                         "the gated aboutSubject edge): " +
                         ", ".join(_m_res["skipped_subject"][:5]))
                 _mid = str(_m.get("point_id") or "")
+                if not is_document and not _m_res.get("contained"):
+                    errors.append(f"merge membership failed for {_mid}")
+                    continue
                 _mrow = canonical_rows.get(_mid) if _mid else None
                 if _mrow is not None:
                     _m_content_txt, _m_event_id = _mrow
@@ -54349,14 +54353,23 @@ class TortoiseSDK:
         if not versions:
             return None
         candidates = {}
-        if sid is not None:
-            if (not isinstance(sid, str) or not sid.strip() or is_demo_session_id(sid)
-                    or origin != f"session:{sid}"):
-                return None
-            candidates[origin] = sid
         recorded: defaultdict[str, list[str]] = defaultdict(list)
         for ref, digest in versions:
             recorded[ref].append(digest)
+        stamp = origin
+        if sid is not None:
+            if not isinstance(sid, str) or not sid.strip() or is_demo_session_id(sid):
+                return None
+            stamp = f"session:{sid}"
+            if origin == stamp:
+                candidates[origin] = sid
+            # Removing the creator's evidence promotes a surviving link, but
+            # never changes who created the point. Reject a mere primary swap.
+            elif (not isinstance(origin, str) or not origin.startswith("session:")
+                  or origin not in folded or origin not in recorded
+                  or stamp in folded or stamp in recorded or any(link["url"] == stamp for link in links)):
+                return None
+        promoted = stamp != origin
         detached = historical and not links
         refs = _point_source_refs(origin)
         if refs and all(isinstance(ref, str) and ref in folded for ref in refs):
@@ -54370,8 +54383,10 @@ class TortoiseSDK:
             # the versions it read. Only those can stand in for a lost edge.
             if detached:
                 anchored_refs |= set(recorded)
-            for ref in anchored_refs.intersection(folded).difference(refs):
-                if not ref.startswith("session:") or (sid is None and ref not in recorded):
+            for ref in anchored_refs.intersection(folded):
+                if not promoted and ref in refs:
+                    continue
+                if not ref.startswith("session:") or ((sid is None or promoted) and ref not in recorded):
                     continue
                 other = ref.removeprefix("session:")
                 if other.strip() and not is_demo_session_id(other):
@@ -54400,19 +54415,19 @@ class TortoiseSDK:
             "RETURN 'source' AS kind, src.url AS key, [labels(p), labels(src), "
             "src.sessionId, src.eventId, src.sourceKind, "
             "p.extractedFrom = $primary AND p.sourceVersionTransit = $versions "
-            "AND (p.provenanceSource IS NULL OR p.provenanceSource = $primary) "
+            "AND (p.provenanceSource IS NULL OR p.provenanceSource = $stamp) "
             # A later attachment to an authored point does not stamp the
             # point as a new capture. Never reinterpret a damaged stamp.
             "AND CASE WHEN $owner IS NULL THEN p.source_session IS NULL AND p.eventId IS NULL "
             "AND (p.session_id IS NULL OR p.session_id = $supplier) AND src.url IN p.extractedFromAll "
             "ELSE p.source_session = $owner AND p.eventId = $owner_event "
-            "AND (p.session_id = $owner OR (p.session_id IS NULL AND p.provenanceSource = $primary)) END "
+            "AND (p.session_id = $owner OR (p.session_id IS NULL AND p.provenanceSource = $stamp)) END "
             "AND (capture IS NULL OR capture.eventId = src.eventId), "
             # Transfer moves the edge without its version. The original
             # retains its own stamp and version, even without CONTAINS.
             "CASE WHEN link IS NULL THEN p.outdated = true AND "
             "(src.url = $primary OR ($detached AND src.url IN p.extractedFromAll)) "
-            "ELSE src.url = $primary OR src.url IN p.extractedFromAll END, "
+            "ELSE src.url = $stamp OR src.url IN p.extractedFromAll END, "
             "link IS NULL, link.sourceVersion, "
             "src.contentHash, src.rawState, src.rawStateAt, p.createdAt, "
             "src.updatedAt, src.capturedAt] AS evidence",
@@ -54430,11 +54445,11 @@ class TortoiseSDK:
             "UNWIND [e.session_id, e.sessionId] AS name WITH name WHERE name IN $sids "
             "RETURN DISTINCT 'shadow' AS kind, 'session:' + name AS key, null AS evidence",
         ]
-        if sid is None or len(candidates) > 1:
+        if sid is None or promoted or len(candidates) > 1:
             # #15700: an independently attached capture also lists this
             # exact statement. Membership alone cannot establish a version.
             queries.append(
-                "MATCH (p:Point {id:$pid})<-[:CONTAINS]-(c:Session) WHERE c.id IN $sids "
+                "MATCH (p:Point {id:$pid})<-[:CONTAINS]-(c:Session) WHERE c.id IN $sids OR c.id = $owner "
                 "RETURN DISTINCT 'member' AS kind, c.id AS key, true AS evidence")
         if sid is not None and len(candidates) > 1:
             # A transferred source does not establish which point was revised.
@@ -54452,7 +54467,8 @@ class TortoiseSDK:
                 f"MATCH (n:{label}) WHERE n.{prop} IN $refs{exclude_self} "
                 f"RETURN DISTINCT 'shadow' AS kind, n.{prop} AS key, null AS evidence")
         rows = proj.g.ro_query(" UNION ALL ".join(queries), params={
-            "pid": point_id, "primary": origin, "owner": sid, "owner_event": events.get(sid),
+            "pid": point_id, "primary": origin, "stamp": stamp, "owner": sid,
+            "owner_event": _session_capture_event_id(sid) if promoted else events.get(sid),
             "supplier": (origin.removeprefix("session:")
                          if isinstance(origin, str) and origin.startswith("session:") else None),
             "versions": versions, "refs": list(candidates), "sids": list(events),
@@ -54461,6 +54477,8 @@ class TortoiseSDK:
         matches: defaultdict[tuple[str, str], list] = defaultdict(list)
         for kind, key, evidence in rows:
             matches[kind, key].append(evidence)
+        if promoted and matches["member", sid]:
+            return None
         confirmed: dict[str, str] = {}
         repeats: dict[str, str] = {}
         available = {}
@@ -54493,20 +54511,22 @@ class TortoiseSDK:
                 continue
             current = version == digest
             entry = {"url": ref, "contentHash": digest, "rawState": state, "rawStateAt": at}
-            if ref == origin and current:
+            if ref == stamp and current:
                 if prefer_origin or len(candidates) == 1:
                     return entry
                 available[ref] = entry
             versioned_member = ref in recorded and bool(matches["member", name])
+            if promoted and (missing or not versioned_member):
+                continue
             if (sid is None and not versioned_member) or captured != captures[0][3]:
                 continue
             _, ok, started, diagnostic = sessions[0]
             observed = self._capture_read_time(
-                created, started, version_at, captured, primary=ref == origin,
+                created, started, version_at, captured, primary=ref == stamp,
                 current=current, versioned_member=versioned_member)
             if observed is None:
                 continue
-            if ref == origin:
+            if ref == stamp:
                 # A failed review can follow a saved ADD or UPDATE. Only the
                 # stamped owner's first capture can attest that read.
                 direct = ok is True or (
@@ -54529,7 +54549,7 @@ class TortoiseSDK:
             # both membership and a pair for the wrong statement. Require
             # an earlier, independent read of this version on this point.
             if not direct:
-                if not (current and versioned_member and diagnostic is None):
+                if promoted or not (current and versioned_member and diagnostic is None):
                     continue
                 repeats[ref] = observed
             elif ref in recorded:

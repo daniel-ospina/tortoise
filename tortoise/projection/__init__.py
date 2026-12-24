@@ -15384,6 +15384,8 @@ class FalkorProjection(
                 _wrote[0] = True
             return _replayed
         elif t == "EntityLinked":
+            if ev.get("edge_type") == "CONTAINS":
+                return self._fold_session_membership(raw) or _skip()
             # #3664: the capture entity-attachment replay consumer — an
             # idempotent about* edge MERGE keyed on the flat logical ids
             # (Session/Point -> Object). JSONL-only record (no GraphEvent).
@@ -16132,7 +16134,8 @@ class FalkorProjection(
         try:
             for seq, ev in enumerate(events):
                 self._replay_seq = seq
-                if isinstance(ev, dict) and ev.get("type") == "EntityLinked":
+                if (isinstance(ev, dict) and ev.get("type") == "EntityLinked"
+                        and ev.get("edge_type") != "CONTAINS"):
                     entity_link_events.append((seq, ev))
                     continue
                 if isinstance(ev, dict) and ev.get("type") in (
@@ -19530,6 +19533,17 @@ class FalkorProjection(
             elif t == "DocumentCreated":
                 self._upsert_document(ev)
             elif t == "EntityLinked":
+                if ev.get("edge_type") == "CONTAINS":
+                    # The capture matched both endpoints at this position.
+                    # Deferring would attach to a later reuse of the same id.
+                    # Pass 1a hoists Point creation, including same-id replacements.
+                    pid = ev.get("target_id")
+                    if isinstance(pid, str) and not _hard_delete_suppresses(
+                            hard_delete_seqs, pid, "Point", seq):
+                        creates, deletes = epistemic_existence.get(("Point", pid), ((), ()))
+                        if _existence_state(creates, deletes, seq) != _EXISTENCE_FUTURE:
+                            self._fold_session_membership(events[seq])
+                    continue
                 # #3664: defer to the trailing sweep (see declaration), with
                 # the journal seq the hard-delete staleness rule needs.
                 entity_link_events.append((seq, ev))
@@ -21054,6 +21068,10 @@ class FalkorProjection(
                     # unsequenced (None → always re-point), silently
                     # disabling the guard for that class (review P2-1).
                     operator_created_seq.setdefault(p["id"], seq)
+                # A reused Point ID must not inherit the old turn's session.
+                if raw_contains_session is not None and _hard_delete_suppresses(
+                        hard_delete_seqs, p["id"], "Point", seq):
+                    raw_contains_session = None
                 # #9210: pass 2 is the OTHER write a synthetic event drives
                 # (the operator's IMPL/NAND edges and the provenance wiring are
                 # re-derived from the captured payload), so it declares the

@@ -34739,6 +34739,7 @@ def _execute_commit_writes(
     partial until the write completes).
     """
     from tortoise.ids import content_hash
+    from tortoise.sdk import _current_actor_user_id
 
     proj = sdk._get_proj()
     now = datetime.now(UTC).isoformat()
@@ -34838,6 +34839,16 @@ def _execute_commit_writes(
     drafts = sum(1 for pr in reconcile.points
                  if pr.action in ("new", "supersede")
                  and pr.point.status == "draft")
+    # A standalone commit may be the first writer of this session. Record
+    # the endpoint before any membership, independently of the narrative.
+    if sdk._emit_event("SessionRecorded", id=session_id, created_at=now,
+                       is_episodic=True) is False:
+        raise RuntimeError("commit session was not recorded")
+    actor = _current_actor_user_id.get()
+    if actor is not None:
+        # The journal stamps the authenticated actor on the envelope.
+        proj._fold_session_recorded({"id": session_id, "created_at": now, "actor_user_id": actor})
+
     proj.g.query(
         "OPTIONAL MATCH (r:CommitRecord {client_commit_id:$cid}) "
         "WITH collect(r) AS recs "
@@ -35554,11 +35565,9 @@ def _execute_commit_writes(
         # ``test_supersede_operator_ref_follows_the_successor``.
         if isinstance(_rid, str) and _rid:
             point_resolved_ids[pr.point.id] = resolved_pid
-        proj.g.query(
-            "MATCH (s:Session {id:$sid}), (p:Point {id:$pid}) "
-            "MERGE (s)-[:CONTAINS]->(p)",
-            params={"sid": session_id, "pid": resolved_pid},
-        )
+        from .session_link import link_session_point
+
+        link_session_point(proj, session_id, resolved_pid, sdk=sdk)
 
     # ── 6. Entities — routed by KIND (#1370/#4934): declared §5 Subject kinds
     # become :Subject (with subjectKind) so the Subject layer is reachable and
@@ -38756,6 +38765,47 @@ def _reconcile_capture_receipts(proj, org_id: str) -> list[str]:
     return cleaned
 
 
+def _remove_session_evidence(sdk, proj, session_id: str, url: str) -> None:
+    """A later merge adopts property-only refs, so detaching the Source alone is insufficient."""
+    from tortoise.projection.entities import _valid_transit_pairs
+
+    # Only shared Points remain in this Session after the exclusive deletes.
+    rows = proj.g.query(
+        "MATCH (:Session {id:$sid})-[:CONTAINS]->(p:Point) "
+        "OPTIONAL MATCH (p)-[:extractedFrom]->(src:Source) WHERE src.url <> $url "
+        "RETURN p.id, p.extractedFrom, p.extractedFromAll, p.sourceVersionTransit, collect(src.url)",
+        params={"sid": session_id, "url": url},
+    ).result_set
+    for pid, primary, refs, versions, sources in rows:
+        state = {}
+        if isinstance(refs, list) and url in refs:
+            state["extractedFromAll"] = [ref for ref in refs if ref != url] or None
+        # Preserve the scalar/array shape. Only an actual evidence edge
+        # can supply a replacement primary, never membership alone.
+        replacement = min((ref for ref in sources if ref), default=None)
+        if primary == url:
+            state["extractedFrom"] = replacement
+        elif isinstance(primary, list) and url in primary:
+            kept = [ref for ref in primary if ref != url]
+            state["extractedFrom"] = kept or ([replacement] if replacement else None)
+        # Table restores can encode nested pairs as JSON. A subsequent
+        # evidence fold reads the surviving versions from the native list.
+        if isinstance(versions, str):
+            try:
+                versions = _json.loads(versions)
+            except ValueError:
+                versions = None
+        pairs = _valid_transit_pairs(versions)
+        if pairs and (state or any(ref == url for ref, _ in pairs)):
+            state["sourceVersionTransit"] = [pair for pair in pairs if pair[0] != url] or None
+        if not state:
+            continue
+        if sdk._journal_entity_mutation("Point", pid, "revise", state=state) is False:
+            raise RuntimeError("session evidence removal was not recorded")
+        if not proj._fold_entity_mutation({"label": "Point", "id": pid, "op": "revise", "state": state}):
+            raise RuntimeError("session evidence removal did not reach the shared point")
+
+
 @app.delete("/v1/sessions/{session_id}")
 async def delete_session(session_id: str, org: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """Delete a captured session + its receipt (#2002 W6).
@@ -38833,7 +38883,10 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    removed.
         ev_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
-            "WHERE p.eventId IS NOT NULL RETURN DISTINCT p.eventId",
+            "WHERE p.eventId IS NOT NULL AND coalesce(p.source_session, $sid) = $sid "
+            "OPTIONAL MATCH (other:Session)-[:CONTAINS]->(p) WHERE other.id <> $sid "
+            "WITH p, count(other) AS remaining WHERE remaining = 0 OR p.source_session = $sid "
+            "RETURN DISTINCT p.eventId",
             params={"sid": session_id},
         ).result_set
         src_rows = proj.g.query(
@@ -38851,6 +38904,8 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
         #    never deletes the issue/entity it referenced).
         deleted_point_rows = proj.g.query(
             "MATCH (s:Session {id:$sid})-[:CONTAINS]->(p:Point) "
+            "OPTIONAL MATCH (other:Session)-[:CONTAINS]->(p) WHERE other.id <> $sid "
+            "WITH p, count(other) AS remaining WHERE remaining = 0 "
             "OPTIONAL MATCH (pin:Meta {key:'skos:Point:' + p.id}) "
             "DETACH DELETE p, pin RETURN DISTINCT p.id",
             params={"sid": session_id},
@@ -38928,15 +38983,20 @@ async def delete_session(session_id: str, org: dict = Depends(get_current_org_se
                 for _tid in _record_only:
                     sdk._journal_entity_mutation("Point", _tid, "delete")
 
+        _remove_session_evidence(sdk, proj, session_id, url)
+
         # 4) the sessionCaptured provenance Event(s) by the collected ids.
         if event_ids:
-            proj.g.query(
+            # A surviving point can reference a recaptured session's reused
+            # event ID. Only legacy events without an owner rely on provenance alone.
+            deleted_event_rows = proj.g.query(
                 "UNWIND $ids AS eid OPTIONAL MATCH (e:Event {eventId:eid}) "
-                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) DETACH DELETE e, pin",
-                params={"ids": event_ids},
-            )
-            # #7951: journal each removed Event (fold keys on `eventId`).
-            for _eid in event_ids:
+                "WITH eid, e WHERE coalesce(e.sessionId, e.session_id, $sid) = $sid "
+                "OPTIONAL MATCH (pin:Meta {key:'skos:Event:' + eid}) "
+                "DETACH DELETE e, pin RETURN DISTINCT eid",
+                params={"ids": event_ids, "sid": session_id},
+            ).result_set
+            for (_eid,) in deleted_event_rows:
                 sdk._journal_entity_mutation("Event", _eid, "delete")
 
         # 5) the agentSession Source stub (url = session:{id}) + the Session.
