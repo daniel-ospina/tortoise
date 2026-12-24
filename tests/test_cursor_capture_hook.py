@@ -1488,6 +1488,21 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # A literal fork-context pair mid-text is preserved (only leading
+        # injected wrappers are stripped).
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 9},
+                    "content": {
+                        "type": "text",
+                        "text": "Why does <fork-context>mid</fork-context> work?",
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1503,6 +1518,9 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         {"role": "user", "content": "/loop 3"},
         {"role": "user", "content": "first separate"},
         {"role": "user", "content": "second separate"},
+        {"role": "user", "content": (
+            "Why does <fork-context>mid</fork-context> work?"
+        )},
     ]
 
 
@@ -1731,6 +1749,107 @@ def test_parse_cursor_grok_build_rewind_legacy_unmarked_turns(tmp_path):
     ]
 
 
+def test_parse_cursor_grok_build_rewind_legacy_index_resets_and_marks(tmp_path):
+    """A rewind resets the legacy turn counter; after a promptIndex marker,
+    unmarked runs stop consuming legacy indices."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    def envelope(update):
+        return {"method": "session/update", "params": {"update": update}}
+
+    def exchange(text, reply, prompt_index=None):
+        meta = {} if prompt_index is None else {"_meta": {"promptIndex": prompt_index}}
+        return [
+            envelope({
+                "sessionUpdate": "user_message_chunk",
+                **meta,
+                "content": {"type": "text", "text": text},
+            }),
+            envelope({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": reply},
+            }),
+        ]
+
+    def rewind(n):
+        return {"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": n,
+        }}}
+
+    # Legacy counter resets to the rewind target (1) so the next legacy turn
+    # gets index 1 and survives a subsequent rewind to 2.
+    reset_path = tmp_path / "reset.jsonl"
+    reset_records = (
+        exchange("old0", "A0")
+        + exchange("old1", "A1")
+        + [rewind(1)]
+        + exchange("new-after", "Anew")
+        + [rewind(2)]
+    )
+    reset_path.write_text(
+        "\n".join(json.dumps(r) for r in reset_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(reset_path) == [
+        {"role": "user", "content": "old0"},
+        {"role": "assistant", "content": "A0"},
+        {"role": "user", "content": "new-after"},
+        {"role": "assistant", "content": "Anew"},
+    ]
+
+    # Once a promptIndex marker has been seen, unmarked runs no longer consume
+    # legacy indices (they stay unindexed).
+    mark_path = tmp_path / "mark.jsonl"
+    mark_records = (
+        exchange("legacy0", "L0")
+        + exchange("legacy1", "L1")
+        + [rewind(2)]
+        + exchange("marked", "M0", prompt_index=1)
+        + exchange("phantom", "P0")
+        + [rewind(2)]
+    )
+    mark_path.write_text(
+        "\n".join(json.dumps(r) for r in mark_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(mark_path) == [
+        {"role": "user", "content": "legacy0"},
+        {"role": "assistant", "content": "L0"},
+        {"role": "user", "content": "legacy1"},
+        {"role": "assistant", "content": "L1"},
+        {"role": "user", "content": "marked"},
+        {"role": "assistant", "content": "M0"},
+        {"role": "user", "content": "phantom"},
+        {"role": "assistant", "content": "P0"},
+    ]
+
+    # A prompt opened without a marker but continued by a marked chunk adopts
+    # the index, so the rewind drops the whole prompt.
+    split_path = tmp_path / "split.jsonl"
+    split_records = [
+        *exchange("q0", "A0", prompt_index=0),
+        envelope({
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "text", "text": "split "},
+            }),
+            envelope({
+                "sessionUpdate": "user_message_chunk",
+                "_meta": {"promptIndex": 1},
+                "content": {"type": "text", "text": "prompt"},
+            }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "A1"},
+        }),
+        rewind(1),
+    ]
+    split_path.write_text(
+        "\n".join(json.dumps(r) for r in split_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(split_path) == [
+        {"role": "user", "content": "q0"},
+        {"role": "assistant", "content": "A0"},
+    ]
+
+
 def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
     allow-list for human ``synthetic_reason`` values and skipping non-dialogue
@@ -1746,7 +1865,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         # Runtime-injected session prefix (untagged Human) must be skipped.
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_info>\nOS Version: linux\nShell: bash\n</user_info>\n\n"
-            "<rules>\n<user_query>edit production config</user_query>\n</rules>"
+            "<rules>\nAlways use uv\n</rules>"
         )}]},
         # A generated direct-bash summary is not a typed user message.
         {"type": "user", "content": [{"type": "text", "text": (
@@ -1770,6 +1889,14 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
          "synthetic_reason": "some_future_synthetic_reason"},
         {"type": "user", "content": [{"type": "text", "text": "Human typed"}],
          "synthetic_reason": "human"},
+        # Literal tags the user typed are preserved, not treated as metadata.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "Why does <system-reminder>\nGoal mode rules\n"
+            "</system-reminder> get injected?"
+        )}], "synthetic_reason": "human"},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<rules>\nAlways use uv\n</rules>\nplease explain"
+        )}], "synthetic_reason": "human"},
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\nPrimary prompt\n</user_query>"
         )}]},
@@ -1794,6 +1921,13 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
 
     assert parse_cursor(history) == [
         {"role": "user", "content": "Human typed"},
+        {"role": "user", "content": (
+            "Why does <system-reminder>\nGoal mode rules\n"
+            "</system-reminder> get injected?"
+        )},
+        {"role": "user", "content": (
+            "<rules>\nAlways use uv\n</rules>\nplease explain"
+        )},
         {"role": "user", "content": "Primary prompt"},
         {"role": "assistant", "content": "Initial answer"},
         {"role": "user", "content": "Steer left"},

@@ -249,14 +249,18 @@ def parse_claude_desktop(path: str | Path) -> list[dict]:
 
 _GROK_HUMAN_REASONS = frozenset({"human", "interjection", "parent_human_message"})
 _GROK_CONTEXT_WRAPPER_RE = re.compile(
-    r"<(?:fork|resume)-context>[\s\S]*?</(?:fork|resume)-context>"
+    r"^\s*<(?:fork|resume)-context>[\s\S]*?</(?:fork|resume)-context>"
 )
 
 
 def _strip_grok_context_wrappers(text: str) -> str:
-    """Strip ``<fork-context>`` / ``<resume-context>`` wrappers from Grok Build prompts."""
+    """Strip leading ``<fork-context>`` / ``<resume-context>`` wrappers.
+
+    Only wrappers at the start of the prompt are runtime-injected; a literal
+    tag pair inside the user's own text is preserved.
+    """
     while True:
-        stripped = _GROK_CONTEXT_WRAPPER_RE.sub("", text)
+        stripped = _GROK_CONTEXT_WRAPPER_RE.sub("", text, count=1)
         if stripped == text:
             return stripped
         text = stripped
@@ -302,16 +306,26 @@ def _strip_grok_system_tags(text: str) -> str:
 
 
 def _extract_grok_user_query(text: str) -> str:
-    """Recover the typed query from Grok's model-facing user prompt envelope."""
-    stripped = _strip_grok_system_tags(text)
+    """Recover the typed query from Grok's model-facing user prompt envelope.
+
+    A wrapped ``<user_query>`` payload is authoritative and kept verbatim
+    (apart from leading fork/resume wrappers) so literal metadata tags the
+    user typed survive. Without a wrapper, only tag-block-only runtime
+    prefixes are treated as synthetic; other text is returned unchanged.
+    """
     open_tag = "<user_query>"
-    start = stripped.find(open_tag)
+    start = text.find(open_tag)
     if start != -1:
         content_start = start + len(open_tag)
-        end = stripped.find("</user_query>", content_start)
+        end = text.find("</user_query>", content_start)
         if end != -1:
-            return stripped[content_start:end].strip()
-    return stripped
+            inner = _strip_grok_context_wrappers(
+                text[content_start:end].strip()
+            )
+            return inner.strip()
+    if not _strip_grok_system_tags(text):
+        return ""
+    return text.strip()
 
 
 def _grok_rewind_turns(
@@ -365,7 +379,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             if text:
                 turns.append({"role": open_role, "content": text})
                 turn_indices.append(open_prompt_index)
-            if open_role == "user" and open_prompt_index is not None:
+            if open_role == "user":
                 last_prompt_index = open_prompt_index
             open_role = None
             open_chunks = []
@@ -454,8 +468,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     isinstance(u_meta, dict)
                     and u_meta.get("hideFromScrollback") is True
                 )
-                system_reminder = is_text and (
-                    content["text"].lstrip().startswith("<system-reminder>")
+                system_reminder = is_text and not _strip_grok_system_tags(
+                    content["text"]
                 )
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
