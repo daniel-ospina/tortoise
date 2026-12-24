@@ -6370,6 +6370,12 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Both Basic and Pro use SSO but Basic drops SSO.",
         "Both Basic and Pro use SSO but Basic removes SSO.",
         "Both Basic and Pro use SSO but Basic blocks SSO.",
+        "Both Basic and Pro use SSO, which is prohibited by policy.",
+        "Basic includes SSO, which is prohibited by policy.",
+        "Basic includes SSO; SSO is prohibited by policy.",
+        "Basic includes SSO, which is forbidden by law.",
+        "Basic includes SSO. It is prohibited by policy.",
+        "Basic includes SSO, which is prohibited in the free tier.",
     ])
     def test_coordinated_and_but_reuse_denials_blocked(self, text: str) -> None:
         out = dispatch_connections({
@@ -6416,6 +6422,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO and blocks customers from using it.",
         "Basic includes SSO and prohibits sharing it.",
         "Basic includes SSO and prohibits sharing it with third parties.",
+        "Basic includes SSO and its use is prohibited.",
+        "Basic includes SSO; use of it is prohibited.",
+        "Basic includes SSO and blocks access to it.",
+        "Basic includes SSO and stops access to it.",
+        "Basic includes SSO and blocks its use.",
         "Basic includes SSO; only Basic uses it.",
         "Basic includes SSO and only Basic uses it.",
         "Basic includes SSO, not the audit log for enterprise customers.",
@@ -6532,6 +6543,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Both Alpha and Beta use the same audit-log module, which is restricted to enterprise.",
         "Both Alpha and Beta use the same audit-log module and it fails over gracefully.",
         "Both Alpha and Beta share a common audit-log module, which prevents tampering.",
+        "Both Alpha and Beta use audit-log; unlike other vendors, it is free.",
+        "Both Alpha and Beta use audit-log; only admins can use it.",
+        "Both Alpha and Beta use audit-log; it is used exclusively by enterprises.",
+        "Both Alpha and Beta use audit-log; use of it is prohibited.",
     ])
     def test_coordinated_continuance_preserves_band_reuse(self, text: str) -> None:
         out = dispatch_connections({
@@ -6710,6 +6725,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Both Basic and Pro use SSO, and they are the only two products that do.",
         "Both Basic and Pro use SSO; only Basic uses the audit log.",
         "Both Basic and Pro use SSO along with the audit log.",
+        "Both Basic and Pro use SSO; use of it is prohibited.",
     ])
     def test_scoped_exclusion_and_along_keeps_band_reuse(self, text: str) -> None:
         out = dispatch_connections({

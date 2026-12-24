@@ -2228,6 +2228,10 @@ def _governed_prohibition(tokens: Sequence[str], endpoints: frozenset[str]) -> b
         "stop", "stops", "stopped", "stopping",
         "block", "blocks", "blocked", "blocking",
     })
+    _usage_words = frozenset({
+        "from", "access", "use", "uses", "using", "usage",
+        "share", "shares", "sharing",
+    })
     _anaphors = CONTAINMENT_ANAPHORA | _BARE_REF_WORDS
     for i, tok in enumerate(tokens):
         if tok in _DENIAL_VERBS:
@@ -2235,24 +2239,35 @@ def _governed_prohibition(tokens: Sequence[str], endpoints: frozenset[str]) -> b
                 n = tokens[j]
                 if n in endpoints or n in _anaphors:
                     if tok in _scope_verbs and (
-                        "from" in tokens[i + 1:j]
-                        or (j + 1 < len(tokens) and tokens[j + 1] == "from")
+                        any(u in _usage_words for u in tokens[i + 1:j])
+                        or (
+                            j + 1 < len(tokens)
+                            and tokens[j + 1] in _usage_words
+                        )
                     ):
                         break
                     return True
                 if n not in _bridge:
                     break
         # Passive attribution: "which is prohibited", "it is banned" — the
-        # denial governs the endpoint/anaphor that precedes it, when the
-        # denial is the clause's terminal predicate (a following complement
-        # or gerund subject marks a usage constraint instead).
+        # denial governs the endpoint/anaphor that precedes it, unless a
+        # usage/gerund subject or an infinitive-of-use marks a scope
+        # constraint rather than a denial of containment.
         if (
             tok in _DENIAL_VERBS
             and i > 0
             and tokens[i - 1] in _aux
-            and all(n in _STOPWORDS for n in tokens[i + 1:])
             and not any(
-                len(n) >= 4 and n.endswith("ing") for n in tokens[:i]
+                n in _usage_words or (len(n) >= 4 and n.endswith("ing"))
+                for n in tokens[:i]
+            )
+            and not (
+                i + 1 < len(tokens)
+                and tokens[i + 1] in {"to", "from"}
+                and any(
+                    n in {"share", "sharing", "use", "using"}
+                    for n in tokens[i + 1:]
+                )
             )
             and any(
                 n in endpoints or n in _anaphors
@@ -4261,6 +4276,10 @@ def _dispatch_part_of(
                     "is", "are", "was", "were", "be", "been", "being",
                     "get", "gets", "got",
                 })
+                _usage_words = frozenset({
+                    "access", "use", "uses", "using", "usage",
+                    "share", "shares", "sharing",
+                })
                 for clause in _split_clauses(text, _endpoint_labels):
                     for segment in _rel_re.split(clause):
                         toks = _raw_token_seq(segment)
@@ -4274,10 +4293,23 @@ def _dispatch_part_of(
                             t in _words
                             and i > 0
                             and toks[i - 1] in _aux
-                            and all(n in _STOPWORDS for n in toks[i + 1:])
                             and not any(
-                                len(n) >= 4 and n.endswith("ing")
+                                n in _usage_words
+                                or (len(n) >= 4 and n.endswith("ing"))
                                 for n in toks[:i]
+                            )
+                            and not (
+                                t.startswith(("restrict", "prevent"))
+                                and i + 1 < len(toks)
+                                and toks[i + 1] in {"to", "from"}
+                            )
+                            and not (
+                                i + 1 < len(toks)
+                                and toks[i + 1] in {"to", "from"}
+                                and any(
+                                    n in {"share", "sharing", "use", "using"}
+                                    for n in toks[i + 1:]
+                                )
                             )
                             and (
                                 any(
@@ -4337,16 +4369,49 @@ def _dispatch_part_of(
 
             def _exclusivity_excludes_candidate(
                 rchunk: str, cand_name: object,
-                _excl: frozenset[str] = _reuse_excl,
             ) -> bool:
                 toks = _raw_token_seq(rchunk)
-                if not any(t in _excl for t in toks):
+                if not toks:
+                    return False
+                _excl_leads = {
+                    "only", "alone", "solely", "exclusively", "merely",
+                }
+                _role_nouns = {
+                    "admins", "admin", "users", "user", "customers",
+                    "customer", "vendors", "vendor", "enterprises",
+                    "enterprise",
+                }
+                _container_nouns = {
+                    "plan", "plans", "tier", "tiers", "product", "products",
+                    "package", "packages", "subscription", "subscriptions",
+                    "offering", "offerings",
+                }
+                excl_idx = next(
+                    (i for i, t in enumerate(toks) if t in _excl_leads),
+                    None,
+                )
+                if excl_idx is None:
                     return False
                 if not any(
                     t in (CONTAINMENT_ANAPHORA | _BARE_REF_WORDS) for t in toks
                 ):
                     return False
-                return not _contains_anchor(rchunk, cand_name)
+                if _contains_anchor(rchunk, cand_name):
+                    return False
+                window = toks[excl_idx + 1:excl_idx + 4]
+                if (
+                    any(t in _role_nouns for t in window)
+                    and not any(t in _container_nouns for t in window)
+                ):
+                    return False
+                return any(
+                    t in _REUSE_COMPOSITION_VERBS
+                    or t in {
+                        "use", "uses", "used", "share", "shares",
+                        "has", "have", "supports", "includes",
+                    }
+                    for t in toks
+                )
 
             def _blocked_for_reuse(
                 cand: Mapping,
