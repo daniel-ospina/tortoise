@@ -103,6 +103,7 @@ from .weights import (
 from .why import assemble_why_blocks
 
 logger = logging.getLogger(__name__)
+_CANONICAL_DEFINITION_BOUNDARY = definition_boundary
 
 _DEFAULT_HOSTED_DASHBOARD_URL = "https://app.premiselabs.co"
 
@@ -437,16 +438,32 @@ def _entity_resolution_arms(
     return tuple(arm for arm in _GOAL_JUDGEMENT_ANCHOR_ARMS if arm[0] in allowed)
 
 
-def _resolve_indexed_anchor(
+def _anchor_secondary_expr(var: str, prop: str) -> str:
+    if prop == "id":
+        return "0"
+    if prop == "eventId":
+        return f"CASE WHEN coalesce({var}.id, '') = '' THEN 0 ELSE 1 END"
+    return (
+        f"CASE WHEN coalesce({var}.id, '') = '' "
+        f"AND coalesce({var}.eventId, '') = '' THEN 0 ELSE 1 END"
+    )
+
+
+def _resolve_indexed_anchor_node(
     g: Any,
     value: str,
     *,
     labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
-) -> tuple[str, str] | None:
-    """Resolve which indexed ``(label, prop)`` anchors an entity id."""
+    anchor: tuple[str, str] | None = None,
+) -> tuple[str, str, int] | None:
+    """Resolve an eligible entity's ``(label, prop, graph_node_id)``."""
     if not isinstance(value, str) or not value:
         return None
-    ordered_arms = _entity_resolution_arms(labels)
+    all_arms = _entity_resolution_arms(labels)
+    if anchor is not None and anchor in all_arms:
+        ordered_arms: tuple[tuple[str, str], ...] = (anchor,)
+    else:
+        ordered_arms = all_arms
     if not ordered_arms:
         return None
     arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
@@ -454,19 +471,33 @@ def _resolve_indexed_anchor(
         f"MATCH (n:{label} {{{prop}: $aid}}) "
         f"WHERE {_NON_OPERATOR_CLAUSE} "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-        f"RETURN '{label}' AS label, '{prop}' AS prop"
+        f"RETURN '{label}' AS label, '{prop}' AS prop, id(n) AS gid, "
+        f"{_anchor_secondary_expr('n', prop)} AS sec"
         for label, prop in ordered_arms
     ]
     rows = g.ro_query(" UNION ".join(arms), params={"aid": value}).result_set
-    best: tuple[int, tuple[str, str]] | None = None
+    best: tuple[tuple[int, int, int], tuple[str, str, int]] | None = None
     for row in rows or ():
-        if not row or len(row) < 2:
+        if not row or len(row) < 4:
             continue
         cand = (str(row[0]), str(row[1]))
-        rank = arm_rank.get(cand, len(ordered_arms))
-        if best is None or rank < best[0]:
-            best = (rank, cand)
+        gid = int(row[2])
+        sec = int(row[3])
+        key = (arm_rank.get(cand, len(ordered_arms)), sec, gid)
+        if best is None or key < best[0]:
+            best = (key, (cand[0], cand[1], gid))
     return best[1] if best is not None else None
+
+
+def _resolve_indexed_anchor(
+    g: Any,
+    value: str,
+    *,
+    labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+) -> tuple[str, str] | None:
+    """Resolve which indexed ``(label, prop)`` anchors an entity id."""
+    node = _resolve_indexed_anchor_node(g, value, labels=labels)
+    return (node[0], node[1]) if node is not None else None
 
 
 def _anchored_bodies(
@@ -474,12 +505,15 @@ def _anchored_bodies(
     param: str,
     bodies: Sequence[str],
     resolved: tuple[str, str],
+    *,
+    gid_param: str | None = None,
 ) -> str:
     label, prop = resolved
     non_op = f"coalesce({var}.is_operator, false) = false AND {var}.op_type IS NULL"
+    gid_clause = f"AND id({var}) = ${gid_param} " if gid_param else ""
     return " UNION ".join(
         f"MATCH ({var}:{label} {{{prop}: ${param}}}) "
-        f"WHERE {non_op} "
+        f"WHERE {non_op} {gid_clause}"
         f"AND NOT {var}:Concept AND NOT {var}:ConceptScheme AND NOT {var}:Tag AND NOT {var}:GraphEvent "
         f"WITH {var} {body}"
         for body in bodies
@@ -495,14 +529,22 @@ def _query_indexed_anchor(
     *,
     labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
     resolved: tuple[str, str] | None = None,
+    node_gid: int | None = None,
 ) -> list[Any]:
     if resolved is None or resolved not in _entity_resolution_arms(labels):
-        resolved = _resolve_indexed_anchor(g, value, labels=labels)
-    if resolved is None:
-        return []
+        node = _resolve_indexed_anchor_node(g, value, labels=labels)
+        if node is None:
+            return []
+        resolved = (node[0], node[1])
+        node_gid = node[2]
+    elif node_gid is None:
+        node = _resolve_indexed_anchor_node(g, value, labels=labels, anchor=resolved)
+        if node is None:
+            return []
+        node_gid = node[2]
     return g.ro_query(
-        _anchored_bodies(var, param, bodies, resolved),
-        params={param: value},
+        _anchored_bodies(var, param, bodies, resolved, gid_param="_anchor_gid"),
+        params={param: value, "_anchor_gid": int(node_gid)},
     ).result_set
 
 
@@ -980,6 +1022,42 @@ def _decision_node_role(node: Mapping[str, Any], goal_kinds: set[str]) -> str:
     return "claim"
 
 
+def _ro_resolve_entity_with_gid(
+    g: Any,
+    entity_id: str,
+    *,
+    caches: Sequence[Any] = (),
+    registry: Any = None,
+) -> tuple[list[str], dict[str, Any], int] | None:
+    """Resolve one non-SKOS entity node along with its internal graph ID."""
+    extra_fields = _skos_value_fields(caches=caches, registry=registry)
+    scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
+    queries = _entity_resolution_arms(_INDEXED_ENTITY_LAYER_LABELS)
+    for label, prop in queries:
+        if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
+            continue
+        if prop not in _HOP_KEYS:
+            continue
+        rows = g.ro_query(
+            f"MATCH (n:{label} {{{prop}: $eid}}) "
+            f"WHERE {_NON_OPERATOR_CLAUSE} "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            f"RETURN id(n) AS gid, labels(n) AS labels, {scalar_map} AS props "
+            f"ORDER BY {_anchor_secondary_expr('n', prop)} ASC, id(n) ASC LIMIT 1",
+            params={"eid": entity_id},
+        ).result_set
+        if rows:
+            gid = int(rows[0][0])
+            lbls = list(rows[0][1] or [])
+            props = dict(rows[0][2] or {})
+            props.pop("embedding", None)
+            props.pop("text", None)
+            if is_operator_node(props):
+                continue
+            return lbls, props, gid
+    return None
+
+
 def _ro_resolve_entity(
     g: Any,
     entity_id: str,
@@ -995,30 +1073,8 @@ def _ro_resolve_entity(
     excluding raw vector ``embedding`` arrays and full ``text`` blobs on the
     database side.
     """
-    extra_fields = _skos_value_fields(caches=caches, registry=registry)
-    scalar_map = _entity_scalar_map("n", extra_fields=extra_fields)
-    queries = _entity_resolution_arms(_INDEXED_ENTITY_LAYER_LABELS)
-    for label, prop in queries:
-        if not _SAFE_LABEL_RE.match(label):  # pragma: no cover
-            continue
-        if prop not in _HOP_KEYS:
-            continue
-        rows = g.ro_query(
-            f"MATCH (n:{label} {{{prop}: $eid}}) "
-            f"WHERE {_NON_OPERATOR_CLAUSE} "
-            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
-            f"RETURN labels(n) AS labels, {scalar_map} AS props LIMIT 1",
-            params={"eid": entity_id},
-        ).result_set
-        if rows:
-            lbls = list(rows[0][0] or [])
-            props = dict(rows[0][1] or {})
-            props.pop("embedding", None)
-            props.pop("text", None)
-            if is_operator_node(props):
-                continue
-            return lbls, props
-    return None
+    res = _ro_resolve_entity_with_gid(g, entity_id, caches=caches, registry=registry)
+    return (res[0], res[1]) if res is not None else None
 
 
 def _ro_resolve_batch(
@@ -2371,6 +2427,7 @@ def _supplement_reading_fallbacks(
     *,
     indicator_label: str | None = None,
     indicator_anchor: tuple[str, str] | None = None,
+    indicator_gid: int | None = None,
 ) -> dict[str, dict[str, Any]]:
     if not reading_ids:
         return {}
@@ -2385,19 +2442,24 @@ def _supplement_reading_fallbacks(
             else ""
         )
         id_clause = "(o.id = $iid OR o.eventId = $iid OR o.url = $iid)"
+    gid_clause = "AND id(o) = $ind_gid " if indicator_gid is not None else ""
     reading_body = (
         f"MATCH (e)-[:aboutObject]->(o{label_clause}) "
-        f"WHERE {id_clause} "
+        f"WHERE {id_clause} {gid_clause}"
         "AND coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+        "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent "
         "RETURN coalesce(e.id, e.eventId), e.amountMinor, e.currency, e.basisPoints, "
         "e.quantityMinor, e.quantityExponent, e.verbatim, e.name"
     )
+    params: dict[str, Any] = {"iid": indicator_id, "rids": list(reading_ids)}
+    if indicator_gid is not None:
+        params["ind_gid"] = int(indicator_gid)
     rows = g.ro_query(
         _indexed_unwind_query(
             "e", "rids", [reading_body],
             labels=("Event",), loop_var="rid",
         ),
-        params={"iid": indicator_id, "rids": list(reading_ids)},
+        params=params,
     ).result_set
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -2436,7 +2498,9 @@ def _collect_indicator_surface(
         else {"indicator", "core:indicator", "dev:doraMetric"}
     )
 
-    goal_anchor = _resolve_indexed_anchor(g, goal_id)
+    goal_node = _resolve_indexed_anchor_node(g, goal_id)
+    goal_anchor = (goal_node[0], goal_node[1]) if goal_node is not None else None
+    goal_gid = goal_node[2] if goal_node is not None else None
     ind_map = _entity_scalar_map("ind")
     ind_bodies = [
         (
@@ -2445,7 +2509,7 @@ def _collect_indicator_surface(
             "AND coalesce(r.direction, '->') <> '-' "
             "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
             "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), "
-            f"{ind_map} AS props, null AS op_id"
+            f"{ind_map} AS props, null AS op_id, id(ind) AS ind_gid"
         ),
         (
             "MATCH (g)-[r:IMPL]->(ind) "
@@ -2454,7 +2518,7 @@ def _collect_indicator_surface(
             "AND coalesce(ind.is_operator, false) = false "
             "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
             "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), "
-            f"{ind_map} AS props, null AS op_id"
+            f"{ind_map} AS props, null AS op_id, id(ind) AS ind_gid"
         ),
         (
             "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(ind) "
@@ -2465,24 +2529,25 @@ def _collect_indicator_surface(
             "AND r.idx >= 1 AND g <> ind "
             "AND NOT ind:Concept AND NOT ind:ConceptScheme AND NOT ind:Tag "
             "RETURN coalesce(ind.id, ind.eventId, ind.url) AS iid, labels(ind), "
-            f"{ind_map} AS props, op.id AS op_id"
+            f"{ind_map} AS props, op.id AS op_id, id(ind) AS ind_gid"
         ),
     ]
     ind_rows = (
         g.ro_query(
-            _anchored_bodies("g", "gid", ind_bodies, goal_anchor),
-            params={"gid": goal_id},
+            _anchored_bodies("g", "gid", ind_bodies, goal_anchor, gid_param="_goal_gid"),
+            params={"gid": goal_id, "_goal_gid": goal_gid},
         ).result_set
-        if goal_anchor is not None
+        if goal_anchor is not None and goal_gid is not None
         else []
     )
 
     indicators: list[dict[str, Any]] = []
     seen_ind: set[str] = set()
 
-    for iid, lbls, raw_props, op_id in ind_rows:
+    for iid, lbls, raw_props, op_id, ind_gid in ind_rows:
         if not iid or iid in seen_ind or not _admit_edge(visibility, goal_id, iid, operator_id=op_id):
             continue
+        ind_gid_int = int(ind_gid) if ind_gid is not None else None
         props = dict(raw_props or {})
         if is_operator_node(props):
             continue
@@ -2537,7 +2602,14 @@ def _collect_indicator_surface(
             ),
         ]
         tgt_rows = _query_indexed_anchor(
-            g, "src", "iid", iid, tgt_bodies, labels=ind_anchor_labels, resolved=ind_anchor
+            g,
+            "src",
+            "iid",
+            iid,
+            tgt_bodies,
+            labels=ind_anchor_labels,
+            resolved=ind_anchor,
+            node_gid=ind_gid_int,
         )
         targets: list[dict[str, Any]] = []
         seen_tgt: set[str] = set()
@@ -2567,6 +2639,7 @@ def _collect_indicator_surface(
                     admit_node=_visibility_admitter_reader(visibility),
                     indicator_label=ind_label_hint,
                     indicator_anchor=ind_anchor,
+                    indicator_gid=ind_gid_int,
                 )
             except Exception as exc:
                 logger.warning("Failed latest_readings for indicator %s: %s", iid, exc)
@@ -2578,6 +2651,7 @@ def _collect_indicator_surface(
                 [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)],
                 indicator_label=ind_label_hint,
                 indicator_anchor=ind_anchor,
+                indicator_gid=ind_gid_int,
             )
             for r in raw_readings:
                 if not r.reading_id or not _admit_node(visibility, r.reading_id):
@@ -2613,7 +2687,14 @@ def _collect_indicator_surface(
             ),
         ]
         src_rows = _query_indexed_anchor(
-            g, "i", "iid", iid, src_bodies, labels=ind_anchor_labels, resolved=ind_anchor
+            g,
+            "i",
+            "iid",
+            iid,
+            src_bodies,
+            labels=ind_anchor_labels,
+            resolved=ind_anchor,
+            node_gid=ind_gid_int,
         )
         feed_sources = [
             {
@@ -2686,10 +2767,10 @@ def _collect_indicator_surface(
     ]
     standalone_rows = (
         g.ro_query(
-            _anchored_bodies("g", "gid", standalone_bodies, goal_anchor),
-            params={"gid": goal_id},
+            _anchored_bodies("g", "gid", standalone_bodies, goal_anchor, gid_param="_goal_gid"),
+            params={"gid": goal_id, "_goal_gid": goal_gid},
         ).result_set
-        if goal_anchor is not None
+        if goal_anchor is not None and goal_gid is not None
         else []
     )
     seen_attached = {t["id"] for ind in indicators for t in ind["targets"]}
@@ -4276,10 +4357,10 @@ def entity_history_and_sources(
     registry = _safe_registry()
     cap = max(1, min(int(limit or 25), 100))
 
-    resolved = _ro_resolve_entity(g, entity_id, registry=registry)
+    resolved = _ro_resolve_entity_with_gid(g, entity_id, registry=registry)
     if resolved is None:
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
-    labels_list, raw_props = resolved
+    labels_list, raw_props, entity_gid = resolved
     eid = _entity_id_of(raw_props) or entity_id
     entity_anchor = _anchor_for_node(labels_list, raw_props)
     if not _admit_node(visibility, eid):
@@ -4304,6 +4385,7 @@ def entity_history_and_sources(
             ),
         ],
         resolved=entity_anchor,
+        node_gid=entity_gid,
     )
     sources: list[dict[str, Any]] = []
     seen_sources: set[str] = set()
@@ -4422,7 +4504,21 @@ def entity_history_and_sources(
         else {"indicator", "core:indicator", "dev:doraMetric"}
     )
     if entity["kind"] in ind_kinds or f"core:{entity['kind']}" in ind_kinds:
-        boundary = definition_boundary(sdk, eid)
+        ind_layer_hint = (
+            entity["layer"]
+            if entity.get("layer") in _INDEXED_ENTITY_LAYER_LABELS
+            else None
+        )
+        if definition_boundary is _CANONICAL_DEFINITION_BOUNDARY:
+            boundary = definition_boundary(
+                sdk,
+                eid,
+                indicator_label=ind_layer_hint,
+                indicator_anchor=entity_anchor,
+                indicator_gid=entity_gid,
+            )
+        else:
+            boundary = definition_boundary(sdk, eid)
         if boundary is BOUNDARY_UNREADABLE:
             boundary_unreadable = True
             readings_unavailable = True
@@ -4431,12 +4527,9 @@ def entity_history_and_sources(
                 raw_r = latest_readings(
                     sdk, eid, limit=cap, since=boundary,
                     admit_node=_visibility_admitter_reader(visibility),
-                    indicator_label=(
-                        entity["layer"]
-                        if entity.get("layer") in _INDEXED_ENTITY_LAYER_LABELS
-                        else None
-                    ),
+                    indicator_label=ind_layer_hint,
                     indicator_anchor=entity_anchor,
+                    indicator_gid=entity_gid,
                 )
                 readings = [
                     {

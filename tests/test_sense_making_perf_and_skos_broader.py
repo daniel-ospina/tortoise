@@ -1569,3 +1569,216 @@ def test_same_label_op_type_point_url_collision_both_insertion_orders(
         assert "op-child" not in node_ids, cascade["nodes"]
     finally:
         sdk.close()
+
+
+@pytest.mark.parametrize("excl_label", ["Tag", "Concept", "ConceptScheme", "GraphEvent"])
+def test_definition_boundary_excludes_hybrid_labels_and_matches_eligible_anchor(
+    sdk_factory,
+    excl_label: str,
+) -> None:
+    """definition_boundary must exclude hybrid Concept/ConceptScheme/Tag/GraphEvent
+    nodes (which sdk.get_entity returns without labels) and align with the same
+    eligible anchor used by latest_readings and judge."""
+    from tortoise.goal_judgement import (
+        BOUNDARY_UNREADABLE,
+        Target,
+        definition_boundary,
+        judge,
+    )
+    from tortoise.sense_making import entity_history_and_sources
+
+    sdk = sdk_factory()
+    try:
+        u = f"https://ex.test/hybrid-boundary-{excl_label.lower()}"
+        _write(sdk, f"CREATE (:Point:{excl_label} {{id:$u, status:'live'}})", {"u": u})
+        assert definition_boundary(sdk, u) is BOUNDARY_UNREADABLE
+
+        goal_id = sdk.create_entity(
+            "object", f"Hybrid Goal {excl_label}", objectKind="core:goal", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (ind:Object {url:$u, name:'URL Ind', objectKind:'core:indicator', "
+            "  definitionChangedAt:'2026-12-15T00:00:00Z', status:'live'}), "
+            "(m:Event {id:$mid, eventKind:'measurement', value:5.0, unit:'ms', "
+            "  startedAt:'2026-12-10T00:00:00Z', status:'live'}) "
+            "CREATE (m)-[:aboutObject]->(ind)",
+            {"u": u, "mid": f"m-hybrid-{excl_label.lower()}"},
+        )
+        assert definition_boundary(sdk, u) == "2026-12-15T00:00:00Z"
+        hist = entity_history_and_sources(sdk, u)
+        assert hist["boundary_unreadable"] is False
+        assert hist["readings_unavailable"] is False
+        assert hist["readings"] == []
+        j = judge(
+            sdk,
+            goal_id=goal_id,
+            indicator_id=u,
+            target=Target(comparator="<=", threshold=10.0, dwell=1),
+        )
+        assert j.state == "unknown"
+
+        # Eligible cross-layer collision: Object{id:'col-a', url:$obj_u} vs Subject{id:'col-a'}.
+        col_id = f"col-a-{excl_label.lower()}"
+        obj_u = f"https://ex.test/col-obj-{excl_label.lower()}"
+        _write(
+            sdk,
+            "CREATE (s:Subject {id:$cid, name:'Subject Collide', status:'live'}), "
+            "(o:Object {id:$cid, url:$ou, name:'Object Ind', objectKind:'core:indicator', "
+            "  definitionChangedAt:'2026-12-15T00:00:00Z', status:'live'}), "
+            "(m:Event {id:$mid, eventKind:'measurement', value:5.0, unit:'ms', "
+            "  startedAt:'2026-12-10T00:00:00Z', status:'live'}) "
+            "CREATE (m)-[:aboutObject]->(o)",
+            {"cid": col_id, "ou": obj_u, "mid": f"m-col-{excl_label.lower()}"},
+        )
+        assert definition_boundary(sdk, col_id) == "2026-12-15T00:00:00Z"
+        hist_col = entity_history_and_sources(sdk, obj_u)
+        assert hist_col["readings"] == []
+        j_col = judge(
+            sdk,
+            goal_id=goal_id,
+            indicator_id=col_id,
+            target=Target(comparator="<=", threshold=10.0, dwell=1),
+        )
+        assert j_col.state == "unknown"
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("other_first", [True, False])
+def test_shared_url_id_bearing_object_does_not_blend_into_url_only_indicator(
+    sdk_factory,
+    other_first: bool,
+) -> None:
+    """When a URL-only Object indicator shares its url with an ID-bearing Object,
+    cascade, history, and judge must stay pinned to the URL-only node."""
+    from tortoise.goal_judgement import Target, judge
+    from tortoise.sense_making import entity_history_and_sources
+
+    sdk = sdk_factory()
+    try:
+        goal_id = sdk.create_entity(
+            "object", "Shared URL Pin Goal", objectKind="core:goal", status="live"
+        )["node"]["id"]
+        u = "https://ex.test/shared-url-two-objects"
+        rf = "https://feed.example.test/pin-real-feed"
+        wf = "https://feed.example.test/pin-wrong-feed"
+        create_ind = (
+            "CREATE (ind:Object {url:$u, name:'Right URL Ind', objectKind:'core:indicator', "
+            "  definitionChangedAt:'2026-12-15T00:00:00Z', status:'live'}), "
+            "(rf:Source {url:$rf, name:'Real Feed', sourceKind:'dashboard'}), "
+            "(rt:Object {id:'pin-right-tgt', name:'Right Target', objectKind:'core:target', comparator:'<=', threshold:10.0, status:'live'}), "
+            "(m_old:Event {id:'pin-m-old', eventKind:'measurement', value:5.0, unit:'ms', startedAt:'2026-12-10T00:00:00Z', status:'live'}) "
+            "WITH ind, rf, rt, m_old "
+            "MATCH (g:Object {id:$gid}) "
+            "CREATE (g)-[:measuredBy]->(ind), (ind)-[:hasTarget]->(rt), "
+            "       (ind)-[:references]->(rf), (m_old)-[:aboutObject]->(ind)"
+        )
+        create_other = (
+            "CREATE (other:Object {id:'another', url:$u, name:'Other ID Object', status:'live'}), "
+            "(wf:Source {url:$wf, name:'Wrong Feed', sourceKind:'dashboard'}), "
+            "(wt:Object {id:'pin-wrong-tgt', name:'Wrong Target', objectKind:'core:target', comparator:'<=', threshold:1.0, status:'live'}), "
+            "(m_other:Event {id:'pin-m-other', eventKind:'measurement', value:77.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "CREATE (other)-[:hasTarget]->(wt), (other)-[:references]->(wf), (m_other)-[:aboutObject]->(other)"
+        )
+        first, second = (create_other, create_ind) if other_first else (create_ind, create_other)
+        _write(sdk, first, {"gid": goal_id, "u": u, "rf": rf, "wf": wf})
+        _write(sdk, second, {"gid": goal_id, "u": u, "rf": rf, "wf": wf})
+
+        cascade = goal_cascade_projection(sdk, goal_id, depth=1)
+        ind_entry = next((ind for ind in cascade["indicators"] if ind["id"] == u), None)
+        assert ind_entry is not None, cascade["indicators"]
+        assert [t["id"] for t in ind_entry["targets"]] == ["pin-right-tgt"]
+        assert ind_entry["readings"] == []
+        feed_ids = {s["id"] for s in ind_entry["feed"]["sources"]}
+        assert rf in feed_ids
+        assert wf not in feed_ids
+
+        hist = entity_history_and_sources(sdk, u)
+        assert hist["readings"] == []
+
+        j = judge(
+            sdk,
+            goal_id=goal_id,
+            indicator_id=u,
+            target=Target(comparator="<=", threshold=10.0, dwell=1),
+        )
+        assert j.state == "unknown"
+
+        _write(
+            sdk,
+            "MATCH (ind:Object {url:$u}) WHERE ind.id IS NULL "
+            "CREATE (m_new:Event {id:'pin-m-new', eventKind:'measurement', value:6.0, unit:'ms', "
+            "  startedAt:'2026-12-21T00:00:00Z', status:'live'}) "
+            "CREATE (m_new)-[:aboutObject]->(ind)",
+            {"u": u},
+        )
+        cascade_after = goal_cascade_projection(sdk, goal_id, depth=1)
+        ind_after = next((ind for ind in cascade_after["indicators"] if ind["id"] == u), None)
+        assert ind_after is not None
+        assert [r["value"] for r in ind_after["readings"]] == [6.0]
+        assert [r["value"] for r in entity_history_and_sources(sdk, u)["readings"]] == [6.0]
+        j_after = judge(
+            sdk,
+            goal_id=goal_id,
+            indicator_id=u,
+            target=Target(comparator="<=", threshold=10.0, dwell=1),
+        )
+        assert j_after.state == "met"
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("excl_label", ["Tag", "Concept", "ConceptScheme", "GraphEvent"])
+def test_supplement_reading_fallbacks_excludes_hybrid_labels(
+    sdk_factory,
+    excl_label: str,
+) -> None:
+    """_supplement_reading_fallbacks must exclude hybrid Concept/ConceptScheme/
+    Tag/GraphEvent nodes both through goal_cascade_projection and directly."""
+    from tortoise.sense_making import _supplement_reading_fallbacks
+
+    sdk = sdk_factory()
+    try:
+        goal_id = sdk.create_entity(
+            "object", f"Hybrid Supp Goal {excl_label}", objectKind="core:goal", status="live"
+        )["node"]["id"]
+        u = f"https://ex.test/hybrid-supp-{excl_label.lower()}"
+        _write(
+            sdk,
+            f"CREATE (ind:Object {{url:$u, name:'URL Ind', objectKind:'core:indicator', status:'live'}}), "
+            f"(hyb:Object:{excl_label} {{url:$u, name:'Hybrid Node', status:'live'}}), "
+            "(m:Event {id:'m-hyb-supp', eventKind:'measurement', value:5.0, unit:'ms', "
+            "  startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(n:Event {id:'m-hyb-supp', eventKind:'note', amountMinor:9900, currency:'EUR', status:'live'}) "
+            "WITH ind, hyb, m, n "
+            "MATCH (g:Object {id:$gid}) "
+            "CREATE (g)-[:measuredBy]->(ind), (m)-[:aboutObject]->(ind), (n)-[:aboutObject]->(hyb)",
+            {"gid": goal_id, "u": u},
+        )
+        cascade = goal_cascade_projection(sdk, goal_id, depth=1)
+        ind_entry = next((ind for ind in cascade["indicators"] if ind["id"] == u), None)
+        assert ind_entry is not None, cascade["indicators"]
+        assert [r["value"] for r in ind_entry["readings"]] == [5.0]
+        assert ind_entry["readings"][0]["amount_minor"] is None
+        assert ind_entry["readings"][0]["currency"] is None
+
+        # Direct call without indicator_gid must also exclude the hybrid node
+        # (attach a hybrid-only event so the valid node does not match it).
+        _write(
+            sdk,
+            f"MATCH (hyb:Object:{excl_label} {{url:$u}}) "
+            "CREATE (ho:Event {id:'m-hyb-only', eventKind:'note', amountMinor:7700, currency:'GBP', status:'live'}) "
+            "CREATE (ho)-[:aboutObject]->(hyb)",
+            {"u": u},
+        )
+        fb = _supplement_reading_fallbacks(
+            sdk._get_proj().g,
+            u,
+            ["m-hyb-only"],
+            indicator_label="Object",
+            indicator_anchor=("Object", "url"),
+        )
+        assert "m-hyb-only" not in fb
+    finally:
+        sdk.close()
