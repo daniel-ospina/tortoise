@@ -54,8 +54,12 @@ FAIL CLOSED, IN BOTH DIRECTIONS (the whole safety of the change)
 
   A failure whose log yields NO identity becomes `job-unreadable::<slug>` — the same
   key `ci-failure-set.sh::run_failed_job_ids` emits (#7131), carrying no signature, so
-  the shared decision BLOCKS it by construction. Attribution at JOB granularity says so
-  out loud instead of pretending the leg was clean.
+  the shared decision BLOCKS it by construction — EXCEPT a guard-step-shaped capture
+  (a substantive Actions error annotation): this caller has no step column, so it
+  cannot attribute the failing step, and it reports that class by name instead
+  (`guard-step::unattributed::<job>`, agent-infra#4588). Both carry no signature and
+  block by construction; a guard-step-shaped leg is never reported as a bare
+  `job-unreadable::<slug>`.
 
 WHAT THIS DOES NOT DO
   * It does not decide that a red leg is green. The leg table in `python-ci-gate`
@@ -240,6 +244,49 @@ def strip_transport_stamps(text: str) -> str:
     the job name, so the anchor cannot match): the shared parser already reads it.
     """
     return _API_LINE_STAMP.sub("", text)
+
+
+#: Guard-step-shape CLASSIFICATION ONLY — never an identity. A guard step announces
+#: its failure with a GitHub Actions error annotation, which is the only signal the
+#: whole-job log carries once `guard_step_failures` skips it for having no step column.
+#: The anchor and the runner's generic wrapper list mirror `ci_exemption.py`'s own
+#: (`_ANNOTATION_RE`, `_RUNNER_GENERIC_ANNOTATIONS`): an echoed `echo "::error::…"`
+#: script line is not at line start, and `Process completed with exit code N.` names
+#: no failure (a step carrying only it stays unattributable).
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_ANNOTATION_RE = re.compile(r"^(?:##\[error\]|::error(?: [^:]*)?::)(?P<msg>.*)$")
+_RUNNER_GENERIC_ANNOTATIONS = (
+    re.compile(r"^Process completed with exit code '?-?\d+'?\.?$"),
+    re.compile(r"^The process .+ failed with exit code '?-?\d+'?\.?$"),
+    re.compile(r"^Bash exited with code '?-?\d+'?\.?$"),
+    re.compile(r"^Docker failed with exit code '?-?\d+'?\.?$"),
+    re.compile(r"^Failed to run container step:?\b.*$"),
+    re.compile(r"^Failed to initialize containers,?\b.*$"),
+    re.compile(r"^The action .+ has timed out after .+$"),
+)
+
+
+def guard_step_shaped(text: str) -> bool:
+    """True when a no-identity job log carries a SUBSTANTIVE error annotation.
+
+    This caller reads the whole job log from the Actions jobs endpoint — no step
+    column — so it cannot attribute an annotation to a step (agent-infra#4588).
+    That leaves the residual class to report by NAME rather than as a bare
+    `job-unreadable::<slug>`; a log whose only annotation is the runner's generic
+    exit wrapper is not guard-step-shaped and keeps the `job-unreadable::` class.
+    """
+    for raw in text.splitlines():
+        line = _ANSI_RE.sub("", raw).strip()
+        m = _ANNOTATION_RE.match(line)
+        if not m:
+            continue
+        message = " ".join(m.group("msg").split())
+        if not message:
+            continue
+        if any(p.match(message) for p in _RUNNER_GENERIC_ANNOTATIONS):
+            continue
+        return True
+    return False
 
 
 def leg_base(job_name: str) -> str:
@@ -508,9 +555,12 @@ def pr_failure_rows(runner: Runner, exemption: Path, jobs: list[dict],
     single push cannot measure. That is exactly the rail's shape for a fresh head.
 
     PARSED PER JOB, not as one blob, for two reasons: a job whose log carries no
-    identity must become its OWN `job-unreadable::` key (#7131 — the key the shared
-    producer emits, carrying no signature so the decision blocks it), and a shared
-    blob could not say which job contributed nothing.
+    identity must become its OWN fallback key (carrying no signature so the decision
+    blocks it), and a shared blob could not say which job contributed nothing. A
+    guard-step-shaped log — one carrying a substantive Actions error annotation, but
+    no test nodeid — gets `guard-step::unattributed::<job>` rather than the bare
+    `job-unreadable::<job>`: this caller reads the whole job log with no step column,
+    so it cannot honestly name the failing step (agent-infra#4588).
 
     Input shape: the per-job logs endpoint returns the plain log WITH a bare
     `<ts>Z ` stamp on every line and WITHOUT the `<job>\\t<step>\\t<ts>Z ` head
@@ -528,12 +578,15 @@ def pr_failure_rows(runner: Runner, exemption: Path, jobs: list[dict],
         failure — the fail-OPEN the guard pass exists to close. `guard_step_failures`
         SKIPS a line with no head, so de-stamping can neither manufacture a step nor
         an attribution; a failure that exists ONLY as a step annotation yields no
-        identity, and that job falls back to `job-unreadable::` and BLOCKS.
+        identity, and that job BLOCKS — named as the guard-step-shaped residual
+        `guard-step::unattributed::<job>` when an annotation is present, otherwise
+        `job-unreadable::<job>`.
     """
     rows: list[str] = []
     ids_out: list[str] = []
     excerpts: list[str] = []
     nodeid_count = 0
+    guard_step_only = 0
     for job in jobs:
         name = job.get("name") or str(job.get("id"))
         try:
@@ -557,9 +610,19 @@ def pr_failure_rows(runner: Runner, exemption: Path, jobs: list[dict],
         )
         ids = [line.strip() for line in ids_text.splitlines() if line.strip()]
         if not ids:
-            print(f"job {name}: NO attributable identity in its log — falling back to "
-                  "job granularity (this BLOCKS; it is not a pass)")
-            rows.append(f"job-unreadable::{slug_job(name)}\t1\t1\t")
+            if guard_step_shaped(text):
+                print(f"job {name}: GUARD-STEP-SHAPED failure with NO attributable "
+                      "identity — the jobs-endpoint log has no step column, so this "
+                      "caller cannot attribute it (agent-infra#4588); reporting "
+                      f"guard-step::unattributed::{slug_job(name)} (this BLOCKS; "
+                      "it is not a pass)")
+                rows.append(
+                    f"guard-step::unattributed::{slug_job(name)}\t1\t1\t")
+                guard_step_only += 1
+            else:
+                print(f"job {name}: NO attributable identity in its log — falling back "
+                      "to job granularity (this BLOCKS; it is not a pass)")
+                rows.append(f"job-unreadable::{slug_job(name)}\t1\t1\t")
             continue
         try:
             sigs_text = runner.shell(
@@ -594,8 +657,11 @@ def pr_failure_rows(runner: Runner, exemption: Path, jobs: list[dict],
             "unreadable-job key) — an empty PR set is not a clean PR"
         )
     if nodeid_count == 0:
-        print("NOTE: every failing job fell back to JOB granularity — the comparison "
-              "below is (job)-level, not (job, test)-level, and cannot be exempted")
+        detail = (f"{guard_step_only} guard-step-shaped, unattributed by this caller"
+                  if guard_step_only else "no guard-step-shaped capture")
+        print("NOTE: every failing job fell back to JOB granularity "
+              f"({detail}) — the comparison below is (job)-level, not "
+              "(job, test)-level, and cannot be exempted")
     return "\n".join(rows) + "\n", ids_out
 
 
