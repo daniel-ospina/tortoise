@@ -515,6 +515,103 @@ describe('HostedConnectorsPanel', () => {
     expect(previewBtn.disabled).toBe(true)
   })
 
+  it('carries each project timezone into a declared dependent timezone_name on every project change', async () => {
+    const timezoneCatalog = {
+      connectors: [{
+        ...CATALOG_FIXTURE.connectors[0],
+        connected: true,
+        configured: false,
+        setup: {
+          ...CATALOG_FIXTURE.connectors[0].setup,
+          fields: [
+            { name: 'project_id', label: 'Project', type: 'select', required: true, options_from: 'projects' },
+            { name: 'timezone_name', label: 'Timezone', type: 'text', depends_on: 'project_id' },
+            CATALOG_FIXTURE.connectors[0].setup.fields[1],
+          ],
+        },
+      }],
+    }
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return timezoneCatalog
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        return {
+          projects: [
+            { id: 'p1', name: 'Project One', timezone: 'UTC' },
+            { id: 'p2', name: 'Project Two', timezone: 'Europe/Madrid' },
+          ],
+        }
+      }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="connected"
+      />,
+    )
+
+    const projectSelect = await screen.findByLabelText('Project')
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Project Two' })).toBeTruthy())
+
+    // The dependent reset must not wipe the carried timezone
+    fireEvent.change(projectSelect, { target: { value: 'p1' } })
+    expect(screen.getByLabelText('Timezone').value).toBe('UTC')
+
+    // A later project switch refreshes it instead of leaving the first project's timezone behind
+    fireEvent.change(projectSelect, { target: { value: 'p2' } })
+    expect(screen.getByLabelText('Timezone').value).toBe('Europe/Madrid')
+  })
+
+  it('locks configure inputs while a confirm is in flight and drops edits made during it', async () => {
+    const confirmResponse = deferred()
+    const connectedCatalog = {
+      connectors: [{ ...CATALOG_FIXTURE.connectors[0], connected: true, configured: false }],
+    }
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return connectedCatalog
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        return { projects: [{ id: '42', name: 'Main App', timezone: 'UTC' }] }
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/preview')) {
+        return { nothing_saved: true, preview_ticket: 'ticket_busy_1' }
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/confirm')) return confirmResponse.promise
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="connected"
+      />,
+    )
+
+    const previewBtn = await screen.findByRole('button', { name: /Preview \(nothing saved yet\)/i })
+    fireEvent.click(screen.getByLabelText(/After start/i))
+    fireEvent.click(previewBtn)
+    const confirmBtn = screen.getByRole('button', { name: /Confirm & sync/i })
+    await waitFor(() => expect(confirmBtn.disabled).toBe(false))
+
+    fireEvent.click(confirmBtn)
+
+    const afterStart = screen.getByLabelText(/After start/i)
+    const projectSelect = screen.getByLabelText('Project')
+    await waitFor(() => expect(afterStart.disabled).toBe(true))
+    expect(projectSelect.disabled).toBe(true)
+
+    // An edit attempted during the in-flight confirm is refused rather than shown as saved
+    fireEvent.click(screen.getByLabelText(/After finish/i))
+    expect(screen.getByLabelText(/After start/i).checked).toBe(true)
+
+    confirmResponse.resolve({ ok: true, readings_projected: 5 })
+    await waitFor(() => expect(screen.getByText(/Saved and synced/i)).toBeTruthy())
+  })
+
   it('ignores stale catalog GET responses that resolve after a newer refresh', async () => {
     const firstCatalog = deferred()
     let calls = 0

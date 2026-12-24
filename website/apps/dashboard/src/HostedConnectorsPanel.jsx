@@ -390,6 +390,7 @@ function ConnectorModal({
   }, [view, setupFields, configValues, loadDependentOptions])
 
   const updateConfigField = useCallback((fieldName, nextVal, extraPatch = {}) => {
+    if (confirming) return
     clearPreview()
     const dependents = collectDependentFields(setupFieldsRef.current, fieldName)
     const depGroups = new Set()
@@ -408,13 +409,17 @@ function ConnectorModal({
       })
     }
     setConfigValues((prev) => {
-      const next = { ...prev, ...extraPatch, [fieldName]: nextVal }
+      const next = { ...prev }
       for (const dep of dependents) {
         next[dep.name] = fieldResetValue(dep)
       }
+      // A carry patch (project -> timezone) describes the NEW parent value, so it must land after
+      // the dependent reset or a declared depends_on would wipe it.
+      Object.assign(next, extraPatch)
+      next[fieldName] = nextVal
       return next
     })
-  }, [clearPreview])
+  }, [clearPreview, confirming])
 
   const enterChooseView = useCallback(() => {
     resetSetupState()
@@ -710,6 +715,7 @@ function ConnectorModal({
                 name={field.name}
                 value={opt.value}
                 checked={val === opt.value}
+                disabled={confirming}
                 onChange={() => update(opt.value)}
               />
               <span className="small">
@@ -742,12 +748,11 @@ function ConnectorModal({
           <span className="small" style={{ display: 'block', marginBottom: 4, fontWeight: 600 }}>{field.label}</span>
           <select
             value={String(val)}
+            disabled={confirming}
             onChange={(e) => {
               const next = e.target.value
               const match = options.find((o) => o.value === next)
-              const extraPatch = match?.timezone && !configValues.timezone_name
-                ? { timezone_name: match.timezone }
-                : {}
+              const extraPatch = match?.timezone ? { timezone_name: match.timezone } : {}
               update(next, extraPatch)
             }}
             style={{ width: '100%' }}
@@ -764,7 +769,7 @@ function ConnectorModal({
     if (field.type === 'checkbox') {
       return (
         <label key={field.name} style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.75rem' }}>
-          <input type="checkbox" checked={Boolean(val)} onChange={(e) => update(e.target.checked)} />
+          <input type="checkbox" checked={Boolean(val)} disabled={confirming} onChange={(e) => update(e.target.checked)} />
           <span className="small">{field.label}</span>
         </label>
       )
@@ -776,6 +781,7 @@ function ConnectorModal({
         <input
           type={field.type === 'number' ? 'number' : 'text'}
           value={String(val)}
+          disabled={confirming}
           placeholder={field.placeholder || ''}
           onChange={(e) => update(field.type === 'number' ? (e.target.value === '' ? '' : Number(e.target.value)) : e.target.value)}
           style={{ width: '100%' }}
@@ -919,6 +925,7 @@ function ConnectorModal({
                   <span className="small" style={{ display: 'block', marginBottom: 4, fontWeight: 600 }}>Target graph</span>
                   <select
                     value={configValues.graph_id || ''}
+                    disabled={confirming}
                     onChange={(e) => updateConfigField('graph_id', e.target.value)}
                     style={{ width: '100%' }}
                   >
