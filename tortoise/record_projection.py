@@ -542,6 +542,11 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # of unbackfilled rows under 'simple' config (#17222). Contributes no column
     # or table; listed for registry closure.
     "20261224000000_record_lexical_point_bounded_phase1.sql",
+    # #13632 — persisted dense-leg vector coverage verdicts so cold workers
+    # re-hydrate the write-stop and read contract instead of losing it across
+    # restarts and re-accumulating graph vectors (#16052). Listed here so the
+    # wheel, backup/schema checks, and `test_9231` stay closed.
+    "20261224010000_record_vector_coverage.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -765,6 +770,11 @@ THE_RECORD_TABLES: tuple[str, ...] = (
     # accepted-but-unprocessed capture. Listed here so the dump/restore, the RLS
     # posture read, the pre-backup counts and `table_columns()` all know it.
     "capture_intake",
+    # #13632 — persisted dense-leg vector coverage verdicts (org_id, graph_id,
+    # label). Not a node table: stores substantive coverage verdicts so cold
+    # workers re-hydrate the contract across deploys (#16052). Listed here so
+    # dump/restore, RLS posture, counts, and tenancy checks all cover it.
+    "record_vector_coverage",
 )
 
 #: The per-layer node tables, and the canonical key column each one pins

@@ -940,6 +940,18 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "capture_intake.claimed_at",
     "capture_intake.next_attempt_at",
     "capture_intake.last_rearmed_at",
+    # ── record_vector_coverage (#13632) ─────────────────────────────
+    # Persisted dense-leg coverage verdicts written by `tortoise.record_vector`
+    # (`COVERAGE_UPSERT_SQL`) rather than by the journal->record fold.
+    "record_vector_coverage.org_id",
+    "record_vector_coverage.graph_id",
+    "record_vector_coverage.label",
+    "record_vector_coverage.record_vectors",
+    "record_vector_coverage.graph_vectors",
+    "record_vector_coverage.trivial",
+    "record_vector_coverage.reason",
+    "record_vector_coverage.verified_at",
+    "record_vector_coverage.updated_at",
 })
 
 

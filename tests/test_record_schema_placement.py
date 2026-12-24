@@ -2761,7 +2761,8 @@ def test_the_two_schema_readers_agree_on_every_record_table():
     # it carries no graph property mapped to a column. `capture_intake` (#14712)
     # joins them as the accepted-capture queue INDEX: it holds a staged-body
     # pointer and sha256, NOT node columns, so there is no placement for this
-    # checker to decide. None of these
+    # checker to decide. `record_vector_coverage` (#13632) joins them: it holds
+    # persisted dense-leg coverage verdicts, NOT node columns. None of these
     # is the axis this pin exists for — the readers must agree on every table the
     # parse CAN speak about, and a table it cannot speak about must be NAMED here
     # rather than silently widening the tolerated difference.
@@ -2769,6 +2770,7 @@ def test_the_two_schema_readers_agree_on_every_record_table():
         "session_narrative", "record_cursor", "graph_event",
         "concept_scheme", "concept", "source_edit_binding",
         "session_delivery_binding", "capture_intake",
+        "record_vector_coverage",
     }, (
         sorted(set(real) - set(independent)))
     for table in sorted(independent):
