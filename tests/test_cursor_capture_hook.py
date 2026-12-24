@@ -1532,6 +1532,23 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # Repeated leading wrappers are all stripped.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 11},
+                    "content": {
+                        "type": "text",
+                        "text": (
+                            "<fork-context>a</fork-context>"
+                            "<resume-context>b</resume-context>Double wrapped"
+                        ),
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1551,6 +1568,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "Why does <fork-context>mid</fork-context> work?"
         )},
         {"role": "user", "content": "EXPANDED_BODY"},
+        {"role": "user", "content": "Double wrapped"},
     ]
 
 
@@ -2004,6 +2022,23 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "<image_files>\n- /tmp/a.png\n</image_files>\n\n"
             "<user_query>\ndescribe this\n</user_query>"
         )}]},
+        # Every remaining runtime metadata tag is stripped from tag-only text.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<project_layout>\nlayout\n</project_layout>\n"
+            "<git_status>\nclean\n</git_status>\n"
+            "<resume-context>\nold\n</resume-context>\n"
+            "<agent-memory>\nmem\n</agent-memory>\n"
+            "<system_reminder>\nrem\n</system_reminder>\n"
+            "<background_context>\nctx\n</background_context>\n"
+            "<command-name>\ncmd\n</command-name>\n"
+            "<command-message>\nmsg\n</command-message>\n"
+            "<command-args>\nargs\n</command-args>"
+        )}]},
+        # The interrupt note prefix is unwrapped like the interjection prefix.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "The user interrupted the previous turn:\n"
+            "<user_query>\nresume please\n</user_query>"
+        )}], "synthetic_reason": "human"},
         # A runtime-injected reminder inside the query is stripped.
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\n<system-reminder>\nScheduled task\n"
@@ -2043,6 +2078,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "a <user_query>x</user_query> b"},
         {"role": "user", "content": "describe this"},
+        {"role": "user", "content": "resume please"},
         {"role": "user", "content": "print free memory"},
         {"role": "user", "content": "Primary prompt"},
         {"role": "assistant", "content": "Initial answer"},
@@ -2385,6 +2421,33 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     lines_l = log_l.read_text(encoding="utf-8").splitlines()
     assert str(updates_l) in lines_l, lines_l
     assert str(decoy_l) not in lines_l, lines_l
+
+    # (m) Default ~/.grok home is used when GROK_HOME is unset
+    home_m = tmp_path / "home_m"
+    bin_m = tmp_path / "bin_m"
+    log_m = tmp_path / "log_m.txt"
+    home_m.mkdir()
+    bin_m.mkdir()
+    _fake_tortoise(bin_m, log_m)
+    cwd_m = "/Users/dev/default"
+    sdir_m = home_m / ".grok" / "sessions" / quote(cwd_m, safe="") / "gb-default-1"
+    sdir_m.mkdir(parents=True)
+    updates_m = sdir_m / "updates.jsonl"
+    updates_m.write_text("{}\n", encoding="utf-8")
+    proc_m, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-default-1",
+            "cwd": cwd_m,
+            "transcript_path": None,
+        }),
+        home=home_m, bindir=bin_m,
+    )
+    assert proc_m.returncode == 0
+    _wait_for_worker(bin_m / "nohup.log")
+    _wait_for_done(log_m)
+    lines_m = log_m.read_text(encoding="utf-8").splitlines()
+    assert str(updates_m) in lines_m, lines_m
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
