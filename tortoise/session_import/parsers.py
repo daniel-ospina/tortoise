@@ -262,14 +262,15 @@ def _strip_grok_context_wrappers(text: str) -> str:
         text = stripped
 
 
-def _unwrap_grok_interjection(text: str) -> str:
-    """Recover the typed text from Grok's model-facing interjection envelope."""
-    prefix = "The user sent a message while you were working:\n<user_query>\n"
-    if text.startswith(prefix):
-        rest = text[len(prefix) :]
-        end = rest.find("\n</user_query>\n")
+def _extract_grok_user_query(text: str) -> str:
+    """Recover the typed query from Grok's model-facing user prompt envelope."""
+    open_tag = "<user_query>\n"
+    start = text.find(open_tag)
+    if start != -1:
+        start += len(open_tag)
+        end = text.find("\n</user_query>", start)
         if end != -1:
-            return rest[:end]
+            return text[start:end]
     return text
 
 
@@ -467,8 +468,11 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 reason = rec.get("synthetic_reason")
                 if reason is None or (isinstance(reason, str) and reason in _GROK_HUMAN_REASONS):
                     text = _text_from_parts(rec.get("content"))
-                    if reason == "interjection":
-                        text = _unwrap_grok_interjection(text)
+                    # chat_history stores the model-facing prompt (wrapped query,
+                    # skill blocks, reminders); keep the typed query only.
+                    text = _strip_grok_context_wrappers(
+                        _extract_grok_user_query(text)
+                    ).strip()
                     if text:
                         turns.append({"role": "user", "content": text})
                         turn_indices.append(None)

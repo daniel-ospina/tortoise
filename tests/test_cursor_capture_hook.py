@@ -1584,7 +1584,9 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
          "synthetic_reason": "auto_continue"},
         {"type": "user", "content": [{"type": "text", "text": "future"}],
          "synthetic_reason": "some_future_synthetic_reason"},
-        {"type": "user", "content": [{"type": "text", "text": "Primary prompt"}]},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nPrimary prompt\n</user_query>"
+        )}]},
         {"type": "assistant", "content": "Initial answer"},
         {"type": "tool_result", "tool_call_id": "t1", "content": "file body"},
         {"type": "backend_tool_call", "kind": {"tool_type": "web_search"}},
@@ -1595,7 +1597,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "If the user is asking for a response, address the user first."
         )}],
          "synthetic_reason": "interjection"},
-        {"type": "user", "content": [{"type": "text", "text": "From parent"}],
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\n<fork-context>old</fork-context>From parent\n</user_query>\n"
+            "<skill_information>expanded skill body</skill_information>"
+        )}],
          "synthetic_reason": "parent_human_message"},
         {"type": "assistant", "content": [{"type": "text", "text": "Done."}]},
     ]
