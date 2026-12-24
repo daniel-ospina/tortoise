@@ -2919,6 +2919,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic ships with SSO.",
         "SSO comes with Basic.",
         "SSO ships with Basic.",
+        "Basic & SSO appear in the notes.",
+        "The following were listed: Basic, SSO.",
     ])
     def test_negative_formulations_without_containment_verb_block_auto_bind(
         self, text: str,
@@ -3185,6 +3187,206 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out_present) == set() and len(calls) == 1
         assert _json.dumps(intro, ensure_ascii=False) in calls[0]
         assert _json.dumps(correction, ensure_ascii=False) in calls[0]
+
+    @pytest.mark.parametrize("later", [
+        "Correction: Basic excludes it.",
+        "Basic excludes it.",
+    ])
+    def test_container_only_anaphoric_exclusion_blocks_and_reaches_chooser(
+        self, later: str,
+    ) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": later, "quote": later, "about_entities": ["Basic"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set()
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if later in prompt else "Basic"
+
+        out = dispatch_connections(
+            batch, source_turns=[intro, later], escalate=choose,
+        )
+        assert _edges(out) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(later, ensure_ascii=False) in calls[0]
+
+    def test_untagged_explicit_correction_blocks_fast_path_and_reaches_chooser(
+        self,
+    ) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        correction = "Correction: Basic excludes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": correction, "quote": correction, "about_entities": []},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set()
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(
+            batch, source_turns=[intro, correction], escalate=choose,
+        )
+        assert _edges(out) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(correction, ensure_ascii=False) in calls[0]
+
+    def test_unquoted_blocking_item_holds_when_unrecoverable_and_uses_batch_fallback(
+        self,
+    ) -> None:
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "Basic excludes SSO.", "quote": None,
+                 "about_entities": ["Basic"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if "Basic excludes SSO." in prompt else "Basic"
+
+        out_missing = dispatch_connections(
+            batch, source_turns=[intro, "Correction: Basic excludes it."],
+            escalate=choose,
+        )
+        assert _edges(out_missing) == set() and not calls
+
+        out_batch = dispatch_connections(batch, escalate=choose)
+        assert _edges(out_batch) == set() and len(calls) == 1
+        assert "Basic excludes SSO." in calls[0]
+
+    def test_corrected_same_kind_direction_remains_selectable_by_chooser(self) -> None:
+        import json as _json
+
+        declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
+        intro = "Training includes Report."
+        correction = "Correction: Report includes Training."
+        batch = {
+            "entities": [
+                {"name": "Training", "kind": "core:WorkItem"},
+                {"name": "Report", "kind": "core:WorkItem"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Training", "Report"]},
+                {"content": "Correction to scope.", "quote": correction,
+                 "about_entities": ["Training", "Report"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: dict[str, str] = {}
+
+        def choose(iid: str, prompt: str, offered: Any) -> str | None:
+            calls[iid] = prompt
+            if iid == "part_of:Training" and "Report" in offered:
+                return "Report"
+            return NONE
+
+        out = dispatch_connections(
+            batch, declared=declared, source_turns=[intro, correction], escalate=choose,
+        )
+        assert "part_of:Training" in calls, calls
+        assert _json.dumps(intro, ensure_ascii=False) in calls["part_of:Training"]
+        assert _json.dumps(correction, ensure_ascii=False) in calls["part_of:Training"]
+        assert _edges(out) == {("Report", "Training")}, out["decisions"]
+
+    def test_untokenizable_container_only_unrelated_turn_not_required(self) -> None:
+        intro = "제품은 팀을 포함합니다."
+        batch = {
+            "entities": [
+                {"name": "제품", "kind": "product-strategy:product"},
+                {"name": "팀", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["제품", "팀"]},
+                {"content": "제품의 가격은 10만원입니다.",
+                 "quote": "제품의 가격은 10만원입니다.", "about_entities": ["제품"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return "제품"
+
+        out = dispatch_connections(batch, source_turns=[intro], escalate=choose)
+        assert len(calls) == 1
+        assert _edges(out) == {("제품", "팀")}, out["decisions"]
+
+    def test_confirm_and_nli_fast_exception_messages_are_redacted(self) -> None:
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import _ask
+
+        secret_confirm = "secret-confirm-777"
+        offered = ["contradiction", "replacement", "entailment", "neutral"]
+
+        def decider(_rows: Any) -> tuple[dict[str, str], dict]:
+            return {"nli:p0-p1": "contradiction"}, {"calls": 1}
+
+        def raising_confirm(*_args: Any) -> str:
+            raise RuntimeError(secret_confirm)
+
+        ans, rung, cstats = _ask(
+            "nli:p0-p1", "pair text", offered,
+            decider=decider, escalate=None, confirm=raising_confirm,
+        )
+        assert ans is None and rung == "held"
+        assert cstats["confirm_error"] == "RuntimeError"
+        assert secret_confirm not in str(cstats)
+
+        secret_nli = "secret-nli-fast-888"
+
+        class _RaisingModel:
+            def complete(self, **_kwargs: Any) -> str:
+                raise RuntimeError(secret_nli)
+
+        stats: dict = {}
+        got = llm_choice.ask(
+            "claim pair", offered, model=_RaisingModel(), stats=stats,
+        )
+        assert got is None
+        assert stats["error"] == "RuntimeError"
+        assert secret_nli not in str(stats)
 
     def test_declared_singleton_reserved_none_predicate_holds(self) -> None:
         declared = {

@@ -1686,6 +1686,37 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
     return False
 
 
+def _has_peer_separator_between(
+    chunk: str,
+    part_tokens: frozenset[str],
+    container_tokens: frozenset[str],
+) -> bool:
+    """True when ``container`` and ``part`` sit adjacent across peer punctuation
+    (``&``, ``,``, ``/``, ``|``, ``+``, ``–``, ``—``) without being one compound
+    name (e.g. ``"Basic & SSO appear in the notes."``, ``"listed: Basic, SSO."``).
+    """
+    if container_tokens <= part_tokens or part_tokens <= container_tokens:
+        return False
+    folded = chunk.casefold().translate(_APOSTROPHES)
+    spans: list[tuple[str, int, int]] = []
+    for match in _TOKEN_RE.finditer(folded):
+        for tok in _expand_contraction(match.group(0)):
+            spans.append((tok, match.start(), match.end()))
+    toks = [t for t, _, _ in spans]
+    c_at = _anchors_at(toks, container_tokens)
+    p_at = _anchors_at(toks, part_tokens)
+    if not c_at or not p_at:
+        return False
+    lo, hi = min(
+        ((min(ci, pi), max(ci, pi)) for ci in c_at for pi in p_at),
+        key=lambda pair: pair[1] - pair[0],
+    )
+    if hi != lo + 1:
+        return False
+    gap = folded[spans[lo][2]:spans[hi][1]]
+    return any(ch in ",&/|+\u2013\u2014" for ch in gap)
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -1867,6 +1898,7 @@ def _item_blocks_cooccurrence_containment(
     *,
     co_tagged: bool = False,
     part_tagged: bool = False,
+    container_tagged: bool = False,
 ) -> bool:
     """True when an item touching the candidate pair is contested for fast-path binding.
 
@@ -1895,15 +1927,13 @@ def _item_blocks_cooccurrence_containment(
     ]
     if not sentences:
         return False
-    item_tset = set().union(*(tset for _, _, _, tset in sentences))
-    mentions_part = part_tokens <= item_tset
-    mentions_both = mentions_part and container_tokens <= item_tset
-    if not (mentions_both or co_tagged or part_tagged):
-        return False
     if any(t in _COOCCUR_RETRACTION_WORDS
            for _, _, toks, _ in sentences for t in toks):
         return True
-    if not (mentions_both or co_tagged or mentions_part):
+    item_tset = set().union(*(tset for _, _, _, tset in sentences))
+    mentions_part = part_tokens <= item_tset
+    mentions_both = mentions_part and container_tokens <= item_tset
+    if not (mentions_both or co_tagged or part_tagged or container_tagged):
         return False
     for chunk, delim, sent_tokens, sent_tset in sentences:
         sent_has_part = part_tokens <= sent_tset
@@ -1933,6 +1963,8 @@ def _item_blocks_cooccurrence_containment(
                 between = sent_tokens[lo + 1:hi]
                 if between and all(t in _COOCCUR_PEER_GLUE for t in between):
                     return True
+            if _has_peer_separator_between(chunk, part_tokens, container_tokens):
+                return True
         for clause in _split_clauses(chunk, part_tokens | container_tokens):
             ctoks = _raw_token_seq(clause)
             if not ctoks:
@@ -2809,20 +2841,20 @@ def _dispatch_part_of(
             ent = by_name.get(_fold(cand.get("name")))
             if ent is None:
                 return set()
-            # Check ALL batch items mentioning either endpoint so an exclusion
-            # or co-tagged retraction quote in a separate item blocks fast-path
-            # binding AND carries into the chooser passage (#14910).
+            # Check ALL batch items so untagged explicit corrections,
+            # endpoint-only exclusions, and co-tagged retraction quotes block
+            # fast-path binding AND carry into the chooser passage (#14910).
             ent_items = set(ent.get("items") or ())
-            to_check = _shared | ent_items
             both = _shared & ent_items
             return {
                 idx
-                for idx in to_check
-                if idx in item_texts
-                and any(
+                for idx in item_texts
+                if any(
                     _item_blocks_cooccurrence_containment(
                         item_texts[idx].get(field), _part_name, cand.get("name"),
-                        co_tagged=(idx in both), part_tagged=(idx in _shared))
+                        co_tagged=(idx in both),
+                        part_tagged=(idx in _shared),
+                        container_tagged=(idx in ent_items))
                     for field in ("content", "quote")
                     if item_texts[idx].get(field)
                 )
@@ -2987,12 +3019,36 @@ def _dispatch_part_of(
             elif (single_candidate and has_document_evidence) or strictly_leads:
                 chosen, band, rung = [top], "band", "band"
             else:
+                def _inverse_contested(
+                    cand: Mapping,
+                    _shared: set[int] = shared_items,
+                    _part_name: object = part.get("name"),
+                ) -> bool:
+                    # Test whether the inverse reading (`cand` inside `part`)
+                    # is itself contested (e.g. a correction quote reversing
+                    # the direction) rather than an uncontested stated inverse.
+                    cfold = _fold(cand.get("name"))
+                    ent = by_name.get(cfold)
+                    ent_items = set((ent or {}).get("items") or ())
+                    both = _shared & ent_items
+                    return any(
+                        _item_blocks_cooccurrence_containment(
+                            item_texts[idx].get(field), cand.get("name"), _part_name,
+                            co_tagged=(idx in both),
+                            part_tagged=(idx in ent_items),
+                            container_tagged=(idx in _shared))
+                        for idx in item_texts
+                        for field in ("content", "quote")
+                        if item_texts[idx].get(field)
+                    )
+
                 choice_candidates = [
                     c for c in candidates
                     if not (
                         _kind_matches(c.get("container_kind"), c.get("part_kind"))
                         and rev_cues.get(_fold(c.get("name"))) is not None
                         and fwd_cues.get(_fold(c.get("name"))) is None
+                        and not _inverse_contested(c)
                     )
                 ]
                 if not choice_candidates:
@@ -3016,19 +3072,24 @@ def _dispatch_part_of(
                         evidence="conflicting choice label: a candidate name matches `none`",
                         candidates=choice_candidates[:MAX_CHOICE_CANDIDATES]))
                     continue
-                evidence_items = set(shared_items)
+                blocking_items: set[int] = set()
                 for cand in choice_candidates[:MAX_CHOICE_CANDIDATES]:
-                    evidence_items |= _blocking_items_for(cand)
-                choice_anchors = [str(part.get("name") or "")] + [
-                    str(item_texts[idx].get("quote") or "")
-                    for idx in sorted(evidence_items)
-                    if idx in item_texts and item_texts[idx].get("quote")
-                ]
-                choice_required_quotes = [
-                    str(item_texts[idx].get("quote") or "")
-                    for idx in sorted(evidence_items)
-                    if idx in item_texts and str(item_texts[idx].get("quote") or "").strip()
-                ]
+                    blocking_items |= _blocking_items_for(cand)
+                evidence_items = set(shared_items) | blocking_items
+                choice_anchors = [str(part.get("name") or "")]
+                choice_required_quotes: list[str] = []
+                for idx in sorted(evidence_items):
+                    if idx not in item_texts:
+                        continue
+                    quote_text = str(item_texts[idx].get("quote") or "").strip()
+                    if quote_text:
+                        choice_anchors.append(quote_text)
+                        choice_required_quotes.append(quote_text)
+                    elif idx in blocking_items:
+                        content_text = str(item_texts[idx].get("content") or "").strip()
+                        if content_text:
+                            choice_anchors.append(content_text)
+                            choice_required_quotes.append(content_text)
                 passage = _choice_passage(
                     embed_list, evidence_items, source_turns,
                     anchors=choice_anchors, required_quotes=choice_required_quotes)
