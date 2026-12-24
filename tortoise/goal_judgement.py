@@ -1159,7 +1159,25 @@ def definition_boundary(sdk: Any, indicator_id: str) -> Any:
         return BOUNDARY_UNREADABLE
     if not node:
         # A missing node is a read we cannot make, not a boundary that is absent.
-        return BOUNDARY_UNREADABLE
+        # The SDK entity resolver only supports URL lookup for :Source, so fall
+        # back to the indexed URL anchor for URL-only non-:Source indicators.
+        try:
+            g = sdk._get_proj().g
+            resolved = _indicator_anchor(g, indicator_id)
+            if resolved is None or resolved[1] != "url" or resolved[0] == "Source":
+                return BOUNDARY_UNREADABLE
+            lbl, prop = resolved
+            rows = g.ro_query(
+                f"MATCH (o:{lbl} {{{prop}: $indicator}}) "
+                f"WHERE {_INDICATOR_ELIGIBLE_CLAUSE} "
+                f"RETURN o.{DEFINITION_BOUNDARY_PROP} LIMIT 1",
+                params={"indicator": indicator_id},
+            ).result_set
+            if not rows:
+                return BOUNDARY_UNREADABLE
+            return rows[0][0]
+        except Exception:
+            return BOUNDARY_UNREADABLE
     return node.get(DEFINITION_BOUNDARY_PROP)
 
 
@@ -1432,6 +1450,7 @@ def latest_readings(
     since: Any = None,
     admit_node: Callable[[object], bool] | None = None,
     indicator_label: str | None = None,
+    indicator_anchor: tuple[str, str] | None = None,
 ) -> list[Reading]:
     """Up to ``limit`` readings recorded about ``indicator_id``, newest first.
 
@@ -1654,9 +1673,12 @@ def latest_readings(
             "page had been truncated"
         )
     g = sdk._get_proj().g
-    resolved_anchor = _indicator_anchor(
-        g, indicator_id, indicator_label=indicator_label
-    )
+    if indicator_anchor is not None and indicator_anchor in ENTITY_ANCHOR_ARMS:
+        resolved_anchor = indicator_anchor
+    else:
+        resolved_anchor = _indicator_anchor(
+            g, indicator_id, indicator_label=indicator_label
+        )
     if resolved_anchor is not None:
         anchor_label, anchor_prop = resolved_anchor
         anchor = f"MATCH (o:{anchor_label} {{{anchor_prop}: $indicator}}) WITH o "

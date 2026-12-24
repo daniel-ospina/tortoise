@@ -476,8 +476,12 @@ def _anchored_bodies(
     resolved: tuple[str, str],
 ) -> str:
     label, prop = resolved
+    non_op = f"coalesce({var}.is_operator, false) = false AND {var}.op_type IS NULL"
     return " UNION ".join(
-        f"MATCH ({var}:{label} {{{prop}: ${param}}}) WITH {var} {body}"
+        f"MATCH ({var}:{label} {{{prop}: ${param}}}) "
+        f"WHERE {non_op} "
+        f"AND NOT {var}:Concept AND NOT {var}:ConceptScheme AND NOT {var}:Tag AND NOT {var}:GraphEvent "
+        f"WITH {var} {body}"
         for body in bodies
     )
 
@@ -490,8 +494,10 @@ def _query_indexed_anchor(
     bodies: Sequence[str],
     *,
     labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
+    resolved: tuple[str, str] | None = None,
 ) -> list[Any]:
-    resolved = _resolve_indexed_anchor(g, value, labels=labels)
+    if resolved is None or resolved not in _entity_resolution_arms(labels):
+        resolved = _resolve_indexed_anchor(g, value, labels=labels)
     if resolved is None:
         return []
     return g.ro_query(
@@ -756,6 +762,30 @@ def _entity_id_of(props: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _identity_prop_of(props: Mapping[str, Any]) -> str | None:
+    """Return which canonical identity property supplies ``_entity_id_of(props)``."""
+    for key in ("id", "eventId", "url"):
+        val = props.get(key)
+        if isinstance(val, str) and val:
+            return key
+    return None
+
+
+def _anchor_for_node(
+    labels: Sequence[str],
+    props: Mapping[str, Any],
+) -> tuple[str, str] | None:
+    layer = _primary_layer(labels)
+    prop = _identity_prop_of(props)
+    if (
+        layer in _INDEXED_ENTITY_LAYER_LABELS
+        and prop is not None
+        and (layer, prop) in _GOAL_JUDGEMENT_ANCHOR_ARMS
+    ):
+        return (layer, prop)
+    return None
+
+
 def _raw_kind_of(props: Mapping[str, Any], labels: Sequence[str]) -> str | None:
     for key in _KIND_PROP_KEYS:
         val = props.get(key)
@@ -975,7 +1005,8 @@ def _ro_resolve_entity(
             continue
         rows = g.ro_query(
             f"MATCH (n:{label} {{{prop}: $eid}}) "
-            "WHERE NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+            f"WHERE {_NON_OPERATOR_CLAUSE} "
+            "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
             f"RETURN labels(n) AS labels, {scalar_map} AS props LIMIT 1",
             params={"eid": entity_id},
         ).result_set
@@ -1013,7 +1044,8 @@ def _ro_resolve_batch(
         for prop in _layer_prop_arms(label):
             arms.append(
                 f"UNWIND $ids AS rid MATCH (n:{label} {{{prop}: rid}}) WITH rid, n "
-                "WHERE NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
+                f"WHERE {_NON_OPERATOR_CLAUSE} "
+                "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
                 f"RETURN coalesce(n.id, n.eventId, n.url) AS eid, labels(n), {scalar_map} AS props"
             )
         rows = g.ro_query(
@@ -2338,17 +2370,24 @@ def _supplement_reading_fallbacks(
     reading_ids: Sequence[str],
     *,
     indicator_label: str | None = None,
+    indicator_anchor: tuple[str, str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     if not reading_ids:
         return {}
-    label_clause = (
-        f":{indicator_label}"
-        if indicator_label and indicator_label in _INDEXED_ENTITY_LAYER_LABELS
-        else ""
-    )
+    if indicator_anchor is not None and indicator_anchor in _GOAL_JUDGEMENT_ANCHOR_ARMS:
+        lbl, prop = indicator_anchor
+        label_clause = f":{lbl}"
+        id_clause = f"o.{prop} = $iid"
+    else:
+        label_clause = (
+            f":{indicator_label}"
+            if indicator_label and indicator_label in _INDEXED_ENTITY_LAYER_LABELS
+            else ""
+        )
+        id_clause = "(o.id = $iid OR o.eventId = $iid OR o.url = $iid)"
     reading_body = (
         f"MATCH (e)-[:aboutObject]->(o{label_clause}) "
-        "WHERE (o.id = $iid OR o.eventId = $iid OR o.url = $iid) "
+        f"WHERE {id_clause} "
         "AND coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
         "RETURN coalesce(e.id, e.eventId), e.amountMinor, e.currency, e.basisPoints, "
         "e.quantityMinor, e.quantityExponent, e.verbatim, e.name"
@@ -2455,6 +2494,7 @@ def _collect_indicator_surface(
             else _INDEXED_ENTITY_LAYER_LABELS
         )
         ind_label_hint = ind_layer if ind_layer in _INDEXED_ENTITY_LAYER_LABELS else None
+        ind_anchor = _anchor_for_node(labels_list, props)
         node = _project_node(props, labels_list, registry=registry)
         if node["is_terminal"] or (not include_drafts and node["is_draft"]):
             continue
@@ -2497,7 +2537,7 @@ def _collect_indicator_surface(
             ),
         ]
         tgt_rows = _query_indexed_anchor(
-            g, "src", "iid", iid, tgt_bodies, labels=ind_anchor_labels
+            g, "src", "iid", iid, tgt_bodies, labels=ind_anchor_labels, resolved=ind_anchor
         )
         targets: list[dict[str, Any]] = []
         seen_tgt: set[str] = set()
@@ -2526,6 +2566,7 @@ def _collect_indicator_surface(
                     sdk, iid, limit=12, since=boundary,
                     admit_node=_visibility_admitter_reader(visibility),
                     indicator_label=ind_label_hint,
+                    indicator_anchor=ind_anchor,
                 )
             except Exception as exc:
                 logger.warning("Failed latest_readings for indicator %s: %s", iid, exc)
@@ -2536,6 +2577,7 @@ def _collect_indicator_surface(
                 iid,
                 [r.reading_id for r in raw_readings if r.reading_id and _admit_node(visibility, r.reading_id)],
                 indicator_label=ind_label_hint,
+                indicator_anchor=ind_anchor,
             )
             for r in raw_readings:
                 if not r.reading_id or not _admit_node(visibility, r.reading_id):
@@ -2571,7 +2613,7 @@ def _collect_indicator_surface(
             ),
         ]
         src_rows = _query_indexed_anchor(
-            g, "i", "iid", iid, src_bodies, labels=ind_anchor_labels
+            g, "i", "iid", iid, src_bodies, labels=ind_anchor_labels, resolved=ind_anchor
         )
         feed_sources = [
             {
@@ -4239,6 +4281,7 @@ def entity_history_and_sources(
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
     labels_list, raw_props = resolved
     eid = _entity_id_of(raw_props) or entity_id
+    entity_anchor = _anchor_for_node(labels_list, raw_props)
     if not _admit_node(visibility, eid):
         raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
 
@@ -4260,6 +4303,7 @@ def entity_history_and_sources(
                 f"RETURN DISTINCT coalesce(s.id, s.url) AS sid, {entity_src_map} AS sprops"
             ),
         ],
+        resolved=entity_anchor,
     )
     sources: list[dict[str, Any]] = []
     seen_sources: set[str] = set()
@@ -4392,6 +4436,7 @@ def entity_history_and_sources(
                         if entity.get("layer") in _INDEXED_ENTITY_LAYER_LABELS
                         else None
                     ),
+                    indicator_anchor=entity_anchor,
                 )
                 readings = [
                     {
