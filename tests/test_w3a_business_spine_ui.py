@@ -727,9 +727,10 @@ def test_post_restore_supersession_rejects_overlapping_challenges_on_successor(
         # B's own pending B->C challenge survives the inbound A->B stamp.
         assert graph.ro_query(
             "MATCH (b:Object {id:$nid}) "
-            "RETURN b.supersessionBand, b.supersessionCandidateId, b.supersessionTargetId",
+            "RETURN b.supersessionBand, b.supersessionCandidateId, "
+            "       b.supersessionTargetId, coalesce(b.supersessionLockedIn, false)",
             params={"nid": b_id},
-        ).result_set == [[orig_band, c_id, a_id]]
+        ).result_set == [[orig_band, c_id, a_id, False]]
 
         # Restoring B while live must fail with 409 and leave C untouched.
         r_live = client.post(

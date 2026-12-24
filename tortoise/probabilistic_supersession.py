@@ -985,7 +985,7 @@ def stamp_settled_supersession(
             "SET nw.supersessionTargetId = $old_id, "
             "    nw.supersessionBand = CASE WHEN keeps_own THEN nw.supersessionBand ELSE $band END, "
             "    nw.supersessionChallengeId = CASE WHEN keeps_own THEN nw.supersessionChallengeId ELSE $tid END, "
-            "    nw.supersessionLockedIn = $locked_in, "
+            "    nw.supersessionLockedIn = CASE WHEN keeps_own THEN nw.supersessionLockedIn ELSE $locked_in END, "
             "    nw.supersessionUpdatedAt = $now",
             params={
                 "new_gid": resolved_new_gid,
