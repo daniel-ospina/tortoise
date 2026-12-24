@@ -575,6 +575,12 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # single-term OR (LIMIT 1500). Function-only, re-apply safe, creates=None.
     (REPO_ROOT / "supabase" / "migrations"
      / "20261224000000_record_lexical_point_bounded_phase1.sql", None),
+    # #13632 — `public.record_vector_coverage` (persisted dense-leg coverage
+    # verdicts so cold workers re-hydrate the write-stop contract, #16052).
+    # Re-apply safe and `creates`-conditional like `record_cursor`.
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261224010000_record_vector_coverage.sql",
+     "public.record_vector_coverage"),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in

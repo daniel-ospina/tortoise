@@ -135,6 +135,7 @@ RECORD_TABLES_DECLARED = (
     "object",
     "point",
     "record_cursor",
+    "record_vector_coverage",
     "relation",
     "session",
     "session_delivery_binding",
@@ -2508,6 +2509,107 @@ def test_capture_intake_record_store_round_trips_on_the_armed_record(armed):
             "SELECT has_table_privilege('tortoise_record_app', "
             "'public.capture_intake', 'SELECT,INSERT,UPDATE,DELETE')")
         assert cur.fetchone()[0] is True
+
+
+def test_record_vector_coverage_persists_and_rehydrates_on_the_armed_record(armed):
+    """#13632: substantive coverage persists under tortoise_record_app, survives
+    reset_coverage_cache(), rejects cardinality-preserving ID mismatches without
+    persisting, and enforces SELECT,INSERT,UPDATE (no DELETE) grants."""
+    from tests.test_9078_record_written_by_production_path import _app_role_dsn
+    from tortoise import record_vector
+
+    org_id, graph_id = armed.tenant
+    app_dsn = _app_role_dsn(armed.dsn)
+    scope = record_vector._Scope(org_id=org_id, graph_id=graph_id)
+    record_vector.reset_coverage_cache()
+    try:
+        # Ensure one vector-bearing object row exists in the armed record.
+        with armed.conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO public.node_identity (org_id, graph_id, node_label, node_key) "
+                "VALUES (%s, %s, 'Object', 'obj-cov-13632') ON CONFLICT DO NOTHING",
+                (org_id, graph_id))
+            vec = "[" + ",".join(["0.1"] + ["0.0"] * 383) + "]"
+            cur.execute(
+                "INSERT INTO public.object (org_id, graph_id, node_key, id, name, embedding) "
+                "VALUES (%s, %s, 'obj-cov-13632', 'obj-cov-13632', 'cov-obj', %s::jsonb) "
+                "ON CONFLICT (org_id, graph_id, node_key) DO UPDATE SET embedding = EXCLUDED.embedding",
+                (org_id, graph_id, vec))
+        armed.conn.commit()
+
+        # Cardinality-preserving mismatch (1 vs 1, wrong id) fails closed and does NOT persist.
+        bad = record_vector.coverage(
+            "object", scope,
+            graph_vectors=1,
+            graph_vector_ids=lambda _lbl, _lim: ["obj-missing-13632"],
+            record_dsn=app_dsn)
+        assert bad.verified is False
+        assert "identity check failed" in bad.reason
+
+        with armed.conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM public.record_vector_coverage "
+                "WHERE org_id = %s AND graph_id = %s AND label = 'object'",
+                (org_id, graph_id))
+            assert cur.fetchone()[0] == 0
+
+        # Aggregate-only verification (no graph_vector_ids) verifies in memory
+        # but must NOT persist when graph_vectors > 0.
+        record_vector.reset_coverage_cache()
+        agg = record_vector.coverage(
+            "object", scope,
+            graph_vectors=1,
+            record_dsn=app_dsn)
+        assert agg.verified is True and agg.trivial is False
+        with armed.conn.cursor() as cur:
+            cur.execute(
+                "SELECT count(*) FROM public.record_vector_coverage "
+                "WHERE org_id = %s AND graph_id = %s AND label = 'object'",
+                (org_id, graph_id))
+            assert cur.fetchone()[0] == 0
+
+        # Matching id verifies substantively and persists under tortoise_record_app.
+        record_vector.reset_coverage_cache()
+        good = record_vector.coverage(
+            "object", scope,
+            graph_vectors=1,
+            graph_vector_ids=lambda _lbl, _lim: ["obj-cov-13632"],
+            record_dsn=app_dsn)
+        assert good.verified is True and good.trivial is False
+
+        # Cold process simulation: clear in-process caches; mirror_required() hydrates from Postgres.
+        record_vector.reset_coverage_cache()
+        assert record_vector.mirror_required(
+            "object", scope=(org_id, graph_id), record_dsn=app_dsn) is False
+
+        # Privilege/RLS posture: SELECT/INSERT/UPDATE each granted, DELETE withheld.
+        with armed.conn.cursor() as cur:
+            cur.execute(
+                "SELECT relrowsecurity, relforcerowsecurity FROM pg_class "
+                "WHERE oid = 'public.record_vector_coverage'::regclass")
+            assert cur.fetchone() == (True, True)
+            cur.execute(
+                "SELECT has_table_privilege('tortoise_record_app', 'public.record_vector_coverage', 'SELECT'), "
+                "has_table_privilege('tortoise_record_app', 'public.record_vector_coverage', 'INSERT'), "
+                "has_table_privilege('tortoise_record_app', 'public.record_vector_coverage', 'UPDATE'), "
+                "has_table_privilege('tortoise_record_app', 'public.record_vector_coverage', 'DELETE')")
+            assert cur.fetchone() == (True, True, True, False)
+    finally:
+        record_vector.reset_coverage_cache()
+        with armed.conn.cursor() as cur:
+            cur.execute(
+                "DELETE FROM public.record_vector_coverage "
+                "WHERE org_id = %s AND graph_id = %s AND label = 'object'",
+                (org_id, graph_id))
+            cur.execute(
+                "DELETE FROM public.object "
+                "WHERE org_id = %s AND graph_id = %s AND node_key = 'obj-cov-13632'",
+                (org_id, graph_id))
+            cur.execute(
+                "DELETE FROM public.node_identity "
+                "WHERE org_id = %s AND graph_id = %s AND node_label = 'Object' AND node_key = 'obj-cov-13632'",
+                (org_id, graph_id))
+        armed.conn.commit()
 
 
 def test_D10_a_record_table_without_its_policy_fails_closed(armed):

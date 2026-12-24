@@ -24354,6 +24354,54 @@ class FalkorProjection(
         except (TypeError, ValueError):
             return None
 
+    def _label_vector_sample_ids(self, entity_type: str, limit: int = 256, *,
+                                 timeout_ms: int | None = None) -> list[str] | None:
+        """Sample canonical keys of vector-bearing graph nodes for ``entity_type``.
+
+        Identity-aware companion to :meth:`_label_vector_count` (#13632 Part 3).
+        Returns ``None`` on query failure or if any sampled vector-bearing node
+        lacks a non-empty canonical key (fail closed so unkeyed nodes never pass
+        a cardinality-preserving coverage check).
+        """
+        from ..security import ENTITY_TYPE_LABELS, entity_label
+
+        if entity_type not in ENTITY_TYPE_LABELS:
+            return None
+        if limit <= 0:
+            return []
+        try:
+            label = entity_label(entity_type)
+            from ..record_vector import graph_kind_filter
+
+            kind = graph_kind_filter(entity_type)
+            where = "WHERE n.embedding IS NOT NULL"
+            if kind:
+                where += f" AND {kind}"
+            if label == "Event":
+                key_expr = "coalesce(n.id, n.eventId)"
+            elif label == "Source":
+                key_expr = "coalesce(n.id, n.url)"
+            else:
+                key_expr = "n.id"
+            rows = self.g.query(
+                f"MATCH (n:{label}) {where} "
+                f"RETURN {key_expr} LIMIT $limit",
+                params={"limit": int(limit)},
+                timeout=timeout_ms).result_set
+        except Exception:  # noqa: BLE001, RUF100 — unmeasurable fails closed
+            logging.getLogger(__name__).debug(
+                "#13632: the graph's `%s` vector id sample could not be read — "
+                "dense coverage stays unverified for this label", entity_type,
+                exc_info=True)
+            return None
+        out: list[str] = []
+        for row in rows or ():
+            val = row[0] if row else None
+            if not isinstance(val, str) or not val:
+                return None
+            out.append(val)
+        return out
+
     def _record_vector_index_inventory(self, catalogue_rows=None) -> None:
         """Measure which of the labels the vector leg SERVES carry a VECTOR
         index on this engine, and REPORT THE PAIR — then the gap. (#4997, #11087)

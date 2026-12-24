@@ -1386,8 +1386,10 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
     # cohort. See `searcher`'s docstring on why an unwired caller gets none of
     # this issue's benefit.
     population = None
+    sample_ids = None
     if projection is not None:
         population = getattr(projection, "_label_vector_count", None)
+        sample_ids = getattr(projection, "_label_vector_sample_ids", None)
         if population is not None and timeout_ms is not None:
             # ⛔ THE READ'S BUDGET REACHES THE DENOMINATOR TOO (#13610 review). The
             # count is a full-label aggregate on `:Object`/`:Subject` — neither
@@ -1396,7 +1398,15 @@ def _record_vector_searcher(sdk=None, timeout_ms=None, projection=None):
             # `#11691` closed for the record half of the same gate.
             population = lambda label: projection._label_vector_count(  # noqa: E731
                 label, timeout_ms=timeout_ms)
+        if sample_ids is not None and timeout_ms is not None:
+            sample_ids = lambda label, limit=256: projection._label_vector_sample_ids(  # noqa: E731
+                label, limit, timeout_ms=timeout_ms)
     try:
+        if sample_ids is not None:
+            return searcher(carried=getattr(sdk, "_record_tenant", None),
+                            timeout_ms=timeout_ms,
+                            graph_population=population,
+                            graph_vector_ids=sample_ids)
         return searcher(carried=getattr(sdk, "_record_tenant", None),
                         timeout_ms=timeout_ms,
                         graph_population=population)
@@ -4305,8 +4315,11 @@ def _write_capture_turns(
         # store).
         embedding = None
         if _record_first:
-            if _derived_mirror_required("point"):
-                embedding = turn_embs[i]
+            with (sdk._record_tenant_scope()
+                  if hasattr(sdk, "_record_tenant_scope")
+                  else contextlib.nullcontext()):
+                if _derived_mirror_required("point"):
+                    embedding = turn_embs[i]
         else:
             embedding = turn_embs[i]
         turn_rows.append({
@@ -24787,8 +24800,9 @@ class TortoiseSDK:
         # the vector, which is the gate's own contract rather than a second judgement here.
         caller_vector = embedding
         embedding = None
-        if _derived_mirror_required("event"):
-            embedding = caller_vector
+        with self._record_tenant_scope():
+            if _derived_mirror_required("event"):
+                embedding = caller_vector
         _journal_res = self._journal_event_raw_write(
             event_id, props, graph=getattr(proj, "g", None),
             event_kind=event_kind, embedding=embedding)
@@ -62555,11 +62569,12 @@ class TortoiseSDK:
                         # ungated would let one legacy ingest put back the vector a strip
                         # just removed.
                         embedding = None
-                        if _derived_mirror_required("event"):
-                            embedding = self._session_embedding(
-                                update_props["name"], metadata.get("summary", ""),
-                                merged_keywords, update_props["topics"],
-                            )
+                        with self._record_tenant_scope():
+                            if _derived_mirror_required("event"):
+                                embedding = self._session_embedding(
+                                    update_props["name"], metadata.get("summary", ""),
+                                    merged_keywords, update_props["topics"],
+                                )
                         # #9122 (§17.1): this writer reached the cache with no
                         # journal record. Journal-first, then the handle inside
                         # the sanctioned scope (see `_event_raw_write_door`).
@@ -62678,11 +62693,12 @@ class TortoiseSDK:
                         # model is unavailable (indexing never depends on it).
                         # ⛔ #13626: the same write-stop as the update arm above.
                         embedding = None
-                        if _derived_mirror_required("event"):
-                            embedding = self._session_embedding(
-                                props["name"], metadata.get("summary", ""),
-                                props["keywords"], props["topics"],
-                            )
+                        with self._record_tenant_scope():
+                            if _derived_mirror_required("event"):
+                                embedding = self._session_embedding(
+                                    props["name"], metadata.get("summary", ""),
+                                    props["keywords"], props["topics"],
+                                )
                         # #9122 (§17.1): journal the new session Event before
                         # the handle write (see `_event_raw_write_door`).
                         _session_in_record = (
@@ -81225,7 +81241,9 @@ class TortoiseSDK:
                 if _scope_denial is None and "embedding" not in props:
                     try:
                         from .projection.entities import _derived_mirror_required
-                        if _derived_mirror_required("subject"):
+                        with self._record_tenant_scope():
+                            _keep_subject_mirror = _derived_mirror_required("subject")
+                        if _keep_subject_mirror:
                             _pre_text = derived_embedding.compose(
                                 "SubjectAdded", {"name": name, **props}).text
                             if _pre_text:
@@ -81372,7 +81390,9 @@ class TortoiseSDK:
                 if _scope_denial is None and "embedding" not in props:
                     try:
                         from .projection.entities import _derived_mirror_required
-                        if _derived_mirror_required("object"):
+                        with self._record_tenant_scope():
+                            _keep_object_mirror = _derived_mirror_required("object")
+                        if _keep_object_mirror:
                             _pre_text = derived_embedding.compose(
                                 "ObjectRegistered",
                                 {"name": name, **props}).text
@@ -84606,10 +84626,11 @@ class TortoiseSDK:
                 # a model call to re-derive a vector the graph must not store, and report
                 # the file `healed` for ever. Same predicate as the writers, so the
                 # completeness accounting and the write-stop cannot disagree.
-                embedding_incomplete = bool(
-                    classifier == "agent_session" and extract_metadata
-                    and gate["entity"] and gate["embedding"] is None
-                    and _derived_mirror_required("event"))
+                with self._record_tenant_scope():
+                    embedding_incomplete = bool(
+                        classifier == "agent_session" and extract_metadata
+                        and gate["entity"] and gate["embedding"] is None
+                        and _derived_mirror_required("event"))
                 complete = base_complete and not embedding_incomplete
             # single-file duplicate-sessionId rule (W4 row; no election context)
             single_dup = False
@@ -85048,8 +85069,9 @@ class TortoiseSDK:
             except Exception:  # noqa: BLE001, RUF100
                 computed = None
         embedding = None
-        if _derived_mirror_required("event"):
-            embedding = computed
+        with self._record_tenant_scope():
+            if _derived_mirror_required("event"):
+                embedding = computed
         # REVIEW-FIX P2 (cycle-26): timestamps preserved on MATCH — the MERGE
         # splits ON CREATE (full props incl. startedAt/capturedAt) vs ON MATCH
         # (additive props WITHOUT the timestamps), so a repair re-run of a
@@ -85283,8 +85305,9 @@ class TortoiseSDK:
         # property of the completeness clause, not of this function: relaxing the clause
         # (e.g. so a unit is still repaired when only the graph copy is missing) would put
         # a gated write straight back on this path, and the arm is one line of rent.
-        if not _derived_mirror_required("event"):
-            return ("retired", None)
+        with self._record_tenant_scope():
+            if not _derived_mirror_required("event"):
+                return ("retired", None)
         try:
             metadata = _kw_fallback(text)
             embedding = self._session_embedding(

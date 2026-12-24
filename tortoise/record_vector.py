@@ -66,8 +66,12 @@ from typing import Any
 __all__ = [
     "ARMING_DEFAULT",
     "ARMING_ENV",
+    "COVERAGE_CONTRACT_TABLE",
     "COVERAGE_GATED_LABELS",
+    "COVERAGE_LOAD_SQL",
+    "COVERAGE_SAMPLE_LIMIT",
     "COVERAGE_TTL_SECONDS",
+    "COVERAGE_UPSERT_SQL",
     "GRAPH_KIND_FILTER",
     "HNSW_ITERATIVE_SCAN",
     "LABEL_SERVED",
@@ -829,19 +833,268 @@ COVERAGE_TTL_SECONDS = 30.0
 
 #: `(dsn fingerprint, org, graph, label) -> (checked_at, Coverage)`.
 _COVERAGE: dict[tuple[str, str, str, str], tuple[float, Coverage]] = {}
+#: `(dsn fingerprint, org, graph) -> monotonic checked_at` for persisted-table
+#: hydration so a missing/unreachable `public.record_vector_coverage` table or
+#: unverified tenant costs at most one read per `COVERAGE_TTL_SECONDS`.
+_PERSISTED_CHECKED: dict[tuple[str, str, str], float] = {}
 _COVERAGE_LOCK = threading.Lock()
 
+#: Persisted coverage contract table and SQL (#13632).
+COVERAGE_CONTRACT_TABLE = "record_vector_coverage"
+#: Bounded sample size for identity-aware membership checks (#13632 Part 3).
+COVERAGE_SAMPLE_LIMIT = 256
+COVERAGE_LOAD_SQL = (
+    "SELECT label, record_vectors, graph_vectors, trivial, reason "
+    "FROM public.record_vector_coverage "
+    "WHERE org_id = %s AND graph_id = %s"
+)
+COVERAGE_UPSERT_SQL = (
+    "INSERT INTO public.record_vector_coverage "
+    "(org_id, graph_id, label, record_vectors, graph_vectors, trivial, reason, "
+    "verified_at, updated_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, now(), now()) "
+    "ON CONFLICT (org_id, graph_id, label) DO UPDATE SET "
+    "record_vectors = GREATEST(public.record_vector_coverage.record_vectors, "
+    "EXCLUDED.record_vectors), "
+    "graph_vectors = EXCLUDED.graph_vectors, "
+    "trivial = EXCLUDED.trivial, "
+    "reason = EXCLUDED.reason, "
+    "updated_at = now()"
+)
 
 
 def reset_coverage_cache() -> None:
     """Forget every coverage verdict — for tests, and for an operator who has
     just finished a backfill and does not want to wait out the TTL.
 
-    ⚠️ A VERIFIED verdict is the one entry a restart cannot rebuild cheaply — the
-    process re-takes it on the first read, which is the correct recovery: the count
-    is measured again and answered on its own evidence, never remembered."""
+    ⚠️ In production a restart re-hydrates substantive verified verdicts from
+    ``public.record_vector_coverage`` (#13632); this clears the process-local
+    caches only."""
     with _COVERAGE_LOCK:
         _COVERAGE.clear()
+        _PERSISTED_CHECKED.clear()
+
+
+def _open_coverage_connection(record_dsn: str | None, *,
+                              timeout_ms: int | None = None) -> Any:
+    """Open a tightly bounded connection for persisted coverage I/O (#13632).
+
+    Note: ``statement_timeout_ms`` bounds the SQL statement; if Postgres is
+    unreachable on a cold-cache write miss, the pooled connect still pays
+    ``record_writer.CONNECT_TIMEOUT_SECONDS`` (10 s) once per
+    ``COVERAGE_TTL_SECONDS`` before ``_PERSISTED_CHECKED`` suppresses retries.
+    """
+    from .record_serve import open_record
+
+    stmt_ms = (None if timeout_ms is None
+               else record_statement_ms(timeout_ms, statements=2))
+    bound = 1000 if stmt_ms is None else min(1000, stmt_ms)
+    try:
+        return open_record(record_dsn, statement_timeout_ms=bound)
+    except TypeError:
+        return open_record(record_dsn)
+
+
+def _hydrate_persisted_coverage(scope: _Scope, record_dsn: str | None, *,
+                                timeout_ms: int | None = None,
+                                now: float | None = None) -> bool:
+    """Batch-load all substantive persisted verdicts for ``scope`` (#13632).
+
+    Fail-soft with a ``COVERAGE_TTL_SECONDS`` negative-miss TTL so write paths
+    and cold workers never hammer Postgres when no row exists or before the
+    migration is applied. Strict 5-tuple row validation prevents fake test
+    cursors holding kNN 3-tuples from polluting ``_COVERAGE``.
+    """
+    from .record_writer import dsn_fingerprint
+    from .record_writer import record_dsn as _resolve
+
+    try:
+        dsn = _resolve(record_dsn) or ""
+    except Exception:  # noqa: BLE001, RUF100 — unresolvable DSN is unmeasured
+        return False
+    if not dsn:
+        return False
+    fp = dsn_fingerprint(dsn)
+    scope_key = (fp, scope.org_id, scope.graph_id)
+    now_ts = time.monotonic() if now is None else now
+    with _COVERAGE_LOCK:
+        last = _PERSISTED_CHECKED.get(scope_key)
+        if last is not None and 0.0 <= (now_ts - last) <= COVERAGE_TTL_SECONDS:
+            return False
+        _PERSISTED_CHECKED[scope_key] = now_ts
+
+    conn = None
+    cur = None
+    try:
+        from .record_projection import scope_connection
+
+        conn = _open_coverage_connection(record_dsn, timeout_ms=timeout_ms)
+        cur = scope_connection(conn, scope.org_id)
+        cur.execute(COVERAGE_LOAD_SQL, (scope.org_id, scope.graph_id))
+        rows = cur.fetchall() or ()
+    except Exception:  # noqa: BLE001, RUF100 — fail soft when table absent/unreachable
+        logging.getLogger(LOG_NAME).debug(
+            "record dense leg: could not hydrate persisted coverage for %s/%s",
+            scope.org_id, scope.graph_id, exc_info=True)
+        return False
+    finally:
+        if cur is not None:
+            with contextlib.suppress(Exception):
+                cur.close()
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+    hydrated = False
+    with _COVERAGE_LOCK:
+        for row in rows:
+            if not (isinstance(row, (tuple, list)) and len(row) == 5):
+                continue
+            lbl, rv, gv, triv, rsn = row
+            if lbl not in COVERAGE_GATED_LABELS:
+                continue
+            if (not isinstance(rv, int) or isinstance(rv, bool) or rv < 0
+                    or not isinstance(gv, int) or isinstance(gv, bool) or gv < 0
+                    or not isinstance(triv, bool) or not isinstance(rsn, str)):
+                continue
+            # Never promote a vacuous 0/0 verdict to a persisted contract.
+            if triv:
+                continue
+            verdict = Coverage(
+                label=lbl,
+                verified=True,
+                record_vectors=rv,
+                graph_vectors=gv,
+                reason=rsn or (
+                    f"persisted coverage contract measured {rv} vector(s) in "
+                    f"the record for {lbl} against {gv} in the graph"),
+                trivial=False,
+            )
+            _COVERAGE[(fp, scope.org_id, scope.graph_id, lbl)] = (now_ts, verdict)
+            hydrated = True
+    return hydrated
+
+
+def _persist_coverage(scope: _Scope, verdict: Coverage,
+                      record_dsn: str | None, *,
+                      timeout_ms: int | None = None) -> bool:
+    """Upsert a substantive verified verdict into ``public.record_vector_coverage``."""
+    if not (verdict.verified and not verdict.trivial
+            and verdict.record_vectors is not None
+            and verdict.graph_vectors is not None):
+        return False
+    conn = None
+    cur = None
+    try:
+        from .record_projection import scope_connection
+
+        conn = _open_coverage_connection(record_dsn, timeout_ms=timeout_ms)
+        cur = scope_connection(conn, scope.org_id)
+        cur.execute(
+            COVERAGE_UPSERT_SQL,
+            (scope.org_id, scope.graph_id, verdict.label,
+             int(verdict.record_vectors), int(verdict.graph_vectors),
+             False, verdict.reason),
+        )
+        if hasattr(conn, "commit"):
+            conn.commit()
+        return True
+    except Exception:  # noqa: BLE001, RUF100 — fail soft if table absent/readonly
+        if conn is not None and hasattr(conn, "rollback"):
+            with contextlib.suppress(Exception):
+                conn.rollback()
+        logging.getLogger(LOG_NAME).debug(
+            "record dense leg: could not persist coverage for %s/%s/%s",
+            scope.org_id, scope.graph_id, verdict.label, exc_info=True)
+        return False
+    finally:
+        if cur is not None:
+            with contextlib.suppress(Exception):
+                cur.close()
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
+
+
+def _safe_vector_ids(
+    graph_vector_ids: Callable[[str, int], Sequence[str] | None],
+    entity_type: str,
+    limit: int = COVERAGE_SAMPLE_LIMIT,
+) -> list[str] | None:
+    """Sample vector-bearing graph IDs; ``None`` on error or any unkeyed node."""
+    try:
+        raw = graph_vector_ids(entity_type, int(limit))
+    except Exception:  # noqa: BLE001, RUF100 — unmeasurable fails closed
+        logging.getLogger(LOG_NAME).debug(
+            "record dense leg: graph vector id sample for `%s` raised — "
+            "coverage stays unverified", entity_type, exc_info=True)
+        return None
+    if raw is None:
+        return None
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw:
+        if not isinstance(item, str) or not item:
+            # Unkeyed vector-bearing graph node cannot be matched in Postgres.
+            return None
+        if item not in seen:
+            seen.add(item)
+            out.append(item)
+            if len(out) >= int(limit):
+                break
+    return out
+
+
+def _record_missing_vector_ids(
+    label: str,
+    scope: _Scope,
+    sample_ids: Sequence[str],
+    *,
+    record_dsn: str | None,
+    timeout_ms: int | None,
+) -> list[str] | None:
+    """Return sampled graph IDs lacking a usable record vector (PK anti-join)."""
+    if not sample_ids:
+        return []
+    table, _id_column, kind_filter = LABEL_SERVED[label][:3]
+    conn = None
+    cur = None
+    try:
+        from .record_projection import scope_connection
+        from .record_serve import open_record
+
+        conn = (open_record(record_dsn) if timeout_ms is None
+                else open_record(
+                    record_dsn,
+                    statement_timeout_ms=record_statement_ms(timeout_ms, statements=2)))
+        cur = scope_connection(conn, scope.org_id)
+        kind_clause = f" AND {kind_filter}" if kind_filter else ""
+        sql = (
+            "SELECT g.id "
+            "FROM unnest(%s::text[]) AS g(id) "
+            "WHERE NOT EXISTS ("
+            f"  SELECT 1 FROM public.{table} AS t "
+            "  WHERE t.org_id = %s AND t.graph_id = %s "
+            "    AND t.node_key = g.id "
+            "    AND t.embedding_vec IS NOT NULL"
+            f"{kind_clause}"
+            ")"
+        )
+        cur.execute(sql, (list(sample_ids), scope.org_id, scope.graph_id))
+        rows = cur.fetchall() or ()
+        return [str(r[0]) for r in rows if r and isinstance(r[0], str)]
+    except Exception:  # noqa: BLE001, RUF100 — unmeasurable fails closed
+        logging.getLogger(LOG_NAME).debug(
+            "record dense leg: identity membership check for `%s` failed — "
+            "coverage stays unverified", label, exc_info=True)
+        return None
+    finally:
+        if cur is not None:
+            with contextlib.suppress(Exception):
+                cur.close()
+        if conn is not None:
+            with contextlib.suppress(Exception):
+                conn.close()
 
 
 def _coverage_key(label: str, scope: _Scope,
@@ -885,6 +1138,7 @@ def _cached_coverage(label: str, scope: _Scope,
 
 def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
              graph_population: Callable[[str], int | None] | None = None,
+             graph_vector_ids: Callable[[str, int], Sequence[str] | None] | None = None,
              record_dsn: str | None = None,
              timeout_ms: int | None = None,
              now: float | None = None) -> Coverage:
@@ -938,6 +1192,11 @@ def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
         # unverified state pay the record's aggregate on EVERY read, which is the
         # state every deployment starts in.
         return cached
+    if _hydrate_persisted_coverage(scope, record_dsn, timeout_ms=timeout_ms, now=now):
+        cached = _cached_coverage(label, scope, record_dsn)
+        if cached is not None:
+            return cached
+    identity_checked = False
     if graph_population is not None:
         graph_vectors = _safe_population(graph_population, label)
     if graph_vectors is None:
@@ -1015,26 +1274,53 @@ def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
                     " — BOTH SIDES ARE EMPTY, so this verification is TRIVIAL: the "
                     "count compared two zeroes and did not show the record holds "
                     "anything")
+            if (verified and not trivial and graph_vectors > 0
+                    and graph_vector_ids is not None):
+                sample = _safe_vector_ids(
+                    graph_vector_ids, label, COVERAGE_SAMPLE_LIMIT)
+                if sample is None or not sample:
+                    verified = False
+                    reason += (
+                        " — identity check failed: graph vector ids could not "
+                        "be sampled or included an unkeyed node")
+                else:
+                    missing = _record_missing_vector_ids(
+                        label, scope, sample,
+                        record_dsn=record_dsn, timeout_ms=timeout_ms)
+                    if missing is None:
+                        verified = False
+                        reason += (
+                            " — identity check failed: record membership could "
+                            "not be measured")
+                    elif missing:
+                        verified = False
+                        reason += (
+                            f" — identity check failed: {len(missing)} of "
+                            f"{len(sample)} sampled graph vector id(s) missing "
+                            f"from record (e.g. {missing[0]!r})")
+                    else:
+                        identity_checked = True
+            elif verified and not trivial and graph_vectors == 0:
+                # No graph vector-bearing nodes exist to mismatch by id.
+                identity_checked = True
             verdict = Coverage(
                 label=label, verified=verified, record_vectors=record_vectors,
                 graph_vectors=graph_vectors, reason=reason, trivial=trivial)
     key = _coverage_key(label, scope, record_dsn)
     if key is not None:
-        # ⛔ A VERIFIED VERDICT IS STICKY, AND THAT IS A STATED RESIDUAL, not an
-        # oversight: `_cached_coverage` returns it and this function never
-        # re-measures, so a graph that GAINS vector-bearing nodes after the
-        # contract (a backup restore, a `record-restore` fill, a peer process
-        # rolling back) is not detected in this process, and the contract stands.
-        # That direction is deliberately the harmless one — the record holds the
-        # vectors and only grows — whereas expiring the verdict would let one
-        # transient read error hand the next read a FROZEN graph copy as if it were
-        # whole (`#5090` Q2). An earlier cut of this change carried a `warning()`
-        # for the gain case; it was UNREACHABLE (the `verified` early return above
-        # already returned), so it was removed rather than left as an alarm an
-        # operator could trust. A deployment that has restored its graph re-verifies
-        # by restarting, or by `reset_coverage_cache()` in-process.
+        # ⛔ A VERIFIED VERDICT IS STICKY — both in memory and (when persisted
+        # below) in `public.record_vector_coverage` (#13632). Restarting or
+        # calling `reset_coverage_cache()` re-hydrates a persisted substantive
+        # row rather than re-measuring it; invalidating a persisted contract
+        # row requires a privileged DELETE from `public.record_vector_coverage`
+        # (the app role holds SELECT/INSERT/UPDATE only).
         with _COVERAGE_LOCK:
             _COVERAGE[key] = (time.monotonic() if now is None else now, verdict)
+    # Persist only when identity was actually proved (or graph_vectors == 0 so
+    # no graph id exists to mismatch): aggregate-only callers must never persist
+    # a verified row that could hide a cardinality-preserving mismatch.
+    if verdict.verified and not verdict.trivial and identity_checked:
+        _persist_coverage(scope, verdict, record_dsn, timeout_ms=timeout_ms)
     return verdict
 
 
@@ -1200,6 +1486,7 @@ def coverage_verified(label: str, scope: _Scope | tuple[str, str] | None = None,
 
 def label_frozen(entity_type: str, scope: _Scope | tuple[str, str] | None = None, *,
                  graph_population: Callable[[str], int | None] | None = None,
+                 graph_vector_ids: Callable[[str, int], Sequence[str] | None] | None = None,
                  record_dsn: str | None = None,
                  timeout_ms: int | None = None) -> bool:
     """Has the GRAPH copy of ``entity_type``'s **LABEL** been frozen? (`#13854` review)
@@ -1245,6 +1532,7 @@ def label_frozen(entity_type: str, scope: _Scope | tuple[str, str] | None = None
         if sibling_served != served:
             continue
         if not coverage(sibling, scope, graph_population=graph_population,
+                        graph_vector_ids=graph_vector_ids,
                         record_dsn=record_dsn, timeout_ms=timeout_ms).verified:
             return False
     return True
@@ -1282,6 +1570,7 @@ def mirror_verdict(entity_type: str, *,
                    record_dsn: str | None = None,
                    graph_population: Callable[[str], int | None] | None = None,
                    graph_vectors: int | None = None,
+                   graph_vector_ids: Callable[[str, int], Sequence[str] | None] | None = None,
                    require_substantive: bool = False) -> tuple[bool, str]:
     """``(mirror_required, reason)`` — the predicate AND the account behind it.
 
@@ -1372,16 +1661,20 @@ def mirror_verdict(entity_type: str, *,
             "no tenant is installed on this process and none was declared, so the "
             "record cannot be asked about a label")
     if graph_population is None and graph_vectors is None:
-        # The WRITE path's door: cache only. See `coverage_verified` on why an operator
-        # that holds a handle should supply a population instead.
+        # The WRITE path's door: cache first, then one bounded persisted-table
+        # hydration per TTL so cold restarts retain the write-stop (#13632).
         cached = _cached_coverage(entity_type, resolved, record_dsn)
+        if cached is None and _hydrate_persisted_coverage(resolved, record_dsn):
+            cached = _cached_coverage(entity_type, resolved, record_dsn)
         if cached is not None:
             return _mirror_answer(cached, require_substantive)
         return True, (
             f"the record has not proved it holds this label's vectors in this process "
             f"(no coverage verdict was taken for {entity_type!r} since boot)")
     verdict = coverage(entity_type, resolved, graph_population=graph_population,
-                       graph_vectors=graph_vectors, record_dsn=record_dsn)
+                       graph_vectors=graph_vectors,
+                       graph_vector_ids=graph_vector_ids,
+                       record_dsn=record_dsn)
     return _mirror_answer(verdict, require_substantive)
 
 
@@ -1417,6 +1710,7 @@ def mirror_required(entity_type: str, *,
                     record_dsn: str | None = None,
                     graph_population: Callable[[str], int | None] | None = None,
                     graph_vectors: int | None = None,
+                    graph_vector_ids: Callable[[str, int], Sequence[str] | None] | None = None,
                     require_substantive: bool = False) -> bool:
     """Must the GRAPH still store this label's derived vector? (#13610, option 2)
 
@@ -1469,6 +1763,7 @@ def mirror_required(entity_type: str, *,
     return mirror_verdict(
         entity_type, scope=scope, record_dsn=record_dsn,
         graph_population=graph_population, graph_vectors=graph_vectors,
+        graph_vector_ids=graph_vector_ids,
         require_substantive=require_substantive)[0]
 
 
@@ -3015,6 +3310,7 @@ def searcher(
     carried: tuple[str, str] | None = None,
     timeout_ms: int | None = None,
     graph_population: Callable[[str], int | None] | None = None,
+    graph_vector_ids: Callable[[str, int], Sequence[str] | None] | None = None,
 ) -> DenseSearcher | None:
     """A dense searcher bound to this request's tenant, or ``None`` when unarmed.
 
@@ -3203,6 +3499,7 @@ def searcher(
         if entity_type in COVERAGE_GATED_LABELS:
             verdict = coverage(entity_type, scope,
                                graph_population=graph_population,
+                               graph_vector_ids=graph_vector_ids,
                                record_dsn=record_dsn, timeout_ms=timeout_ms)
             if not verdict.verified:
                 # ⛔ THIS IS THE ONE STATED RESIDUAL OF OPTION 2. "Unverified"
@@ -3265,6 +3562,7 @@ def searcher(
             contracted = (entity_type in MIRROR_RETIRED_LABELS
                           and label_frozen(entity_type, scope,
                                            graph_population=graph_population,
+                                           graph_vector_ids=graph_vector_ids,
                                            record_dsn=record_dsn,
                                            timeout_ms=timeout_ms))
         try:

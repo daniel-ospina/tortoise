@@ -163,6 +163,13 @@ INSERT INTO public.capture_intake
     ('org_r6_b','g_r6_b','item_r6_b','record-tenancy-b','sess_r6_b',
      '/tmp/r6b.capture.body','sha_r6_b', 1.0)
 ON CONFLICT DO NOTHING;
+-- #13632 — persisted dense-leg coverage contracts: seed one row per tenant so
+-- every cross-tenant and missing-GUC assertion below is non-vacuous on it too.
+INSERT INTO public.record_vector_coverage
+    (org_id, graph_id, label, record_vectors, graph_vectors, trivial, reason) VALUES
+    ('org_r6_a','g_r6_a','object', 1, 1, false, 'seed a'),
+    ('org_r6_b','g_r6_b','object', 1, 1, false, 'seed b')
+ON CONFLICT DO NOTHING;
 
 -- ── 1. The posture: the role ────────────────────────────────────────────────
 SELECT tests.assert(
@@ -184,11 +191,11 @@ SELECT tests.assert(
   (SELECT count(*) FROM pg_policies
    WHERE schemaname = 'public'
      AND tablename IN ('node_identity','journal_event','source','event','session',
-                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake')
+                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage')
      AND roles = ARRAY['tortoise_record_app']::name[]
      AND cmd = 'ALL'
      AND qual       LIKE '%current_setting%'
-     AND with_check LIKE '%current_setting%') = 13,
+     AND with_check LIKE '%current_setting%') = 14,
   'R6: every record table carries the app role''s tenant policy with USING AND WITH CHECK');
 
 -- The posture is uniform, and that is the claim: 3 policies per table (the
@@ -198,20 +205,20 @@ SELECT tests.assert(
   (SELECT count(*) FROM pg_policies
    WHERE schemaname = 'public'
      AND tablename IN ('node_identity','journal_event','source','event','session',
-                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake')) = 39,
+                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage')) = 42,
   'R6: every record table has exactly the three policies the decision explains');
 
 -- ── 3. The posture: effective privileges, not the statements that made them ─
--- SELECT + INSERT on all thirteen: every record write reads back what it wrote, and
+-- SELECT + INSERT on all fourteen: every record write reads back what it wrote, and
 -- a refusal is inserted as a `journal_event` row (`record_projection` composes
 -- the plan's statements from the same DSN the replay uses).
 SELECT tests.assert(
   (SELECT count(*) FROM unnest(ARRAY['node_identity','journal_event','source','event',
                                      'session','object','subject','point','relation',
-                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake']) AS t
+                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage']) AS t
    WHERE has_table_privilege('tortoise_record_app', 'public.' || t, 'SELECT')
-     AND has_table_privilege('tortoise_record_app', 'public.' || t, 'INSERT')) = 13,
-  'R6: the app role can read and write every record table (SELECT + INSERT on all thirteen)');
+     AND has_table_privilege('tortoise_record_app', 'public.' || t, 'INSERT')) = 14,
+  'R6: the app role can read and write every record table (SELECT + INSERT on all fourteen)');
 
 -- …and UPDATE + DELETE on the TEN that are not the journal: the plan upserts
 -- (`ON CONFLICT … DO UPDATE`) the node tables, `node_identity` and
@@ -247,10 +254,17 @@ SELECT tests.assert(
                  OR has_table_privilege('tortoise_record_app', 'public.' || t, 'DELETE')),
   'R6: the app role can neither UPDATE nor DELETE retry-binding rows — the recorded decision is immutable evidence');
 
+-- #13632 — persisted coverage verdicts may be UPDATED on substantive
+-- re-verification, never DELETED per-row by the app role (cascades via FK).
+SELECT tests.assert(
+  has_table_privilege('tortoise_record_app', 'public.record_vector_coverage', 'UPDATE')
+  AND NOT has_table_privilege('tortoise_record_app', 'public.record_vector_coverage', 'DELETE'),
+  'R6: the app role can UPDATE but not DELETE record_vector_coverage rows');
+
 SELECT tests.assert(
   NOT EXISTS (SELECT 1 FROM unnest(ARRAY['node_identity','journal_event','source','event',
                                          'session','object','subject','point','relation',
-                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake']) AS t
+                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage']) AS t
               WHERE has_table_privilege('tortoise_record_app', 'public.' || t, 'TRUNCATE')
                  OR has_table_privilege('anon', 'public.' || t, 'SELECT')
                  OR has_table_privilege('anon', 'public.' || t, 'INSERT')
@@ -283,7 +297,7 @@ DECLARE
   n bigint;
 BEGIN
   FOREACH t IN ARRAY ARRAY['node_identity','journal_event','source','event','session',
-                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake'] LOOP
+                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'] LOOP
     EXECUTE format('SELECT count(*) FROM public.%I', t) INTO n;
     IF n < 2 THEN
       RAISE EXCEPTION 'R6 setup: % holds % row(s) — both tenants must be present or every '
@@ -316,7 +330,7 @@ DECLARE
   cross_tenant bigint;
 BEGIN
   FOREACH t IN ARRAY ARRAY['node_identity','journal_event','source','event','session',
-                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake'] LOOP
+                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'] LOOP
     EXECUTE format('SELECT count(*) FROM public.%I', t) INTO visible;
     EXECUTE format('SELECT count(*) FROM public.%I WHERE org_id = %L', t, 'org_r6_b')
       INTO cross_tenant;
@@ -426,7 +440,7 @@ DECLARE
   visible bigint;
 BEGIN
   FOREACH t IN ARRAY ARRAY['node_identity','journal_event','source','event','session',
-                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake'] LOOP
+                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'] LOOP
     EXECUTE format('SELECT count(*) FROM public.%I', t) INTO visible;
     IF visible <> 0 THEN
       RAISE EXCEPTION 'R6: public.% returned % row(s) with NO tenant GUC set — the policies '
@@ -509,7 +523,7 @@ SELECT tests.assert(
                          AND c.relname = ANY(ARRAY['node_identity','journal_event',
                                                    'source','event','session','object',
                                                    'subject','point','relation',
-                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake'])
+                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'])
                          AND (c.relowner = r.oid
                               OR pg_has_role(r.oid, c.relowner, 'USAGE'))))
      FROM pg_roles r
@@ -533,7 +547,7 @@ SELECT tests.assert(
                          AND c.relname = ANY(ARRAY['node_identity','journal_event',
                                                    'source','event','session','object',
                                                    'subject','point','relation',
-                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake'])
+                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'])
                          AND (c.relowner = r.oid
                               OR pg_has_role(r.oid, c.relowner, 'USAGE'))))
      FROM pg_roles r

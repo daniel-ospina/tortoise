@@ -701,6 +701,10 @@ def test_the_migration_covers_every_record_table() -> None:
         # evidence, never rewritten by the recording role.
         "session_delivery_binding": frozenset({"SELECT", "INSERT"}),
         "record_cursor": frozenset({"SELECT", "INSERT", "UPDATE"}),
+        # #13632 — persisted dense-leg vector coverage verdicts: updated on
+        # substantive re-verification, never deleted per-row by the app role
+        # (tenant erasure cascades via the composite graph FK, like record_cursor).
+        "record_vector_coverage": frozenset({"SELECT", "INSERT", "UPDATE"}),
         # #13094 — the change feed's RECORD HOME. Append-only, for the
         # `journal_event` reason one level over: this table is the feed's own
         # history, and once the cutover lands (steps 3–5) it is the ONLY copy of
