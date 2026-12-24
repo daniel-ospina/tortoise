@@ -1431,6 +1431,49 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # A camelCase hostTurn prompt after every rewind is skipped visibly.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 5, "hostTurn": True},
+                    "content": {"type": "text", "text": "/help"},
+                }
+            },
+        },
+        # A snake_case host_turn agent chunk is skipped visibly.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "_meta": {"host_turn": True},
+                    "content": {"type": "text", "text": "agent snake noise"},
+                }
+            },
+        },
+        # A promptIndex change flushes the open user turn.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 6},
+                    "content": {"type": "text", "text": "first separate"},
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 7},
+                    "content": {"type": "text", "text": "second separate"},
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1444,6 +1487,8 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         {"role": "assistant", "content": "Canary set."},
         {"role": "assistant", "content": "After tool"},
         {"role": "user", "content": "/loop 3"},
+        {"role": "user", "content": "first separate"},
+        {"role": "user", "content": "second separate"},
     ]
 
 
@@ -1865,6 +1910,36 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     assert proc_h.returncode == 0
     _wait_for_worker(bin_h / "nohup.log")
     assert not log_h.exists(), "backslash session_id must be rejected"
+
+    # (i) Wildcard fallback prefers updates.jsonl over chat_history.jsonl
+    home_i = tmp_path / "home_i"
+    grok_home_i = tmp_path / "grok_i"
+    bin_i = tmp_path / "bin_i"
+    log_i = tmp_path / "log_i.txt"
+    home_i.mkdir()
+    bin_i.mkdir()
+    _fake_tortoise(bin_i, log_i)
+    sdir_i = grok_home_i / "sessions" / "slug-i" / "gb-wild-1"
+    sdir_i.mkdir(parents=True)
+    updates_i = sdir_i / "updates.jsonl"
+    updates_i.write_text("{}\n", encoding="utf-8")
+    chat_i = sdir_i / "chat_history.jsonl"
+    chat_i.write_text("{}\n", encoding="utf-8")
+    proc_i, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-wild-1",
+            "cwd": "/unmatched/cwd",
+            "transcript_path": None,
+        }),
+        home=home_i, bindir=bin_i, extra_env={"GROK_HOME": str(grok_home_i)},
+    )
+    assert proc_i.returncode == 0
+    _wait_for_worker(bin_i / "nohup.log")
+    _wait_for_done(log_i)
+    lines_i = log_i.read_text(encoding="utf-8").splitlines()
+    assert str(updates_i) in lines_i, lines_i
+    assert str(chat_i) not in lines_i, lines_i
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
