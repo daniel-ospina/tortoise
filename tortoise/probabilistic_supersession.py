@@ -1027,24 +1027,30 @@ def _execute_settled_supersession(
 
 
 def resolve_transition_endpoints(proj: Any, transition_or_old_id: str) -> tuple[str, str | None, str]:
-    """Resolve ``(old_id, new_id, label)`` from a ``transition_id`` or ``old_id``."""
+    """Resolve ``(old_id, new_id, label)`` from a ``transition_id`` or ``old_id``.
+
+    Returns the node's canonical identity (the key the lookups matched), never
+    the caller's alias — the write arms match ``{id: …}`` and an un-canonicalized
+    url/eventId alias would silently no-op while reporting success.
+    """
     parsed = parse_transition_id(transition_or_old_id)
     if parsed is not None:
         old_id, new_id = parsed
-        info = _node_props_by_id(proj, old_id)
-        if info is None:
-            raise ValueError(f"Supersession target not found: {old_id!r}")
-        labels, _props = info
-        label = _supersession_label(labels)
-        return old_id, new_id, label
+    else:
+        old_id, new_id = transition_or_old_id, None
 
-    info = _node_props_by_id(proj, transition_or_old_id)
+    info = _node_props_by_id(proj, old_id)
     if info is None:
-        raise ValueError(f"Supersession target not found: {transition_or_old_id!r}")
+        raise ValueError(f"Supersession target not found: {old_id!r}")
     labels, props = info
     label = _supersession_label(labels)
-    cand_id = props.get("supersessionCandidateId")
-    return transition_or_old_id, (str(cand_id) if cand_id else None), label
+    canonical_id = str(
+        props.get("id") or props.get("eventId") or props.get("url") or old_id
+    )
+    if new_id is None:
+        cand = props.get("supersessionCandidateId")
+        new_id = str(cand) if cand else None
+    return canonical_id, new_id, label
 
 
 def approve_and_lock_in_supersession(
@@ -1186,14 +1192,20 @@ def restore_superseded_node(
     _labels, props = info
     status_norm = str(props.get("status") or "").strip().lower()
     band_norm = str(props.get("supersessionBand") or "").strip().lower()
-    has_supersession_state = (
+    # A terminal word other than 'superseded' means the record was retired by
+    # something else (archived/retracted/deprecated); supersession props it once
+    # carried — or still carries — must not let restore undo that retirement.
+    retired_other_way = (
+        status_norm in _EVENT_TERMINAL_STATUSES and status_norm != "superseded"
+    )
+    has_supersession_state = not retired_other_way and (
         status_norm == "superseded"
         or bool(props.get("supersededBy"))
         or (label == "Point" and bool(props.get("outdated")))
         or str(props.get("goalState") or "").strip().lower() == "superseded"
         or (band_norm == BAND_SETTLED and bool(props.get("supersessionCandidateId")))
     )
-    if not has_supersession_state and label == "Point":
+    if not has_supersession_state and not retired_other_way and label == "Point":
         has_supersession_state = bool(proj.g.ro_query(
             "MATCH (:Point)-[:CORRECTS]->(:Point {id:$old_id}) RETURN 1 LIMIT 1",
             params={"old_id": old_id},

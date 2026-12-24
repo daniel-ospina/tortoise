@@ -590,6 +590,60 @@ def test_event_settle_refuses_unlanded_write(sdk, monkeypatch):
         )
 
 
+def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
+    proj = sdk._get_proj()
+    old_id = sdk.create_entity("point", "Old latency budget is 500ms")["node"]["id"]
+    new_id = sdk.create_entity("point", "New latency budget is 200ms")["node"]["id"]
+    sdk.supersede_knowledge(old_id, new_id)
+    # The successor carries supersessionBand/lock-in too; it is not a predecessor.
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, new_id)
+
+    # A predecessor left live by a lost Band-1 challenge and later archived must
+    # not be reactivated by restoring it.
+    challenged_id = sdk.create_entity(
+        "object", "Challenged goal", objectKind="core:goal"
+    )["node"]["id"]
+    challenger_id = sdk.create_entity(
+        "object", "Challenger goal", objectKind="core:goal"
+    )["node"]["id"]
+    evaluate_and_record_supersession(
+        sdk, challenged_id, challenger_id, label="Object",
+        extra_sources=[{"id": "chat-mention-1", "sourceKind": "agentSession"}],
+    )
+    _graph_query(
+        proj.g,
+        "MATCH (n:Object {id:$nid}) SET n.status = 'archived'",
+        {"nid": challenged_id},
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, challenged_id)
+    assert _node_row(sdk, challenged_id)["props"]["status"] == "archived"
+
+    # A genuinely superseded predecessor retired to 'archived' keeps that word.
+    retired_id = sdk.create_entity("point", "Retired predecessor")["node"]["id"]
+    retired_new = sdk.create_entity("point", "Retiring successor")["node"]["id"]
+    sdk.supersede_knowledge(retired_id, retired_new)
+    _graph_query(
+        proj.g,
+        "MATCH (n:Point {id:$nid}) SET n.status = 'archived'",
+        {"nid": retired_id},
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, retired_id)
+    assert _node_row(sdk, retired_id)["props"]["status"] == "archived"
+
+    # A url alias resolves to the canonical node and performs the real write.
+    alias_old = sdk.create_entity(
+        "point", "Aliased predecessor", url="https://ex.test/alias-old"
+    )["node"]["id"]
+    alias_new = sdk.create_entity("point", "Aliased successor")["node"]["id"]
+    sdk.supersede_knowledge(alias_old, alias_new)
+    restored = restore_superseded_node(sdk, "https://ex.test/alias-old")
+    assert restored["status"] == "live"
+    assert _node_row(sdk, alias_old)["props"]["status"] == "live"
+
+
 def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
     source = sdk.create_entity("point", "Ordinary source")["node"]["id"]
     target = sdk.create_entity("point", "Ordinary target")["node"]["id"]
