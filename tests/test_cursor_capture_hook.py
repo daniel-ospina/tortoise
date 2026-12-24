@@ -1944,8 +1944,16 @@ def test_parse_cursor_grok_build_legacy_chat_history_jsonl(tmp_path):
     history = tmp_path / "chat_history.jsonl"
     records = [
         {"role": "system", "content": "System prompt"},
-        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "<user_info>\nOS: linux\n</user_info>\n"},
+        {"role": "user", "content": (
+            "<user_query>\nhello\n</user_query>\n\n"
+            "<system-reminder>\nattached\n</system-reminder>"
+        )},
         {"role": "assistant", "content": "hi"},
+        {"role": "user", "content": "__auto_continue__"},
+        {"role": "user", "content": (
+            "I executed a terminal command: `ls`\n\nOutput:\n```\nx\n```"
+        )},
     ]
     history.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"

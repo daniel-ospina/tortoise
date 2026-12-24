@@ -345,6 +345,19 @@ def _extract_grok_user_query(text: str) -> str:
     return text.strip()
 
 
+def _clean_grok_user_text(text: str) -> str:
+    """Normalize a Grok user item and drop synthetic session-internal turns."""
+    text = _extract_grok_user_query(text)
+    if (
+        not text
+        or text == "__auto_continue__"
+        or text == _GROK_AUTO_CONTINUE_PROMPT
+        or text.startswith("I executed a terminal command: `")
+    ):
+        return ""
+    return text
+
+
 def _grok_rewind_turns(
     turns: list[dict], turn_indices: list[int | None], target_prompt_index: int
 ) -> tuple[list[dict], list[int | None]]:
@@ -574,16 +587,10 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     # chat_history stores the model-facing prompt (wrapped query,
                     # skill blocks, reminders, session prefix); keep the typed
                     # query only and drop synthetic session-internal turns.
-                    text = _extract_grok_user_query(
+                    text = _clean_grok_user_text(
                         _text_from_parts(rec.get("content"))
                     )
-                    synthetic = (
-                        not text
-                        or text == "__auto_continue__"
-                        or text == _GROK_AUTO_CONTINUE_PROMPT
-                        or text.startswith("I executed a terminal command: `")
-                    )
-                    if not synthetic:
+                    if text:
                         turns.append({"role": "user", "content": text})
                         turn_indices.append(None)
             elif rtype == "assistant":
@@ -599,6 +606,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             role = rec.get("role")
             if role in _KEEP_ROLES:
                 text = _text_from_parts(rec.get("content"))
+                if role == "user":
+                    text = _clean_grok_user_text(text)
                 if text:
                     turns.append({"role": role, "content": text})
                     turn_indices.append(None)
