@@ -38,8 +38,10 @@ DECLARE
     v_logical_key TEXT;
     v_current_cursor JSONB;
     v_effective_cursor JSONB;
+    v_run_has_rev BOOLEAN := false;
     v_incoming_rev BIGINT;
     v_max_committed_rev BIGINT := 0;
+    v_high_rev BIGINT := 0;
     v_frontier_rev BIGINT := 0;
     v_run RECORD;
     v_cursor_text TEXT;
@@ -117,7 +119,67 @@ BEGIN
         );
     END IF;
 
+    SELECT COALESCE(MAX(rev), 0)
+      INTO v_max_committed_rev
+      FROM (
+          SELECT CASE
+                     WHEN v_current_cursor IS NOT NULL
+                      AND jsonb_typeof(v_current_cursor) = 'object'
+                      AND jsonb_typeof(v_current_cursor->'source_revision') = 'number'
+                      AND (v_current_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
+                     THEN (v_current_cursor->>'source_revision')::BIGINT
+                     ELSE 0
+                 END AS rev
+          UNION ALL
+          SELECT (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
+            FROM public.connector_snapshot_runs r
+           WHERE r.org_id = p_org_id
+             AND r.connector_id = p_connector_id
+             AND r.config_generation = p_expected_config_generation
+             AND r.status = 'committed'
+             AND r.watermark_cursor_snapshot IS NOT NULL
+             AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
+             AND jsonb_typeof(r.watermark_cursor_snapshot->'source_revision') = 'number'
+             AND (r.watermark_cursor_snapshot->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
+      ) revs;
+
+    v_run_has_rev := (
+        v_run.watermark_cursor_snapshot IS NOT NULL
+        AND jsonb_typeof(v_run.watermark_cursor_snapshot) = 'object'
+        AND v_run.watermark_cursor_snapshot ? 'source_revision'
+    );
+
     v_effective_cursor := COALESCE(p_new_cursor, v_run.watermark_cursor_snapshot);
+    IF p_new_cursor IS NOT NULL AND jsonb_typeof(p_new_cursor) <> 'object' THEN
+        IF v_run_has_rev OR v_max_committed_rev > 0 THEN
+            RETURN jsonb_build_object(
+                'committed', false,
+                'cursor_advanced', false,
+                'reason', 'invalid_cursor_shape',
+                'config_generation', v_actual_gen
+            );
+        END IF;
+    ELSIF p_new_cursor IS NOT NULL
+          AND jsonb_typeof(p_new_cursor) = 'object'
+          AND NOT (p_new_cursor ? 'source_revision')
+          AND v_run_has_rev THEN
+        v_effective_cursor := p_new_cursor || jsonb_build_object(
+            'source_revision',
+            v_run.watermark_cursor_snapshot->'source_revision'
+        );
+    END IF;
+
+    IF v_effective_cursor IS NOT NULL
+       AND jsonb_typeof(v_effective_cursor) <> 'object'
+       AND (v_run_has_rev OR v_max_committed_rev > 0) THEN
+        RETURN jsonb_build_object(
+            'committed', false,
+            'cursor_advanced', false,
+            'reason', 'invalid_cursor_shape',
+            'config_generation', v_actual_gen
+        );
+    END IF;
+
     IF v_effective_cursor IS NOT NULL
        AND jsonb_typeof(v_effective_cursor) = 'object'
        AND v_effective_cursor ? 'source_revision' THEN
@@ -133,30 +195,6 @@ BEGIN
 
         v_incoming_rev := (v_effective_cursor->>'source_revision')::BIGINT;
 
-        SELECT COALESCE(MAX(rev), 0)
-          INTO v_max_committed_rev
-          FROM (
-              SELECT CASE
-                         WHEN v_current_cursor IS NOT NULL
-                          AND jsonb_typeof(v_current_cursor) = 'object'
-                          AND jsonb_typeof(v_current_cursor->'source_revision') = 'number'
-                          AND (v_current_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
-                         THEN (v_current_cursor->>'source_revision')::BIGINT
-                         ELSE 0
-                     END AS rev
-              UNION ALL
-              SELECT (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
-                FROM public.connector_snapshot_runs r
-               WHERE r.org_id = p_org_id
-                 AND r.connector_id = p_connector_id
-                 AND r.config_generation = p_expected_config_generation
-                 AND r.status = 'committed'
-                 AND r.watermark_cursor_snapshot IS NOT NULL
-                 AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
-                 AND jsonb_typeof(r.watermark_cursor_snapshot->'source_revision') = 'number'
-                 AND (r.watermark_cursor_snapshot->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
-          ) revs;
-
         IF v_incoming_rev <= v_max_committed_rev THEN
             RETURN jsonb_build_object(
                 'committed', false,
@@ -167,6 +205,8 @@ BEGIN
             );
         END IF;
     END IF;
+
+    v_high_rev := GREATEST(COALESCE(v_incoming_rev, 0), v_max_committed_rev);
 
     IF EXISTS (
         SELECT 1
@@ -224,7 +264,7 @@ BEGIN
     UPDATE public.connector_snapshot_runs
        SET status = 'committed',
            completed_at = now(),
-           watermark_cursor_snapshot = COALESCE(p_new_cursor, watermark_cursor_snapshot)
+           watermark_cursor_snapshot = v_effective_cursor
      WHERE run_id = p_run_id
        AND org_id = p_org_id
        AND connector_id = p_connector_id;
@@ -310,20 +350,33 @@ BEGIN
               r.created_at DESC
      LIMIT 1;
 
-    IF v_incoming_rev IS NOT NULL
-       AND v_frontier_cursor IS NOT NULL
-       AND jsonb_typeof(v_frontier_cursor) = 'object' THEN
+    IF v_high_rev > 0 AND v_frontier_cursor IS NOT NULL THEN
+        IF jsonb_typeof(v_frontier_cursor) <> 'object' THEN
+            UPDATE public.connector_snapshot_runs
+               SET status = v_run.status,
+                   completed_at = v_run.completed_at,
+                   watermark_cursor_snapshot = v_run.watermark_cursor_snapshot
+             WHERE run_id = p_run_id
+               AND org_id = p_org_id
+               AND connector_id = p_connector_id;
+            RETURN jsonb_build_object(
+                'committed', false,
+                'cursor_advanced', false,
+                'reason', 'incompatible_frontier_cursor_shape',
+                'config_generation', v_actual_gen
+            );
+        END IF;
         v_frontier_rev := CASE
             WHEN jsonb_typeof(v_frontier_cursor->'source_revision') = 'number'
              AND (v_frontier_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
             THEN (v_frontier_cursor->>'source_revision')::BIGINT
             ELSE 0
         END;
-        IF v_frontier_rev < GREATEST(v_incoming_rev, v_max_committed_rev) THEN
+        IF v_frontier_rev < v_high_rev THEN
             v_frontier_cursor := jsonb_set(
                 v_frontier_cursor,
                 '{source_revision}',
-                to_jsonb(GREATEST(v_incoming_rev, v_max_committed_rev)),
+                to_jsonb(v_high_rev),
                 true
             );
         END IF;

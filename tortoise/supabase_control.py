@@ -3806,6 +3806,14 @@ def snapshot_run_create(cp, *, org_id: str, graph_id: str, connector_id: str,
     if observed_at is not None:
         body["observed_at"] = observed_at
     if watermark_cursor_snapshot is not None:
+        if (
+            isinstance(watermark_cursor_snapshot, dict)
+            and "source_revision" in watermark_cursor_snapshot
+            and isinstance(watermark_cursor_snapshot["source_revision"], float)
+        ):
+            raise ValueError(
+                "watermark_cursor_snapshot.source_revision must be an exact int, not float"
+            )
         body["watermark_cursor_snapshot"] = watermark_cursor_snapshot
     rows = _cp_rows(
         cp,
@@ -3884,6 +3892,16 @@ def snapshot_run_complete(cp, *, run_id: str, org_id: str, connector_id: str,
     ``config_generation`` AND ensures no earlier incomplete window blocks
     advancing ``connectors.sync_cursor`` / ``sync_status``.
     """
+    if (
+        isinstance(new_cursor, dict)
+        and "source_revision" in new_cursor
+        and isinstance(new_cursor["source_revision"], float)
+    ):
+        return {
+            "committed": False,
+            "cursor_advanced": False,
+            "reason": "invalid_source_revision",
+        }
     result = cp.rpc_value(
         "complete_connector_snapshot_run",
         {

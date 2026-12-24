@@ -821,13 +821,53 @@ class FakeControlPlane:
                         return parsed if parsed is not None else 0
                     return 0
 
-                effective_cursor = (
-                    new_cursor
-                    if new_cursor is not None
-                    else run.get("watermark_cursor_snapshot")
-                )
+                max_committed_rev = _cursor_rev_or_zero(conn.get("sync_cursor"))
+                for r in self.tables.get("connector_snapshot_runs", []):
+                    if (
+                        r.get("org_id") == org_id
+                        and str(r.get("connector_id")) == str(connector_id)
+                        and int(r.get("config_generation") or 0) == int(expected_gen)
+                        and r.get("status") == "committed"
+                    ):
+                        max_committed_rev = max(
+                            max_committed_rev,
+                            _cursor_rev_or_zero(r.get("watermark_cursor_snapshot")),
+                        )
+
+                run_wm = run.get("watermark_cursor_snapshot")
+                run_has_rev = isinstance(run_wm, dict) and "source_revision" in run_wm
+                effective_cursor = new_cursor if new_cursor is not None else run_wm
+                if new_cursor is not None and not isinstance(new_cursor, dict):
+                    if run_has_rev or max_committed_rev > 0:
+                        return {
+                            "committed": False,
+                            "cursor_advanced": False,
+                            "reason": "invalid_cursor_shape",
+                            "config_generation": actual_gen,
+                        }
+                elif (
+                    isinstance(new_cursor, dict)
+                    and "source_revision" not in new_cursor
+                    and run_has_rev
+                ):
+                    effective_cursor = {
+                        **new_cursor,
+                        "source_revision": run_wm["source_revision"],
+                    }
+
+                if (
+                    effective_cursor is not None
+                    and not isinstance(effective_cursor, dict)
+                    and (run_has_rev or max_committed_rev > 0)
+                ):
+                    return {
+                        "committed": False,
+                        "cursor_advanced": False,
+                        "reason": "invalid_cursor_shape",
+                        "config_generation": actual_gen,
+                    }
+
                 incoming_rev: int | None = None
-                max_committed_rev = 0
                 if isinstance(effective_cursor, dict) and "source_revision" in effective_cursor:
                     incoming_rev = _valid_pos_rev(effective_cursor.get("source_revision"))
                     if incoming_rev is None:
@@ -837,18 +877,6 @@ class FakeControlPlane:
                             "reason": "invalid_source_revision",
                             "config_generation": actual_gen,
                         }
-                    max_committed_rev = _cursor_rev_or_zero(conn.get("sync_cursor"))
-                    for r in self.tables.get("connector_snapshot_runs", []):
-                        if (
-                            r.get("org_id") == org_id
-                            and str(r.get("connector_id")) == str(connector_id)
-                            and int(r.get("config_generation") or 0) == int(expected_gen)
-                            and r.get("status") == "committed"
-                        ):
-                            max_committed_rev = max(
-                                max_committed_rev,
-                                _cursor_rev_or_zero(r.get("watermark_cursor_snapshot")),
-                            )
                     if incoming_rev <= max_committed_rev:
                         return {
                             "committed": False,
@@ -857,6 +885,8 @@ class FakeControlPlane:
                             "actual_source_revision": max_committed_rev,
                             "config_generation": actual_gen,
                         }
+
+                high_rev = max(incoming_rev or 0, max_committed_rev)
 
                 logical_key = conn.get("logical_source_key") or (
                     f"{conn.get('source_type') or 'connector'}:{conn.get('id')}"
@@ -896,8 +926,12 @@ class FakeControlPlane:
                 now_iso = _utcnow().isoformat()
                 run["status"] = "committed"
                 run["completed_at"] = now_iso
-                if new_cursor is not None:
-                    run["watermark_cursor_snapshot"] = dict(new_cursor)
+                if effective_cursor is not None:
+                    run["watermark_cursor_snapshot"] = (
+                        dict(effective_cursor)
+                        if isinstance(effective_cursor, dict)
+                        else effective_cursor
+                    )
 
                 gen_runs = [
                     r for r in self.tables.get("connector_snapshot_runs", [])
@@ -953,13 +987,23 @@ class FakeControlPlane:
                 )
                 frontier_cursor = (
                     dict(cursor_carrier.get("watermark_cursor_snapshot"))
-                    if isinstance(cursor_carrier.get("watermark_cursor_snapshot"), dict)
+                    if cursor_carrier is not None
+                    and isinstance(cursor_carrier.get("watermark_cursor_snapshot"), dict)
                     else cursor_carrier.get("watermark_cursor_snapshot")
                     if cursor_carrier is not None
                     else None
                 )
-                if incoming_rev is not None and isinstance(frontier_cursor, dict):
-                    high_rev = max(incoming_rev, max_committed_rev)
+                if high_rev > 0 and frontier_cursor is not None:
+                    if not isinstance(frontier_cursor, dict):
+                        run["status"] = prev_status
+                        run["completed_at"] = prev_completed_at
+                        run["watermark_cursor_snapshot"] = prev_watermark
+                        return {
+                            "committed": False,
+                            "cursor_advanced": False,
+                            "reason": "incompatible_frontier_cursor_shape",
+                            "config_generation": actual_gen,
+                        }
                     if _cursor_rev_or_zero(frontier_cursor) < high_rev:
                         frontier_cursor["source_revision"] = high_rev
                 if _cursor_matches_tombstone(frontier_cursor, tombstone_tokens):

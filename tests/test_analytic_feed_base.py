@@ -2920,8 +2920,209 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         "FOR UPDATE",
         "stale_source_revision",
         "invalid_source_revision",
-        "GREATEST(v_incoming_rev, v_max_committed_rev)",
+        "invalid_cursor_shape",
+        "incompatible_frontier_cursor_shape",
+        "GREATEST(COALESCE(v_incoming_rev, 0), v_max_committed_rev)",
         "REVOKE ALL ON FUNCTION public.complete_connector_snapshot_run",
         "GRANT EXECUTE ON FUNCTION public.complete_connector_snapshot_run",
     ):
         assert required in sql, f"Missing {required!r} in {sql_path.name}"
+
+    # R1 P1/P2 coverage in FakeControlPlane:
+    # 1) Cursorless completion succeeds without AttributeError.
+    cp_empty = FakeControlPlane()
+    c_empty = sc.connector_create(
+        cp_empty, org_id="org_empty_cur", source_type="synthetic_feed",
+        config={}, graph_id="g_empty", config_generation=1,
+        logical_source_key="synthetic_feed:org_empty_cur",
+    )
+    assert c_empty is not None
+    r_empty = sc.snapshot_run_create(
+        cp_empty, org_id="org_empty_cur", graph_id="g_empty", connector_id=str(c_empty["id"]),
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-30T00:00:00Z",
+        payload_hash="he", observed_at="2026-11-30T01:00:00Z",
+    )
+    assert r_empty is not None
+    res_empty = sc.snapshot_run_complete(
+        cp_empty, run_id=str(r_empty["run_id"]), org_id="org_empty_cur",
+        connector_id=str(c_empty["id"]), expected_config_generation=1,
+    )
+    assert res_empty["committed"] is True and res_empty["cursor_advanced"] is True
+    assert res_empty["sync_cursor"] is None
+
+    # 2) Stale rev 2 run completed with {} preserves snapshot rev 2 -> stale_source_revision.
+    res_omit = sc.snapshot_run_complete(
+        cp, run_id=str(r_stale["run_id"]), org_id=org_id,
+        connector_id=cid, expected_config_generation=1, new_cursor={},
+    )
+    assert res_omit["committed"] is False and res_omit["reason"] == "stale_source_revision"
+    assert res_omit["actual_source_revision"] == 4
+
+    # 3) Revisionless earlier-window completion after rev 4 backfill preserves high-water mark 4.
+    r_revless = sc.snapshot_run_create(
+        cp, org_id=org_id, graph_id=graph_id, connector_id=cid,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-30T00:00:00Z",
+        payload_hash="hpage", observed_at="2026-12-21T04:00:00Z",
+    )
+    assert r_revless is not None
+    res_revless = sc.snapshot_run_complete(
+        cp, run_id=str(r_revless["run_id"]), org_id=org_id,
+        connector_id=cid, expected_config_generation=1, new_cursor={"page": 1},
+    )
+    assert res_revless["committed"] is True and res_revless["cursor_advanced"] is True
+    assert res_revless["sync_cursor"]["source_revision"] == 4
+    conn_hw = sc.connector_by_id(cp, org_id, cid)
+    assert conn_hw is not None and conn_hw["sync_cursor"]["source_revision"] == 4
+
+    # 4) Non-object incoming cursor rejected when high-water mark > 0; non-object frontier rolls back.
+    r_scalar_in = sc.snapshot_run_create(
+        cp, org_id=org_id, graph_id=graph_id, connector_id=cid,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-30T00:00:00Z",
+        payload_hash="hsi", observed_at="2026-12-21T05:00:00Z",
+    )
+    assert r_scalar_in is not None
+    res_scalar_in = sc.snapshot_run_complete(
+        cp, run_id=str(r_scalar_in["run_id"]), org_id=org_id,
+        connector_id=cid, expected_config_generation=1, new_cursor="bar",  # type: ignore[arg-type]
+    )
+    assert res_scalar_in["committed"] is False and res_scalar_in["reason"] == "invalid_cursor_shape"
+
+    cp_front = FakeControlPlane()
+    cf = sc.connector_create(
+        cp_front, org_id="org_front", source_type="synthetic_feed",
+        config={}, graph_id="g_front", config_generation=1,
+        logical_source_key="synthetic_feed:org_front",
+    )
+    assert cf is not None
+    cfid = str(cf["id"])
+    r_front_later = sc.snapshot_run_create(
+        cp_front, org_id="org_front", graph_id="g_front", connector_id=cfid,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-23T00:00:00Z", period_end="2026-12-21T00:00:00Z",
+        payload_hash="hfl", observed_at="2026-12-21T01:00:00Z",
+        status="committed", watermark_cursor_snapshot="foo",  # type: ignore[arg-type]
+    )
+    assert r_front_later is not None
+    r_front_back = sc.snapshot_run_create(
+        cp_front, org_id="org_front", graph_id="g_front", connector_id=cfid,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-16T00:00:00Z", period_end="2026-12-14T00:00:00Z",
+        payload_hash="hfb", observed_at="2026-12-21T02:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 4},
+    )
+    assert r_front_back is not None
+    res_front = sc.snapshot_run_complete(
+        cp_front, run_id=str(r_front_back["run_id"]), org_id="org_front",
+        connector_id=cfid, expected_config_generation=1, new_cursor={"source_revision": 4},
+    )
+    assert res_front["committed"] is False and res_front["reason"] == "incompatible_frontier_cursor_shape"
+    stored_fb = next(r for r in cp_front.tables["connector_snapshot_runs"] if r["run_id"] == r_front_back["run_id"])
+    assert stored_fb["status"] == "running"
+
+    # 5) Pre-JSONB exponent-form float rejection (1e16).
+    with pytest.raises(ValueError, match="exact int, not float"):
+        sc.snapshot_run_create(
+            cp, org_id=org_id, graph_id=graph_id, connector_id=cid,
+            config_generation=1, provider="synthetic_feed",
+            period_start="2026-11-02T00:00:00Z", period_end="2026-11-30T00:00:00Z",
+            payload_hash="hf", observed_at="2026-12-21T06:00:00Z",
+            watermark_cursor_snapshot={"source_revision": 1e16},  # type: ignore[dict-item]
+        )
+    res_flt = sc.snapshot_run_complete(
+        cp, run_id=str(r_scalar_in["run_id"]), org_id=org_id,
+        connector_id=cid, expected_config_generation=1,
+        new_cursor={"source_revision": 1e16},  # type: ignore[dict-item]
+    )
+    assert res_flt["committed"] is False and res_flt["reason"] == "invalid_source_revision"
+
+    # Real PGlite verification of all 5 R1 SQL fixes directly against public.complete_connector_snapshot_run!
+    pg_conn, is_psycopg = _open_real_record_conn("org_pg_mr", "g_pg_mr")
+    try:
+        if is_psycopg:
+            return
+        cur = pg_conn.cursor()
+
+        def _pg_complete(run_id_sql: str, cid_sql: str, new_cur_sql: str, org_sql: str = "org_pg_mr") -> dict:
+            cur.execute(
+                f"SELECT public.complete_connector_snapshot_run("
+                f"'{run_id_sql}'::uuid, '{org_sql}', '{cid_sql}'::uuid, 1, {new_cur_sql}) AS res"
+            )
+            row = cur.fetchone()
+            assert row is not None
+            return row["res"]
+
+        pg_cid = str(uuid.uuid4())
+        pg_empty_cid = str(uuid.uuid4())
+        pg_front_cid = str(uuid.uuid4())
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
+            f"('{pg_cid}', 'org_pg_mr', 'synthetic_feed', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr'), "
+            f"('{pg_empty_cid}', 'org_pg_mr', 'synthetic_feed_e', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr_e'), "
+            f"('{pg_front_cid}', 'org_pg_mr', 'synthetic_feed_f', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr_f');"
+        )
+        # 1) Cursorless completion
+        id_empty = str(uuid.uuid4())
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+            f"VALUES ('{id_empty}', 'org_pg_mr', 'g_pg_mr', '{pg_empty_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pe', 'running');"
+        )
+        pg_res_empty = _pg_complete(id_empty, pg_empty_cid, "NULL")
+        assert pg_res_empty["committed"] is True and pg_res_empty["cursor_advanced"] is True
+        assert pg_res_empty["sync_cursor"] is None
+
+        # 2) Gap + rev 3 committed + stale rev 2 completed with {} -> stale_source_revision
+        id_gap = str(uuid.uuid4())
+        id_r2 = str(uuid.uuid4())
+        id_r3 = str(uuid.uuid4())
+        id_r4 = str(uuid.uuid4())
+        id_revless = str(uuid.uuid4())
+        id_scalar = str(uuid.uuid4())
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{id_gap}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'pg1', 'failed', NULL), "
+            f"('{id_r2}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'pg2', 'running', '{{\"source_revision\":2}}'::jsonb), "
+            f"('{id_r3}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'pg3', 'running', '{{\"source_revision\":3}}'::jsonb), "
+            f"('{id_r4}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'pg4', 'running', '{{\"source_revision\":4}}'::jsonb);"
+        )
+        pg_r3 = _pg_complete(id_r3, pg_cid, "'{\"source_revision\":3}'::jsonb")
+        assert pg_r3["committed"] is True and pg_r3["reason"] == "earlier_incomplete_run"
+        pg_r2_omit = _pg_complete(id_r2, pg_cid, "'{}'::jsonb")
+        assert pg_r2_omit["committed"] is False and pg_r2_omit["reason"] == "stale_source_revision"
+        assert pg_r2_omit["actual_source_revision"] == 3
+
+        # 3) Backfill rev 4 then revisionless earlier window keeps source_revision = 4
+        pg_r4 = _pg_complete(id_r4, pg_cid, "'{\"source_revision\":4}'::jsonb")
+        assert pg_r4["committed"] is True and pg_r4["cursor_advanced"] is True
+        assert pg_r4["sync_cursor"]["source_revision"] == 4
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{id_revless}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pgr', 'running', NULL);"
+        )
+        pg_rl = _pg_complete(id_revless, pg_cid, "'{\"page\":1}'::jsonb")
+        assert pg_rl["committed"] is True and pg_rl["cursor_advanced"] is True
+        assert pg_rl["sync_cursor"]["source_revision"] == 4
+
+        # 4) Scalar incoming cursor refused; scalar frontier rolls back
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{id_scalar}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pgs', 'running', NULL);"
+        )
+        pg_sc = _pg_complete(id_scalar, pg_cid, "'\"bar\"'::jsonb")
+        assert pg_sc["committed"] is False and pg_sc["reason"] == "invalid_cursor_shape"
+        id_fl = str(uuid.uuid4())
+        id_fb = str(uuid.uuid4())
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{id_fl}', 'org_pg_mr', 'g_pg_mr', '{pg_front_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'fl', 'committed', '\"foo\"'::jsonb), "
+            f"('{id_fb}', 'org_pg_mr', 'g_pg_mr', '{pg_front_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'fb', 'running', '{{\"source_revision\":4}}'::jsonb);"
+        )
+        pg_fb = _pg_complete(id_fb, pg_front_cid, "'{\"source_revision\":4}'::jsonb")
+        assert pg_fb["committed"] is False and pg_fb["reason"] == "incompatible_frontier_cursor_shape"
+        cur.execute(f"SELECT status FROM public.connector_snapshot_runs WHERE run_id = '{id_fb}'::uuid")
+        fb_row = cur.fetchone()
+        assert fb_row is not None and fb_row["status"] == "running"
+    finally:
+        pg_conn.close()
