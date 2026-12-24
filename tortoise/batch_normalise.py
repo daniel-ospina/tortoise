@@ -779,7 +779,7 @@ def decide_existing_id(
         try:
             picked = escalate(cluster, ranked[:MAX_CHOICE_CANDIDATES])
         except Exception as exc:
-            record["escalation_error"] = f"{type(exc).__name__}: {exc}"
+            record["escalation_error"] = type(exc).__name__
             picked = None
         if picked == "create":
             record |= {"decision": "create", "id": None, "rung": "escalated"}

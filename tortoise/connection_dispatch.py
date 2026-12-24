@@ -1632,6 +1632,11 @@ _CONTAINMENT_INDIRECT_PREPS: frozenset[str] = frozenset({
     "across", "over", "under", "as", "like",
 })
 
+#: Topic prepositions whose object is discussed/described, not contained.
+_INDIRECT_TOPIC_PREPS: frozenset[str] = frozenset({
+    "about", "regarding", "concerning",
+})
+
 _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "separate", "separately", "exclude", "excludes", "excluded", "excluding",
     "except", "add-on", "addon", "add-ons", "addons", "optional",
@@ -1939,6 +1944,13 @@ def _item_blocks_cooccurrence_containment(
         sent_has_part = part_tokens <= sent_tset
         sent_has_container = container_tokens <= sent_tset
         if not (sent_has_part or sent_has_container):
+            if (any(t in CONTAINMENT_ANAPHORA for t in sent_tokens)
+                    and any(
+                        t in _COOCCUR_CONTEST_WORDS
+                        or t in _COOCCUR_WEAK_CONTEST_WORDS
+                        or t in _COOCCUR_MENTION_WORDS
+                        for t in sent_tokens)):
+                return True
             continue
         if "?" in delim:
             return True
@@ -2358,12 +2370,18 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                and (any(0 < index - j <= 8
                                         and _subject_span_ok(
                                             tokens, index, j, part_tokens)
+                                        and not any(
+                                            t in _INDIRECT_TOPIC_PREPS
+                                            for t in tokens[max(0, j - 4):j])
                                         for j in part_at)
                                     or any(0 < j - index <= 8
                                            and not _contrast_between(
                                                tokens, index, j)
                                            and not _crosses_relative(
                                                tokens, index, j, part_tokens)
+                                           and not any(
+                                               t in _INDIRECT_TOPIC_PREPS
+                                               for t in tokens[max(0, j - 4):j])
                                            for j in part_at)))
                     if container_after and part_ok:
                         return token

@@ -2939,6 +2939,26 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             out = dispatch_connections(candidate_batch)
             assert _edges(out) == set(), (text, out["decisions"])
 
+    def test_anaphoric_contest_sentence_blocks_auto_bind(self) -> None:
+        entities = [
+            {"name": "Basic", "kind": "product-strategy:product"},
+            {"name": "SSO", "kind": "product-strategy:feature"},
+        ]
+        for points in (
+            [{"content": "Basic includes SSO. It is excluded.",
+              "about_entities": ["Basic", "SSO"]}],
+            [{"content": "Basic includes SSO. It is unrelated.",
+              "about_entities": ["Basic", "SSO"]}],
+            [{"content": "Basic includes SSO.",
+              "about_entities": ["Basic", "SSO"]},
+             {"content": "It is excluded.", "about_entities": ["SSO"]}],
+        ):
+            out = dispatch_connections({
+                "entities": entities, "points": points,
+                "events": [], "operators": [], "relations": [],
+            })
+            assert _edges(out) == set(), (points, out["decisions"])
+
     @pytest.mark.parametrize("text", [
         "Basic runs locally, but SSO is optional.",
         "Basic includes SSO, but SSO is excluded.",
@@ -3446,6 +3466,9 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "Training includes a section on the report.",
             "Training includes a summary of the report.",
             "Training includes screenshots of the report.",
+            "A discussion about the report is part of the training.",
+            "A note regarding the report is part of the training.",
+            "A memo concerning the report is part of the training.",
         ):
             assert _states_containment(
                 {"points": [{"content": text}]}, {"items": [0]}, "report", "training"
