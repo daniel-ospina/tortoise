@@ -308,8 +308,8 @@ def _strip_grok_system_tags(text: str) -> str:
 
 
 _GROK_QUERY_PREFIXES = (
-    "The user sent a message while you were working:\n",
-    "The user interrupted the previous turn:\n",
+    "The user sent a message while you were working:",
+    "The user interrupted the previous turn:",
 )
 
 
@@ -318,8 +318,12 @@ def _strip_grok_envelope_prefixes(text: str) -> str:
     while True:
         text = text.lstrip()
         for prefix in _GROK_QUERY_PREFIXES:
-            if text.startswith(prefix):
-                text = text[len(prefix) :]
+            # A note-only prompt loses its trailing newline to strip(), so
+            # match the bare sentence too.
+            if text == prefix:
+                return ""
+            if text.startswith(prefix + "\n"):
+                text = text[len(prefix) + 1 :]
                 break
         else:
             match = re.match(r"<image_files>[\s\S]*?</image_files>", text)
@@ -385,7 +389,7 @@ def _extract_grok_user_query(text: str) -> str:
         body = _grok_user_query_body(lead)
         if body is not None:
             return body
-    if lead and lead != stripped:
+    if lead != stripped:
         return lead.strip()
     if not stripped:
         return ""
@@ -452,8 +456,14 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
         if open_role is not None:
             text = "".join(open_chunks)
             if open_role == "user":
-                text = _strip_grok_context_wrappers(text)
-                text = _strip_leading_system_reminders(text)
+                # Runtime wrappers and reminders can appear in either order;
+                # strip to a fixed point so a later wrapper is not leaked.
+                while True:
+                    before = text
+                    text = _strip_grok_context_wrappers(text)
+                    text = _strip_leading_system_reminders(text)
+                    if text == before:
+                        break
             text = text.strip()
             if (
                 open_role == "user"
@@ -566,9 +576,11 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 user_text = display_text
                 if user_text is None and is_text:
                     user_text = content["text"]
-                skipped = (
-                    isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
-                ) or host_turn or hidden or not user_text
+                bash_command = isinstance(c_meta, dict) and bool(
+                    c_meta.get("bash_command")
+                )
+                whole_prompt_skip = bash_command or host_turn or hidden or not is_text
+                skipped = whole_prompt_skip or not user_text
                 if not is_text or skipped:
                     # Skipped prompts still consume a prompt_index: advance it so
                     # a reply after them is attributed to their index, not the
@@ -578,6 +590,16 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                             flush()
                         if open_role != "user":
                             last_prompt_index = p_idx
+                    elif not seen_marker and whole_prompt_skip:
+                        # Legacy streams carry no promptIndex; a whole-prompt
+                        # skip (attachment, bash command, host turn, hidden)
+                        # still occupies the next synthetic index. An empty
+                        # text chunk is not a prompt of its own.
+                        if open_role == "user":
+                            flush()
+                        if open_role != "user":
+                            last_prompt_index = legacy_index
+                        legacy_index += 1
                     continue
                 if open_role == "user" and (
                     open_is_interjection

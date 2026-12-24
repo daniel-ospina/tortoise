@@ -1577,6 +1577,23 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # A reminder followed by a fork-context wrapper strips both blocks.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 13},
+                    "content": {
+                        "type": "text",
+                        "text": (
+                            "<system-reminder>\nr\n</system-reminder>\n"
+                            "<fork-context>old</fork-context>\nrun"
+                        ),
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1598,6 +1615,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         {"role": "user", "content": "EXPANDED_BODY"},
         {"role": "user", "content": "Double wrapped"},
         {"role": "user", "content": "run the job"},
+        {"role": "user", "content": "run"},
     ]
 
 
@@ -1846,6 +1864,35 @@ def test_parse_cursor_grok_build_rewind_legacy_unmarked_turns(tmp_path):
         {"role": "assistant", "content": "A0"},
     ]
 
+    # In a legacy unmarked stream a whole-prompt skip (non-text attachment)
+    # still consumes the next synthetic index, so a rewind target counts it.
+    skip_path = tmp_path / "skip.jsonl"
+    skip_records = (
+        exchange("keep", "K0")
+        + [
+            envelope({
+                "sessionUpdate": "user_message_chunk",
+                "content": {"type": "image", "data": "..."},
+            }),
+            envelope({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "attachment reply"},
+            }),
+        ]
+        + exchange("after", "A2")
+        + [{"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 2,
+        }}}]
+    )
+    skip_path.write_text(
+        "\n".join(json.dumps(r) for r in skip_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(skip_path) == [
+        {"role": "user", "content": "keep"},
+        {"role": "assistant", "content": "K0"},
+        {"role": "assistant", "content": "attachment reply"},
+    ]
+
 
 def test_parse_cursor_grok_build_rewind_legacy_index_resets_and_marks(tmp_path):
     """A rewind resets the legacy turn counter; after a promptIndex marker,
@@ -2058,6 +2105,14 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"type": "user", "content": [{"type": "text", "text": (
             "<image_files>\n- /tmp/a.png\n</image_files>\n\n"
             "<user_query>\ndescribe this\n</user_query>"
+        )}]},
+        # A prompt that is only an image_files block (no query) yields no turn.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<image_files>\n- /tmp/only.png\n</image_files>"
+        )}]},
+        # A prompt that is only an interrupt note yields no turn.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "The user interrupted the previous turn:\n"
         )}]},
         # An interrupt note precedes the image_files block.
         {"type": "user", "content": [{"type": "text", "text": (
