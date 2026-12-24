@@ -36,6 +36,7 @@ unorderable (#5360), exactly as it already does for an unparseable string bound.
 `#11735` (dashed/compact offset `+00:99` normalization) is deliberately untouched.
 
 ## Confirmed problem
+
 `tortoise/validity.py:230-231` short-circuits every `int`/`float` to "names an instant"; so do
 `tortoise/retrieval.py:1800-1801` and `tortoise/search_engine.py:6746-6747` (returns `(0, nan)`
 / `(0, inf)`). A `nan`/`inf` end reports `END_KNOWN` (dated) while its key cannot order, so
@@ -44,6 +45,7 @@ unorderable (#5360), exactly as it already does for an unparseable string bound.
 high (measured table on the issue, current code matches).
 
 ## Alternatives considered
+
 1. **Non-finite floats only (Option A)** — reject only `math.isnan`/`isinf` in the numeric branch,
    keep out-of-span finite numerics orderable/`END_KNOWN`/"day". Smaller diff but leaves the
    precision/marker divergence that the issue's owner comment explicitly asks this repair to
@@ -57,10 +59,12 @@ high (measured table on the issue, current code matches).
    measure and forbids a special case there; also leaves state/precision disagreeing.
 
 ## Complexity + domains
+
 `complexity:simple` / `task`-scoped product bug in validity semantics; code domain; pure helper
 change plus test reconciliation. No new public surface.
 
 ## Integration Surface Map
+
 | Surface | Layer | What changes |
 |---|---|---|
 | `validity._names_an_instant` → `effective_precision`, `end_state`, `window_read_fields`, `read_caller_end`, `sdk._warn_unorderable_caller_bound` | pure/unit + read projection + write door | numeric out-of-span/non-finite now no instant; `validTo` refused with numeric-specific copy; `validFrom` still warn-only (#6140) |
@@ -69,6 +73,7 @@ change plus test reconciliation. No new public surface.
 | existing test pins in `tests/test_2350_validity_precision.py` | unit | reconcile the two `#9741`/`#9730` pins and the #10478 measurement block |
 
 ## Wiring
+
 | Call site / consumer | Change | Why |
 |---|---|---|
 | `tortoise/validity.py::_names_an_instant` | numeric branch delegates to shared span check | root state/precision predicate |
@@ -82,6 +87,7 @@ change plus test reconciliation. No new public surface.
 | `docs/plans/2026-12-24-issue-10478-validity-nonfinite-bounds.md` | this plan | reviewed artifact |
 
 ## Implementation steps
+
 1. Add an overflow-safe numeric-in-authored-span predicate in `tortoise/validity.py` and use it in
    `_names_an_instant`; add an explicit numeric refusal arm in `read_caller_end` for non-finite/
    out-of-span numbers (copy names the authored epoch-seconds span); update docstrings
@@ -116,8 +122,11 @@ change plus test reconciliation. No new public surface.
    then any affected guards; capture evidence with `worktree_report.py`.
 
 ### Review Scope Contract
+
 **Class:** code
+
 **Risk surface** — what this change can break, each with the check that would catch it:
+
 - R1 non-finite (`nan`/`inf`/`-inf`) or out-of-span numeric bounds still certify an instant in
   state/precision/renderer → caught by updated `tests/test_2350_validity_precision.py` assertions
   across `end_state`, `effective_precision`, `_bounds_an_instant`, `_validity_marker`.
@@ -138,13 +147,17 @@ change plus test reconciliation. No new public surface.
   caught by new `read_caller_end` assertions in `tests/test_2350_validity_precision.py`, the
   extended `test_an_unorderable_valid_from_warns_at_the_write_boundary` in
   `tests/test_validity_windows.py`, and existing guard tests.
+
 **Threat classes** (gate-enforcement only) — `(not adversarial)`.
 **Out of scope — must NOT be raised** (note, file, do not chase):
+
 - pre-existing defects outside the diff · style/prose preference with no behaviour change
 - architectures the plan did not propose · incidental test/fixture shape
 - `#11735` dashed/compact offset normalization and any `tortoise/extractor_v2.py` change
+
 **Acceptance:** every `R<n>` has its named evidence, and no open item remains on the declared
 surface.
 
 ## Rounds
+
 **Rounds:** 3 (verifiers: 1 per round, class: code) — round 1 raised a write-door P2; round 2 raised the validFrom-warning/falsifiable-copy gap and two P3s; round 3 returned `NO ISSUES FOUND`.

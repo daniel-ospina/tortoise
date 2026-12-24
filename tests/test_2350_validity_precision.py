@@ -1278,8 +1278,8 @@ def test_a_nonfinite_or_out_of_span_numeric_end_is_refused_with_numeric_copy():
             read_caller_end(numeric)
         msg = str(excinfo.value)
         assert "non-finite or out-of-span" in msg, (numeric, msg)
+        assert "authored epoch-seconds span" in msg, (numeric, msg)
         assert "no date could be recovered from it" not in msg, (numeric, msg)
-        assert "NUMBER" in msg, (numeric, msg)
     for accepted in (0, False, 1735689600, 1735689600.0):
         stored, token = read_caller_end(accepted)
         assert stored == accepted and token is None
