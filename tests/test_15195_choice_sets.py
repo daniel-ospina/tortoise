@@ -389,7 +389,7 @@ def test_each_word_derives_the_charge_the_ONTOLOGY_gives_it(lane):
         "a synonym is not a second declared relation")
 
 
-def test_a_has_part_set_carries_the_expected_undeclared_pair_note(lane):
+def test_a_has_part_set_accepts_declared_product_feature_pair(lane):
     """A product→feature `hasPart` set is now accepted directly (#17016 declared
     `hasPart` for `product-strategy:product -> product-strategy:feature`) and
     writes `label="hasPart"`."""
@@ -2219,8 +2219,10 @@ class TestAtomicKindPairPreflight:
     def test_merge_readd_rolls_back_minted_pairs_when_membership_write_fails(
         self, lane, monkeypatch
     ):
-        """A failure AFTER a re-add mints operators must not leave them unowned,
-        or a re-run would price the same pair a second time (§6.2 merge re-run)."""
+        """A failure in `_write_membership` after a re-add mints operators must
+        roll back newly minted unreferenced operators, keep prior operators and
+        members intact (no premature `MemberRetired`), and stay clean across
+        `rebuild_all` and retry."""
         suite = lane.product("Suite")
         f1 = lane.feature("Calendar")
         f2 = lane.feature("Search")
@@ -2228,7 +2230,8 @@ class TestAtomicKindPairPreflight:
         first = lane.write(operation="add", word="hasPart", source=suite,
                            members=[f1, f2])
         assert first["ok"], first
-        ops_before = len(lane.operators())
+        ops_before = set(lane.operators())
+        members_before = set(lane.members(suite))
 
         def boom(*args, **kwargs):
             raise RuntimeError("simulated membership write failure")
@@ -2241,16 +2244,79 @@ class TestAtomicKindPairPreflight:
                        retire=[f1], members=[f1])
 
         monkeypatch.undo()
-        survivors = lane.operators()
+        assert set(lane.operators()) == ops_before
+        assert set(lane.members(suite)) == members_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
         lane.rebuild()
-        assert lane.operators() == survivors, "no operator outlives the journal"
+        assert set(lane.operators()) == ops_before
+        assert set(lane.members(suite)) == members_before
 
         again = lane.write(operation="merge", word="hasPart", source=suite,
                            retire=[f1], members=[f1])
         assert again["ok"], again
-        assert len(lane.operators()) == ops_before
+        assert len(lane.operators()) == len(ops_before)
         lane.rebuild()
-        assert len(lane.operators()) == ops_before
+        assert len(lane.operators()) == len(ops_before)
+
+    def test_add_record_snapshots_failure_keeps_committed_membership_and_operators_consistent(
+        self, lane, monkeypatch
+    ):
+        """If `_record_snapshots` fails after `_write_membership` commits, the
+        already-referenced operators must NOT be deleted (no zero-operator live
+        membership across `rebuild_all`)."""
+        suite = lane.product("Suite")
+        f1 = lane.feature("Calendar")
+        f2 = lane.feature("Search")
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("simulated snapshot write failure")
+
+        monkeypatch.setattr(cs, "_record_snapshots", boom)
+
+        with pytest.raises(RuntimeError, match="simulated snapshot write failure"):
+            lane.write(operation="add", word="hasPart", source=suite,
+                       members=[f1, f2])
+
+        monkeypatch.undo()
+        assert len(lane.members(suite)) == 2
+        assert len(lane.operators()) == len(lane.members(suite))
+        lane.rebuild()
+        assert len(lane.members(suite)) == 2
+        assert len(lane.operators()) == len(lane.members(suite))
+
+    def test_merge_record_snapshots_failure_keeps_prior_and_new_operators_consistent(
+        self, lane, monkeypatch
+    ):
+        """If `_record_snapshots` fails in `_merge` after `_write_membership`
+        commits, prior operators are not prematurely deleted and newly
+        referenced operators are preserved across `rebuild_all`."""
+        suite = lane.product("Suite")
+        f1 = lane.feature("Calendar")
+        f2 = lane.feature("Search")
+        f3 = lane.feature("Billing")
+
+        first = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[f1, f2])
+        assert first["ok"], first
+        ops_before = set(lane.operators())
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("simulated merge snapshot failure")
+
+        monkeypatch.setattr(cs, "_record_snapshots", boom)
+
+        with pytest.raises(RuntimeError, match="simulated merge snapshot failure"):
+            lane.write(operation="merge", word="hasPart", source=suite,
+                       retire=[f1], members=[f1, f3])
+
+        monkeypatch.undo()
+        assert ops_before <= set(lane.operators())
+        assert len(lane.members(suite)) == 3
+        assert len(lane.operators()) >= len(lane.members(suite))
+        lane.rebuild()
+        assert ops_before <= set(lane.operators())
+        assert len(lane.members(suite)) == 3
+        assert len(lane.operators()) >= len(lane.members(suite))
 
     def test_preflight_preserves_full_namespaced_kind(self, lane):
         """`NodeInfo.kind` strips the namespace; pre-flight must pass full

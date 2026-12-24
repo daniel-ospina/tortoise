@@ -56,7 +56,7 @@ import contextlib
 import json
 import logging
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 _logger = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ RECORD_KIND = {
 
 SET_ID_PREFIX = "cs_"
 
-# ── §7.6 · the fifteen refusal states, each with its own third part ────────
+# ── §7.6 · the sixteen refusal states, each with its own third part ────────
 #
 # The third part is the PERFORMABLE repair (AX rule 2): a state without one is a
 # caller left with no route. `detail` varies per call; the repair does not.
@@ -1311,7 +1311,9 @@ def _resolvable(proj, states: Iterable[SetState]) -> list[SetState]:
     return [s for s in candidates if s.source in edges]
 
 
-def _write_membership(sdk, proj, state: SetState, members: list[str]
+def _write_membership(sdk, proj, state: SetState, members: list[str], *,
+                      initial_snapshots: Mapping[str, list[str]] | None = None,
+                      readd: set[str] | frozenset[str] = frozenset(),
                       ) -> tuple[int, int, list[str]]:
     """Write the edges + journal rows for these members.
 
@@ -1322,13 +1324,19 @@ def _write_membership(sdk, proj, state: SetState, members: list[str]
     added: list[str] = []
     already = 0
     for member in members:
-        if member in state.live:
+        was_live = member in state.live
+        if was_live and member not in readd:
             already += 1
             continue
-        proj.create_edge(state.source, member, "hasMember")
+        if not was_live:
+            proj.create_edge(state.source, member, "hasMember")
+        if initial_snapshots is not None:
+            ids = list(initial_snapshots.get(member, ()))
+        else:
+            ids = list(state.live.get(member, ()) or ())
         _emit_journal(sdk, MEMBER_ADDED, state.set_id, member=member,
-                      operator_ids=list(state.live.get(member, ()) or ()))
-        state.live[member] = list(state.live.get(member, ()) or ())
+                      operator_ids=ids)
+        state.live[member] = ids
         state.retired.discard(member)
         added.append(member)
     return len(added), already, added
@@ -1372,7 +1380,8 @@ def _mint_missing_pairs(
 
 def _record_snapshots(sdk, proj, state: SetState,
                       members: Iterable[str] | None = None,
-                      extra_ops: Iterable[str] = ()) -> None:
+                      extra_ops: Iterable[str] = (),
+                      exclude_ops: Iterable[str] = ()) -> None:
     """Re-record ``memberAdded`` for these members with their CURRENT ids.
 
     §6.4: a write that creates ZERO new pairs still re-records the unmodified
@@ -1380,12 +1389,18 @@ def _record_snapshots(sdk, proj, state: SetState,
     journal idempotent and keeps the union from naming a deleted operator.
 
     ``extra_ops`` carries the ids this call just minted: ``state.inventory`` is
-    derived FROM the snapshots, so it does not yet know them.
+    derived FROM the snapshots, so it does not yet know them. ``exclude_ops``
+    removes prior operators scheduled for deletion in the same ``merge`` so a
+    surviving member's snapshot never retains a soon-to-be-deleted id.
     """
     live = [m for m in (state.live if members is None else members) if m]
     if not live:
         return
-    owned = list(dict.fromkeys(list(state.inventory) + list(extra_ops)))
+    excluded = set(exclude_ops)
+    owned = [
+        oid for oid in dict.fromkeys(list(state.inventory) + list(extra_ops))
+        if oid not in excluded
+    ]
     snapshots = _snapshot_members(proj, state.source, list(state.live),
                                   state.charge, owned)
     for member in live:
@@ -1747,19 +1762,33 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
         couplings, created_ops = _mint_missing_pairs(
             sdk, charge, word, missing_pairs)
         try:
+            # Compute snapshots read-only BEFORE any journal write so every
+            # MEMBER_ADDED immediately references its minted operators (#15195).
+            post_live = list(dict.fromkeys(list(state.live) + resolved))
+            owned = list(dict.fromkeys(list(state.inventory) + list(created_ops)))
+            snapshots = _snapshot_members(
+                proj, state.source, post_live, state.charge, owned)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
                               word=word, charge=charge)
                 sets[state.set_id] = state
-            added, already, _new = _write_membership(sdk, proj, state, resolved)
+            added, already, _new = _write_membership(
+                sdk, proj, state, resolved, initial_snapshots=snapshots)
             # ⛔ EVERY live member re-records, not only the ones this call named: a
             # newly added member's `member↔member` pairs are incident to members that
             # are not in `resolved`, and their snapshots must name them or a later
             # retirement leaves an operator with a deleted input (§6.4).
             _record_snapshots(sdk, proj, state, extra_ops=created_ops)
         except BaseException:
-            if created_ops:
-                _delete_operators(sdk, created_ops)
+            # Roll back only newly minted operators not already referenced by a
+            # committed member snapshot, so a late failure never leaves live
+            # membership with zero operators across `rebuild_all`.
+            referenced = {
+                oid for ids in state.live.values() for oid in (ids or ())
+            }
+            orphan_ops = [oid for oid in created_ops if oid not in referenced]
+            if orphan_ops:
+                _delete_operators(sdk, orphan_ops)
             raise
 
     live_now = len([m for m in state.live if m])
@@ -1880,31 +1909,59 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
     lost: set[str] = set()
     skipped: list[tuple[int, str]] = []
     with _cache_write_authorized(WRITE_LANE):
-        # Mint ALL missing/replacement operators BEFORE emitting create/retire/
-        # member records or deleting prior operators, so any unexpected failure
-        # leaves existing membership and operators intact (including `readded`).
+        # Pre-flight and minting run before any journal mutation; read-only
+        # snapshot planning also runs before any journal write. Prior operators
+        # are deleted only after membership and snapshots commit, and rollback
+        # deletes only unreferenced newly minted operators (#15195).
         couplings, created_ops = _mint_missing_pairs(
             sdk, charge, word, missing_pairs)
         try:
+            retire_plan = [
+                (m, [oid for oid in state.snapshot_for(m) if oid])
+                for m in retire_targets
+            ]
+            lost = _mitigations_of(
+                proj, [oid for _m, ops in retire_plan for oid in ops])
+            post_live = [
+                m for m in dict.fromkeys(list(state.live) + resolved)
+                if m not in retire_targets or m in readded
+            ]
+            owned = [
+                oid for oid in dict.fromkeys(list(state.inventory) + list(created_ops))
+                if oid not in retire_op_ids
+            ]
+            snapshots = _snapshot_members(
+                proj, state.source, post_live, state.charge, owned)
             if minting:
                 _emit_journal(sdk, SET_CREATED, state.set_id,
                               source=source_id, word=word, charge=charge)
                 sets[state.set_id] = state
+            # Commit new/re-added memberships with populated snapshots BEFORE
+            # emitting MEMBER_RETIRED for non-readded targets, so a failure in
+            # `_write_membership` emits no premature `MemberRetired` row.
+            added, already, _new = _write_membership(
+                sdk, proj, state, resolved,
+                initial_snapshots=snapshots, readd=readded)
             for member in retire_targets:
-                ops = [oid for oid in state.snapshot_for(member) if oid]
-                lost |= _mitigations_of(proj, ops)
+                if member in readded:
+                    continue
                 _emit_journal(sdk, MEMBER_RETIRED, state.set_id,
                               member=member)
                 state.live.pop(member, None)
                 state.retired.add(member)
+            _record_snapshots(
+                sdk, proj, state,
+                extra_ops=created_ops, exclude_ops=retire_op_ids)
+            for _member, ops in retire_plan:
                 n, _m = _delete_operators(sdk, ops)
                 removed += n
-            added, already, _new = _write_membership(
-                sdk, proj, state, resolved)
-            _record_snapshots(sdk, proj, state, extra_ops=created_ops)
         except BaseException:
-            if created_ops:
-                _delete_operators(sdk, created_ops)
+            referenced = {
+                oid for ids in state.live.values() for oid in (ids or ())
+            }
+            orphan_ops = [oid for oid in created_ops if oid not in referenced]
+            if orphan_ops:
+                _delete_operators(sdk, orphan_ops)
             raise
 
     live_now = len([m for m in state.live if m])
