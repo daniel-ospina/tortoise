@@ -1474,6 +1474,36 @@ def test_a_wedged_pool_is_not_promised_exit_6_when_the_pass_has_failed_to_grow(t
     assert (sb["agents"] / PLIST_NAME).exists(), "the advisory must not cost the install"
 
 
+def test_a_config_lost_box_is_ARMED_and_NAMED_in_both_verbs(tmp_path):
+    """⛔ A 0-BYTE `.runner` IS ARMED AND SAID OUT LOUD — NOT A MEASUREMENT FAILURE.
+
+    `--status` on a CONFIG-LOST box is exit 0 by contract (the probe must not refuse the very box
+    that needs the schedule), so without an advisory the install arms in silence while every fire
+    exits 7 and no pass can repair it. CONFIG-LOST also outranks WEDGED in the tool's verdict
+    ladder, so a record carrying both keys must name CONFIG-LOST first.
+    """
+    sb = _sandbox(tmp_path)
+    lost = _write_stub(
+        sb["bin"],
+        "py-config-lost",
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "-c" ]; then exit 0; fi  # the >= 3.12 floor probe\n'
+        'case " $* " in\n'
+        '  *" --status "*) echo \'{"verdict": "config-lost", "wedged": ["r1"]}\'; exit 0 ;;\n'
+        "esac\n"
+        'echo \'{"verdict": "config-lost"}\'; exit 7\n',
+    )
+    for extra in ([], ["--status"]):
+        res = _run(sb, *extra, env=dict(sb["env"], AUTOSCALE_PYTHON=str(lost)))
+        assert res.returncode == 0, (extra, res.stdout, res.stderr)  # ARMED, not refused
+        flat = " ".join(res.stderr.split())
+        assert "CONFIG-LOST" in flat and "exits 7" in flat, (extra, res.stderr)
+        assert "the pool is WEDGED" not in flat, (
+            f"{extra}: a config-lost record named WEDGED first: {res.stderr}"
+        )
+    assert (sb["agents"] / PLIST_NAME).exists(), "the advisory must not cost the install"
+
+
 def test_a_large_crontab_does_not_corrupt_the_install_or_the_status(tmp_path):
     """⛔ `crontab -l | grep -qF` + `set -o pipefail` = the SIGPIPE bug fixed for launchd.
 

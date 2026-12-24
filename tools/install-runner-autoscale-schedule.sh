@@ -628,6 +628,11 @@ status() {
       # ladder returns 1/3/2/4/5 BEFORE the exit-6 arm, so the honest sentence names 6 and says
       # what outranks it.
       case "$probe_out" in
+        # CONFIG-LOST outranks WEDGED in the tool's verdict ladder, so it is matched first here.
+        *config-lost*)
+          echo "NOTE: an install has CONFIG-LOST its .runner (0 bytes) — a REAL pass exits 7 when" >&2
+          echo "      nothing else about it has already decided the code, and no pass can repair it:" >&2
+          echo "      re-registration needs a human. See docs/ops/ci-runner-x64.md." >&2 ;;
         *wedged*)
           echo "NOTE: the pool is WEDGED — MEASURED, not a measurement failure. A fire exits 6 when" >&2
           echo "      nothing else about it has already decided the code; a pass whose own verdict is" >&2
@@ -639,10 +644,6 @@ status() {
           echo "NOTE: the job outcomes were UNREADABLE — capacity cannot be certified either way. A" >&2
           echo "      fire exits 2 when nothing else about it has already decided the code, and keeps" >&2
           echo "      doing so until 'gh' can read them (a --status probe stays exit 0 by design)." >&2 ;;
-        *config-lost*)
-          echo "NOTE: an install has CONFIG-LOST its .runner (0 bytes) — a REAL pass exits 7 when" >&2
-          echo "      nothing else about it has already decided the code, and no pass can repair it:" >&2
-          echo "      re-registration needs a human. See docs/ops/ci-runner-x64.md." >&2 ;;
       esac
     else
       echo "probe: FAILED (exit $probe_rc) — this schedule would fire and do NOTHING:" >&2
@@ -842,7 +843,12 @@ if [ "${AUTOSCALE_SKIP_PROBE:-0}" != "1" ]; then
   case "$probe_out" in
     # ⛔ Same rule as `status()`'s advisory: `*wedged*` matches the KEY, so it cannot promise the
     # CODE — an exit-code promise here was false on a wedged pool that also failed to grow (exit 4,
-    # pinned by `test_a_wedged_box_that_ALSO_failed_to_grow_keeps_exit_4`).
+    # pinned by `test_a_wedged_box_that_ALSO_failed_to_grow_keeps_exit_4`). CONFIG-LOST outranks
+    # WEDGED in the tool's verdict ladder, so it is matched first.
+    *config-lost*)
+      echo "NOTE: an install has CONFIG-LOST its .runner (0 bytes) — a REAL pass exits 7 when" >&2
+      echo "      nothing else about it has already decided the code, and no pass can repair it:" >&2
+      echo "      re-registration needs a human. See docs/ops/ci-runner-x64.md." >&2 ;;
     *wedged*)
       echo "NOTE: the pool is WEDGED — MEASURED, not a measurement failure. Arming the schedule so" >&2
       echo "      every fire REPORTS the state; a fire exits 6 when nothing else about it has already" >&2

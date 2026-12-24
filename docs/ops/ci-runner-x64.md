@@ -1393,8 +1393,9 @@ that slot's unit FIRST (its config is gone but its listener is not), THEN move t
 unit="actions.runner.daniel-ospina-tortoise.pi-runner-x64-1"
 sudo systemctl stop "$unit.service"
 sudo mv /opt/gh-runner-x64/.runner /opt/gh-runner-x64/.runner_dead-$(date +%Y%m%d)-empty
-# --count must reach the instance: --repair-labels / install's default COUNT is 2
-tools/install-ci-runner-x64.sh --count 8
+# --count must reach the instance: --repair-labels / install's default COUNT is 2.
+# It must also pass the headroom guard on THIS box (8 vCPU: --count 4 is refused).
+tools/install-ci-runner-x64.sh --count 2
 ```
 
 ⛔ **Do not remove the `.runner` while the listener is still up.** The installer treats any

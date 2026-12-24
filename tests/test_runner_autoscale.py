@@ -2783,6 +2783,23 @@ def test_a_status_read_of_a_config_lost_box_reports_it_and_stays_exit_0(env):
     assert any("exits 7" in n for n in rec["notes"]), rec["notes"]
 
 
+def test_a_NON_EMPTY_unreadable_runner_config_still_makes_the_box_unmeasurable(env):
+    """The CONFIG-LOST exemption is ONLY the 0-byte file — the empty case is the one that cannot
+    describe a live registration. A non-empty `.runner` that is unparseable (or valid JSON that is
+    not an object) may still name a live runner, so it must still abort the pass (`Unmeasurable`,
+    exit 2) rather than being reported as a repairable CONFIG-LOST slot."""
+    for body in ("{not json", "null"):
+        e = env(
+            ncpu=8,
+            pool=[("r1", "online", False, "")],
+            installs=[("gh-runner-x64-1", "r1"), ("gh-runner-x64-2", "r2")],
+        )
+        (e.root / "gh-runner-x64-2" / ".runner").write_text(body, encoding="utf-8")
+        rec = e.record()
+        assert rec["_rc"] == 2, (body, rec)
+        assert rec["verdict"] == "unmeasurable", (body, rec)
+
+
 def test_the_runbook_documents_the_config_lost_check_and_its_ordered_repair():
     """The runbook is what the next operator reads: the verdict/exit pair and the stop-first
     order (removing a 0-byte `.runner` under a live listener makes the provisioner install a
