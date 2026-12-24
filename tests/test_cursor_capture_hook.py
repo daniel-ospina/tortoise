@@ -1549,7 +1549,8 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
-        # A leading runtime <system-reminder> block is stripped from the turn.
+        # A leading runtime <system-reminder> block split across chunks is
+        # stripped from the turn while keeping the following text.
         {
             "method": "session/update",
             "params": {
@@ -1558,10 +1559,20 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                     "_meta": {"promptIndex": 12},
                     "content": {
                         "type": "text",
-                        "text": (
-                            "<system-reminder>\nScheduled task\n"
-                            "</system-reminder>\n\nrun the job"
-                        ),
+                        "text": "<system-reminder>\nScheduled",
+                    },
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 12},
+                    "content": {
+                        "type": "text",
+                        "text": " task\n</system-reminder>\n\nrun the job",
                     },
                 }
             },
@@ -2083,6 +2094,29 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "The user interrupted the previous turn:\n"
             "<user_query>\nresume please\n</user_query>"
         )}], "synthetic_reason": "human"},
+        # Each known trailing block bounds the <user_query> envelope even when
+        # it contains a literal closing tag.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nt1\n</user_query>"
+            "<attached_files></user_query></attached_files>"
+        )}], "synthetic_reason": "human"},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nt2\n</user_query>"
+            "<focused_files></user_query></focused_files>"
+        )}], "synthetic_reason": "human"},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nt3\n</user_query>"
+            "<open_files></user_query></open_files>"
+        )}], "synthetic_reason": "human"},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nt4\n</user_query>"
+            "<skill_information></user_query></skill_information>"
+        )}], "synthetic_reason": "human"},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nt5\n</user_query>"
+            "If the user is asking for a response, address the user first."
+            "</user_query>"
+        )}], "synthetic_reason": "human"},
         # A runtime-injected reminder inside the query is stripped.
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\n<system-reminder>\nScheduled task\n"
@@ -2130,6 +2164,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": "fix the parser"},
         {"role": "user", "content": "why does </user_query> break?"},
         {"role": "user", "content": "resume please"},
+        {"role": "user", "content": "t1"},
+        {"role": "user", "content": "t2"},
+        {"role": "user", "content": "t3"},
+        {"role": "user", "content": "t4"},
+        {"role": "user", "content": "t5"},
         {"role": "user", "content": "print free memory"},
         {"role": "user", "content": "Primary prompt"},
         {"role": "assistant", "content": "Initial answer"},
@@ -2534,6 +2573,38 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     lines_n = log_n.read_text(encoding="utf-8").splitlines()
     assert str(updates_n) in lines_n, lines_n
     assert str(decoy_n) not in lines_n, lines_n
+
+    # (o) Cwd-specific chat_history.jsonl candidate (matching cwd + decoy)
+    home_o = tmp_path / "home_o"
+    grok_home_o = tmp_path / "grok_o"
+    bin_o = tmp_path / "bin_o"
+    log_o = tmp_path / "log_o.txt"
+    home_o.mkdir()
+    bin_o.mkdir()
+    _fake_tortoise(bin_o, log_o)
+    cwd_o = "/Users/dev/chat-only"
+    sdir_o = grok_home_o / "sessions" / quote(cwd_o, safe="") / "gb-chat-1"
+    sdir_o.mkdir(parents=True)
+    chat_o = sdir_o / "chat_history.jsonl"
+    chat_o.write_text("{}\n", encoding="utf-8")
+    decoy_o = grok_home_o / "sessions" / "!other" / "gb-chat-1" / "updates.jsonl"
+    decoy_o.parent.mkdir(parents=True)
+    decoy_o.write_text("{}\n", encoding="utf-8")
+    proc_o, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-chat-1",
+            "cwd": cwd_o,
+            "transcript_path": None,
+        }),
+        home=home_o, bindir=bin_o, extra_env={"GROK_HOME": str(grok_home_o)},
+    )
+    assert proc_o.returncode == 0
+    _wait_for_worker(bin_o / "nohup.log")
+    _wait_for_done(log_o)
+    lines_o = log_o.read_text(encoding="utf-8").splitlines()
+    assert str(chat_o) in lines_o, lines_o
+    assert str(decoy_o) not in lines_o, lines_o
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):

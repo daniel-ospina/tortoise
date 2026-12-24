@@ -333,7 +333,6 @@ _GROK_QUERY_TRAILERS = (
     "<attached_files>",
     "<focused_files>",
     "<open_files>",
-    "<system-reminder>",
     "If the user is asking for a response,",
 )
 
@@ -454,6 +453,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             text = "".join(open_chunks)
             if open_role == "user":
                 text = _strip_grok_context_wrappers(text)
+                text = _strip_leading_system_reminders(text)
             text = text.strip()
             if (
                 open_role == "user"
@@ -565,7 +565,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 )
                 user_text = display_text
                 if user_text is None and is_text:
-                    user_text = _strip_leading_system_reminders(content["text"])
+                    user_text = content["text"]
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
                 ) or host_turn or hidden or not user_text
