@@ -13427,3 +13427,65 @@ def test_parity_drift_sees_what_the_gate_sees(
         assert any(must_report in line for line in detail), f"{why}; got {detail}"
     else:
         assert detail == [], f"{why}; got {detail}"
+
+
+def test_deploy_build_only_publishes_core_image_without_releasing(tmp_path) -> None:
+    """DEPLOY_BUILD_ONLY=true publishes core-<sha12> via --build-only --push (#17253)."""
+    wf = yaml.safe_load(_WORKFLOW.read_text(encoding="utf-8"))
+    deploy_steps = wf["jobs"]["deploy-api"]["steps"]
+    deploy_step = next(
+        s for s in deploy_steps if "flyctl deploy" in str(s.get("run") or "")
+    )
+    assert deploy_step["env"].get("DEPLOY_BUILD_ONLY") == "${{ vars.DEPLOY_BUILD_ONLY == 'true' }}"
+
+    stub_dir = tmp_path / "bin"
+    stub_dir.mkdir()
+    capture = tmp_path / "argv.txt"
+    fly_stub = stub_dir / "flyctl"
+    fly_stub.write_text(
+        f'#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "{capture}"\n',
+        encoding="utf-8",
+    )
+    fly_stub.chmod(0o755)
+    timeout_stub = stub_dir / "timeout"
+    timeout_stub.write_text(
+        '#!/usr/bin/env bash\nshift 3\nexec "$@"\n',
+        encoding="utf-8",
+    )
+    timeout_stub.chmod(0o755)
+
+    base_env = {
+        "PATH": f"{stub_dir}:/usr/bin:/bin",
+        "GITHUB_SHA": "abcdef0123456789abcdef0123456789abcdef01",
+    }
+
+    # Build-only mode: publishes core-<sha12> without releasing live machines
+    res_bo = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", deploy_step["run"]],
+        capture_output=True,
+        text=True,
+        env={**base_env, "DEPLOY_BUILD_ONLY": "true"},
+        timeout=15,
+    )
+    assert res_bo.returncode == 0, res_bo.stdout + res_bo.stderr
+    bo_args = capture.read_text(encoding="utf-8").splitlines()
+    assert bo_args[:3] == ["deploy", "--remote-only", "--app"]
+    assert "--build-only" in bo_args
+    assert "--push" in bo_args
+    assert "--image-label" in bo_args
+    assert "core-abcdef012345" in bo_args
+    assert "--wait-timeout" not in bo_args
+
+    # Default mode: retains direct release with --wait-timeout 420
+    res_def = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", deploy_step["run"]],
+        capture_output=True,
+        text=True,
+        env={**base_env, "DEPLOY_BUILD_ONLY": "false"},
+        timeout=15,
+    )
+    assert res_def.returncode == 0, res_def.stdout + res_def.stderr
+    def_args = capture.read_text(encoding="utf-8").splitlines()
+    assert "--wait-timeout" in def_args
+    assert "420" in def_args
+    assert "--build-only" not in def_args
