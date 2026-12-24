@@ -1365,6 +1365,7 @@ def part_of_candidates(
     for decl in declarations:
         if not _pair_matches(decl.container_kind, part.get("kind"), decl):
             continue
+        same_kind = _kind_matches(decl.container_kind, decl.part_kind)
         for other in entities:
             if other is part or not other.get("kind"):
                 continue
@@ -1373,8 +1374,12 @@ def part_of_candidates(
             fold = _fold(other.get("name"))
             if fold == _fold(part.get("name")) or fold in seen_parents:
                 continue
-            seen_parents.add(fold)
             shared = len(part_items & set(other.get("items") or ()))
+            # Same-kind entities (product/component/WorkItem) are peers by default
+            # unless co-mentioned in a batch item; cross-kind parts still resolve across sentences.
+            if same_kind and shared == 0:
+                continue
+            seen_parents.add(fold)
             out.append({
                 "name": other.get("name"),
                 "kind": other.get("kind"),
@@ -1425,6 +1430,10 @@ def _store_container_candidates(
     out: list[dict] = []
     for decl in declarations:
         if not _pair_matches(decl.container_kind, part.get("kind"), decl):
+            continue
+        # Same-kind entities are peers by default, so a standalone entity never
+        # pulls unrelated stored same-kind nodes from the graph as candidate parents.
+        if _kind_matches(decl.container_kind, decl.part_kind):
             continue
         for other in stored:
             if not isinstance(other, Mapping) or not other.get("kind"):

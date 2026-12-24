@@ -843,7 +843,7 @@ class TestRelationWriteVerdict:
         # cross-pack/spine bridges across `product-strategy`, `dev`, `gtm`, and `pm`.
         # A FURTHER drop would be a deletion; a rise is a new declaration that must
         # be named here.
-        assert len(relations) == 147, (
+        assert len(relations) == 148, (
             "the declared relation population must not be reduced by deleting "
             "a declaration to make the verdict counts green, got "
             f"{len(relations)} — 36 before #11001's KIN-2 three goal "
@@ -852,8 +852,9 @@ class TestRelationWriteVerdict:
             "declaration-only choice-set row, 42 since the 2026-12-08 collapse "
             "merged `competesWith`+`options` into `mutuallyExclusive`, 43 "
             "since #15684 added `product-strategy:realises` (feature -> "
-            "capability), and 45 since #15643 added `component —realises→ "
-            "capability` and `component —hasPart→ interface`"
+            "capability), 45 since #15643 added `component —realises→ "
+            "capability` and `component —hasPart→ interface`, and 148 with "
+            "product-strategy `product -> product` `hasPart` for bundles"
         )
         reported = {
             (r["pack"], r["predicate"])
