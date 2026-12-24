@@ -1410,12 +1410,18 @@ unit=$(systemctl list-units --all --plain --no-legend --type=service \
          done)
 echo "unit=$unit"                 # ⛔ empty -> STOP: do not move .runner under a live listener
 sudo systemctl stop "$unit"
-# 3. THEN move the 0-byte .runner aside, and ONLY once that unit is no longer active (the
-#    installer treats any .runner as an OCCUPIED slot).
-[ "$(systemctl show -p ActiveState --value "$unit")" = inactive ] \
-  && sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
-# 4. Re-register through the installer with --count at least THIS slot's instance number.
-tools/install-ci-runner-x64.sh --count "$SLOT"
+# 3. THEN move the 0-byte .runner aside and re-register — GATED on the stop: if `unit` is empty
+#    or still active, run neither. The installer treats any .runner as an OCCUPIED slot, so with
+#    the 0-byte file still there it prints `already configured ... reusing`, restarts the
+#    crash-looping unit and exits 0 — a repair that reports success and changes nothing.
+if [ -z "$unit" ]; then echo "no unit runs in $dir — STOP, nothing done" >&2
+elif [ "$(systemctl show -p ActiveState --value "$unit")" != inactive ]; then
+  echo "$unit is not inactive — STOP, nothing done" >&2
+else
+  sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
+  # 4. Re-register through the installer with --count at least THIS slot's instance number.
+  tools/install-ci-runner-x64.sh --count "$SLOT"
+fi
 ```
 
 ⛔ **`--count N` IS AN INSTANCE CEILING, NOT A SLOT SELECTOR — AND THE HEADROOM GUARD CAPS IT.**

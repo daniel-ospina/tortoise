@@ -277,10 +277,8 @@ EXIT  0 converged / at-ceiling / over-ceiling / nothing to do / a REFUSAL (an an
       7 `config-lost` — one or more local installs carry a ZERO-BYTE `.runner`. The install has
         lost its identity (no agentName, no URL), so this tool cannot re-register it and the box
         cannot converge until a human does; the slot is named in `record["config_lost"]` and in
-        `notes`. It overrides the BENIGN verdicts only — a pass that already reports a failure of
-        its own (exit 1/2/3/4/5) keeps that code — and it is applied BEFORE the `wedged` and
-        `uncertified` arms, so a CONFIG-LOST box that is also wedged or uncertified reports
-        `config-lost` and 7. It is a REAL-pass code: a
+        `notes`. It overrides the BENIGN verdicts only (the same rule as exit 6 — a pass that
+        already reports its own failure keeps that code) and it is a REAL-pass code: a
         `--status`/`--dry-run` pass reports the verdict and stays exit 0, for the reason the
         probe contract states above. Measured on cell `cmux` 2026-11-03: one 0-byte `.runner`
         made every pass exit 2 UNMEASURABLE for 6 hours while 111 jobs queued; the box's unit

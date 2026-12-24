@@ -1488,10 +1488,8 @@ def test_a_config_lost_box_is_ARMED_and_NAMED_in_both_verbs(tmp_path):
         "py-config-lost",
         "#!/usr/bin/env bash\n"
         'if [ "$1" = "-c" ]; then exit 0; fi  # the >= 3.12 floor probe\n'
-        'case " $* " in\n'
-        '  *" --status "*) echo \'{"verdict": "config-lost", "wedged": ["r1"]}\'; exit 0 ;;\n'
-        "esac\n"
-        'echo \'{"verdict": "config-lost"}\'; exit 7\n',
+        # Both verbs read this through the same `--status` probe, so it is echoed for both.
+        'echo \'{"verdict": "config-lost", "wedged": ["r1"]}\'; exit 0\n',
     )
     for extra in ([], ["--status"]):
         res = _run(sb, *extra, env=dict(sb["env"], AUTOSCALE_PYTHON=str(lost)))

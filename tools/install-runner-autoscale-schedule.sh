@@ -630,7 +630,7 @@ status() {
       case "$probe_out" in
         # CONFIG-LOST outranks WEDGED in the tool's verdict ladder, so it is matched first here.
         *config-lost*)
-          echo "NOTE: an install has CONFIG-LOST its .runner (0 bytes) — a REAL pass exits 7 when" >&2
+          echo "NOTE: an install is CONFIG-LOST — its .runner is 0 bytes — a REAL pass exits 7 when" >&2
           echo "      nothing else about it has already decided the code, and no pass can repair it:" >&2
           echo "      re-registration needs a human. See docs/ops/ci-runner-x64.md." >&2 ;;
         *wedged*)
@@ -847,7 +847,7 @@ if [ "${AUTOSCALE_SKIP_PROBE:-0}" != "1" ]; then
     # pinned by `test_a_wedged_box_that_ALSO_failed_to_grow_keeps_exit_4`). CONFIG-LOST outranks
     # WEDGED in the tool's verdict ladder, so it is matched first.
     *config-lost*)
-      echo "NOTE: an install has CONFIG-LOST its .runner (0 bytes) — a REAL pass exits 7 when" >&2
+      echo "NOTE: an install is CONFIG-LOST — its .runner is 0 bytes — a REAL pass exits 7 when" >&2
       echo "      nothing else about it has already decided the code, and no pass can repair it:" >&2
       echo "      re-registration needs a human. See docs/ops/ci-runner-x64.md." >&2 ;;
     *wedged*)
