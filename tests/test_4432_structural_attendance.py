@@ -659,3 +659,34 @@ def test_unknown_pack_cannot_claim_a_declared_subject_subtype():
     )
     assert kept == [] and dropped == 1
     assert any("participatesIn" in w for w in warnings)
+
+
+@pytest.mark.parametrize("mode", ["session", "document"])
+def test_emitted_feature_sharing_a_meeting_title_survives_replay(tmp_path, mode):
+    title = "Launch Review A1"
+    text = ATT1 + " The feature named Launch Review A1 was discussed."
+    s2 = _confirmed_s2("Priya", title, text, duplicate_point=False)
+    s2["entities"].append({
+        "name": title, "kind": "product-strategy:feature",
+        "lifecycle": "created", "supersedes": None, "note": None,
+    })
+    sdk = TortoiseSDK(str(tmp_path / "feature.db"), namespace=f"test_4432_feature_{mode}",
+                      event_log_path=str(tmp_path / "feature.jsonl"))
+    try:
+        sdk._test_guard()
+        _, meta = _extract(sdk, {"id": "FEATURE", "text": text, "s2": s2}, mode)
+        assert not meta["errors"]
+        query = (
+            "MATCH (f:Object {name:'Launch Review A1'}), "
+            "(s:Subject)-[:participatesIn]->(e:Event) "
+            "RETURN f.id, f.objectKind, s.name, e.id, e.content"
+        )
+        rows = sdk._get_proj().g.ro_query(query).result_set
+        assert len(rows) == 1, meta["warnings"]
+        feature_id, kind, person, event_id, meeting = rows[0]
+        assert feature_id != event_id
+        assert (kind, person, meeting) == ("product-strategy:feature", "Priya", title)
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert sdk._get_proj().g.ro_query(query).result_set == rows
+    finally:
+        sdk.close()
