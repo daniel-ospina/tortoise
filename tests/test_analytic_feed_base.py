@@ -2712,3 +2712,216 @@ def test_five_surface_erasure_scope_guard_paging_reconnect_and_concurrency(sdk_f
 
     _ = real_del_rows  # keep reference clarity
     sdk.close()
+
+
+def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
+    from tortoise import supabase_control as sc
+
+    cp = FakeControlPlane()
+    org_id = "org_monotonic_rev"
+    graph_id = "graph_monotonic_rev"
+    conn = sc.connector_create(
+        cp,
+        org_id=org_id,
+        source_type="synthetic_feed",
+        config={},
+        graph_id=graph_id,
+        config_generation=1,
+        logical_source_key=f"synthetic_feed:{org_id}",
+    )
+    assert conn is not None
+    cid = str(conn["id"])
+
+    # Callers omitting source_revision continue to commit normally.
+    r0 = sc.snapshot_run_create(
+        cp,
+        org_id=org_id,
+        graph_id=graph_id,
+        connector_id=cid,
+        config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z",
+        period_end="2026-11-30T00:00:00Z",
+        payload_hash="h0",
+        observed_at="2026-11-30T01:00:00Z",
+    )
+    assert r0 is not None
+    res0 = sc.snapshot_run_complete(
+        cp,
+        run_id=str(r0["run_id"]),
+        org_id=org_id,
+        connector_id=cid,
+        expected_config_generation=1,
+        new_cursor={"last_sync_at": "2026-11-30T01:00:00Z"},
+    )
+    assert res0["committed"] is True
+    assert res0["cursor_advanced"] is True
+
+    # Malformed source_revision values are refused without mutating the run.
+    for bad_rev in (0, -1, "bad", 1.5, True):
+        rb = sc.snapshot_run_create(
+            cp,
+            org_id=org_id,
+            graph_id=graph_id,
+            connector_id=cid,
+            config_generation=1,
+            provider="synthetic_feed",
+            period_start="2026-11-02T00:00:00Z",
+            period_end="2026-11-30T00:00:00Z",
+            payload_hash=f"hb-{bad_rev}",
+            observed_at="2026-11-30T02:00:00Z",
+        )
+        assert rb is not None
+        res_bad = sc.snapshot_run_complete(
+            cp,
+            run_id=str(rb["run_id"]),
+            org_id=org_id,
+            connector_id=cid,
+            expected_config_generation=1,
+            new_cursor={"source_revision": bad_rev},
+        )
+        assert res_bad["committed"] is False
+        assert res_bad["cursor_advanced"] is False
+        assert res_bad["reason"] == "invalid_source_revision"
+        stored_bad = next(
+            r for r in cp.tables["connector_snapshot_runs"] if r["run_id"] == rb["run_id"]
+        )
+        assert stored_bad["status"] == "running"
+        sc.snapshot_run_fail(
+            cp,
+            org_id=org_id,
+            connector_id=cid,
+            run_id=str(rb["run_id"]),
+            expected_config_generation=1,
+            error="invalid_source_revision",
+        )
+
+    # Commit rev 2 on a later window, then leave an earlier gap so backfill runs at rev 3.
+    r_gap = sc.snapshot_run_create(
+        cp,
+        org_id=org_id,
+        graph_id=graph_id,
+        connector_id=cid,
+        config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-11-16T00:00:00Z",
+        period_end="2026-12-14T00:00:00Z",
+        payload_hash="hgap",
+        observed_at="2026-12-14T01:00:00Z",
+    )
+    assert r_gap is not None
+    sc.snapshot_run_fail(
+        cp,
+        org_id=org_id,
+        connector_id=cid,
+        run_id=str(r_gap["run_id"]),
+        expected_config_generation=1,
+        error="gap",
+    )
+
+    r_stale = sc.snapshot_run_create(
+        cp,
+        org_id=org_id,
+        graph_id=graph_id,
+        connector_id=cid,
+        config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-11-23T00:00:00Z",
+        period_end="2026-12-21T00:00:00Z",
+        payload_hash="h2-stale",
+        observed_at="2026-12-21T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 2},
+    )
+    r_later = sc.snapshot_run_create(
+        cp,
+        org_id=org_id,
+        graph_id=graph_id,
+        connector_id=cid,
+        config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-11-23T00:00:00Z",
+        period_end="2026-12-21T00:00:00Z",
+        payload_hash="h3-new",
+        observed_at="2026-12-21T02:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 3},
+    )
+    assert r_stale is not None and r_later is not None
+
+    res3 = sc.snapshot_run_complete(
+        cp,
+        run_id=str(r_later["run_id"]),
+        org_id=org_id,
+        connector_id=cid,
+        expected_config_generation=1,
+        new_cursor={"source_revision": 3},
+    )
+    assert res3["committed"] is True
+    assert res3["cursor_advanced"] is False
+    assert res3["reason"] == "earlier_incomplete_run"
+
+    # Stale rev 2 arriving after rev 3 is refused, stays 'running', and cannot regress cursor.
+    res2 = sc.snapshot_run_complete(
+        cp,
+        run_id=str(r_stale["run_id"]),
+        org_id=org_id,
+        connector_id=cid,
+        expected_config_generation=1,
+        new_cursor={"source_revision": 2},
+    )
+    assert res2["committed"] is False
+    assert res2["cursor_advanced"] is False
+    assert res2["reason"] == "stale_source_revision"
+    assert res2["actual_source_revision"] == 3
+    stored_stale = next(
+        r for r in cp.tables["connector_snapshot_runs"] if r["run_id"] == r_stale["run_id"]
+    )
+    assert stored_stale["status"] == "running"
+
+    # Earlier-window backfill closes gap at rev 4 while preserving high-water mark 4.
+    r_fill = sc.snapshot_run_create(
+        cp,
+        org_id=org_id,
+        graph_id=graph_id,
+        connector_id=cid,
+        config_generation=1,
+        provider="synthetic_feed",
+        period_start="2026-11-16T00:00:00Z",
+        period_end="2026-12-14T00:00:00Z",
+        payload_hash="hfill",
+        observed_at="2026-12-21T03:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 4},
+    )
+    assert r_fill is not None
+    res_fill = sc.snapshot_run_complete(
+        cp,
+        run_id=str(r_fill["run_id"]),
+        org_id=org_id,
+        connector_id=cid,
+        expected_config_generation=1,
+        new_cursor={"source_revision": 4},
+    )
+    assert res_fill["committed"] is True
+    assert res_fill["cursor_advanced"] is True
+    assert res_fill["sync_cursor"]["source_revision"] == 4
+    conn_after = sc.connector_by_id(cp, org_id, cid)
+    assert conn_after is not None
+    assert conn_after["sync_cursor"]["source_revision"] == 4
+
+    # Static SQL contract check for the forward-only migration.
+    sql_path = (
+        Path(__file__).resolve().parents[1]
+        / "supabase"
+        / "migrations"
+        / "20261224020000_complete_snapshot_run_monotonic_revision.sql"
+    )
+    sql = sql_path.read_text(encoding="utf-8")
+    for required in (
+        "CREATE OR REPLACE FUNCTION public.complete_connector_snapshot_run(",
+        "FOR UPDATE",
+        "stale_source_revision",
+        "invalid_source_revision",
+        "GREATEST(v_incoming_rev, v_max_committed_rev)",
+        "REVOKE ALL ON FUNCTION public.complete_connector_snapshot_run",
+        "GRANT EXECUTE ON FUNCTION public.complete_connector_snapshot_run",
+    ):
+        assert required in sql, f"Missing {required!r} in {sql_path.name}"
