@@ -408,6 +408,10 @@
       [
         "blog-write-e2e.yml",
         "purge"
+      ],
+      [
+        "memory-feedback-retention.yml",
+        "purge"
       ]
     ],
     "python-ci-gate": [
@@ -633,7 +637,7 @@
       ]
     ]
   },
-  "gate_digest": "268319d69c39e0e28b3b4b0d08fc1b21ba97b12a098f0e58d661fc5958825cf4",
+  "gate_digest": "882c26d710d0db3c52c4309fcf5f7e761888b237c0796518d645e3ac1523cbcd",
   "live_checked_at": "2026-12-07T00:39:50Z",
   "live_observed_contexts": [
     "ai-review-gate",
@@ -661,5 +665,5 @@
     "test-isolation"
   ],
   "settings_home_consistent": false,
-  "verified_at": "2026-12-22T23:10:12Z"
+  "verified_at": "2026-12-24T21:10:26Z"
 }
