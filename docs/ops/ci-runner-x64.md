@@ -1386,23 +1386,42 @@ truncated config does not stop a process that is already up).
 
 **Repair (order matters — a human step).** The empty config cannot be restored in place; stop
 that slot's unit FIRST (its config is gone but its listener is not), THEN move the 0-byte
-`.runner` aside, THEN let the sanctioned installer re-register it. `SLOT` is the instance number
-the tool named (the `CONFIG-LOST` entry in `runners[]` / `config_lost[]`) — instance 1 lives in
-the base dir, instance N in `<base>-N`:
+`.runner` aside, THEN re-register the slot through the sanctioned installer:
 
 ```bash
-# run ON the box that hosts the install; the incident above was SLOT=4..8
-SLOT=5
-if [ "$SLOT" = 1 ]; then dir=/opt/gh-runner-x64; else dir=/opt/gh-runner-x64-$SLOT; fi
-unit="actions.runner.daniel-ospina-tortoise.pi-runner-x64-$SLOT"
-sudo systemctl stop "$unit.service"
+# run ON the box that hosts the install
+# 1. `dir` comes from the tool's own report — never from a guessed slot or name. `SLOT` is the
+#    instance number of that directory: instance 1 is /opt/gh-runner-x64, instance N is
+#    /opt/gh-runner-x64-N (the incident above was SLOT=4..8).
+uv run python tools/runner_autoscale.py --repo daniel-ospina/tortoise --status --json \
+  | jq -r '.config_lost[]'
+dir=/opt/gh-runner-x64-5          # ← one of config_lost[]; the lost agentName is not recovered
+SLOT=5                            # ← this dir's instance number
+# 2. Stop THIS slot's unit FIRST (its config is gone, its listener is still up). The unit still
+#    exists and its ExecStart names this slot's directory.
+unit=$(systemctl list-units --all --plain --no-legend --type=service \
+         'actions.runner.daniel-ospina-tortoise.*' | awk '{print $1}' \
+       | while read -r u; do
+           systemctl show -p ExecStart --value "$u" | grep -q "$dir/" && echo "$u"
+         done)
+sudo systemctl stop "$unit"
+# 3. THEN move the 0-byte .runner aside (the installer treats any .runner as an OCCUPIED slot).
 sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
-# --count must REACH the slot (the installer walks 1..COUNT and reuses any slot that still has
-# a .runner) AND pass the headroom guard: COUNT*2 + 2 <= vCPU (also COUNT*2 + 4 GB memory). On a
-# box sized for fewer runners than it hosts the guard refuses the count that would reach this
-# slot — settle that capacity bound (lower the pool, or resize the box) first.
+# 4. Re-register through the installer with --count set to THIS slot's instance number.
 tools/install-ci-runner-x64.sh --count "$SLOT"
 ```
+
+⛔ **`--count N` IS AN INSTANCE CEILING, NOT A SLOT SELECTOR — AND THE HEADROOM GUARD CAPS IT.**
+The installer loops instances `1..N` (slots already configured are reused), so `--count` must be
+at least this slot's instance number: `--count 2` re-registers only slots 1–2 and exits 0 without
+touching a lost slot 4–8. On the 8-vCPU / ~9 GB-available box (the sizing table above) the guards
+allow at most `--count 2` — `--count 3` is refused by the memory leg (3×2+4 = 10 GB) and
+`--count 4` by the CPU leg (4×2+2 = 10 cores on 8). So a lost slot numbered **above the box's
+headroom ceiling** (the measured `cmux` cell carried slots 4–8 on an 8-core box) cannot be
+re-registered by the installer while the box is that size: size the box to carry that instance
+number first, or take the over-ceiling slot out of service by hand. `--uninstall --count N` loops
+`1..N` the same way and is not a per-slot delete. ⛔ Do not lower the `CI_RUNNER_*` sizing seams to
+sneak past the guard — the headroom bound is fail-closed on purpose.
 
 ⛔ **Do not remove the `.runner` while the listener is still up.** The installer treats any
 `.runner` file as an OCCUPIED slot; removing it while the process runs makes the slot look FREE
