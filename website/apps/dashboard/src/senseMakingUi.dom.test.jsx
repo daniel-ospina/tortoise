@@ -996,7 +996,7 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     }
   }
 
-  test('renders 4-column matrix, collapsible strips, emerging dashed cue, hover trace, and Lock-In / read-only gating', () => {
+  test('renders 4-column matrix, collapsible strips, no binary stage cues, hover trace, and Lock-In / read-only gating', () => {
     const onSelectCard = vi.fn()
     const onApprove = vi.fn()
     const onReject = vi.fn()
@@ -1021,19 +1021,31 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(screen.getByRole('button', { name: /System Architecture/i })).toBeTruthy()
     expect(screen.getByRole('button', { name: /Governance & Constraints/i })).toBeTruthy()
 
-    // Emerging dashed visual cue + Established solid card
+    // Header omits binary Established / Emerging counts and stage filter dropdown
+    expect(screen.getByText('4 items · 1 awaiting review')).toBeTruthy()
+    expect(screen.queryByText(/Established/i)).toBeNull()
+    expect(screen.queryByText(/Emerging/i)).toBeNull()
+    expect(screen.queryByLabelText('Filter by establishment stage')).toBeNull()
+
+    // No binary stage classes or data-spine-stage attributes on cards
     const segBtn = container.querySelector('[data-spine-id="seg-1"]')
     const prodBtn = container.querySelector('[data-spine-id="prod-1"]')
-    expect(segBtn.className).toContain('sm-spine-card-emerging')
-    expect(prodBtn.className).toContain('sm-spine-card-established')
+    expect(segBtn.className).not.toContain('sm-spine-card-emerging')
+    expect(segBtn.className).not.toContain('sm-spine-card-established')
+    expect(prodBtn.className).not.toContain('sm-spine-card-emerging')
+    expect(prodBtn.className).not.toContain('sm-spine-card-established')
+    expect(segBtn.getAttribute('data-spine-stage')).toBeNull()
+    expect(prodBtn.getAttribute('data-spine-stage')).toBeNull()
     // Selected prod-1 traces seg-1 across columns
     expect(segBtn.className).toContain('sm-spine-card-traced')
 
     // Zero hairball SVG lines at rest
     expect(container.querySelectorAll('svg')).toHaveLength(0)
 
-    // Inspector shows How well-established + Likely outdated + Approve & Lock In
-    expect(screen.getByLabelText('How well-established')).toBeTruthy()
+    // Inspector shows Supporting context + Likely outdated + Approve & Lock In (no stage badge)
+    const contextSection = screen.getByLabelText('Supporting context')
+    expect(contextSection).toBeTruthy()
+    expect(contextSection.textContent).not.toMatch(/Established|Emerging/i)
     expect(screen.getByText(/Backed by 3 independent sources, 2 decisions, and 1 goal/i)).toBeTruthy()
     expect(screen.getAllByText('Likely outdated').length).toBeGreaterThan(0)
 
@@ -1067,7 +1079,7 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(screen.getAllByText(/Read-only view/i).length).toBeGreaterThan(0)
   })
 
-  test('HistoryDrawer renders How well-established and Restore as active for settled items', () => {
+  test('HistoryDrawer renders Supporting context without stage badge and Restore as active for settled items', () => {
     const onRestore = vi.fn()
     render(
       <HistoryDrawer
@@ -1100,7 +1112,9 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
         onRestoreSupersession={onRestore}
       />,
     )
-    expect(screen.getByLabelText('How well-established')).toBeTruthy()
+    const contextSection = screen.getByLabelText('Supporting context')
+    expect(contextSection).toBeTruthy()
+    expect(contextSection.textContent).not.toMatch(/Established|Emerging/i)
     const restoreBtn = screen.getByRole('button', { name: /Restore as active/i })
     expect(restoreBtn.disabled).toBe(false)
     fireEvent.click(restoreBtn)

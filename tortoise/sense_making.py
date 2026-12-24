@@ -8090,19 +8090,16 @@ def business_spine_projection(
         })
 
     # Deterministic sort: contested first, then primary business-spine kinds ahead of
-    # other/operational kinds (#17142), then established before emerging, then
-    # grounding score desc, then name.
+    # other/operational kinds (#17142), then grounding score desc, then name.
     def _sort_key(card: Mapping[str, Any]) -> tuple[Any, ...]:
         sup = card.get("supersession")
         is_contested = 0 if (isinstance(sup, Mapping) and sup.get("band") != "settled") else 1
         gr = card.get("grounding") or {}
-        stage_ord = 0 if gr.get("stage") == "established" else 1
         score_neg = -float(gr.get("score") or 0.0)
         kind_priority = kind_priority_by_id.get(str(card.get("id") or ""), 1)
         return (
             is_contested,
             kind_priority,
-            stage_ord,
             score_neg,
             str(card.get("name") or "").lower(),
             str(card.get("id") or ""),

@@ -1488,17 +1488,6 @@
   outline: none;
 }
 
-.sm-spine-card-emerging {
-  border-style: dashed;
-  border-color: rgba(148, 163, 184, 0.35);
-}
-
-.sm-spine-card-emerging .sm-spine-card-top .sm-pill {
-  background: rgba(148, 163, 184, 0.12);
-  border-color: rgba(148, 163, 184, 0.28);
-  color: var(--sm-text-dim);
-}
-
 .sm-spine-column-more {
   width: 100%;
   background: transparent;

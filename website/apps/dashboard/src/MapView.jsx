@@ -178,7 +178,7 @@ export function MapView({
     initialNormKind === 'spine' ? (initialRoute.id || null) : null,
   )
   const [spineData, setSpineData] = useState(null)
-  const [spineFilters, setSpineFilters] = useState({ q: '', stage: null, contestedOnly: false })
+  const [spineFilters, setSpineFilters] = useState({ q: '', contestedOnly: false })
   const [supersessionBusy, setSupersessionBusy] = useState(false)
   const [driftQueue, setDriftQueue] = useState(null)
   const [driftDrawerOpen, setDriftDrawerOpen] = useState(initialRoute?.drawer === 'drift')
@@ -450,8 +450,8 @@ export function MapView({
   )
 
   const spineFilterKey = useMemo(
-    () => `${spineFilters.q || ''}|${spineFilters.stage || ''}|${spineFilters.contestedOnly ? '1' : '0'}`,
-    [spineFilters.q, spineFilters.stage, spineFilters.contestedOnly],
+    () => `${spineFilters.q || ''}|${spineFilters.contestedOnly ? '1' : '0'}`,
+    [spineFilters.q, spineFilters.contestedOnly],
   )
 
   const routeQueryKey = useMemo(
@@ -741,7 +741,6 @@ export function MapView({
         try {
           const sRes = await api.getBusinessSpine({
             q: spineFilters.q || null,
-            stage: spineFilters.stage || null,
             contestedOnly: Boolean(spineFilters.contestedOnly),
             ...focusParams,
             includeDrafts: includeFocusDrafts,
@@ -915,7 +914,6 @@ export function MapView({
     workGroupBy,
     spineFilterKey,
     spineFilters.q,
-    spineFilters.stage,
     spineFilters.contestedOnly,
     selectedDecisionId,
     selectedEntityId,
@@ -1132,7 +1130,7 @@ export function MapView({
     dismissUndoToast()
     setGraphId(nextGraphId)
     setRouteQuery(clearedQuery)
-    setSpineFilters({ q: '', stage: null, contestedOnly: false })
+    setSpineFilters({ q: '', contestedOnly: false })
     setSelectedSpineId(null)
     setSelectedGoalId(null)
     setSelectedWorkId(null)
@@ -2796,7 +2794,6 @@ export function MapView({
           hasActiveFilters={Boolean(
             hasActiveFocusFilters ||
               spineFilters.q ||
-              spineFilters.stage ||
               spineFilters.contestedOnly,
           )}
           emptyStateCta={

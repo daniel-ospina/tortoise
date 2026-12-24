@@ -1,5 +1,4 @@
 import {
-  groundingBadgeForNode,
   safeExternalUrl,
   supersessionBadgeForState,
 } from './vocabulary.js'
@@ -66,7 +65,6 @@ export function HistoryDrawer({
       entity?.status === 'superseded' ||
       entity?.is_terminal,
   )
-  const groundingBadge = grounding ? groundingBadgeForNode(grounding) : null
 
   return (
     <aside className="sm-card sm-history-drawer" aria-label="Sources and History">
@@ -183,12 +181,9 @@ export function HistoryDrawer({
           )}
 
           {grounding && (
-            <section className="sm-grounding-panel" aria-label="How well-established">
+            <section className="sm-grounding-panel" aria-label="Supporting context">
               <div className="sm-card-header">
-                <span className="sm-section-label">How well-established</span>
-                {groundingBadge && (
-                  <span className={`sm-pill ${groundingBadge.tone}`}>{groundingBadge.label}</span>
-                )}
+                <span className="sm-section-label">Supporting context</span>
               </div>
               {grounding.how_established_summary && (
                 <p className="sm-dim">{grounding.how_established_summary}</p>
