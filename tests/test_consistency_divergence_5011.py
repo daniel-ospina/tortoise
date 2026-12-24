@@ -1181,10 +1181,7 @@ def test_operator_content_is_journal_only_by_design(proj, tmp_path):
     """
     log_path = str(tmp_path / "oppt.jsonl")
     pt = _pt("op1", "IMPL(a, b)")
-    # The canonical producer shape: operator-ness travels in the NESTED key (a
-    # flat `is_operator` is precisely the silent operator→claim conversion
-    # `_promotion_point_with_operator` exists to prevent — and that the check
-    # correctly reports as a divergence).
+    # Exercise the nested producer shape. The flat form is covered below.
     pt["point"]["operator"] = {"op_type": "IMPL"}
     _seed(proj, log_path, [pt])
     assert check_consistency(log_path, proj)["ok"] is True
@@ -1196,22 +1193,26 @@ def test_operator_content_is_journal_only_by_design(proj, tmp_path):
     assert r["divergence"] is None
 
 
-def test_flat_operator_snapshot_is_caught_as_a_claim_conversion(proj, tmp_path):
-    """The mirror of the test above, and the #2256 defect class: a FLAT
-    `is_operator` snapshot is upserted by the writer from the NESTED key, so the
-    node becomes a plain claim while the journal says operator. The check must
-    report it — this is the check earning its keep on a real replay hazard.
-    (1) Fails if the operator representation is not compared.
-    (2) Reachable: the pre-fix `promote_point` emitter shape.
+def test_flat_operator_snapshot_detects_conversion_to_claim(proj, tmp_path):
+    """#17200 preserves flat operator identity. Reproduce #2256 explicitly.
+    (1) Fails if replay loses identity or the checker misses a later conversion.
+    (2) Keep the journal intact and corrupt only the projected operator flag.
     """
     log_path = str(tmp_path / "flatop.jsonl")
     pt = _pt("op1", "IMPL(a, b)")
     pt["point"]["is_operator"] = True
     pt["point"]["op_type"] = "IMPL"
     _seed(proj, log_path, [pt])
+    assert proj.g.ro_query(
+        "MATCH (n:Point {id:'op1'}) RETURN n.is_operator, n.op_type"
+    ).result_set == [[True, "IMPL"]]
+    assert check_consistency(log_path, proj)["ok"] is True
+
+    proj.g.query("MATCH (n:Point {id:'op1'}) SET n.is_operator=false")
     r = check_consistency(log_path, proj)
     assert r["ok"] is False
-    assert "is_operator" in {f for d in r["divergent_points"] for f in d["fields"]}
+    named = {d["id"]: d["fields"] for d in r["divergent_points"]}
+    assert "is_operator" in named["op1"], r["divergent_points"]
 
 
 def test_journal_side_null_is_absence_not_a_value(proj, tmp_path):
@@ -1771,8 +1772,8 @@ def test_a_narrowed_verbatim_vector_is_caught_by_the_journal_flag(proj, tmp_path
 def test_a_promotion_snapshot_without_the_operator_key_resets_operator_ness(
         proj, tmp_path):
     """`_upsert_point_props` sets `n.is_operator=$isop`/`n.op_type=$opt`
-    UNCONDITIONALLY from the NESTED `operator` key, so a promotion snapshot that
-    omits it converts the node to a claim. `content`/`is_operator`/`op_type` are
+    from the current snapshot. Omitting both nested and flat operator identity
+    converts the node to a claim. `content`/`is_operator`/`op_type` are
     the three non-`coalesce` SETs the merge must therefore PIN, not preserve.
     (1) Fails if the merge preserves the prior nested operator.
     (2) Reachable: an OperatorPromoted snapshot without `operator`.
