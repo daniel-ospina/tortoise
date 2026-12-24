@@ -59,6 +59,7 @@ this module only exposes the graded seam + ``build_block()``.
 """
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 import time
@@ -509,7 +510,6 @@ def extract_candidates(window: list[dict]) -> dict:
     }
 
 
-_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SUFFIX_RULES = (
     ("ations", "at"),
     ("ation", "at"),
@@ -551,8 +551,17 @@ def _significant_tokens(text: str | None, *, min_len: int = 3) -> set[str]:
     `min_len=3` preserves high-signal technical/domain acronyms (MCP, ZDR, ACL,
     API, DPA, PII, SLO, TTL, WAL, JWT, OKR, RFC, ADR) while filtering common
     3-letter English filler via `_STOPWORDS`.
+
+    Keeps each CamelCase/PascalCase proper noun as ONE canonical token (e.g.
+    `OpenRouter` -> `openrouter`, `FalkorDB` -> `falkordb`, `FastAPI` ->
+    `fastapi`) rather than splitting it into multiple sub-tokens:
+      1. PascalCase prompts (`OpenRouter`) match lowercase graph tokens
+         (`openrouter-proxy`) identically.
+      2. A single shared CamelCase word (`FastAPI`) contributes exactly 1
+         token hit instead of inflating `total_hits` to 2-3 and defeating
+         `min_req = 2` on negative controls.
     """
-    raw = _CAMEL_BOUNDARY_RE.sub(r"\1 \2", text or "").replace("_", " ").lower()
+    raw = (text or "").replace("_", " ").lower()
     out: set[str] = set()
     for w in re.findall(r"[a-z0-9']+", raw):
         if len(w) < min_len or w in _STOPWORDS:
@@ -581,17 +590,23 @@ _GENERIC_TOPIC_META_WORDS: tuple[str, ...] = (
     "plan", "planning", "record", "doc", "docs", "document", "documents",
     "rule", "rules", "policy", "policies", "goal", "goals",
     "objective", "objectives", "strategy", "standard", "standards",
-    "requirement", "requirements", "feature", "component", "process", "flow",
+    "requirement", "requirements", "feature", "component", "capability",
+    "capabilities", "process", "flow",
+    "target", "targets", "criterion", "criteria", "rationale",
+    "constraint", "constraints", "warning", "warnings",
+    "epic", "epics", "project", "projects", "workitem", "pullrequest",
+    "item", "items", "pull", "request", "requests",
     "question", "questions", "option", "options", "status", "state",
     "tradeoff", "tradeoffs", "priority", "priorities", "approach", "pattern",
     "spec", "note", "summary", "summarize", "update", "history", "context",
     "detail", "claim", "belief", "evidence", "analysis", "review", "report",
     "issue", "issues", "work", "product",
-    "make", "made", "need", "want", "take", "give", "keep",
+    "make", "made", "need", "want", "take", "give", "keep", "handle",
     "build", "built", "create", "start", "check", "look", "find",
     "remind", "tell", "recall", "show", "describe", "explain", "help",
     "current", "active", "recent", "latest", "existing", "open",
-    "previous", "prior", "past",
+    "previous", "prior", "past", "first", "last", "next", "same", "other",
+    "only", "using", "used", "based",
 )
 _GENERIC_TOPIC_META_TOKENS: frozenset[str] = frozenset(
     tok for w in _GENERIC_TOPIC_META_WORDS for tok in _significant_tokens(w)
@@ -618,6 +633,66 @@ def _topic_match_stats(
     return len(overlap), specific_hits, specific_hits * 2 + meta_hits, True
 
 
+def _entity_match_details(
+    hit: dict,
+    *,
+    window_tokens: set[str],
+    entity_tokens: set[str],
+    window_lower: str,
+    content_text: str,
+    entity_type: str = "",
+) -> tuple[bool, int, int, int, int]:
+    """Principled query-relevance gate & lead-focus scorer for `:Object`/`:Event`.
+
+    Returns `(matches, stem_hits, specific_hits, lead_specific_hits, topic_score)`.
+    When the query names at least one specific subject-matter token (outside
+    `_GENERIC_TOPIC_META_TOKENS`), requires at least 1 specific-token hit
+    (unless exact entity name or ID appears in the window), preventing generic
+    meta-word collisions (`architecture` + `decision`) from hijacking unrelated
+    topics.
+
+    For concise `:Object` titles whose ENTIRE subject matter is a single
+    specific token (e.g. `core:standard: 'privacy model'`, where `entity_specific`
+    has length 1 and 100% of its subject matter matches the query), admits on
+    full-subject coverage even on multi-topic queries so canonical short
+    standards/rules are not mathematically unreachable under `min_req = 2`.
+    Long prose entities (`len(entity_specific) > 1`) still require `total_hits >= 2`.
+    Pure meta queries (empty `specific_window`) fall back to `stem_hits >= 2`.
+    """
+    if not window_tokens:
+        return False, 0, 0, 0, 0
+    pid = (hit.get("id") or "").strip().lower()
+    total_hits, specific_hits, topic_score, has_specific = _topic_match_stats(
+        window_tokens, entity_tokens
+    )
+    specific_window = window_tokens - _GENERIC_TOPIC_META_TOKENS if has_specific else set()
+    lead_specific_hits = (
+        len(specific_window & _significant_tokens(content_text[:SNIPPET_MAX]))
+        if specific_window else 0
+    )
+    if pid and len(pid) >= 6 and pid in window_lower:
+        return True, total_hits, max(specific_hits, 1), max(lead_specific_hits, 1), max(topic_score, 4)
+    exact_name = bool(
+        len(content_text.strip()) >= 4
+        and content_text.strip().lower() in window_lower
+    )
+    if exact_name:
+        return True, total_hits, max(specific_hits, 1), max(lead_specific_hits, 1), max(topic_score, 4)
+    if has_specific:
+        min_req = 1 if len(specific_window) == 1 else 2
+        matched = specific_hits >= 1 and total_hits >= min_req
+        if not matched and entity_type == "object" and specific_hits == 1:
+            # Evaluate strictly on `content_text` tokens (never `kind_tok`) so an
+            # ontological kind name can never masquerade as the sole subject token.
+            title_specific = _significant_tokens(content_text) - _GENERIC_TOPIC_META_TOKENS
+            if len(title_specific) == 1:
+                only_tok = next(iter(title_specific))
+                if only_tok in specific_window and len(only_tok) >= 4:
+                    matched = True
+        return matched, total_hits, specific_hits, lead_specific_hits, topic_score
+    return total_hits >= 2, total_hits, 0, 0, topic_score
+
+
 def _entity_matches_window(
     hit: dict,
     *,
@@ -625,37 +700,18 @@ def _entity_matches_window(
     entity_tokens: set[str],
     window_lower: str,
     content_text: str,
+    entity_type: str = "",
 ) -> tuple[bool, int, int]:
-    """Principled query-relevance gate for `:Object` and `:Event` candidates.
-
-    Returns `(matches, stem_hits, topic_score)`.
-    When the query names at least one specific subject-matter token (outside
-    `_GENERIC_TOPIC_META_TOKENS`), requires at least 1 specific-token hit
-    (unless exact entity name or ID appears in the window), preventing generic
-    meta-word collisions (`architecture` + `decision`) from hijacking unrelated
-    topics. Pure meta queries (empty `specific_window`) fall back to the
-    standard `stem_hits >= 2` check.
-    """
-    if not window_tokens:
-        return False, 0, 0
-    pid = (hit.get("id") or "").strip().lower()
-    total_hits, specific_hits, topic_score, has_specific = _topic_match_stats(
-        window_tokens, entity_tokens
+    """Backward-compatible 3-tuple projection `(matches, stem_hits, topic_score)`."""
+    matched, total_hits, _spec_hits, _lead_spec, topic_score = _entity_match_details(
+        hit,
+        window_tokens=window_tokens,
+        entity_tokens=entity_tokens,
+        window_lower=window_lower,
+        content_text=content_text,
+        entity_type=entity_type,
     )
-    if pid and len(pid) >= 6 and pid in window_lower:
-        return True, total_hits, max(topic_score, 4)
-    exact_name = bool(
-        len(content_text.strip()) >= 4
-        and content_text.strip().lower() in window_lower
-    )
-    if exact_name:
-        return True, total_hits, max(topic_score, 4)
-    if has_specific:
-        specific_window = window_tokens - _GENERIC_TOPIC_META_TOKENS
-        min_req = 1 if len(specific_window) == 1 else 2
-        matched = specific_hits >= 1 and total_hits >= min_req
-        return matched, total_hits, topic_score
-    return total_hits >= 2, total_hits, topic_score
+    return matched, total_hits, topic_score
 
 
 # ── Resolve + gate helpers (canonical stages 3–4) ──────────────────────────
@@ -701,6 +757,27 @@ def _kind_local_name(raw_kind: object) -> str:
     return k.split(":", 1)[1] if ":" in k else k
 
 
+def _dense_cosine_similarity(hit: dict) -> float | None:
+    """Return real dense cosine similarity when present on a search hit.
+
+    `SearchResult.to_dict()` sets `hit["similarity"] = scores.rrf` (~0.01–0.18,
+    never cosine) and places the real dense cosine score in `hit["scores"]["vector"]`.
+    Reading `scores.vector` first activates `_DENSE_RELEVANCE_FLOOR` on real hybrid
+    searches while returning `None` for lexical-only hits (`scores.vector is None`);
+    hermetic test stubs without a `scores` dict fall back to `hit["similarity"]`.
+    """
+    scores = hit.get("scores")
+    if isinstance(scores, dict):
+        vec = scores.get("vector")
+        if isinstance(vec, (int, float)) and not isinstance(vec, bool):
+            return float(vec)
+        return None
+    sim = hit.get("similarity")
+    if isinstance(sim, (int, float)) and not isinstance(sim, bool):
+        return float(sim)
+    return None
+
+
 def _point_matches_window(
     hit: dict,
     *,
@@ -743,8 +820,8 @@ def _point_matches_window(
     # Allow strong dense vector semantic matches (real embeddings, never tfidf fallback).
     src = hit.get("match_source") or ""
     if src in ("vector", "rrf", "hybrid"):
-        sim = hit.get("similarity")
-        if isinstance(sim, (int, float)) and not isinstance(sim, bool) and float(sim) >= _DENSE_RELEVANCE_FLOOR:
+        vec_sim = _dense_cosine_similarity(hit)
+        if vec_sim is not None and vec_sim >= _DENSE_RELEVANCE_FLOOR:
             return True
     return False
 
@@ -841,7 +918,12 @@ def _fetch_ontology_links(
     try:
         if len(queries) > 1 and getattr(proj, "_is_embedded", True) is False:
             with ThreadPoolExecutor(max_workers=min(4, len(queries))) as _pool:
-                futs = [_pool.submit(_run_labeled_hop1, lbl, key, ids) for lbl, key, ids in queries]
+                futs = [
+                    _pool.submit(
+                        contextvars.copy_context().run, _run_labeled_hop1, lbl, key, ids
+                    )
+                    for lbl, key, ids in queries
+                ]
                 for fut in futs:
                     rows.extend(fut.result())
         else:
@@ -1045,6 +1127,18 @@ def _eligible(
         mean = float(raw_mean) if raw_mean is not None else None
     except (TypeError, ValueError):
         mean = None
+    if entity_type in ("object", "event"):
+        # Structural commitments (:Object goal/strategy/rule/standard/policy/
+        # decision/feature/component/WorkItem/PR/issue) and :Event decisions are
+        # governed artifacts, not epistemic truth-value claims. Admit when
+        # query-relevant unless confidently refuted (mean < 0.15, matching the
+        # canonical refuted floor in `_admitted_dispute`), so default/neutral
+        # Beta(1,1) priors (mean ~0.33-0.5) never silently kill live rules/standards.
+        if mean is not None and mean < 0.15:
+            return False
+        if entity_matches_window is not None:
+            return entity_matches_window
+        return window_stem_hits >= 2 or exact_name_match
     if mean is not None and mean >= min_confidence:
         return True
     if _admitted_dispute(
@@ -1055,14 +1149,11 @@ def _eligible(
         compact_non_point=compact_non_point,
     ):
         return True
-    if mean is None:
-        if entity_type in ("object", "event"):
-            if entity_matches_window is not None:
-                return entity_matches_window
-            return window_stem_hits >= 2 or exact_name_match
-        if entity_type == "point" and point_kind in HIGH_VALUE_UNMEASURED_POINT_KINDS:
-            return True
-    return False
+    return (
+        mean is None
+        and entity_type == "point"
+        and point_kind in HIGH_VALUE_UNMEASURED_POINT_KINDS
+    )
 
 
 def _admitted_dispute(
@@ -1530,16 +1621,23 @@ def run_volunteer_pipeline(
         )
         if _remote_parallel:
             with ThreadPoolExecutor(max_workers=3) as _pool:
-                f_pt = _pool.submit(
-                    lambda: [
+                def _run_point_leg() -> list[dict]:
+                    return [
                         h for h in search(
                             stage["query_text"], entity_type="point", limit=pool_limit,
                             exclude_status=list(VOLUNTEER_EXCLUDED_STATUS), **kwargs)
                         if not _is_zero_overlap_fallback(h)
                     ]
+
+                f_pt = _pool.submit(contextvars.copy_context().run, _run_point_leg)
+                f_obj = _pool.submit(
+                    contextvars.copy_context().run,
+                    _run_struct_leg, "object", VOLUNTEER_OBJECT_KINDS, 8,
                 )
-                f_obj = _pool.submit(_run_struct_leg, "object", VOLUNTEER_OBJECT_KINDS, 8)
-                f_evt = _pool.submit(_run_struct_leg, "event", ("decision",), 6)
+                f_evt = _pool.submit(
+                    contextvars.copy_context().run,
+                    _run_struct_leg, "event", ("decision",), 6,
+                )
                 current_hits = f_pt.result()
                 object_hits = f_obj.result()
                 event_hits = f_evt.result()
@@ -1734,7 +1832,7 @@ def run_volunteer_pipeline(
 
         # Pre-screen candidates via `hit["ep"]` (free from annotate_ep_batch)
         # while keeping un-annotated hermetic stubs (`hit.get("ep") is None`) uncapped.
-        ranked_finalists: list[tuple[int, float, int, str]] = []
+        ranked_finalists: list[tuple[int, tuple, int, str]] = []
         unannotated_points: list[tuple[int, str]] = []
         for rank, pid in unsuppressed:
             etype = entity_types[pid]
@@ -1745,15 +1843,21 @@ def run_volunteer_pipeline(
                     hit.get("objectKind") or hit.get("eventKind") or hit.get("point_kind")
                 )
                 entity_tokens = _significant_tokens(f"{content_text} {kind_tok}")
-                matches_window, _stem_hits, topic_score = _entity_matches_window(
+                matches_window, _stem_hits, spec_hits, lead_spec_hits, topic_score = _entity_match_details(
                     hit,
                     window_tokens=window_tokens,
                     entity_tokens=entity_tokens,
                     window_lower=window_lower,
                     content_text=content_text,
+                    entity_type=etype,
                 )
                 pri = 1 if matches_window else 4
-                ranked_finalists.append((pri, -float(topic_score), rank, pid))
+                ranked_finalists.append((
+                    pri,
+                    (-spec_hits, -(1 if lead_spec_hits > 0 else 0), -float(topic_score)),
+                    rank,
+                    pid,
+                ))
                 continue
             hit_ep = hit.get("ep")
             if not isinstance(hit_ep, dict):
@@ -1816,7 +1920,7 @@ def run_volunteer_pipeline(
                 pri = 3
             else:
                 pri = 4  # NAND-less is_cont fallback (never starves Tier 0-3)
-            ranked_finalists.append((pri, -(m_val or 0.0), rank, pid))
+            ranked_finalists.append((pri, (0, 0, -(m_val or 0.0)), rank, pid))
 
         finalist_cap = min(max_pointers + 2, 5)
         ranked_finalists.sort(key=lambda x: (x[0], x[1], x[2], x[3]))
@@ -1945,12 +2049,13 @@ def run_volunteer_pipeline(
             )
             nand_tokens = _significant_tokens(" ".join(
                 (n.get("content_snippet") or "") for n in nands))
-            ent_matches_window, stem_hits, topic_score = _entity_matches_window(
+            ent_matches_window, stem_hits, spec_hits, lead_spec_hits, topic_score = _entity_match_details(
                 hit,
                 window_tokens=window_tokens,
                 entity_tokens=content_tokens,
                 window_lower=window_lower,
                 content_text=content_text,
+                entity_type=etype,
             )
             exact_name = bool(
                 etype in ("object", "event")
@@ -2010,6 +2115,8 @@ def run_volunteer_pipeline(
                 "has_tradeoffs": has_tradeoffs,
                 "contention": contention_val,
                 "stem_hits": stem_hits,
+                "specific_hits": spec_hits,
+                "lead_specific_hits": lead_spec_hits,
                 "topic_score": topic_score,
                 "conflict_relevant": conflict_relevant,
                 "rrank": rank,
@@ -2048,15 +2155,25 @@ def run_volunteer_pipeline(
         # Tier 3: live high-value [unmeasured] :Point (capped to max 1 slot)
         # Tier 4: superseded warnings
         def _priority_key(c: dict) -> tuple:
+            # Uniform 7-tuple across every tier:
+            # (tier, k1, k2, k3, k4, rrank, id)
             if c["superseded"]:
-                return (4, 0, -(c["mean"] or 0.0), c["rrank"], c["id"])
+                return (4, 0, 0, 0, -(c["mean"] or 0.0), c["rrank"], c["id"])
             if c["challenged"] and c["conflict_relevant"]:
-                return (0, 0 if c["high_severity"] else 1, -c["contention"], c["rrank"], c["id"])
+                return (0, 0 if c["high_severity"] else 1, 0, -c["contention"], 0.0, c["rrank"], c["id"])
             if c["entity_type"] in ("object", "event"):
-                return (1, -c.get("topic_score", c["stem_hits"]), -(c["mean"] or 0.0), c["rrank"], c["id"])
+                return (
+                    1,
+                    -c.get("specific_hits", 0),
+                    -(1 if c.get("lead_specific_hits", 0) > 0 else 0),
+                    -c.get("topic_score", c["stem_hits"]),
+                    -(c["mean"] or 0.0),
+                    c["rrank"],
+                    c["id"],
+                )
             if c["mean"] is not None:
-                return (2, 0 if c.get("has_tradeoffs") else 1, -c["mean"], c["rrank"], c["id"])
-            return (3, 0, 0.0, c["rrank"], c["id"])
+                return (2, 0 if c.get("has_tradeoffs") else 1, 0, 0, -c["mean"], c["rrank"], c["id"])
+            return (3, 0, 0, 0, 0.0, c["rrank"], c["id"])
 
         kept.sort(key=_priority_key)
         selected: list[dict] = []
