@@ -1935,6 +1935,14 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
          "synthetic_reason": "some_future_synthetic_reason"},
         {"type": "user", "content": [{"type": "text", "text": "Human typed"}],
          "synthetic_reason": "human"},
+        # Literal tags in an unwrapped user message are preserved.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "Why does <system-reminder>\nGoal mode rules\n"
+            "</system-reminder> get injected?"
+        )}], "synthetic_reason": "human"},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<rules>\nAlways use uv\n</rules>\nplease explain"
+        )}], "synthetic_reason": "human"},
         # A runtime-injected reminder inside the query is stripped.
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\n<system-reminder>\nScheduled task\n"
@@ -1964,6 +1972,13 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
 
     assert parse_cursor(history) == [
         {"role": "user", "content": "Human typed"},
+        {"role": "user", "content": (
+            "Why does <system-reminder>\nGoal mode rules\n"
+            "</system-reminder> get injected?"
+        )},
+        {"role": "user", "content": (
+            "<rules>\nAlways use uv\n</rules>\nplease explain"
+        )},
         {"role": "user", "content": "print free memory"},
         {"role": "user", "content": "Primary prompt"},
         {"role": "assistant", "content": "Initial answer"},

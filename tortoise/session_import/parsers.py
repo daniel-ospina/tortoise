@@ -308,19 +308,25 @@ def _strip_grok_system_tags(text: str) -> str:
 def _extract_grok_user_query(text: str) -> str:
     """Recover the typed query from Grok's model-facing user prompt envelope.
 
-    Mirrors upstream ``extract_user_query``: strip runtime system-tag blocks
-    first (including a nested ``<user_query>`` inside ``<rules>``), then
-    prefer the ``<user_query>`` payload.
+    A ``<user_query>`` envelope mirrors upstream ``extract_user_query``
+    (strip runtime system-tag blocks first, including a nested
+    ``<user_query>`` inside ``<rules>``, then take the query payload).
+    Text without an envelope is only dropped when it is entirely runtime
+    tags; literal tags the user typed elsewhere are preserved verbatim.
     """
-    stripped = _strip_grok_system_tags(text)
-    open_tag = "<user_query>"
-    start = stripped.find(open_tag)
-    if start != -1:
-        content_start = start + len(open_tag)
-        end = stripped.find("</user_query>", content_start)
-        if end != -1:
-            return stripped[content_start:end].strip()
-    return stripped
+    if "<user_query>" in text:
+        stripped = _strip_grok_system_tags(text)
+        open_tag = "<user_query>"
+        start = stripped.find(open_tag)
+        if start != -1:
+            content_start = start + len(open_tag)
+            end = stripped.find("</user_query>", content_start)
+            if end != -1:
+                return stripped[content_start:end].strip()
+        return stripped
+    if not _strip_grok_system_tags(text):
+        return ""
+    return text.strip()
 
 
 def _grok_rewind_turns(
