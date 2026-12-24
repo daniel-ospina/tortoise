@@ -6572,3 +6572,74 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "events": [], "operators": [], "relations": [],
         }, source_turns=[text])
         assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+
+    @pytest.mark.parametrize("later", [
+        "If you pay the fee.",
+        "If you upgrade to Pro.",
+        "Unless you pay the fee.",
+    ])
+    def test_conditional_object_clauses_route_to_chooser(self, later: str) -> None:
+        intro = "Basic includes SSO."
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[intro, later])
+        assert _edges(out) == set(), (later, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Both Basic and Pro use SSO but Basic prohibits the use of SSO.",
+        "Both Basic and Pro use SSO but Basic prohibits customers from using SSO.",
+        "Both Basic and Pro use SSO but Basic forbids that.",
+    ])
+    def test_reuse_prohibition_with_longer_span_or_anaphor_blocked(
+        self, text: str,
+    ) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Both Basic and Pro use SSO, but only Basic uses the audit log.",
+        "Both Basic and Pro use SSO, and they are the only two products that do.",
+        "Both Basic and Pro use SSO; only Basic uses the audit log.",
+        "Both Basic and Pro use SSO along with the audit log.",
+    ])
+    def test_scoped_exclusion_and_along_keeps_band_reuse(self, text: str) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == {("Basic", "SSO"), ("Pro", "SSO")}, (text, out["decisions"])
+        assert any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    def test_part_along_with_binds_fast_path(self) -> None:
+        text = "Basic includes SSO along with audit logs."
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == {("Basic", "SSO")}, out["decisions"]

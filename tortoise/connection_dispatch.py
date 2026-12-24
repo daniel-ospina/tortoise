@@ -1758,6 +1758,12 @@ _PROHIBITION_VERBS: frozenset[str] = frozenset({
     "restrict", "restricts", "restricted", "restricting",
 })
 
+_REUSE_DENIAL_WORDS: frozenset[str] = _PROHIBITION_VERBS | frozenset({
+    "fail", "fails", "failed", "failing", "unable",
+    "refuse", "refuses", "refused", "refusing",
+    "lack", "lacks", "lacked", "lacking",
+})
+
 _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "separate", "separately", "exclude", "excludes", "excluded", "excluding",
     "except", "add-on", "addon", "add-ons", "addons", "optional",
@@ -2038,7 +2044,11 @@ def _is_bare_retraction_or_anaphor(
             | _CLAUSE_VERB_HINTS
             | _PART_OBJECT_TAIL_ALLOWED
             | _NOT_DENIAL_TAILS
-            | frozenset({"otherwise"})
+            | frozenset({
+                "otherwise", "the", "a", "an",
+                "fee", "fees", "bill", "invoice", "charge", "charges",
+                "money",
+            })
         )
 
         cond_tail_adverbs = frozenset({
@@ -2070,7 +2080,7 @@ def _is_bare_retraction_or_anaphor(
                 return True
             if (
                 rest[0] in (cond_pronouns | cond_generic_subjs)
-                and len(body) <= 4
+                and len(body) <= 5
                 and all(_cond_pred_token(t) for t in rest[1:])
             ):
                 return True
@@ -4066,14 +4076,42 @@ def _dispatch_part_of(
                 "unlike", "except", "exception", "excluding",
             })
 
+            _reuse_scope_ok = (
+                _STOPWORDS | _CLAUSE_VERB_HINTS | _REUSE_COMPOSITION_VERBS
+                | _POSSESSIVE_PART_HEADS | _POSSESSIVE_MODIFIERS | REUSE_CUES
+                | _CONTAINMENT_INDIRECT_PREPS | _PREP_BEFORE_CONTAINER
+            )
+
             def _matched_sentence_excludes(
-                rchunk: str, _excl: frozenset[str] = _reuse_excl,
+                rchunk: str,
+                _excl: frozenset[str] = _reuse_excl,
+                _part_name: object = part.get("name"),
+                _cand_names: tuple[object, ...] = tuple(
+                    c["name"] for c in candidates
+                ),
+                _scope_ok: frozenset[str] = _reuse_scope_ok,
             ) -> bool:
-                return any(
-                    t in _excl
-                    for rclause in _reuse_clauses(rchunk)
-                    for t in _raw_token_seq(rclause)
-                )
+                endpoint_labels = {
+                    tok
+                    for name in [_part_name, *_cand_names]
+                    for tok in _content_set(name)
+                }
+                for rclause in _reuse_clauses(rchunk):
+                    ctoks = _raw_token_seq(rclause)
+                    if not any(t in _excl for t in ctoks):
+                        continue
+                    if not any(t in endpoint_labels for t in ctoks):
+                        continue
+                    if any(
+                        t not in _excl
+                        and t not in endpoint_labels
+                        and t not in _scope_ok
+                        and not (len(t) >= 4 and t.endswith(("ed", "ing", "s")))
+                        for t in ctoks
+                    ):
+                        continue
+                    return True
+                return False
 
             def _blocked_for_reuse(
                 cand: Mapping,
@@ -4181,6 +4219,7 @@ def _dispatch_part_of(
                     if (not stoks
                             or _has_contest_word(stoks)
                             or any(t in _COOCCUR_WEAK_CONTEST_WORDS
+                                   or t in _REUSE_DENIAL_WORDS
                                    for t in stoks)):
                         continue
                     p_spans = _contiguous_entity_spans(stoks, part.get("name"))
