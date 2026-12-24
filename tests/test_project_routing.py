@@ -184,6 +184,25 @@ def test_malformed_oversized_and_symlinked_routing_fail_closed(tmp_path, capsys)
     assert pr.load_project_routing(tmp_path) is None
 
 
+def test_unsafe_header_values_and_reserved_sentinels_rejected(tmp_path, capsys):
+    bad_payloads = [
+        {"org": "o1\r\nX-Evil: 1"},
+        {"org": "o1\x01"},
+        {"write_graph": "g\nx"},
+        {"write_graph": pr.WRITE_GRAPH_NONE},
+        {"read_graphs": ["g1,g2"]},
+        {"read_graphs": ["*"]},
+        {"read_graphs": [pr.READ_GRAPHS_NONE]},
+        {"read_graphs": ["g1\tx"]},
+    ]
+    for payload in bad_payloads:
+        _write(tmp_path / ".tortoise.json", payload)
+        pr._WARNED_PROJECT_ROUTING.clear()
+        capsys.readouterr()
+        assert pr.load_project_routing(tmp_path) is None
+        assert capsys.readouterr().err != ""
+
+
 def test_warning_suppressed_when_stderr_is_none(tmp_path, monkeypatch):
     _write(tmp_path / ".tortoise.json", {"org": "o1", "token": "x"})
     monkeypatch.setattr(pr.sys, "stderr", None)

@@ -177,6 +177,11 @@ def _routing_search_dirs(cwd: Path | str | os.PathLike[str] | None) -> list[Path
     return dirs
 
 
+def _safe_text(value: str) -> bool:
+    """Reject control characters: header values must stay a single safe line."""
+    return not any(ord(char) < 0x20 or ord(char) == 0x7F for char in value)
+
+
 def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None:
     for key in data:
         if key not in ALLOWED_KEYS:
@@ -193,10 +198,11 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
     org: str | None = None
     if "org" in data:
         raw_org = data["org"]
-        if not isinstance(raw_org, str) or not raw_org.strip():
+        if not isinstance(raw_org, str) or not raw_org.strip() or not _safe_text(raw_org):
             _warn_once(
                 path, "org",
-                f"⚠️  {path}: 'org' must be a non-empty string — ignoring project routing.",
+                f"⚠️  {path}: 'org' must be a non-empty single-line string — "
+                "ignoring project routing.",
             )
             return None
         org = raw_org.strip()
@@ -210,13 +216,18 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
         if raw_write is None:
             write_graph = None
             read_only = True
-        elif isinstance(raw_write, str) and raw_write.strip():
+        elif (
+            isinstance(raw_write, str)
+            and raw_write.strip()
+            and raw_write.strip() != WRITE_GRAPH_NONE
+            and _safe_text(raw_write)
+        ):
             write_graph = raw_write.strip()
         else:
             _warn_once(
                 path, "write_graph",
-                f"⚠️  {path}: 'write_graph' must be a non-empty string or null — "
-                "ignoring project routing.",
+                f"⚠️  {path}: 'write_graph' must be a non-empty single-line string "
+                "or null (not the reserved sentinel) — ignoring project routing.",
             )
             return None
 
@@ -238,6 +249,18 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
                     )
                     return None
                 value = item.strip()
+                if (
+                    not _safe_text(item)
+                    or value in ("*", WRITE_GRAPH_NONE)
+                    or "," in value
+                ):
+                    _warn_once(
+                        path, "read_graphs",
+                        f"⚠️  {path}: 'read_graphs' entries must be plain graph ids "
+                        "(no control chars, commas, or reserved sentinels) — "
+                        "ignoring project routing.",
+                    )
+                    return None
                 if value not in normalized:
                     normalized.append(value)
             read_graphs = tuple(normalized)

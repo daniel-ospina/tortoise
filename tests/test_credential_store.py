@@ -179,13 +179,12 @@ def test_git_tracked_oauth_store_refused(_isolated_home, monkeypatch):
 
 def test_macos_security_backend_save_load_delete(_isolated_home, tmp_path, monkeypatch):
     fake_store = tmp_path / "kc-store.json"
-    monkeypatch.setenv("FAKE_KC_STORE", str(fake_store))
+    envdump = tmp_path / "kc-env.json"
     fakebin = tmp_path / "fakebin"
-    _write_script(
-        fakebin / "security",
-        """
+    script = """
 import json, os, sys
-store = os.environ["FAKE_KC_STORE"]
+store = __STORE__
+envdump = __ENVDUMP__
 args = sys.argv[1:]
 op = args[0]
 def load():
@@ -205,6 +204,8 @@ if op == "find-generic-password":
     sys.stdout.write(value + "\\n")
 elif op == "add-generic-password":
     assert "-U" in args
+    with open(envdump, "w", encoding="utf-8") as fh:
+        json.dump(sorted(os.environ), fh)
     key = args[args.index("-s") + 1] + "|" + args[args.index("-a") + 1]
     value = args[args.index("-w") + 1]
     data = load()
@@ -219,9 +220,13 @@ elif op == "delete-generic-password":
     save(data)
 else:
     sys.exit(2)
-""",
+""".replace("__STORE__", repr(str(fake_store))).replace(
+        "__ENVDUMP__", repr(str(envdump))
     )
+    _write_script(fakebin / "security", script)
     monkeypatch.setenv("PATH", str(fakebin))
+    monkeypatch.setenv("TORTOISE_API_KEY", "must-not-leak")
+    monkeypatch.setenv("GIT_DIR", "/evil/git")
     with monkeypatch.context() as m:
         m.setattr(cs.sys, "platform", "darwin")
         assert cs.detect_keychain_backend() == "macos-security"
@@ -230,6 +235,9 @@ else:
         "https://api.premiselabs.co", "org-a", "acc-mac", "ref-mac",
         backend="macos-security",
     )
+    child_env = json.loads(envdump.read_text(encoding="utf-8"))
+    assert "HOME" in child_env and "PATH" in child_env
+    assert "TORTOISE_API_KEY" not in child_env and "GIT_DIR" not in child_env
     loaded = cs.load_oauth_token(
         "https://api.premiselabs.co", "org-a", backend="macos-security"
     )
@@ -246,13 +254,10 @@ else:
 
 def test_secret_tool_backend_uses_stdin_for_store(_isolated_home, tmp_path, monkeypatch):
     fake_store = tmp_path / "st-store.json"
-    monkeypatch.setenv("FAKE_KC_STORE", str(fake_store))
     fakebin = tmp_path / "fakebin"
-    _write_script(
-        fakebin / "secret-tool",
-        """
+    script = """
 import json, os, sys
-store = os.environ["FAKE_KC_STORE"]
+store = __STORE__
 args = sys.argv[1:]
 op = args[0]
 def load():
@@ -281,8 +286,8 @@ elif op == "clear":
     save(data)
 else:
     sys.exit(2)
-""",
-    )
+""".replace("__STORE__", repr(str(fake_store)))
+    _write_script(fakebin / "secret-tool", script)
     monkeypatch.setenv("PATH", str(fakebin))
     with monkeypatch.context() as m:
         m.setattr(cs.sys, "platform", "linux")
@@ -337,6 +342,102 @@ def test_optional_keyring_backend(monkeypatch):
     assert cs.load_oauth_token(
         "https://api.premiselabs.co", "org-k", backend="keyring"
     ) is None
+    fake.values[(cs._OAUTH_SERVICE, "https://api.premiselabs.co|org-bad")] = json.dumps(
+        {"api_url": "   ", "org_id": "org-bad", "access_token": "x"}
+    )
+    assert cs.load_oauth_token(
+        "https://api.premiselabs.co", "org-bad", backend="keyring"
+    ) is None
+
+
+def test_oauth_store_corrupt_and_bad_record_fail_closed(_isolated_home, monkeypatch):
+    home = _isolated_home
+    _no_keychain(monkeypatch)
+    store = home / ".tortoise" / "oauth.json"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    store.write_text("{corrupt", encoding="utf-8")
+    assert cs.load_oauth_token("https://api.premiselabs.co", "org-a") is None
+    with pytest.raises(cs.CredentialStoreError):
+        cs.save_oauth_token("https://api.premiselabs.co", "org-a", "acc")
+    assert store.read_text(encoding="utf-8") == "{corrupt"
+
+    store.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": {
+                    "https://api.premiselabs.co|org-a": {
+                        "api_url": "   ",
+                        "org_id": "org-a",
+                        "access_token": "x",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert cs.load_oauth_token("https://api.premiselabs.co", "org-a") is None
+
+
+def test_symlinked_tortoise_dir_to_git_tracked_store_refused(
+    _isolated_home, tmp_path, monkeypatch
+):
+    home = _isolated_home
+    _no_keychain(monkeypatch)
+    repo = tmp_path / "repo"
+    store_dir = repo / ".tortoise"
+    store_dir.mkdir(parents=True)
+    (repo / ".git").mkdir()
+    oauth = store_dir / "oauth.json"
+    oauth.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "entries": {
+                    "https://api.premiselabs.co|org-a": {
+                        "api_url": "https://api.premiselabs.co",
+                        "org_id": "org-a",
+                        "access_token": "from-repo",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    oauth.chmod(0o600)
+    _git_track(repo, oauth)
+    config = store_dir / "config.json"
+    config.write_text(
+        json.dumps({"credential_command": ["/bin/echo", "secret"]}), encoding="utf-8"
+    )
+    config.chmod(0o600)
+    subprocess.run(
+        ["git", "-C", str(repo), "add", ".tortoise/config.json"],
+        check=True,
+        capture_output=True,
+    )
+    (home / ".tortoise").symlink_to(store_dir, target_is_directory=True)
+
+    assert cs.load_oauth_token("https://api.premiselabs.co", "org-a") is None
+    with pytest.raises(cs.CredentialStoreError):
+        cs.save_oauth_token("https://api.premiselabs.co", "org-a", "acc")
+    assert cs.resolve_credential_command() is None
+
+
+def test_keychain_refuses_repo_controlled_executable_path(tmp_path, monkeypatch):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    fakebin = repo / "bin"
+    _write_script(fakebin / "security", "print('{}')\n")
+    _write_script(fakebin / "secret-tool", "print('{}')\n")
+    monkeypatch.setenv("PATH", str(fakebin))
+    monkeypatch.setattr(cs, "_keyring_backend_available", lambda: False)
+    with monkeypatch.context() as m:
+        m.setattr(cs.sys, "platform", "darwin")
+        assert cs.detect_keychain_backend() is None
+    with monkeypatch.context() as m:
+        m.setattr(cs.sys, "platform", "linux")
+        assert cs.detect_keychain_backend() is None
 
 
 # ---------------------------------------------------------------------------
@@ -644,6 +745,14 @@ def test_credential_command_hardening_rejections(_isolated_home, tmp_path, monke
             cs.resolve_credential_command()
         assert "leaked-secret" not in str(excinfo.value)
         assert "bad\\x01secret" not in str(excinfo.value)
+
+    noisy = _write_script(
+        tmp_path / "bin" / "noisy",
+        "import sys; sys.stderr.write('x' * 200000); sys.stdout.write('ok')\n",
+    )
+    _write_config(home, {"credential_command": [str(noisy)]})
+    cs.invalidate_credential_command()
+    assert cs.resolve_credential_command() == "ok"
 
 
 def test_credential_command_config_symlink_git_tracked_and_readable(

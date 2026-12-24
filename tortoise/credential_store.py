@@ -136,8 +136,16 @@ def refresh_lock_path() -> Path:
 def _in_a_git_work_tree(directory: Path) -> bool:
     """Whether a `.git` entry sits at or above ``directory`` (fail-closed on OSError)."""
     try:
-        return any((candidate / ".git").exists() for candidate in (directory, *directory.parents))
-    except OSError:
+        bases = [directory]
+        resolved = directory.resolve(strict=False)
+        if resolved != directory:
+            bases.append(resolved)
+        return any(
+            (candidate / ".git").exists()
+            for base in bases
+            for candidate in (base, *base.parents)
+        )
+    except (OSError, RuntimeError):
         return True
 
 
@@ -172,7 +180,16 @@ def _git_tracks(path: Path) -> bool:
 
 
 def _is_git_tracked_store(path: Path) -> bool:
-    return _in_a_git_work_tree(path.parent) and _git_tracks(path)
+    parent = path.parent
+    try:
+        real_parent = parent.resolve(strict=False)
+    except (OSError, RuntimeError):
+        return True
+    if not (_in_a_git_work_tree(parent) or _in_a_git_work_tree(real_parent)):
+        return False
+    # Check the RESOLVED parent: a symlinked ~/.tortoise -> <repo>/.tortoise must
+    # still be caught by git ls-files ([#17315 review]).
+    return _git_tracks(real_parent / path.name)
 
 
 def _warn_tracked(path: Path, label: str) -> None:
@@ -333,8 +350,12 @@ def _coerce_oauth_record(raw: Any, api_url: str, org_id: str) -> dict[str, Any] 
     if not isinstance(raw, dict):
         return None
     raw_api = raw.get("api_url")
-    if raw_api is not None and normalize_api_url(str(raw_api)) != api_url:
-        return None
+    if raw_api is not None:
+        try:
+            if normalize_api_url(str(raw_api)) != api_url:
+                return None
+        except ValueError:
+            return None
     raw_org = raw.get("org_id")
     if raw_org is not None and raw_org != org_id:
         return None
@@ -351,7 +372,8 @@ def _coerce_oauth_record(raw: Any, api_url: str, org_id: str) -> dict[str, Any] 
     }
 
 
-def _load_plaintext_entries() -> dict[str, dict[str, Any]]:
+def _load_plaintext_entries() -> dict[str, dict[str, Any]] | None:
+    """Read oauth.json; {} only when ABSENT, None when unsafe/corrupt (fail closed)."""
     path = oauth_store_path()
     try:
         st = path.lstat()
@@ -363,20 +385,20 @@ def _load_plaintext_entries() -> dict[str, dict[str, Any]]:
             f"inspect:{path}",
             f"⚠️  {path}: cannot inspect OAuth store — ignoring it.",
         )
-        return {}
+        return None
     if stat.S_ISLNK(st.st_mode):
         _warn_symlink(path, "OAuth")
-        return {}
+        return None
     if not stat.S_ISREG(st.st_mode):
         _warn_once(
             _WARNED_STORE_ISSUES,
             f"notregular:{path}",
             f"⚠️  {path}: not a regular file — ignoring OAuth store.",
         )
-        return {}
+        return None
     if _is_git_tracked_store(path):
         _warn_tracked(path, "OAuth")
-        return {}
+        return None
     _warn_if_readable(path)
     if st.st_size > _MAX_STORE_BYTES:
         _warn_once(
@@ -384,7 +406,7 @@ def _load_plaintext_entries() -> dict[str, dict[str, Any]]:
             f"oversized:{path}",
             f"⚠️  {path}: OAuth store is too large — ignoring it.",
         )
-        return {}
+        return None
     try:
         raw = path.read_bytes()
         if len(raw) > _MAX_STORE_BYTES:
@@ -396,17 +418,22 @@ def _load_plaintext_entries() -> dict[str, dict[str, Any]]:
             f"malformed:{path}",
             f"⚠️  {path}: malformed OAuth store — ignoring it.",
         )
-        return {}
+        return None
     if not isinstance(data, dict) or data.get("version") != _OAUTH_VERSION:
         _warn_once(
             _WARNED_STORE_ISSUES,
             f"version:{path}",
             f"⚠️  {path}: unsupported OAuth store version — ignoring it.",
         )
-        return {}
+        return None
     entries = data.get("entries")
     if not isinstance(entries, dict):
-        return {}
+        _warn_once(
+            _WARNED_STORE_ISSUES,
+            f"malformed:{path}",
+            f"⚠️  {path}: OAuth store entries must be an object — ignoring it.",
+        )
+        return None
     return {
         key: value
         for key, value in entries.items()
@@ -447,11 +474,48 @@ def _keyring_backend_available() -> bool:
     return True
 
 
+def _resolve_keychain_program(name: str) -> str | None:
+    """Resolve a keychain CLI over the sanitized PATH with the same trusted-exe rules."""
+    sanitized = _sanitize_path_env()
+    if not sanitized:
+        return None
+    found = shutil.which(name, path=sanitized)
+    if not found:
+        return None
+    try:
+        return str(_validate_executable_file(Path(found), name))
+    except CredentialCommandError:
+        return None
+
+
+def _keychain_child_env(home: Path) -> dict[str, str]:
+    """Minimal env for keychain CLIs — no ambient TORTOISE_*, GIT_*, or OP_/BWS_ vars."""
+    env: dict[str, str] = {"HOME": str(home)}
+    sanitized = _sanitize_path_env()
+    if sanitized:
+        env["PATH"] = sanitized
+    for key in (
+        "USER",
+        "LOGNAME",
+        "LANG",
+        "TERM",
+        "SSH_AUTH_SOCK",
+        "DBUS_SESSION_BUS_ADDRESS",
+        "XDG_RUNTIME_DIR",
+        "DISPLAY",
+        "SystemRoot",
+    ):
+        value = os.environ.get(key)
+        if value is not None:
+            env[key] = value
+    return env
+
+
 def detect_keychain_backend() -> str | None:
     """Pick the native keychain tool for this host, else a working keyring."""
-    if sys.platform == "darwin" and shutil.which("security"):
+    if sys.platform == "darwin" and _resolve_keychain_program("security") is not None:
         return "macos-security"
-    if sys.platform.startswith("linux") and shutil.which("secret-tool"):
+    if sys.platform.startswith("linux") and _resolve_keychain_program("secret-tool") is not None:
         return "secret-tool"
     if _keyring_backend_available():
         return "keyring"
@@ -499,17 +563,27 @@ def _run_backend_command(
     """Run a keychain CLI without ever logging argv (macOS -w carries the secret)."""
     program = Path(argv[0]).name if argv else "backend"
     try:
+        home = Path.home()
+        env = _keychain_child_env(home)
         kwargs: dict[str, Any] = {
             "capture_output": True,
             "shell": False,
             "timeout": _CREDENTIAL_COMMAND_TIMEOUT_S,
             "check": False,
+            "env": env,
         }
         if input_data is not None:
             kwargs["input"] = input_data.encode("utf-8")
         else:
             kwargs["stdin"] = subprocess.DEVNULL
         return subprocess.run(argv, **kwargs)
+    except (OSError, RuntimeError) as exc:
+        _warn_once(
+            _WARNED_BACKEND_ERRORS,
+            f"env:{program}:{type(exc).__name__}",
+            f"⚠️  credential backend environment failed ({program}): {type(exc).__name__}",
+        )
+        return None
     except subprocess.TimeoutExpired:
         _warn_once(
             _WARNED_BACKEND_ERRORS,
@@ -517,7 +591,7 @@ def _run_backend_command(
             f"⚠️  credential backend command timed out ({program}).",
         )
         return None
-    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+    except (subprocess.SubprocessError, ValueError) as exc:
         _warn_once(
             _WARNED_BACKEND_ERRORS,
             f"error:{program}:{type(exc).__name__}",
@@ -533,8 +607,11 @@ def _keychain_account(api_url: str, org_id: str) -> str:
 def _keychain_get_secret(backend: str, api_url: str, org_id: str) -> str | None:
     account = _keychain_account(api_url, org_id)
     if backend == "macos-security":
+        program = _resolve_keychain_program("security")
+        if program is None:
+            return None
         completed = _run_backend_command(
-            ["security", "find-generic-password", "-s", _OAUTH_SERVICE, "-a", account, "-w"]
+            [program, "find-generic-password", "-s", _OAUTH_SERVICE, "-a", account, "-w"]
         )
         if completed is None or completed.returncode != 0:
             return None
@@ -544,8 +621,11 @@ def _keychain_get_secret(backend: str, api_url: str, org_id: str) -> str | None:
             return None
         return _strip_one_trailing_newline(value)
     if backend == "secret-tool":
+        program = _resolve_keychain_program("secret-tool")
+        if program is None:
+            return None
         completed = _run_backend_command(
-            ["secret-tool", "lookup", "service", _OAUTH_SERVICE, "account", account]
+            [program, "lookup", "service", _OAUTH_SERVICE, "account", account]
         )
         if completed is None or completed.returncode != 0:
             return None
@@ -574,10 +654,13 @@ def _keychain_get_secret(backend: str, api_url: str, org_id: str) -> str | None:
 def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -> bool:
     account = _keychain_account(api_url, org_id)
     if backend == "macos-security":
+        program = _resolve_keychain_program("security")
+        if program is None:
+            return False
         # `security` has no stdin password arm; keep the value out of all diagnostics.
         completed = _run_backend_command(
             [
-                "security",
+                program,
                 "add-generic-password",
                 "-U",
                 "-s",
@@ -590,9 +673,12 @@ def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -
         )
         return completed is not None and completed.returncode == 0
     if backend == "secret-tool":
+        program = _resolve_keychain_program("secret-tool")
+        if program is None:
+            return False
         completed = _run_backend_command(
             [
-                "secret-tool",
+                program,
                 "store",
                 "--label",
                 f"Tortoise OAuth ({org_id})",
@@ -624,13 +710,19 @@ def _keychain_set_secret(backend: str, api_url: str, org_id: str, secret: str) -
 def _keychain_delete_secret(backend: str, api_url: str, org_id: str) -> bool:
     account = _keychain_account(api_url, org_id)
     if backend == "macos-security":
+        program = _resolve_keychain_program("security")
+        if program is None:
+            return False
         completed = _run_backend_command(
-            ["security", "delete-generic-password", "-s", _OAUTH_SERVICE, "-a", account]
+            [program, "delete-generic-password", "-s", _OAUTH_SERVICE, "-a", account]
         )
         return completed is not None and completed.returncode == 0
     if backend == "secret-tool":
+        program = _resolve_keychain_program("secret-tool")
+        if program is None:
+            return False
         completed = _run_backend_command(
-            ["secret-tool", "clear", "service", _OAUTH_SERVICE, "account", account]
+            [program, "clear", "service", _OAUTH_SERVICE, "account", account]
         )
         return completed is not None and completed.returncode == 0
     if backend == "keyring":
@@ -672,6 +764,8 @@ def _load_record(
     org = _validate_org_id(org_id)
     if resolved_backend == "plaintext":
         entries = _load_plaintext_entries()
+        if entries is None:
+            return None
         raw = entries.get(_oauth_entry_key(norm, org))
         return _coerce_oauth_record(raw, norm, org)
     secret = _keychain_get_secret(resolved_backend, norm, org)
@@ -681,6 +775,10 @@ def _load_record(
 def _persist_record(record: dict[str, Any], resolved_backend: str) -> None:
     if resolved_backend == "plaintext":
         entries = _load_plaintext_entries()
+        if entries is None:
+            raise CredentialStoreError(
+                "refusing to overwrite unreadable, corrupt, or unsafe OAuth store"
+            )
         entries[_oauth_entry_key(record["api_url"], record["org_id"])] = record
         _save_plaintext_entries(entries)
         return
@@ -763,6 +861,8 @@ def delete_oauth_token(
         return False
     if resolved == "plaintext":
         entries = _load_plaintext_entries()
+        if entries is None:
+            return False
         key = _oauth_entry_key(norm, org)
         if key not in entries:
             return False
@@ -792,7 +892,10 @@ def list_oauth_orgs(
         return []
     wanted = normalize_api_url(api_url) if api_url is not None else None
     results: list[dict[str, Any]] = []
-    for value in _load_plaintext_entries().values():
+    entries = _load_plaintext_entries()
+    if entries is None:
+        return []
+    for value in entries.values():
         if not isinstance(value, dict):
             continue
         entry_api = value.get("api_url")
@@ -1229,31 +1332,92 @@ def _execute_credential_command(argv: list[str]) -> str:
         raise CredentialCommandError("cannot resolve user home directory") from None
     env = _build_credential_command_env(home)
     try:
-        completed = subprocess.run(
+        proc = subprocess.Popen(
             full_argv,
             shell=False,
             cwd=str(home),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=_CREDENTIAL_COMMAND_TIMEOUT_S,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             env=env,
-            check=False,
         )
-    except subprocess.TimeoutExpired:
-        raise CredentialCommandError(
-            f"credential_command timed out after {_CREDENTIAL_COMMAND_TIMEOUT_S:g}s"
-        ) from None
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         raise CredentialCommandError(
             f"credential_command failed to start: {type(exc).__name__}"
         ) from None
-    if completed.returncode != 0:
+    stdout_data = bytearray()
+    overflow = threading.Event()
+    read_done = threading.Event()
+
+    def _reader() -> None:
+        # Bound memory while the child writes: stop at limit+1, close the pipe.
+        try:
+            stream = proc.stdout
+            if stream is None:
+                overflow.set()
+                return
+            while True:
+                chunk = stream.read(8192)
+                if not chunk:
+                    break
+                if len(stdout_data) + len(chunk) > _MAX_SECRET_STDOUT_BYTES:
+                    overflow.set()
+                    break
+                stdout_data.extend(chunk)
+        except (OSError, ValueError):
+            overflow.set()
+        finally:
+            read_done.set()
+            with contextlib.suppress(OSError):
+                if proc.stdout is not None:
+                    proc.stdout.close()
+
+    reader = threading.Thread(target=_reader, daemon=True)
+    reader.start()
+    deadline = time.monotonic() + _CREDENTIAL_COMMAND_TIMEOUT_S
+    timed_out = False
+    try:
+        while True:
+            if overflow.is_set():
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                break
+            if proc.poll() is not None and read_done.is_set():
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                with contextlib.suppress(OSError):
+                    proc.kill()
+                break
+            if proc.poll() is None:
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=0.05)
+            else:
+                read_done.wait(timeout=0.05)
+        with contextlib.suppress(OSError):
+            proc.wait(timeout=2.0)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        with contextlib.suppress(OSError):
+            proc.kill()
+        with contextlib.suppress(OSError):
+            proc.wait(timeout=2.0)
+    finally:
+        reader.join(timeout=2.0)
+        with contextlib.suppress(OSError):
+            if proc.stdout is not None and not proc.stdout.closed:
+                proc.stdout.close()
+    if timed_out:
         raise CredentialCommandError(
-            f"credential_command exited with status {completed.returncode}"
+            f"credential_command timed out after {_CREDENTIAL_COMMAND_TIMEOUT_S:g}s"
         )
-    raw = completed.stdout
-    if len(raw) > _MAX_SECRET_STDOUT_BYTES:
+    if overflow.is_set():
         raise CredentialCommandError("credential_command output exceeded 64 KiB limit")
+    if proc.returncode != 0:
+        raise CredentialCommandError(
+            f"credential_command exited with status {proc.returncode}"
+        )
+    raw = bytes(stdout_data)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
