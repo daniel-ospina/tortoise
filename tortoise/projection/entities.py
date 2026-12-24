@@ -4599,6 +4599,9 @@ class _EntityHandlers:
 
         if not isinstance(ev, dict):
             return 0, "malformed"
+        # #12211: these values are interpolated into Cypher (label and
+        # relationship-type positions), so grade AND interpolate the base-str
+        # content — a str subclass __str__ never reaches the statement.
         rel = ev.get("edge_type", "aboutObject")
         # Type-check BEFORE the membership test: ``edge_type`` /
         # ``source_label`` / ``target_label`` come from a journal FILE and a
@@ -4606,15 +4609,18 @@ class _EntityHandlers:
         # -set lookup. ``rebuild_all``'s sweep has no try/except, so that
         # raise would abort the whole rebuild AFTER the wipe — a malformed
         # line must be a NO-OP, exactly as this fold's docstring promises.
-        if not isinstance(rel, str) or rel not in self._ENTITY_LINKED_RELS:
+        rel = str.__str__(rel) if isinstance(rel, str) else rel
+        if rel not in self._ENTITY_LINKED_RELS:
             return _malformed("unknown/non-string edge_type")
         src_label = ev.get("source_label")
-        if not isinstance(src_label, str) \
-                or src_label not in self._ENTITY_LINKED_LABELS:
+        src_label = (str.__str__(src_label)
+                     if isinstance(src_label, str) else src_label)
+        if src_label not in self._ENTITY_LINKED_LABELS:
             return _malformed("unknown/non-string source_label")
         tgt_label = ev.get("target_label", "Object")
-        if not isinstance(tgt_label, str) \
-                or tgt_label not in self._ENTITY_LINKED_LABELS:
+        tgt_label = (str.__str__(tgt_label)
+                     if isinstance(tgt_label, str) else tgt_label)
+        if tgt_label not in self._ENTITY_LINKED_LABELS:
             return _malformed("unknown/non-string target_label")
         sid = ev.get("source_id") or ev.get("id")
         tid = ev.get("target_id")
@@ -10176,9 +10182,11 @@ class _EntityHandlers:
         concept_id: str,
     ) -> int:
         """Create a ``(Entity)-[:HAS_KIND|HAS_GENRE]->(:Concept)`` link if Concept exists."""
+        from tortoise.projection import _canonical_entity_label
         from tortoise.security import validate_rel_type
 
-        if entity_label not in ("Object", "Subject", "Point", "Event", "Source"):
+        entity_label = _canonical_entity_label(entity_label)
+        if entity_label is None:
             return 0
         if rel_type not in ("HAS_KIND", "HAS_GENRE"):
             return 0
@@ -10301,7 +10309,10 @@ class _EntityHandlers:
         inferred: object = None,
     ) -> None:
         """Replace stale ``HAS_KIND``/``HAS_GENRE`` edges and merge current ones."""
-        if entity_label not in ("Object", "Subject", "Point", "Event", "Source"):
+        from tortoise.projection import _canonical_entity_label
+
+        entity_label = _canonical_entity_label(entity_label)
+        if entity_label is None:
             return
         # A cold node can be rematerialized with an unrecognized raw kind.
         # Its explicit assignment survives eviction even if inference misses.
@@ -10501,6 +10512,7 @@ class _EntityHandlers:
 
     def _fold_entity_kind_set(self, ev: dict) -> int:
         """Fold an ``EntityKindSet`` journal event onto the graph entity + Concept edge."""
+        from tortoise.projection import _canonical_entity_label
         from tortoise.skos_kind_resolver import resolve_kind_concept_id
 
         if not isinstance(ev, dict):
@@ -10516,10 +10528,11 @@ class _EntityHandlers:
             or ev.get("entityLabel")
             or ev.get("label")
         )
+        entity_label = _canonical_entity_label(entity_label)
         if (
             not isinstance(entity_id, str)
             or not entity_id.strip()
-            or entity_label not in ("Object", "Subject", "Point", "Event", "Source")
+            or entity_label is None
         ):
             return 0
         table = entity_label.lower()

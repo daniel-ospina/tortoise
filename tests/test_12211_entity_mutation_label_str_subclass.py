@@ -228,3 +228,66 @@ def test_journal_helpers_canonicalize_subclass_labels():
         {"type": _REC, "op": "delete", "label": lie, "id": "p1"},
     ])
     assert delete_only[("Point", "p1")][1] == []
+
+
+class _SpyGraph:
+    """Record every statement while delegating to the real embedded graph."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+        self.queries: list[str] = []
+
+    def query(self, cypher, params=None, **kwargs):
+        self.queries.append(cypher)
+        return self._inner.query(cypher, params=params, **kwargs)
+
+    def ro_query(self, cypher, params=None, **kwargs):
+        self.queries.append(cypher)
+        return self._inner.ro_query(cypher, params=params, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def test_projection_fold_sites_canonicalize_subclass_labels(sdk):
+    """#12211 residual: the SKOS kind folds and the EntityLinked fold must
+    interpolate the allowlisted label, never a subclass ``__str__``."""
+    proj = sdk._get_proj()
+    oid = sdk.create_entity("object", "SpyObj")["node"]["id"]
+    pid = sdk.create_entity("point", "SpyPt")["node"]["id"]
+    proj._exec_skos_cypher(
+        proj.g, "MERGE (c:Concept {id:$cid})", {"cid": "core:spy-kind"})
+
+    spy = _SpyGraph(proj.g)
+    proj.g = spy
+    try:
+        assert proj._link_entity_kind_concept(
+            _LieLabel("Point"), "id", pid, "HAS_KIND", "core:spy-kind") == 1
+        proj._sync_entity_kind_concept_edges(
+            _LieLabel("Point"), "id", pid, kind_concept_id="core:spy-kind")
+        matched = proj._fold_entity_kind_set({
+            "type": "EntityKindSet", "entity_label": _LieLabel("Point"),
+            "entity_id": pid, "kindConceptId": "core:spy-kind",
+        })
+        assert matched == 1
+        edge_matched, reason = proj._fold_entity_linked_reason({
+            "type": "EntityLinked", "source_label": _LieLabel("Point"),
+            "source_id": pid, "target_label": _LieLabel("Object"),
+            "target_id": oid, "edge_type": _LieLabel("aboutObject"),
+        })
+        assert (edge_matched, reason) == (1, "ok")
+    finally:
+        proj.g = spy._inner
+
+    assert spy.queries, "fixture captured no Cypher statements"
+    assert not any("harmless" in q for q in spy.queries), spy.queries
+    assert _rows(
+        proj,
+        "MATCH (p:Point {id:$id})-[:HAS_KIND]->(:Concept {id:'core:spy-kind'}) "
+        "RETURN p.kindConceptId", id=pid,
+    )[0][0] == "core:spy-kind"
+    assert _rows(
+        proj,
+        "MATCH (:Point {id:$sid})-[:aboutObject]->(:Object {id:$tid}) "
+        "RETURN count(*)", sid=pid, tid=oid,
+    )[0][0] == 1
