@@ -1652,6 +1652,14 @@ _COOCCUR_MENTION_WORDS: frozenset[str] = frozenset({
     "refer", "refers", "referred", "co-mention", "comention",
 })
 
+#: Coordination / listing glue between two peer names with no containment verb
+#: ("Basic and SSO.", "Basic and SSO appear in the notes.", "Both Basic and
+#: SSO were listed.").
+_COOCCUR_PEER_GLUE: frozenset[str] = frozenset({
+    "and", "or", "vs", "versus", "plus", "with", "alongside", "beside",
+    "the", "a", "an", "both",
+})
+
 def _has_contest_word(tokens: Sequence[str]) -> bool:
     """True when ``tokens`` carries a negation/exclusion/optionality cue.
 
@@ -1831,24 +1839,27 @@ def _item_blocks_cooccurrence_containment(
     container_name: object,
     *,
     co_tagged: bool = False,
+    part_tagged: bool = False,
 ) -> bool:
     """True when an item touching the candidate pair is contested for fast-path binding.
 
     Deterministic co-occurrence binding (`band` / `band_reuse`) is an
-    uncontested fast-path. Whenever an item touching the candidate pair asks a
+    uncontested fast-path. Whenever an item touching either endpoint asks a
     question, carries retraction/correction vocabulary, carries a negation/
-    exclusion/optionality word in a clause touching either endpoint, or uses
-    an unconfirmed containment cue, this gate returns True so the pair routes
-    to the passage-grounded closed choice (`_ask`) — or holds fail-closed when
-    no rung is armed — instead of parsing English clause or anaphor scope in
+    exclusion/optionality word in a clause touching either endpoint, states a
+    bare peer co-mention without confirmation, or uses an unconfirmed
+    containment cue, this gate returns True so the pair routes to the
+    passage-grounded closed choice (`_ask`) — or holds fail-closed when no
+    rung is armed — instead of parsing English clause or anaphor scope in
     Python (#14910).
     """
     part_tokens = _content_set(part_name)
     container_tokens = _content_set(container_name)
     # Non-ASCII or 1-char names have no token view, so no positive containment
-    # can be confirmed for them: fail closed to the grounded choice.
+    # can be confirmed for them: fail closed to the grounded choice without
+    # dragging unrelated container-only items into chooser passages.
     if not part_tokens or not container_tokens:
-        return True
+        return co_tagged or _contains_anchor(item_text, part_name)
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
     sentences = [
         (chunk, delim, toks, _token_set_with_possessives(toks))
@@ -1858,14 +1869,19 @@ def _item_blocks_cooccurrence_containment(
     if not sentences:
         return False
     item_tset = set().union(*(tset for _, _, _, tset in sentences))
-    mentions_both = part_tokens <= item_tset and container_tokens <= item_tset
-    if not mentions_both and not co_tagged:
+    mentions_part = part_tokens <= item_tset
+    mentions_both = mentions_part and container_tokens <= item_tset
+    if not (mentions_both or co_tagged or part_tagged):
         return False
     if any(t in _COOCCUR_RETRACTION_WORDS
            for _, _, toks, _ in sentences for t in toks):
         return True
-    for chunk, delim, _sent_tokens, sent_tset in sentences:
-        if not (part_tokens <= sent_tset):
+    if not (mentions_both or co_tagged or mentions_part):
+        return False
+    for chunk, delim, sent_tokens, sent_tset in sentences:
+        sent_has_part = part_tokens <= sent_tset
+        sent_has_container = container_tokens <= sent_tset
+        if not (sent_has_part or sent_has_container):
             continue
         if "?" in delim:
             return True
@@ -1874,10 +1890,22 @@ def _item_blocks_cooccurrence_containment(
                 {"points": [{"content": chunk + delim}]},
                 {"items": [0]}, part_name, container_name)
             is not None
-        )
-        if (not sent_confirmed and container_tokens <= sent_tset
-                and any(t in _COOCCUR_MENTION_WORDS for t in _sent_tokens)):
+        ) if sent_has_part else False
+        if (not sent_confirmed and sent_has_part and sent_has_container
+                and any(t in _COOCCUR_MENTION_WORDS for t in sent_tokens)):
             return True
+        if not sent_confirmed and sent_has_part and sent_has_container:
+            c_at = _anchors_at(sent_tokens, container_tokens)
+            p_at = _anchors_at(sent_tokens, part_tokens)
+            if c_at and p_at:
+                lo, hi = min(
+                    ((min(ci, pi), max(ci, pi))
+                     for ci in c_at for pi in p_at),
+                    key=lambda pair: pair[1] - pair[0],
+                )
+                between = sent_tokens[lo + 1:hi]
+                if between and all(t in _COOCCUR_PEER_GLUE for t in between):
+                    return True
         for clause in _split_clauses(chunk, part_tokens | container_tokens):
             ctoks = _raw_token_seq(clause)
             if not ctoks:
@@ -1893,7 +1921,7 @@ def _item_blocks_cooccurrence_containment(
                         {"points": [{"content": clause + delim}]},
                         {"items": [0]}, part_name, container_name)
                     is not None
-                )
+                ) if (has_part and has_container) else False
                 if not clause_confirmed:
                     return True
                 c_at = _anchors_at(ctoks, container_tokens)
@@ -1907,7 +1935,7 @@ def _item_blocks_cooccurrence_containment(
                         continue
                     if tok != "not" or idx != hi + 1:
                         return True
-            if not sent_confirmed and (
+            if not sent_confirmed and sent_has_part and (
                 any(
                     t in strong_cues
                     and (t != "part" or (i + 1 < len(ctoks) and ctoks[i + 1] == "of"))
@@ -2644,29 +2672,35 @@ def _dispatch_part_of(
         top = candidates[0]
         top_same_kind = _kind_matches(top.get("container_kind"), top.get("part_kind"))
 
-        def _blocked_for(
+        def _blocking_items_for(
             cand: Mapping,
             _shared: set[int] = shared_items,
             _part_name: object = part.get("name"),
-        ) -> bool:
+        ) -> set[int]:
             ent = by_name.get(_fold(cand.get("name")))
             if ent is None:
-                return False
+                return set()
             # Check ALL batch items mentioning either endpoint so an exclusion
             # or co-tagged retraction quote in a separate item blocks fast-path
-            # binding (#14910).
+            # binding AND carries into the chooser passage (#14910).
             ent_items = set(ent.get("items") or ())
             to_check = _shared | ent_items
             both = _shared & ent_items
-            return any(
-                _item_blocks_cooccurrence_containment(
-                    item_texts[idx].get(field), _part_name, cand.get("name"),
-                    co_tagged=(idx in both))
+            return {
+                idx
                 for idx in to_check
                 if idx in item_texts
-                for field in ("content", "quote")
-                if item_texts[idx].get(field)
-            )
+                and any(
+                    _item_blocks_cooccurrence_containment(
+                        item_texts[idx].get(field), _part_name, cand.get("name"),
+                        co_tagged=(idx in both), part_tagged=(idx in _shared))
+                    for field in ("content", "quote")
+                    if item_texts[idx].get(field)
+                )
+            }
+
+        def _blocked_for(cand: Mapping) -> bool:
+            return bool(_blocking_items_for(cand))
 
         fwd_cues: dict[str, str | None] = {}
         rev_cues: dict[str, str | None] = {}
@@ -2848,9 +2882,22 @@ def _dispatch_part_of(
                         evidence="conflicting choice label: a candidate name matches `none`",
                         candidates=choice_candidates[:MAX_CHOICE_CANDIDATES]))
                     continue
+                evidence_items = set(shared_items)
+                for cand in choice_candidates[:MAX_CHOICE_CANDIDATES]:
+                    evidence_items |= _blocking_items_for(cand)
+                choice_anchors = [str(part.get("name") or "")] + [
+                    str(item_texts[idx].get("quote") or "")
+                    for idx in sorted(evidence_items)
+                    if idx in item_texts and item_texts[idx].get("quote")
+                ]
+                choice_required_quotes = [
+                    str(item_texts[idx].get("quote") or "")
+                    for idx in sorted(evidence_items)
+                    if idx in item_texts and str(item_texts[idx].get("quote") or "").strip()
+                ]
                 passage = _choice_passage(
-                    embed_list, shared_items, source_turns,
-                    anchors=part_anchors, required_quotes=part_required_quotes)
+                    embed_list, evidence_items, source_turns,
+                    anchors=choice_anchors, required_quotes=choice_required_quotes)
                 if passage is None:
                     stats["held"] += 1
                     out.append(Connection(

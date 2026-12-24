@@ -2689,6 +2689,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         )
         assert not calls, calls
         assert _edges(out) == {("training", "report")}, out["decisions"]
+        assert any(
+            d["family"] == "part_of"
+            and d["src"] == "training"
+            and d["band"] == "held"
+            and "contradict stated containment direction" in d["evidence"]
+            for d in out["decisions"]
+        ), out["decisions"]
 
     def test_declared_choice_includes_and_requires_unanchored_quoted_correction(self) -> None:
         declared = {
@@ -2888,6 +2895,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic lacks SSO.",
         "Basic does not support SSO.",
         "Basic and SSO were both mentioned.",
+        "Basic and SSO.",
+        "Basic and SSO appear in the notes.",
+        "Both Basic and SSO were listed.",
+        "Basic was mentioned in the same note as SSO.",
     ])
     def test_negative_formulations_without_containment_verb_block_auto_bind(
         self, text: str,
@@ -2975,11 +2986,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO. It runs locally. Correction: it ships without SSO.",
         "Basic includes SSO. It runs locally. It ships without SSO.",
         "Basic includes SSO. Enterprise is a product. It ships without SSO.",
+        "Basic includes SSO. Basic no longer includes it.",
         "Basic includes SSO, and SSO is never available offline.",
         "Basic includes SSO, and SSO never stores passwords.",
         "Basic includes SSO, but does not include it.",
         "Without Basic, SSO runs locally.",
         "Basic includes SSO. Correction: that was withdrawn.",
+        "Basic ships SSO?",
     ])
     def test_contested_passages_hold_without_rung_and_route_verbatim_to_chooser(
         self, text: str,
@@ -3073,6 +3086,103 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out_present) == set() and len(calls) == 1
         assert _json.dumps(intro, ensure_ascii=False) in calls[0]
         assert _json.dumps(correction, ensure_ascii=False) in calls[0]
+
+    @pytest.mark.parametrize("later", [
+        "SSO is excluded.",
+        "SSO is optional.",
+    ])
+    def test_part_only_separate_exclusion_or_optional_item_blocks_fast_path(
+        self, later: str,
+    ) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": later, "about_entities": ["SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set()
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(
+            batch, source_turns=[intro, later], escalate=choose,
+        )
+        assert _edges(out) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(later, ensure_ascii=False) in calls[0]
+
+    def test_container_only_blocking_quote_reaches_chooser_and_is_required(
+        self,
+    ) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        correction = "Correction: Basic excludes it."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "Basic excludes SSO.", "quote": correction,
+                 "about_entities": ["Basic"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set()
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if correction in prompt else "Basic"
+
+        # Omitted correction quote -> holds with 0 model calls.
+        out_missing = dispatch_connections(
+            batch, source_turns=[intro], escalate=choose,
+        )
+        assert _edges(out_missing) == set() and not calls
+
+        # Present correction quote -> reaches chooser and suppresses false edge.
+        out_present = dispatch_connections(
+            batch, source_turns=[intro, correction], escalate=choose,
+        )
+        assert _edges(out_present) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(correction, ensure_ascii=False) in calls[0]
+
+    def test_declared_singleton_reserved_none_predicate_holds(self) -> None:
+        declared = {
+            "none": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": "SSO targets Banks.", "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch, declared=declared)
+        assert _edges(out) == set(), out["decisions"]
+        decl_decs = [d for d in out["decisions"] if d["family"] == "declared"]
+        assert len(decl_decs) == 1 and decl_decs[0]["band"] == "held", decl_decs
+        assert "conflicting choice label" in decl_decs[0]["evidence"], decl_decs
 
     def test_band_reuse_blocked_by_ship_without_formulation(self) -> None:
         batch = {
