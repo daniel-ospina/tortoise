@@ -2276,6 +2276,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO only if purchased separately.",
         "Basic has no SSO.",
         "Basic includes a discussion about SSO.",
+        "Basic usually includes SSO.",
+        "Basic includes SSO, maybe.",
+        "Basic includes SSO. It is excluded.",
+        "Basic includes SSO. Not available separately.",
+        "Basic includes SSO. Usually.",
     ])
     def test_cross_kind_cooccurrence_blocks_fabricating_has_part(
         self, text: str,
@@ -3452,6 +3457,50 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         decl_decs = [d for d in out["decisions"] if d["family"] == "declared"]
         assert len(decl_decs) == 1 and decl_decs[0]["band"] == "held", decl_decs
         assert "conflicting choice label" in decl_decs[0]["evidence"], decl_decs
+
+    def test_declared_singleton_requires_a_stated_relation(self) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        for text in (
+            "SSO and Banks were both mentioned.",
+            "SSO is unrelated to Banks.",
+            "Does SSO target Banks?",
+        ):
+            batch = {
+                "entities": [
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                    {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                ],
+                "points": [{"content": text, "about_entities": ["SSO", "Banks"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            out = dispatch_connections(
+                batch, declared=declared, source_turns=[text])
+            assert _edges(out) == set(), (text, out["decisions"])
+            decl = next(d for d in out["decisions"] if d["family"] == "declared")
+            assert decl["band"] == "held", (text, decl)
+
+    def test_part_of_band_holds_when_required_quote_is_absent_from_source(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{
+                "content": "Basic includes SSO.",
+                "quote": "FABRICATED QUOTE NOT IN SOURCE",
+                "about_entities": ["Basic", "SSO"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch, source_turns=["Totally unrelated source text."])
+        assert _edges(out) == set(), out["decisions"]
+        assert any(
+            d["family"] == "part_of" and d["band"] == "held"
+            for d in out["decisions"]
+        ), out["decisions"]
 
     def test_band_reuse_blocked_by_ship_without_formulation(self) -> None:
         batch = {

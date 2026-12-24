@@ -1660,6 +1660,15 @@ _COOCCUR_WEAK_CONTEST_WORDS: frozenset[str] = frozenset({
     "incompatible", "unconnected",
 })
 
+#: Frequency/uncertainty hedges: a hedged follow-up ("Basic includes SSO.
+#: Usually." / "Maybe.") asserts no containment fact (#14910).
+_COOCCUR_HEDGE_WORDS: frozenset[str] = frozenset({
+    "usually", "often", "typically", "generally", "commonly", "largely",
+    "mostly", "sometimes", "occasionally", "frequently", "normally",
+    "ordinarily", "maybe", "perhaps", "probably", "possibly", "likely",
+    "might", "may", "could", "would",
+})
+
 _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
     "correction", "retracted", "withdrawn", "incorrect",
 })
@@ -1903,6 +1912,7 @@ def _item_blocks_cooccurrence_containment(
             )
         return False
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+    prev_sent_endpoint = False
     sentences = [
         (chunk, delim, toks, _token_set_with_possessives(toks))
         for chunk, delim in _split_sentences(item_text)
@@ -1930,12 +1940,20 @@ def _item_blocks_cooccurrence_containment(
     for chunk, delim, sent_tokens, sent_tset in sentences:
         sent_has_part = part_tokens <= sent_tset
         sent_has_container = container_tokens <= sent_tset
+        had_endpoint_before = prev_sent_endpoint
+        prev_sent_endpoint = prev_sent_endpoint or sent_has_part or sent_has_container
         if not (sent_has_part or sent_has_container):
             if (any(t in CONTAINMENT_ANAPHORA for t in sent_tokens)
                     and any(
                         t in _COOCCUR_CONTEST_WORDS
                         or t in _COOCCUR_WEAK_CONTEST_WORDS
                         for t in sent_tokens)):
+                return True
+            if had_endpoint_before and any(
+                    t in _COOCCUR_CONTEST_WORDS
+                    or t in _COOCCUR_WEAK_CONTEST_WORDS
+                    or t in _COOCCUR_HEDGE_WORDS
+                    for t in sent_tokens):
                 return True
             continue
         if "?" in delim:
@@ -3152,6 +3170,20 @@ def _dispatch_part_of(
                     stats["held"] += 1
                     continue
                 chosen, band = [picked], "choice"
+        if (source_turns is not None and band in ("band", "band_reuse")
+                and chosen and _build_part_passage(chosen) is None):
+            # A band-bound edge must still rest on a verbatim source passage
+            # when the live capture supplies one: a fabricated quote or a
+            # missing source match holds instead of binding (#14910).
+            stats["held"] += 1
+            out.append(Connection(
+                family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                predicate="", band="held", rung="held",
+                evidence=(
+                    "no complete source passage fits within the choice "
+                    "budget — nothing is bound"),
+                candidates=candidates[:MAX_CHOICE_CANDIDATES]))
+            continue
         for cand in chosen:
             container = str(cand["name"])
             part_name = str(part["name"])
@@ -3356,6 +3388,11 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     # Modal / reportative hedges: a hedged clause asserts no containment fact.
     "can", "likely", "unlikely", "probably", "possibly", "perhaps", "should",
     "shall", "ought", "must", "seem", "seems", "seemed", "appear", "appears",
+    # Frequency/uncertainty hedges: "Harbor usually includes Quickstart" — a
+    # hedged clause asserts no containment fact.
+    "usually", "often", "typically", "generally", "commonly", "largely",
+    "mostly", "sometimes", "occasionally", "frequently", "normally",
+    "ordinarily", "maybe",
     "appeared", "reportedly", "allegedly", "alleged", "said", "claim",
     "claims", "claimed", "claiming", "rarely", "seldom", "hardly",
     "barely", "nowhere", "supposedly", "expected", "believed", "thought",
@@ -3391,6 +3428,7 @@ _CONTAINMENT_POST_CONDITIONAL: frozenset[str] = frozenset({
     "when", "whenever", "until", "provided", "assuming", "wherever",
     "reportedly", "allegedly", "supposedly", "apparently", "seemingly",
     "ostensibly", "perhaps", "probably", "possibly", "likely", "unlikely",
+    "maybe", "usually", "often", "typically", "generally", "commonly",
 })
 
 
@@ -3704,23 +3742,69 @@ def _dispatch_declared(
                 evidence="conflicting choice label: an offered predicate matches `none`",
                 extra={"declared": offered}))
             continue
-        if len(offered) == 1 and not from_store:
+        focus_items = (
+            set(a.get("items") or ())
+            if from_store
+            else (set(a.get("items") or ()) | set(b.get("items") or ()))
+        )
+        focus_quotes = [
+            str(item_texts[idx].get("quote") or "")
+            for idx in sorted(focus_items)
+            if idx in item_texts and str(item_texts[idx].get("quote") or "").strip()
+        ]
+        declared_single_ok = len(offered) == 1 and not from_store
+        if declared_single_ok:
+            # The singleton band binds only when the item AFFIRMATIVELY states
+            # the declared relation (naming the predicate) and is not a
+            # question/denial/hedge; a co-mention or "unrelated" is not a
+            # statement (#14910).
+            pred_norm = re.sub(
+                r"[\s_-]+", "", _normalize_width_and_fold(offered[0]))
+            pred_words = re.sub(
+                r"[\s_-]+", " ",
+                re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", str(offered[0] or "")),
+            ).casefold()
+            for idx in sorted(focus_items):
+                item = item_texts.get(idx) or {}
+                for field_name in ("content", "quote"):
+                    text = str(item.get(field_name) or "")
+                    if not text.strip():
+                        continue
+                    for chunk, delimiter in _split_sentences(text):
+                        toks = _raw_token_seq(chunk)
+                        if not toks:
+                            continue
+                        chunk_norm = _normalize_width_and_fold(chunk)
+                        stated = (
+                            pred_norm in re.sub(r"[\s_-]+", "", chunk_norm)
+                            or pred_words in re.sub(r"\s+", " ", chunk_norm)
+                        )
+                        if (
+                            "?" in delimiter
+                            or not stated
+                            or _has_contest_word(toks)
+                            or any(
+                                t in _COOCCUR_WEAK_CONTEST_WORDS
+                                or t in _CONTAINMENT_BLOCK_BEFORE
+                                for t in toks
+                            )
+                        ):
+                            declared_single_ok = False
+            if declared_single_ok and source_turns is not None:
+                passage = _choice_passage(
+                    embed_list, focus_items, source_turns,
+                    anchors=[str(a.get("name") or ""), str(b.get("name") or ""),
+                             *focus_quotes],
+                    required_quotes=focus_quotes)
+                if passage is None:
+                    declared_single_ok = False
+        if declared_single_ok:
             predicate, band, rung, choice = offered[0], "band", "band", {}
         else:
             # ⛔ `#15701`: a stored partner's edge is a MODEL's call or nothing. The
             # band arm exists for pairs the document stated TOGETHER (both endpoints
             # in this batch); it must not reach a pair whose other end is a graph
             # node the document merely mentioned.
-            focus_items = (
-                set(a.get("items") or ())
-                if from_store
-                else (set(a.get("items") or ()) | set(b.get("items") or ()))
-            )
-            focus_quotes = [
-                str(item_texts[idx].get("quote") or "")
-                for idx in sorted(focus_items)
-                if idx in item_texts and str(item_texts[idx].get("quote") or "").strip()
-            ]
             passage = _choice_passage(
                 embed_list, focus_items, source_turns,
                 anchors=[str(a.get("name") or ""), str(b.get("name") or ""), *focus_quotes],

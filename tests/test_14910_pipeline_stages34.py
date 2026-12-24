@@ -198,6 +198,41 @@ def test_the_parent_edge_is_written_when_the_story_states_it(sdk, monkeypatch):
     assert part_of and part_of[0]["band"] == "band"
 
 
+def test_live_capture_threads_source_turns_to_connection_dispatch(sdk, monkeypatch):
+    """The live extractor must hand `dispatch_connections` the verbatim source
+    turns from `edus`; without that kwarg the passage grounding is disabled."""
+    import tortoise.connection_dispatch as connection_dispatch
+
+    seen: dict = {}
+    real = connection_dispatch.dispatch_connections
+
+    def spy(embed_list, **kwargs):
+        seen["source_turns"] = kwargs.get("source_turns")
+        return real(embed_list, **kwargs)
+
+    monkeypatch.setattr(connection_dispatch, "dispatch_connections", spy)
+    embed = {
+        "entities": [
+            {"name": "Tortoise", "kind": "product-strategy:product"},
+            {"name": "memory re-injection",
+             "kind": "product-strategy:feature"},
+        ],
+        "events": [],
+        "points": [{"content": "Tortoise ships a capability called memory "
+                               "re-injection.",
+                    "pointKind": "statement",
+                    "about_entities": ["Tortoise", "memory re-injection"],
+                    "quote": "Tortoise ships memory re-injection."}],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [],
+    }
+    res = _capture_with(sdk, monkeypatch, embed)
+    assert res.get("errors") == [], res.get("errors")
+    turns = seen.get("source_turns")
+    assert turns, "dispatch_connections received no source_turns"
+    assert any("Tortoise ships memory re-injection." in t for t in turns), turns
+
+
 def test_a_build_log_mention_does_not_become_a_node(sdk, monkeypatch):
     """⛔ Stage 4 end to end: a mention typed into no declared kind stays
     EVIDENCE. The real entity beside it still lands, so the capture is not
