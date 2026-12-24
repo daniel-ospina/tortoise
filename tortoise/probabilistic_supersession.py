@@ -852,10 +852,11 @@ def evaluate_and_record_supersession(
     if new_gid is not None:
         proj.g.query(
             "MATCH (nw) WHERE ID(nw) = $new_gid "
+            "WITH nw, nw.supersessionCandidateId IS NOT NULL AS keeps_own "
             "SET nw.supersessionTargetId = $old_id, "
-            "    nw.supersessionBand = $band, "
-            "    nw.supersessionChallengeId = $tid, "
-            "    nw.supersessionSources = $sources, "
+            "    nw.supersessionBand = CASE WHEN keeps_own THEN nw.supersessionBand ELSE $band END, "
+            "    nw.supersessionChallengeId = CASE WHEN keeps_own THEN nw.supersessionChallengeId ELSE $tid END, "
+            "    nw.supersessionSources = CASE WHEN keeps_own THEN nw.supersessionSources ELSE $sources END, "
             "    nw.supersessionUpdatedAt = $now",
             params={
                 "new_gid": new_gid,
@@ -980,9 +981,10 @@ def stamp_settled_supersession(
     if resolved_new_gid is not None:
         proj.g.query(
             "MATCH (nw) WHERE ID(nw) = $new_gid "
+            "WITH nw, nw.supersessionCandidateId IS NOT NULL AS keeps_own "
             "SET nw.supersessionTargetId = $old_id, "
-            "    nw.supersessionBand = $band, "
-            "    nw.supersessionChallengeId = $tid, "
+            "    nw.supersessionBand = CASE WHEN keeps_own THEN nw.supersessionBand ELSE $band END, "
+            "    nw.supersessionChallengeId = CASE WHEN keeps_own THEN nw.supersessionChallengeId ELSE $tid END, "
             "    nw.supersessionLockedIn = $locked_in, "
             "    nw.supersessionUpdatedAt = $now",
             params={

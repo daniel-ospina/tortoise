@@ -724,6 +724,12 @@ def test_post_restore_supersession_rejects_overlapping_challenges_on_successor(
             json={"new_id": b_id},
         )
         assert r_app.status_code == 200, r_app.text
+        # B's own pending B->C challenge survives the inbound A->B stamp.
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$nid}) "
+            "RETURN b.supersessionBand, b.supersessionCandidateId, b.supersessionTargetId",
+            params={"nid": b_id},
+        ).result_set == [[orig_band, c_id, a_id]]
 
         # Restoring B while live must fail with 409 and leave C untouched.
         r_live = client.post(
@@ -891,8 +897,8 @@ def test_post_reject_preserves_existing_approved_lock_on_predecessor(
 def test_post_reject_refuses_overlapping_pending_challenge_mismatch(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """When pending B->C is overwritten by pending A->B metadata on B, rejecting B->C
-    must return HTTP 409 without erasing A->B challenge metadata on B."""
+    """A pending A->B marker on B must not overwrite B's own pending B->C challenge:
+    rejecting B->C succeeds and keeps the inbound A->B successor marker on B."""
     sdk = TortoiseSDK(db_path=str(tmp_path / "ov_pend.db"), namespace="ov_pend")
     orig_close = sdk.close
     try:
@@ -911,19 +917,26 @@ def test_post_reject_refuses_overlapping_pending_challenge_mismatch(
             extra_sources=[{"id": "ovp-bc", "sourceKind": "agentSession"}],
         )
         assert s1 is False
-        s2, chal_ab = evaluate_and_record_supersession(
+        s2, _ = evaluate_and_record_supersession(
             sdk, a_id, b_id, label="Object",
             extra_sources=[{"id": "ovp-ab", "sourceKind": "agentSession"}],
         )
         assert s2 is False
 
         tid_bc = make_transition_id(b_id, c_id)
-        r_rej = client.post(f"/v1/sense-making/supersessions/{tid_bc}/reject", json={})
-        assert r_rej.status_code == 409, r_rej.text
         assert graph.ro_query(
-            "MATCH (b:Object {id:$nid}) RETURN b.supersessionChallengeId, b.supersessionCandidateId",
+            "MATCH (b:Object {id:$nid}) "
+            "RETURN b.supersessionBand, b.supersessionCandidateId, "
+            "       b.supersessionChallengeId, b.supersessionTargetId",
             params={"nid": b_id},
-        ).result_set == [[chal_ab["transition_id"], c_id]]
+        ).result_set == [["unverified_challenge", c_id, tid_bc, a_id]]
+        r_rej = client.post(f"/v1/sense-making/supersessions/{tid_bc}/reject", json={})
+        assert r_rej.status_code == 200, r_rej.text
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$nid}) "
+            "RETURN b.supersessionBand, b.supersessionCandidateId, b.supersessionTargetId",
+            params={"nid": b_id},
+        ).result_set == [[None, None, a_id]]
     finally:
         orig_close()
 
