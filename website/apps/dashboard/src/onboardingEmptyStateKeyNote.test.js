@@ -63,7 +63,7 @@ const SELF_REQUIREMENT = 'If your setup needs an API key, ask an owner or admin 
 // #9660 owner ruling: ChatGPT joined the chooser, so the key-less sentence
 // is derived over THREE connector leaves now. The literal is the sentence the
 // user reads, kept here as the pin (the code derives it from HARNESS_OAUTH).
-const KEYLESS = 'Claude Desktop, Claude Web and ChatGPT connect without a key.'
+const KEYLESS = 'Claude Desktop, Claude Web, ChatGPT and Grok Bot connect without a key.'
 const BUILD_SENTENCE =
   "You'll need an API key to call the Tortoise SDK: ask an owner or admin to share one."
 
@@ -125,11 +125,14 @@ test('#3729: the chooser leaf set and the key-less filter are derived from the v
     // #15607: Antigravity is a chooser leaf too (single-surface family), and it
     // is NOT key-less — the connect step mints a key for it, so it never appears
     // in the key-less connector list below.
-    ['claude', 'claude-desktop', 'claude-web', 'codex', 'codexDesktop', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt'])
-  assert.deepEqual(keylessChooserConnectorNames(), ['Claude Desktop', 'Claude Web', 'ChatGPT'])
+    ['claude', 'claude-desktop', 'claude-web', 'codex', 'codexDesktop', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt', 'grokbot'])
+  assert.deepEqual(keylessChooserConnectorNames(), ['Claude Desktop', 'Claude Web', 'ChatGPT', 'Grok Bot'])
   assert.equal(HARNESS_NAMES.chatgpt, 'ChatGPT')
+  assert.equal(HARNESS_NAMES.grokbot, 'Grok Bot')
   assert.ok(HARNESS_OAUTH.includes('chatgpt'), 'chatgpt is key-less in the vocabulary')
+  assert.ok(HARNESS_OAUTH.includes('grokbot'), 'grokbot is key-less in the vocabulary')
   assert.ok(chooserLeafIds().includes('chatgpt'), 'chatgpt is a chooser leaf (#9660 ruling)')
+  assert.ok(chooserLeafIds().includes('grokbot'), 'grokbot is a chooser leaf')
 })
 
 test('#3729: the derivation logic is correct on INJECTED input (not just the live vocabulary)', () => {

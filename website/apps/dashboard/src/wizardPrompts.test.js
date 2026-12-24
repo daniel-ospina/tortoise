@@ -88,7 +88,7 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardPrompts.snapshot.json
 // forced to grow with a new self-install leaf, which is the #4885 gap itself.
 // Deriving keeps a DELETED prompt loud: its harness stays in the declaration, so
 // `REQUIRED_SURFACES` below still reds.
-const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt']
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt', 'grokbot']
 const KEY = 'tk_snapshot'
 const ONBOARDING_URL = 'https://app.premiselabs.co/skills/tortoise-onboarding/SKILL.md'
 
@@ -102,6 +102,7 @@ const REQUIRED_SURFACES = [
   'antigravity/1', 'antigravity/2',
   'claude-desktop/2', 'claude-web/2',
   'chatgpt/1', 'chatgpt/2',
+  'grokbot/1', 'grokbot/2',
 ]
 
 // ── 1. The rendered snapshot ───────────────────────────────────────────────
@@ -147,7 +148,7 @@ test('#4880: the rendered wizard copy matches the committed snapshot', () => {
     { oauth: OAUTH_FIRST_NOTES, local: LOCAL_CAPTURE_NOTES },
     'the OAuth-first notes drifted from the snapshot')
   assert.deepEqual(snapshot.oauthOrganizationCheck,
-    Object.fromEntries([...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt'].map((leaf) => [
+    Object.fromEntries([...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt', 'grokbot'].map((leaf) => [
       leaf, wizardPromptText(leaf, 2, KEY, 'included', ORG),
     ])), 'the signed-in Organization check drifted from the snapshot')
   assert.equal(snapshot.onboardingInstructions, ONBOARDING_INSTRUCTIONS,

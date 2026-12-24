@@ -92,7 +92,7 @@ export const OAUTH_FIRST_NOTES = Object.freeze({
   claude:
     'The Tortoise plugin connects over OAuth, so no API key is needed for MCP tools or skills. When Claude Code prompts you to authenticate (or when you run /mcp), sign in to Tortoise, pick your Organization, and click Authorize.',
   cursor:
-    'This connection signs in with OAuth, so no API key is created or stored. After restarting Cursor, open Cursor Settings → Tools & MCP, click Connect or Needs login on Tortoise, sign in to Tortoise, pick your Organization, and click Authorize.',
+    'This connection signs in with OAuth, so no API key is created or stored. In Grok Build (Cursor) desktop, restart and open Settings → Tools & MCP, then click Connect or Needs login on Tortoise to sign in, pick your Organization, and click Authorize. In the Grok Build CLI, install the plugin or complete OAuth sign-in when prompted.',
   hermes:
     'This connection signs in with OAuth, so no API key is created or stored. When Hermes connects to the tortoise MCP server, complete the Tortoise sign-in, pick your Organization, and click Authorize.',
 })
@@ -109,7 +109,7 @@ export const LOCAL_CAPTURE_NOTES = Object.freeze({
   claude:
     'Off by default. The plugin already includes the hooks, but capture stays off until you install the Tortoise CLI, add a Tortoise API key, and set TORTOISE_CAPTURE=1 on this machine (macOS/Linux). Hiding these instructions leaves existing capture settings unchanged. The hosted connection uses OAuth.',
   cursor:
-    'Off by default. Show instructions to install the Tortoise CLI and local IDE session capture hooks on this machine (macOS/Linux; Cursor cloud chats are not captured). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.',
+    'Off by default. Show instructions to install the Tortoise CLI and local IDE session capture hooks for Grok Build (Cursor) on this machine (macOS/Linux; cloud chats are not captured). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.',
   hermes:
     'Off by default. Show instructions to install the Tortoise CLI and Hermes capture plugin on this machine (macOS/Linux). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.',
 })
@@ -153,7 +153,7 @@ export function localCaptureSetupText(leaf, key, mode) {
   }
 
   if (leaf === 'cursor') {
-    return `Add the local Tortoise CLI and IDE session capture hooks for Cursor on this machine (macOS/Linux; Cursor cloud chats are not captured). First verify the hosted OAuth connection in ~/.cursor/mcp.json works and has no static Authorization header. If not, stop and finish hosted setup first.\nConfirm TORTOISE_API_URL is unset or exactly ${ORIGIN}. Privately check any existing ~/.tortoise/credentials.json and TORTOISE_API_KEY without displaying secrets. On any mismatch or uncertainty, stop and ask me before making changes.\nInstall the CLI: uv tool install tortoise-graph\n${credential}\nInstall the Cursor capture hook: tortoise install cursor (this writes ~/.cursor/hooks.json; leave the OAuth MCP entry unchanged).\nTurn filing on for this machine: set TORTOISE_CAPTURE=1 in the environment that launches Cursor. A credential alone never enables capture.\nRestart Cursor.\n${DOCS_LINE}`
+    return `Add the local Tortoise CLI and IDE session capture hooks for Grok Build (Cursor) on this machine (macOS/Linux; cloud chats are not captured). First verify the hosted OAuth connection in ~/.cursor/mcp.json works and has no static Authorization header. If not, stop and finish hosted setup first.\nConfirm TORTOISE_API_URL is unset or exactly ${ORIGIN}. Privately check any existing ~/.tortoise/credentials.json and TORTOISE_API_KEY without displaying secrets. On any mismatch or uncertainty, stop and ask me before making changes.\nInstall the CLI: uv tool install tortoise-graph\n${credential}\nInstall the Grok Build (Cursor) capture hook: tortoise install cursor (this writes ~/.cursor/hooks.json; leave the OAuth MCP entry unchanged).\nTurn filing on for this machine: set TORTOISE_CAPTURE=1 in the environment that launches Grok Build (Cursor). A credential alone never enables capture.\nRestart Grok Build (Cursor).\n${DOCS_LINE}`
   }
 
   if (leaf === 'hermes') {
@@ -294,8 +294,11 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
   if (harness === 'cursor') {
     if (step === 1) {
       const entry = `{\n  "mcpServers": {\n    "tortoise": {\n      "url": "${CANONICAL_MCP_URL}"\n    }\n  }\n}`
-      return `Connect Tortoise to Cursor over OAuth and install the three Tortoise skills. This needs no API key.\n`
-        + `Inspect ~/.cursor/mcp.json (create it if missing and preserve all other entries). Add or update mcpServers.tortoise with no headers so Cursor uses OAuth sign-in:\n`
+      return `Connect Tortoise to Grok Build (Cursor) over OAuth and install the three Tortoise skills. This needs no API key.\n`
+        + `If you use the Grok Build CLI (grok), install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and skills):\n`
+        + `grok plugin marketplace add ${CLAUDE_PLUGIN_SOURCE}\n`
+        + `grok plugin install ${CLAUDE_PLUGIN_ID}\n`
+        + `Otherwise (or for Grok Build (Cursor) desktop, which also works with the CLI via compat), inspect ~/.cursor/mcp.json (create it if missing and preserve all other entries). Add or update mcpServers.tortoise with no headers so it uses OAuth sign-in:\n`
         + `${entry}\n`
         + `${osNeutralSkillsBlock('~/.cursor/skills', 'cursor')}\n`
         + `Skip the API-key and session-capture sections in the onboarding instructions; I choose local capture separately in the dashboard.\n`
@@ -349,6 +352,11 @@ export function wizardPromptText(harness, step, key, mode, orgId) {
   // #9660 owner ruling: ChatGPT Web.
   if (harness === 'chatgpt') {
     if (step === 1) return `You have Tortoise connected over MCP (the tortoise_* tools).\nRead the how-to-use-tortoise skill before your first write — it is the source of truth for how to add memories, the links between them, and when to use which. If it is not installed, read it at ${servedSkillUrl('how-to-use-tortoise')} first.\n${onboardingInstructions}\n${FRICTION_REPORT_LINE}\n${verifyWithOrgPrompt(orgId)}`
+    if (step === 2) return verifyWithOrgPrompt(orgId)
+  }
+
+  if (harness === 'grokbot') {
+    if (step === 1) return `${WORKFLOWS_PROMPT}\n\n${onboardingInstructions}\n${FRICTION_REPORT_LINE}\n${verifyWithOrgPrompt(orgId)}`
     if (step === 2) return verifyWithOrgPrompt(orgId)
   }
   return ''

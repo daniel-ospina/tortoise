@@ -780,10 +780,11 @@ class TestDocsPageAndSkillConfig:
 
     # Per-harness headings in the docs #mcp section. Rows are pinned by
     # heading (not a bare "Codex"/"Pi" substring) so deleting a row fails.
-    ROW_HEADINGS = ("<h4>Claude Code</h4>", "<h4>Cursor", "<h4>Pi",
+    ROW_HEADINGS = ("<h4>Claude Code</h4>", "<h4>Grok Build (Cursor)", "<h4>Pi",
                     "<h4>Codex CLI</h4>", "<h4>Codex Desktop (no terminal)</h4>",
                     "<h4>Claude Desktop</h4>", "<h4>Claude Web</h4>",
-                    '<h4 id="chatgpt">ChatGPT</h4>')
+                    '<h4 id="chatgpt">ChatGPT</h4>',
+                    '<h4 id="grokbot">Grok Bot</h4>')
 
     def test_quickstart_cloud_teaches_the_http_shape_indirectly(self):
         """#4674 -> #14607: the quickstart must teach the shape the product SHIPS.
@@ -1798,8 +1799,8 @@ class TestDocsPageAndSkillConfig:
                     f"hosted block is not env-indirected: {server}")
         # Identify each block by heading slice — Claude Code and Pi share the
         # same plain ${VAR} header token, so a header search is ambiguous.
-        claude = self._row(section, "<h4>Claude Code</h4>", "<h4>Cursor")
-        cursor = self._row(section, "<h4>Cursor", "<h4>Pi")
+        claude = self._row(section, "<h4>Claude Code</h4>", "<h4>Grok Build (Cursor)")
+        cursor = self._row(section, "<h4>Grok Build (Cursor)", "<h4>Pi")
         pi = self._row(section, "<h4>Pi", "<h4>Codex CLI</h4>")
         claude_cfg = self._json_block(claude)
         cursor_cfg = self._json_block(cursor)
@@ -1843,7 +1844,7 @@ class TestDocsPageAndSkillConfig:
 
     def test_skill_cursor_and_pi_rows_omit_type(self):
         skill = self.SKILL.read_text(encoding="utf-8")
-        for start_h, end_h in (("### Cursor (self-install)", "### Codex CLI"),
+        for start_h, end_h in (("### Grok Build (Cursor) (self-install)", "### Codex CLI"),
                                ("### Pi (self-install)", "### Claude Desktop")):
             assert start_h in skill, f"skill row heading missing: {start_h}"
             assert end_h in skill, f"skill row heading missing: {end_h}"
@@ -2282,8 +2283,9 @@ class TestCommittedRepoMcpJson:
 # reaches a ChatGPT card" — only the selector the design spells it with moved.
 _CHATGPT_SELECTOR = "{leaf === 'chatgpt' ? ("
 
-# The card's END: the key-less Claude branch that terminates the same ternary chain.
-_KEYLESS_BRANCH = "wizardKeyless ? ("
+# The card's END: the Grok Bot keyless connector arm that immediately follows
+# ChatGPT in the same ternary chain (before `wizardKeyless ? (`).
+_CHATGPT_TERMINATOR = "leaf === 'grokbot' ? ("
 
 # The card's three block titles. Each appears EXACTLY ONCE in `main.jsx` and only
 # in the ChatGPT arm, so they are what this test slices on: the boundaries are
@@ -2486,7 +2488,7 @@ def _chatgpt_block(main: str, index: int) -> str:
     with their own message, so a boundary that moves is reported by name rather than
     silently widening a slice.
 
-    The LAST block ends at the card's own terminator (`_KEYLESS_BRANCH`), which must
+    The LAST block ends at the card's own terminator (`_CHATGPT_TERMINATOR`), which must
     start its own clause — a quoted copy of it, mid-line, would truncate the slice.
 
     Every failure raises `AssertionError` naming what moved, never a bare
@@ -2512,9 +2514,9 @@ def _chatgpt_block(main: str, index: int) -> str:
         end_pos = positions[index + 1]
     else:
         # The last block runs to the card's terminator.
-        end_pos = main.find(_KEYLESS_BRANCH, start_pos)
+        end_pos = main.find(_CHATGPT_TERMINATOR, start_pos)
         assert end_pos != -1, (
-            f"the chatgpt card is no longer terminated by {_KEYLESS_BRANCH!r}: the "
+            f"the chatgpt card is no longer terminated by {_CHATGPT_TERMINATOR!r}: the "
             "card is the last arm in the connect step, or the branch was renamed. "
             "The last block cannot be bounded — update this guard with the shape "
             "that is there.")
@@ -2564,7 +2566,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
         "  <WizardBlock title=\"Add the Tortoise connector\">a</WizardBlock>\n"
         "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
         "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n"
-        ") : wizardKeyless ? (\n  <p>keyless</p>\n"
+        ") : leaf === 'grokbot' ? (\n  <p>keyless</p>\n"
     )
     first = _chatgpt_block(good, 0)
     assert "a</WizardBlock>" in first and "b</WizardBlock>" not in first
@@ -2586,7 +2588,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
             + "".join(
                 f'  <WizardBlock title="{_CHATGPT_BLOCKS[slot]}">{slot}</WizardBlock>\n'
                 for slot in order)
-            + ") : wizardKeyless ? (\n  <p>keyless</p>\n"
+            + ") : leaf === 'grokbot' ? (\n  <p>keyless</p>\n"
         )
         with pytest.raises(AssertionError, match="out of order"):
             _chatgpt_block(shuffled, 0)
@@ -2601,7 +2603,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
             "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n"
             ") : leaf === 'codex' ? (\n  <p>sibling</p>\n"
-            ") : wizardKeyless ? (\n  <p>keyless</p>\n", 2)
+            ") : leaf === 'grokbot' ? (\n  <p>keyless</p>\n", 2)
 
     # …and the SAME is required of the earlier blocks, whose only bound is the next
     # title: a sibling arm inserted between two titles is inside the slice, so its
@@ -2621,7 +2623,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
                 + ") : leaf === 'codex' ? (\n  <p>sibling</p>\n"
                 "  <p>sibling copy: wizardPromptText('chatgpt', 1)</p>\n"
                 + titles[split_at:]
-                + ") : wizardKeyless ? (\n  <p>keyless</p>\n", gap)
+                + ") : leaf === 'grokbot' ? (\n  <p>keyless</p>\n", gap)
 
     # A reflowed sentence still satisfies the ordering law: JSX and markdown wrap
     # mid-sentence, so the anchor must be matched on flattened copy rather than on
@@ -2639,7 +2641,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
             "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n", 2)
     with pytest.raises(AssertionError, match="does not start its own clause"):
-        _chatgpt_block(good.replace(") : wizardKeyless ? (", "<code>) : wizardKeyless ? (</code>"), 2)
+        _chatgpt_block(good.replace(") : leaf === 'grokbot' ? (", "<code>) : leaf === 'grokbot' ? (</code>"), 2)
 
     # Source shapes that a REGEX mis-read are not this helper's business: a `//` in
     # copy, an unbalanced looking `/*`, a protocol-relative URL and a comment quoting
@@ -2651,7 +2653,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
         'href="//cdn.example/x"',
         "<p>a /* b</p>",
         "// route (`/auth/*`).",
-        "/* ends at wizardKeyless ? ( below */",
+        "/* ends at leaf === 'grokbot' ? ( below */",
     ):
         src = good.replace("<WizardBlock title=\"Add the Tortoise connector\">",
                            f"<WizardBlock title=\"Add the Tortoise connector\">{inert}")
@@ -2671,7 +2673,7 @@ def test_9660_the_chatgpt_card_slices_red_on_a_moved_or_duplicated_title():
             "    <p>x</p>\n  ) : (\n    <p>y</p>\n  )}</WizardBlock>\n"
             "  <WizardBlock title=\"Install the Tortoise skills\">b</WizardBlock>\n"
             "  <WizardBlock title=\"Give it its first job\">c</WizardBlock>\n"
-            ") : wizardKeyless ? (\n", 0)
+            ") : leaf === 'grokbot' ? (\n", 0)
 
     # PROSE is not an arm boundary. A parenthesised clause followed by a colon is an
     # ordinary copy edit (`(Plus or higher):`, `(no key needed):`), and the raw

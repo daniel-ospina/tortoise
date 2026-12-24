@@ -217,6 +217,7 @@ export const HARNESS_CAPTURE_SUPPORT = {
   // strip and the checkmark all follow with no per-harness UI code.
   antigravity: CAPTURE_SEAM_HARNESSES.has('antigravity'),
   chatgpt: false,        // #1701: cloud-hosted — no server-visible filing signal
+  grokbot: false,        // cloud-hosted (xAI) — no server-visible filing signal
 }
 
 // #3661: which capture seams the PER-MACHINE opt-in still gates. A sentence that
@@ -322,6 +323,13 @@ export const HARNESS_STEPS = (harness, key) => ({
     'Install the Tortoise skills once — on premiselabs.co/tortoise/docs#chatgpt download the three files (how-to-use-tortoise, tortoise-decide, tortoise-file-finding), then open chatgpt.com/skills → Add → Upload from your computer and pick them together. To update one, upload that file again and choose Replace existing. Rather not install? Paste the document below into one chat instead.',
     'The tortoise_* tools follow that connection — if they do not appear, re-open chatgpt.com/settings/plugins-settings and check Tortoise shows as connected, then ask the chat which tools it can call. Write actions ask for confirmation in chat.',
   ],
+  grokbot: [
+    'Open grok.com/connectors → New Connector → Custom.',
+    'Fill in the dialog: Name = Tortoise, Authentication = OAuth (OAuth 2.1 with PKCE/CIMD — no API key needed).',
+    { label: 'Server URL — paste this into the dialog', code: CANONICAL_MCP_URL, copy: CANONICAL_MCP_URL },
+    'Sign in to Tortoise, pick the Organization you are onboarding, and click Authorize. Connectors apply account-wide across your Grok Bots.',
+    'Paste the workflows prompt below into a Grok Bot chat — it links the three Tortoise skills and verifies the connection. Grok Bot supports interactive MCP Apps (ui://), so Tortoise decision and goal cards render alongside the tortoise_* tools once authorized.',
+  ],
 })[harness]
 
 // #1710: per-harness short instruction shown ABOVE the snippet — what to
@@ -343,6 +351,7 @@ export const HARNESS_INTRO = {
   // below is the FALLBACK rather than the default hand-off. (The onboarding
   // DOCUMENT is not one of them — #4365: it is read at its served URL.)
   chatgpt: 'Start a new chat at chatgpt.com — the Tortoise skills you installed above give it the workflows. (If you skipped the install, paste the prompt below instead.)',
+  grokbot: 'Start a new chat in Grok Bot — connect Tortoise at grok.com/connectors, then paste the prompt below to give Grok Bot the Tortoise workflows:',
 }
 
 export const HARNESS_NAMES = {
@@ -350,7 +359,7 @@ export const HARNESS_NAMES = {
   'claude-desktop': 'Claude Desktop',
   'claude-web': 'Claude Web',
   codex: 'Codex',
-  cursor: 'Cursor',
+  cursor: 'Grok Build (Cursor)',
   pi: 'Pi',
   // #15545 stage 3: Hermes (Nous Research) — a local, config-writing agent
   // whose seam is a native Python plugin in `~/.hermes/plugins/`.
@@ -360,6 +369,7 @@ export const HARNESS_NAMES = {
   // `hooks.json` (global `~/.gemini/config/` or workspace `.agents/`).
   antigravity: 'Antigravity',
   chatgpt: 'ChatGPT',
+  grokbot: 'Grok Bot',
 }
 
 // #2912: the connect step's title/label for a leaf id. 'codexDesktop' is a
@@ -374,7 +384,7 @@ export const harnessDisplayName = (id) => HARNESS_NAMES[id] || HARNESS_EXTRA_NAM
 // reachability note above `HARNESS_INSTALL`.
 // Harnesses with no local file system for the file-based skills or shell
 // profile (Claude Desktop/Web connect from the app/cloud — MCP only).
-export const HARNESS_SKILLLESS = ['claude-desktop', 'claude-web', 'chatgpt']
+export const HARNESS_SKILLLESS = ['claude-desktop', 'claude-web', 'chatgpt', 'grokbot']
 
 // #3802: reference-only (read only by the archived rollback render).
 // Harnesses whose install copy embeds the skill-install step in a self-
@@ -715,6 +725,7 @@ ${PI_CAPTURE_INSTALL}
   // the connector steps live in HARNESS_STEPS / HARNESS_INTRO above the
   // snippet (never in the copied text).
   chatgpt: () => WORKFLOWS_PROMPT,
+  grokbot: () => WORKFLOWS_PROMPT,
   // #2120: OpenClaw — reference-only (this map is reachable only from the
   // archived LEGACY_WIZARD_ARCHIVED render; see the reachability note above).
   // The live install path is `tortoise install openclaw`, which copies the
@@ -825,6 +836,7 @@ export const HARNESS_COPY_LABEL = {
   pi: 'Copy prompt',
   codexDesktop: 'Copy instructions',
   chatgpt: 'Copy prompt',
+  grokbot: 'Copy prompt',
 }
 
 // #1694: per-harness label for the post-copy Continue affordance — for
@@ -836,6 +848,7 @@ export const HARNESS_CONTINUE_LABEL = {
   'claude-desktop': "I've connected it — Continue →",
   'claude-web': "I've connected it — Continue →",
   chatgpt: "I've connected it — Continue →",
+  grokbot: "I've connected it — Continue →",
 }
 
 // #1728 Slice 3 (Task 16): the per-harness session-CAPTURE install steps
@@ -894,6 +907,7 @@ export const HARNESS_CAPTURE_REASON = {
   'claude-desktop': 'backfill import only — no live install path yet',
   'claude-web': 'session capture for web is in progress — not available yet',
   chatgpt: "ChatGPT connects from its own cloud — session capture isn't available for it",
+  grokbot: "Grok Bot connects from xAI's cloud — session capture isn't available for it",
 }
 
 // #1728 (Task 17): receipt/probe labels for the 4-state capture status
@@ -984,7 +998,7 @@ export const HARNESS_CAPTURE_LAST_ATTEMPT = (detail) =>
 export const HARNESS_PERSIST = (key) =>
   `# Persist the key for future sessions — add this line to your shell profile (~/.zshrc, ~/.bashrc, or equivalent):\nexport TORTOISE_API_KEY=${key}`
 
-export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt']
+export const HARNESS_ORDER = ['claude', 'claude-desktop', 'claude-web', 'codex', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt', 'grokbot']
 
 // ── #2912: the wizard's TWO-LEVEL harness chooser ─────────────────────────
 // The connect step used to render 6 flat tabs (Claude Code / Claude Desktop /
@@ -1033,7 +1047,7 @@ export const HARNESS_FAMILIES = Object.freeze([
       Object.freeze({ id: 'codexDesktop', name: 'Codex Desktop', hint: 'No terminal needed' }),
     ]),
   }),
-  Object.freeze({ id: 'cursor', name: 'Cursor', surfaces: Object.freeze([]) }),
+  Object.freeze({ id: 'cursor', name: 'Grok Build (Cursor)', surfaces: Object.freeze([]) }),
   Object.freeze({ id: 'pi', name: 'Pi', surfaces: Object.freeze([]) }),
   // #15545 stage 3: Hermes is a single-surface harness (one CLI/gateway agent
   // with one plugin path) — the same shape as Cursor/Pi, so the family id IS
@@ -1045,6 +1059,7 @@ export const HARNESS_FAMILIES = Object.freeze([
   Object.freeze({ id: 'antigravity', name: 'Antigravity', surfaces: Object.freeze([]) }),
   // #9660 owner ruling: ChatGPT is a first-class journey (single-choice family).
   Object.freeze({ id: 'chatgpt', name: 'ChatGPT', surfaces: Object.freeze([]) }),
+  Object.freeze({ id: 'grokbot', name: 'Grok Bot', surfaces: Object.freeze([]) }),
 ])
 
 // The leaf id a surface click selects: single-surface families ARE their
@@ -1152,6 +1167,7 @@ export function preferredSurface(family, current) {
 export const HARNESS_ANALYTICS_ALIASES = Object.freeze({
   codexDesktop: 'codex',
   chatgpt: null,
+  grokbot: null,
 })
 
 // The value the copy-attribution beacon emits for a wizard leaf, or null when
@@ -1240,7 +1256,7 @@ export const HARNESS_RECORDER = Object.freeze({
   antigravity: 'antigravity',
 })
 
-export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']
+export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt', 'grokbot']
 
 // OAuth-only harnesses — no API key, no tt_ token: the wizard connect step
 // renders these key-less (no key-mint, no key row). #1701 added chatgpt;
@@ -1250,7 +1266,7 @@ export const HARNESS_TEACH_HUMAN = ['claude-desktop', 'claude-web', 'chatgpt']
 // branches on it directly (main.jsx), so a change here must be mirrored there.
 // ⛔ A leaf whose hosted MCP is OAuth but whose LOCAL install still needs a key
 // does NOT belong here — see HARNESS_OAUTH_FIRST below (#16016).
-export const HARNESS_OAUTH = ['claude-desktop', 'claude-web', 'chatgpt']
+export const HARNESS_OAUTH = ['claude-desktop', 'claude-web', 'chatgpt', 'grokbot']
 
 // ── #16016 (owner decisions 2026-12-13 & 2026-12-18): OAuth-FIRST hosted MCP ─
 //

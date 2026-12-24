@@ -60,13 +60,13 @@ const snapshot = JSON.parse(readFileSync(join(here, 'wizardRenderedCopy.snapshot
 const PROSE_CENSUS = {
   // #16778: 7 -> 5. Retiring Codex Desktop's raw TOML branch removed
   // HARNESS_INTRO.codexDesktop and WIZARD_CAPTIONS.keyPrivate from main.jsx.
-  'wizard-caption:data': 5,
+  'wizard-caption:data': 6,
   // #14907 wave 3: the harness step's status strip replaced the fixed
   // Organization-wide success sentence with one derived from per-harness
   // evidence, so that node's kind moved `inline` → `expression` and the pair of
   // counts moves with it (8 → 7 inline, 0 → 1 expression). The rendered arms
   // (both sentences, and the null-harness arm) are pinned in the snapshot.
-  'wizard-caption:inline': 7,
+  'wizard-caption:inline': 9,
   'wizard-caption:expression': 1,
   // #16016: 1 -> 3. The two new notes are the OAuth facts (`ANTIGRAVITY_OAUTH_NOTE`,
   // rendered inside the OAuth block) and the optional-lane trade
@@ -80,7 +80,7 @@ const PROSE_CENSUS = {
   // recipe above it stays as the fallback. Pure text, so the kind is `inline` —
   // a note that ever needs an interpolation moves to `expression` and both
   // counts move with it.
-  'wizard-note:inline': 5,
+  'wizard-note:inline': 6,
   'wizard-note:local-const': 3, // Retiring Codex Desktop raw TOML branch removed 1 copy.
   // #4915: was 2. The second `snippet:expression` node was the Memory-sources
   // row's `<pre className="snippet">{HARNESS_CAPTURE_INSTALL[h]}</pre>`, which
@@ -344,7 +344,7 @@ test('#4885 completeness: a data-backed caption quietly inlined fails the census
 // so without this a `<code>` → `<strong>` swap (same words, different emphasis)
 // would pass.
 test('#4885 falsifiability: swapping an inline element fails the pin', async () => {
-  const mutated = patch(mainJsxSrc, '<code>tortoise_*</code>', '<strong>tortoise_*</strong>', 'code swap')
+  const mutated = patch(mainJsxSrc, 'The <code>tortoise_*</code> tools appear once', 'The <strong>tortoise_*</strong> tools appear once', 'code swap')
   const a = analyse(mutated)
   assert.deepEqual(census(a.described), PROSE_CENSUS, 'the swap is a value change, not a population change')
   const { rendered } = await observeOne(a, mutated, byIndex(OAUTH_NOTE), 'inline swap')

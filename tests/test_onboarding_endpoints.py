@@ -1548,7 +1548,7 @@ def test_cross_surface_harness_vocab_contract():
     # EXCLUSION, not the #1701 vocabulary decision (see 2b, unchanged).
     assert chooser_leaves == {
         "claude", "claude-desktop", "claude-web", "codex", "codexDesktop",
-        "cursor", "pi", "hermes", "chatgpt", "antigravity",
+        "cursor", "pi", "hermes", "chatgpt", "antigravity", "grokbot",
     }, ("the chooser leaf population moved — re-check the analytics bridge "
         "(HARNESS_ANALYTICS_ALIASES) for the new leaf; #2936")
 
@@ -1563,7 +1563,7 @@ def test_cross_surface_harness_vocab_contract():
     # DELIBERATELY inert (its alias is null — #1701 keeps the session vocabulary
     # closed to a harness that never files one), so it is excluded here and
     # pinned as the ONLY such leaf immediately below.
-    attributed_leaves = chooser_leaves - {"chatgpt"}
+    attributed_leaves = chooser_leaves - {"chatgpt", "grokbot"}
     emitted = {attributed(leaf) for leaf in attributed_leaves}
     assert None not in emitted, (
         f"a chooser leaf has no analytics value — the beacon would emit nothing: "
@@ -1571,11 +1571,11 @@ def test_cross_surface_harness_vocab_contract():
     assert emitted == set(_HARNESS_ANALYTICS_VALUES), (
         f"the wizard's copy attribution must cover exactly the server vocabulary: "
         f"{sorted(emitted)} != {sorted(_HARNESS_ANALYTICS_VALUES)}")
-    # The exception list is PINNED: a second non-attributable chooser leaf cannot
+    # The exception list is PINNED: a new non-attributable chooser leaf cannot
     # appear without editing this line, and the reason is recorded next to it.
-    assert {leaf for leaf in chooser_leaves if attributed(leaf) is None} == {"chatgpt"}, (
-        "#1701: chatgpt is the one chooser leaf whose copy beacons are inert "
-        "(it never files a session, so the server vocabulary stays closed to it) — "
+    assert {leaf for leaf in chooser_leaves if attributed(leaf) is None} == {"chatgpt", "grokbot"}, (
+        "#1701: chatgpt and grokbot are the cloud-connector chooser leaves whose copy beacons are inert "
+        "(they never file a session, so the server vocabulary stays closed to them) — "
         "widening the vocabulary is a REOPEN of #1701, not a refactor")
 
     # 2b. The ARCHIVED #1643 render maps the full HARNESS_ORDER, so every tab it
@@ -1586,7 +1586,7 @@ def test_cross_surface_harness_vocab_contract():
     order_m = re.search(r"export const HARNESS_ORDER\s*=\s*\[([^\]]*)\]", harnesses_js)
     assert order_m, "HARNESS_ORDER not found in website/apps/dashboard/src/harnesses.js"
     order = [s.strip().strip("'\"") for s in order_m.group(1).split(",") if s.strip()]
-    assert {leaf for leaf in order if attributed(leaf) is None} == {"chatgpt"}
+    assert {leaf for leaf in order if attributed(leaf) is None} == {"chatgpt", "grokbot"}
     assert {attributed(leaf) for leaf in order} - {None} == set(_HARNESS_ANALYTICS_VALUES)
 
     # 2c. The beacon's OTHER enum, same drift class: every section named at a
