@@ -125,14 +125,17 @@ def normalize_ref(value: object, entity_type: str | None = None) -> str | None:
             rest_clean = _clean_opaque_id(rest)
             if rest_clean is None:
                 return None
-            return f"{prefix}/{rest_clean}"
+            ref = f"{prefix}/{rest_clean}"
+            return ref if len(ref) <= MAX_ENTITY_ID_CHARS else None
         return None
     cleaned = _clean_opaque_id(s)
     if cleaned is None:
         return None
-    if entity_type in _TYPED_PREFIXES:
-        return f"{entity_type}/{cleaned}"
-    return f"point/{cleaned}"
+    ref = (f"{entity_type}/{cleaned}" if entity_type in _TYPED_PREFIXES
+           else f"point/{cleaned}")
+    # The DB CHECK bounds the WHOLE typed ref (`memory_feedback_judgements.
+    # entity_id`), so a bare id at the bare-length cap cannot overflow it.
+    return ref if len(ref) <= MAX_ENTITY_ID_CHARS else None
 
 
 def sanitize_surfaced_ids(values: object) -> list[str]:
@@ -491,6 +494,18 @@ def _parse_ts(value: object):
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
 
 
+_TURN_FRAME_RE = re.compile(r"^\[([A-Za-z_]+)\]\s*")
+
+
+def _turn_role(text: str) -> str | None:
+    """The stored ``[user]``/``[assistant]`` frame's role, or None."""
+    match = _TURN_FRAME_RE.match(text or "")
+    if match is None:
+        return None
+    role = match.group(1).strip().lower()
+    return role if role in ("user", "assistant") else None
+
+
 def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
                  turn_index: int | None,
                  lookahead: int = LOOKAHEAD_TURNS,
@@ -500,8 +515,11 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
     """Select up to ``lookahead`` turns that can follow the injection event.
 
     A ``session_digest`` event runs at session start, so every turn is after
-    it. A ``turn_index``-bearing event anchors on that index. A turn_recall
-    event without a turn index must use its own created_at to avoid attributing
+    it. ``turn_index`` is the 1-based ordinal of the USER prompt (the hook
+    advances it once per user prompt, #1927), while the stored transcript is
+    every user + assistant message — so it is mapped to the k-th user turn's
+    position, never compared to the message-row index. A turn_recall event
+    without a turn index must use its own created_at to avoid attributing
     pre-injection turns (fail closed when no timestamp anchors it).
     """
     if turn_index is None:
@@ -517,11 +535,22 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
                 if dt is not None and dt >= ev_dt:
                     candidates.append((idx, text, created))
     else:
-        candidates = [
-            (idx, text, created)
-            for idx, text, created in turn_texts
-            if idx is None or idx + 1 >= turn_index
+        # Unframed turns count as user turns (a transcript without roles can
+        # only be sliced by message position).
+        user_positions = [
+            pos for pos, (_idx, text, _created) in enumerate(turn_texts)
+            if _turn_role(text) != "assistant"
         ]
+        if user_positions:
+            if turn_index < 1 or turn_index > len(user_positions):
+                return []
+            candidates = list(turn_texts[user_positions[turn_index - 1]:])
+        else:
+            candidates = [
+                (idx, text, created)
+                for idx, text, created in turn_texts
+                if idx is None or idx + 1 >= turn_index
+            ]
     return [text for _, text, _ in candidates[:max(0, lookahead)]]
 
 

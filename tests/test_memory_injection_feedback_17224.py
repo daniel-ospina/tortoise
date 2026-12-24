@@ -153,9 +153,33 @@ def test_later_texts_anchors_or_fails_closed_for_turn_recall():
         event_created_at="2026-12-01T01:30:00Z") == ["new turn"]
     # No timestamp anchor -> fail closed (no pre-injection attribution).
     assert mf._later_texts(turns, None, 3, surface="turn_recall") == []
-    # Turn-index slicing.
+    # Turn-index slicing (unframed turns count as user turns).
     assert mf._later_texts(turns, 2, 3, surface="turn_recall") == [
         "middle turn", "new turn"]
+
+
+def test_later_texts_maps_user_turn_index_over_mixed_transcript():
+    # turn_index counts USER prompts; the transcript is user + assistant rows.
+    turns = [
+        (0, "[user] u1", None),
+        (1, "[assistant] a1", None),
+        (2, "[user] u2", None),
+        (3, "[assistant] a2", None),
+        (4, "[user] u3", None),
+        (5, "[assistant] a3", None),
+    ]
+    assert mf._later_texts(turns, 3, 3, surface="turn_recall") == [
+        "[user] u3", "[assistant] a3"]
+    assert mf._later_texts(turns, 2, 2, surface="turn_recall") == [
+        "[user] u2", "[assistant] a2"]
+    assert mf._later_texts(turns, 99, 3, surface="turn_recall") == []
+
+
+def test_normalize_ref_keeps_typed_ref_within_db_bound():
+    long_id = "x" * 128
+    assert mf.normalize_ref(long_id) is None
+    roomy = "y" * 120
+    assert mf.normalize_ref(roomy) == f"point/{roomy}"
 
 
 def test_grounding_requires_entity_name_or_id_evidence_not_one_common_word():
