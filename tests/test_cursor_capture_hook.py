@@ -2514,6 +2514,11 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     sdir_n.mkdir(parents=True)
     updates_n = sdir_n / "updates.jsonl"
     updates_n.write_text("{}\n", encoding="utf-8")
+    # A decoy slug sorting first catches a literal candidate that was
+    # wrongly glob-expanded instead of stat'd.
+    decoy_n = grok_home_n / "sessions" / "!other" / "gb-literal-1" / "updates.jsonl"
+    decoy_n.parent.mkdir(parents=True)
+    decoy_n.write_text("{}\n", encoding="utf-8")
     proc_n, _ = _run_hook(
         json.dumps({
             "hook_event_name": "SessionEnd",
@@ -2528,6 +2533,7 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     _wait_for_done(log_n)
     lines_n = log_n.read_text(encoding="utf-8").splitlines()
     assert str(updates_n) in lines_n, lines_n
+    assert str(decoy_n) not in lines_n, lines_n
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
