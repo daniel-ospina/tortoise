@@ -144,7 +144,7 @@ export function peekHostedOAuthTx(storage, sourceType) {
   }
 }
 
-export function consumeHostedOAuthTx(storage, { sourceType, expectedOrgId } = {}) {
+export function consumeHostedOAuthTx(storage, { sourceType, expectedOrgId, expectedSurface = null } = {}) {
   const key = oauthTxStorageKey(sourceType)
   const cleanExpected = typeof expectedOrgId === 'string' ? expectedOrgId.trim() : ''
   if (!storage || typeof storage.getItem !== 'function' || !key || !cleanExpected) {
@@ -169,7 +169,19 @@ export function consumeHostedOAuthTx(storage, { sourceType, expectedOrgId } = {}
     if (orgId !== cleanExpected) {
       return { ok: false, reason: 'org_mismatch', expectedOrgId: cleanExpected, actualOrgId: orgId }
     }
-    return { ok: true, tx, orgId, surface: parsed?.surface === 'wizard' ? 'wizard' : 'settings' }
+    const savedSurface = parsed?.surface === 'wizard' ? 'wizard' : 'settings'
+    if (expectedSurface) {
+      const normExpectedSurface = expectedSurface === 'wizard' ? 'wizard' : 'settings'
+      if (savedSurface !== normExpectedSurface) {
+        return {
+          ok: false,
+          reason: 'surface_mismatch',
+          expectedSurface: normExpectedSurface,
+          actualSurface: savedSurface,
+        }
+      }
+    }
+    return { ok: true, tx, orgId, surface: savedSurface }
   } catch {
     return { ok: false, reason: 'missing' }
   }

@@ -179,6 +179,14 @@ test('oauth tx storage helpers bind org and surface with single-use removal', ()
   )
   assert.equal(storage.getItem(oauthTxStorageKey('alpha_feed')), null)
 
+  // Wrong surface refuses and still removes entry
+  saveHostedOAuthTx(storage, { sourceType: 'alpha_feed', tx: 'tx_surf', orgId: 'org_1', surface: 'wizard' })
+  assert.deepEqual(
+    consumeHostedOAuthTx(storage, { sourceType: 'alpha_feed', expectedOrgId: 'org_1', expectedSurface: 'settings' }),
+    { ok: false, reason: 'surface_mismatch', expectedSurface: 'settings', actualSurface: 'wizard' },
+  )
+  assert.equal(storage.getItem(oauthTxStorageKey('alpha_feed')), null)
+
   // Corrupt JSON is rejected and removed
   storage.setItem(oauthTxStorageKey('alpha_feed'), '{not-json')
   assert.equal(peekHostedOAuthTx(storage, 'alpha_feed'), null)

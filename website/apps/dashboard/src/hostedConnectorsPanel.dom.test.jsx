@@ -592,4 +592,116 @@ describe('HostedConnectorsPanel', () => {
     const tile = screen.getByRole('button', { name: /Alpha Feed/i })
     await waitFor(() => expect(document.activeElement).toBe(tile))
   })
+
+  it('invalidates an in-flight preview response after edit-and-revert', async () => {
+    const pendingPreview = deferred()
+    const connectedCatalog = {
+      connectors: [{ ...CATALOG_FIXTURE.connectors[0], connected: true, configured: false }],
+    }
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return connectedCatalog
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        return { projects: [{ id: '42', name: 'Main App', timezone: 'UTC' }] }
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/preview')) return pendingPreview.promise
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="connected"
+      />,
+    )
+
+    const previewBtn = await screen.findByRole('button', { name: /Preview \(nothing saved yet\)/i })
+    const confirmBtn = screen.getByRole('button', { name: /Confirm & sync/i })
+    await waitFor(() => expect(api).toHaveBeenCalledWith(
+      expect.stringContaining('/v1/connectors/alpha_feed/projects'),
+      expect.anything(),
+    ))
+
+    fireEvent.click(screen.getByLabelText(/After start/i))
+    fireEvent.click(previewBtn)
+
+    // Edit and revert while Preview request is still in flight
+    fireEvent.click(screen.getByLabelText(/After finish/i))
+    fireEvent.click(screen.getByLabelText(/After start/i))
+
+    pendingPreview.resolve({ nothing_saved: true, preview_ticket: 'ticket_stale_inflight' })
+    await waitFor(() => expect(previewBtn.disabled).toBe(false))
+    expect(confirmBtn.disabled).toBe(true)
+    expect(screen.queryByText(/Preview ready/i)).toBeNull()
+  })
+
+  it('resets stale project and child selections on reconnect', async () => {
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return DEPENDENT_CATALOG_FIXTURE
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        return { projects: [{ id: 'proj_a', name: 'Project A' }, { id: 'proj_b', name: 'Project B' }] }
+      }
+      if (path.includes('project_id=proj_a')) return { events: [{ id: 'ev_a', name: 'Event A' }] }
+      if (path.includes('project_id=proj_b')) return { events: [{ id: 'ev_b', name: 'Event B' }] }
+      if (path.startsWith('/v1/connectors/alpha_feed/connect/self-hosted')) return { ok: true }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="connected"
+      />,
+    )
+
+    const projectSelect = await screen.findByLabelText('Project')
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Project A' })).toBeTruthy())
+    fireEvent.change(projectSelect, { target: { value: 'proj_a' } })
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Event A' })).toBeTruthy())
+    fireEvent.change(screen.getByLabelText('Activation event'), { target: { value: 'ev_a' } })
+    expect(screen.getByRole('button', { name: /Preview \(nothing saved yet\)/i }).disabled).toBe(false)
+
+    // Switch to reconnect form and connect a new account
+    fireEvent.click(screen.getByRole('button', { name: /Change connection method/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Self-Hosted Alpha/i }))
+    fireEvent.change(screen.getByLabelText('HTTPS URL'), { target: { value: 'https://new.example.com' } })
+    fireEvent.change(screen.getByLabelText('Scoped read-only key'), { target: { value: 'key_new_2' } })
+    fireEvent.click(screen.getByRole('button', { name: /Verify & connect/i }))
+
+    const resetProject = await screen.findByLabelText('Project')
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Project B' })).toBeTruthy())
+    expect(resetProject.value).toBe('')
+    expect(screen.getByLabelText('Activation event').value).toBe('')
+    expect(screen.getByRole('button', { name: /Preview \(nothing saved yet\)/i }).disabled).toBe(true)
+  })
+
+  it('refuses oauth completion when stored surface does not match current surface', async () => {
+    const key = oauthTxStorageKey('alpha_feed')
+    saveHostedOAuthTx(window.sessionStorage, {
+      sourceType: 'alpha_feed',
+      tx: 'tx_wrong_surface',
+      orgId: 'org_1',
+      surface: 'wizard',
+    })
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return CATALOG_FIXTURE
+      throw new Error(`Unexpected call: ${path}`)
+    })
+    render(
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        surface="settings"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="oauth_callback"
+        initialOAuthPayload={{ code: 'code_s', state: 'state_s' }}
+      />,
+    )
+    expect(await screen.findByText(/different setup screen/i)).toBeTruthy()
+    expect(window.sessionStorage.getItem(key)).toBeNull()
+    expect(api).not.toHaveBeenCalledWith(expect.stringContaining('/oauth/complete'), expect.anything())
+  })
 })

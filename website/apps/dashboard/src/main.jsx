@@ -2027,6 +2027,7 @@ function claimIntentInFlight() {
       return null
     }
   })
+  const hostedOAuthReturnCtxRef = React.useRef(hostedOAuthReturnCtx)
   const clearHostedConnectorReturn = React.useCallback(() => {
     setHostedConnectorReturn(null)
     if (typeof window !== 'undefined' && window.history?.replaceState) {
@@ -6160,7 +6161,7 @@ function claimIntentInFlight() {
         if (mapOrg && !mapTeam) {
           throw new Error('This account doesn’t have access to that organization’s map.')
         }
-        const oauthOrg = hostedOAuthReturnCtx?.orgId
+        const oauthOrg = hostedOAuthReturnCtxRef.current?.orgId
         const oauthTeam = oauthOrg && teamsList.find((t) => t.org_id === oauthOrg && !t.suspended_at)
 
         // #2323 (Option B): a first-timer (valid session, NO teams) is NOT

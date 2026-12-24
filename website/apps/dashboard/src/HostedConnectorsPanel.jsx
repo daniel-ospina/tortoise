@@ -51,6 +51,15 @@ function fieldResetValue(field) {
   return field?.type === 'checkbox' ? false : ''
 }
 
+function buildCleanConfigValues(fields, graphsList, existingGraphId) {
+  return {
+    ...defaultValuesFromFields(fields),
+    ...(existingGraphId
+      ? { graph_id: existingGraphId }
+      : (Array.isArray(graphsList) && graphsList.length > 0 ? { graph_id: graphsList[0].id } : {})),
+  }
+}
+
 function collectDependentFields(fields, rootName) {
   const list = Array.isArray(fields) ? fields : []
   const dependents = []
@@ -163,9 +172,13 @@ function ConnectorModal({
   const onChangedRef = useRef(onChanged)
   const methodsRef = useRef(methods)
   const setupFieldsRef = useRef(setupFields)
+  const graphsRef = useRef(graphs)
+  const graphIdRef = useRef(connector?.graph_id)
   const configValuesRef = useRef(configValues)
   const lastParentValRef = useRef({})
   const depReqIdRef = useRef({})
+  const previewReqIdRef = useRef(0)
+  const previewInFlightRef = useRef(0)
   const oauthCompletedRef = useRef(false)
 
   const selectedMethod = methods.find((m) => m.id === selectedMethodId) || methods[0] || null
@@ -181,14 +194,18 @@ function ConnectorModal({
   useEffect(() => { onChangedRef.current = onChanged }, [onChanged])
   useEffect(() => { methodsRef.current = methods }, [methods])
   useEffect(() => { setupFieldsRef.current = setupFields }, [setupFields])
+  useEffect(() => { graphsRef.current = graphs }, [graphs])
+  useEffect(() => { graphIdRef.current = connector?.graph_id }, [connector?.graph_id])
   useEffect(() => { configValuesRef.current = configValues }, [configValues])
 
   const clearPreview = useCallback(() => {
+    previewReqIdRef.current += 1
     setPreview(null)
     setPreviewSig('')
   }, [])
 
   const resetSetupState = useCallback(() => {
+    previewReqIdRef.current += 1
     setSetupData(null)
     setDependentOptions({})
     lastParentValRef.current = {}
@@ -197,6 +214,7 @@ function ConnectorModal({
       nextReqIds[k] = (v || 0) + 1
     }
     depReqIdRef.current = nextReqIds
+    setConfigValues(buildCleanConfigValues(setupFieldsRef.current, graphsRef.current, graphIdRef.current))
     setPreview(null)
     setPreviewSig('')
   }, [])
@@ -451,23 +469,29 @@ function ConnectorModal({
   async function handlePreview() {
     const safePreview = safeConnectorApiPath(setup?.preview_url)
     if (!safePreview || busy) return
+    const reqId = ++previewReqIdRef.current
+    previewInFlightRef.current = reqId
+    const sentValues = { ...configValues }
     setBusy(true)
     setError('')
     try {
       const res = await apiRef.current(withOrgQuery(safePreview, orgId), {
         method: 'POST',
         useSession: true,
-        body: JSON.stringify(configValues),
+        body: JSON.stringify(sentValues),
       })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || previewReqIdRef.current !== reqId) return
       setPreview(res)
-      setPreviewSig(buildPreviewSignature(configValues))
+      setPreviewSig(buildPreviewSignature(sentValues))
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || previewReqIdRef.current !== reqId) return
       clearPreview()
       setError(err?.message || 'Preview failed.')
     } finally {
-      if (mountedRef.current) setBusy(false)
+      if (mountedRef.current && previewInFlightRef.current === reqId) {
+        previewInFlightRef.current = 0
+        setBusy(false)
+      }
     }
   }
 
@@ -481,13 +505,16 @@ function ConnectorModal({
     const consumed = consumeHostedOAuthTx(getSessionStorage(), {
       sourceType: connector.source_type,
       expectedOrgId: orgId,
+      expectedSurface: surface,
     })
     if (!consumed.ok) {
-      setError(
-        consumed.reason === 'org_mismatch'
-          ? 'This sign-in started in a different organization. Switch back or start the connection again.'
-          : 'Sign-in session did not match this browser tab. Please start the connection again.',
-      )
+      let msg = 'Sign-in session did not match this browser tab. Please start the connection again.'
+      if (consumed.reason === 'org_mismatch') {
+        msg = 'This sign-in started in a different organization. Switch back or start the connection again.'
+      } else if (consumed.reason === 'surface_mismatch') {
+        msg = 'This sign-in started on a different setup screen. Return there or start the connection again.'
+      }
+      setError(msg)
       return
     }
     setBusy(true)
@@ -516,7 +543,7 @@ function ConnectorModal({
     } finally {
       if (mountedRef.current) setBusy(false)
     }
-  }, [connector.source_type, orgId, resetSetupState])
+  }, [connector.source_type, orgId, surface, resetSetupState])
 
   useEffect(() => {
     if (initialOAuthPayload && orgId && !oauthCompletedRef.current) {
