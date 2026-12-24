@@ -57,7 +57,8 @@ test('status, default method, and form completeness helpers', () => {
   assert.equal(connectorTileStatus({ connected: false }), 'not-connected')
   assert.equal(connectorStatusLabel({ connected: false }), 'Set up')
   assert.equal(connectorTileStatus({ connected: true, configured: false }), 'needs-setup')
-  assert.equal(connectorStatusLabel({ connected: true, configured: false }), 'Finish setup')
+  assert.equal(connectorStatusLabel({ connected: true, configured: false }), 'Complete setup')
+  assert.notEqual(connectorStatusLabel({ connected: true, configured: false }), 'Finish setup')
   assert.equal(connectorTileStatus({ connected: true, configured: true }), 'connected')
   assert.equal(connectorStatusLabel({ connected: true, configured: true }), 'Connected')
 

@@ -62,7 +62,9 @@ export function connectorTileStatus(connector) {
 export function connectorStatusLabel(connector) {
   const status = connectorTileStatus(connector)
   if (status === 'connected') return 'Connected'
-  if (status === 'needs-setup') return 'Finish setup'
+  // Keep 'Finish setup' reserved exclusively for connectionObservation.FINISH_SETUP
+  // (the unique Overview card mutation anchor in tests/e2e/test_ship_test_onboarding.py).
+  if (status === 'needs-setup') return 'Complete setup'
   return 'Set up'
 }
 
