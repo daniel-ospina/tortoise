@@ -1528,6 +1528,7 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "reject", "rejects", "rejected", "retract",
     "withdrew", "withdraw", "withdraws",
     "exclusive", "exclusively", "solely",
+    "zero",
     "forbid", "forbids", "forbidden", "prohibit", "prohibits", "prohibited",
     "restrict", "restricts", "restricted",
     "formerly", "former", "left", "planned", "roadmap",
@@ -1544,7 +1545,14 @@ _q_chars: set[str] = set(
     "?\uff1f\u061f\u00bf\u2047\u2048\u2049\ufe56\u203d\u2e2e\u037e\u2753\u2754\u2e18\U00011143"
 )
 _sc_chars: list[str] = []
-_cf_cps: list[int] = [0xE0001, *range(0xE0020, 0xE0080)]
+_cf_cps: list[int] = [
+    0x034F,
+    *range(0x180B, 0x1810),
+    *range(0xFE00, 0xFE10),
+    0xE0001,
+    *range(0xE0020, 0xE0080),
+    *range(0xE0100, 0xE01F0),
+]
 for _cp in range(0x0020, 0x20000):
     _ch = chr(_cp)
     _cat = unicodedata.category(_ch)
@@ -1609,6 +1617,11 @@ _CLAUSE_QUALIFIER_WORDS: frozenset[str] = frozenset({
     "when", "while", "until", "whenever", "provided", "assuming",
     "depending", "subject", "although", "though", "whereas", "but",
 })
+_ENTITLEMENT_RESTRICTION_WORDS: frozenset[str] = frozenset({
+    "require", "requires", "required", "upgrade", "upgrades", "paid",
+    "fee", "fees", "cost", "costs", "charge", "charges", "extra",
+    "separately", "license", "licensed", "subscription", "addon", "add-on",
+})
 _TRAILING_TENSE_OR_CUE_WORDS: frozenset[str] = (
     frozenset({
         "was", "were", "had", "did", "used", "will", "shall", "would",
@@ -1617,6 +1630,8 @@ _TRAILING_TENSE_OR_CUE_WORDS: frozenset[str] = (
     })
     | _FAST_VERB_CUES
     | _CLAUSE_QUALIFIER_WORDS
+    | _ENTITLEMENT_RESTRICTION_WORDS
+    | frozenset({"only", "restricted", "restricts", "restrict", "exclusively", "solely", "exclusive"})
 )
 _REL_CLAUSE_BLOCKED_FIRST: frozenset[str] = (
     frozenset({
@@ -1632,11 +1647,6 @@ _REL_CLAUSE_BLOCKED_FIRST: frozenset[str] = (
     })
     | _FAST_STOP_WORDS
 )
-_ENTITLEMENT_CONDITIONS: frozenset[str] = frozenset({
-    "licensed", "purchased", "paid", "upgraded", "subscribed", "contracted",
-    "approved", "enabled", "activated", "ordered", "requested", "authorized",
-    "permitted", "entitled", "eligible",
-})
 _DELIVERY_CONTAINER_NOUNS: frozenset[str] = frozenset({
     "offering", "offerings", "suite", "platform", "product", "package",
     "bundle", "core", "service", "edition", "tier", "plan", "lineup", "stack",
@@ -1657,11 +1667,13 @@ _NEG_EXCLUSION_VERBS: frozenset[str] = frozenset({
     "prohibit", "prohibits", "lack", "lacks", "omit", "omits",
     "drop", "drops", "dropped", "remove", "removed",
 })
-_REUSE_UNSAFE_TRAILING_WORDS: frozenset[str] = frozenset({
-    "was", "were", "had", "did", "used", "will", "shall", "would",
-    "could", "might", "should", "may", "require", "requires", "required",
-    "upgrade", "paid", "fee", "cost", "license", "licensed",
-})
+_REUSE_UNSAFE_TRAILING_WORDS: frozenset[str] = (
+    frozenset({
+        "was", "were", "had", "did", "used", "will", "shall", "would",
+        "could", "might", "should", "may",
+    })
+    | _ENTITLEMENT_RESTRICTION_WORDS
+)
 _COORD_BLOCKED_TOKENS: frozenset[str] = (
     frozenset({
         "to", "of", "for", "about", "from", "with", "by", "in", "on",
@@ -1760,6 +1772,15 @@ def _starts_with_opener(text: str, openers: tuple[str, ...]) -> bool:
     return False
 
 
+_ZERO_QUANTIFIER_RE = re.compile(r"(?<![.\d\w])0(?!(?:\.\d|\w))")
+
+
+def _has_zero_quantifier(text: str) -> bool:
+    return ("0" in text or "\uff10" in text) and bool(
+        _ZERO_QUANTIFIER_RE.search(_normalize_width_and_fold(text))
+    )
+
+
 def _sentence_is_contested(chunk: str, delim: str) -> bool:
     """True when one sentence carries a quote, question, retraction, or stop word."""
     if _has_framed_quote(chunk) or _is_question_text(delim) or _is_question_text(chunk):
@@ -1767,6 +1788,8 @@ def _sentence_is_contested(chunk: str, delim: str) -> bool:
     clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
     if (_starts_with_opener(clow, _CONTINUATION_OPENERS)
             or clow.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES):
+        return True
+    if "0" in clow and _ZERO_QUANTIFIER_RE.search(clow):
         return True
     stoks = _raw_token_seq(chunk)
     return any(
@@ -1898,10 +1921,15 @@ _REL_CLAUSE_ENTITLEMENT_WORDS: frozenset[str] = frozenset({
     "requires", "require", "required", "costs", "cost", "pays", "pay", "paid",
     "extra", "fee", "fees", "upgrade", "upgraded", "upgrades",
     "licensed", "license", "licenses", "purchased", "purchase",
-    "subscribed", "subscription", "contracted", "contract",
+    "subscribe", "subscribes", "subscribed", "subscription",
+    "contracted", "contract",
+    "buy", "buys", "bought", "order", "orders", "ordered",
+    "enable", "enabled", "activate", "activated",
+    "authorize", "authorized", "permit", "permitted",
+    "charge", "charges", "separately", "addon", "add-on",
     "approved", "approval", "entitled", "eligible",
     "applies", "apply", "qualifies", "qualify", "depends", "depend",
-    "needs", "need", "activates", "activate", "unlocks", "unlock",
+    "needs", "need", "activates", "unlocks", "unlock",
 })
 _REL_CLAUSE_LEAD_ADVERBS: frozenset[str] = frozenset({
     "also", "currently", "now", "typically", "normally", "still", "often",
@@ -1930,14 +1958,7 @@ def _valid_descriptive_rel_clause(chunk: str, name_str: str) -> bool:
     if first_idx >= len(rel_toks) or rel_toks[first_idx] in _REL_CLAUSE_BLOCKED_FIRST:
         return False
     blocked_any = _FAST_STOP_WORDS | (_CLAUSE_QUALIFIER_WORDS - {"when"}) | _REL_CLAUSE_ENTITLEMENT_WORDS
-    if any(t in blocked_any for t in rel_toks):
-        return False
-    return not any(
-        rel_toks[k] == "when"
-        and k + 1 < len(rel_toks)
-        and rel_toks[k + 1] in _ENTITLEMENT_CONDITIONS
-        for k in range(len(rel_toks))
-    )
+    return not any(t in blocked_any for t in rel_toks)
 
 
 def _sentence_qualifies_or_past_tense(
@@ -1974,11 +1995,16 @@ def _possessive_clause_is_contested(
     never_behavior_blocked = _FAST_STOP_WORDS | _FAST_VERB_CUES | {
         "is", "was", "has", "exists", "applies", "belongs", "works",
         "becomes", "gets", "turns", "stays", "remains", "appears", "seems",
+        "comes", "come", "goes", "go", "ships", "lands",
     }
-    never_state_after = frozenset({
-        "included", "contained", "available", "supported", "shipped",
-        "released", "enabled", "part", "member", "present",
-    })
+    never_state_after = (
+        frozenset({
+            "included", "contained", "available", "supported", "shipped",
+            "released", "enabled", "part", "member", "present",
+            "with", "in", "inside", "within", "on", "to",
+        })
+        | _DELIVERY_CONTAINER_NOUNS
+    )
     for sub_idx, sub in enumerate(chunk.split(":")):
         sub_toks = _raw_token_seq(sub)
         owns_sub = (
@@ -2098,13 +2124,13 @@ _COORD_CLAUSE_SPLIT_RE = re.compile(
     r"(?:,\s*|\s+)(?:and|but|while|whereas|so)\s+",
     re.IGNORECASE,
 )
-_COMMA_COORD_RE = re.compile(
-    r",\s*(?:and|but|while|whereas|so)\s+",
+_UNIT_NUM_RE = re.compile(
+    r"\b\d[\d,.]*\s*(?:ms|milliseconds?|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|kb|mb|gb|tb|bytes?|%|percent)\b",
     re.IGNORECASE,
 )
 _STANDALONE_NUM_RE = re.compile(r"(?:^|[\s(])\d[\d,.\-]*(?=$|[\s.!?;:,)])")
 _VETO_CLAUSE_SPLIT_RE = re.compile(
-    r"(?:,\s*|\s+)(?:and|but)\s+|:",
+    r"(?:,\s*|\s+)(?:and|but|so|while|whereas)\s+|:",
     re.IGNORECASE,
 )
 _PASSIVE_AUX: frozenset[str] = frozenset({
@@ -2215,7 +2241,7 @@ def _clause_has_contest_signal(
     for idx, tok in enumerate(toks):
         if tok not in _TRANSITIVE_CONTEST_VERBS or idx + 1 >= len(toks):
             continue
-        prev_window = toks[max(0, idx - 3):idx]
+        prev_window = toks[:idx]
         is_passive = any(t in _PASSIVE_AUX for t in prev_window)
         if not is_passive and toks[idx + 1] not in _OBJECT_ANAPHORS:
             return False
@@ -2249,7 +2275,15 @@ def _clause_has_contest_signal(
     )
     has_modal = any(t in _FOLLOWUP_MODAL_HEDGES for t in toks)
     has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks)
-    if has_removal or has_retraction:
+    tok_set = set(toks)
+    has_entitlement_restriction = (
+        bool(tok_set & {"paid", "upgrade", "upgrades", "separately", "addon", "add-on", "subscription"})
+        or (
+            bool(tok_set & {"requires", "require", "needs", "need", "costs", "cost", "charges", "charge"})
+            and bool(tok_set & _ENTITLEMENT_RESTRICTION_WORDS)
+        )
+    )
+    if has_removal or has_retraction or has_entitlement_restriction:
         return True
     if has_used_to and has_cue:
         return True
@@ -2321,29 +2355,28 @@ def _followup_vetoes_fast_path(
         rest = low[m.end():].strip()
         if not rest:
             return False
-        rest_head = rest.partition(":")[0].strip() if ":" in rest else rest
-        if not rest_head:
-            return False
-        if _starts_with_opener(rest_head, _ELLIPTICAL_CONTINUATION_OPENERS):
-            return True
-        for sc, sd in _split_sentences(rest_head):
-            sc_clean = sc.strip()
-            if not sc_clean:
-                continue
-            words = re.findall(r"[a-z]+", sc_clean)
-            if _starts_with_opener(sc_clean, _ELLIPTICAL_CONTINUATION_OPENERS):
+        segments = [seg.strip() for seg in rest.split(":") if seg.strip()]
+        for seg in segments:
+            if _starts_with_opener(seg, _ELLIPTICAL_CONTINUATION_OPENERS):
                 return True
-            if (
-                _sentence_qualifies_followup(sc_clean, sd, extra_cues)
-                or (
-                    words
-                    and words[0] in _CORRECTION_ANAPHOR_WORDS
-                    and _followup_has_contest_signal(
-                        sc_clean, sd or ("?" if _is_question_text(sc_clean) else ""), extra_cues,
+            for sc, sd in _split_sentences(seg):
+                sc_clean = sc.strip()
+                if not sc_clean:
+                    continue
+                words = re.findall(r"[a-z]+", sc_clean)
+                if _starts_with_opener(sc_clean, _ELLIPTICAL_CONTINUATION_OPENERS):
+                    return True
+                if (
+                    _sentence_qualifies_followup(sc_clean, sd, extra_cues)
+                    or (
+                        words
+                        and words[0] in _CORRECTION_ANAPHOR_WORDS
+                        and _followup_has_contest_signal(
+                            sc_clean, sd or ("?" if _is_question_text(sc_clean) else ""), extra_cues,
+                        )
                     )
-                )
-            ):
-                return True
+                ):
+                    return True
         return False
     if ":" in raw:
         head, _, _ = raw.partition(":")
@@ -2401,25 +2434,37 @@ def _turn_safe_to_disclose(
             direct_focus_norms and any(_contains_anchor_precomputed(sc_norm, fn) for fn in direct_focus_norms)
         )
         if mentions_focus:
-            clauses = [c.strip() for c in _COMMA_COORD_RE.split(sc) if c.strip()]
+            clauses = [c.strip() for c in _COORD_CLAUSE_SPLIT_RE.split(sc) if c.strip()]
             if len(clauses) > 1:
                 for cl in clauses:
                     cl_norm = _norm_ws_fold(cl)
                     if any(_contains_anchor_precomputed(cl_norm, fn) for fn in direct_focus_norms):
                         continue
+                    cl_toks = _raw_token_seq(cl)
+                    if len(cl_toks) <= 1:
+                        continue
+                    if (
+                        len(cl_toks) <= 4
+                        and cl_toks[0] in {"only", "not", "except", "unless"}
+                        and any(t in {"in", "on", "for", "to"} for t in cl_toks[1:])
+                        and not any(t in {"is", "are", "was", "were", "has", "have", "had"} for t in cl_toks)
+                    ):
+                        continue
                     if (
                         _has_unrelated_proper_noun(cl, ep_tokens, include_initial=True)
-                        or _has_non_year_digits(cl)
+                        or _has_non_year_digits(_UNIT_NUM_RE.sub("", cl))
                     ):
                         return False
             continue
         if has_focus_anywhere:
-            words = _CASED_WORD_RE.findall(sc)
-            if len(words) == 1 and words[0].isupper():
-                continue
-            if _has_unrelated_proper_noun(sc, ep_tokens, include_initial=False):
+            if ":" in _CORRECTION_PREFIX_RE.sub("", sc.strip()):
                 return False
             if _STANDALONE_NUM_RE.search(_YEAR_PREP_RE.sub("", sc)):
+                return False
+            words = _CASED_WORD_RE.findall(sc)
+            if len(sc.strip().split()) == 1 and len(words) == 1 and words[0].isupper():
+                continue
+            if _has_unrelated_proper_noun(sc, ep_tokens, include_initial=False):
                 return False
             if words:
                 w0 = words[0]
@@ -3321,7 +3366,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     or _has_framed_quote(chunk) or _MULTICLAUSE_COORD_RE.search(chunk)):
                 continue
             tokens = _raw_token_seq(chunk)
-            if not tokens or any(t in _FAST_STOP_WORDS for t in tokens):
+            if not tokens or _has_zero_quantifier(chunk) or any(t in _FAST_STOP_WORDS for t in tokens):
                 continue
             p_spans = _contiguous_entity_spans(tokens, part_name)
             if not p_spans:
@@ -4025,7 +4070,7 @@ def _dispatch_part_of(
                     for sc, sd, _sn, lstoks in after_src
                 ):
                     continue
-                if not stoks or any(t in _FAST_STOP_WORDS for t in stoks):
+                if not stoks or _has_zero_quantifier(chunk) or any(t in _FAST_STOP_WORDS for t in stoks):
                     continue
                 p_spans = _contiguous_entity_spans(stoks, part_name)
                 if not p_spans:
@@ -5099,7 +5144,7 @@ def _dispatch_declared(
                         or _has_framed_quote(chunk) or "," in chunk):
                     continue
                 toks = _raw_token_seq(chunk)
-                if not toks or any(
+                if not toks or _has_zero_quantifier(chunk) or any(
                     t in _FAST_STOP_WORDS or t in _CLAUSE_QUALIFIER_WORDS for t in toks
                 ):
                     continue
@@ -7386,11 +7431,11 @@ def _bounded_escalate(
                 return None
             budget["calls"] = used + 1
         direct_call = getattr(escalate, "_call_with_confirm_budget", None)
-        if callable(direct_call):
+        if getattr(escalate, "_budget_owner", None) is escalate and callable(direct_call):
             return direct_call(item_id, text, offered, _reserve_confirm_call)
         from .llm_choice import confirm_budget_gate
         inv_key = (str(item_id or ""), str(text), tuple(offered))
-        with confirm_budget_gate(_reserve_confirm_call, invocation_key=inv_key):
+        with confirm_budget_gate(_reserve_confirm_call, invocation_key=inv_key, text_id=id(text)):
             return escalate(item_id, text, offered)
 
     raw_confirm = getattr(escalate, "confirm_write", None)

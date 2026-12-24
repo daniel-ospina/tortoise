@@ -7589,6 +7589,9 @@ class TestRound5ArchitecturalGuards:
             "SSO is not included. Actually, Alice is pregnant.",
             "SSO is not included. The door code is 4817.",
             "SSO is not included, and Alice is pregnant.",
+            "SSO is not included and Alice is pregnant.",
+            "SSO is not included. PIN: 4817.",
+            "SSO is not included for 190k usd.",
         ):
             for batch, intro, kw in (
                 (self._pf_batch("Basic includes SSO."), "Basic includes SSO.", {}),
@@ -7602,7 +7605,11 @@ class TestRound5ArchitecturalGuards:
                 )
                 assert _edges(out) == set(), (followup, out["decisions"])
                 assert self._choice_prompts(m.prompts) == [], m.prompts
-                assert all("Alice" not in p and "$190k" not in p and "4817" not in p for p in m.prompts), m.prompts
+                assert all(
+                    "Alice" not in p and "$190k" not in p and "190k" not in p
+                    and "PIN" not in p and "4817" not in p
+                    for p in m.prompts
+                ), m.prompts
 
         # Without source_turns: tagged SSO item with safe content & private quote.
         for batch, kw in (
@@ -7968,3 +7975,66 @@ class TestRound5ArchitecturalGuards:
                     "events": [], "operators": [], "relations": [],
                 }
                 assert _edges(dispatch_connections(b, source_turns=[text], **kw)) == set(), text
+
+    # ── Round 6: veto symmetry, rel clauses, possessive never, zero, VS16 ──
+
+    def test_round6_veto_symmetry_rel_clause_possessive_zero_and_variation_selectors(self) -> None:
+        intro = "Basic includes SSO."
+        for followup in (
+            "It is not included, so we removed access.",
+            "Correction: one detail: it is not included.",
+            "It was in fact permanently removed from sale.",
+            "It requires a paid upgrade.",
+        ):
+            out = dispatch_connections(
+                self._pf_batch(intro), source_turns=[intro, followup],
+            )
+            assert _edges(out) == set(), (followup, out["decisions"])
+
+        for text, ents in (
+            ("Basic includes SSO. SSO requires a paid upgrade.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("Basic includes SSO. SSO costs extra.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("Both Alpha and Beta include SSO. Both charge extra for SSO.", [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("SSO costs extra. Both Alpha and Beta include SSO.", [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("Basic includes SSO, which works when you subscribe.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("Basic includes SSO, which users must buy.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("Basic's SSO is secure: it never comes with the plan.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Basic's SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("Basic includes 0 SSO.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+            ("Basic includes N\ufe0fO SSO.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ]),
+        ):
+            b = {
+                "entities": ents,
+                "points": [{"content": text, "quote": text,
+                            "about_entities": [e["name"] for e in ents]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(b, source_turns=[text])) == set(), text

@@ -65,6 +65,7 @@ import contextvars
 import os
 import re
 import threading
+import unicodedata
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -513,6 +514,18 @@ _GATE_UNSET = object()
 _GATE_DISPATCH_RESET = object()
 _GATE_ISOLATED = object()
 _BUDGET_UNSET = object()
+def _DENY_CONFIRM() -> bool:
+    return False
+
+
+def _normalize_invocation_key(
+    item_id: object, text: object, offered: Sequence[str],
+) -> tuple[str, str, tuple[str, ...]]:
+    return (
+        str(item_id or ""),
+        str(text).replace("\r\n", "\n").strip(),
+        tuple(sorted(str(x) for x in offered)),
+    )
 
 
 class _InvocationReservation:
@@ -534,7 +547,9 @@ class _InvocationReservation:
         return self._reserve()
 
 
-_ACTIVE_INVOCATIONS: dict[tuple[str, str, tuple[str, ...]], list[_InvocationReservation]] = {}
+_ACTIVE_INVOCATIONS: dict[
+    tuple[str, str, tuple[str, ...]], list[tuple[int | None, _InvocationReservation]]
+] = {}
 _ACTIVE_INVOCATION_LOCK = threading.Lock()
 _confirm_budget_gate: contextvars.ContextVar[object] = (
     contextvars.ContextVar("_confirm_budget_gate", default=_GATE_UNSET)
@@ -547,6 +562,7 @@ def confirm_budget_gate(
     *,
     isolate: bool = False,
     invocation_key: tuple[str, str, tuple[str, ...]] | None = None,
+    text_id: int | None = None,
 ):
     """Charge Stage-2 confirmations inside ``ask`` against a caller's budget."""
     reservation: _InvocationReservation | None = None
@@ -558,25 +574,30 @@ def confirm_budget_gate(
             else _InvocationReservation(reserve)
         )
         sentinel = reservation
+    norm_key = (
+        _normalize_invocation_key(*invocation_key)
+        if invocation_key is not None
+        else None
+    )
     token = _confirm_budget_gate.set(sentinel)
-    if reservation is not None and invocation_key is not None:
+    if reservation is not None and norm_key is not None:
         with _ACTIVE_INVOCATION_LOCK:
-            _ACTIVE_INVOCATIONS.setdefault(invocation_key, []).append(reservation)
+            _ACTIVE_INVOCATIONS.setdefault(norm_key, []).append((text_id, reservation))
     try:
         yield
     finally:
         if reservation is not None:
             reservation.cancel()
-            if invocation_key is not None:
+            if norm_key is not None:
                 with _ACTIVE_INVOCATION_LOCK:
-                    stack = _ACTIVE_INVOCATIONS.get(invocation_key)
+                    stack = _ACTIVE_INVOCATIONS.get(norm_key)
                     if stack is not None:
                         for i in range(len(stack) - 1, -1, -1):
-                            if stack[i] is reservation:
+                            if stack[i][1] is reservation:
                                 stack.pop(i)
                                 break
                         if not stack:
-                            _ACTIVE_INVOCATIONS.pop(invocation_key, None)
+                            _ACTIVE_INVOCATIONS.pop(norm_key, None)
         _confirm_budget_gate.reset(token)
 
 
@@ -590,10 +611,21 @@ def _resolve_confirm_budget_gate(
         return None
     if ctx not in (_GATE_UNSET, _GATE_DISPATCH_RESET):
         return ctx  # type: ignore[return-value]
-    key = (str(item_id or ""), str(text), tuple(labels))
+    key = _normalize_invocation_key(item_id, text, labels)
     with _ACTIVE_INVOCATION_LOCK:
         stack = _ACTIVE_INVOCATIONS.get(key)
-        return stack[-1] if stack else None
+        if not stack:
+            return None
+        tid = id(text)
+        exact = [
+            res for entry_tid, res in stack
+            if entry_tid is not None and entry_tid == tid
+        ]
+        if len(exact) == 1:
+            return exact[0]
+        if len(stack) == 1:
+            return stack[0][1]
+        return _DENY_CONFIRM
 
 
 def model_id() -> str | None:
@@ -930,7 +962,8 @@ def _parse_choice_confirm(reply: object, offered: Sequence[str]) -> str | None:
         raw = raw[:-1]
     normalized = raw.replace("\r\n", "\n")
     if not normalized or any(
-        ch in "\r\x0b\x0c\x1c\x1d\x1e\u0085\u2028\u2029" for ch in normalized
+        ch not in ("\n", "\t") and unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp")
+        for ch in normalized
     ):
         return None
     lines = normalized.split("\n")
@@ -1163,6 +1196,7 @@ def as_escalate(model: Any = None, *, model_id_override: str | None = None,
         return ask(text, offered, model=built, stats=stats, item_id=item_id,
                    confirm_on_write=confirm_on_write)
 
+    escalate._budget_owner = escalate  # type: ignore[attr-defined]
     escalate._call_with_confirm_budget = (  # type: ignore[attr-defined]
         lambda item_id, text, offered, reserve: ask(
             text, offered, model=built, stats=stats, item_id=item_id,

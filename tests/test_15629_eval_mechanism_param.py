@@ -846,7 +846,10 @@ class TestGroundedChoiceStage2Confirm14910:
             results = list(pool.map(run_one, range(4)))
         assert results == [(16, 8)] * 4, results
 
-    @pytest.mark.parametrize("sep", ["\x1c", "\x1d", "\x1e", "\r"])
+    @pytest.mark.parametrize(
+        "sep",
+        ["\x1c", "\x1d", "\x1e", "\x1f", "\r", "\x00", "\x01", "\x08", "\u200b", "\ufeff", "\u2066", "\x7f"],
+    )
     def test_parse_choice_confirm_rejects_control_separators(self, sep):
         from tortoise import llm_choice
 
@@ -856,6 +859,7 @@ class TestGroundedChoiceStage2Confirm14910:
 
     def test_round5_budget_copy_stale_context_timeout_and_isolation(self):
         import contextvars
+        import functools
         import threading
         from concurrent.futures import ThreadPoolExecutor
 
@@ -983,8 +987,15 @@ class TestGroundedChoiceStage2Confirm14910:
         assert worker_done.wait(timeout=2.0)
         assert late_result.get("ans") is None, late_result
 
-        # 5. Explicit confirmer isolation under an exhausted ambient gate (kills mutator 9).
-        with llm_choice.confirm_budget_gate(lambda: False):
+        # 5. Explicit confirmer isolation under an exhausted or counting ambient gate (kills mutator 9).
+        outer_calls = 0
+
+        def outer_reserve() -> bool:
+            nonlocal outer_calls
+            outer_calls += 1
+            return False
+
+        with llm_choice.confirm_budget_gate(outer_reserve):
             m_cf = self._model(["Basic", "Basic", "Basic", "REASON: stated.\nLABEL: Basic"])
             res_cf = dispatch_connections(
                 inner_batch, source_turns=["Basic mentions SSO."],
@@ -992,6 +1003,7 @@ class TestGroundedChoiceStage2Confirm14910:
                 confirm=llm_choice.as_confirm(m_cf),
             )
         assert len(res_cf["relations"]) == 1, res_cf["decisions"]
+        assert outer_calls == 0, outer_calls
 
         # 6. Dispatch isolation under an exhausted ambient gate using raw ask-calling decider (kills mutator 10).
         with llm_choice.confirm_budget_gate(lambda: False):
@@ -1018,4 +1030,111 @@ class TestGroundedChoiceStage2Confirm14910:
         dispatch_connections(
             inner_batch, source_turns=["Basic mentions SSO."], escalate=boom_wrapper,
         )
+        assert llm_choice._ACTIVE_INVOCATIONS == {}
+
+        # 8. @functools.wraps(raw_esc) denying callback is honored, never bypassed via _call_with_confirm_budget.
+        m_wrap = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+        raw_wrap = llm_choice.as_escalate(model=m_wrap)
+        entered_wrap: list[str] = []
+
+        @functools.wraps(raw_wrap)
+        def do_not_send(i, _t, _o):
+            entered_wrap.append(i)
+            return None
+
+        out_wrap = dispatch_connections(
+            inner_batch, source_turns=["Basic mentions SSO."], escalate=do_not_send,
+        )
+        assert entered_wrap == ["part_of:SSO"], entered_wrap
+        assert m_wrap.calls == [], m_wrap.calls
+        assert out_wrap["relations"] == [], out_wrap["decisions"]
+
+        # 9. Simultaneous identical-input worker dispatches:
+        #    (a) uncopied distinct str objects charge each dispatch's own budget accurately;
+        #    (b) copied str objects fail closed with zero cross-charging.
+        for use_copy in (False, True):
+            both_in = threading.Barrier(2, timeout=5.0)
+            both_entered = threading.Barrier(2, timeout=5.0)
+
+            class _BarrierModel:
+                model = "fake"
+                last_cost_usd = None
+                last_prompt_tokens = 1
+                last_completion_tokens = 1
+                last_route = "fake"
+
+                def __init__(self, barrier) -> None:
+                    self.calls: list[dict] = []
+                    self._barrier = barrier
+
+                def complete(self, **kw):
+                    self.calls.append(kw)
+                    if len(self.calls) == 1:
+                        self._barrier.wait()
+                        return "Basic"
+                    return "REASON: ok.\nLABEL: Basic"
+
+            m_a = _BarrierModel(both_entered)
+            m_b = _BarrierModel(both_entered)
+            raw_a = llm_choice.as_escalate(model=m_a)
+            raw_b = llm_choice.as_escalate(model=m_b)
+            seen_texts: list[str] = []
+            seen_lock = threading.Lock()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                def _run_sim(
+                    idx: int,
+                    _ra=raw_a,
+                    _rb=raw_b,
+                    _sl=seen_lock,
+                    _st=seen_texts,
+                    _bi=both_in,
+                    _uc=use_copy,
+                    _p=pool,
+                ):
+                    raw_fn = _ra if idx == 0 else _rb
+
+                    def _esc(i, t, o):
+                        with _sl:
+                            _st.append(t)
+                        _bi.wait()
+                        arg_t = t.encode().decode() if _uc else t
+                        return _p.submit(raw_fn, i, arg_t, o).result()
+
+                    return dispatch_connections(
+                        inner_batch, source_turns=["Basic mentions SSO."], escalate=_esc,
+                    )
+
+                with ThreadPoolExecutor(max_workers=2) as captures:
+                    res_a, res_b = list(captures.map(_run_sim, (0, 1)))
+            if not use_copy:
+                assert seen_texts[0] is not seen_texts[1]
+                assert len(res_a["relations"]) == 1 and len(res_b["relations"]) == 1
+                assert res_a["stats"]["escalate"]["ceiling"]["attempts"] == 2
+                assert res_b["stats"]["escalate"]["ceiling"]["attempts"] == 2
+            else:
+                assert res_a["relations"] == [] and res_b["relations"] == []
+                assert res_a["stats"]["escalate"]["ceiling"]["attempts"] == 1
+                assert res_b["stats"]["escalate"]["ceiling"]["attempts"] == 1
+                assert len(m_a.calls) == 1 and len(m_b.calls) == 1
+        assert llm_choice._ACTIVE_INVOCATIONS == {}
+
+        # 10. Single worker normalizing CRLF, trailing newline, and reordered offered still enforces cap.
+        for norm_kind in ("crlf", "space", "sorted"):
+            m_n = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
+            raw_n = llm_choice.as_escalate(model=m_n)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                def _norm_esc(i, t, o, _nk=norm_kind, _rn=raw_n, _p=pool):
+                    nt = (
+                        t.replace("\n", "\r\n") if _nk == "crlf"
+                        else (t + "\n" if _nk == "space" else t)
+                    )
+                    no = list(reversed(o)) if _nk == "sorted" else o
+                    return _p.submit(_rn, i, nt, no).result()
+
+                out_n = dispatch_connections(
+                    outer_batch, source_turns=[outer_text], escalate=_norm_esc,
+                )
+            assert len(m_n.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, (norm_kind, len(m_n.calls))
+            assert len(out_n["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
+            assert out_n["stats"]["escalate"]["ceiling"]["exhausted"] is True
         assert llm_choice._ACTIVE_INVOCATIONS == {}
