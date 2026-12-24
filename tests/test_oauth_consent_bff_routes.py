@@ -38,7 +38,9 @@ enumerates ALL of them, not the four either issue names by line. Two `json(...)`
 purpose and are classified in the guard's own docstring
 (`test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left`):
 the `400 invalid_request` caller error, and the terminal `200` flow state (#10865 records that as a
-different contract).
+different contract). Under the owner-approved Option A those two arms are CONTENT-NEGOTIATED:
+`Accept` preferring `text/html` returns a safe HTML page, while API/non-HTML callers keep the exact
+JSON body and status byte-for-byte.
 
 The STORE FAULT ITSELF is still unfixed, and that is a different question from its face. Which
 store call raises, and why, is **not determinable from outside** (#10487's body said so; #10865
@@ -596,6 +598,7 @@ if (scenario === "mint_no_session" || scenario === "mint_no_attempt" || scenario
   if (scenario === "start_terminal_after_retry") qs.set("consent_retry", "1");
   const headers = scenario === "start_cold_browser" || scenario === "start_terminal_after_retry"
     ? {} : { Cookie: "__Host-session=handle-1" };
+  if (typeof opts.accept === "string") headers.Accept = opts.accept;
   const request = new Request("https://app.premiselabs.co/api/consent/start?" + qs.toString(), { headers });
   const res = await startRoute.onRequestGet({ request, env: e });
   out.status = res.status;
@@ -608,6 +611,9 @@ if (scenario === "mint_no_session" || scenario === "mint_no_attempt" || scenario
   out.cacheControl = res.headers.get("Cache-Control");
   out.csp = res.headers.get("Content-Security-Policy");
   out.referrerPolicy = res.headers.get("Referrer-Policy");
+  out.nosniff = res.headers.get("X-Content-Type-Options");
+  out.frameOptions = res.headers.get("X-Frame-Options");
+  out.hsts = res.headers.get("Strict-Transport-Security");
   out.bodyText = await res.text();
   out.body = null;
   try { out.body = JSON.parse(out.bodyText); } catch { out.body = null; }
@@ -838,12 +844,13 @@ def _assert_refusal_page(out: dict, reason: str, status: int) -> None:
 
     #10865 (the `503` store arms) and #10865 arm B (the `403`) are one root: `start` answered a
     browser with `json({error, reason})`, so a person saw a JSON blob on a blank page with no way
-    forward. "REFUSAL" is the load-bearing word: `start.ts` still returns JSON from the `400`
-    caller error and the terminal `200` flow state, so this helper does NOT assert that every hard
-    failure of the route is a page —
-    `test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left` is where those
-    two survivors are counted and classified. The fix is deliberately presentation-only, and this
-    helper is where that is enforced:
+    forward. "REFUSAL" is the load-bearing word: the `400` caller error and the terminal `200` flow
+    state are content-negotiated (safe page for browser `Accept`, exact JSON for API callers), so
+    this helper does NOT assert that every hard failure of the route is a page —
+    `test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left` is where those two
+    survivors are counted and classified. The fix is deliberately presentation-only, and this helper
+    is where that is enforced (and the content-negotiated tests reuse it for the two non-refusal
+    arms):
 
       * the STATUS is exactly what it was — the `403`'s deliberate, recorded exemption from §2.3's
         no-oracle rule is carried by the code, so a page that answered `200` would retire a refusal;
@@ -1575,6 +1582,107 @@ def test_start_is_terminal_on_the_return_leg_when_still_unsigned() -> None:
     assert out["body"]["reason"] == "loop"
 
 
+# #10865 Option A: the two non-refusal JSON arms are content-negotiated. Both present sentinel query
+# values so the HTML pages are proved to echo ZERO request bytes.
+_NEGOTIATED_ARMS = [
+    (
+        "start_validate",
+        dict(
+            _PARAMS,
+            client_id="echo-sentinel-client",
+            state="echo-sentinel-state" + "x" * 600,
+            attempt_key="echo-sentinel-attempt",
+        ),
+        400,
+        "invalid_request",
+        '{"error":"invalid_request","message":"state is too long"}',
+    ),
+    (
+        "start_terminal_after_retry",
+        dict(
+            _PARAMS,
+            client_id="echo-sentinel-client",
+            state="echo-sentinel-state",
+            attempt_key="echo-sentinel-attempt",
+        ),
+        200,
+        "terminal",
+        '{"action":"terminal","reason":"loop"}',
+    ),
+]
+
+_HTML_PREF_ACCEPTS = [
+    "text/html",
+    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "text/html;q=1, application/json;q=0.5",
+    "application/json;q=0.5, text/html;q=1",
+    "text/*",
+    "TEXT/HTML",
+    "text/html;q=0.9, application/json;q=0.8",
+]
+
+_NON_HTML_ACCEPTS = [
+    None,  # missing Accept
+    "",
+    "application/json",
+    "*/*",
+    "application/json, text/html",  # tie -> keep the existing JSON contract
+    "text/html;q=0.8, application/json;q=0.8",  # quality tie -> JSON
+    "application/json;q=1, text/html;q=0.5",
+    "text/html;q=0.5, application/json;q=1",
+    "text/html;q=0, */*;q=1",  # text/html explicitly refused
+    "application/xhtml+xml",
+    "garbage",
+]
+
+
+@pytest.mark.parametrize("accept", _HTML_PREF_ACCEPTS)
+@pytest.mark.parametrize("scenario,params,status,reason,json_body", _NEGOTIATED_ARMS)
+def test_content_negotiation_returns_a_safe_page_when_accept_prefers_html(
+    scenario: str, params: dict, status: int, reason: str, json_body: str, accept: str,
+) -> None:
+    """A browser `Accept` preferring text/html gets a safe page, with status and reason kept."""
+    out = _run(scenario, params=params, accept=accept)
+    # Same page contract as the refusal arms: status unchanged, machine reason in the header,
+    # no script/link/origin, no request bytes echoed, no-store, and no affordance/redirect.
+    _assert_refusal_page(out, reason, status)
+    assert out["nosniff"] == "nosniff", (accept, out)
+    assert out["frameOptions"] == "DENY", (accept, out)
+    assert out["hsts"] == "max-age=31536000; includeSubDomains", (accept, out)
+    assert (out["referrerPolicy"] or "").lower() == "no-referrer", (accept, out)
+    csp = out["csp"] or ""
+    assert "default-src 'none'" in csp, (accept, csp)
+    assert "http://" not in csp and "https://" not in csp and "*" not in csp, (accept, csp)
+    body = out["bodyText"]
+    for sentinel in (
+        "echo-sentinel-client",
+        "echo-sentinel-state",
+        "echo-sentinel-attempt",
+    ):
+        assert sentinel not in body, (
+            f"the negotiated page echoes {sentinel!r} from the request — {accept!r}")
+    assert "start the connection again" in body, (
+        f"the negotiated page offers no way forward for Accept: {accept!r}")
+
+
+@pytest.mark.parametrize("accept", _NON_HTML_ACCEPTS)
+@pytest.mark.parametrize("scenario,params,status,reason,json_body", _NEGOTIATED_ARMS)
+def test_content_negotiation_preserves_exact_json_for_non_html_callers(
+    scenario: str, params: dict, status: int, reason: str, json_body: str, accept: str | None,
+) -> None:
+    """Every non-HTML caller gets the exact pre-existing JSON body and status byte-for-byte."""
+    out = _run(scenario, params=params, accept=accept)
+    assert out["status"] == status, (accept, out)
+    assert out["location"] is None, (accept, out)
+    assert out["bodyText"] == json_body, (
+        f"the JSON contract changed for Accept={accept!r}: {out['bodyText']!r} != {json_body!r}")
+    assert out["body"] == json.loads(json_body), (accept, out["body"])
+    assert (out["contentType"] or "").lower().startswith("application/json"), (
+        accept, out["contentType"])
+    assert out["refusal"] is None, (
+        f"a JSON response carried x-consent-refusal for Accept={accept!r}: {out['refusal']!r}")
+
+
 _CROSS_HALF_URIS = [
     # https — the ordinary case
     "https://client.example/cb",
@@ -2145,11 +2253,11 @@ def test_every_REFUSAL_arm_of_the_carriage_is_a_page_and_keeps_its_status(
     not JSON) by ONE helper.
 
     ⛔ The name says REFUSAL, and the narrowing is not pedantry: `return json(` still survives in
-    TWO places in `start.ts` (the `400` caller error, the terminal `200` flow state) and both reach
-    a browser, so "every hard failure is a page" was a claim the route falsified — and believing it
-    invites converting the terminal `200`, which #10865's owner comment records as a DIFFERENT
-    CONTRACT. The survivors are counted and classified by
-    `test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left`.
+    TWO places in `start.ts` (the `400` caller error, the terminal `200` flow state), conditionally
+    for non-HTML callers under #10865's owner-approved Option A, so "every hard failure is a page"
+    was a claim the route falsified — and believing it invites converting the terminal `200`
+    unconditionally, which #10865's owner decision records as a DIFFERENT CONTRACT. The survivors are
+    counted and classified by `test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left`.
 
     ⚠️ `as_origin_misconfigured` is included deliberately and is NOT named by either issue: it is
     the same route, the same class, and the same one-line fix. Leaving it as JSON would make the
@@ -2234,12 +2342,10 @@ def test_the_route_keeps_exactly_TWO_json_arms_and_NO_refusal_arm_left() -> None
       * `return json(` survives in exactly TWO places, and they are named: the `400` for an
         unparseable authorize request (a CALLER error — its message is worded for the caller that
         built the URL) and the terminal `200` flow state, which is a decided outcome rather than a
-        refusal. BOTH bodies reach a BROWSER, and claiming otherwise would be false: this route is
-        navigation-only (`src/authBounce.js` admits it to `APP_RETURN_ROUTES`) and the AS never
-        bounds `state`, so a `state` past this route's 512-char bound gets the `400` on a blank
-        page. Neither is changed here — a caller-visible JSON body is a contract, so retiring one
-        is an owner decision — and both are recorded OPEN on #10865. The terminal arm's
-        comment no longer claims a page exists (#10865's owner ruling).
+        refusal. Under the owner-approved Option A both are content-negotiated: browser requests
+        whose `Accept` prefers `text/html` get `consentNegotiatedPage(...)`, while API/non-HTML
+        callers keep these exact JSON bodies and status codes byte-for-byte (a caller-visible JSON
+        body is a contract, so neither is removed unconditionally).
     """
     src = (CONSENT_DIR / "start.ts").read_text(encoding="utf-8")
     pages = re.findall(r"return consentRefusalPage\(", src)

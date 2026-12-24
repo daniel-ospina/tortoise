@@ -229,7 +229,12 @@ request). Reloading the SAME url does NOT recover: it is refused (`403 flow_not_
 
 The refusal above, and every `503` this route can answer, is a **page**, not a JSON body
 (`functions/_shared/auth/consent-refusal.ts`). Presentation only, and the difference matters to a
-reader of the security rule:
+reader of the security rule. Separately, the `400 invalid_request` caller error and the terminal
+`200` flow state are content-negotiated (#10865 owner decision, Option A): when the request's
+`Accept` prefers `text/html`, they answer `consentNegotiatedPage` (`x-consent-refusal`:
+`invalid_request` / `terminal`, status preserved at `400` / `200`, no echoed request bytes, strict
+CSP); API callers (`Accept: application/json`, missing `Accept`, or any non-HTML preference) keep
+the exact JSON body and status byte-for-byte.
 
 - **the status is unchanged** — `403` stays `403`, `503` stays `503`. The oracle exemption this
   section describes is carried by the code, so no page may answer `200`; a page is a FACE for a
