@@ -3200,6 +3200,10 @@ if [ "${#SWEEP_TIMEOUT_S}" -gt 4 ] \
   fail "SWEEP_TIMEOUT_S must be between 60 and 1800 seconds (the job ceiling is 45 min and the sweep's ride-alongs and listings need the rest), got '${SWEEP_TIMEOUT_S}'"
   exit 1
 fi
+# Strip leading zeros before arithmetic: bash parses a leading-zero integer as
+# OCTAL in `$(( … ))` (0900 is invalid, 0060 becomes 48).
+SWEEP_TIMEOUT_S="${SWEEP_TIMEOUT_S#"${SWEEP_TIMEOUT_S%%[!0]*}"}"
+SWEEP_TIMEOUT_S="${SWEEP_TIMEOUT_S:-0}"
 # #17259: the sweep is a long-running request (~10-15 min) and an app deploy
 # restarts the single machine mid-flight, which cancels the request (plain 500 /
 # empty body). Retry the idempotent POST inside the SAME total budget so a
@@ -3210,12 +3214,16 @@ SWEEP_BUDGET_S="$SWEEP_TIMEOUT_S"
 SWEEP_DEADLINE=$(( SWEEP_START + SWEEP_BUDGET_S ))
 SWEEP_MAX_ATTEMPTS="${SWEEP_MAX_ATTEMPTS:-4}"
 case "$SWEEP_MAX_ATTEMPTS" in ''|*[!0-9]*) SWEEP_MAX_ATTEMPTS=4 ;; esac
+SWEEP_MAX_ATTEMPTS="${SWEEP_MAX_ATTEMPTS#"${SWEEP_MAX_ATTEMPTS%%[!0]*}"}"
+SWEEP_MAX_ATTEMPTS="${SWEEP_MAX_ATTEMPTS:-0}"
 if [ "${#SWEEP_MAX_ATTEMPTS}" -gt 2 ] \
    || [ "$SWEEP_MAX_ATTEMPTS" -lt 1 ] || [ "$SWEEP_MAX_ATTEMPTS" -gt 10 ]; then
   SWEEP_MAX_ATTEMPTS=4
 fi
 SWEEP_RETRY_DELAY_S="${SWEEP_RETRY_DELAY_S:-15}"
 case "$SWEEP_RETRY_DELAY_S" in ''|*[!0-9]*) SWEEP_RETRY_DELAY_S=15 ;; esac
+SWEEP_RETRY_DELAY_S="${SWEEP_RETRY_DELAY_S#"${SWEEP_RETRY_DELAY_S%%[!0]*}"}"
+SWEEP_RETRY_DELAY_S="${SWEEP_RETRY_DELAY_S:-0}"
 if [ "${#SWEEP_RETRY_DELAY_S}" -gt 4 ] \
    || [ "$SWEEP_RETRY_DELAY_S" -gt 3600 ]; then
   SWEEP_RETRY_DELAY_S=15
@@ -3223,11 +3231,23 @@ fi
 SWEEP_RETRY_MIN_DEFAULT=$(( SWEEP_BUDGET_S / 5 ))
 SWEEP_RETRY_MIN_REMAINING_S="${SWEEP_RETRY_MIN_REMAINING_S:-$SWEEP_RETRY_MIN_DEFAULT}"
 case "$SWEEP_RETRY_MIN_REMAINING_S" in ''|*[!0-9]*) SWEEP_RETRY_MIN_REMAINING_S="$SWEEP_RETRY_MIN_DEFAULT" ;; esac
+SWEEP_RETRY_MIN_REMAINING_S="${SWEEP_RETRY_MIN_REMAINING_S#"${SWEEP_RETRY_MIN_REMAINING_S%%[!0]*}"}"
+SWEEP_RETRY_MIN_REMAINING_S="${SWEEP_RETRY_MIN_REMAINING_S:-$SWEEP_RETRY_MIN_DEFAULT}"
 if [ "${#SWEEP_RETRY_MIN_REMAINING_S}" -gt 4 ] \
    || [ "$SWEEP_RETRY_MIN_REMAINING_S" -gt "$SWEEP_BUDGET_S" ]; then
   SWEEP_RETRY_MIN_REMAINING_S="$SWEEP_RETRY_MIN_DEFAULT"
 fi
+sweep_no_report_rank() { # <curl_rc> <body> <reported yes|no> -> severity rank
+  local rc="$1" body="$2" reported="$3"
+  if [ "$rc" -eq 28 ]; then printf '0'
+  elif [ "$rc" -ne 0 ]; then printf '3'
+  elif [ "$reported" = "yes" ]; then printf '%s' '-1'
+  elif [ -z "${body//[[:space:]]/}" ]; then printf '1'
+  else printf '2'
+  fi
+}
 SWEEP_PRIOR_BAD_SET=0
+SWEEP_PRIOR_BAD_RANK=-1
 SWEEP_PRIOR_BAD_RUN=""
 SWEEP_PRIOR_BAD_RC=0
 SWEEP_ATTEMPTS=0
@@ -3255,12 +3275,13 @@ while :; do
   elif [ "$ATTEMPT_REPORTED" != "yes" ]; then
     RETRYABLE=1
   fi
-  if [ "$RETRYABLE" = "1" ]; then
-    if [ "$SWEEP_PRIOR_BAD_SET" = "0" ]; then
-      SWEEP_PRIOR_BAD_SET=1
-      SWEEP_PRIOR_BAD_RUN="$RUN"
-      SWEEP_PRIOR_BAD_RC="$CURL_RC"
-    fi
+  ATTEMPT_RANK="$(sweep_no_report_rank "$CURL_RC" "$RUN" "$ATTEMPT_REPORTED")"
+  if [ "$ATTEMPT_RANK" -ge 0 ] \
+     && { [ "$SWEEP_PRIOR_BAD_SET" = "0" ] || [ "$ATTEMPT_RANK" -gt "$SWEEP_PRIOR_BAD_RANK" ]; }; then
+    SWEEP_PRIOR_BAD_SET=1
+    SWEEP_PRIOR_BAD_RANK="$ATTEMPT_RANK"
+    SWEEP_PRIOR_BAD_RUN="$RUN"
+    SWEEP_PRIOR_BAD_RC="$CURL_RC"
   fi
   if [ "$RETRYABLE" = "1" ] && [ "$SWEEP_ATTEMPTS" -lt "$SWEEP_MAX_ATTEMPTS" ]; then
     REMAINING_AFTER=$(( SWEEP_DEADLINE - $(date +%s) ))
@@ -3276,8 +3297,10 @@ while :; do
   fi
   break
 done
-if [ "$CURL_RC" -eq 28 ] && [ "$SWEEP_PRIOR_BAD_SET" = "1" ]; then
-  log "sweep retry exhausted the budget with a timeout — preserving the earlier no-readable-report failure (curl rc=${SWEEP_PRIOR_BAD_RC}) for classification"
+FINAL_RANK="$(sweep_no_report_rank "$CURL_RC" "$RUN" "$ATTEMPT_REPORTED")"
+if [ "$FINAL_RANK" -ge 0 ] && [ "$SWEEP_PRIOR_BAD_SET" = "1" ] \
+   && [ "$SWEEP_PRIOR_BAD_RANK" -gt "$FINAL_RANK" ]; then
+  log "sweep retries exhausted without a readable report — preserving the earlier no-readable-report failure (curl rc=${SWEEP_PRIOR_BAD_RC}) for classification"
   RUN="$SWEEP_PRIOR_BAD_RUN"
   CURL_RC="$SWEEP_PRIOR_BAD_RC"
 fi

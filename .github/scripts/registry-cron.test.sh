@@ -6637,6 +6637,36 @@ assert_contains "$OUT" "retrying in 15s" "164. an overflowing delay knob falls b
 assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. malformed retry knobs still file SWEEP_NO_COVERAGE"
 unset SWEEP_MAX_ATTEMPTS SWEEP_RETRY_DELAY_S SWEEP_RETRY_MIN_REMAINING_S
 
+# A transport failure followed by soft empty responses must not downgrade to
+# empty_response (which can be green on a fresh completion stamp).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_FAIL_FIRST=1
+export STUB_SWEEP_FAIL_FIRST_RC=56
+export STUB_SWEEP_BODY='   '
+run_driver
+assert_eq "$RC" 1 "164. transport then empty responses stays RED"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 4 "164. all retry attempts ran"
+assert_contains "$OUT" "preserving the earlier no-readable-report failure" "164. the more severe earlier failure is preserved"
+assert_contains "$OUT" "sweep status: transport_error" "164. transport_error is not masked by empty_response"
+assert_not_contains "$OUT" "sweep status: empty_response" "164. soft shape does not replace transport_error"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. the preserved transport failure files SWEEP_NO_COVERAGE"
+
+# Leading-zero budget values are normalized before arithmetic (bash octal trap).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
+export SWEEP_TIMEOUT_S=0060
+run_driver
+assert_eq "$RC" 0 "165. a leading-zero SWEEP_TIMEOUT_S still runs cleanly"
+assert_contains "$OUT" "sweep status: backed_up" "165. leading-zero budget reaches a normal sweep report"
+assert_not_contains "$OUT" "value too great for base" "165. no octal arithmetic error"
+unset SWEEP_TIMEOUT_S
+
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
