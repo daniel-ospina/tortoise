@@ -300,19 +300,43 @@ def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
 
     # Secondary-key resolution: a node carrying both id and a DIFFERENT eventId
     # resolves by either key (writer parity), not only coalesce's first value.
+    dual_canonical_id = "event-canonical-dual-1"
     dual_event_id = "legacy-event-secondary-1"
     _graph_query(
         proj.g,
-        "CREATE (e:Event {id: 'event-canonical-dual-1', eventId: $eid, "
+        "CREATE (e:Event {id: $cid, eventId: $eid, "
         "  eventKind: 'decision', status: 'live', name: 'Dual-key decision', "
-        "  altitude: 'spine'})",
-        {"eid": dual_event_id},
+        "  altitude: 'spine', createdAt: '2025-01-01T00:00:00Z', "
+        "  supersessionLockedIn: true})",
+        {"cid": dual_canonical_id, "eid": dual_event_id},
     )
     _attach_source_to_node(
         sdk, dual_event_id, "https://docs.example.test/dual-1", tier="T1"
     )
-    dual_grounding, _ = fetch_node_grounding(proj, dual_event_id)
-    assert float(dual_grounding.get("score") or 0.0) > 0.0, dual_grounding
+    _graph_query(
+        proj.g,
+        "MATCH (e:Event {id: $cid}) "
+        "OPTIONAL MATCH (e)-[:references]->(ds:Source) "
+        "REMOVE ds.ingestedAt, ds.createdAt, ds.sourceDate "
+        "WITH e "
+        "CREATE (p:Point {id: 'dual-claim-1', content: 'Supporting claim', status: 'live'}) "
+        "CREATE (s:Source {id: 'dual-claim-src-1', url: 'https://docs.example.test/dual-claim-1', "
+        "  credibilityTier: 'T2', sourceKind: 'document'}) "
+        "CREATE (g:Object {id: 'dual-goal-1', name: 'Dual Key Goal', "
+        "  objectKind: 'core:goal', status: 'live'}) "
+        "CREATE (p)-[:aboutEvent]->(e), (p)-[:references]->(s), (e)-[:addresses]->(g)",
+        {"cid": dual_canonical_id},
+    )
+    dual_g_by_id, locked_by_id = fetch_node_grounding(proj, dual_canonical_id)
+    dual_g_by_eid, locked_by_eid = fetch_node_grounding(proj, dual_event_id)
+    assert locked_by_id is True
+    assert locked_by_eid is True
+    assert dual_g_by_eid == dual_g_by_id
+    assert dual_g_by_eid["goal_links"] >= 1, dual_g_by_eid
+    assert dual_g_by_eid["distinct_sources"] >= 2, dual_g_by_eid
+    assert dual_g_by_eid["distinct_neighbor_kinds"] >= 1, dual_g_by_eid
+    assert dual_g_by_eid["recency_factor"] < 1.0, dual_g_by_eid
+    assert float(dual_g_by_eid.get("score") or 0.0) > 0.0, dual_g_by_eid
 
 
 # ── 3. Decision Event supersession / Lock-In / Restore ───────────────────────

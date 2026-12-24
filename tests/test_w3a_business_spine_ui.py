@@ -13,6 +13,8 @@ from tortoise import sense_making_routes as smr
 from tortoise.probabilistic_supersession import (
     approve_and_lock_in_supersession,
     evaluate_and_record_supersession,
+    make_transition_id,
+    reject_supersession_challenge,
     restore_superseded_node,
 )
 from tortoise.sdk import TortoiseSDK
@@ -528,5 +530,160 @@ def test_post_restore_supersession_returns_409_for_non_superseded_entity(
         )
         assert boom_resp.status_code == 422, boom_resp.text
         assert "unexpected failure" in boom_resp.json()["detail"]
+    finally:
+        orig_close()
+
+
+def _make_supersession_test_client(sdk: TortoiseSDK, monkeypatch, *, namespace: str) -> TestClient:
+    app = FastAPI()
+    app.include_router(smr.router)
+    monkeypatch.setattr(sdk, "close", lambda: None)
+    monkeypatch.setattr(ha, "_data_sdk", lambda _org, attach_projection=False: sdk)
+    monkeypatch.setattr(ha, "_require_scope", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ha, "_record_write_op", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ha, "_enqueue_dream", lambda *_a, **_kw: None)
+
+    async def _sync_offload(fn, op="", **_kw):
+        return fn()
+
+    async def _noop_limit(*_a, **_kw):
+        return {"allowed": True}
+
+    monkeypatch.setattr(ha, "_read_offload", _sync_offload)
+    monkeypatch.setattr(ha, "_graph_offload", _sync_offload)
+    monkeypatch.setattr(ha, "_check_org_limit_off_loop", _noop_limit)
+    app.dependency_overrides[ha.get_current_org_session_ungated] = lambda: {
+        "org_id": f"org-{namespace}",
+        "key_id": None,
+        "actor_user_id": "user-1",
+        "membership_role": "owner",
+        "graph_id": None,
+        "graph_namespace": namespace,
+    }
+    return TestClient(app)
+
+
+def test_post_approve_supersession_rejects_dual_key_event_self_supersession(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Dual-key Event passed as both id and eventId must be rejected with HTTP 422."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "self_sup.db"), namespace="self_sup")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        graph.query(
+            "CREATE (:Event {id: 'ev-self-id', eventId: 'ev-self-legacy', "
+            "eventKind: 'decision', status: 'live', name: 'Dual-key Decision'})"
+        )
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="self_sup")
+
+        resp_body = client.post(
+            "/v1/sense-making/supersessions/ev-self-id/approve",
+            json={"new_id": "ev-self-legacy"},
+        )
+        assert resp_body.status_code == 422, resp_body.text
+
+        tid = make_transition_id("ev-self-id", "ev-self-legacy")
+        resp_tid = client.post(
+            f"/v1/sense-making/supersessions/{tid}/approve",
+            json={},
+        )
+        assert resp_tid.status_code == 422, resp_tid.text
+
+        rows = graph.ro_query(
+            "MATCH (e:Event {id: 'ev-self-id'}) RETURN e.status, e.supersededBy"
+        ).result_set
+        assert rows == [["live", None]]
+    finally:
+        orig_close()
+
+
+def test_post_restore_supersession_rejects_rejected_pending_and_successor_entities(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Restore must return HTTP 409 without reactivating deprecated entities that were
+    never superseded (rejected challenge, pending challenge, or settled successor)."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "restore_guards.db"), namespace="restore_guards")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="restore_guards")
+
+        def _seed_pair(tag: str) -> tuple[str, str]:
+            old_id = sdk.create_entity(
+                "object", f"Predecessor {tag}", objectKind="core:goal", status="live"
+            )["node"]["id"]
+            new_id = sdk.create_entity(
+                "object", f"Successor {tag}", objectKind="core:goal", status="live"
+            )["node"]["id"]
+            for idx in range(1, 4):
+                graph.query(
+                    "MERGE (s:Source {id: $sid}) "
+                    "SET s.url = $url, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                    "WITH s MATCH (n {id: $nid}) MERGE (n)-[:references]->(s)",
+                    params={
+                        "sid": f"src-{tag}-{idx}",
+                        "url": f"https://example.test/{tag}-{idx}",
+                        "nid": old_id,
+                    },
+                )
+            return old_id, new_id
+
+        # 1. Deprecated predecessor after rejected challenge
+        rej_old, rej_new = _seed_pair("rej")
+        should_settle, _ = evaluate_and_record_supersession(
+            sdk, rej_old, rej_new, label="Object",
+            extra_sources=[{"id": "rej-chal-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        reject_supersession_challenge(sdk, rej_old, actor_id="user-1", reason="keep")
+        graph.query(
+            "MATCH (n:Object {id:$nid}) SET n.status = 'deprecated'",
+            params={"nid": rej_old},
+        )
+        r1 = client.post(
+            f"/v1/sense-making/supersessions/{rej_old}/restore", json={"reason": "undo"}
+        )
+        assert r1.status_code == 409, r1.text
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) RETURN n.status", params={"nid": rej_old}
+        ).result_set == [["deprecated"]]
+
+        # 2. Deprecated predecessor with pending Band 1 challenge
+        pend_old, pend_new = _seed_pair("pend")
+        should_settle, pend_meta = evaluate_and_record_supersession(
+            sdk, pend_old, pend_new, label="Object",
+            extra_sources=[{"id": "pend-chal-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        assert pend_meta["band"] == "unverified_challenge"
+        graph.query(
+            "MATCH (n:Object {id:$nid}) SET n.status = 'deprecated'",
+            params={"nid": pend_old},
+        )
+        r2 = client.post(
+            f"/v1/sense-making/supersessions/{pend_old}/restore", json={"reason": "undo"}
+        )
+        assert r2.status_code == 409, r2.text
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) RETURN n.status", params={"nid": pend_old}
+        ).result_set == [["deprecated"]]
+
+        # 3. Deprecated successor of a settled replacement
+        set_old, set_new = _seed_pair("set")
+        approve_and_lock_in_supersession(
+            sdk, set_old, new_id=set_new, actor_id="user-1", reason="approved"
+        )
+        graph.query(
+            "MATCH (n:Object {id:$nid}) SET n.status = 'deprecated'",
+            params={"nid": set_new},
+        )
+        r3 = client.post(
+            f"/v1/sense-making/supersessions/{set_new}/restore", json={"reason": "undo"}
+        )
+        assert r3.status_code == 409, r3.text
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) RETURN n.status", params={"nid": set_new}
+        ).result_set == [["deprecated"]]
     finally:
         orig_close()

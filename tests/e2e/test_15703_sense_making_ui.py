@@ -714,6 +714,61 @@ def test_w3a_business_spine_matrix_hover_trace_and_contested_lock_in_undo(
         context.close()
 
 
+def test_w3a_business_spine_narrow_viewport_long_title_keeps_controls_in_bounds(
+    e2e_server: dict, browser: Browser
+) -> None:
+    """At 375px width, a long spine card title must truncate in the trace bar without
+    widening .sm-spine-grid, shifting it vertically, or clipping Clear selection."""
+    base_url = e2e_server["base_url"]
+    sdk: TortoiseSDK = e2e_server["sdk"]
+    role_state = e2e_server["role_state"]
+    role_state["role"] = "owner"
+    role_state["org_id"] = "team-e2e-sm"
+    role_state["graph_ns"] = "team_e2e_sm"
+
+    long_title = (
+        "Enterprise Cross-Regional Revenue Expansion and Multi-Quarter Customer Retention "
+        "Initiative for Regulated Healthcare Accounts"
+    )
+    seg_id = sdk.create_entity(
+        "object", long_title, objectKind="product-strategy:customerSegment"
+    )["node"]["id"]
+
+    context = browser.new_context(viewport={"width": 375, "height": 812})
+    page = context.new_page()
+    errors: list[str] = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+
+    try:
+        page.goto(f"{base_url}/#/map/spine", wait_until="domcontentloaded", timeout=20_000)
+        card = page.locator(f'[data-spine-id="{seg_id}"]')
+        expect(card).to_be_visible(timeout=15_000)
+        grid = page.locator(".sm-spine-grid")
+        trace_bar = page.locator(".sm-spine-trace-bar")
+        before_top = grid.evaluate("(el) => el.getBoundingClientRect().top")
+
+        card.hover()
+        expect(trace_bar).to_have_attribute("data-active", "true", timeout=5_000)
+        hover_metrics = grid.evaluate("(el) => ({ top: el.getBoundingClientRect().top, width: el.getBoundingClientRect().width })")
+        assert hover_metrics["top"] == before_top
+        assert hover_metrics["width"] <= 375, hover_metrics
+
+        card.click()
+        clear_btn = page.get_by_role("button", name="Clear selection")
+        expect(clear_btn).to_be_visible(timeout=5_000)
+        click_grid = grid.evaluate("(el) => ({ top: el.getBoundingClientRect().top, width: el.getBoundingClientRect().width })")
+        bar_rect = trace_bar.evaluate("(el) => ({ width: el.getBoundingClientRect().width, right: el.getBoundingClientRect().right })")
+        btn_rect = clear_btn.evaluate("(el) => ({ right: el.getBoundingClientRect().right })")
+        assert click_grid["top"] == before_top
+        assert click_grid["width"] <= 375, click_grid
+        assert bar_rect["right"] <= 375, bar_rect
+        assert btn_rect["right"] <= 375, btn_rect
+        assert errors == [], f"Unexpected console/page errors at 375px: {errors}"
+    finally:
+        context.close()
+
+
 def test_w4b_clarify_drawer_badge_batch_accept_snooze_dismiss_and_deep_link(
     browser: Browser, e2e_server: dict
 ) -> None:

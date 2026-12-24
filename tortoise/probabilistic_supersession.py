@@ -355,15 +355,19 @@ def fetch_node_grounding(
     has_scope = visibility is not None or vis_set is not None
     meta_rows = proj.g.ro_query(
         "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
-        "RETURN n.createdAt, n.updatedAt, coalesce(n.supersessionLockedIn, false), labels(n) "
+        "RETURN coalesce(n.id, n.eventId, n.url), n.createdAt, n.updatedAt, "
+        "       coalesce(n.supersessionLockedIn, false), labels(n) "
         "LIMIT 1",
         params={"nid": node_id},
     ).result_set
+    canonical_id = str(node_id)
     last_active: str | None = None
     locked_in = False
     node_labels: set[str] = set()
     if meta_rows:
-        created, updated, is_locked, raw_lbls = meta_rows[0]
+        resolved_cid, created, updated, is_locked, raw_lbls = meta_rows[0]
+        if resolved_cid:
+            canonical_id = str(resolved_cid)
         last_active = str(updated or created) if (updated or created) else None
         locked_in = bool(is_locked)
         node_labels = set(raw_lbls or ())
@@ -396,6 +400,7 @@ def fetch_node_grounding(
     # Cross-spine neighbor diversity: Decision Events, Goal objects/points, distinct kinds
     nbr_rows = proj.g.ro_query(
         "MATCH (n)-[r]-(m) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+        "AND m <> n "
         "AND coalesce(m.id, m.eventId, m.url) IS NOT NULL "
         "AND coalesce(m.id, '') <> $nid AND coalesce(m.eventId, '') <> $nid "
         "AND coalesce(m.url, '') <> $nid "
@@ -435,11 +440,11 @@ def fetch_node_grounding(
         seen_goal_ids = set(
             decision_linked_goal_ids(
                 proj.g,
-                [node_id],
+                [canonical_id],
                 registry=_safe_registry(),
                 visibility=visibility,
                 vis_set=vis_set,
-            ).get(str(node_id), set())
+            ).get(canonical_id, set())
         )
 
     grounding = compute_structural_grounding(
@@ -599,8 +604,22 @@ def _event_predecessor_guard(old_id: str, old_props: Mapping[str, Any]) -> None:
         )
 
 
+def _node_identity_keys(raw_id: str, props: Mapping[str, Any] | None) -> set[str]:
+    keys = {str(raw_id)} if raw_id else set()
+    if props:
+        for key in ("id", "eventId", "url"):
+            val = props.get(key)
+            if val is not None and str(val):
+                keys.add(str(val))
+    return keys
+
+
 def _event_successor_guard(
-    proj: Any, old_id: str, new_id: str
+    proj: Any,
+    old_id: str,
+    new_id: str,
+    *,
+    old_props: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Validate an Event successor: differs, exists as :Event, live, named."""
     if str(new_id) == str(old_id):
@@ -613,6 +632,13 @@ def _event_successor_guard(
             "same-family node."
         )
     new_props = new_info[1]
+    resolved_old_props = (
+        old_props
+        if old_props is not None
+        else ((_node_props_by_id(proj, old_id) or ([], {}))[1])
+    )
+    if _node_identity_keys(old_id, resolved_old_props) & _node_identity_keys(new_id, new_props):
+        raise ValueError("Event supersession: old_id and new_id resolve to the same node")
     new_status = str(new_props.get("status") or "live").strip().lower()
     if new_status in _EVENT_TERMINAL_STATUSES or bool(new_props.get("outdated")):
         raise ValueError(
@@ -656,9 +682,16 @@ def evaluate_and_record_supersession(
 
     old_info = _node_props_by_id(proj, old_id)
     old_props = old_info[1] if old_info else {}
+    new_info = _node_props_by_id(proj, new_id)
+    if str(new_id) == str(old_id) or (
+        old_info is not None
+        and new_info is not None
+        and (_node_identity_keys(old_id, old_props) & _node_identity_keys(new_id, new_info[1]))
+    ):
+        raise ValueError("Supersession: old_id and new_id resolve to the same node")
     if label == "Event":
         _event_predecessor_guard(old_id, old_props)
-        _event_successor_guard(proj, old_id, new_id)
+        _event_successor_guard(proj, old_id, new_id, old_props=old_props)
     existing_cand = old_props.get("supersessionCandidateId")
     prior_sources: list[dict[str, Any]] = []
     prior_verifications = 0
@@ -939,7 +972,7 @@ def _settle_event_supersession(
         raise ValueError(f"Event supersession: no :Event {old_id!r}")
     _old_labels, old_props = old_info
     _event_predecessor_guard(old_id, old_props)
-    _, successor_name = _event_successor_guard(proj, old_id, new_id)
+    _, successor_name = _event_successor_guard(proj, old_id, new_id, old_props=old_props)
     now = _now_iso()
     prior_status = str(old_props.get("status") or "live").strip().lower() or "live"
     is_decision = names_a_decision(old_props.get("eventKind"))
@@ -1100,20 +1133,23 @@ def reject_supersession_challenge(
     old_id, cand_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
     now = _now_iso()
     proj.g.query(
-        "MATCH (old) WHERE coalesce(old.id, old.eventId, old.url) = $old_id "
+        "MATCH (old) WHERE (old.id = $old_id OR old.eventId = $old_id OR old.url = $old_id) "
         "AND (old:Point OR old:Object OR old:Subject OR old:Event) "
         "REMOVE old.supersessionBand, old.supersessionCandidateId, old.supersessionChallengeId, "
         "       old.supersessionLLR, old.supersessionConfidence, old.supersessionRatio, "
-        "       old.supersessionSources, old.supersessionVerifications "
+        "       old.supersessionSources, old.supersessionVerifications, "
+        "       old.supersessionPriorStatus, old.supersessionLockedIn, "
+        "       old.supersessionStampedEndedAt "
         "SET old.supersessionUpdatedAt = $now",
         params={"old_id": old_id, "now": now},
     )
     if cand_id:
         proj.g.query(
-            "MATCH (nw) WHERE coalesce(nw.id, nw.eventId, nw.url) = $new_id "
+            "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
             "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
             "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
-            "       nw.supersessionChallengeId, nw.supersessionSources "
+            "       nw.supersessionChallengeId, nw.supersessionSources, "
+            "       nw.supersessionLockedIn "
             "SET nw.supersessionUpdatedAt = $now, "
             "    nw.reviewDecision = CASE WHEN nw:Point THEN 'decided' ELSE nw.reviewDecision END, "
             "    nw.reviewVerdict = CASE WHEN nw:Point THEN 'reject' ELSE nw.reviewVerdict END, "
@@ -1148,12 +1184,14 @@ def restore_superseded_node(
     if info is None:
         raise ValueError(f"Entity not found: {old_id!r}")
     _labels, props = info
+    status_norm = str(props.get("status") or "").strip().lower()
+    band_norm = str(props.get("supersessionBand") or "").strip().lower()
     has_supersession_state = (
-        str(props.get("status") or "").strip().lower() == "superseded"
-        or any(props.get(key) for key in (
-            "supersededBy", "supersessionBand", "supersessionPriorStatus",
-            "supersessionLockedIn",
-        ))
+        status_norm == "superseded"
+        or bool(props.get("supersededBy"))
+        or (label == "Point" and bool(props.get("outdated")))
+        or str(props.get("goalState") or "").strip().lower() == "superseded"
+        or (band_norm == BAND_SETTLED and bool(props.get("supersessionCandidateId")))
     )
     if not has_supersession_state and label == "Point":
         has_supersession_state = bool(proj.g.ro_query(
