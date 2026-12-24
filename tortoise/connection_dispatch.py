@@ -1858,6 +1858,7 @@ def _is_bare_retraction_or_anaphor(
     *,
     has_comma: bool = False,
     is_question: bool = False,
+    endpoint_tokens: frozenset[str] = frozenset(),
 ) -> bool:
     """True for genuinely bare retractions ("Correction: that was withdrawn."),
     bare anaphoric denials ("It is not included." / "No, it is not included." /
@@ -2037,7 +2038,8 @@ def _is_bare_retraction_or_anaphor(
             "activate", "activated", "opt", "opted", "license", "licensed",
             "request", "requested", "configure", "configured", "approve",
             "approved", "install", "installed", "enterprise", "pro",
-            "plan", "tier", "trial",
+            "plan", "tier", "trial", "renew", "renews", "renewed",
+            "renewal", "renewals",
         })
         cond_pred_allow = (
             cond_pred_words
@@ -2052,9 +2054,10 @@ def _is_bare_retraction_or_anaphor(
         )
 
         cond_tail_adverbs = frozenset({
-            "soon", "later", "upfront", "monthly", "annually", "yearly",
-            "weekly", "daily", "quarterly", "immediately", "default",
-            "first", "again", "together", "instead", "forever", "once", "twice",
+            "soon", "later", "upfront", "monthly", "annual", "annually",
+            "yearly", "weekly", "daily", "quarterly", "immediately",
+            "default", "first", "again", "together", "instead", "forever",
+            "once", "twice",
         })
 
         def _cond_pred_token(t: str) -> bool:
@@ -2069,19 +2072,32 @@ def _is_bare_retraction_or_anaphor(
             body[0] in {"only", "not"}
             and len(body) > 1
             and body[1] in {"if", "unless", "when", "provided", "assuming"}
-            and len(body) <= 6
         ):
-            return True
+            return _is_bare_retraction_or_anaphor(
+                body[1:], has_comma=has_comma, is_question=is_question,
+                endpoint_tokens=endpoint_tokens,
+            )
         if body[0] in {"if", "unless", "provided", "assuming"} and len(body) >= 2:
             rest = body[1:]
             if len(rest) == 1:
+                return True
+            if (
+                rest[-1] in (
+                    bare_pred | bare_anaphor_preds
+                    | _COOCCUR_CONTEST_WORDS | _COOCCUR_HEDGE_WORDS
+                )
+                and all(_cond_pred_token(t) for t in rest)
+            ):
                 return True
             if rest[0] == "otherwise" and len(body) <= 5:
                 return True
             if (
                 rest[0] in (cond_pronouns | cond_generic_subjs)
-                and len(body) <= 5
-                and all(_cond_pred_token(t) for t in rest[1:])
+                and len(body) <= 7
+                and all(
+                    _cond_pred_token(t) or t in endpoint_tokens
+                    for t in rest[1:]
+                )
             ):
                 return True
             cond_participles = _PAST_PARTICIPLE_IRREGULAR | frozenset({
@@ -2093,7 +2109,6 @@ def _is_bare_retraction_or_anaphor(
                 and rest[0] not in {"need", "speed", "feed", "seed", "weed", "deed"}
             ):
                 return all(_cond_pred_token(t) for t in rest[1:])
-            return False
     if content and content <= (
         _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS
         | frozenset({"really", "anymore", "longer"})
@@ -2147,14 +2162,20 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
 
 def _governed_prohibition(tokens: Sequence[str], endpoints: frozenset[str]) -> bool:
     """True when a prohibition verb governs an endpoint or anaphor object."""
+    _bridge = frozenset({
+        "the", "a", "an", "of", "from", "to", "use", "using",
+        "its", "their", "customers", "customer", "users", "user",
+        "any", "all", "access", "or", "and",
+    })
+    _anaphors = CONTAINMENT_ANAPHORA | _BARE_REF_WORDS
     for i, tok in enumerate(tokens):
         if tok not in _PROHIBITION_VERBS:
             continue
-        if any(
-            n in endpoints or n in CONTAINMENT_ANAPHORA
-            for n in tokens[i + 1:i + 4]
-        ):
-            return True
+        for n in tokens[i + 1:i + 7]:
+            if n in endpoints or n in _anaphors:
+                return True
+            if n not in _bridge:
+                break
     return False
 
 
@@ -2406,6 +2427,32 @@ def _item_blocks_cooccurrence_containment(
         return (not item_has_tags) and _has_bare_retraction_or_anaphor_sentence(item_text)
     if has_retraction:
         return True
+
+    def _exclusion_about_other_object(ctoks: Sequence[str]) -> bool:
+        p_at = _anchors_at(ctoks, part_tokens)
+        if not p_at:
+            return False
+        first_part = min(p_at)
+        if not any(
+            i < first_part
+            and tok in {"only", "limited"}
+            and not (tok == "only" and i > 0 and ctoks[i - 1] == "not")
+            for i, tok in enumerate(ctoks)
+        ):
+            return False
+        start = max(p_at) + 1
+        allowed = (
+            _STOPWORDS | _CLAUSE_VERB_HINTS | _PART_OBJECT_TAIL_ALLOWED
+            | _POSSESSIVE_MODIFIERS | _POSSESSIVE_PART_HEADS
+            | part_tokens | container_tokens
+        )
+        return any(
+            t not in allowed
+            and not _looks_like_verb(
+                t, ctoks, start + k, part_tokens | container_tokens)
+            for k, t in enumerate(ctoks[start:])
+        )
+
     for chunk, delim, sent_tokens, sent_tset in sentences:
         sent_has_part = part_tokens <= sent_tset
         sent_has_container = container_tokens <= sent_tset
@@ -2414,6 +2461,7 @@ def _item_blocks_cooccurrence_containment(
         if not (sent_has_part or sent_has_container):
             if _is_bare_retraction_or_anaphor(
                 sent_tokens, has_comma=("," in chunk), is_question=("?" in delim),
+                endpoint_tokens=part_tokens | container_tokens,
             ):
                 return True
             if any(t in CONTAINMENT_ANAPHORA for t in sent_tokens) and (
@@ -2471,16 +2519,21 @@ def _item_blocks_cooccurrence_containment(
                                     for k in range(len(ctoks) - 1)))):
                     return True
                 continue
-            if (
-                not (has_part and has_container)
-                and _governed_prohibition(ctoks, part_tokens | container_tokens)
+            if not (has_part and has_container) and (
+                _governed_prohibition(ctoks, part_tokens | container_tokens)
+                or _is_bare_retraction_or_anaphor(
+                    ctoks,
+                    has_comma=("," in clause or "," in chunk),
+                    is_question=("?" in delim),
+                    endpoint_tokens=part_tokens | container_tokens,
+                )
             ):
                 return True
             if has_part and has_container and any(
                 tok in {"only", "limited"}
                 and not (tok == "only" and i > 0 and ctoks[i - 1] == "not")
                 for i, tok in enumerate(ctoks)
-            ):
+            ) and not _exclusion_about_other_object(ctoks):
                 return True
             if _has_contest_word(ctoks) or (
                 any(tok in _COOCCUR_HEDGE_WORDS for tok in ctoks)
@@ -2552,7 +2605,7 @@ def _item_blocks_cooccurrence_containment(
                     has_part and has_container
                     and any(t in CONTAINMENT_POSSESSIVE_CUES for t in ctoks)
                 )
-            ):
+            ) and not _exclusion_about_other_object(ctoks):
                 return True
             # Allow-list gate (#14910): a clause naming BOTH endpoints must
             # carry grammatical affirmative containment evidence — a confirmed
@@ -2588,6 +2641,26 @@ def _item_blocks_cooccurrence_containment(
     return False
 
 
+def _delivery_obj_span_ok(
+    tokens: Sequence[str],
+    start: int,
+    end: int,
+    allowed: frozenset[str],
+) -> bool:
+    """Reject reduced relative objects like ``the feature SSO uses``.
+
+    A part head between the delivery verb and the part is only an object
+    filler when an introducer (``called``/``named``) marks the part as its
+    name, never when it heads a relative clause the part is the subject of.
+    """
+    span = tokens[start:end]
+    if not all(t in allowed for t in span):
+        return False
+    if any(t in _POSSESSIVE_PART_HEADS for t in span):
+        return any(t in {"called", "named"} for t in span)
+    return True
+
+
 def _clause_affirmative_containment(
     clause: str,
     ctoks: Sequence[str],
@@ -2600,6 +2673,8 @@ def _clause_affirmative_containment(
     clause_states: bool,
 ) -> bool:
     """True when a both-endpoint clause grammatically affirms containment."""
+    if _governed_prohibition(ctoks, part_tokens | container_tokens):
+        return False
     for i, t in enumerate(ctoks):
         if t not in _BARE_FALSITY_WORDS or t in part_tokens or t in container_tokens:
             continue
@@ -2702,7 +2777,8 @@ def _clause_affirmative_containment(
                         and not _trailing_conditional(ctoks, pe)
                         and v > 0
                         and ctoks[v - 1] not in _pre_verb_blocked
-                        and all(t in _clause_obj_allowed for t in ctoks[v + 1:ps])
+                        and _delivery_obj_span_ok(
+                            ctoks, v + 1, ps, _clause_obj_allowed)
                         and (
                             _subject_span_ok(ctoks, v, ce - 1, container_tokens)
                             or (
@@ -2725,7 +2801,8 @@ def _clause_affirmative_containment(
                         and not _contrast_before(ctoks, v)
                         and not _trailing_conditional(ctoks, pe)
                         and _subject_span_ok(ctoks, v, ce - 1, container_tokens)
-                        and all(t in _clause_obj_allowed for t in ctoks[v + 2:ps])
+                        and _delivery_obj_span_ok(
+                            ctoks, v + 2, ps, _clause_obj_allowed)
                         and pe == len(ctoks)
                     ):
                         return True
@@ -2908,7 +2985,8 @@ def _cross_kind_pair_supported(
                             continue
                         if (
                             _subject_span_ok(tokens, v, c_end, container_tokens)
-                            and all(t in delivery_obj_allowed for t in tokens[v + 1:p_start])
+                            and _delivery_obj_span_ok(
+                                tokens, v + 1, p_start, delivery_obj_allowed)
                             and _part_tail_ok(tokens, p_end, part_tokens, clause)
                             and not any(
                                 t in _CONTAINMENT_BLOCK_BEFORE
@@ -4081,6 +4159,39 @@ def _dispatch_part_of(
                 | _POSSESSIVE_PART_HEADS | _POSSESSIVE_MODIFIERS | REUSE_CUES
                 | _CONTAINMENT_INDIRECT_PREPS | _PREP_BEFORE_CONTAINER
             )
+            _reuse_endpoint_labels = {
+                tok
+                for name in [part.get("name"), *(c["name"] for c in candidates)]
+                for tok in _content_set(name)
+            }
+            _reuse_relative_re = re.compile(
+                r",?\s*(?=(?:which|who|whom|whose|that)\b)", re.IGNORECASE)
+
+            def _reuse_denial_governs(
+                text: str,
+                _words: frozenset[str] = _REUSE_DENIAL_WORDS,
+                _endpoint_labels: frozenset[str] = frozenset(_reuse_endpoint_labels),
+                _rel_re: re.Pattern[str] = _reuse_relative_re,
+            ) -> bool:
+                for clause in _split_clauses(text, _endpoint_labels):
+                    for segment in _rel_re.split(clause):
+                        toks = _raw_token_seq(segment)
+                        if not toks or not any(t in _words for t in toks):
+                            continue
+                        if any(t in _endpoint_labels for t in toks):
+                            return True
+                        if toks[0] in _words:
+                            return True
+                        if any(
+                            t in _words
+                            and any(
+                                n in _endpoint_labels or n in CONTAINMENT_ANAPHORA
+                                for n in toks[i + 1:i + 4]
+                            )
+                            for i, t in enumerate(toks)
+                        ):
+                            return True
+                return False
 
             def _matched_sentence_excludes(
                 rchunk: str,
@@ -4106,8 +4217,12 @@ def _dispatch_part_of(
                         t not in _excl
                         and t not in endpoint_labels
                         and t not in _scope_ok
-                        and not (len(t) >= 4 and t.endswith(("ed", "ing", "s")))
-                        for t in ctoks
+                        and not (
+                            t not in _NON_PART_MODIFIER_HEADS
+                            and t not in _POSSESSIVE_PART_HEADS
+                            and _looks_like_verb(t, ctoks, idx, endpoint_labels)
+                        )
+                        for idx, t in enumerate(ctoks)
                     ):
                         continue
                     return True
@@ -4219,8 +4334,8 @@ def _dispatch_part_of(
                     if (not stoks
                             or _has_contest_word(stoks)
                             or any(t in _COOCCUR_WEAK_CONTEST_WORDS
-                                   or t in _REUSE_DENIAL_WORDS
-                                   for t in stoks)):
+                                   for t in stoks)
+                            or _reuse_denial_governs(chunk)):
                         continue
                     p_spans = _contiguous_entity_spans(stoks, part.get("name"))
                     if not p_spans:
@@ -4246,14 +4361,8 @@ def _dispatch_part_of(
                                 "refuse", "refuses", "refused", "refusing",
                             })
                         )
-                        has_coord_denial = any(
-                            stoks[k] == "and"
-                            and any(
-                                t in _coord_denial_words
-                                for t in stoks[k + 1:]
-                            )
-                            for k in range(p_end, len(stoks))
-                        )
+                        has_coord_denial = _reuse_denial_governs(
+                            chunk, _words=_coord_denial_words | _REUSE_DENIAL_WORDS)
                         for v in range(p_start):
                             if stoks[v] not in _reuse_active_verbs:
                                 continue
@@ -4277,7 +4386,8 @@ def _dispatch_part_of(
                                     for i in range(v)
                                     if i not in covered_subj
                                 )
-                                and all(t in _reuse_obj_allowed for t in stoks[v + 1:p_start])
+                                and _delivery_obj_span_ok(
+                                    stoks, v + 1, p_start, _reuse_obj_allowed)
                                 and _part_tail_ok(
                                     stoks, p_end, part_tok_set, chunk
                                 )
@@ -4921,6 +5031,8 @@ def _part_tail_ok(
             )
         )
 
+    if nxt == "along" and k + 1 < len(tokens) and tokens[k + 1] == "with":
+        return True
     if nxt in _PART_PREDICATIVE_ADJS:
         return (
             k + 1 >= len(tokens)

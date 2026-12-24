@@ -5424,6 +5424,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "It is a lie that in Basic, SSO is included.",
         "Basic includes Slack and I discuss SSO.",
         "Basic ships the feature that SSO uses.",
+        "Basic ships the feature SSO uses.",
     ])
     def test_fronted_passive_complementizer_i_clause_and_delivery_that_blocked(
         self, text: str,
@@ -5554,19 +5555,23 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out) == set(), (later, out["decisions"])
 
     def test_reuse_rejects_that_indirect_object(self) -> None:
-        text = "Both Basic and Pro ship the feature that SSO uses."
-        out = dispatch_connections({
-            "entities": [
-                {"name": "Basic", "kind": "product-strategy:product"},
-                {"name": "Pro", "kind": "product-strategy:product"},
-                {"name": "SSO", "kind": "product-strategy:feature"},
-            ],
-            "points": [{"content": text, "quote": text,
-                        "about_entities": ["Basic", "Pro", "SSO"]}],
-            "events": [], "operators": [], "relations": [],
-        }, source_turns=[text])
-        assert _edges(out) == set(), out["decisions"]
-        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+        for text in (
+            "Both Basic and Pro ship the feature that SSO uses.",
+            "Both Basic and Pro ship the feature SSO uses.",
+            "Both Basic and Pro use the feature SSO uses.",
+        ):
+            out = dispatch_connections({
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "Pro", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": text, "quote": text,
+                            "about_entities": ["Basic", "Pro", "SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            }, source_turns=[text])
+            assert _edges(out) == set(), (text, out["decisions"])
+            assert not any(d["band"] == "band_reuse" for d in out["decisions"]), text
 
     @pytest.mark.parametrize("text", [
         "Basic includes SSO documentation.",
@@ -5665,6 +5670,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "If you upgrade contact Jane.",
         "If speed matters.",
         "If need be.",
+        "Only if you upgrade contact Jane.",
+        "Not if you upgrade contact Jane.",
         "Is this invoice included in the payroll run for PIN 1234?",
     ])
     def test_unrelated_if_clause_and_demonstrative_np_question_do_not_leak(
@@ -6474,6 +6481,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Both Alpha and Beta use the same audit-log module while customers love it.",
         "Both Alpha and Beta use the same audit-log module but it is maintained once.",
         "Both Alpha and Beta use the same audit-log module while also offering SSO.",
+        "Both Alpha and Beta use the same audit-log module, which prevents duplicate reports.",
+        "Both Alpha and Beta use the same audit-log module, which restricts access to admins.",
+        "Both Alpha and Beta use the same audit-log module and it fails over gracefully.",
+        "Both Alpha and Beta share a common audit-log module, which prevents tampering.",
     ])
     def test_coordinated_continuance_preserves_band_reuse(self, text: str) -> None:
         out = dispatch_connections({
@@ -6577,6 +6588,21 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "If you pay the fee.",
         "If you upgrade to Pro.",
         "Unless you pay the fee.",
+        "If no longer included.",
+        "If it is no longer included.",
+        "If no longer supported.",
+        "If no longer available.",
+        "If no longer offered.",
+        "If only included.",
+        "If currently included.",
+        "If partially included.",
+        "If conditionally included.",
+        "If that is no longer included.",
+        "Provided no longer included.",
+        "If we discontinue it.",
+        "If you pay the monthly fee.",
+        "Unless you pay the annual fee.",
+        "If you pay for SSO.",
     ])
     def test_conditional_object_clauses_route_to_chooser(self, later: str) -> None:
         intro = "Basic includes SSO."
@@ -6613,6 +6639,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
 
     @pytest.mark.parametrize("text", [
         "Both Basic and Pro use SSO, but only Basic uses the audit log.",
+        "Both Basic and Pro use SSO, but only Basic uses reports.",
         "Both Basic and Pro use SSO, and they are the only two products that do.",
         "Both Basic and Pro use SSO; only Basic uses the audit log.",
         "Both Basic and Pro use SSO along with the audit log.",
@@ -6631,8 +6658,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out) == {("Basic", "SSO"), ("Pro", "SSO")}, (text, out["decisions"])
         assert any(d["band"] == "band_reuse" for d in out["decisions"])
 
-    def test_part_along_with_binds_fast_path(self) -> None:
-        text = "Basic includes SSO along with audit logs."
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO along with audit logs.",
+        "Basic includes SSO along with documentation.",
+        "Basic includes SSO along with guides.",
+        "Basic includes SSO along with pricing.",
+    ])
+    def test_part_along_with_binds_fast_path(self, text: str) -> None:
         out = dispatch_connections({
             "entities": [
                 {"name": "Basic", "kind": "product-strategy:product"},
@@ -6642,4 +6674,23 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
                         "about_entities": ["Basic", "SSO"]}],
             "events": [], "operators": [], "relations": [],
         }, source_turns=[text])
-        assert _edges(out) == {("Basic", "SSO")}, out["decisions"]
+        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO, but Basic forbids that.",
+        "Basic includes SSO but bans it.",
+        "Basic includes SSO but prohibits the use of it.",
+    ])
+    def test_band_prohibition_with_anaphor_or_long_span_blocked(
+        self, text: str,
+    ) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])
