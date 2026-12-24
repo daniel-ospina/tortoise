@@ -262,6 +262,17 @@ def _strip_grok_context_wrappers(text: str) -> str:
         text = stripped
 
 
+def _unwrap_grok_interjection(text: str) -> str:
+    """Recover the typed text from Grok's model-facing interjection envelope."""
+    prefix = "The user sent a message while you were working:\n<user_query>\n"
+    if text.startswith(prefix):
+        rest = text[len(prefix) :]
+        end = rest.find("\n</user_query>\n")
+        if end != -1:
+            return rest[:end]
+    return text
+
+
 def _grok_rewind_turns(
     turns: list[dict], turn_indices: list[int | None], target_prompt_index: int
 ) -> tuple[list[dict], list[int | None]]:
@@ -373,27 +384,29 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     u_meta.get("hostTurn") is True
                     or u_meta.get("host_turn") is True
                 )
+                # Grok keeps the typed text in content._meta.displayText when
+                # the wire text is an expanded prompt or a model-facing envelope.
+                display_text = (
+                    c_meta.get("displayText") if isinstance(c_meta, dict) else None
+                )
+                if not (isinstance(display_text, str) and display_text):
+                    display_text = None
                 if isinstance(u_meta, dict) and u_meta.get("interjection") is True:
                     if not is_text:
                         continue
-                    # A mid-turn interjection is its own user item; upstream
-                    # wraps its model-facing text and keeps the typed text in
-                    # content._meta.displayText.
-                    display_text = (
-                        c_meta.get("displayText") if isinstance(c_meta, dict) else None
-                    )
+                    # A mid-turn interjection is its own user item.
                     flush()
                     open_role = "user"
-                    open_chunks = [
-                        display_text
-                        if isinstance(display_text, str) and display_text
-                        else content["text"]
-                    ]
+                    open_chunks = [display_text or content["text"]]
                     open_prompt_index = last_prompt_index
                     continue
+                hidden = (
+                    isinstance(u_meta, dict)
+                    and u_meta.get("hideFromScrollback") is True
+                )
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
-                ) or host_turn
+                ) or host_turn or hidden
                 if not is_text or skipped:
                     # Skipped prompts still consume a prompt_index: advance it so
                     # a reply after them is attributed to their index, not the
@@ -417,7 +430,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     open_prompt_index = p_idx
                 elif open_prompt_index is None and p_idx is not None:
                     open_prompt_index = p_idx
-                open_chunks.append(content["text"])
+                open_chunks.append(display_text or content["text"])
                 continue
             if tag == "agent_message_chunk":
                 if open_role == "user":
@@ -454,6 +467,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 reason = rec.get("synthetic_reason")
                 if reason is None or (isinstance(reason, str) and reason in _GROK_HUMAN_REASONS):
                     text = _text_from_parts(rec.get("content"))
+                    if reason == "interjection":
+                        text = _unwrap_grok_interjection(text)
                     if text:
                         turns.append({"role": "user", "content": text})
                         turn_indices.append(None)

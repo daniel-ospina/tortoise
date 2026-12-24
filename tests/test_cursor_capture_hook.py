@@ -1386,6 +1386,32 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # A hidden synthetic prompt (notification drain) is skipped.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 4, "hideFromScrollback": True},
+                    "content": {"type": "text", "text": "task completed notice"},
+                }
+            },
+        },
+        # displayText (/loop expansion) is what the user actually typed.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 4},
+                    "content": {
+                        "type": "text",
+                        "text": "expanded /loop prompt body",
+                        "_meta": {"displayText": "/loop 3"},
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1397,6 +1423,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         {"role": "assistant", "content": "Hello!"},
         {"role": "user", "content": "Use canary."},
         {"role": "assistant", "content": "Canary set."},
+        {"role": "user", "content": "/loop 3"},
     ]
 
 
@@ -1562,7 +1589,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"type": "tool_result", "tool_call_id": "t1", "content": "file body"},
         {"type": "backend_tool_call", "kind": {"tool_type": "web_search"}},
         {"type": "reasoning", "summary": "thinking"},
-        {"type": "user", "content": [{"type": "text", "text": "Steer left"}],
+        {"type": "user", "content": [{"type": "text", "text": (
+            "The user sent a message while you were working:\n"
+            "<user_query>\nSteer left\n</user_query>\n"
+            "If the user is asking for a response, address the user first."
+        )}],
          "synthetic_reason": "interjection"},
         {"type": "user", "content": [{"type": "text", "text": "From parent"}],
          "synthetic_reason": "parent_human_message"},

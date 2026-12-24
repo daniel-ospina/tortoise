@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # tortoise-hook-version: 12
-# Tortoise memory injection + install probe for Cursor & Grok Build CLI — sessionStart hook (#2122, #16781).
+# Tortoise memory injection (Cursor) + install probe for Cursor & Grok Build CLI — sessionStart hook (#2122, #16781).
+#
+# Grok Build CLI reads the same hooks.json via vendor compatibility, but its
+# SessionStart is an observe-only gate that discards stdout, so the
+# `additional_context` digest below is injected by Cursor only; under Grok
+# this hook still runs the install probe and forwards the session id.
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
 # for this hook (see tortoise/hook_install.py): column-0, one per file, bumped
