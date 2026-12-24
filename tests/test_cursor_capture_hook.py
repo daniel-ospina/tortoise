@@ -1379,6 +1379,69 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
     ]
 
 
+def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
+    """Skipped prompts (host_turn, bash_command, non-text attachments) advance
+    prompt_index even while an earlier user turn is still open, so a rewind
+    drops the replies attributed to the skipped prompt."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    def envelope(update):
+        return {"method": "session/update", "params": {"update": update}}
+
+    updates = tmp_path / "updates.jsonl"
+    records = [
+        # An open user turn (no tool_call flush) before a host_turn prompt.
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"prompt_index": 0},
+            "content": {"type": "text", "text": "hello"},
+        }),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"prompt_index": 1, "host_turn": True},
+            "content": {"type": "text", "text": "host wake"},
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "host reply"},
+        }),
+        {"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 1,
+        }}},
+        # A non-text user attachment prompt consumes prompt_index 1.
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"prompt_index": 1},
+            "content": {"type": "image", "data": "..."},
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "attachment reply"},
+        }),
+        {"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 1,
+        }}},
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"prompt_index": 2},
+            "content": {"type": "text", "text": "real q"},
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "real a"},
+        }),
+    ]
+    updates.write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+
+    assert parse_cursor(updates) == [
+        {"role": "user", "content": "hello"},
+        {"role": "user", "content": "real q"},
+        {"role": "assistant", "content": "real a"},
+    ]
+
+
 def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
     allow-list for human ``synthetic_reason`` values and skipping non-dialogue

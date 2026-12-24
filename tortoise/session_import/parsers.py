@@ -354,38 +354,43 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 if open_role == "assistant":
                     flush()
                 content = update.get("content")
-                if (
+                c_meta = content.get("_meta") if isinstance(content, dict) else None
+                u_meta = update.get("_meta")
+                p_idx = u_meta.get("prompt_index") if isinstance(u_meta, dict) else None
+                if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
+                    p_idx = None
+                is_text = (
                     isinstance(content, dict)
                     and content.get("type") == "text"
                     and isinstance(content.get("text"), str)
+                )
+                skipped = (
+                    isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
+                ) or (isinstance(u_meta, dict) and u_meta.get("host_turn") is True)
+                if not is_text or skipped:
+                    # Skipped prompts still consume a prompt_index: advance it so
+                    # a reply after them is attributed to their index, not the
+                    # previous prompt's.
+                    if p_idx is not None:
+                        if open_role == "user" and open_prompt_index != p_idx:
+                            flush()
+                        if open_role != "user":
+                            last_prompt_index = p_idx
+                    continue
+                if (
+                    open_role == "user"
+                    and p_idx is not None
+                    and open_prompt_index is not None
+                    and p_idx != open_prompt_index
                 ):
-                    c_meta = content.get("_meta")
-                    u_meta = update.get("_meta")
-                    p_idx = u_meta.get("prompt_index") if isinstance(u_meta, dict) else None
-                    if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
-                        p_idx = None
-                    if isinstance(c_meta, dict) and c_meta.get("bash_command"):
-                        if p_idx is not None:
-                            last_prompt_index = p_idx
-                        continue
-                    if isinstance(u_meta, dict) and u_meta.get("host_turn") is True:
-                        if p_idx is not None:
-                            last_prompt_index = p_idx
-                        continue
-                    if (
-                        open_role == "user"
-                        and p_idx is not None
-                        and open_prompt_index is not None
-                        and p_idx != open_prompt_index
-                    ):
-                        flush()
-                    if open_role != "user":
-                        open_role = "user"
-                        open_chunks = []
-                        open_prompt_index = p_idx
-                    elif open_prompt_index is None and p_idx is not None:
-                        open_prompt_index = p_idx
-                    open_chunks.append(content["text"])
+                    flush()
+                if open_role != "user":
+                    open_role = "user"
+                    open_chunks = []
+                    open_prompt_index = p_idx
+                elif open_prompt_index is None and p_idx is not None:
+                    open_prompt_index = p_idx
+                open_chunks.append(content["text"])
                 continue
             if tag == "agent_message_chunk":
                 if open_role == "user":
