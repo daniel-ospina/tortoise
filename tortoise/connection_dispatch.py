@@ -1806,10 +1806,13 @@ _BARE_FALSITY_WORDS: frozenset[str] = _BARE_FALSITY_ADJS | _BARE_FALSITY_NOUNS
 
 #: Preceding tokens that mark a falsity word as a predicative denial ("is a
 #: lie", "was inaccurate"), not a noun modifier ("error tracking").
-_FALSITY_PREDICATE_PREV: frozenset[str] = frozenset({
+_FALSITY_COPULA_PREV: frozenset[str] = frozenset({
     "is", "are", "was", "were", "be", "been", "being",
     "seem", "seems", "seemed", "remain", "remains", "remained",
-    "become", "becomes", "became", "a", "an", "the",
+    "become", "becomes", "became",
+})
+
+_FALSITY_PREDICATE_PREV: frozenset[str] = _FALSITY_COPULA_PREV | frozenset({
     "that", "this", "these", "those", "not", "no", "never",
 })
 
@@ -1862,7 +1865,8 @@ def _is_bare_retraction_or_anaphor(
         | _CROSS_KIND_DELIVERY_VERBS
         | _BARE_FALSITY_WORDS
         | frozenset({"longer", "anymore", "either", "really", "actually",
-                     "true", "support", "supported", "available",
+                     "true", "accurate", "correct", "right",
+                     "support", "supported", "available",
                      "unavailable", "offered", "shipped", "provided",
                      "bundled", "added", "introduced"})
     )
@@ -2024,6 +2028,20 @@ def _is_bare_retraction_or_anaphor(
             "approved", "install", "installed", "enterprise", "pro",
             "plan", "tier", "trial",
         })
+        cond_pred_allow = (
+            cond_pred_words
+            | _CLAUSE_VERB_HINTS
+            | _PART_OBJECT_TAIL_ALLOWED
+            | _NOT_DENIAL_TAILS
+            | frozenset({"otherwise"})
+        )
+
+        def _cond_pred_token(t: str) -> bool:
+            return (
+                t in cond_pred_allow
+                or (len(t) >= 4 and t.endswith(("ed", "en", "ly")))
+            )
+
         if (
             body[0] in {"only", "not"}
             and len(body) > 1
@@ -2038,25 +2056,16 @@ def _is_bare_retraction_or_anaphor(
             if rest[0] == "otherwise" and len(body) <= 5:
                 return True
             if (
-                rest[0] in cond_pronouns
+                rest[0] in (cond_pronouns | cond_generic_subjs)
                 and len(body) <= 4
-                and all(t in cond_pred_words for t in rest[1:])
-            ):
-                return True
-            if (
-                rest[0] in cond_generic_subjs
-                and len(body) <= 4
-                and all(t in cond_pred_words for t in rest[1:])
+                and all(_cond_pred_token(t) for t in rest[1:])
             ):
                 return True
             if (
                 rest[0].endswith(("ed", "en"))
                 and rest[0] not in {"need", "speed", "feed", "seed", "weed", "deed"}
             ):
-                return all(
-                    t in (_PART_OBJECT_TAIL_ALLOWED | _NOT_DENIAL_TAILS)
-                    for t in rest[1:]
-                )
+                return all(_cond_pred_token(t) for t in rest[1:])
             return False
     if content and content <= (
         _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS
@@ -2544,8 +2553,11 @@ def _clause_affirmative_containment(
         if t not in _BARE_FALSITY_WORDS or t in part_tokens or t in container_tokens:
             continue
         prev_t = ctoks[i - 1] if i > 0 else ""
-        if prev_t in _FALSITY_PREDICATE_PREV or (
-            i == len(ctoks) - 1 and t in _BARE_FALSITY_ADJS
+        prev2_t = ctoks[i - 2] if i > 1 else ""
+        if (
+            prev_t in _FALSITY_PREDICATE_PREV
+            or (prev_t in {"a", "an", "the"} and prev2_t in _FALSITY_COPULA_PREV)
+            or (i == len(ctoks) - 1 and t in _BARE_FALSITY_ADJS)
         ):
             return False
     if clause_states:
@@ -4080,7 +4092,7 @@ def _dispatch_part_of(
                 if not pos_text:
                     continue
                 for chunk, delim in _split_sentences(pos_text):
-                    if "?" in delim or len(_reuse_clauses(chunk)) > 1:
+                    if "?" in delim:
                         continue
                     stoks = _raw_token_seq(chunk)
                     if (not stoks
@@ -4648,7 +4660,7 @@ _NOT_DENIAL_TAILS: frozenset[str] = (
         "even", "for", "in", "on", "to", "with", "without", "if", "unless",
         "when", "while", "until", "before", "after", "as", "because",
         "though", "although", "much", "enough", "sure", "certain", "clear",
-        "confirmed", "verified", "correct", "right", "case", "fact", "truth",
+        "confirmed", "verified", "correct", "right", "accurate", "case", "fact", "truth",
         "same",
     })
     | _BARE_FALSITY_WORDS

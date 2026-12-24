@@ -5617,10 +5617,21 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "If possible.",
         "If available.",
         "If applicable.",
+        "If it is included.",
+        "Unless it is included.",
+        "Assuming it is available.",
+        "If it is.",
         "Unless otherwise noted.",
+        "Unless noted otherwise.",
+        "Unless already disabled.",
+        "If configured properly.",
         "Not unless you upgrade.",
         "It is only included if upgraded.",
         "That was a lie.",
+        "That is not correct.",
+        "That is not accurate.",
+        "It is not accurate.",
+        "Not accurate.",
     ])
     def test_conditions_and_lie_retraction_route_to_chooser(self, later: str) -> None:
         import json as _json
@@ -6358,6 +6369,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO encryption.",
         "Basic includes SSO search.",
         "Basic includes SSO error tracking.",
+        "Basic includes SSO and logs an error.",
+        "Basic includes SSO and returns an error code.",
+        "Basic includes SSO with an error banner.",
+        "Basic includes SSO with the error recovery flow.",
+        "Basic includes SSO and clears the stale cache.",
         "Basic includes SSO, not the audit log for enterprise customers.",
     ])
     def test_affirmative_noun_compounds_and_long_object_exclusion_bind(
@@ -6445,8 +6461,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert not calls, (unrelated, calls)
         assert _edges(out) == {("Basic", "SSO")}, (unrelated, out["decisions"])
 
-    def test_coordinated_continuance_preserves_band_reuse(self) -> None:
-        text = "Both Alpha and Beta use the same audit-log module and it is maintained once."
+    @pytest.mark.parametrize("text", [
+        "Both Alpha and Beta use the same audit-log module and it is maintained once.",
+        "Both Alpha and Beta use the same audit-log module while customers love it.",
+        "Both Alpha and Beta use the same audit-log module but it is maintained once.",
+        "Both Alpha and Beta use the same audit-log module while also offering SSO.",
+    ])
+    def test_coordinated_continuance_preserves_band_reuse(self, text: str) -> None:
         out = dispatch_connections({
             "entities": [
                 {"name": "Alpha", "kind": "product-strategy:product"},
