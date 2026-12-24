@@ -1927,6 +1927,33 @@ class TortoiseEP:
         fwd, bwd = direction_flows(direction)
         return fwd and bwd
 
+    def _prepare_factors(self, factors: list[tuple]) -> tuple[list, list]:
+        """Clear disabled factors before any neighbour reads a cached message.
+
+        A zero weight has a flat potential. Damping the old message toward zero
+        would still influence the first pass, as would skipping the factor.
+        Keep the affected claims in the solve so their posteriors update too.
+        """
+        regular, exclusive = [], []
+        for factor in factors:
+            op_id, op_type, inputs, weight, _label, direction = factor
+            if weight != 0.0:
+                (exclusive if self._is_me_clique_factor(factor) else regular).append(factor)
+                continue
+            if len(inputs) < 2:
+                continue
+            slot = mechanism_rel_type(op_type)
+            fwd, bwd = direction_flows(direction)
+            if fwd:
+                for target in inputs[1:]:
+                    self._write_message(op_id, target, 0.0, 0.0, slot)
+            if bwd:
+                if len(inputs) == 2 and op_id == inputs[0]:
+                    self._write_back_message(op_id, inputs[1], 0.0, 0.0, slot)
+                else:
+                    self._write_message(op_id, inputs[0], 0.0, 0.0, slot)
+        return regular, exclusive
+
     def _update_mutually_exclusive_factors(
         self, me_factors: list[tuple],
         run_evidence: dict | None = None,
@@ -4521,6 +4548,11 @@ class TortoiseEP:
                            if cid not in self._node_cache
                            and cid not in unresolved]
             live_interior = [cid for cid in interior if cid in self._node_cache]
+            # The write record the fallback below reads, owned for exactly the
+            # duration of this solve (dropped in the `finally` with the caches).
+            self._scenario_touched: set[str] = set()
+            # Clear disabled slots in this private cache before clamping writes.
+            regular_factors, me_factors = self._prepare_factors(factors)
             # Clamp: the boundary keeps the belief the graph already commits.
             # `_load_cache` hydrates `ep_alpha/ep_beta` AND piggybacks the
             # posterior-first committed belief into `_committed_cache`, saving
@@ -4567,9 +4599,6 @@ class TortoiseEP:
                 if cid in interior_set
             }
             prior_evidence = {**baseline_evidence, **constructor_priors}
-            # The write record the fallback below reads, owned for exactly the
-            # duration of this solve (dropped in the `finally` with the caches).
-            self._scenario_touched: set[str] = set()
             # The value a node carries while NO assembled factor has moved it,
             # resolved ONCE (one batched read) because it is re-applied inside
             # the iteration loop below, not only at the end.
@@ -4613,8 +4642,6 @@ class TortoiseEP:
                 self._node_cache[cid] = _ab
             self._active_evidence = prior_evidence
             if live_interior:
-                me_factors = [f for f in factors if self._is_me_clique_factor(f)]
-                regular_factors = [f for f in factors if not self._is_me_clique_factor(f)]
                 for _iteration in range(self.max_iter):
                     prev = {cid: self._node_cache.get(cid, (1.0, 1.0))
                             for cid in live_interior}
@@ -5267,8 +5294,7 @@ class TortoiseEP:
         warm_snapshot: dict[tuple, dict[str, tuple[float, float]]] | None = (
             {} if warm_start else None
         )
-        me_factors = [f for f in factors if self._is_me_clique_factor(f)]
-        regular_factors = [f for f in factors if not self._is_me_clique_factor(f)]
+        regular_factors, me_factors = self._prepare_factors(factors)
 
         for iteration in range(self.max_iter):
             # Re-load only on iteration 0 (already loaded above)
