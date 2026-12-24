@@ -229,7 +229,7 @@ def test_dispatch_connections_300_turns_production_scale_under_2s():
             f"Turn {i} — investigating Product0 Product1 Product2 Product3 "
             f"and Feature0 Feature1 Feature2 Feature3 Feature4 — {filler}"
         )
-        if i % 3 == 0:
+        if i == 299:
             t += " No. Wait. That is not included."
         turns.append(t)
 
@@ -240,7 +240,8 @@ def test_dispatch_connections_300_turns_production_scale_under_2s():
     elapsed = time.perf_counter() - t0
     assert elapsed < 2.0, f"dispatch_connections took {elapsed:.3f}s on 300 turns x 3KB x 20 entities"
     assert res["stats"]["entities"] == n_prod + n_feat
-    assert isinstance(res["decisions"], list)
+    assert res["stats"]["held"] > 0
+    assert len(res["decisions"]) > 0
     assert isinstance(res["relations"], list)
     assert res["warnings"] == []
 
@@ -256,6 +257,9 @@ def test_preparsed_item_blocks_parity():
         "Plain filler sentence with zero endpoints.",
         "Harbor; Quickstart — part of the suite, and maybe optional.",
         "No. Wait. Is it included?",
+        "Quickstart alpha beta gamma delta epsilon.",
+        "Quickstart covers alpha, which is beta gamma delta.",
+        "Harbor alpha beta gamma delta epsilon.",
         "Has-and-bar Quickstart Harbor.",
         "日本語の名前と English name.",
         "!!! ... ???",
@@ -423,14 +427,18 @@ def test_dispatch_connections_300_turns_unique_sentences_under_2s():
     turns = []
     for i in range(300):
         body = " ".join(
-            f"Note {i}s{j} covers alpha beta gamma delta epsilon check."
+            (
+                f"Note {i}s{j}: Product0 covers alpha, which is beta gamma delta epsilon check."
+                if j % 10 == 0
+                else f"Note {i}s{j} covers alpha beta gamma delta epsilon check."
+            )
             for j in range(55)
         )
         t = (
             f"Turn {i} — investigating Product0 Product1 Product2 Product3 "
             f"and Feature0 Feature1 Feature2 Feature3 Feature4 — {body}"
         )
-        if i % 3 == 0:
+        if i == 299:
             t += f" No {i}. Wait. That is not included."
         turns.append(t)
 
@@ -442,6 +450,8 @@ def test_dispatch_connections_300_turns_unique_sentences_under_2s():
         f"dispatch_connections took {elapsed:.3f}s on 300 unique-sentence turns x 3KB x 20 entities"
     )
     assert res["stats"]["entities"] == n_prod + n_feat
+    assert res["stats"]["held"] > 0
+    assert len(res["decisions"]) > 0
     assert res["warnings"] == []
 
 

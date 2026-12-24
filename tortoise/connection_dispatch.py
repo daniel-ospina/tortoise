@@ -2533,16 +2533,22 @@ def _item_blocks_cooccurrence_containment(
             first_ep = min(endpoint_idxs)
             if any(fi > first_ep and fi not in endpoint_idxs for fi in _preparsed.followup_idxs):
                 return True
-        endpoint_items: list[tuple[str, str, bool, bool, bool]] = [
-            (
-                (ps := _preparsed.sentences[s_idx]).chunk,
-                ps.delim,
-                s_idx in part_sent_idxs,
-                s_idx in cont_sent_idxs,
-                ps.has_cue,
+        endpoint_items: list[tuple[str, str, bool, bool, bool]] = []
+        for s_idx in sorted(endpoint_idxs):
+            ps = _preparsed.sentences[s_idx]
+            has_part = s_idx in part_sent_idxs
+            has_container = s_idx in cont_sent_idxs
+            if (
+                has_part != has_container
+                and "?" not in ps.delim
+                and not ps.has_cue
+                and not ps.is_bare_q
+                and ps.tset.isdisjoint(_CLAUSE_LOOP_TRIGGER_TOKENS)
+            ):
+                continue
+            endpoint_items.append(
+                (ps.chunk, ps.delim, has_part, has_container, ps.has_cue)
             )
-            for s_idx in sorted(endpoint_idxs)
-        ]
     else:
         sentences = [
             (chunk, delim, toks, _token_set_with_possessives(toks))
@@ -4715,6 +4721,18 @@ _ALL_CONTAINMENT_CUES: frozenset[str] = _STRONG_CONTAINMENT_CUES | CONTAINMENT_P
 _COOCCUR_CONTEST_OR_WEAK: frozenset[str] = _COOCCUR_CONTEST_WORDS | _COOCCUR_WEAK_CONTEST_WORDS
 _COOCCUR_FOLLOWUP_WORDS: frozenset[str] = (
     _COOCCUR_CONTEST_OR_WEAK | _COOCCUR_HEDGE_WORDS | _CONTAINMENT_POST_CONDITIONAL
+)
+# Tokens that can make the clause loop of _item_blocks_cooccurrence_containment
+# return True for a sentence naming only one endpoint; a sentence disjoint from
+# this set (and not a question) cannot contribute.
+_CLAUSE_LOOP_TRIGGER_TOKENS: frozenset[str] = (
+    _COOCCUR_CONTEST_OR_WEAK
+    | _COOCCUR_HEDGE_WORDS
+    | CONTAINMENT_ANAPHORA
+    | _CONTAINMENT_POST_CONDITIONAL
+    | _RELATIVE_MARKERS
+    | _STRONG_CONTAINMENT_CUES
+    | frozenset({"as", "so", "long"})
 )
 
 _BARE_PRED: frozenset[str] = (
