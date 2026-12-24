@@ -519,3 +519,276 @@ def test_stage35_one_sided_nand_criteria_do_not_starve_settled_decisions(monkeyp
     surfaced_ids = {p["id"] for p in res["pointers"]}
     assert "ev_perm_decision" in surfaced_ids
     assert "pt_settled_perm" in surfaced_ids
+
+
+def test_significant_tokens_preserves_camelcase_compounds_and_parts():
+    """CamelCase proper nouns (OpenRouter, FalkorDB, FastEmbed) must keep BOTH
+    the whole lowercased compound token and split parts so PascalCase prompts
+    match lowercase graph tokens (`openrouter-proxy`, `falkordb`)."""
+    from tortoise import volunteer as vol
+
+    toks_or = vol._significant_tokens("What are our OpenRouter ZDR requirements?")
+    assert "openrouter" in toks_or
+    assert "router" in toks_or
+    assert "zdr" in toks_or
+
+    toks_fk = vol._significant_tokens("Migrating FalkorDB and FastEmbed indexes")
+    assert "falkordb" in toks_fk
+    assert "falkor" in toks_fk
+    assert vol._significant_tokens("fastembed") <= toks_fk
+    assert vol._significant_tokens("openrouter") <= toks_or
+
+
+def test_point_matches_window_reads_dense_cosine_from_scores_vector():
+    """`SearchResult.to_dict()` stores RRF (~0.01-0.18) in `hit['similarity']`
+    and real dense cosine in `hit['scores']['vector']`. `_point_matches_window`
+    must evaluate `_DENSE_RELEVANCE_FLOOR` against `scores.vector`, never RRF."""
+    from tortoise import volunteer as vol
+
+    w_toks = vol._significant_tokens("How do we handle zero-data-retention LLM routing?")
+    content = "Subprocessors handling customer text must keep data transient"
+    c_toks = vol._significant_tokens(content)
+
+    # Strong dense cosine (0.61) with small RRF similarity (0.031): MUST pass.
+    strong_dense = {
+        "id": "pt_dense_1",
+        "match_source": "rrf",
+        "similarity": 0.031,
+        "scores": {"fts": None, "vector": 0.61, "rrf": 0.031},
+    }
+    assert vol._point_matches_window(
+        strong_dense, window_tokens=w_toks, content_tokens=c_toks,
+        nand_tokens=set(), window_lower="zero-data-retention llm routing",
+        content_text=content,
+    ) is True
+
+    # Lexical-only RRF hit (`scores.vector is None`): MUST NOT pass dense floor.
+    lex_only = {
+        "id": "pt_lex_1",
+        "match_source": "rrf",
+        "similarity": 0.90,
+        "scores": {"fts": 12.0, "vector": None, "rrf": 0.016},
+    }
+    assert vol._point_matches_window(
+        lex_only, window_tokens=w_toks, content_tokens=c_toks,
+        nand_tokens=set(), window_lower="zero-data-retention llm routing",
+        content_text=content,
+    ) is False
+
+    # Off-topic low cosine (0.52 < 0.58): MUST NOT pass.
+    weak_dense = {
+        "id": "pt_weak_1",
+        "match_source": "rrf",
+        "similarity": 0.15,
+        "scores": {"fts": None, "vector": 0.52, "rrf": 0.15},
+    }
+    assert vol._point_matches_window(
+        weak_dense, window_tokens=w_toks, content_tokens=c_toks,
+        nand_tokens=set(), window_lower="zero-data-retention llm routing",
+        content_text=content,
+    ) is False
+
+    # Hermetic stub without `scores` dict falls back to `similarity`.
+    stub_dense = {"id": "pt_stub_1", "match_source": "vector", "similarity": 0.64}
+    assert vol._point_matches_window(
+        stub_dense, window_tokens=w_toks, content_tokens=c_toks,
+        nand_tokens=set(), window_lower="zero-data-retention llm routing",
+        content_text=content,
+    ) is True
+
+
+def test_eligible_admits_non_refuted_structural_objects_and_rejects_refuted_or_offtopic():
+    """Live structural `:Object`/`:Event` entities carrying neutral/default EP
+    priors (mean 0.33-0.5) must be admitted when query-relevant, while
+    confidently refuted (< 0.15) or off-topic objects are rejected — and plain
+    `:Point` beliefs remain governed by `min_confidence` (#11702)."""
+    neutral_obj = _gate_block(0.5, variance=0.083, with_nand=False)
+    low_sample_obj = _gate_block(0.3284, variance=0.057, with_nand=False)
+    refuted_obj = _gate_block(0.09, variance=0.007, with_nand=False)
+    high_mean_obj = _gate_block(0.92, variance=0.005, with_nand=False)
+
+    assert _eligible(
+        neutral_obj, min_confidence=DEFAULT_MIN_CONFIDENCE, conflict_relevant=True,
+        entity_type="object", entity_matches_window=True, compact_non_point=True,
+    ) is True
+    assert _eligible(
+        low_sample_obj, min_confidence=DEFAULT_MIN_CONFIDENCE, conflict_relevant=True,
+        entity_type="object", entity_matches_window=True, compact_non_point=True,
+    ) is True
+    assert _eligible(
+        refuted_obj, min_confidence=DEFAULT_MIN_CONFIDENCE, conflict_relevant=True,
+        entity_type="object", entity_matches_window=True, compact_non_point=True,
+    ) is False
+    assert _eligible(
+        high_mean_obj, min_confidence=DEFAULT_MIN_CONFIDENCE, conflict_relevant=True,
+        entity_type="object", entity_matches_window=False, compact_non_point=True,
+    ) is False
+    # Point claim at mean 0.5 with no NAND remains rejected under min_confidence=0.7.
+    assert _eligible(
+        neutral_obj, min_confidence=DEFAULT_MIN_CONFIDENCE, conflict_relevant=True,
+        entity_type="point",
+    ) is False
+
+
+def test_entity_matches_window_concise_object_coverage_and_negative_control_abstention():
+    """A concise `:Object` whose entire subject matter (1 specific token) matches
+    a multi-topic query (e.g. 'privacy model') clears relevance, while long
+    off-topic entities or generic ordinal titles ('first Goal') stay rejected."""
+    from tortoise import volunteer as vol
+
+    q_priv = "What are our privacy and OpenRouter ZDR routing requirements in production?"
+    w_priv = vol._significant_tokens(q_priv)
+    matched_priv, _, _ = vol._entity_matches_window(
+        {"id": "obj_priv_model"},
+        window_tokens=w_priv,
+        entity_tokens=vol._significant_tokens("privacy model standard"),
+        window_lower=q_priv.lower(),
+        content_text="privacy model",
+        entity_type="object",
+    )
+    assert matched_priv is True
+
+    # Negative control: single-token accidental match on long unrelated goal.
+    q_temp = "convert 72 fahrenheit to celsius"
+    w_temp = vol._significant_tokens(q_temp)
+    matched_goal, _, _ = vol._entity_matches_window(
+        {"id": "obj_convert_beta"},
+        window_tokens=w_temp,
+        entity_tokens=vol._significant_tokens(
+            "Convert Private Beta builders and teams to paid Hosted Solo plans goal"
+        ),
+        window_lower=q_temp.lower(),
+        content_text="Convert Private Beta builders and teams to paid Hosted Solo plans",
+        entity_type="object",
+    )
+    assert matched_goal is False
+
+    # Generic ordinal word ('first') must not make 'first Goal' fire.
+    q_first = "How do I write my first Python sorting script?"
+    w_first = vol._significant_tokens(q_first)
+    matched_first, _, _ = vol._entity_matches_window(
+        {"id": "obj_first_goal"},
+        window_tokens=w_first,
+        entity_tokens=vol._significant_tokens("first Goal goal"),
+        window_lower=q_first.lower(),
+        content_text="first Goal",
+        entity_type="object",
+    )
+    assert matched_first is False
+
+
+def test_tier1_ranking_prefers_lead_specific_match_over_distant_meta_heavy_mention(monkeypatch):
+    """A decision whose rendered lead synopsis (<=160 chars) directly matches the
+    query's specific topic must outrank a long ontology decision whose only
+    specific hit is buried past char 160 even if the latter has more meta words."""
+    from tortoise import volunteer as vol
+
+    distant_text = (
+        "The team settled on a layered architecture for how Tortoise ontology relates "
+        "to external systems of record across multiple product surfaces and planning "
+        "layers, with an aside later noting that permissions stay orthogonal."
+    )
+    assert "permissions" not in distant_text[:vol.SNIPPET_MAX]
+
+    fake_objects = [
+        {
+            "id": "obj_perm_model",
+            "name": "Tortoise permissions model",
+            "objectKind": "core:standard",
+            "entity_type": "object",
+            "_entity_type": "object",
+            "status": "live",
+        },
+    ]
+    fake_events = [
+        {
+            "id": "ev_distant_layered",
+            "name": distant_text,
+            "eventKind": "decision",
+            "entity_type": "event",
+            "_entity_type": "event",
+            "status": "live",
+        },
+        {
+            "id": "ev_perm_unify",
+            "name": "The team proposed unifying permissions and API keys around three questions",
+            "eventKind": "decision",
+            "entity_type": "event",
+            "_entity_type": "event",
+            "status": "live",
+        },
+    ]
+
+    def fake_search(query, *, entity_type="point", **kwargs):
+        if entity_type == "object":
+            return fake_objects
+        if entity_type == "event":
+            return fake_events
+        return []
+
+    def fake_why(proj, ids, **kwargs):
+        out = {}
+        for pid in ids:
+            if pid == "obj_perm_model":
+                # Neutral/low-sample EP prior — must still be admitted for live Object.
+                out[pid] = {
+                    "point_id": pid,
+                    "support_chain": [],
+                    "ep": {"confidence_mean": 0.3284, "contested": True, "has_ep": True, "ep_state": "measured"},
+                    "supersession": {"status": "live"},
+                }
+            else:
+                out[pid] = {
+                    "point_id": pid,
+                    "support_chain": [],
+                    "ep": {"confidence_mean": None, "contested": False, "has_ep": False, "ep_state": "absent"},
+                    "supersession": {"status": "live"},
+                }
+        return out
+
+    monkeypatch.setattr(vol, "assemble_why_blocks", fake_why)
+    res = vol.run_volunteer_pipeline(
+        None,
+        [{"role": "user", "content": "What decisions did we make about permissions architecture?"}],
+        max_pointers=2,
+        why=True,
+        _search_fn=fake_search,
+    )
+    assert res["degraded_reason"] is None
+    ids = [p["id"] for p in res["pointers"]]
+    assert ids == ["ev_perm_unify", "obj_perm_model"], f"unexpected order: {ids}"
+
+
+def test_remote_parallel_propagates_contextvars_to_worker_threads(monkeypatch):
+    """Remote parallel ThreadPoolExecutor legs must inherit caller ContextVars
+    (e.g. tenant/org scope) instead of silently running in an empty context."""
+    import contextvars
+    from types import SimpleNamespace
+
+    from tortoise import volunteer as vol
+
+    cv = contextvars.ContextVar("test_volunteer_tenant_cv", default=None)
+    observed: dict[str, object] = {}
+
+    def _tortoise_fts_query(query, *, entity_type="point", **kwargs):
+        observed[entity_type] = cv.get()
+        return []
+
+    proj = SimpleNamespace(_is_embedded=False, g=None)
+    token = cv.set(("org_demo", "g_demo"))
+    try:
+        res = vol.run_volunteer_pipeline(
+            proj,
+            [{"role": "user", "content": "What decisions did we make about permissions?"}],
+            why=False,
+            _search_fn=_tortoise_fts_query,
+        )
+    finally:
+        cv.reset(token)
+
+    assert res["degraded_reason"] is None
+    assert observed == {
+        "point": ("org_demo", "g_demo"),
+        "object": ("org_demo", "g_demo"),
+        "event": ("org_demo", "g_demo"),
+    }
