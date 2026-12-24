@@ -7592,6 +7592,12 @@ class TestRound5ArchitecturalGuards:
             "SSO is not included and Alice is pregnant.",
             "SSO is not included. PIN: 4817.",
             "SSO is not included for 190k usd.",
+            "SSO is not included, PIN: 4817.",
+            "Correction: SSO is not included, payroll contact: Alice.",
+            "SSO is not included. The door code is #4817.",
+            "SSO is not included for AED 190000.",
+            "SSO is not included, and only for Alice.",
+            "SSO is not included. PIN: secret.",
         ):
             for batch, intro, kw in (
                 (self._pf_batch("Basic includes SSO."), "Basic includes SSO.", {}),
@@ -7607,7 +7613,8 @@ class TestRound5ArchitecturalGuards:
                 assert self._choice_prompts(m.prompts) == [], m.prompts
                 assert all(
                     "Alice" not in p and "$190k" not in p and "190k" not in p
-                    and "PIN" not in p and "4817" not in p
+                    and "PIN" not in p and "4817" not in p and "AED" not in p
+                    and "secret" not in p
                     for p in m.prompts
                 ), m.prompts
 
@@ -8038,3 +8045,130 @@ class TestRound5ArchitecturalGuards:
                 "events": [], "operators": [], "relations": [],
             }
             assert _edges(dispatch_connections(b, source_turns=[text])) == set(), text
+
+    # ── Round 7: entitlement, Payroll veto, grounding, Unicode zero, units ──
+
+    def test_round7_entitlement_privacy_grounding_unicode_zero_and_units(self) -> None:
+        from tortoise import llm_choice
+
+        intro = "Basic includes SSO."
+        # P1 #2: "requires" alone without entitlement noun must not disclose unrelated private followup.
+        m_med = self._rec_model()
+        out_med = dispatch_connections(
+            self._pf_batch(intro),
+            source_turns=[intro, "It requires their medical records."],
+            escalate=llm_choice.as_escalate(model=m_med),
+        )
+        assert self._choice_prompts(m_med.prompts) == [], m_med.prompts
+        assert all("medical" not in p for p in m_med.prompts), m_med.prompts
+        assert _edges(out_med) == {("Basic", "SSO")}, out_med["decisions"]
+
+        # P1 #3: unrelated registered entity in second sentence must not suppress denial in first sentence.
+        for batch, first_turn, kw, expect_ok in (
+            (
+                {
+                    "entities": [
+                        {"name": "Basic", "kind": "product-strategy:product"},
+                        {"name": "SSO", "kind": "product-strategy:feature"},
+                        {"name": "Payroll", "kind": "product-strategy:feature"},
+                    ],
+                    "points": [{"content": intro, "quote": intro,
+                                "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                intro, {}, {("Basic", "SSO")},
+            ),
+            (
+                {
+                    "entities": [
+                        {"name": "SSO", "kind": "product-strategy:feature"},
+                        {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                        {"name": "Payroll", "kind": "product-strategy:feature"},
+                    ],
+                    "points": [{"content": "SSO addresses Banks.", "quote": "SSO addresses Banks.",
+                                "about_entities": ["SSO", "Banks"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                "SSO addresses Banks.",
+                {"declared": {"addresses": (("product-strategy:feature", "product-strategy:customerSegment"),)}},
+                {("SSO", "Banks")},
+            ),
+        ):
+            m_mix = self._rec_model()
+            out_mix = dispatch_connections(
+                batch,
+                source_turns=[first_turn, "It is not included. Payroll closes Friday."],
+                escalate=llm_choice.as_escalate(model=m_mix), **kw,
+            )
+            assert _edges(out_mix) == set(), out_mix["decisions"]
+            target_prompts = [
+                p for p in self._choice_prompts(m_mix.prompts)
+                if "Element (potential part): SSO" in p
+                or "SSO (product-strategy:feature) and Banks" in p
+            ]
+            assert target_prompts == [], target_prompts
+            # Denial naming Payroll directly stays scoped to Payroll (does not block Basic->SSO / SSO->Banks).
+            out_scoped = dispatch_connections(
+                batch, source_turns=[first_turn, "Payroll is not included."], **kw,
+            )
+            assert _edges(out_scoped) == expect_ok, out_scoped["decisions"]
+
+        # P1 #4: entitlement restrictions hold across grounding, separate batch items, and possessive colon.
+        sep_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "SSO requires a paid upgrade.", "quote": "SSO requires a paid upgrade.",
+                 "about_entities": ["SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert containment_proposal_grounding(
+            sep_batch, src="Basic", dst="SSO", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+        )["grounded"] is False
+        assert _edges(dispatch_connections(sep_batch)) == set()
+        poss_req = "Basic's SSO is secure: it requires a paid upgrade."
+        poss_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Basic's SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": poss_req, "quote": poss_req,
+                        "about_entities": ["Basic", "Basic's SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(poss_batch, source_turns=[poss_req])) == set()
+
+        # P2 #6: conditional relative clause with "when requested".
+        rel_text = "Basic includes SSO, which customers receive when requested by an administrator."
+        rel_batch = self._pf_batch(rel_text)
+        assert _edges(dispatch_connections(rel_batch, source_turns=[rel_text])) == set()
+        assert containment_proposal_grounding(
+            rel_batch, src="Basic", dst="SSO", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+        )["grounded"] is False
+
+        # P2 #7: Unicode decimal zeros blocked; version 2.0 still allowed.
+        for zero_ch in ("\u0660", "\u0966"):
+            zt = f"Basic includes {zero_ch} SSO."
+            assert _edges(dispatch_connections(self._pf_batch(zt), source_turns=[zt])) == set(), zt
+        vt = "Basic 2.0 includes SSO."
+        assert _edges(dispatch_connections(self._pf_batch(vt), source_turns=[vt])) == {("Basic", "SSO")}
+
+        # P2 #8: benign unit measurements (ms, %, percent) reach chooser cleanly.
+        for unit_followup in (
+            "SSO is not included. The response time is 20 ms.",
+            "SSO is not included. The drop is 25%.",
+            "SSO is not included. The drop is 25 percent.",
+        ):
+            m_u = self._rec_model()
+            dispatch_connections(
+                self._pf_batch(intro),
+                source_turns=[intro, unit_followup],
+                escalate=llm_choice.as_escalate(model=m_u),
+            )
+            assert len(self._choice_prompts(m_u.prompts)) == 1, (unit_followup, m_u.prompts)

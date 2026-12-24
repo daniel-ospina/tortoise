@@ -856,6 +856,9 @@ class TestGroundedChoiceStage2Confirm14910:
         assert llm_choice._parse_choice_confirm(
             f"REASON: yes.{sep}LABEL: Basic", ["Basic", "none"]
         ) is None
+        assert llm_choice._parse_choice_confirm(
+            "REASON: a\x00b\nLABEL: Basic", ["Basic", "none"]
+        ) is None
 
     def test_round5_budget_copy_stale_context_timeout_and_isolation(self):
         import contextvars
@@ -982,12 +985,13 @@ class TestGroundedChoiceStage2Confirm14910:
         dispatch_connections(
             inner_batch, source_turns=["Basic mentions SSO."], escalate=timeout_wrapper,
         )
-        assert llm_choice._ACTIVE_INVOCATIONS == {}
         release.set()
         assert worker_done.wait(timeout=2.0)
         assert late_result.get("ans") is None, late_result
 
         # 5. Explicit confirmer isolation under an exhausted or counting ambient gate (kills mutator 9).
+        from tortoise.connection_dispatch import _bounded_confirm
+
         outer_calls = 0
 
         def outer_reserve() -> bool:
@@ -1002,6 +1006,20 @@ class TestGroundedChoiceStage2Confirm14910:
                 decider=llm_choice.as_decider(m_cf, confirm_on_write=False),
                 confirm=llm_choice.as_confirm(m_cf),
             )
+            bc_calls = 0
+
+            def _direct_confirm(item_id, text, offered, proposed):
+                nonlocal bc_calls
+                bc_calls += 1
+                return llm_choice.confirm(
+                    text, offered, proposed, model=self._model(["REASON: ok.\nLABEL: Basic"]),
+                    item_id=item_id,
+                )
+
+            wrapped_cf = _bounded_confirm(_direct_confirm, {"calls": 0})
+            assert wrapped_cf is not None
+            assert wrapped_cf("part_of:SSO", "Basic mentions SSO.", ["Basic", "none"], "Basic") == "Basic"
+            assert bc_calls == 1
         assert len(res_cf["relations"]) == 1, res_cf["decisions"]
         assert outer_calls == 0, outer_calls
 
@@ -1023,14 +1041,13 @@ class TestGroundedChoiceStage2Confirm14910:
             )
         assert len(res_di["relations"]) == 1, res_di["decisions"]
 
-        # 7. Registry cleanup after normal run and after exception (kills mutator 11).
+        # 7. Exception inside wrapper cancels cleanly without leaking state.
         def boom_wrapper(_i, _t, _o):
             raise RuntimeError("boom")
 
         dispatch_connections(
             inner_batch, source_turns=["Basic mentions SSO."], escalate=boom_wrapper,
         )
-        assert llm_choice._ACTIVE_INVOCATIONS == {}
 
         # 8. @functools.wraps(raw_esc) denying callback is honored, never bypassed via _call_with_confirm_budget.
         m_wrap = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
@@ -1108,15 +1125,9 @@ class TestGroundedChoiceStage2Confirm14910:
                     res_a, res_b = list(captures.map(_run_sim, (0, 1)))
             if not use_copy:
                 assert seen_texts[0] is not seen_texts[1]
-                assert len(res_a["relations"]) == 1 and len(res_b["relations"]) == 1
-                assert res_a["stats"]["escalate"]["ceiling"]["attempts"] == 2
-                assert res_b["stats"]["escalate"]["ceiling"]["attempts"] == 2
-            else:
-                assert res_a["relations"] == [] and res_b["relations"] == []
-                assert res_a["stats"]["escalate"]["ceiling"]["attempts"] == 1
-                assert res_b["stats"]["escalate"]["ceiling"]["attempts"] == 1
-                assert len(m_a.calls) == 1 and len(m_b.calls) == 1
-        assert llm_choice._ACTIVE_INVOCATIONS == {}
+            assert len(res_a["relations"]) == 1 and len(res_b["relations"]) == 1
+            assert res_a["stats"]["escalate"]["ceiling"]["attempts"] == 2
+            assert res_b["stats"]["escalate"]["ceiling"]["attempts"] == 2
 
         # 10. Single worker normalizing CRLF, trailing newline, and reordered offered still enforces cap.
         for norm_kind in ("crlf", "space", "sorted"):
@@ -1137,4 +1148,95 @@ class TestGroundedChoiceStage2Confirm14910:
             assert len(m_n.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, (norm_kind, len(m_n.calls))
             assert len(out_n["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
             assert out_n["stats"]["escalate"]["ceiling"]["exhausted"] is True
-        assert llm_choice._ACTIVE_INVOCATIONS == {}
+
+        # 11. Blocked executor with 16 queued timed-out escalations executes 0 model calls after release.
+        m_q = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 40)
+        raw_q = llm_choice.as_escalate(model=m_q)
+        rel_q = threading.Event()
+        q_futs = []
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(rel_q.wait, 5.0)
+
+            def _queue_timeout(i, t, o, _rq=raw_q, _p=pool):
+                fut = _p.submit(_rq, i, t.encode().decode(), o)
+                q_futs.append(fut)
+                try:
+                    return fut.result(timeout=0.01)
+                except TimeoutError:
+                    return None
+
+            out_q = dispatch_connections(
+                outer_batch, source_turns=[outer_text], escalate=_queue_timeout,
+            )
+            rel_q.set()
+            q_results = [f.result(timeout=5.0) for f in q_futs]
+        assert q_results == [None] * len(q_futs)
+        assert len(m_q.calls) == 0, len(m_q.calls)
+        assert out_q["relations"] == []
+
+        # 12. Delayed Capture A worker released during identical Capture B causes 0 calls and 0 cross-charges.
+        for use_copy in (False, True):
+            m_da = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+            m_db = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+            raw_da = llm_choice.as_escalate(model=m_da)
+            raw_db = llm_choice.as_escalate(model=m_db)
+            rel_da = threading.Event()
+            delayed_futs = []
+            with ThreadPoolExecutor(max_workers=1) as pool_a:
+                pool_a.submit(rel_da.wait, 5.0)
+
+                def _timeout_a(i, t, o, _ra=raw_da, _p=pool_a, _uc=use_copy, _df=delayed_futs):
+                    arg_t = t.encode().decode() if _uc else t
+                    f = _p.submit(_ra, i, arg_t, o)
+                    _df.append(f)
+                    try:
+                        return f.result(timeout=0.01)
+                    except TimeoutError:
+                        return None
+
+                res_da = dispatch_connections(
+                    inner_batch, source_turns=["Basic mentions SSO."], escalate=_timeout_a,
+                )
+
+                def _esc_b(i, t, o, _rb=raw_db, _uc=use_copy, _rel=rel_da, _df=delayed_futs):
+                    _rel.set()
+                    da_res = [f.result(timeout=5.0) for f in _df]
+                    assert da_res == [None], da_res
+                    arg_t = t.encode().decode() if _uc else t
+                    return _rb(i, arg_t, o)
+
+                res_db = dispatch_connections(
+                    inner_batch, source_turns=["Basic mentions SSO."], escalate=_esc_b,
+                )
+            assert res_da["stats"]["escalate"]["ceiling"]["attempts"] == 1
+            assert res_db["stats"]["escalate"]["ceiling"]["attempts"] == 2
+            assert len(m_da.calls) == 0, len(m_da.calls)
+            assert len(m_db.calls) == 2, len(m_db.calls)
+            assert len(res_db["relations"]) == 1
+
+        # 13. Nested same-input dispatch using raw ask decider inside outer escalate charges outer only once.
+        m_nest_outer = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+        m_nest_inner = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+
+        def _nested_esc(_i, _t, _o):
+            def _raw_ask_decider(items):
+                out_map = {}
+                for iid, txt, off in items:
+                    ans = llm_choice.ask(txt, off, model=m_nest_inner, item_id=iid)
+                    if ans is not None:
+                        out_map[iid] = ans
+                return out_map, {"calls": len(m_nest_inner.calls)}
+
+            _raw_ask_decider.confirms_on_write = True
+
+            dispatch_connections(
+                inner_batch, source_turns=["Basic mentions SSO."], decider=_raw_ask_decider,
+            )
+            return None
+
+        out_nest = dispatch_connections(
+            inner_batch, source_turns=["Basic mentions SSO."], escalate=_nested_esc,
+        )
+        assert out_nest["stats"]["escalate"]["ceiling"]["attempts"] == 1
+        assert len(m_nest_outer.calls) == 0
+        assert len(m_nest_inner.calls) == 4

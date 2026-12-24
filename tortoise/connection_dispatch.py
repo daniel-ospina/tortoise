@@ -111,6 +111,7 @@ import re
 import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -1545,6 +1546,7 @@ _q_chars: set[str] = set(
     "?\uff1f\u061f\u00bf\u2047\u2048\u2049\ufe56\u203d\u2e2e\u037e\u2753\u2754\u2e18\U00011143"
 )
 _sc_chars: list[str] = []
+_zero_chars: list[str] = []
 _cf_cps: list[int] = [
     0x034F,
     *range(0x180B, 0x1810),
@@ -1560,11 +1562,17 @@ for _cp in range(0x0020, 0x20000):
         _sc_chars.append(_ch)
     elif _cat == "Cf":
         _cf_cps.append(_cp)
+    elif _cat == "Nd" and unicodedata.digit(_ch, -1) == 0:
+        _zero_chars.append(_ch)
     elif _cat[0] in ("P", "S"):
         _name = unicodedata.name(_ch, "")
         if "QUESTION" in _name or "INTERROBANG" in _name:
             _q_chars.add(_ch)
 _QUESTION_CHARS: frozenset[str] = frozenset(_q_chars)
+_ZERO_CHARS_SET: frozenset[str] = frozenset(_zero_chars)
+_ZERO_QUANTIFIER_RE = re.compile(
+    r"(?<![.\d\w])[" + re.escape("".join(_zero_chars)) + r"](?!(?:\.\d|\w))"
+)
 _CF_TRANS: dict[int, None] = dict.fromkeys(_cf_cps, None)
 _CURRENCY_SYMBOL_RE = re.compile("[" + re.escape("".join(_sc_chars)) + "]")
 _PERSONAL_PII_RE = re.compile(r"\b(?:my|her|his)\b", re.IGNORECASE)
@@ -1617,11 +1625,27 @@ _CLAUSE_QUALIFIER_WORDS: frozenset[str] = frozenset({
     "when", "while", "until", "whenever", "provided", "assuming",
     "depending", "subject", "although", "though", "whereas", "but",
 })
-_ENTITLEMENT_RESTRICTION_WORDS: frozenset[str] = frozenset({
-    "require", "requires", "required", "upgrade", "upgrades", "paid",
-    "fee", "fees", "cost", "costs", "charge", "charges", "extra",
-    "separately", "license", "licensed", "subscription", "addon", "add-on",
+_ENTITLEMENT_STANDALONE_WORDS: frozenset[str] = frozenset({
+    "paid", "upgrade", "upgrades", "separately", "addon", "add-on",
 })
+_ENTITLEMENT_RESTRICTION_VERBS: frozenset[str] = frozenset({
+    "require", "requires", "required", "need", "needs",
+    "cost", "costs", "charge", "charges",
+})
+_ENTITLEMENT_RESTRICTION_NOUNS: frozenset[str] = (
+    _ENTITLEMENT_STANDALONE_WORDS
+    | frozenset({"extra", "fee", "fees", "license", "licensed", "subscription", "contract", "approval"})
+)
+
+
+def _has_entitlement_restriction(toks: Sequence[str] | AbstractSet[str]) -> bool:
+    tset = toks if isinstance(toks, (set, frozenset)) else frozenset(toks)
+    return bool(tset & _ENTITLEMENT_STANDALONE_WORDS) or (
+        bool(tset & _ENTITLEMENT_RESTRICTION_VERBS)
+        and bool(tset & _ENTITLEMENT_RESTRICTION_NOUNS)
+    )
+
+
 _TRAILING_TENSE_OR_CUE_WORDS: frozenset[str] = (
     frozenset({
         "was", "were", "had", "did", "used", "will", "shall", "would",
@@ -1630,7 +1654,8 @@ _TRAILING_TENSE_OR_CUE_WORDS: frozenset[str] = (
     })
     | _FAST_VERB_CUES
     | _CLAUSE_QUALIFIER_WORDS
-    | _ENTITLEMENT_RESTRICTION_WORDS
+    | _ENTITLEMENT_STANDALONE_WORDS
+    | frozenset({"extra", "fee", "fees", "license", "licensed", "subscription"})
     | frozenset({"only", "restricted", "restricts", "restrict", "exclusively", "solely", "exclusive"})
 )
 _REL_CLAUSE_BLOCKED_FIRST: frozenset[str] = (
@@ -1672,7 +1697,8 @@ _REUSE_UNSAFE_TRAILING_WORDS: frozenset[str] = (
         "was", "were", "had", "did", "used", "will", "shall", "would",
         "could", "might", "should", "may",
     })
-    | _ENTITLEMENT_RESTRICTION_WORDS
+    | _ENTITLEMENT_STANDALONE_WORDS
+    | frozenset({"extra", "fee", "fees", "license", "licensed", "subscription"})
 )
 _COORD_BLOCKED_TOKENS: frozenset[str] = (
     frozenset({
@@ -1772,12 +1798,9 @@ def _starts_with_opener(text: str, openers: tuple[str, ...]) -> bool:
     return False
 
 
-_ZERO_QUANTIFIER_RE = re.compile(r"(?<![.\d\w])0(?!(?:\.\d|\w))")
-
-
 def _has_zero_quantifier(text: str) -> bool:
-    return ("0" in text or "\uff10" in text) and bool(
-        _ZERO_QUANTIFIER_RE.search(_normalize_width_and_fold(text))
+    return any(ch in _ZERO_CHARS_SET for ch in text) and bool(
+        _ZERO_QUANTIFIER_RE.search(text)
     )
 
 
@@ -1789,7 +1812,7 @@ def _sentence_is_contested(chunk: str, delim: str) -> bool:
     if (_starts_with_opener(clow, _CONTINUATION_OPENERS)
             or clow.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES):
         return True
-    if "0" in clow and _ZERO_QUANTIFIER_RE.search(clow):
+    if any(ch in _ZERO_CHARS_SET for ch in chunk) and _ZERO_QUANTIFIER_RE.search(chunk):
         return True
     stoks = _raw_token_seq(chunk)
     return any(
@@ -1812,7 +1835,7 @@ def _trailing_sentence_is_unsafe(
         return True
     if stoks & (_PART_REF_ANAPHORA | {"they"}):
         return True
-    return bool(stoks & _TRAILING_TENSE_OR_CUE_WORDS)
+    return bool(stoks & _TRAILING_TENSE_OR_CUE_WORDS) or _has_entitlement_restriction(stoks)
 
 
 def _reuse_trailing_sentence_is_unsafe(
@@ -1825,7 +1848,7 @@ def _reuse_trailing_sentence_is_unsafe(
     """True when a sentence after a reuse claim contests, restricts, shifts tense, names outsiders, or lacks reuse cues."""
     if _sentence_is_contested(lc, ld):
         return True
-    if lt_set & (_CLAUSE_QUALIFIER_WORDS | _REUSE_UNSAFE_TRAILING_WORDS):
+    if (lt_set & (_CLAUSE_QUALIFIER_WORDS | _REUSE_UNSAFE_TRAILING_WORDS)) or _has_entitlement_restriction(lt_set):
         return True
     if endpoint_norms:
         ep_tokens = {t for en in endpoint_norms for t in _raw_token_seq(en)}
@@ -1928,6 +1951,7 @@ _REL_CLAUSE_ENTITLEMENT_WORDS: frozenset[str] = frozenset({
     "authorize", "authorized", "permit", "permitted",
     "charge", "charges", "separately", "addon", "add-on",
     "approved", "approval", "entitled", "eligible",
+    "request", "requests", "requested",
     "applies", "apply", "qualifies", "qualify", "depends", "depend",
     "needs", "need", "activates", "unlocks", "unlock",
 })
@@ -1972,6 +1996,8 @@ def _sentence_qualifies_or_past_tense(
         return False
     if stoks & _CLAUSE_QUALIFIER_WORDS:
         return True
+    if _has_entitlement_restriction(stoks):
+        return True
     return bool(
         (stoks & (_POSSESSIVE_NON_PRESENT_AUX | {"used", "did"}))
         and (stoks & (_FOLLOWUP_CONTEST_CUES | _FAST_VERB_CUES))
@@ -2014,17 +2040,23 @@ def _possessive_clause_is_contested(
         if sub_idx == 0 and not owns_sub:
             continue
         if owns_sub:
-            if any(
-                t in _FAST_STOP_WORDS or t in _POSSESSIVE_NON_PRESENT_AUX or t in _CLAUSE_QUALIFIER_WORDS
-                for t in sub_toks
+            if (
+                any(
+                    t in _FAST_STOP_WORDS or t in _POSSESSIVE_NON_PRESENT_AUX or t in _CLAUSE_QUALIFIER_WORDS
+                    for t in sub_toks
+                )
+                or _has_entitlement_restriction(sub_toks)
             ):
                 return True
         else:
-            if any(
-                t in (_FAST_STOP_WORDS - {"never"})
-                or t in _POSSESSIVE_NON_PRESENT_AUX
-                or t in _CLAUSE_QUALIFIER_WORDS
-                for t in sub_toks
+            if (
+                any(
+                    t in (_FAST_STOP_WORDS - {"never"})
+                    or t in _POSSESSIVE_NON_PRESENT_AUX
+                    or t in _CLAUSE_QUALIFIER_WORDS
+                    for t in sub_toks
+                )
+                or _has_entitlement_restriction(sub_toks)
             ):
                 return True
             for k, tok in enumerate(sub_toks):
@@ -2097,13 +2129,26 @@ def _cue_prefix_match(tok: str, cue: str) -> bool:
     return n >= 4 and tok[:n] == cue[:n]
 
 
+_ISO_CODE_BODY = (
+    r"aed|afn|amd|ang|aoa|ars|aud|awg|azn|bam|bbd|bdt|bgn|bhd|bif|bmd|bnd|bob|brl|bsd|btn|bwp|byn|bzd|"
+    r"cad|cdf|chf|clp|cny|cop|crc|cve|czk|djf|dkk|dop|dzd|egp|ern|etb|eur|fjd|fkp|gbp|gel|ghs|gip|"
+    r"gmd|gnf|gtq|gyd|hkd|hnl|htg|huf|idr|ils|inr|iqd|irr|isk|jmd|jod|jpy|kes|kgs|khr|kmf|kpw|krw|"
+    r"kwd|kyd|kzt|lak|lbp|lkr|lrd|lsl|lyd|mad|mdl|mga|mkd|mmk|mnt|mop|mru|mur|mvr|mwk|mxn|myr|mzn|"
+    r"nad|ngn|nio|nok|npr|nzd|omr|pab|pen|pgk|php|pkr|pln|pyg|qar|rmb|ron|rsd|rub|rwf|sar|sbd|scr|"
+    r"sdg|sek|sgd|shp|sle|sll|sos|srd|ssp|stn|syp|szl|thb|tjs|tmt|tnd|ttd|twd|tzs|uah|ugx|usd|"
+    r"uyu|uzs|ves|vnd|vuv|wst|xaf|xcd|xcg|xof|xpf|yer|zar|zmw|zwg|zwl"
+)
 _ISO_CURRENCY_RE = re.compile(
-    r"\b(?:usd|eur|gbp|chf|jpy|cad|aud|nzd|cny|rmb|inr|krw|sek|nok|dkk|pln|brl|mxn|sgd|hkd|zar)\s*\d[\d,.]*(?:[kmb])?\b"
-    r"|\b\d[\d,.]*(?:[kmb])?\s*(?:usd|eur|gbp|chf|jpy|cad|aud|nzd|cny|rmb|inr|krw|sek|nok|dkk|pln|brl|mxn|sgd|hkd|zar)\b",
+    rf"\b(?:{_ISO_CODE_BODY})\s*\d[\d,.]*(?:[kmb])?\b"
+    rf"|\b\d[\d,.]*(?:[kmb])?\s*(?:{_ISO_CODE_BODY})\b",
     re.IGNORECASE,
 )
+_ISO_CURRENCY_UPPER_RE = re.compile(
+    r"\b(?:ALL|TOP|TRY|CUP)\s*\d[\d,.]*(?:[kmb])?\b"
+    r"|\b\d[\d,.]*(?:[kmb])?\s*(?:ALL|TOP|TRY|CUP)\b",
+)
 _CASED_WORD_RE = re.compile(
-    r"[A-Za-z\u00c0-\u024f\u0370-\u052f\u1e00-\u1eff][A-Za-z\u00c0-\u024f\u0370-\u052f\u1e00-\u1eff'\u2019\-]*"
+    r"[A-Za-z\u00c0-\u024f\u0370-\u052f\u1e00-\u1eff][A-Za-z0-9\u00c0-\u024f\u0370-\u052f\u1e00-\u1eff'\u2019\-]*"
 )
 _SAFE_SENTENCE_STARTERS: frozenset[str] = frozenset({
     "the", "a", "an", "it", "its", "this", "that", "these", "those", "they",
@@ -2115,6 +2160,15 @@ _SAFE_SENTENCE_STARTERS: frozenset[str] = frozenset({
     "maybe", "perhaps", "probably", "possibly", "usually", "sometimes", "rarely",
     "nope", "really", "sort", "scratch", "disregard", "nevermind",
     "product", "roadmap", "overview", "correction", "update", "note",
+    "without", "our", "el", "la", "los", "las", "das", "der", "die", "le", "les",
+})
+_BENIGN_PROPER_WORDS: frozenset[str] = frozenset({
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
+})
+_TIER_PROPER_WORDS: frozenset[str] = frozenset({
+    "pro", "enterprise", "starter", "premium", "standard", "plus", "free", "team", "business",
 })
 _YEAR_PREP_RE = re.compile(
     r"(?:^|\b)(?:in|since|until|after|before|from|by)\s+(?:19|20)\d{2}\b",
@@ -2124,11 +2178,27 @@ _COORD_CLAUSE_SPLIT_RE = re.compile(
     r"(?:,\s*|\s+)(?:and|but|while|whereas|so)\s+",
     re.IGNORECASE,
 )
-_UNIT_NUM_RE = re.compile(
-    r"\b\d[\d,.]*\s*(?:ms|milliseconds?|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|kb|mb|gb|tb|bytes?|%|percent)\b",
+_COORD_OR_DASH_SPLIT_RE = re.compile(
+    r"(?:,\s*|\s+)(?:and|but|while|whereas|so)\s+|\s+[\u2014\u2013]\s+|\s+--\s+",
     re.IGNORECASE,
 )
-_STANDALONE_NUM_RE = re.compile(r"(?:^|[\s(])\d[\d,.\-]*(?=$|[\s.!?;:,)])")
+_GLUED_ID_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*\d\b")
+_FINITE_SPLICE_VERBS: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "has", "have", "had",
+    "earns", "makes", "pays", "lives", "works",
+})
+_UNIT_NUM_RE = re.compile(
+    r"\b\d[\d,.]*(?:\s*(?:ms|milliseconds?|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|weeks?|months?|years?|kb|mb|gb|tb|bytes?|percent)\b|\s*%)",
+    re.IGNORECASE,
+)
+_VERSION_NUM_RE = re.compile(
+    r"\b(?:v\d+(?:\.\d+)*|version\s+\d+(?:\.\d+)*|\d+(?:\.\d+)+)\b",
+    re.IGNORECASE,
+)
+_DISCLOSURE_CORRECTION_PREFIX_RE = re.compile(
+    r"^(?:correction|update|note|\uc815\uc815|\u8a02\u6b63|\u4fee\u6b63|korrektur|correcci[o\u00f3]n)\s*[:\uff1a]\s*",
+    re.IGNORECASE,
+)
 _VETO_CLAUSE_SPLIT_RE = re.compile(
     r"(?:,\s*|\s+)(?:and|but|so|while|whereas)\s+|:",
     re.IGNORECASE,
@@ -2158,7 +2228,10 @@ def _has_currency(text: str, *, folded: str | None = None) -> bool:
     f = _fold_disclosure_text(raw) if folded is None else folded
     if _CURRENCY_SYMBOL_RE.search(raw) or (f is not raw and _CURRENCY_SYMBOL_RE.search(f)):
         return True
-    return bool(_ISO_CURRENCY_RE.search(f))
+    if _ISO_CURRENCY_RE.search(f):
+        return True
+    raw_nfkc = raw if raw.isascii() else unicodedata.normalize("NFKC", raw.translate(_CF_TRANS))
+    return bool(_ISO_CURRENCY_UPPER_RE.search(raw_nfkc))
 
 
 def _has_personal_pii_pronoun(folded_text: str) -> bool:
@@ -2169,8 +2242,29 @@ def _starter_root(word: str) -> str:
     return _normalize_width_and_fold(word).replace("\u2019", "'").split("'", 1)[0]
 
 
-def _has_non_year_digits(chunk: str) -> bool:
-    scrubbed = _YEAR_PREP_RE.sub("", str(chunk or ""))
+def _has_unsafe_digits(
+    chunk: str,
+    allowed_phrases: Sequence[str] = (),
+    *,
+    allow_glued_ids: bool = False,
+) -> bool:
+    s = str(chunk or "").strip()
+    if not any(ch.isdigit() for ch in s):
+        return False
+    words = _CASED_WORD_RE.findall(s)
+    if (
+        len(s.split()) == 1
+        and ":" not in s
+        and "\uff1a" not in s
+        and len(words) == 1
+        and words[0].isupper()
+    ):
+        return False
+    scrubbed = _VERSION_NUM_RE.sub("", _UNIT_NUM_RE.sub("", _YEAR_PREP_RE.sub("", s)))
+    if allow_glued_ids:
+        scrubbed = _GLUED_ID_RE.sub("", scrubbed)
+    for phrase in sorted(allowed_phrases, key=len, reverse=True):
+        scrubbed = re.sub(r"\b" + re.escape(phrase) + r"\b", "", scrubbed, flags=re.IGNORECASE)
     return any(ch.isdigit() for ch in scrubbed)
 
 
@@ -2275,15 +2369,9 @@ def _clause_has_contest_signal(
     )
     has_modal = any(t in _FOLLOWUP_MODAL_HEDGES for t in toks)
     has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks)
-    tok_set = set(toks)
-    has_entitlement_restriction = (
-        bool(tok_set & {"paid", "upgrade", "upgrades", "separately", "addon", "add-on", "subscription"})
-        or (
-            bool(tok_set & {"requires", "require", "needs", "need", "costs", "cost", "charges", "charge"})
-            and bool(tok_set & _ENTITLEMENT_RESTRICTION_WORDS)
-        )
-    )
-    if has_removal or has_retraction or has_entitlement_restriction:
+    if _has_entitlement_restriction(toks):
+        return True
+    if has_removal or has_retraction:
         return True
     if has_used_to and has_cue:
         return True
@@ -2346,9 +2434,9 @@ def _followup_vetoes_fast_path(
     raw = str(turn or "").strip()
     if not raw:
         return False
-    for name in other_entities:
-        if name and _contains_anchor(raw, name):
-            return False
+    def _mentions_other(seg: str) -> bool:
+        return any(name and _contains_anchor(seg, name) for name in other_entities)
+
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
     m = _CORRECTION_PREFIX_RE.match(low)
     if m:
@@ -2357,11 +2445,11 @@ def _followup_vetoes_fast_path(
             return False
         segments = [seg.strip() for seg in rest.split(":") if seg.strip()]
         for seg in segments:
-            if _starts_with_opener(seg, _ELLIPTICAL_CONTINUATION_OPENERS):
+            if not _mentions_other(seg) and _starts_with_opener(seg, _ELLIPTICAL_CONTINUATION_OPENERS):
                 return True
             for sc, sd in _split_sentences(seg):
                 sc_clean = sc.strip()
-                if not sc_clean:
+                if not sc_clean or _mentions_other(sc_clean):
                     continue
                 words = re.findall(r"[a-z]+", sc_clean)
                 if _starts_with_opener(sc_clean, _ELLIPTICAL_CONTINUATION_OPENERS):
@@ -2380,13 +2468,15 @@ def _followup_vetoes_fast_path(
         return False
     if ":" in raw:
         head, _, _ = raw.partition(":")
+        if _mentions_other(head):
+            return False
         return _sentence_qualifies_followup(
             head, "?" if _is_question_text(head) else "", extra_cues,
         )
     return any(
         _sentence_qualifies_followup(chunk, delim, extra_cues)
         for chunk, delim in _split_sentences(raw)
-        if chunk.strip()
+        if chunk.strip() and not _mentions_other(chunk)
     )
 
 
@@ -2405,18 +2495,31 @@ def _turn_safe_to_disclose(
     if "\n" in raw:
         raw = _SINGLE_NEWLINE_RE.sub(" ", raw)
     norm = _norm_ws_fold(raw)
-    ep_tokens = {t for en in (*direct_focus_norms, *endpoint_norms) for t in _raw_token_seq(en)}
+    ep_tokens = (
+        {t for en in (*direct_focus_norms, *endpoint_norms) for t in _raw_token_seq(en)}
+        | {en.strip() for en in (*direct_focus_norms, *endpoint_norms) if en.strip()}
+    )
+    other_tokens = {t for on in other_norms for t in _raw_token_seq(on)}
+    focus_allowed = ep_tokens | _BENIGN_PROPER_WORDS | (_TIER_PROPER_WORDS - other_tokens)
+    focus_digit_phrases = tuple(
+        p for p in (*direct_focus_norms, *endpoint_norms, *other_norms)
+        if any(ch.isdigit() for ch in p)
+    )
+    non_focus_digit_phrases = tuple(
+        p for p in (*direct_focus_norms, *endpoint_norms)
+        if any(ch.isdigit() for ch in p)
+    )
     focus_tokens = {
         t for fn in direct_focus_norms for t in _raw_token_seq(fn) if len(t) >= 2
     }
     has_focus_anywhere = bool(
         direct_focus_norms and any(_contains_anchor_precomputed(norm, fn) for fn in direct_focus_norms)
     )
-    m_corr = _CORRECTION_PREFIX_RE.match(raw)
-    if ":" in raw and not m_corr and not has_focus_anywhere:
+    m_corr = _DISCLOSURE_CORRECTION_PREFIX_RE.match(raw)
+    if (":" in raw or "\uff1a" in raw) and not m_corr and not has_focus_anywhere:
         return False
     body = raw[m_corr.end():].strip() if m_corr else raw
-    if m_corr and (not body or (":" in body and not has_focus_anywhere)):
+    if m_corr and (not body or ((":" in body or "\uff1a" in body) and not has_focus_anywhere)):
         return False
     body_folded = _fold_disclosure_text(body)
     if (
@@ -2429,42 +2532,57 @@ def _turn_safe_to_disclose(
     if not non_empty:
         return False
     for sc, sd in non_empty:
+        sc_body = _DISCLOSURE_CORRECTION_PREFIX_RE.sub("", sc.strip())
         sc_norm = _norm_ws_fold(sc)
         mentions_focus = bool(
             direct_focus_norms and any(_contains_anchor_precomputed(sc_norm, fn) for fn in direct_focus_norms)
         )
+        if ":" in sc_body or "\uff1a" in sc_body:
+            if not mentions_focus:
+                return False
+            parts = re.split(r"[:\uff1a]", sc_body, maxsplit=1)
+            head, tail = parts[0], parts[1].strip()
+            if (":" in tail or "\uff1a" in tail or "," in head or not tail or not tail[0].islower()):
+                return False
+        if _has_unsafe_digits(
+            sc_body,
+            focus_digit_phrases if mentions_focus else non_focus_digit_phrases,
+            allow_glued_ids=mentions_focus,
+        ):
+            return False
         if mentions_focus:
-            clauses = [c.strip() for c in _COORD_CLAUSE_SPLIT_RE.split(sc) if c.strip()]
+            clauses = [c.strip() for c in _COORD_OR_DASH_SPLIT_RE.split(sc_body) if c.strip()]
             if len(clauses) > 1:
                 for cl in clauses:
                     cl_norm = _norm_ws_fold(cl)
                     if any(_contains_anchor_precomputed(cl_norm, fn) for fn in direct_focus_norms):
                         continue
                     cl_toks = _raw_token_seq(cl)
-                    if len(cl_toks) <= 1:
+                    if len(cl_toks) == 1 and cl_norm.strip(_SENT_STRIP_CHARS) in other_norms:
                         continue
-                    if (
-                        len(cl_toks) <= 4
-                        and cl_toks[0] in {"only", "not", "except", "unless"}
-                        and any(t in {"in", "on", "for", "to"} for t in cl_toks[1:])
-                        and not any(t in {"is", "are", "was", "were", "has", "have", "had"} for t in cl_toks)
-                    ):
+                    if _has_unrelated_proper_noun(cl, focus_allowed, include_initial=True):
+                        return False
+            if "," in sc_body:
+                for seg in sc_body.split(","):
+                    seg_s = seg.strip()
+                    if not seg_s:
                         continue
+                    seg_norm = _norm_ws_fold(seg_s)
+                    if any(_contains_anchor_precomputed(seg_norm, fn) for fn in direct_focus_norms):
+                        continue
+                    seg_toks = _raw_token_seq(seg_s)
                     if (
-                        _has_unrelated_proper_noun(cl, ep_tokens, include_initial=True)
-                        or _has_non_year_digits(_UNIT_NUM_RE.sub("", cl))
+                        len(seg_toks) >= 3
+                        and bool(set(seg_toks) & _FINITE_SPLICE_VERBS)
+                        and _has_unrelated_proper_noun(seg_s, focus_allowed, include_initial=True)
                     ):
                         return False
             continue
         if has_focus_anywhere:
-            if ":" in _CORRECTION_PREFIX_RE.sub("", sc.strip()):
-                return False
-            if _STANDALONE_NUM_RE.search(_YEAR_PREP_RE.sub("", sc)):
-                return False
-            words = _CASED_WORD_RE.findall(sc)
-            if len(sc.strip().split()) == 1 and len(words) == 1 and words[0].isupper():
+            words = _CASED_WORD_RE.findall(sc_body)
+            if len(sc_body.split()) == 1 and len(words) == 1 and words[0].isupper():
                 continue
-            if _has_unrelated_proper_noun(sc, ep_tokens, include_initial=False):
+            if _has_unrelated_proper_noun(sc_body, focus_allowed, include_initial=False):
                 return False
             if words:
                 w0 = words[0]
@@ -2473,8 +2591,8 @@ def _turn_safe_to_disclose(
                     w0[0].isupper()
                     and not w0.isupper()
                     and first_tok not in _SAFE_SENTENCE_STARTERS
-                    and first_tok not in ep_tokens
-                    and not any(t in _GENERIC_PART_NOUNS for t in _raw_token_seq(sc))
+                    and first_tok not in focus_allowed
+                    and not any(t in _GENERIC_PART_NOUNS for t in _raw_token_seq(sc_body))
                 ):
                     return False
             continue
@@ -2485,7 +2603,7 @@ def _turn_safe_to_disclose(
         if endpoint_norms and any(_contains_anchor_precomputed(sc_norm, en) for en in endpoint_norms):
             if (
                 (not _has_unrelated_proper_noun(sc, ep_tokens, include_initial=True)
-                 and not _has_non_year_digits(sc))
+                 and not _has_unsafe_digits(sc, non_focus_digit_phrases))
                 or (len(non_empty) == 1 and bool(set(_raw_token_seq(sc)) & focus_tokens))
             ):
                 continue
@@ -2497,7 +2615,7 @@ def _turn_safe_to_disclose(
             cl_norm = _norm_ws_fold(cl)
             if (
                 _has_unrelated_proper_noun(cl, ep_tokens, include_initial=True)
-                or _has_non_year_digits(cl)
+                or _has_unsafe_digits(cl, non_focus_digit_phrases)
             ):
                 return False
             if (
@@ -7430,13 +7548,21 @@ def _bounded_escalate(
                 budget["exhausted"] = True
                 return None
             budget["calls"] = used + 1
+        from .llm_choice import (
+            _InvocationReservation,
+            bind_confirm_reservation,
+            confirm_budget_gate,
+        )
+        reservation = _InvocationReservation(_reserve_confirm_call)
         direct_call = getattr(escalate, "_call_with_confirm_budget", None)
         if getattr(escalate, "_budget_owner", None) is escalate and callable(direct_call):
-            return direct_call(item_id, text, offered, _reserve_confirm_call)
-        from .llm_choice import confirm_budget_gate
-        inv_key = (str(item_id or ""), str(text), tuple(offered))
-        with confirm_budget_gate(_reserve_confirm_call, invocation_key=inv_key, text_id=id(text)):
-            return escalate(item_id, text, offered)
+            try:
+                return direct_call(item_id, text, offered, reservation)
+            finally:
+                reservation.cancel()
+        b_id, b_text, b_offered = bind_confirm_reservation(item_id, text, offered, reservation)
+        with confirm_budget_gate(reservation):
+            return escalate(b_id, b_text, b_offered)
 
     raw_confirm = getattr(escalate, "confirm_write", None)
     if callable(raw_confirm):

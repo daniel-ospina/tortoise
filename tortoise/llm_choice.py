@@ -66,7 +66,7 @@ import os
 import re
 import threading
 import unicodedata
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -514,20 +514,6 @@ _GATE_UNSET = object()
 _GATE_DISPATCH_RESET = object()
 _GATE_ISOLATED = object()
 _BUDGET_UNSET = object()
-def _DENY_CONFIRM() -> bool:
-    return False
-
-
-def _normalize_invocation_key(
-    item_id: object, text: object, offered: Sequence[str],
-) -> tuple[str, str, tuple[str, ...]]:
-    return (
-        str(item_id or ""),
-        str(text).replace("\r\n", "\n").strip(),
-        tuple(sorted(str(x) for x in offered)),
-    )
-
-
 class _InvocationReservation:
     """Thread-safe, cancellable Stage-2 reservation bound to one invocation."""
 
@@ -540,6 +526,11 @@ class _InvocationReservation:
         with self._lock:
             self._cancelled = True
 
+    @property
+    def is_cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
     def __call__(self) -> bool:
         with self._lock:
             if self._cancelled:
@@ -547,10 +538,39 @@ class _InvocationReservation:
         return self._reserve()
 
 
-_ACTIVE_INVOCATIONS: dict[
-    tuple[str, str, tuple[str, ...]], list[tuple[int | None, _InvocationReservation]]
-] = {}
-_ACTIVE_INVOCATION_LOCK = threading.Lock()
+class _BoundStr(str):
+    __slots__ = ("_confirm_reservation",)
+
+    def __new__(cls, value: str, reservation: _InvocationReservation):
+        obj = super().__new__(cls, value)
+        obj._confirm_reservation = reservation
+        return obj
+
+    def __str__(self) -> str:
+        return str.__str__(self)
+
+
+class _BoundList(list):
+    __slots__ = ("_confirm_reservation",)
+
+    def __init__(self, items: Iterable[str], reservation: _InvocationReservation) -> None:
+        super().__init__(items)
+        self._confirm_reservation = reservation
+
+
+def bind_confirm_reservation(
+    item_id: str,
+    text: str,
+    offered: Sequence[str],
+    reservation: _InvocationReservation,
+) -> tuple[str, str, list[str]]:
+    return (
+        _BoundStr(str(item_id), reservation),
+        _BoundStr(str(text), reservation),
+        _BoundList(offered, reservation),
+    )
+
+
 _confirm_budget_gate: contextvars.ContextVar[object] = (
     contextvars.ContextVar("_confirm_budget_gate", default=_GATE_UNSET)
 )
@@ -561,8 +581,6 @@ def confirm_budget_gate(
     reserve: Callable[[], bool] | None,
     *,
     isolate: bool = False,
-    invocation_key: tuple[str, str, tuple[str, ...]] | None = None,
-    text_id: int | None = None,
 ):
     """Charge Stage-2 confirmations inside ``ask`` against a caller's budget."""
     reservation: _InvocationReservation | None = None
@@ -574,30 +592,12 @@ def confirm_budget_gate(
             else _InvocationReservation(reserve)
         )
         sentinel = reservation
-    norm_key = (
-        _normalize_invocation_key(*invocation_key)
-        if invocation_key is not None
-        else None
-    )
     token = _confirm_budget_gate.set(sentinel)
-    if reservation is not None and norm_key is not None:
-        with _ACTIVE_INVOCATION_LOCK:
-            _ACTIVE_INVOCATIONS.setdefault(norm_key, []).append((text_id, reservation))
     try:
-        yield
+        yield reservation
     finally:
         if reservation is not None:
             reservation.cancel()
-            if norm_key is not None:
-                with _ACTIVE_INVOCATION_LOCK:
-                    stack = _ACTIVE_INVOCATIONS.get(norm_key)
-                    if stack is not None:
-                        for i in range(len(stack) - 1, -1, -1):
-                            if stack[i][1] is reservation:
-                                stack.pop(i)
-                                break
-                        if not stack:
-                            _ACTIVE_INVOCATIONS.pop(norm_key, None)
         _confirm_budget_gate.reset(token)
 
 
@@ -611,21 +611,11 @@ def _resolve_confirm_budget_gate(
         return None
     if ctx not in (_GATE_UNSET, _GATE_DISPATCH_RESET):
         return ctx  # type: ignore[return-value]
-    key = _normalize_invocation_key(item_id, text, labels)
-    with _ACTIVE_INVOCATION_LOCK:
-        stack = _ACTIVE_INVOCATIONS.get(key)
-        if not stack:
-            return None
-        tid = id(text)
-        exact = [
-            res for entry_tid, res in stack
-            if entry_tid is not None and entry_tid == tid
-        ]
-        if len(exact) == 1:
-            return exact[0]
-        if len(stack) == 1:
-            return stack[0][1]
-        return _DENY_CONFIRM
+    for carrier in (item_id, text, labels):
+        res = getattr(carrier, "_confirm_reservation", None)
+        if res is not None:
+            return res
+    return None
 
 
 def model_id() -> str | None:
@@ -1017,7 +1007,7 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
         if shape not in _CHOICE_SHAPES or _normalise(matched) == _ESCAPE_LABEL:
             return matched
         gate = (
-            _resolve_confirm_budget_gate(item_id, text, labels)
+            _resolve_confirm_budget_gate(item_id, text, offered)
             if _confirm_budget is _BUDGET_UNSET
             else _confirm_budget
         )
@@ -1045,7 +1035,7 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     if _canonical_label(matched) not in NLI_MUTATING_LABELS:
         return matched
     gate = (
-        _resolve_confirm_budget_gate(item_id, text, labels)
+        _resolve_confirm_budget_gate(item_id, text, offered)
         if _confirm_budget is _BUDGET_UNSET
         else _confirm_budget
     )
@@ -1149,10 +1139,12 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     user = ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
             + "\n\nAnswer with exactly one label from the list, and nothing else.")
     resolved_budget = (
-        _resolve_confirm_budget_gate(item_id, text, labels)
+        _resolve_confirm_budget_gate(item_id, text, offered)
         if _confirm_budget is _BUDGET_UNSET
         else _confirm_budget
     )
+    if getattr(resolved_budget, "is_cancelled", False):
+        return None
     nli = _is_nli_question(labels, item_id)
     shape = str(item_id or "").split(":", 1)[0]
     grounded_choice = not nli and shape in _CHOICE_SHAPES
