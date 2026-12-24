@@ -193,6 +193,53 @@ def test_role_scope_graph_lock_visibility_and_feeds(sense_making_client, monkeyp
     assert any(item["key"] == "github" for item in fbody["catalog"])
 
 
+def test_promoted_default_stable_id_deep_link_resolves_on_sense_making_routes(
+        sense_making_client, monkeypatch):
+    """#17260: `/api/v1/sense-making/*` addressed with the promoted default
+    graph's canonical `stable_id` (`g_…`, as MCP workspace_url deep links emit)
+    resolves the Supabase promoted default row (`graph_id='default'`) instead of
+    404; deleted / foreign stable_ids still fail closed."""
+    client, org_state, seed_sdk = sense_making_client
+    org_id = "team-sm-001"
+    reg = seed_sdk("registry")
+    try:
+        created = reg._graph_create(org_id, "live-v4", kind="default")
+    finally:
+        reg.close()
+    gid = created["graph_id"]
+    promoted_ns = created["namespace"]
+    org_state["org"] = _base_org(
+        graph_id=None, graph_namespace=promoted_ns, membership_role="owner")
+    sdk = seed_sdk(promoted_ns)
+    try:
+        goal = sdk.create_entity("object", "Promoted default goal",
+                                 objectKind="core:goal")["node"]["id"]
+    finally:
+        sdk.close()
+
+    row = {"graph_id": "default", "stable_id": gid, "kind": "default",
+           "name": "live-v4", "namespace": promoted_ns, "status": "active"}
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda oid: [dict(row)] if oid == org_id else [], raising=False)
+
+    r = client.get(f"/v1/sense-making/goals?graph_id={gid}")
+    assert r.status_code == 200, r.text
+    assert any(g.get("id") == goal for g in r.json().get("goals", [])), r.text
+
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda oid: [{**row, "status": "deleted"}] if oid == org_id else [],
+        raising=False)
+    assert client.get(f"/v1/sense-making/goals?graph_id={gid}").status_code == 404
+
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda oid: [dict(row)] if oid == org_id else [], raising=False)
+    foreign = f"g_{'f' * 16}"
+    assert client.get(f"/v1/sense-making/goals?graph_id={foreign}").status_code == 404
+
+
 def test_full_write_lifecycle_targets_edit_promote_retract_mitigate_and_decide(sense_making_client, monkeypatch):
     client, org_state, seed_sdk = sense_making_client
     org_state["org"] = _base_org(membership_role="owner")

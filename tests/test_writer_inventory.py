@@ -1198,14 +1198,18 @@ class TestGraphSurface:
         recording, key_count), not a frozen key count: #15816's per-graph
         `auto_inject` override is additive, and `None` on a DERIVED default row
         because no `kind='default'` graphs row exists here to hold a value
-        (`None` = inherit the org ceiling)."""
+        (`None` = inherit the org ceiling). #17260's `stable_id` is the same
+        additive shape (the canonical row id MCP deep links carry; `None` here
+        because this registry-derived row has none)."""
         tc, fake, _ = user_client
         self._seed_default_graph(fake)
         fake.seed("org_memberships", [_owner_membership()])
         r = tc.get("/v1/graphs?org_id=team-free-001")
         assert r.status_code == 200, r.text
         graphs = r.json()
-        assert graphs == [{"graph_id": "default", "name": "default",
+        assert graphs == [{"graph_id": "default",
+                           "stable_id": None,  # #17260 read-back
+                           "name": "default",
                            "kind": "default", "status": "active",
                            "recording": None,  # C6 #2115 read-back
                            "auto_inject": None,  # #15816 read-back (None = inherit)

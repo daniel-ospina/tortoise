@@ -429,6 +429,74 @@ def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
         "a graph id and must not be claimed as one")
 
 
+def test_promoted_default_resolves_by_stable_id_and_fails_closed(monkeypatch):
+    """#17260: a Supabase promoted default row (`graph_id='default'`,
+    `stable_id='g_…'`) opens when addressed by its canonical `stable_id` — the
+    id MCP workspace_url deep links carry — while deleted, foreign-namespace and
+    unknown stable_ids still fail closed (None → 404)."""
+    import asyncio
+
+    import tortoise.hosted_api as ha
+
+    promoted = f"org_{ORG}_{GID}"
+    row = {"graph_id": "default", "stable_id": GID, "kind": "default",
+           "namespace": promoted, "status": "active"}
+
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda org_id: [dict(row)],
+                        raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) == promoted
+
+    # a deleted promoted default is refused even by its stable_id
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda org_id: [{**row, "status": "deleted"}], raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) is None
+
+    # a foreign-org stable_id is not in this org's rows → refused
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda org_id: [dict(row)],
+                        raising=False)
+    foreign = f"g_{'f' * 16}"
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, foreign)) is None
+
+    # a namespace embedding another graph's id is refused on the stable_id arm too
+    monkeypatch.setattr(
+        ha, "_registry_graph_list",
+        lambda org_id: [{**row, "namespace": f"org_othertenant_{foreign}"}],
+        raising=False)
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) is None
+
+
+def test_graph_list_exposes_stable_id_for_deep_link_reconciliation(monkeypatch):
+    """#17260: `GET /v1/graphs` rows carry the row's canonical `stable_id` so the
+    dashboard can map a `?graph=g_…` deep link back to its graph row."""
+    import asyncio
+
+    import tortoise.hosted_api as ha
+
+    row = {"graph_id": "default", "stable_id": GID, "kind": "default",
+           "name": "live-v4", "namespace": f"org_{ORG}_{GID}",
+           "status": "active"}
+
+    class _Sdk:
+        def list_memory_graphs(self, org_id):
+            return [dict(row)]
+
+    async def _membership(user_id, org_id):
+        return {"role": "owner"}
+
+    async def _org(org_id):
+        return {"org_id": org_id}
+
+    monkeypatch.setattr(ha, "_membership_org", _membership)
+    monkeypatch.setattr(ha, "_org_node", _org)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda org: None)
+    monkeypatch.setattr(ha, "_make_sdk", lambda *a, **kw: _Sdk(), raising=False)
+
+    rows = asyncio.run(ha.list_graphs(ORG, user={"user_id": "u1"}))
+    assert rows[0]["graph_id"] == "default"
+    assert rows[0]["stable_id"] == GID
+
+
 def test_the_export_path_refuses_an_id_shaped_graph_name():
     """The EXPORT opener too — the seam this PR's own contract had missed (#15138 review F2).
 

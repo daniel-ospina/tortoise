@@ -339,6 +339,18 @@ export function graphLabel(graph) {
   return graph.name || graph.graph_id
 }
 
+// A deep link may carry a graph's canonical `stable_id` (`g_…`) — on the hosted
+// Supabase lane the promoted default row keeps `graph_id: 'default'` and puts
+// its real id in `stable_id`. Map it back to the row's own `graph_id` so the
+// selector matches a real option and shows the graph's name.
+export function resolveGraphRowId(graphs, graphId) {
+  const id = typeof graphId === 'string' ? graphId.trim() : ''
+  if (!id) return graphId
+  const rows = Array.isArray(graphs) ? graphs : []
+  const match = rows.find((g) => g && (g.graph_id === id || g.stable_id === id))
+  return match ? match.graph_id : graphId
+}
+
 // ── the draft (what the user is about to save) ────────────────────────────
 //
 // The API is a FULL desired-state replace, so the modal cannot PATCH one row:

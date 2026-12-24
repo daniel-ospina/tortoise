@@ -1192,6 +1192,42 @@ class TestGraphPacksRest:
             "packs": [{"namespace": DEV}], "expected_revision": 0})
         assert r.status_code == 404, r.text
 
+    def test_promoted_default_resolves_by_stable_id_and_fails_closed(
+            self, sel_client, monkeypatch):
+        """#17260: a Supabase promoted default row (`graph_id='default'`,
+        `stable_id='g_…'`) opens on `/v1/graphs/{stable_id}/packs`, and a
+        deleted or foreign-org stable_id still answers 404."""
+        import tortoise.hosted_api as ha
+
+        tc, db_path = sel_client
+        org = "t-sel-stable"
+        _seed_org(db_path, org)
+        _auth(tc, org)
+        gid = f"g_{'a' * 16}"
+        row = {"graph_id": "default", "stable_id": gid, "kind": "default",
+               "name": "live-v4", "namespace": f"org_{org}_{gid}",
+               "status": "active"}
+        monkeypatch.setattr(
+            ha, "_registry_graph_list",
+            lambda oid: [dict(row)] if oid == org else [], raising=False)
+
+        r = tc.get(f"/v1/graphs/{gid}/packs?org_id={org}")
+        assert r.status_code == 200, r.text
+        assert r.json()["graph_id"] == gid
+
+        monkeypatch.setattr(
+            ha, "_registry_graph_list",
+            lambda oid: [{**row, "status": "deleted"}] if oid == org else [],
+            raising=False)
+        assert tc.get(f"/v1/graphs/{gid}/packs?org_id={org}").status_code == 404
+
+        monkeypatch.setattr(
+            ha, "_registry_graph_list",
+            lambda oid: [dict(row)] if oid == org else [], raising=False)
+        foreign = f"g_{'f' * 16}"
+        assert tc.get(
+            f"/v1/graphs/{foreign}/packs?org_id={org}").status_code == 404
+
     def test_get_unknown_org_is_404(self, sel_client):
         tc, db_path = sel_client
         _seed_org(db_path, "t-sel-9")

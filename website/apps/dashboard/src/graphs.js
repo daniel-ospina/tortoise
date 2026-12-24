@@ -4,8 +4,10 @@
 // expressed as a pure function lives HERE so it is testable.
 //
 // Contract notes (server, verified on 0fa70742):
-// - GET /v1/graphs rows: {graph_id, name, kind: 'default'|'custom',
-//   status, key_count, recording}. The DEFAULT graph is the team's
+// - GET /v1/graphs rows: {graph_id, stable_id, name, kind: 'default'|'custom',
+//   status, key_count, recording}. `stable_id` is the row's canonical id
+//   (a hosted promoted default row keeps graph_id 'default' and puts its
+//   real g_… id here) — #17260 deep links carry it in `?graph=`. The DEFAULT graph is the team's
 //   original namespace — it has NO per-graph keys: `_ensure_graph_exists`
 //   hard-404s default-kind nodes ("there is no per-graph key for the
 //   default graph") and its keys are the TEAM-WIDE rows (graph_id NULL,
