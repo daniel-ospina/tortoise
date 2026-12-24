@@ -28987,8 +28987,8 @@ class TortoiseSDK:
         api = EventAPI(log, initiated_by="extractor", agent_id=extractor.version,
                        projection=self._get_proj())
         applied_m2_ids: dict[str, int] = {}
-        hook_active = _ep.get_ep_write_hook() is not None
-        guarded = _GuardedExtraction(api, applied_m2_ids, hook_active=hook_active)
+        folded_m2_events: set[int] = set()
+        guarded = _GuardedExtraction(api, applied_m2_ids) if _ep.get_ep_write_hook() is not None else None
         source_id = f"session:{session_id}"
         # P1 #1529 (D4): no extraction-stage exception escapes the seam — a
         # run() failure is recorded with its class name preserved (P2's fatal-
@@ -28996,16 +28996,16 @@ class TortoiseSDK:
         # over whatever the run() partially logged (partial emission is
         # reported, never lost, never a raw exception after partial writes).
         errors: list[str] = []
-        _m2_obs_tok = None
-        if guarded is not None:
-            def _observe_m2_fold(ev: dict) -> None:
-                if isinstance(ev, dict) and ev.get("type") == "PointAdded":
-                    pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
-                    pid = pt.get("id") or ev.get("id")
-                    if isinstance(pid, str) and pid:
-                        applied_m2_ids[pid] = applied_m2_ids.get(pid, 0) + 1
 
-            _m2_obs_tok = _live_write._CACHE_FOLD_OBSERVER.set(_observe_m2_fold)
+        def _observe_m2_fold(ev: dict) -> None:
+            if isinstance(ev, dict) and ev.get("type") == "PointAdded":
+                folded_m2_events.add(id(ev))
+                pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
+                pid = pt.get("id") or ev.get("id")
+                if isinstance(pid, str) and pid:
+                    applied_m2_ids[pid] = applied_m2_ids.get(pid, 0) + 1
+
+        _m2_obs_tok = _live_write._CACHE_FOLD_OBSERVER.set(_observe_m2_fold)
         try:
             extractor.run(transcript, source_id, guarded or api)
         except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError):
@@ -29016,18 +29016,22 @@ class TortoiseSDK:
         except Exception as e:
             errors.append(f"{type(e).__name__}: {e}")
         finally:
-            if _m2_obs_tok is not None:
-                _live_write._CACHE_FOLD_OBSERVER.reset(_m2_obs_tok)
+            _live_write._CACHE_FOLD_OBSERVER.reset(_m2_obs_tok)
 
         extracted: list[dict] = []
         proj = self._get_proj()
         warnings: list[str] = []
         try:
             raw_events = log.read_all()
-            if guarded is not None:
+            if proj is not None:
                 raw_events = [
                     ev for idx, ev in enumerate(raw_events)
-                    if not (isinstance(ev, dict) and ev.get("type") == "PointAdded" and guarded.declined_point(idx))
+                    if not (
+                        isinstance(ev, dict)
+                        and ev.get("type") == "PointAdded"
+                        and id(ev) not in folded_m2_events
+                        and (guarded is None or guarded.declined_point(idx))
+                    )
                 ]
             statements, _operators = split(fold(raw_events))
             # W5 Phase D (#2104, indicator 4): in-capture dedup — a claim

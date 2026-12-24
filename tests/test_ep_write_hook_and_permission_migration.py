@@ -3562,8 +3562,8 @@ def test_r6_durable_guarded_extraction_avoids_per_point_full_journal_reads(tmp_p
         guarded = _GuardedExtraction(api, {}, hook_active=True)
         for i in range(10):
             guarded.add_point(f"Point {i}", provenance("src", [0, 7], f"Point {i}"))
-        # Only the initial boundary check runs during normal durable extraction (never 2x per point).
-        assert spy.call_count == 1
+        # Zero full-journal reads occur during normal durable extraction.
+        assert spy.call_count == 0
     finally:
         ep.set_ep_write_hook(None)
 
@@ -3591,6 +3591,60 @@ def test_r6_m2_declined_scratch_overwrite_preserves_node_unhooked(hook_store, mo
         (graph_rows["Monday"], "Monday", "new"),
         (graph_rows["Friday"], "Friday", "new"),
     ]
+
+
+def test_r7_durable_interleaved_writer_and_before_after_append_exceptions(tmp_path, monkeypatch):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.log import EventLog
+    from tortoise.mining import ConversationMiner
+
+    events: list[dict] = []
+
+    def hook(e: dict) -> dict:
+        events.append(e)
+        return {"action": "allow", "scope_id": e.get("content") or "default"}
+
+    ep.set_ep_write_hook(hook)
+    try:
+        log = EventLog(str(tmp_path / "shared.jsonl"))
+        api_a = EventAPI(log, initiated_by="extractor")
+        api_b = EventAPI(log, initiated_by="extractor")
+
+        class InterleavedExtractor:
+            def run(self, transcript, source_id, api):
+                api.add_point("First", provenance("a", [0, 5], "First"), id="shared")
+                api_b.add_point("Other", provenance("b", [0, 5], "Other"), id="shared")
+                api.add_point("Never", provenance("a", [0, 5], "Never"),
+                              id="shared", embeddingText="forbidden")
+
+        miner = ConversationMiner()
+        monkeypatch.setattr(miner, "_make_extractor", InterleavedExtractor)
+        with pytest.raises(ValueError, match="server-managed"):
+            miner.mine("transcript", "a", api_a, extract_entities=False)
+        assert _reports(events) == [("shared", "First", "First")]
+
+        # Same-writer exception AFTER durable append (projection failure) still reports the new scope.
+        events.clear()
+        log2 = EventLog(str(tmp_path / "after_append.jsonl"))
+
+        class FailingProj:
+            def apply(self, ev, **kw):
+                if ev.get("type") == "PointAdded" and ev.get("point", {}).get("content") == "Second":
+                    raise RuntimeError("fold failed after append")
+
+        api_fail = EventAPI(log2, initiated_by="extractor", projection=FailingProj())
+
+        class AfterAppendExtractor:
+            def run(self, transcript, source_id, api):
+                api.add_point("First", provenance("a", [0, 5], "First"), id="shared")
+                api.add_point("Second", provenance("a", [0, 6], "Second"), id="shared")
+
+        monkeypatch.setattr(miner, "_make_extractor", AfterAppendExtractor)
+        with pytest.raises(RuntimeError, match="fold failed after append"):
+            miner.mine("transcript", "a", api_fail, extract_entities=False)
+        assert _reports(events) == [("shared", "Second", "Second")]
+    finally:
+        ep.set_ep_write_hook(None)
 
 
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):

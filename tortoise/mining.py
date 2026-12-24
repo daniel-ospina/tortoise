@@ -248,11 +248,12 @@ class _GuardedExtraction:
         self._applied = applied
         self._hook_active = hook_active
         self._committed: dict[str, tuple[str, str | None]] = {}
-        self._durable_counts: dict[str, int] = {}
+        self._committed_seqs: set[int] = set()
+        self._unsequenced_committed: set[str] = set()
         self._committed_indices: set[int] = set()
         self._declined_indices: set[int] = set()
         self._scratch = not getattr(api.log, "durable", True) and api.projection is not None
-        self._journal_start = len(api.log.read_all())
+        self._journal_start = len(api.log.read_all()) if self._scratch else 0
 
     def __getattr__(self, name):
         return getattr(self._api, name)
@@ -274,10 +275,26 @@ class _GuardedExtraction:
         before = self.point_state(pid) if self._scratch and explicit_id else {}
         before_folds = self._applied.get(pid, 0)
         # In scratch mode (in-memory log), bound each call's journal slice so
-        # declined/failed retries are tracked per attempt. In durable mode, avoid
-        # re-reading the full JSONL on the happy path; track per-id append counts
-        # and reserve suffix reads strictly for exception recovery.
+        # declined/failed retries are tracked per attempt. In durable mode,
+        # observe live_write's exact journal append for this call so neither
+        # happy-path nor recovery reads the full JSONL, and interleaved writers
+        # sharing the same EventLog cannot be attributed to this proposal.
         call_start = len(self._api.log.read_all()) if self._scratch else 0
+        appended_this_call = False
+        appended_seqs: list[int | None] = []
+        append_token = None
+        if not self._scratch:
+            from . import live_write as _live_write
+
+            def _observe_append(seq: int | None, ev) -> None:
+                nonlocal appended_this_call
+                if isinstance(ev, dict) and ev.get("type") == "PointAdded":
+                    pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
+                    if (pt.get("id") or ev.get("id")) == pid:
+                        appended_this_call = True
+                        appended_seqs.append(seq)
+
+            append_token = _live_write._JOURNAL_APPEND_OBSERVER.set(_observe_append)
 
         # Keep the attempt local. A failed or declined retry must not replace
         # the scope of an earlier commit, even when both writes use the same id.
@@ -295,14 +312,13 @@ class _GuardedExtraction:
                     self._applied[pid] = before_folds + 1
                     committed = True
             else:
-                observed = sum(
-                    1
-                    for ev in self._api.log.read_all()[self._journal_start:]
-                    if ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
-                )
-                committed = observed > self._durable_counts.get(pid, 0)
+                committed = appended_this_call
             raise
         finally:
+            if append_token is not None:
+                from . import live_write as _live_write
+
+                _live_write._JOURNAL_APPEND_OBSERVER.reset(append_token)
             if self._scratch:
                 call_indices = [
                     idx
@@ -315,8 +331,12 @@ class _GuardedExtraction:
                 else:
                     self._declined_indices.update(call_indices)
             elif committed:
-                self._durable_counts[pid] = self._durable_counts.get(pid, 0) + 1
                 self._committed[pid] = (text, scope)
+                for seq in appended_seqs:
+                    if isinstance(seq, int):
+                        self._committed_seqs.add(seq)
+                    else:
+                        self._unsequenced_committed.add(pid)
 
     def point_state(self, pid: str) -> dict | None:
         """Detached node snapshot, {} for absent, None for an unreadable state."""
@@ -338,7 +358,9 @@ class _GuardedExtraction:
     def owns_point(self, index: int, pid: str) -> bool:
         if self._scratch:
             return index >= self._journal_start and index in self._committed_indices and pid in self._committed
-        return index >= self._journal_start and pid in self._committed
+        if (index + 1) in self._committed_seqs:
+            return pid in self._committed
+        return pid in self._unsequenced_committed and pid in self._committed
 
     def declined_point(self, index: int) -> bool:
         return index in self._declined_indices

@@ -170,6 +170,10 @@ _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",
     default=None,
 )
+_JOURNAL_APPEND_OBSERVER: ContextVar[Callable[[int | None, Mapping[str, Any]], None] | None] = ContextVar(
+    "tortoise_live_write_journal_append_observer",
+    default=None,
+)
 
 
 def _record_stage(stage: str, started: float, *, outcome: str = "ok") -> None:
@@ -709,6 +713,10 @@ def write(event: Mapping[str, Any], *,
             raise
     _record_stage("live_append", _append_t0,
                   outcome="skipped" if journal_skipped else "ok")
+    if not journal_skipped:
+        _append_obs = _JOURNAL_APPEND_OBSERVER.get()
+        if _append_obs is not None:
+            _append_obs(seq, event)
 
     # ── 2. THE RECORD, on ONE transaction, after the append. ───────────────
     deferred = False
