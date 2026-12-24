@@ -99,12 +99,13 @@ def test_event_search_cages_props_without_scanning_journal_events(monkeypatch):
     assert "t.props->>'status'" not in opt_in_sqls[0]
     assert "isClosed" not in opt_in_sqls[0]
 
-    # Lexical leg: queries ONLY terminal keys from public.event and passes them
-    # to `record_lexical_search_event`; skips the query on `excluded_statuses=()`.
+    # Lexical leg: runs `record_lexical_search_event` first and checks terminal
+    # status/position ONLY for returned candidate PKs (`t.node_key = ANY(%s)`);
+    # skips the props check completely on `excluded_statuses=()`.
     executed_lex: list[tuple[str, tuple]] = []
 
     class _LexCursor:
-        description = (("key",), ("score",))
+        description = (("key",), ("score",), ("_node_key",))
 
         def __init__(self):
             self._rows = []
@@ -112,9 +113,13 @@ def test_event_search_cages_props_without_scanning_journal_events(monkeypatch):
         def execute(self, sql, params=None):
             executed_lex.append((sql, tuple(params or ())))
             if "FROM public.event AS t" in sql:
-                self._rows = [("ev-deprecated",), ("ev-closed",)]
+                self._rows = [("ev-deprecated", "ev-deprecated"), ("ev-closed", "ev-closed")]
             elif "record_lexical_search_event" in sql:
-                self._rows = [("ev-live-1", 0.9)]
+                self._rows = [
+                    ("ev-deprecated", 0.95, "ev-deprecated"),
+                    ("ev-live-1", 0.9, "ev-live-1"),
+                    ("ev-closed", 0.8, "ev-closed"),
+                ]
             else:
                 self._rows = []
 
@@ -137,7 +142,10 @@ def test_event_search_cages_props_without_scanning_journal_events(monkeypatch):
     assert [h[0] for h in lex_hits] == ["ev-live-1"]
     rpc_calls = [p for sql, p in executed_lex if "record_lexical_search_event" in sql]
     assert len(rpc_calls) == 1
-    assert rpc_calls[0][4] == ["ev-deprecated", "ev-closed"]
+    props_checks = [(sql, p) for sql, p in executed_lex if "FROM public.event AS t" in sql]
+    assert len(props_checks) == 1
+    assert "t.node_key = ANY(%s)" in props_checks[0][0]
+    assert set(props_checks[0][1][2]) == {"ev-deprecated", "ev-live-1", "ev-closed"}
 
     executed_lex.clear()
     record_lexical.text_search(

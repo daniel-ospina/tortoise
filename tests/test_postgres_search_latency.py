@@ -250,3 +250,422 @@ def test_backfill_point_search_tsv_script_is_importable_and_batched() -> None:
     assert "where search_tsv is null limit %s" in norm_sql
     assert "update public.point as p set search_tsv = pg_catalog.to_tsvector" in norm_sql
     assert "coalesce(p.props->>'_aliastext', '')" in norm_sql
+
+
+def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetch(monkeypatch) -> None:
+    """`record_lexical.text_search('object', ...)` must NEVER call whole-table
+    `_folded_terminal_keys` (which overflows on live-v4's 43k+ objects); instead
+    it runs `record_lexical_search_object` first, folds ONLY returned candidate
+    IDs via `_folded_candidate_terminal_keys`, drops terminal objects, paginates
+    round 2 excluding `seen_keys`, and populates `hit_props`."""
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+
+    def _forbid_whole_table(*_a, **_kw):
+        raise AssertionError("object lexical search must NEVER call whole-table _folded_terminal_keys")
+
+    monkeypatch.setattr(record_vector, "_folded_terminal_keys", _forbid_whole_table)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 2)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+
+    rpc_calls: list[tuple] = []
+    fold_batches: list[list[str]] = []
+
+    def _fake_candidate_fold(_conn, _cur, _scope, _et, candidate_ids, _excl, *, folded_props=None, **_kw):
+        fold_batches.append(list(candidate_ids))
+        if folded_props is not None:
+            for cid in candidate_ids:
+                folded_props[cid] = {"id": cid, "status": "archived" if cid.startswith("dead") else "live"}
+        return {cid for cid in candidate_ids if cid.startswith("dead")}
+
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", _fake_candidate_fold)
+
+    class _FakeCur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            assert "record_lexical_search_object" in sql
+            rpc_calls.append(tuple(params))
+            ex = set(params[4] or ())
+            if not ex:
+                # Round 1 fills window=2 with 1 dead + 1 live -> triggers round 2
+                self._rows = [("dead-1", 0.9, "2026-12-23"), ("live-1", 0.8, "2026-12-23")]
+            else:
+                assert ex == {"dead-1", "live-1"}
+                self._rows = [("live-2", 0.7, "2026-12-23")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def __init__(self):
+            self.cur = _FakeCur()
+
+        def cursor(self):
+            return self.cur
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _FakeConn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    hit_props: dict[str, dict] = {}
+    out = rl.text_search(
+        scope, "object", "permissions architecture", 2,
+        record_dsn="postgresql://test", hit_props=hit_props,
+    )
+    assert out == [("live-1", 0.8), ("live-2", 0.7)]
+    assert len(rpc_calls) == 2
+    assert fold_batches == [["dead-1", "live-1"], ["live-2"]]
+    assert hit_props["live-1"]["status"] == "live"
+    assert hit_props["live-2"]["status"] == "live"
+
+
+def test_record_lexical_event_uses_candidate_pk_postfilter_never_whole_table_scan(monkeypatch) -> None:
+    """`record_lexical.text_search('event', ...)` must NEVER call whole-table
+    `_props_terminal_keys` (498ms Seq Scan on live-v4); it runs
+    `record_lexical_search_event` first with `r.node_key` and checks ONLY
+    candidate PKs via `_props_candidate_terminal_keys`."""
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+
+    def _forbid_full_scan(*_a, **_kw):
+        raise AssertionError("event lexical search must NEVER call whole-table _props_terminal_keys")
+
+    monkeypatch.setattr(record_vector, "_props_terminal_keys", _forbid_full_scan)
+
+    seen_sql: list[tuple[str, tuple]] = []
+
+    class _FakeCur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            seen_sql.append((sql, tuple(params)))
+            if "record_lexical_search_event" in sql:
+                assert "r.node_key AS _node_key" in sql
+                self._rows = [
+                    ("ev-term-alias", 0.95, "nk-term"),
+                    ("ev-live-alias", 0.85, "nk-live"),
+                ]
+            elif "FROM public.event AS t" in sql:
+                assert "t.node_key = ANY(%s)" in sql
+                assert list(params[2]) == ["nk-term", "nk-live"]
+                self._rows = [("ev-term-alias", "nk-term")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _FakeConn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    out = rl.text_search(
+        scope, "event", "permissions decision", 5,
+        record_dsn="postgresql://test",
+    )
+    assert out == [("ev-live-alias", 0.85)]
+    assert len(seen_sql) == 2
+
+
+def test_record_vector_count_gives_single_aggregate_half_budget_reserve(monkeypatch) -> None:
+    """`_record_vector_count` runs ONE aggregate statement, so it uses
+    `record_statement_ms(timeout_ms, statements=2)` (250ms on a 500ms read)
+    instead of dividing by 3 (167ms), preserving a full 50% graph reserve."""
+    from tortoise import record_projection, record_serve, record_vector
+
+    captured_timeout: list[int | None] = []
+
+    class _FakeCur:
+        def execute(self, _sql, _params=()):
+            pass
+
+        def fetchone(self):
+            return (2150,)
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def close(self):
+            pass
+
+    def _fake_open(_dsn=None, *, statement_timeout_ms=None, **_kw):
+        captured_timeout.append(statement_timeout_ms)
+        return _FakeConn()
+
+    monkeypatch.setattr(record_serve, "open_record", _fake_open)
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    cnt = record_vector._record_vector_count(
+        "point", scope, record_dsn="postgresql://test", timeout_ms=500, at_least=2150,
+    )
+    assert cnt == 2150
+    assert captured_timeout == [250]
+
+
+def test_folded_candidate_terminal_keys_populates_real_folded_props(monkeypatch) -> None:
+    """Exercises the REAL `_folded_candidate_terminal_keys` (unstubbed) so
+    reverting `folded_props[node.key] = node.props` in `record_vector.py` reddens."""
+    from tortoise import cache_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    node_live = SimpleNamespace(key="obj-live", props={"id": "obj-live", "name": "Live", "status": "live"})
+    node_dead = SimpleNamespace(key="obj-dead", props={"id": "obj-dead", "name": "Dead", "status": "archived"})
+
+    monkeypatch.setattr(record_vector, "_fold_prefetch_select", lambda _t: "t.id, t.name")
+    monkeypatch.setattr(
+        cache_projection, "node_from_row",
+        lambda _lbl, row: node_live if row["id"] == "obj-live" else node_dead,
+    )
+    monkeypatch.setattr(cache_projection, "read_lifecycle_events", lambda *a, **k: [])
+    monkeypatch.setattr(record_serve, "carrier_population_nodes", lambda *a, **k: [node_live, node_dead])
+    monkeypatch.setattr(cache_projection, "apply_event_stream_folds", lambda nodes, _ev: nodes)
+
+    class _Cur:
+        description = (("id",), ("name",))
+
+        def execute(self, _sql, _params=()):
+            pass
+
+        def fetchall(self):
+            return [("obj-live", "Live"), ("obj-dead", "Dead")]
+
+    folded_props: dict[str, dict] = {}
+    terminal = record_vector._folded_candidate_terminal_keys(
+        object(), _Cur(), scope, "object", ["obj-live", "obj-dead"], None,
+        folded_props=folded_props,
+    )
+    assert terminal == {"obj-dead"}
+    assert folded_props["obj-live"] == {"id": "obj-live", "name": "Live", "status": "live"}
+    assert folded_props["obj-dead"]["status"] == "archived"
+
+
+def test_event_direct_fallback_round2_projects_node_key_when_event_id_differs(monkeypatch) -> None:
+    """P1 regression: on 42883 direct_stmt fallback, `text_statement` projects
+    `t.node_key AS _node_key` on round 2+ so `_props_candidate_terminal_keys`
+    always cages terminal events even when `event_id != node_key`."""
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 1)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+
+    class _Pg42883(Exception):
+        pgcode = "42883"
+
+    direct_round = [0]
+    props_node_keys_checked: list[list[str]] = []
+
+    class _Cur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            if "record_lexical_search_event" in sql:
+                raise _Pg42883("function public.record_lexical_search_event(...) does not exist")
+            if "t.node_key = ANY(%s)" in sql and "FROM public.event AS t" in sql:
+                props_node_keys_checked.append(list(params[2]))
+                self._rows = [("ev-alias-1", "nk-real-1"), ("ev-alias-2", "nk-real-2")]
+            elif "FROM public.event AS t" in sql:
+                assert "t.node_key AS _node_key" in sql
+                direct_round[0] += 1
+                if direct_round[0] == 1:
+                    self._rows = [("ev-alias-1", 0.9, "nk-real-1")]
+                else:
+                    self._rows = [
+                        ("ev-alias-2", 0.8, "nk-real-2"),
+                        ("ev-alias-live", 0.7, "nk-real-live"),
+                    ]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def __init__(self):
+            self.cur = _Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _Conn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    out = rl.text_search(scope, "event", "release", 1, record_dsn="postgresql://test")
+    assert out == [("ev-alias-live", 0.7)]
+    assert props_node_keys_checked == [["nk-real-1"], ["nk-real-2", "nk-real-live"]]
+
+
+def test_nominate_resident_tiers_does_not_starve_primary_and_declines_over_bind_budget(monkeypatch) -> None:
+    """P1 + P3 regressions:
+    1. With `nominate_resident_tiers=True`, live `secondary` rows must NEVER
+       starve `primary` recovery when round 1's primary candidates are terminal.
+    2. `excluded_statuses=()` with `hit_props` and `limit > _FOLDED_TERMINAL_KEY_BUDGET`
+       must raise `RecordTextDeclined` rather than exceeding the bind budget."""
+    import pytest
+
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 1)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+
+    def _fake_fold(_conn, _cur, _scope, _et, cids, _excl, *, folded_props=None, **_kw):
+        if folded_props is not None:
+            for c in cids:
+                folded_props[c] = {"id": c, "status": "archived" if c.startswith("dead") else "live"}
+        return {c for c in cids if c.startswith("dead")}
+
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", _fake_fold)
+
+    primary_rounds = [0]
+
+    class _Cur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            assert "record_lexical_search_object" in sql
+            # params: (graph_id, query, terms, limit, ex_keys, kinds, kcids, ex_kinds, ex_kcids)
+            is_secondary = params[7] is not None
+            if is_secondary:
+                self._rows = [("sec-live-1", 0.95, "2026-12-23")]
+            else:
+                primary_rounds[0] += 1
+                if primary_rounds[0] == 1:
+                    self._rows = [("dead-prim-1", 0.9, "2026-12-23")]
+                else:
+                    self._rows = [("live-prim-2", 0.8, "2026-12-23")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def __init__(self):
+            self.cur = _Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _Conn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    hp: dict[str, dict] = {}
+    out = rl.text_search(
+        scope, "object", "permissions", 1,
+        record_dsn="postgresql://test",
+        kinds=["core:decision"],
+        hit_props=hp,
+        nominate_resident_tiers=True,
+    )
+    # Both secondary (0.95) AND recovered round-2 primary (0.8) are returned!
+    assert out == [("sec-live-1", 0.95), ("live-prim-2", 0.8)]
+    assert primary_rounds[0] == 2
+
+    # P3: excluded_statuses=() + hit_props + limit > bind budget -> RecordTextDeclined
+    with pytest.raises(rl.RecordTextDeclined):
+        rl.text_search(
+            scope, "object", "permissions",
+            record_vector._FOLDED_TERMINAL_KEY_BUDGET + 1,
+            record_dsn="postgresql://test",
+            excluded_statuses=(),
+            hit_props={},
+        )
+
+
+def test_lexical_candidate_postfold_declines_when_fold_spends_the_read_budget(monkeypatch) -> None:
+    """The multi-round candidate post-filter must share one `_FoldedArmBudget`
+    across rounds and streams (#11691): a fold statement that spends the read's
+    budget declines (`RecordTextDeclined`) so the graph branch keeps its reserve,
+    instead of another full-budget round running on the request thread."""
+    import time
+
+    import pytest
+
+    from tortoise import cache_projection, record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 1)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+    monkeypatch.setattr(record_vector, "_fold_prefetch_select", lambda _t: "t.id, t.name")
+    node = SimpleNamespace(
+        key="obj-1", props={"id": "obj-1", "name": "One", "status": "live"})
+    monkeypatch.setattr(cache_projection, "node_from_row", lambda _lbl, _row: node)
+    monkeypatch.setattr(cache_projection, "read_lifecycle_events", lambda *a, **k: [])
+    monkeypatch.setattr(record_serve, "carrier_population_nodes", lambda *a, **k: [node])
+    monkeypatch.setattr(cache_projection, "apply_event_stream_folds", lambda nodes, _ev: nodes)
+
+    class _Cur:
+        description = (("id",), ("name",))
+
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            if "record_lexical_search_object" in sql:
+                self._rows = [("obj-1", 0.9, "2026-12-23")]
+            elif "FROM public.object AS t" in sql:
+                time.sleep(0.025)  # exceeds a 20 ms read's graph reserve
+                self._rows = [("obj-1", "One")]
+            else:
+                raise AssertionError(f"statement issued after budget exhausted: {sql}")
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def __init__(self):
+            self.cur = _Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _Conn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    with pytest.raises(rl.RecordTextDeclined):
+        rl.text_search(
+            scope, "object", "permissions", 1,
+            record_dsn="postgresql://test", timeout_ms=20, hit_props={},
+        )
