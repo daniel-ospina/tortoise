@@ -2841,10 +2841,10 @@ class TestDeciderRungStage2Confirm15834:
         # asked the RELATION question (measured green across 330 tests before this
         # assertion was added). Assert the instruction, which is what the model saw.
         kind_q = next(iter(seen[1]["questions"].values()))
-        assert "single kind" in kind_q["instructions"].lower(), (
+        assert "candidate parent" in kind_q["instructions"].lower(), (
             kind_q["instructions"][:120])
         assert "logical relation" not in kind_q["instructions"].lower(), (
-            "the non-NLI item must be asked the KIND question, not the NLI relation "
+            "the non-NLI item must be asked the part_of question, not the NLI relation "
             "question")
 
     def test_extractor_arming_guardrails(self, monkeypatch) -> None:

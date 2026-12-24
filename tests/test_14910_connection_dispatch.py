@@ -369,7 +369,9 @@ class TestTheTiers:
         decider = StubDecider({("declared:feature one->segment one", "any"):
                                ["addresses"]})
         stats = {"held": 0, "truncated": 0}
-        out = _dispatch_declared({"entities": entities, "points": [],
+        out = _dispatch_declared({"entities": entities,
+                                  "points": [{"content": "feature one addresses segment one.",
+                                              "about_entities": ["feature one", "segment one"]}],
                                   "events": [], "operators": [],
                                   "relations": []},
                                  entities, declared, decider=decider,
@@ -1618,8 +1620,19 @@ class TestCoMentionIsNotContainment:
         assert not drops, drops
         orientation = reversed_edge[0].orientation
         assert orientation is not None, reversed_edge[0]
-        assert orientation["evidence"] == "declared-containment-reversed", orientation
+        # #17016: `product-strategy:product -> product-strategy:feature` is now
+        # a declared `hasPart` pair, so `_declared_orientation` matches first.
+        assert orientation["evidence"] == "declared-pair", orientation
         assert reversed_edge[0].stated_predicate == "hasPart", reversed_edge[0]
+        # Undeclared containment reversal (`pm:card -> pm:sprint` with `hasPart`)
+        # still hits `_containment_orientation` (`declared-containment-reversed`).
+        fallback_rev, fallback_drops = plan_relation_edges(
+            [{"src": "card", "dst": "Sprint 14", "predicate": "hasPart"}], idx)
+        assert not fallback_drops, fallback_drops
+        assert fallback_rev[0].orientation is not None, fallback_rev[0]
+        assert fallback_rev[0].orientation["evidence"] == "declared-containment-reversed", (
+            fallback_rev[0].orientation)
+        assert fallback_rev[0].label == "partOfSprint", fallback_rev[0]
         # The relations-only containment declaration (pm:sprint ⊃ pm:card) is
         # re-predicated to its declared spelling too, not left as `contains`.
         for rels in (
@@ -1675,24 +1688,25 @@ class TestCoMentionIsNotContainment:
             assert len(edges) == 1 and not drops, (rels, edges, drops)
             assert edges[0].folded == (), (rels, edges[0].folded)
 
-        # Two UNDECLARED containment spellings over unconstrained kinds were
-        # never unified by a declaration: the second verb is NAMED as a fold
-        # (not silently dropped), whichever order the statements arrive in.
+        # Under #17088 (1c443bb05d), two UNDECLARED containment spellings over
+        # unconstrained kinds emit separate operator rows (predicate='coherence')
+        # carrying distinct labels rather than folding one onto the other.
         undeclared_idx = {
             "Alpha": [("id-a", "custom:alpha")],
             "Beta": [("id-b", "custom:beta")],
         }
-        for rels, second in (
-            ([{"src": "Alpha", "dst": "Beta", "predicate": "contains"},
-              {"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"}],
-             "decomposesInto"),
-            ([{"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"},
-              {"src": "Alpha", "dst": "Beta", "predicate": "contains"}],
-             "contains"),
+        for rels in (
+            [{"src": "Alpha", "dst": "Beta", "predicate": "contains"},
+             {"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"}],
+            [{"src": "Alpha", "dst": "Beta", "predicate": "decomposesInto"},
+             {"src": "Alpha", "dst": "Beta", "predicate": "contains"}],
         ):
             edges, drops = plan_relation_edges(rels, undeclared_idx)
-            assert len(edges) == 1 and not drops, (rels, edges, drops)
-            assert edges[0].folded == (second,), (rels, edges[0].folded)
+            assert len(edges) == 2 and not drops, (rels, edges, drops)
+            assert {e.write_path for e in edges} == {"operator"}, edges
+            assert {e.predicate for e in edges} == {"coherence"}, edges
+            assert {e.label for e in edges} == {"contains", "decomposesInto"}, edges
+            assert all(e.folded == () for e in edges), edges
 
         # A `part_first` hierarchy row keeps its written (part, container) order
         # in the declaration table itself — not swapped to container-first.
@@ -1900,11 +1914,13 @@ class TestCoMentionIsNotContainment:
             dst_kind="product-strategy:feature", semantics="access")
         assert access["applicable"] is False, access
         # A VALID non-`hasPart` semantics gloss does not exempt a containment
-        # predicate: the structural writer still lands the `hasPart` edge, so
-        # an ungrounded proposal must be refused (and a grounded one kept).
-        # The writer does NOT run `_containment_orientation` for that gloss, so
-        # a reversed proposal is NOT re-oriented: the gate must judge the stated
-        # direction the writer actually lands (Quickstart ⊃ Harbor).
+        # predicate: the structural writer still lands the edge, so an
+        # ungrounded proposal must be refused (and a grounded one kept).
+        # Under #17016, `product-strategy:product -> product-strategy:feature`
+        # is a declared `hasPart` pair, so `_declared_orientation` re-orients
+        # reversed proposals unconditionally; for `pm:card -> pm:sprint` (not
+        # declared under `hasPart`), `_containment_orientation` is skipped when
+        # semantics != `hasPart`, so the stated direction is judged.
         for valid_sem in ("related", "dependsOn", "supports"):
             ungrounded = containment_proposal_grounding(
                 _text("Harbor and Quickstart were both mentioned."),
@@ -1913,26 +1929,34 @@ class TestCoMentionIsNotContainment:
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert ungrounded["applicable"] is True, (valid_sem, ungrounded)
             assert ungrounded["grounded"] is False, (valid_sem, ungrounded)
-            assert ungrounded["container"] == "Quickstart", (
+            assert ungrounded["container"] == "Harbor", (
                 valid_sem, ungrounded)
-            assert ungrounded["part"] == "Harbor", (valid_sem, ungrounded)
+            assert ungrounded["part"] == "Quickstart", (valid_sem, ungrounded)
             flipped = containment_proposal_grounding(
-                _text("Harbor contains Quickstart."),
+                _text("Quickstart contains Harbor."),
                 src="Quickstart", dst="Harbor", predicate="hasPart",
                 src_kind="product-strategy:feature",
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert flipped["applicable"] is True, (valid_sem, flipped)
             assert flipped["grounded"] is False, (valid_sem, flipped)
             grounded = containment_proposal_grounding(
-                _text("Quickstart contains Harbor."),
+                _text("Harbor contains Quickstart."),
                 src="Quickstart", dst="Harbor", predicate="hasPart",
                 src_kind="product-strategy:feature",
                 dst_kind="product-strategy:product", semantics=valid_sem)
             assert grounded["applicable"] is True, (valid_sem, grounded)
             assert grounded["grounded"] is True, (valid_sem, grounded)
-            assert grounded["container"] == "Quickstart", (
+            assert grounded["container"] == "Harbor", (
                 valid_sem, grounded)
-            assert grounded["part"] == "Harbor", (valid_sem, grounded)
+            assert grounded["part"] == "Quickstart", (valid_sem, grounded)
+        undecl_ungrounded = containment_proposal_grounding(
+            _text("Sprint 14 and card were both mentioned."),
+            src="card", dst="Sprint 14", predicate="hasPart",
+            src_kind="pm:card", dst_kind="pm:sprint", semantics="related")
+        assert undecl_ungrounded["applicable"] is True, undecl_ungrounded
+        assert undecl_ungrounded["grounded"] is False, undecl_ungrounded
+        assert undecl_ungrounded["container"] == "card", undecl_ungrounded
+        assert undecl_ungrounded["part"] == "Sprint 14", undecl_ungrounded
         # The `#15642` exemption is scoped to `hasPart` + `semantics: access`;
         # another containment predicate keeps its containment meaning.
         contains_access = containment_proposal_grounding(
@@ -2137,3 +2161,511 @@ class TestCoMentionIsNotContainment:
         }
         assert f"alpha {tags[23]} claim" in mit_targets, mit_targets
         assert f"alpha {tags[24]} claim" not in mit_targets, mit_targets
+
+
+class TestGroundedContainmentAndDeclaredDispatch14910:
+    """#14910: passage-grounded choices, co-occurrence guards, anti-cycle, and
+    Unicode width+NFC+script-transition anchor boundaries."""
+
+    DIRECTIONAL_CASES = (
+        ("The training includes the report.", "joint", {("training", "report")}),
+        ("The training includes the report.", "one", {("training", "report")}),
+        ("The report includes the training.", "joint", {("report", "training")}),
+        ("The report includes the training.", "one", {("report", "training")}),
+        ("The training does not include the report.", "joint", set()),
+        ("The training does not include the report.", "one", set()),
+        ("The report and the training are separate obligations.", "joint", set()),
+        ("The report and the training are separate obligations.", "one", set()),
+        ("Does the training include the report?", "joint", set()),
+        ("Does the training include the report?", "one", set()),
+        ("The training may include the report.", "joint", set()),
+        ("The training may include the report.", "one", set()),
+        ("The report is part of the training.", "joint", {("training", "report")}),
+        ("The report is part of the training.", "one", {("training", "report")}),
+        ("Training includes a discussion about the report.", "joint", set()),
+        ("Training includes a discussion about the report.", "one", set()),
+        ("The report is a prerequisite for training.", "joint", set()),
+        ("The report is a prerequisite for training.", "one", set()),
+        ("Both the report and training are due.", "joint", set()),
+        ("Both the report and training are due.", "one", set()),
+        ("The report is included in the training.", "joint", {("training", "report")}),
+        ("The report is included in the training.", "one", {("training", "report")}),
+        ("The training includes no report.", "joint", set()),
+        ("The training includes no report.", "one", set()),
+        ("The training includes the report only if purchased separately.", "joint", set()),
+        ("The training includes the report only if purchased separately.", "one", set()),
+    )
+
+    @pytest.mark.parametrize("kind", [
+        "core:goal", "core:WorkItem", "dev:epic",
+        "dev:issue", "product-strategy:component", "pm:card",
+    ])
+    @pytest.mark.parametrize("text,mode,expected", DIRECTIONAL_CASES)
+    def test_directional_sentences_across_self_nestable_kinds(
+        self, kind: str, text: str, mode: str, expected: set[tuple[str, str]],
+    ) -> None:
+        from tortoise.connection_dispatch import CONTAINMENT_DIRECTION
+
+        entities = [
+            {"name": "training", "kind": kind},
+            {"name": "report", "kind": kind},
+        ]
+        # `one` mode checks only `report` as part (matching directional.jsonl),
+        # while verifying `report` alone has no container candidate.
+        declared = {"hasPart": ((kind, kind),)}
+        if mode == "one":
+            from tortoise.connection_dispatch import (
+                _dispatch_part_of,
+                containment_declarations,
+            )
+
+            batch = {
+                "entities": entities,
+                "points": [{"content": text, "about_entities": ["training", "report"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            from tortoise.connection_dispatch import batch_entities
+
+            ents = batch_entities(batch)
+            stats = {"no_candidate": 0, "held": 0}
+            out = _dispatch_part_of(
+                batch, [e for e in ents if e["name"] == "report"],
+                containment_declarations(declared),
+                decider=None, escalate=None, stats=stats)
+            edges = set()
+            for conn in out:
+                if conn.band != "held" and conn.predicate in CONTAINMENT_DIRECTION:
+                    edges.add((conn.src, conn.dst))
+            # Check directly via dispatch_connections when we want only `report`
+            # or use expected constrained to part == "report".
+            want = {(c, p) for c, p in expected if p == "report"}
+            # Re-run full candidate pool with both entities present:
+            stats_full = {"no_candidate": 0, "held": 0}
+            out_full = _dispatch_part_of(
+                batch, ents, containment_declarations(declared),
+                decider=None, escalate=None, stats=stats_full)
+            got_report = {
+                (conn.src, conn.dst) for conn in out_full
+                if conn.band != "held" and conn.dst == "report"
+            }
+            assert got_report == want, (kind, text, out_full)
+            assert not out  # `report` alone has no container candidate in `ents`
+            return
+
+        batch = {
+            "entities": entities,
+            "points": [{"content": text, "about_entities": ["training", "report"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch, declared=declared)
+        assert _edges(out) == expected, (kind, text, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Basic does not include SSO.",
+        "SSO is a paid add-on, separate from Basic.",
+        "Basic excludes SSO.",
+        "Does Basic include SSO?",
+        "Basic includes SSO only if purchased separately.",
+        "Basic has no SSO.",
+        "Basic includes a discussion about SSO.",
+    ])
+    def test_cross_kind_cooccurrence_blocks_fabricating_has_part(
+        self, text: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Enterprise", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        # Single candidate AND strictly_leads (Enterprise shares 0 items).
+        single_batch = {
+            **batch,
+            "entities": [batch["entities"][0], batch["entities"][2]],
+        }
+        for candidate_batch in (single_batch, batch):
+            seen: list[str] = []
+
+            def choose(_iid: str, prompt: str, offered: Any, _seen=seen) -> str:
+                _seen.append(prompt)
+                assert NONE in offered
+                return NONE
+
+            out_none = dispatch_connections(candidate_batch)
+            assert _edges(out_none) == set(), (text, out_none["decisions"])
+
+            out_esc = dispatch_connections(
+                candidate_batch, source_turns=[text], escalate=choose)
+            assert _edges(out_esc) == set(), (text, out_esc["decisions"])
+            assert seen and text in seen[0], (text, seen)
+
+    @pytest.mark.parametrize("text", [
+        "Both Basic and Pro exclude SSO.",
+        "Both Basic and Pro do not include SSO.",
+    ])
+    def test_band_reuse_blocked_on_denial_or_exclusion(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), out["decisions"]
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    @pytest.mark.parametrize("text,anchor,should_match", [
+        ("정정: AI는 Lumen Field에만 포함됩니다.", "AI", True),
+        ("Lumen Core includes AIｶ.", "AI", True),
+        ("ＡＩはLumen Fieldに含まれます。", "AI", True),
+        ("AI中存在限制。", "AI", True),
+        ("café is included.", "cafe\u0301", True),
+        ("cafe\u0301 is included.", "café", True),
+        ("Lumen\nCore includes SSO.", "Lumen Core", True),
+        ("This claim is private.", "AI", False),
+        ("Send an email to ops.", "AI", False),
+        ("Model AI2 is separate.", "AI", False),
+        ("Version 2AI shipped.", "AI", False),
+        ("Circled ⒶⒾ is unrelated.", "AI", False),
+        ("Combining AI\u0301 is distinct.", "AI", False),
+        ("Superscript ² note.", "2", False),
+        ("Punctuation only.", "...", False),
+    ])
+    def test_unicode_width_nfc_script_anchor_boundaries(
+        self, text: str, anchor: str, should_match: bool,
+    ) -> None:
+        from tortoise.connection_dispatch import _contains_anchor
+
+        assert _contains_anchor(text, anchor) is should_match, (text, anchor)
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize("correction", [
+        "정정: AI는 Lumen Field에만 포함됩니다.",
+        "訂正: AIｶはLumen Fieldのみに含まれます。",
+        "ＡＩはLumen Fieldに含まれます。",
+    ])
+    def test_multilingual_correction_reaches_parent_choice_in_both_orders(
+        self, reverse: bool, correction: str,
+    ) -> None:
+        import json as _json
+
+        products = [
+            {"name": "Lumen Core", "kind": "product-strategy:product"},
+            {"name": "Lumen Field", "kind": "product-strategy:product"},
+        ]
+        if reverse:
+            products.reverse()
+        intro = "Lumen Core includes AI."
+        batch = {
+            "entities": [*products, {"name": "AI", "kind": "product-strategy:feature"}],
+            "points": [{"content": intro, "about_entities": ["AI"], "quote": "AI"}],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(item_id: str, prompt: str, offered: Any) -> str:
+            calls.append(prompt)
+            return "Lumen Field" if _json.dumps(correction, ensure_ascii=False) in prompt else "Lumen Core"
+
+        out = dispatch_connections(
+            batch,
+            source_turns=["Unrelated claim turn.", intro, correction, correction],
+            escalate=choose,
+        )
+        assert _edges(out) == {("Lumen Field", "AI")}, (reverse, correction, out["decisions"])
+        assert len(calls) == 1
+        assert calls[0].count(_json.dumps(correction, ensure_ascii=False)) == 1
+        assert "Unrelated claim turn." not in calls[0]
+        assert calls[0].index(intro) < calls[0].index(_json.dumps(correction, ensure_ascii=False))
+
+    def test_anti_cycle_holds_mutual_containment_and_skips_preexisting_inverse(self) -> None:
+        declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
+        mutual = {
+            "entities": [
+                {"name": "training", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{
+                "content": "Training includes the report. The report includes the training.",
+                "about_entities": ["training", "report"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_mutual = dispatch_connections(mutual, declared=declared)
+        assert _edges(out_mutual) == set(), out_mutual["relations"]
+        assert all(d["band"] == "held" for d in out_mutual["decisions"]
+                   if d["family"] == "part_of")
+
+        with_existing = {
+            "entities": [
+                {"name": "training", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{
+                "content": "The report includes the training.",
+                "about_entities": ["training", "report"],
+            }],
+            "events": [], "operators": [],
+            "relations": [{"src": "training", "dst": "report", "predicate": "hasPart"}],
+        }
+        out_existing = dispatch_connections(with_existing, declared=declared)
+        assert _edges(out_existing) == set(), out_existing["relations"]
+
+    def test_declared_choice_requires_bounded_passage_and_holds_on_reserved_label(self) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+            "targets": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": "SSO targets Banks.", "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(_iid: str, prompt: str, _offered: Any) -> str:
+            calls.append(prompt)
+            return "targets"
+
+        # Missing/non-matching/over-budget source_turns holds with 0 calls.
+        for turns in ([], ["Unrelated."], ["SSO targets Banks " + "x" * 2048]):
+            out_hold = dispatch_connections(batch, declared=declared, source_turns=turns, escalate=choose)
+            assert _edges(out_hold) == set()
+            assert not calls
+            assert any(d["band"] == "held" for d in out_hold["decisions"])
+
+        out_ok = dispatch_connections(
+            batch, declared=declared, source_turns=["SSO targets Banks."], escalate=choose)
+        assert _edges(out_ok) == {("SSO", "Banks")}
+        assert len(calls) == 1 and "SSO targets Banks." in calls[0]
+
+        # Reserved predicate label collision holds with 0 calls.
+        calls.clear()
+        reserved = {
+            "none": (("product-strategy:feature", "product-strategy:customerSegment"),),
+            "targets": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        out_res = dispatch_connections(
+            batch, declared=reserved, source_turns=["SSO targets Banks."], escalate=choose)
+        assert _edges(out_res) == set() and not calls
+
+    def test_choice_passage_budget_boundary_2048_vs_2049(self) -> None:
+        import json as _json
+
+        from tortoise.connection_dispatch import _choice_passage
+
+        prefix = "AI "
+        overhead = len(_json.dumps(prefix, ensure_ascii=False))
+        exact_turn = prefix + ("x" * (2048 - overhead))
+        over_turn = prefix + ("x" * (2049 - overhead))
+        assert len(_json.dumps(exact_turn, ensure_ascii=False)) == 2048
+        assert _choice_passage({}, set(), [exact_turn], anchors=["AI"]) is not None
+        assert _choice_passage({}, set(), [over_turn], anchors=["AI"]) is None
+
+    def test_store_backed_prompt_uses_readable_sentence_not_sorted_tokens(self) -> None:
+        batch = {
+            "entities": [{"name": "SSO", "kind": "product-strategy:feature"}],
+            "points": [{"content": "SSO supports enterprise login for Harbor.",
+                        "about_entities": ["SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        stored = [{"name": "Harbor", "id": "h1", "kind": "product-strategy:product"}]
+        seen: list[str] = []
+
+        def choose(_iid: str, prompt: str, _offered: Any) -> str:
+            seen.append(prompt)
+            return "Harbor"
+
+        out = dispatch_connections(batch, store_entities=stored, escalate=choose)
+        assert _edges(out) == {("Harbor", "SSO")}
+        assert seen and "SSO supports enterprise login for Harbor." in seen[0]
+        assert "enterprise harbor login sso supports" not in seen[0].lower()
+
+    def test_plain_text_response_and_error_redaction_and_unclipped_seam(
+        self, monkeypatch,
+    ) -> None:
+        from tortoise import llm_choice, model_adapters, s2_decision_seam
+
+        monkeypatch.setenv("TORTOISE_JSON_MODE", "1")
+        secret_turn = "Private JSON payload: return json secret-token-999"
+
+        class _JsonSpyModel:
+            def __init__(self, fail: bool = False) -> None:
+                self.saw_json_mode: list[bool] = []
+                self.fail = fail
+
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.saw_json_mode.append(
+                    model_adapters._should_send_json_mode(system, user))
+                if self.fail:
+                    raise RuntimeError(f"leaked {secret_turn}")
+                return "Lumen Field"
+
+        spy = _JsonSpyModel()
+        assert llm_choice.ask(
+            secret_turn, ["Lumen Core", "Lumen Field", NONE],
+            model=spy, item_id="part_of:AI") == "Lumen Field"
+        assert spy.saw_json_mode == [False]
+        assert model_adapters._should_send_json_mode("return json", "u") is True
+
+        fail_spy = _JsonSpyModel(fail=True)
+        stats: dict = {}
+        assert llm_choice.ask(
+            secret_turn, ["Lumen Core", "Lumen Field", NONE],
+            model=fail_spy, stats=stats, item_id="part_of:AI") is None
+        assert stats["error"] == "RuntimeError"
+        assert "secret-token-999" not in stats["error"]
+        assert model_adapters._should_send_json_mode("return json", "u") is True
+
+        # dispatch_connections redacts escalation_error on part_of/declared too.
+        batch = {
+            "entities": [
+                {"name": "Lumen Core", "kind": "product-strategy:product"},
+                {"name": "Lumen Field", "kind": "product-strategy:product"},
+                {"name": "AI", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": secret_turn, "about_entities": ["AI"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        def boom(_iid: str, _prompt: str, _offered: Any) -> str:
+            raise RuntimeError(secret_turn)
+
+        out = dispatch_connections(batch, source_turns=[f"AI {secret_turn}"], escalate=boom)
+        part_dec = next(d for d in out["decisions"] if d["family"] == "part_of")
+        assert part_dec["choice"]["escalation_error"] == "RuntimeError"
+        assert "secret-token-999" not in str(part_dec)
+
+        # s2_decision_seam preserves unclipped passage text and uses trusted
+        # PART_OF_QUESTION / DECLARED_RELATION_QUESTION.
+        long_passage = "Line 1\n" + ("details " * 110) + "\nPAID ADD-ON ONLY"
+        assert len(long_passage) > s2_decision_seam.ITEM_MAX
+        captured: list[dict] = []
+
+        def transport(payload: dict) -> dict:
+            captured.append(payload)
+            return {
+                "model": "jev-1.14.0",
+                "answers": {
+                    q: {"type": "choice", "choice": next(iter(meta["criteria"]))}
+                    for q, meta in payload["questions"].items()
+                },
+                "usage": {"input_tokens": 50, "output_tokens": 0},
+            }
+
+        dd = s2_decision_seam.dispatch_decider(transport=transport)
+        dd([
+            ("part_of:AI", long_passage, ["Lumen Core", "Lumen Field", NONE]),
+            ("declared:A->B", long_passage, ["targets", NONE]),
+            ("kind:normal", long_passage, ["product", "feature"]),
+        ])
+        assert len(captured) == 1
+        state_by_id = {row["id"]: row["text"] for row in captured[0]["state"]}
+        assert state_by_id["c0"] == long_passage
+        assert state_by_id["c1"] == long_passage
+        assert len(state_by_id["c2"]) == s2_decision_seam.ITEM_MAX
+        assert "candidate parent" in captured[0]["questions"]["kind_c0"]["instructions"]
+        assert "offered relation" in captured[0]["questions"]["kind_c1"]["instructions"]
+        assert "single kind" in captured[0]["questions"]["kind_c2"]["instructions"]
+
+    def test_part_of_reserved_none_label_holds_without_calling_model(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "none", "kind": "product-strategy:product"},
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "SSO is documented.", "about_entities": ["SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        called = False
+
+        def choose(_iid: str, _prompt: str, _offered: Any) -> str:
+            nonlocal called
+            called = True
+            return "Alpha"
+
+        out = dispatch_connections(batch, source_turns=["SSO is documented."], escalate=choose)
+        assert not called and _edges(out) == set()
+
+    @pytest.mark.parametrize("restriction_turn,expect_call", [
+        ("The trial terms were omitted.", False),
+        ("Outage Alerts is a paid add-on after trial.", True),
+        ("OUTAGE Alerts is a paid\nadd-on after trial.", True),
+    ])
+    def test_omitted_restriction_quote_holds_without_calling_model(
+        self, restriction_turn: str, expect_call: bool,
+    ) -> None:
+        import json as _json
+
+        intro = "Lumen Core includes Outage Alerts."
+        restriction = "Outage Alerts is a paid add-on after trial."
+        batch = {
+            "entities": [
+                {"name": "Lumen Core", "kind": "product-strategy:product"},
+                {"name": "Lumen Field", "kind": "product-strategy:product"},
+                {"name": "Outage Alerts", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "about_entities": ["Outage Alerts"], "quote": intro}],
+            "events": [{"content": "Terms", "about_entities": ["Outage Alerts"], "quote": restriction}],
+            "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(
+            batch,
+            source_turns=[intro, "Different topic", restriction_turn],
+            escalate=choose,
+        )
+        assert _edges(out) == set()
+        if not expect_call:
+            assert not calls
+            assert any(d["band"] == "held" for d in out["decisions"] if d["family"] == "part_of")
+            return
+        assert len(calls) == 1
+        ser_intro = _json.dumps(intro, ensure_ascii=False)
+        ser_rest = _json.dumps(restriction_turn, ensure_ascii=False)
+        assert calls[0].index(ser_intro) < calls[0].index(ser_rest)
+        assert "Different topic" not in calls[0]
+
+    def test_same_kind_stated_direction_does_not_escalate_inverse(self) -> None:
+        declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
+        batch = {
+            "entities": [
+                {"name": "training", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{
+                "content": "The training includes the report.",
+                "about_entities": ["training", "report"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def spy(_iid: str, prompt: str, _offered: Any) -> str:
+            calls.append(prompt)
+            return "report"
+
+        out = dispatch_connections(
+            batch, declared=declared,
+            source_turns=["The training includes the report."],
+            escalate=spy,
+        )
+        assert not calls, calls
+        assert _edges(out) == {("training", "report")}, out["decisions"]

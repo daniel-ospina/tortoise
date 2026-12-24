@@ -441,7 +441,7 @@ class TestTheDecisionLadder:
         )
 
         monkeypatch.setenv("TORTOISE_S3_DISPATCH_JEV", "1")
-        monkeypatch.setattr(s2_decision_seam, "_api_key", lambda: None)
+        monkeypatch.setattr(s2_decision_seam, "_api_key", lambda _spec=None: None)
         assert _s3_dispatch_jev_enabled() is True
         decider, available, warnings = _arm_s3_decider()
         assert decider is None
@@ -834,7 +834,7 @@ class TestTheWriteLegResolvesReadOnly:
             store_entities={"tortoise": dict(STORED_PRODUCT)})
         assert out["relations"] == [{
             "src": "Tortoise", "dst": "hot-region compaction",
-            "predicate": "contains"}]
+            "predicate": "hasPart"}]
         assert out["resolved_store_entities"]["Tortoise"] == {
             "id": "obj-tortoise", "name": "Tortoise",
             "kind": "product-strategy:product"}

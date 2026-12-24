@@ -549,12 +549,12 @@ def test_grounded_non_containment_predicate_over_hierarchy_kinds_is_kept(
 
 def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
         sdk, monkeypatch, tmp_path):
-    """P2 parity: a valid non-`hasPart` semantics gloss skips the writer's
-    `_containment_orientation`, so a reversed proposal over
-    feature -> product lands the STATED edge `Quickstart --hasPart--> Harbor`.
-    The gate must orient the same way: flipped evidence is refused, and
-    stated-direction evidence is grounded and lands that same edge."""
-    flipped_sentence = "Harbor contains Quickstart."
+    """Under #17016, `product-strategy:product -> product-strategy:feature` is
+    a declared `hasPart` pair, so `_declared_orientation` re-orients a reversed
+    proposal unconditionally even with `semantics='related'`; undeclared
+    `pm:card -> pm:sprint` with `semantics='related'` still skips
+    `_containment_orientation`, judging the stated direction `card -> Sprint 14`."""
+    flipped_sentence = "Quickstart contains Harbor."
     flipped = _capture_with(
         sdk, monkeypatch,
         _single_sentence_embed(
@@ -568,12 +568,12 @@ def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
     assert frg["containment_proposals"] == 1, frg
     assert frg["containment_refused"] == 1, frg
     assert frg["containment_kept"] == 0, frg
-    assert ("Quickstart", "Harbor") not in _containment_edges(sdk)
+    assert ("Harbor", "Quickstart") not in _containment_edges(sdk)
 
     from tortoise.sdk import TortoiseSDK
 
     stated_sdk = TortoiseSDK(db_path=str(tmp_path / "stated.db"))
-    stated_sentence = "Quickstart contains Harbor."
+    stated_sentence = "Harbor contains Quickstart."
     stated = _capture_with(
         stated_sdk, monkeypatch,
         _single_sentence_embed(
@@ -587,7 +587,36 @@ def test_non_has_part_semantics_reversed_proposal_matches_writer_orientation(
     assert srg["containment_proposals"] == 1, srg
     assert srg["containment_kept"] == 1, srg
     assert srg["containment_refused"] == 0, srg
-    assert _containment_edges(stated_sdk) == {("Quickstart", "Harbor")}
+    assert _containment_edges(stated_sdk) == {("Harbor", "Quickstart")}
+
+    # Undeclared containment reversal (`pm:card -> pm:sprint`, `hasPart`,
+    # `semantics='related'`) skips `_containment_orientation`, so the stated
+    # direction `card -> Sprint 14` is judged.
+    undecl_sdk = TortoiseSDK(db_path=str(tmp_path / "undecl.db"))
+    undecl_sentence = "Sprint 14 contains card."
+    undecl_embed = {
+        "entities": [
+            {"name": "Sprint 14", "kind": "pm:sprint"},
+            {"name": "card", "kind": "pm:card"},
+        ],
+        "events": [],
+        "points": [
+            {"content": undecl_sentence, "pointKind": "statement",
+             "about_entities": ["Sprint 14", "card"],
+             "quote": undecl_sentence},
+        ],
+        "operators": [], "chain_notes": [], "link_before_create": [],
+        "relations": [{"src": "card", "dst": "Sprint 14",
+                       "predicate": "hasPart", "semantics": "related"}],
+    }
+    undecl = _capture_with(
+        undecl_sdk, monkeypatch, undecl_embed,
+        [{"role": "user", "content": undecl_sentence}])
+    assert undecl.get("errors") == [], undecl.get("errors")
+    urg = undecl["relation_grounding"]
+    assert urg["containment_proposals"] == 1, urg
+    assert urg["containment_refused"] == 1, urg
+    assert urg["containment_kept"] == 0, urg
 
 
 def test_malformed_relations_are_not_counted_as_containment_proposals(
@@ -691,7 +720,7 @@ def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demot
     assert res.get("errors") == [], res.get("errors")
     demoted = {e["name"] for e in res["admission"]["demoted"]
                if e.get("section") == "entities"}
-    assert "The Harbor" in demoted, res["admission"]["demoted"]
+    assert "Harbor" in demoted, res["admission"]["demoted"]
     assert _containment_edges(sdk) == set()
     rg = res["relation_grounding"]
     assert rg["applied"] is True, rg

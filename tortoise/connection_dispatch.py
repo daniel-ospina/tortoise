@@ -104,6 +104,7 @@ existing writer to plan, drop and receipt; and nothing here writes to a graph.
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import re
@@ -1165,12 +1166,16 @@ def _ask(
                 try:
                     confirmed = confirm_fn(item_id, text, offered, answer)
                 except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                    _redact = str(item_id or "").startswith(("part_of:", "declared:"))
                     return None, "held", {
                         **stats,
                         "stage2_confirmed": False,
                         "stage1_proposed": answer,
                         "confirm_held": True,
-                        "confirm_error": f"{type(exc).__name__}: {exc}",
+                        "confirm_error": (
+                            type(exc).__name__ if _redact
+                            else f"{type(exc).__name__}: {exc}"
+                        ),
                     }
                 if confirmed in offered:
                     return confirmed, "jev", {
@@ -1192,7 +1197,14 @@ def _ask(
         try:
             answer = escalate(item_id, text, offered)
         except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
-            stats = {**stats, "escalation_error": f"{type(exc).__name__}: {exc}"}
+            _redact = str(item_id or "").startswith(("part_of:", "declared:"))
+            stats = {
+                **stats,
+                "escalation_error": (
+                    type(exc).__name__ if _redact
+                    else f"{type(exc).__name__}: {exc}"
+                ),
+            }
             answer = None
         if answer in offered:
             # ⛔ A slot that EXPLICITLY declares it does not confirm
@@ -1620,6 +1632,228 @@ def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
                for k in range(len(tail) - 1))
 
 
+_MAX_CHOICE_PASSAGE_CHARS = 2048
+
+_CONTAINMENT_INDIRECT_PREPS: frozenset[str] = frozenset({
+    "about", "regarding", "concerning",
+})
+
+_COOCCUR_BLOCK_WORDS: frozenset[str] = frozenset({
+    "separate", "separately", "exclude", "excludes", "excluded", "excluding",
+    "except", "add-on", "addon", "add-ons", "addons", "optional",
+    "prerequisite", "prerequisites",
+})
+
+
+def _normalize_width_and_fold(text: object) -> str:
+    """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
+
+    Unlike NFKC, this normalizes full-width ASCII (``ＡＩ`` -> ``ai``) and
+    half-width kana (``ｶﾞ`` -> ``ガ``) without collapsing symbols such as
+    circled letters (``ⒶⒾ``) or superscripts (``²``).
+    """
+    mapped: list[str] = []
+    for ch in str(text or ""):
+        decomp = unicodedata.decomposition(ch)
+        if decomp.startswith(("<wide> ", "<narrow> ")):
+            mapped.extend(chr(int(cp, 16)) for cp in decomp.split()[1:])
+        else:
+            mapped.append(ch)
+    return unicodedata.normalize("NFC", "".join(mapped)).casefold()
+
+
+def _script_family(ch: str) -> str:
+    """Broad script family for non-whitespace anchor boundary checks."""
+    if not ch:
+        return "other"
+    cat = unicodedata.category(ch)
+    if cat[0] == "M":
+        return "mark"
+    if cat[0] not in ("L", "N") and ch != "_":
+        return "other"
+    if ch == "_" or cat == "Nd":
+        return "latin_num"
+    name = unicodedata.name(ch, "")
+    for prefix, family in (
+        ("LATIN", "latin_num"),
+        ("HANGUL", "hangul"),
+        ("HIRAGANA", "hiragana"),
+        ("KATAKANA", "katakana"),
+        ("CJK", "han"),
+    ):
+        if name.startswith(prefix):
+            return family
+    return "other_word"
+
+
+def _anchor_boundary(text: str, start: int, end: int) -> bool:
+    """True when ``text[start:end]`` sits on word or script boundaries."""
+    if start > 0:
+        lf = _script_family(text[start - 1])
+        ff = _script_family(text[start])
+        if lf == "mark" or ff == "mark" or (lf != "other" and lf == ff):
+            return False
+    if end < len(text):
+        rf = _script_family(text[end])
+        ef = _script_family(text[end - 1])
+        if rf == "mark" or ef == "mark" or (rf != "other" and rf == ef):
+            return False
+    return True
+
+
+def _has_word_char(text: str) -> bool:
+    return any(unicodedata.category(ch)[0] in ("L", "N") for ch in text)
+
+
+def _contains_anchor(text: object, anchor: object) -> bool:
+    """Match ``anchor`` inside ``text`` across width, NFC, and script boundaries."""
+    norm_anchor = re.sub(r"\s+", " ", _normalize_width_and_fold(anchor).strip())
+    if not norm_anchor or not _has_word_char(norm_anchor):
+        return False
+    norm_text = re.sub(r"\s+", " ", _normalize_width_and_fold(text))
+    start = 0
+    while True:
+        pos = norm_text.find(norm_anchor, start)
+        if pos < 0:
+            return False
+        end = pos + len(norm_anchor)
+        if _anchor_boundary(norm_text, pos, end):
+            return True
+        start = pos + 1
+
+
+def _choice_passage(
+    embed_list: Mapping,
+    focus_items: set[int],
+    source_turns: Sequence[str] | None,
+    *,
+    anchors: Sequence[str],
+    required_quotes: Sequence[str] = (),
+) -> str | None:
+    """Original, bounded source passage for a grounded closed choice (#14910).
+
+    Returns JSON-serialized source text (preserving original bytes and order)
+    when evidence exists and fits within :data:`_MAX_CHOICE_PASSAGE_CHARS`, or
+    ``None`` when anchors are empty/punctuation-only, no matching source exists,
+    any required quote is missing from the matching source turns, or the
+    complete matching passage would exceed the budget.
+    """
+    valid_anchors: list[str] = []
+    seen_anchors: set[str] = set()
+    for raw in anchors:
+        text = str(raw or "").strip()
+        norm = re.sub(r"\s+", " ", _normalize_width_and_fold(text))
+        if not norm or not _has_word_char(norm) or norm in seen_anchors:
+            continue
+        seen_anchors.add(norm)
+        valid_anchors.append(text)
+    if not valid_anchors:
+        return None
+    selected: list[str] = []
+    seen_turns: set[str] = set()
+    if source_turns is not None:
+        for raw_turn in source_turns:
+            turn = str(raw_turn or "")
+            if not turn.strip() or turn in seen_turns:
+                continue
+            if any(_contains_anchor(turn, anchor) for anchor in valid_anchors):
+                seen_turns.add(turn)
+                selected.append(turn)
+        for raw_quote in required_quotes:
+            quote = str(raw_quote or "").strip()
+            if not quote:
+                continue
+            norm_q = re.sub(r"\s+", " ", _normalize_width_and_fold(quote))
+            if not norm_q or not _has_word_char(norm_q):
+                return None
+            if not any(_contains_anchor(turn, quote) for turn in selected):
+                return None
+    else:
+        for index, item in _batch_items(embed_list):
+            if index not in focus_items:
+                continue
+            for field_name in ("content", "quote"):
+                text = str(item.get(field_name) or "")
+                if text.strip() and text not in seen_turns:
+                    seen_turns.add(text)
+                    selected.append(text)
+    if not selected:
+        return None
+    serialized = "\n".join(json.dumps(t, ensure_ascii=False) for t in selected)
+    if len(serialized) > _MAX_CHOICE_PASSAGE_CHARS:
+        return None
+    return serialized
+
+
+def _split_sentences(text: object) -> list[tuple[str, str]]:
+    """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations."""
+    _text = str(text or "")
+    _text = re.sub(r"(?<=\d)\.(?=\d)", "\u2024", _text)
+    _text = re.sub(r"\b(Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)[.]",
+                   "\\1\u2024", _text, flags=re.IGNORECASE)
+    _text = re.sub(r"\b([ei])[.]g[.]", "\\1\u2024g\u2024", _text,
+                   flags=re.IGNORECASE)
+    _text = re.sub(r"\b([ei])[.]e[.]", "\\1\u2024e\u2024", _text,
+                   flags=re.IGNORECASE)
+    pieces = re.split(r"([.!?;]+|\n+)", _text)
+    return [
+        (pieces[i].replace("\u2024", "."),
+         pieces[i + 1] if i + 1 < len(pieces) else "")
+        for i in range(0, len(pieces), 2)
+    ]
+
+
+def _item_blocks_cooccurrence_containment(
+    item_text: object,
+    part_name: object,
+    container_name: object,
+) -> bool:
+    """True when a shared item denies, questions, hedges, or separates containment.
+
+    Gates cross-kind deterministic co-occurrence binding (`shared_items`,
+    `strictly_leads`, `band_reuse`) so sentences like "Basic does not include
+    SSO" or "SSO is a paid add-on, separate from Basic" escalate to the
+    passage-grounded closed choice instead of fabricating containment.
+    """
+    part_tokens = _content_set(part_name)
+    container_tokens = _content_set(container_name)
+    if not part_tokens or not container_tokens:
+        return False
+    single_item = {"points": [{"content": str(item_text or "")}]}
+    confirmed = (
+        _states_containment(single_item, {"items": [0]}, part_name, container_name)
+        is not None
+    )
+    strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+    for chunk, delimiter in _split_sentences(item_text):
+        tokens = _raw_token_seq(chunk)
+        if not tokens:
+            continue
+        tset = _token_set_with_possessives(tokens)
+        if not (part_tokens <= tset and container_tokens <= tset):
+            continue
+        if "?" in delimiter:
+            return True
+        if any(t in _COOCCUR_BLOCK_WORDS for t in tokens):
+            return True
+        if not confirmed:
+            has_strong_cue = any(
+                t in strong_cues
+                and (t != "part" or (i + 1 < len(tokens) and tokens[i + 1] == "of"))
+                for i, t in enumerate(tokens)
+            )
+            if has_strong_cue:
+                return True
+            part_at = _anchors_at(tokens, part_tokens)
+            container_at = _anchors_at(tokens, container_tokens)
+            for i, tok in enumerate(tokens):
+                if (tok in CONTAINMENT_POSSESSIVE_CUES
+                        and any(j < i for j in container_at)
+                        and any(p > i for p in part_at)):
+                    return True
+    return False
+
+
 def _states_containment(embed_list: Mapping, part: Mapping,
                         part_name: object,
                         container_name: object, *,
@@ -1661,21 +1895,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         return None
     for item_index, item in _batch_items(embed_list):
         own_item = item_index in part_items
-        _text = str(item.get("content") or "")
-        # Protect periods inside decimals / abbreviations from the sentence
-        # split ("Harbor v2.0 contains Quickstart", "Harbor Inc. contains …").
-        _text = re.sub(r"(?<=\d)\.(?=\d)", "\u2024", _text)
-        _text = re.sub(r"\b(Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)[.]",
-                       "\\1\u2024", _text, flags=re.IGNORECASE)
-        _text = re.sub(r"\b([ei])[.]g[.]", "\\1\u2024g\u2024", _text,
-                       flags=re.IGNORECASE)
-        _text = re.sub(r"\b([ei])[.]e[.]", "\\1\u2024e\u2024", _text,
-                       flags=re.IGNORECASE)
-        pieces = re.split(r"([.!?;]+|\n+)", _text)
-        for piece_index in range(0, len(pieces), 2):
-            chunk = pieces[piece_index].replace("\u2024", ".")
-            delimiter = (pieces[piece_index + 1]
-                         if piece_index + 1 < len(pieces) else "")
+        for chunk, delimiter in _split_sentences(item.get("content")):
             # An interrogative or negated/hedged/conditional clause states no fact.
             if "?" in delimiter:
                 continue
@@ -1760,6 +1980,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                for t in tokens[index + 1:j]):
                             continue
                         if _contrast_between(tokens, index, j):
+                            continue
+                        if any(t in _CONTAINMENT_INDIRECT_PREPS
+                               for t in tokens[index + 1:j]):
                             continue
                         if _crosses_relative(tokens, index, j, part_tokens):
                             continue
@@ -1850,6 +2073,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     part_after_at = [j for j in part_at
                                      if 0 < j - index <= 8
                                      and not _contrast_between(tokens, index, j)
+                                     and not any(
+                                         t in _CONTAINMENT_INDIRECT_PREPS
+                                         for t in tokens[index + 1:j])
                                      and not _crosses_relative(
                                          tokens, index, j, part_tokens)]
                     part_after = bool(part_after_at)
@@ -2240,6 +2466,7 @@ def _dispatch_part_of(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
     store_entities: Sequence[Mapping] | None = None,
+    source_turns: Sequence[str] | None = None,
 ) -> list[Connection]:
     """The ``part_of`` search: for every part-candidate entity, identify its
     parent from DOCUMENT CONTEXT and bind it — or hold it.
@@ -2294,6 +2521,14 @@ def _dispatch_part_of(
     }
     out: list[Connection] = []
     emitted = _existing_edges(embed_list)
+    preexisting_containment: set[tuple[str, str]] = {
+        (edge[0], edge[1])
+        if CONTAINMENT_DIRECTION[edge[2]] == CONTAINER_FIRST
+        else (edge[1], edge[0])
+        for edge in emitted
+        if edge[2] in CONTAINMENT_DIRECTION
+    }
+    item_texts = {index: item for index, item in _batch_items(embed_list)}
     for part in entities:
         if not part.get("kind"):
             continue
@@ -2329,32 +2564,109 @@ def _dispatch_part_of(
         # one population, so this is defence in depth, not a live path.
         store_backed = any(c.get("source") == SOURCE_STORE for c in candidates)
         shared_items = set(part.get("items") or ())
+        part_anchors = [str(part.get("name") or "")] + [
+            str(item_texts[idx].get("quote") or "")
+            for idx in sorted(shared_items)
+            if idx in item_texts and item_texts[idx].get("quote")
+        ]
+        part_required_quotes = [
+            str(item_texts[idx].get("quote") or "")
+            for idx in sorted(shared_items)
+            if idx in item_texts and str(item_texts[idx].get("quote") or "").strip()
+        ]
         reuse = bool(shared_items & reuse_items)
         single_candidate = len(candidates) == 1
+        top = candidates[0]
+        top_same_kind = _kind_matches(top.get("container_kind"), top.get("part_kind"))
+
+        def _blocked_for(
+            cand: Mapping,
+            _shared: set[int] = shared_items,
+            _part_name: object = part.get("name"),
+        ) -> bool:
+            ent = by_name.get(_fold(cand.get("name")))
+            if ent is None:
+                return False
+            overlap = _shared & set(ent.get("items") or ())
+            return any(
+                _item_blocks_cooccurrence_containment(
+                    item_texts[idx].get("content"), _part_name, cand.get("name"))
+                for idx in overlap
+                if idx in item_texts
+            )
+
+        fwd_cues: dict[str, str | None] = {}
+        rev_cues: dict[str, str | None] = {}
+        if not store_backed:
+            for cand in candidates:
+                cfold = _fold(cand.get("name"))
+                same_kind = _kind_matches(
+                    cand.get("container_kind"), cand.get("part_kind"))
+                if same_kind or (single_candidate and int(cand["shared_items"]) == 0):
+                    fwd_cues[cfold] = _states_containment(
+                        embed_list, part, part.get("name"), cand.get("name"))
+                    rev_cues[cfold] = _states_containment(
+                        embed_list, part, cand.get("name"), part.get("name"))
+        containment_cue = (
+            fwd_cues.get(_fold(top.get("name")))
+            if single_candidate
+            and rev_cues.get(_fold(top.get("name"))) is None
+            else None
+        )
+        same_kind_supported = [
+            cand for cand in candidates
+            if _kind_matches(cand.get("container_kind"), cand.get("part_kind"))
+            and fwd_cues.get(_fold(cand.get("name"))) is not None
+            and rev_cues.get(_fold(cand.get("name"))) is None
+        ]
         strictly_leads = (
             not single_candidate
-            and int(candidates[0]["shared_items"])
-            > int(candidates[1]["shared_items"]))
-        containment_cue = (
-            _states_containment(embed_list, part, part.get("name"),
-                                candidates[0].get("name"))
-            if single_candidate and int(candidates[0]["shared_items"]) == 0
-            else None)
+            and not top_same_kind
+            and int(top["shared_items"]) > int(candidates[1]["shared_items"])
+            and not _blocked_for(top)
+        )
         has_document_evidence = (
-            int(candidates[0]["shared_items"]) > 0
-            or containment_cue is not None)
+            (not top_same_kind
+             and int(top["shared_items"]) > 0
+             and not _blocked_for(top))
+            or containment_cue is not None
+        )
         choice: dict = {}
         if store_backed:
             offered = [str(c["name"])
                        for c in candidates[:MAX_CHOICE_CANDIDATES]]
             offered.append(NONE)
-            claim = " ".join(sorted(claim_tokens))[:220]
+            if any(_fold(name) == _fold(NONE) for name in offered[:-1]):
+                stats["held"] += 1
+                stats["store_parents_held"] = (
+                    int(stats.get("store_parents_held") or 0) + 1)
+                out.append(Connection(
+                    family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                    predicate="", band="held", rung="held",
+                    evidence="conflicting choice label: a candidate name matches `none`",
+                    candidates=candidates[:MAX_CHOICE_CANDIDATES]))
+                continue
+            passage = _choice_passage(
+                embed_list, shared_items, source_turns,
+                anchors=part_anchors, required_quotes=part_required_quotes)
+            if passage is None:
+                stats["held"] += 1
+                stats["store_parents_held"] = (
+                    int(stats.get("store_parents_held") or 0) + 1)
+                out.append(Connection(
+                    family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                    predicate="", band="held", rung="held",
+                    evidence=(
+                        "cross-document parent: no complete source passage fits "
+                        "within the choice budget — nothing is bound"),
+                    candidates=candidates[:MAX_CHOICE_CANDIDATES]))
+                continue
             answer, rung, choice = _ask(
                 f"part_of:{part['name']}",
                 f"{part['name']} ({part['kind']}) was stated by this document, "
-                "which names no containing parent."
-                + (f" The document says: {claim}." if claim else "")
-                + " Candidate EXISTING parents already in the graph: "
+                "which names no containing parent.\n"
+                f"Source passage:\n{passage}\n"
+                "Candidate EXISTING parents already in the graph: "
                 + ", ".join(
                     f"{c['name']} ({c['kind']})"
                     + (f" — {c['summary']}" if c.get("summary") else "")
@@ -2383,7 +2695,6 @@ def _dispatch_part_of(
                 continue
             chosen, band = [picked], "choice"
         else:
-            top = candidates[0]
             # ⛔ The REUSE statement outranks the tie: a document that says the part
             # is SHARED ("both Alpha and Beta use the same audit-log module") has
             # already answered the question the closed choice would ask, so binding
@@ -2395,15 +2706,34 @@ def _dispatch_part_of(
             # measured: *"Alpha rotated the audit-log key once in March"* carries the
             # cue `once`, and binding every declared container there wrote a
             # composition (`Beta ⊃ audit-log`) the document never states.
+            # Same-kind candidates and blocked co-occurrence items never fire
+            # `band_reuse`.
+            reuse_text = _reuse_item_text(embed_list, reuse_items)
+            reuse_tokens = _raw_tokens(reuse_text)
+            part_reuse_idxs = shared_items & reuse_items
             reused_names = {
                 _fold(c["name"]) for c in candidates
-                if _fold(c["name"]) in _raw_tokens(_reuse_item_text(
-                    embed_list, reuse_items))}
+                if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
+                and _fold(c["name"]) in reuse_tokens
+                and not any(
+                    _item_blocks_cooccurrence_containment(
+                        item_texts[idx].get("content"),
+                        part.get("name"), c.get("name"))
+                    for idx in part_reuse_idxs
+                    if idx in item_texts
+                )
+            }
             if reuse and len(reused_names) > 1:
                 chosen, band, rung = (
                     [c for c in candidates
                      if _fold(c["name"]) in reused_names][:MAX_CHOICE_CANDIDATES],
                     "band_reuse", "band")
+            elif len(same_kind_supported) == 1 and (
+                    single_candidate or all(
+                        _kind_matches(c.get("container_kind"), c.get("part_kind"))
+                        for c in candidates)):
+                chosen, band, rung = [same_kind_supported[0]], "band", "band"
+                containment_cue = fwd_cues.get(_fold(same_kind_supported[0].get("name")))
             # ONE candidate WITH document-context evidence, or one that STRICTLY
             # leads on it: the band binds it. "Strictly" is required — a tie means
             # the document does not distinguish them, which is the closed choice's
@@ -2413,14 +2743,47 @@ def _dispatch_part_of(
             elif (single_candidate and has_document_evidence) or strictly_leads:
                 chosen, band, rung = [top], "band", "band"
             else:
+                choice_candidates = [
+                    c for c in candidates
+                    if not (
+                        _kind_matches(c.get("container_kind"), c.get("part_kind"))
+                        and rev_cues.get(_fold(c.get("name"))) is not None
+                        and fwd_cues.get(_fold(c.get("name"))) is None
+                    )
+                ]
+                if not choice_candidates:
+                    continue
                 offered = [str(c["name"])
-                           for c in candidates[:MAX_CHOICE_CANDIDATES]]
+                           for c in choice_candidates[:MAX_CHOICE_CANDIDATES]]
                 offered.append(NONE)
+                if any(_fold(name) == _fold(NONE) for name in offered[:-1]):
+                    stats["held"] += 1
+                    out.append(Connection(
+                        family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                        predicate="", band="held", rung="held",
+                        evidence="conflicting choice label: a candidate name matches `none`",
+                        candidates=choice_candidates[:MAX_CHOICE_CANDIDATES]))
+                    continue
+                passage = _choice_passage(
+                    embed_list, shared_items, source_turns,
+                    anchors=part_anchors, required_quotes=part_required_quotes)
+                if passage is None:
+                    stats["held"] += 1
+                    out.append(Connection(
+                        family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                        predicate="", band="held", rung="held",
+                        evidence=(
+                            "no complete source passage fits within the choice "
+                            "budget — nothing is bound"),
+                        candidates=choice_candidates[:MAX_CHOICE_CANDIDATES]))
+                    continue
                 answer, rung, choice = _ask(
                     f"part_of:{part['name']}",
-                    f"{part['name']} ({part['kind']}); candidate parents: "
+                    f"{part['name']} ({part['kind']})\n"
+                    f"Source passage:\n{passage}\n"
+                    "Candidate parents: "
                     + ", ".join(f"{c['name']} ({c['kind']})" for c in
-                                candidates[:MAX_CHOICE_CANDIDATES]),
+                                choice_candidates[:MAX_CHOICE_CANDIDATES]),
                     offered, decider=decider, escalate=escalate)
                 if answer is None or answer == NONE:
                     stats["held"] += 1
@@ -2491,7 +2854,40 @@ def _dispatch_part_of(
                        if reuse and not store_id else "")),
                 candidates=candidates[:MAX_CHOICE_CANDIDATES],
                 choice=choice, extra=extra))
-    return out
+    # Mereology anti-cycle guard: hold both edges on mutual 2-cycles proposed in
+    # the same batch; skip edges whose inverse already exists in the input batch.
+    proposed_pairs: set[tuple[str, str]] = set()
+    for conn in out:
+        if conn.band == "held" or conn.predicate not in CONTAINMENT_DIRECTION:
+            continue
+        if CONTAINMENT_DIRECTION[conn.predicate] == CONTAINER_FIRST:
+            proposed_pairs.add((_fold(conn.src), _fold(conn.dst)))
+        else:
+            proposed_pairs.add((_fold(conn.dst), _fold(conn.src)))
+    final_out: list[Connection] = []
+    for conn in out:
+        if conn.band == "held" or conn.predicate not in CONTAINMENT_DIRECTION:
+            final_out.append(conn)
+            continue
+        if CONTAINMENT_DIRECTION[conn.predicate] == CONTAINER_FIRST:
+            pair = (_fold(conn.src), _fold(conn.dst))
+        else:
+            pair = (_fold(conn.dst), _fold(conn.src))
+        inverse = (pair[1], pair[0])
+        if inverse in proposed_pairs:
+            stats["held"] += 1
+            final_out.append(Connection(
+                family=FAMILY_PART_OF, src=str(conn.src), dst="",
+                predicate="", band="held", rung="held",
+                evidence=(
+                    "anti-cycle guard: mutual containment proposed for both "
+                    f"directions ({conn.src} <-> {conn.dst}) — held"),
+                candidates=conn.candidates, choice=conn.choice))
+        elif inverse in preexisting_containment:
+            continue
+        else:
+            final_out.append(conn)
+    return final_out
 
 
 #: The words a document uses to state that a part serves MORE THAN ONE
@@ -2804,6 +3200,7 @@ def _dispatch_declared(
     escalate: Callable[[str, str, Sequence[str]], str | None] | None,
     stats: dict,
     store_entities: Sequence[Mapping] | None = None,
+    source_turns: Sequence[str] | None = None,
 ) -> list[Connection]:
     """The generic declared-relation search (``memberOf``, ``performs``,
     ``owns``, ``dependsOn``, ``addresses`` …).
@@ -2944,14 +3341,48 @@ def _dispatch_declared(
             # band arm exists for pairs the document stated TOGETHER (both endpoints
             # in this batch); it must not reach a pair whose other end is a graph
             # node the document merely mentioned.
+            if any(_fold(name) == _fold(NONE) for name in offered):
+                stats["held"] += 1
+                if from_store:
+                    stats["store_partners_held"] = (
+                        int(stats.get("store_partners_held") or 0) + 1)
+                out.append(Connection(
+                    family=FAMILY_DECLARED, src=src, dst=dst, predicate="",
+                    band="held", rung="held",
+                    evidence="conflicting choice label: an offered predicate matches `none`",
+                    extra={"declared": offered}))
+                continue
+            focus_items = (
+                set(a.get("items") or ())
+                if from_store
+                else (set(a.get("items") or ()) | set(b.get("items") or ()))
+            )
+            passage = _choice_passage(
+                embed_list, focus_items, source_turns,
+                anchors=[str(a.get("name") or ""), str(b.get("name") or "")])
+            if passage is None:
+                stats["held"] += 1
+                if from_store:
+                    stats["store_partners_held"] = (
+                        int(stats.get("store_partners_held") or 0) + 1)
+                out.append(Connection(
+                    family=FAMILY_DECLARED, src=src, dst=dst, predicate="",
+                    band="held", rung="held",
+                    evidence=(
+                        "no complete source passage fits within the choice "
+                        "budget — nothing is bound"),
+                    extra={"declared": offered}))
+                continue
             answer, rung, choice = _ask(
                 f"declared:{a['name']}->{b['name']}",
                 (f"{a['name']} ({a.get('kind')}) and {b['name']} "
-                 f"({b.get('kind')}) are stated together. Which declared "
-                 "relation connects them?" if not from_store else
+                 f"({b.get('kind')}) are stated together.\n"
+                 f"Source passage:\n{passage}\n"
+                 "Which declared relation connects them?" if not from_store else
                  f"{a['name']} ({a.get('kind')}) is stated in this document, "
                  f"which also MENTIONS the existing {b['name']} "
-                 f"({b.get('kind')}). Does a declared relation connect them?"),
+                 f"({b.get('kind')}).\nSource passage:\n{passage}\n"
+                 "Does a declared relation connect them?"),
                 [*offered, NONE], decider=decider, escalate=escalate)
             if answer is None or answer == NONE:
                 stats["held"] += 1
@@ -5113,6 +5544,7 @@ def dispatch_connections(
     declared: Mapping[str, Sequence[tuple[str, str]]] | None = None,
     store_entities: Mapping[str, Mapping] | Sequence[Mapping] | None = None,
     confirm: Callable[[str, str, Sequence[str], str], str | None] | None = None,
+    source_turns: Sequence[str] | None = None,
 ) -> dict:
     """Run all five type-dispatched searches over ONE batch.
 
@@ -5225,11 +5657,11 @@ def dispatch_connections(
         (FAMILY_PART_OF, lambda: _dispatch_part_of(
             embed_list, entities, containment_declarations(declared),
             decider=decider, escalate=bounded_escalate, stats=stats,
-            store_entities=stored)),
+            store_entities=stored, source_turns=source_turns)),
         (FAMILY_DECLARED, lambda: _dispatch_declared(
             embed_list, entities, declared, decider=decider,
             escalate=bounded_escalate, stats=stats,
-            store_entities=stored)),
+            store_entities=stored, source_turns=source_turns)),
         (FAMILY_IMPL, lambda: _dispatch_impl(
             embed_list, entities, decider=decider, escalate=bounded_escalate,
             stats=stats)),
