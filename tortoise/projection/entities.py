@@ -4599,9 +4599,6 @@ class _EntityHandlers:
 
         if not isinstance(ev, dict):
             return 0, "malformed"
-        # #12211: these values are interpolated into Cypher (label and
-        # relationship-type positions), so grade AND interpolate the base-str
-        # content — a str subclass __str__ never reaches the statement.
         rel = ev.get("edge_type", "aboutObject")
         # Type-check BEFORE the membership test: ``edge_type`` /
         # ``source_label`` / ``target_label`` come from a journal FILE and a
@@ -4609,17 +4606,23 @@ class _EntityHandlers:
         # -set lookup. ``rebuild_all``'s sweep has no try/except, so that
         # raise would abort the whole rebuild AFTER the wipe — a malformed
         # line must be a NO-OP, exactly as this fold's docstring promises.
-        rel = str.__str__(rel) if isinstance(rel, str) else rel
+        # #12211: resolve to the base-str content before the allowlist test so
+        # a str subclass __str__ cannot render a different interpolated value.
+        if not isinstance(rel, str):
+            return _malformed("unknown/non-string edge_type")
+        rel = str.__str__(rel)
         if rel not in self._ENTITY_LINKED_RELS:
             return _malformed("unknown/non-string edge_type")
         src_label = ev.get("source_label")
-        src_label = (str.__str__(src_label)
-                     if isinstance(src_label, str) else src_label)
+        if not isinstance(src_label, str):
+            return _malformed("unknown/non-string source_label")
+        src_label = str.__str__(src_label)
         if src_label not in self._ENTITY_LINKED_LABELS:
             return _malformed("unknown/non-string source_label")
         tgt_label = ev.get("target_label", "Object")
-        tgt_label = (str.__str__(tgt_label)
-                     if isinstance(tgt_label, str) else tgt_label)
+        if not isinstance(tgt_label, str):
+            return _malformed("unknown/non-string target_label")
+        tgt_label = str.__str__(tgt_label)
         if tgt_label not in self._ENTITY_LINKED_LABELS:
             return _malformed("unknown/non-string target_label")
         sid = ev.get("source_id") or ev.get("id")
