@@ -1,0 +1,40 @@
+{
+  "artifacts": [
+    {
+      "kind": "log",
+      "value": "/home/cmux/orchestrator/bg/fix-17218-doc-version-22p02.log"
+    },
+    {
+      "kind": "branch",
+      "value": "fix/17218-document-version-22p02"
+    },
+    {
+      "kind": "sha",
+      "value": "3689bef0b70071a2005fb84f2e159e6ef610df30"
+    },
+    {
+      "kind": "worktree",
+      "value": "/home/cmux/tortoise/.worktrees/fix-17218-doc-version-22p02"
+    }
+  ],
+  "attempt": 1,
+  "branch": null,
+  "budget_s": 3000,
+  "duration_s": 327,
+  "ended_at": 1798081276,
+  "exit_code": 0,
+  "heartbeat_at": 1798081276,
+  "host": "pi-cell-2",
+  "issue": null,
+  "kind": "bg",
+  "lane_id": "pi-cell-2.kbg-fix-17218-doc-version-22p02-1798080949-p738701-5a43d303",
+  "lease_until": 1798084276,
+  "pid": 738701,
+  "reason": null,
+  "repo": "daniel-ospina/tortoise",
+  "schema": 1,
+  "started_at": 1798080949,
+  "state": "DONE",
+  "tag": "fix-17218-doc-version-22p02",
+  "worktree": "/home/cmux/tortoise/.worktrees/fix-17218-doc-version-22p02"
+}
