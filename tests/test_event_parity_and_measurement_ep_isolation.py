@@ -29,6 +29,7 @@ from tortoise.probabilistic_supersession import (
     corroborate_supersession,
     evaluate_and_record_supersession,
     fetch_node_grounding,
+    make_transition_id,
     restore_superseded_node,
 )
 from tortoise.projection_eviction import _graph_query
@@ -642,6 +643,36 @@ def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
     restored = restore_superseded_node(sdk, "https://ex.test/alias-old")
     assert restored["status"] == "live"
     assert _node_row(sdk, alias_old)["props"]["status"] == "live"
+
+    # Invalidation (outdated + CORRECTS, status still live) is not a supersession.
+    inv_a = sdk.create_entity("point", "Invalidated claim")["node"]["id"]
+    inv_b = sdk.create_entity("point", "Corrected claim")["node"]["id"]
+    sdk.update_knowledge(
+        inv_a, invalid_at="2025-01-01T00:00:00Z", corrected_by_id=inv_b
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, inv_a)
+    assert proj.g.ro_query(
+        "MATCH (:Point)-[r:CORRECTS]->(p:Point {id:$i}) RETURN count(r)",
+        params={"i": inv_a},
+    ).result_set == [[1]]
+
+    # A dual-key successor addressed by its secondary key is still stamped.
+    dual_old = _seed_established_decision_event(sdk, "Adopt Dual Old")
+    dual_new = sdk.create_entity(
+        "event", "Adopt Dual New", eventKind="decision", status="live"
+    )["node"]["id"]
+    _graph_query(
+        proj.g,
+        "MATCH (e:Event {id:$id}) SET e.eventId = 'ev-new-legacy-1'",
+        {"id": dual_new},
+    )
+    approve_and_lock_in_supersession(
+        sdk, make_transition_id(dual_old, "ev-new-legacy-1"), actor_id="u1"
+    )
+    dual_new_props = _node_row(sdk, dual_new)["props"]
+    assert dual_new_props.get("supersessionLockedIn") is True
+    assert dual_new_props.get("supersessionBand") == BAND_SETTLED
 
 
 def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):

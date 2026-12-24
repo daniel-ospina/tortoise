@@ -1261,18 +1261,15 @@ def restore_superseded_node(
             )
         else:
             settled_outgoing = not bool(props.get("supersessionTargetId"))
+    # `outdated=true` + an inbound CORRECTS edge is also written by invalidation
+    # (invalid_at + corrected_by_id) with status left live, so it identifies no
+    # supersession — only supersession state does.
     has_supersession_state = not retired_other_way and (
         status_norm == "superseded"
         or bool(props.get("supersededBy"))
-        or (label == "Point" and bool(props.get("outdated")))
         or str(props.get("goalState") or "").strip().lower() == "superseded"
         or settled_outgoing
     )
-    if not has_supersession_state and not retired_other_way and label == "Point":
-        has_supersession_state = bool(proj.g.ro_query(
-            "MATCH (:Point)-[:CORRECTS]->(:Point {id:$old_id}) RETURN 1 LIMIT 1",
-            params={"old_id": old_id},
-        ).result_set)
     if not has_supersession_state:
         raise ValueError(f"Entity {old_id!r} carries no supersession state")
 
