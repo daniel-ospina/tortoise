@@ -1926,7 +1926,7 @@ def _is_bare_retraction_or_anaphor(
             and all(
                 t in (
                     _STOPWORDS | _BARE_REF_WORDS | _COOCCUR_HEDGE_WORDS
-                    | _COOCCUR_CONTEST_WORDS | bare_pred | bare_anaphor_preds
+                    | _COOCCUR_CONTEST_WORDS | bare_q_preds | bare_anaphor_preds
                     | bare_subj_next
                 )
                 for t in body

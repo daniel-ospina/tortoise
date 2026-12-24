@@ -6393,3 +6393,32 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
 
         out = dispatch_connections(batch, source_turns=[intro, later], escalate=choose)
         assert _edges(out) == set() and len(calls) == 1, calls
+
+    @pytest.mark.parametrize("unrelated", [
+        "Error?",
+        "What is the error?",
+    ])
+    def test_short_unrelated_falsity_noun_question_does_not_leak(
+        self, unrelated: str,
+    ) -> None:
+        intro = "Basic includes SSO."
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str:
+            if iid.startswith("part_of:"):
+                calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": unrelated, "quote": unrelated, "about_entities": []},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[intro, unrelated], escalate=spy)
+        assert not calls, (unrelated, calls)
+        assert _edges(out) == {("Basic", "SSO")}, (unrelated, out["decisions"])
