@@ -2294,6 +2294,18 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO. Basic rejects SSO.",
         "Basic includes SSO. Basic is out of scope for SSO.",
         "Basic includes SSO, not really.",
+        "Basic includes SSO, not in the free tier.",
+        "Basic includes SSO, not on any starter plan.",
+        "Basic includes SSO, not yet.",
+        "Basic includes SSO for admins only.",
+        "Basic includes SSO but only in Pro.",
+        "Basic includes SSO, limited to Pro.",
+        "Basic includes SSO (only in Pro).",
+        "Basic includes SSO. Scratch that.",
+        "Basic includes SSO. Nope.",
+        "Basic includes SSO. Sort of.",
+        "Basic includes SSO, I think.",
+        "Basic includes SSO, in theory.",
     ])
     def test_cross_kind_cooccurrence_blocks_fabricating_has_part(
         self, text: str,

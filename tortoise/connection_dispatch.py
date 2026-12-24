@@ -1759,7 +1759,7 @@ _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "drop", "eliminated", "eliminate", "cancelled", "canceled",
     "disabled", "disable", "withdraw", "withdrew", "replaced", "replace",
     "false", "untrue", "wrong", "incorrect", "denied", "denies", "deny",
-    "disputed", "refuted",
+    "disputed", "refuted", "nope",
 })
 
 #: Weaker contest words that only deny containment when both endpoints are in
@@ -1778,10 +1778,12 @@ _COOCCUR_HEDGE_WORDS: frozenset[str] = frozenset({
     "mostly", "sometimes", "occasionally", "frequently", "normally",
     "ordinarily", "maybe", "perhaps", "probably", "possibly", "likely",
     "might", "may", "could", "would",
+    "sort", "kinda", "sorta", "think", "theory", "guess", "suppose",
 })
 
 _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
     "correction", "retracted", "withdrawn", "incorrect",
+    "scratch", "disregard", "nevermind",
 })
 
 #: Closed positive delivery/composition verbs allowed for cross-kind
@@ -2002,6 +2004,8 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
             continue
         if (tok == "not" and i + 1 < len(tokens)
                 and tokens[i + 1] in {"only", "just"}):
+            continue
+        if tok == "only" and i > 0 and tokens[i - 1] == "not":
             continue
         return True
     return False
@@ -2314,6 +2318,12 @@ def _item_blocks_cooccurrence_containment(
                                     for k in range(len(ctoks) - 1)))):
                     return True
                 continue
+            if has_part and has_container and any(
+                tok in {"only", "limited"}
+                and not (tok == "only" and i > 0 and ctoks[i - 1] == "not")
+                for i, tok in enumerate(ctoks)
+            ):
+                return True
             if _has_contest_word(ctoks) or (
                 any(tok in _COOCCUR_HEDGE_WORDS for tok in ctoks)
             ) or (
@@ -2340,7 +2350,9 @@ def _item_blocks_cooccurrence_containment(
                         continue
                     if tok == "not":
                         if (idx == hi + 1 and idx + 1 < len(ctoks)
-                                and ctoks[idx + 1] not in _NOT_DENIAL_TAILS):
+                                and ctoks[idx + 1] not in _NOT_DENIAL_TAILS
+                                and ctoks[idx + 1]
+                                not in _CONTAINMENT_INDIRECT_PREPS):
                             continue
                         return True
                     return True
@@ -4278,7 +4290,7 @@ _BARE_REF_WORDS: frozenset[str] = CONTAINMENT_ANAPHORA | frozenset({
 _NOT_DENIAL_TAILS: frozenset[str] = frozenset({
     "really", "true", "false", "at", "all", "by", "default", "anymore",
     "now", "actually", "quite", "included", "supported", "available",
-    "unavailable", "either", "so", "very", "ever",
+    "unavailable", "either", "so", "very", "ever", "yet",
 })
 
 
