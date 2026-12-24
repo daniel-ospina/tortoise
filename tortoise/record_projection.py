@@ -4909,8 +4909,14 @@ def _record_column_value(table: str, column: str, value: Any, *,
         if isinstance(value, str):
             stripped = value.strip()
             if re.fullmatch(r"[+-]?[0-9]+", stripped):
-                number = int(stripped)
-                if -2147483648 <= number <= 2147483647:
+                # `int()` refuses digit runs over Python's 4300-digit limit;
+                # an unbounded string must fall through to the guard's warning,
+                # never raise at the record-projection boundary (#17219 review).
+                try:
+                    number = int(stripped)
+                except ValueError:
+                    number = None
+                if number is not None and -2147483648 <= number <= 2147483647:
                     return number
         _LOGGER.warning(
             "record column source.%s %s: the value arrived as a %s, which "

@@ -77,7 +77,8 @@ def test_document_created_ignores_caller_version_and_binds_integer_one():
 
 
 def test_source_version_guard_omits_or_clears_invalid_values(caplog):
-    invalid = ("", "1.0", "1_0", "topsecret-version", True, 3.5, 10**12, {})
+    invalid = ("", "1.0", "1_0", "topsecret-version", True, 3.5, 10**12, {},
+               "9" * 5000)
     create_records = (
         {"type": "SourceCreated", "ts": "T", "id": "s1", "url": "u1"},
         {"type": "SourceVersioned", "ts": "T", "id": "s1", "url": "u1"},
