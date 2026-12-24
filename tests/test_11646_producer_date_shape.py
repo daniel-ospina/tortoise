@@ -448,34 +448,86 @@ def test_a_stated_offset_that_is_not_real_names_no_instant():
     assert _names_an_instant("2023/05/20T02:00:00+05:00") is True
 
 
-def test_the_dashed_offset_arm_is_delegated_and_that_divergence_is_recorded():
-    """The guard above lives in THIS module's offset parser, which
-    ``_created_sort_key`` reaches only for a SLASH spelling (its ``"/" in s``
-    arm). A DASHED value goes straight to ``datetime.fromisoformat``, whose
-    offset parser NORMALISES an impossible one rather than refusing it:
+def test_impossible_offsets_are_refused_on_dashed_and_compact_spellings():
+    """#11735: ``datetime.fromisoformat`` normalises an out-of-range offset
+    minutes/seconds field (``+00:99`` -> ``+01:39``) instead of refusing it, so
+    every spelling that reached the stdlib parser used to fabricate an instant.
 
-        datetime.fromisoformat("2023-05-20T02:00:00+00:99")
-            -> 2023-05-20 02:00:00+01:39
-
-    so ``calendar_datetime`` answers ``None`` while ``_created_sort_key``
-    happily orders it and ``_names_an_instant`` reads ``END_KNOWN`` — two
-    notions of "names an instant" for one string.
-
-    ⛔ This is PRE-EXISTING dashed behaviour (`origin/main` did the same via
-    ``datetime.fromisoformat``) and it is deliberately NOT fixed here: routing
-    the dashed arm through this resolver would change what the recorded #9202
-    ruling reads for a shape that ruling already covers. It is PINNED so the
-    divergence is visible and a later lane inherits it as a decision rather
-    than rediscovering it as a bug — see the residual recorded on #11646.
+    Dashed/slash spellings now share ``_match_offset``'s bounds check through
+    ``calendar_date`` and ``search_engine``, compact date-time is guarded too,
+    and a stated-but-impossible offset reads ``END_UNKNOWN`` on every gate.
     """
-    # the slash spelling is refused by this module's own parser
-    assert calendar_datetime("2023/05/20T02:00:00+00:99") is None
-    assert _names_an_instant("2023/05/20T02:00:00+00:99") is False
-    # the dashed spelling is normalised by the stdlib, so it still names an
-    # instant — the pre-existing divergence, pinned rather than papered over
-    assert calendar_datetime("2023-05-20T02:00:00+00:99") is None
-    assert _names_an_instant("2023-05-20T02:00:00+00:99") is True
-    assert _created_sort_key("2023-05-20T02:00:00+00:99")[0] == 0
+    for bad in (
+        "2023/05/20T02:00:00+00:99",
+        "2023-05-20T02:00:00+00:99",
+        "2023-05-20T02:00:00+00:60",
+        "2023-05-20T02:00:00-00:60",
+        "2023-05-20T02:00:00+00:00:60",
+        "2023-05-20+00:99",
+        "20230520T02:00:00+00:99",
+        "20230520-00:99",
+    ):
+        assert calendar_datetime(bad) is None, bad
+        assert _created_sort_key(bad)[0] == 1, bad
+        assert _names_an_instant(bad) is False, bad
+        assert end_state(bad, None) == END_UNKNOWN, bad
+
+
+def test_impossible_offset_boundaries_are_refused():
+    """Out-of-range hours/minutes/seconds are refused, not carried into the
+    next field, across date-only, datetime and compact spellings."""
+    for bad in (
+        "2023-05-20+00:60",
+        "2023-05-20+00:99",
+        "2023-05-20-00:99",
+        "2023-05-20T02:00:00+00:60",
+        "2023-05-20T02:00:00+00:99",
+        "2023-05-20T02:00:00-00:60",
+        "2023-05-20T02:00:00+00:00:60",
+        "20230520T02:00:00+00:60",
+        "20230520T02:00:00+00:99",
+        "20230520+00:00:60",
+    ):
+        assert calendar_datetime(bad) is None, bad
+        assert _created_sort_key(bad)[0] == 1, bad
+        assert _names_an_instant(bad) is False, bad
+        assert end_state(bad, None) == END_UNKNOWN, bad
+
+
+def test_valid_offset_boundaries_and_union_shapes_still_parse():
+    """The refusal must not over-block: the extreme valid offset bounds and
+    the offset-bearing union shapes keep naming their instant."""
+    for value, offset in (
+        ("2023-05-20T02:00:00+23:59", timedelta(hours=23, minutes=59)),
+        ("2023-05-20T02:00:00-23:59", -timedelta(hours=23, minutes=59)),
+        ("20230520T02:00:00+23:59", timedelta(hours=23, minutes=59)),
+        ("2023-05-20+23:59", timedelta(hours=23, minutes=59)),
+        ("2023-05-20-23:59", -timedelta(hours=23, minutes=59)),
+    ):
+        instant = calendar_datetime(value)
+        assert instant is not None, value
+        assert instant.utcoffset() == offset, value
+        assert _created_sort_key(value)[0] == 0, value
+        assert _names_an_instant(value) is True, value
+    # offset-bearing union shapes on the two functions this change touches
+    for value in (
+        "2023-05-20T02:00+05",
+        "2023-05-20T02:21:00+05",
+        "2023-05-05T0221+05",
+        "2023-05-20T02:21:00+05:00:00.5",
+    ):
+        assert calendar_datetime(value) is not None, value
+        assert _created_sort_key(value)[0] == 0, value
+    # #11708 is deliberately NOT absorbed: compact / ISO-week date-only + offset
+    # stays refused by the instant view
+    for out_of_scope in (
+        "20260610-05:00",
+        "20230520-0500",
+        "20230520+05:00",
+        "2023-W43-2+05:00",
+        "20230520Z",
+    ):
+        assert calendar_datetime(out_of_scope) is None, out_of_scope
 
 
 # ── UNION parity: no value that parsed before may stop parsing ─────────────
