@@ -92,8 +92,8 @@ def _local_preview_servers() -> None:
 # #2698: ChatGPT is key-less OAuth — deliberately NOT a wizard harness choice.
 # #2912: level 1 = the harness family, level 2 = the surface (only Claude and
 # Codex have one).
-WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Cursor", "Pi", "Hermes", "Antigravity",
-                           "ChatGPT"]
+WIZARD_HARNESS_FAMILIES = ["Claude", "Codex", "Grok Build (Cursor)", "Pi", "Hermes", "Antigravity",
+                           "ChatGPT", "Grok Bot"]
 WIZARD_CLAUDE_SURFACES = ["Claude Code", "Claude Desktop", "Claude Web"]
 WIZARD_CODEX_SURFACES = ["Codex CLI", "Codex Desktop"]
 
@@ -2152,7 +2152,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     desktop = page.get_by_role("button", name="Codex Desktop")
     desktop.click()
     expect(desktop).to_have_attribute("aria-pressed", "true")
-    cursor = page.get_by_role("button", name="Cursor", exact=True)
+    cursor = page.get_by_role("button", name="Grok Build (Cursor)", exact=True)
     cursor.click()
     expect(cursor).to_have_attribute("aria-pressed", "true")
     # The Codex picker collapses when Cursor opens. Both sets of instructions remain.
@@ -2171,7 +2171,7 @@ def test_antigravity_oauth_survives_a_key_limit_and_cancelled_local_setup(page: 
     # Untick the OAuth-first leaves so Pi is the sole (keyed-only) selection.
     page.get_by_role("button", name="Codex", exact=True).click()
     page.get_by_role("button", name="Codex Desktop").click()
-    page.get_by_role("button", name="Cursor", exact=True).click()
+    page.get_by_role("button", name="Grok Build (Cursor)", exact=True).click()
     page.get_by_role("button", name="Antigravity", exact=True).click()
     expect(paste).to_be_visible()
     expect(page.get_by_role("button", name="Skip for now")).to_be_visible()
@@ -3186,7 +3186,7 @@ def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None
 
     # …then Cursor, whose family row IS its surface (single-surface family), so
     # that one click both reveals and ticks it.
-    page.get_by_role("button", name="Cursor", exact=True).click()
+    page.get_by_role("button", name="Grok Build (Cursor)", exact=True).click()
     expect(page.locator(".harness-connect-group")).to_have_count(2, timeout=10_000)
     titles = page.locator(".harness-group-title")
     expect(titles).to_have_count(2)
@@ -3214,7 +3214,7 @@ def test_several_harnesses_in_one_pass_with_a_checkmark_each(page: Page) -> None
         "#14907: a checkmark is evidence for THAT harness — never inferred from another"
 
     # un-ticking a harness removes its group and its blocks
-    page.get_by_role("button", name="Cursor", exact=True).click()
+    page.get_by_role("button", name="Grok Build (Cursor)", exact=True).click()
     expect(page.locator(".harness-connect-group")).to_have_count(1, timeout=10_000)
     expect(page.locator(".harness-group-title")).to_have_count(0)
 

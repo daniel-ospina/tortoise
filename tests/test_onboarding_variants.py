@@ -509,7 +509,7 @@ def test_9660_chatgpt_first_job_names_only_ADVERTISED_tools():
     # tools (`tortoise_graph_overview(section="health")` and
     # `tortoise_create_entity(type="point", ...)`), with zero retired names.
     for harness in ("pi", "cursor", "claude", "codex", "hermes",
-                    "claude-desktop", "claude-web"):
+                    "claude-desktop", "claude-web", "grokbot"):
         step2 = snap["prompts"][f"{harness}/2"]
         assert 'tortoise_graph_overview(section="health")' in step2, (
             f"{harness}: step 2 must verify through the advertised health section (#5439)")
@@ -519,6 +519,12 @@ def test_9660_chatgpt_first_job_names_only_ADVERTISED_tools():
             f"{harness}: step 2 must not name retired tortoise_health (#5439)")
         assert "tortoise_create_point" not in step2, (
             f"{harness}: step 2 must not name retired tortoise_create_point (#5439)")
+    grokbot_body = snap["prompts"]["grokbot/1"]
+    grokbot_mentioned = set(re.findall(r"tortoise_[a-z_]+", grokbot_body))
+    assert grokbot_mentioned and grokbot_mentioned <= advertised
+    assert not (grokbot_mentioned & set(RETIRED_USE_INSTEAD))
+    assert 'tortoise_graph_overview(section="health")' in grokbot_body
+    assert 'tortoise_create_entity(type="point"' in grokbot_body
 
 
 def test_parity_gate_fails_closed_on_a_missing_or_unreadable_copy(tmp_path):
@@ -879,7 +885,7 @@ def test_16048_served_document_supports_password_manager_without_mandatory_shell
     # and forbids writing TORTOISE_API_KEY into ~/.zshrc / ~/.bashrc in that mode.
     keyed_headings = (
         "Claude Code (self-install)",
-        "Cursor (self-install)",
+        "Grok Build (Cursor) (self-install)",
         "Codex CLI (self-install)",
         "Codex Desktop (GUI, no terminal)",
         "Hermes (self-install)",

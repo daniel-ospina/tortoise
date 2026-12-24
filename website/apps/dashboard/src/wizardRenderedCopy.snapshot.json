@@ -41,7 +41,8 @@
       "\"pi\"",
       "\"hermes\"",
       "\"antigravity\"",
-      "\"chatgpt\""
+      "\"chatgpt\"",
+      "\"grokbot\""
     ],
     "wizardHarness": [
       "\"claude\"",
@@ -53,6 +54,7 @@
       "\"hermes\"",
       "\"antigravity\"",
       "\"chatgpt\"",
+      "\"grokbot\"",
       "null"
     ],
     "harnessKey": [
@@ -265,6 +267,59 @@
       ]
     },
     {
+      "family": "wizard-caption",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "",
+          "text": "Open grok.com/connectors → New Connector → Custom, then fill in:",
+          "tags": [
+            "code",
+            "strong",
+            "strong"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "wizard-caption",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "",
+          "text": "Sign in to Tortoise, pick the Organization you are onboarding, and click Authorize. Connectors apply account-wide across your Grok Bots.",
+          "tags": [
+            "strong"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "wizard-note",
+      "kind": "inline",
+      "renders": [
+        {
+          "label": "",
+          "text": "Grok Bot supports interactive MCP Apps (ui://), so Tortoise decision and goal cards render alongside the tortoise_* tools once authorized.",
+          "tags": [
+            "code",
+            "code"
+          ]
+        }
+      ]
+    },
+    {
+      "family": "wizard-caption",
+      "kind": "data",
+      "renders": [
+        {
+          "label": "",
+          "text": "Start a new chat and paste this prompt:",
+          "tags": []
+        }
+      ]
+    },
+    {
       "family": "wizard-note",
       "kind": "expression",
       "renders": [
@@ -285,7 +340,7 @@
         },
         {
           "label": "leaf='cursor'",
-          "text": "This connection signs in with OAuth, so no API key is created or stored. After restarting Cursor, open Cursor Settings → Tools & MCP, click Connect or Needs login on Tortoise, sign in to Tortoise, pick your Organization, and click Authorize.",
+          "text": "This connection signs in with OAuth, so no API key is created or stored. In Grok Build (Cursor) desktop, restart and open Settings → Tools & MCP, then click Connect or Needs login on Tortoise to sign in, pick your Organization, and click Authorize. In the Grok Build CLI, install the plugin or complete OAuth sign-in when prompted.",
           "tags": []
         },
         {
@@ -321,7 +376,7 @@
         },
         {
           "label": "leaf='cursor'",
-          "text": "Off by default. Show instructions to install the Tortoise CLI and local IDE session capture hooks on this machine (macOS/Linux; Cursor cloud chats are not captured). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.",
+          "text": "Off by default. Show instructions to install the Tortoise CLI and local IDE session capture hooks for Grok Build (Cursor) on this machine (macOS/Linux; cloud chats are not captured). Local capture needs a Tortoise API key and never replaces your OAuth MCP connection. Hiding these instructions leaves existing installations and capture settings unchanged.",
           "tags": []
         },
         {
@@ -556,6 +611,11 @@
         },
         {
           "label": "wizardHarness=\"chatgpt\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
+          "text": "You have Tortoise connected (the 'tortoise' MCP tools). Follow these workflows — the Tortoise skills, served as documents:\n\n- Using Tortoise (read this one first): https://app.premiselabs.co/skills/how-to-use-tortoise/SKILL.md\n- Running a decision: https://app.premiselabs.co/skills/tortoise-decide/SKILL.md\n- Filing a research finding: https://app.premiselabs.co/skills/tortoise-file-finding/SKILL.md\n\nOpen and follow each one before you use the tools. They are the source of truth for how to write to the graph, run a decision, and file a research finding — do not improvise those workflows from the tool names. If you cannot open a link, say so and I will paste the document instead.",
+          "tags": []
+        },
+        {
+          "label": "wizardHarness=\"grokbot\",harnessKey=\"tk_snapshot\",welcomeKey=\"tk_snapshot\"",
           "text": "You have Tortoise connected (the 'tortoise' MCP tools). Follow these workflows — the Tortoise skills, served as documents:\n\n- Using Tortoise (read this one first): https://app.premiselabs.co/skills/how-to-use-tortoise/SKILL.md\n- Running a decision: https://app.premiselabs.co/skills/tortoise-decide/SKILL.md\n- Filing a research finding: https://app.premiselabs.co/skills/tortoise-file-finding/SKILL.md\n\nOpen and follow each one before you use the tools. They are the source of truth for how to write to the graph, run a decision, and file a research finding — do not improvise those workflows from the tool names. If you cannot open a link, say so and I will paste the document instead.",
           "tags": []
         },

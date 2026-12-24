@@ -243,7 +243,7 @@
     </div>
 
     <h2 id="mcp">Connect your agent (MCP)</h2>
-    <p>The fastest way to give an agent Tortoise memory is the <strong>MCP server</strong> — no code required. Connect Claude Code, Cursor, Pi, Codex, <a href="#antigravity">Antigravity</a>, Claude Desktop, Claude Web, <a href="#chatgpt">ChatGPT</a>, or any MCP client over Streamable HTTP. Prefer OAuth 2.1 wherever your client supports it; never paste API keys or secrets into chat or committed project files. Full harness-by-harness instructions also live at <a href="https://premiselabs.co/setup.md">premiselabs.co/setup.md</a>.</p>
+    <p>The fastest way to give an agent Tortoise memory is the <strong>MCP server</strong> — no code required. Connect Claude Code, Grok Build (Cursor), Pi, Codex, <a href="#antigravity">Antigravity</a>, Claude Desktop, Claude Web, <a href="#chatgpt">ChatGPT</a>, <a href="#grokbot">Grok Bot</a>, or any MCP client over Streamable HTTP. Prefer OAuth 2.1 wherever your client supports it; never paste API keys or secrets into chat or committed project files. Full harness-by-harness instructions also live at <a href="https://premiselabs.co/setup.md">premiselabs.co/setup.md</a>.</p>
 
     <div class="card">
       <h3>Setup — hosted (no install)</h3>
@@ -263,8 +263,11 @@
   }
 }</code></pre>
 
-      <h4>Cursor — <code>.cursor/mcp.json</code></h4>
-      <p>Cursor discovers OAuth 2.1 automatically when you omit <code>headers</code>, or expands <code>${env:TORTOISE_API_KEY}</code> when using a static API key. Cursor infers HTTP transport from <code>url</code>, so omit <code>type</code>:</p>
+      <h4>Grok Build (Cursor) — <code>.cursor/mcp.json</code> or Grok Build plugin</h4>
+      <p>For the Grok Build CLI (<code>grok</code>), install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and the three Tortoise skills):</p>
+      <pre><code>grok plugin marketplace add daniel-ospina/tortoise
+grok plugin install tortoise</code></pre>
+      <p>For Grok Build (Cursor) desktop (which the CLI also reads via compat), omit <code>headers</code> for automatic OAuth 2.1 discovery, or expand <code>${env:TORTOISE_API_KEY}</code> when using a static API key. Omit <code>type</code> because HTTP transport is inferred from <code>url</code>:</p>
       <pre><code>{
   "mcpServers": {
     "tortoise": {
@@ -340,6 +343,15 @@ codex mcp add tortoise --url https://api.premiselabs.co/mcp/ --bearer-token-env-
       <p><strong>What ChatGPT will not do.</strong> ChatGPT blocks deletions via its safety check. Creating claims, searching, and checking confidence all work, and scheduled tasks can call the connector while you are away. Where a deletion is needed, connect a keyed harness (Claude Code, Cursor, Pi, or Codex) to the same Organization and delete it there. To remove a graph you created, open <a href="https://app.premiselabs.co">the Tortoise dashboard</a> and delete it from its row; the Organization's default graph cannot be deleted.</p>
       <p><strong>Which packs it understands.</strong> A graph recognises the kinds of the packs it holds. The default graph holds the five starter packs (<code>dev</code>, <code>marketing</code>, <code>product-strategy</code>, <code>pm</code>, <code>agent-ops</code>). To change them, open <code>app.premiselabs.co</code> → <strong>Settings</strong> → <strong>Configured packs</strong> and pick the graph — the dashboard's create form does not choose packs, so configuring them is a separate step (and turning a pack off stops new classifications only into packs this graph holds no memories from yet — kinds already here stay searchable and writable). A graph with no pack records <em>and</em> no pack set of its own recognises the entire catalog until its set is read, which seeds the five starters into it.</p>
       <p>If ChatGPT asks for a key (<code>tt_…</code> or <code>tk_…</code>) or an <code>Authorization</code> header, you have left the OAuth path — refuse it. Keyed recipes for other harnesses do not apply to ChatGPT.</p>
+
+      <h4 id="grokbot">Grok Bot</h4>
+      <p>Grok Bot connects key-less over <strong>OAuth 2.1 + PKCE + CIMD</strong> from xAI's cloud — no API key to store and no local hook setup. Connectors apply account-wide across your Grok Bots.</p>
+      <ol>
+        <li>Open <code>grok.com/connectors</code> → <strong>New Connector</strong> → <strong>Custom</strong>.</li>
+        <li>Enter Name <code>Tortoise</code>, Server URL <code>https://api.premiselabs.co/mcp</code>, and Authentication <strong>OAuth</strong>.</li>
+        <li>Sign in to Tortoise, pick the Organization you are onboarding, and click <strong>Authorize</strong>.</li>
+        <li>Give Grok Bot the Tortoise workflows by pasting the served skill links from the dashboard connect step (<code>how-to-use-tortoise</code>, <code>tortoise-decide</code>, <code>tortoise-file-finding</code>). Grok Bot supports interactive MCP Apps (<code>ui://</code>), so Tortoise decision and goal cards render alongside the <code>tortoise_*</code> tools once authorized.</li>
+      </ol>
       <p class="callout">The hosted MCP server runs on Premise Labs infrastructure — no local Python or package install required.</p>
       <p>After editing a config file, restart that client (Claude Code, Cursor, Pi, and Codex). Claude Desktop, Claude Web, and ChatGPT connectors are live immediately.</p>
     </div>

@@ -10648,6 +10648,33 @@ function claimIntentInFlight() {
                                   onCopied={() => wizardBeacon(leaf, 'prompt')} />
                               </WizardBlock>
                             </>
+                          ) : leaf === 'grokbot' ? (
+                            <>
+                              <WizardBlock step={nextBlockStep()} title="Add Tortoise to Grok Bot">
+                                <p className="wizard-caption">
+                                  Open <code>grok.com/connectors</code> → <strong>New Connector</strong> → <strong>Custom</strong>, then fill in:
+                                </p>
+                                <ul className="wizard-fields">
+                                  <li>Name: <strong>Tortoise</strong></li>
+                                  <li>Server URL: <code>{CANONICAL_MCP_URL}</code>
+                                    <button type="button" className="ghost small" style={{ marginLeft: '0.5rem' }}
+                                      onClick={(e) => copyInline(e, CANONICAL_MCP_URL, 'Copy URL')}>Copy URL</button>
+                                  </li>
+                                  <li>Authentication: <strong>OAuth</strong> (OAuth 2.1 with PKCE/CIMD — no API key needed)</li>
+                                </ul>
+                                <p className="wizard-caption">
+                                  Sign in to Tortoise, pick the Organization you are onboarding, and click <strong>Authorize</strong>. Connectors apply account-wide across your Grok Bots.
+                                </p>
+                                <p className="wizard-note">
+                                  Grok Bot supports interactive MCP Apps (<code>ui://</code>), so Tortoise decision and goal cards render alongside the <code>tortoise_*</code> tools once authorized.
+                                </p>
+                              </WizardBlock>
+                              <WizardBlock step={nextBlockStep()} title="Give Grok Bot the Tortoise workflows">
+                                <p className="wizard-caption">{WIZARD_CAPTIONS.workflows}</p>
+                                <WizardPromptCard text={wizardPromptText('grokbot', 1, '', 'included', currentOrgId)} label={WIZARD_CAPTIONS.workflowsLabel} region={displayName}
+                                  onCopied={() => wizardBeacon(leaf, 'prompt')} />
+                              </WizardBlock>
+                            </>
                           ) : wizardKeyless ? (
                             /* #2865: a key-less OAuth leaf renders NO "1 Get
                                your API key" block — its recipe needs no

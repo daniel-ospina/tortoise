@@ -65,7 +65,7 @@ import {
 // The harnesses with a live dashboard surface, DERIVED from `HARNESS_SELF_INSTALL`
 // plus `codexDesktop` (#16778 unified 2-step OAuth prompt) and the three cloud
 // connector leaves (`claude-desktop`, `claude-web`, `chatgpt`).
-const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt']
+const HARNESSES = [...HARNESS_SELF_INSTALL, 'codexDesktop', 'claude-desktop', 'claude-web', 'chatgpt', 'grokbot']
 // Both are live: main.jsx:2906 `useState('included')`, passed to every prompt.
 const MODES = ['included', 'separate']
 const KEY = 'tk_snapshot' // deterministic: the renders must not depend on a real key
@@ -134,7 +134,7 @@ const snapshot = {
     separate: wizardPromptText('antigravity', 2, KEY, 'separate', ORG),
   },
   oauthOrganizationCheck: Object.fromEntries(
-    [...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt'].map((leaf) => [
+    [...HARNESS_OAUTH_FIRST, 'claude-desktop', 'claude-web', 'chatgpt', 'grokbot'].map((leaf) => [
       leaf,
       wizardPromptText(leaf, 2, KEY, 'included', ORG),
     ]),

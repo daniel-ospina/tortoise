@@ -1,6 +1,6 @@
 # Tortoise
 
-Persistent, epistemically-weighted memory for Claude Code and Codex. Tortoise
+Persistent, epistemically-weighted memory for Claude Code, Codex, and Grok Build. Tortoise
 stores what you decide, the evidence behind it, and how confident the graph is
 in each claim — so a later session starts from what your team already
 established instead of from a blank page.
@@ -51,6 +51,22 @@ In Codex CLI or Codex Desktop, add the `premise-labs` marketplace from
 the keyless OAuth MCP server (`.mcp.json`) and the three core skills
 (`skills/`). The first time you use a Tortoise tool, sign in with your Tortoise
 account and choose an Organization.
+
+## Install in Grok Build
+
+Add the marketplace once and install the plugin from a shell:
+
+```bash
+grok plugin marketplace add daniel-ospina/tortoise
+grok plugin install tortoise
+```
+
+Or open `/plugin` inside Grok Build to add `daniel-ospina/tortoise` and install
+`tortoise`. The root `plugin.json` manifest bundles the keyless OAuth MCP
+server (`.mcp.json`) and the three core skills (`skills/`), and deliberately
+sets `"hooks": {}` so the Claude Code hooks in `hooks/hooks.json`
+(`--harness claude`) do not run inside Grok Build. The first time you use a
+Tortoise tool, sign in with your Tortoise account and choose an Organization.
 
 ## Capture is OFF until you opt in
 

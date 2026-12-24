@@ -59,11 +59,11 @@ test('#4365: the shipped set is exactly three capabilities, and the claim is der
     'the shipped set must never include onboarding — it is not a skill')
 })
 
-test('DE2E-5: the 9-harness vocabulary — self-install (6) + teach-human (3, incl. OAuth chatgpt) cover HARNESS_ORDER exactly', () => {
+test('DE2E-5: the 10-harness vocabulary — self-install (6) + teach-human (4, incl. OAuth chatgpt & grokbot) cover HARNESS_ORDER exactly', () => {
   // #15607: Antigravity joins the self-install class — a local agent with a
   // shell and a filesystem whose install is a config write (mcpServers.tortoise)
   // plus a hook pair in its own hooks.json.
-  assert.equal(HARNESS_ORDER.length, 9)
+  assert.equal(HARNESS_ORDER.length, 10)
   assert.deepEqual([...HARNESS_ORDER].sort(), [...Object.keys(HARNESS_NAMES)].sort())
   const split = [...HARNESS_SELF_INSTALL, ...HARNESS_TEACH_HUMAN].sort()
   assert.deepEqual(split, [...HARNESS_ORDER].sort(), 'self-install ∪ teach-human == all 9')
@@ -78,8 +78,11 @@ test('DE2E-5: the 9-harness vocabulary — self-install (6) + teach-human (3, in
   // the HUMAN completes the connector steps) AND is an OAuth-only harness.
   // #2865: the two Claude connector leaves join it — their recipe is key-less
   // OAuth now, so HARNESS_OAUTH is the vocabulary the live connect step reads.
-  assert.deepEqual(HARNESS_TEACH_HUMAN.sort(), ['claude-desktop', 'claude-web', 'chatgpt'].sort())
-  assert.deepEqual(HARNESS_OAUTH, ['claude-desktop', 'claude-web', 'chatgpt'])
+  assert.deepEqual(HARNESS_TEACH_HUMAN.sort(), ['claude-desktop', 'claude-web', 'chatgpt', 'grokbot'].sort())
+  assert.deepEqual(HARNESS_OAUTH, ['claude-desktop', 'claude-web', 'chatgpt', 'grokbot'])
+  assert.equal(HARNESS_NAMES.cursor, 'Grok Build (Cursor)')
+  assert.equal(HARNESS_NAMES.grokbot, 'Grok Bot')
+  assert.equal(HARNESS_ANALYTICS_ALIASES.grokbot, null)
   assert.equal(HARNESS_OAUTH.filter((h) => HARNESS_SELF_INSTALL.includes(h)).length, 0,
     'OAuth harnesses are never self-install (no key-mint surface)')
   assert.equal(HARNESS_OAUTH.filter((h) => !HARNESS_TEACH_HUMAN.includes(h)).length, 0,
@@ -90,7 +93,7 @@ test('#16016: OAuth-FIRST local harnesses stay distinct from HARNESS_OAUTH and l
   // Owner decisions 2026-12-13 & 2026-12-18 (#16016 / #16778 / #16779 / #16780):
   // Antigravity, Codex CLI, Codex Desktop, Claude Code, Cursor, and Hermes connect
   // their hosted MCP over OAuth 2.1; local capture hooks stay an opt-in that needs a key.
-  assert.deepEqual(HARNESS_OAUTH, ['claude-desktop', 'claude-web', 'chatgpt'],
+  assert.deepEqual(HARNESS_OAUTH, ['claude-desktop', 'claude-web', 'chatgpt', 'grokbot'],
     'the unconditional cloud-connector list stays separate from OAuth-FIRST local leaves')
   assert.deepEqual([...HARNESS_OAUTH_FIRST].sort(),
     ['antigravity', 'claude', 'codex', 'codexDesktop', 'cursor', 'hermes'],
@@ -247,18 +250,18 @@ test('#3430/#16778: retired paste-able config blocks stay deleted (none renders 
 // #2912: the wizard's two-level chooser is a UI grouping over the SAME leaf
 // vocabulary — this pins that invariant (a family/surface id that is not a real
 // leaf would render a chooser entry with no payload behind it).
-test('#2912: HARNESS_FAMILIES groups the leaf vocabulary (Claude 3 + Codex 2 + Cursor/Pi/ChatGPT)', () => {
-  // #9660 owner ruling: 'chatgpt' joined as a single-choice family.
+test('#2912: HARNESS_FAMILIES groups the leaf vocabulary (Claude 3 + Codex 2 + Grok Build/Pi/Hermes/Antigravity/ChatGPT/Grok Bot)', () => {
+  // #9660 owner ruling: 'chatgpt' joined as a single-choice family; 'grokbot' joins the same way.
   assert.deepEqual(HARNESS_FAMILY_IDS,
-    ['claude', 'codex', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt'])
+    ['claude', 'codex', 'cursor', 'pi', 'hermes', 'antigravity', 'chatgpt', 'grokbot'])
   const surfaceIds = HARNESS_FAMILIES.flatMap((f) => f.surfaces.map((s) => s.id))
   const claude = HARNESS_FAMILIES.find((f) => f.id === 'claude')
   const codex = HARNESS_FAMILIES.find((f) => f.id === 'codex')
   assert.deepEqual(claude.surfaces.map((s) => s.id), ['claude', 'claude-desktop', 'claude-web'])
   assert.deepEqual(codex.surfaces.map((s) => s.id), ['codex', 'codexDesktop'])
-  // Cursor/Pi/Hermes/Antigravity/ChatGPT are single-choice: family id == leaf
-  // id, no surface row (#15545 stage 3 added Hermes, #15607 Antigravity).
-  for (const id of ['cursor', 'pi', 'hermes', 'antigravity', 'chatgpt']) {
+  // Single-choice families: family id == leaf id, no surface row
+  // (#15545 stage 3 added Hermes, #15607 Antigravity).
+  for (const id of ['cursor', 'pi', 'hermes', 'antigravity', 'chatgpt', 'grokbot']) {
     assert.deepEqual(HARNESS_FAMILIES.find((f) => f.id === id).surfaces, [])
   }
   // Every chooser id resolves to a real leaf — 'codexDesktop' is the ONE
@@ -283,6 +286,7 @@ test('#2912: family resolution + preferred surface + display names', () => {
   assert.equal(harnessFamilyOf('codexDesktop').id, 'codex')
   assert.equal(harnessFamilyOf('cursor').id, 'cursor')
   assert.equal(harnessFamilyOf('chatgpt').id, 'chatgpt')  // #9660 owner ruling
+  assert.equal(harnessFamilyOf('grokbot').id, 'grokbot')
   const claude = HARNESS_FAMILIES.find((f) => f.id === 'claude')
   const cursor = HARNESS_FAMILIES.find((f) => f.id === 'cursor')
   // re-clicking the active family keeps the user's surface (non-destructive)
@@ -292,6 +296,8 @@ test('#2912: family resolution + preferred surface + display names', () => {
   assert.equal(preferredSurface(cursor, 'pi'), 'cursor')
   assert.equal(harnessDisplayName('codexDesktop'), 'Codex Desktop')
   assert.equal(harnessDisplayName('claude-desktop'), 'Claude Desktop')
+  assert.equal(harnessDisplayName('cursor'), 'Grok Build (Cursor)')
+  assert.equal(harnessDisplayName('grokbot'), 'Grok Bot')
 })
 
 test('#15970: nextWizardFamilyOpen preserves multi-surface row and clears stale active when unticking single-surface family', () => {
@@ -333,8 +339,10 @@ test('#2936: analyticsHarnessOf maps the UI-only leaf, and refuses the unattribu
   // two are pinned separately (harnesses.test.js + the cross-surface contract).
   assert.equal(HARNESS_ANALYTICS_ALIASES.chatgpt, null)
   assert.equal(analyticsHarnessOf('chatgpt'), null)
+  assert.equal(HARNESS_ANALYTICS_ALIASES.grokbot, null)
+  assert.equal(analyticsHarnessOf('grokbot'), null)
   // The identity-valued leaves (the server's own vocabulary) are unchanged.
-  for (const h of HARNESS_ORDER.filter((h) => h !== 'chatgpt')) {
+  for (const h of HARNESS_ORDER.filter((h) => h !== 'chatgpt' && h !== 'grokbot')) {
     assert.equal(analyticsHarnessOf(h), h, `${h} is its own analytics value`)
   }
   // Defensive: no leaf, no value.
@@ -351,17 +359,16 @@ test('#2936: analyticsHarnessOf maps the UI-only leaf, and refuses the unattribu
   ])
   assert.deepEqual([...chooserLeaves].sort(),
     ['antigravity', 'chatgpt', 'claude', 'claude-desktop', 'claude-web',
-      'codex', 'codexDesktop', 'cursor', 'hermes', 'pi'],
+      'codex', 'codexDesktop', 'cursor', 'grokbot', 'hermes', 'pi'],
     'the chooser leaf population moved — re-check the analytics mapping for the new leaf')
   for (const leaf of chooserLeaves) {
-    if (leaf === 'chatgpt') continue  // #1701: deliberately inert (see above)
+    if (leaf === 'chatgpt' || leaf === 'grokbot') continue  // #1701: deliberately inert (see above)
     assert.ok(analyticsHarnessOf(leaf) != null,
       `${leaf} is reachable from the chooser but has no analytics value — the beacon would emit nothing`)
   }
-  // Exactly ONE chooser leaf may be non-attributable, and it is named here so a
-  // second one cannot appear unnoticed (#9660: the exception moved from "unreachable
-  // leaf" to "reachable but inert").
-  assert.deepEqual([...chooserLeaves].filter((l) => analyticsHarnessOf(l) == null), ['chatgpt'])
+  // Only cloud-connector leaves that never file sessions may be non-attributable,
+  // and they are named here so another one cannot appear unnoticed.
+  assert.deepEqual([...chooserLeaves].filter((l) => analyticsHarnessOf(l) == null), ['chatgpt', 'grokbot'])
 })
 
 test('#2328/#2329/#16778: Codex Desktop is OAuth-first with ~/.agents/skills and no keyed TOML wall', () => {
@@ -425,7 +432,7 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
   const rendered = [...HARNESS_ORDER]
   assert.deepEqual(rendered.slice().sort(),
     ['antigravity', 'chatgpt', 'claude', 'claude-desktop', 'claude-web',
-      'codex', 'cursor', 'hermes', 'pi'],
+      'codex', 'cursor', 'grokbot', 'hermes', 'pi'],
     'the verify contract covers every harness with a rendered surface')
   // #5439 / #15764: EVERY harness now uses the advertised verify/file prompt
   // (`tortoise_graph_overview(section="health")` + `tortoise_create_entity(type="point", ...)`).
@@ -443,7 +450,7 @@ test('DE2E-5: EVERY harness verifies through an ADVERTISED tool — the clause i
       `${h}: the verify call is the ADVERTISED tool (tools/list), not the retired alias`)
     assert.ok(!step2.includes('tortoise_health'),
       `${h}: never the retired tortoise_health — it is absent from tools/list (#3883 / #5439)`)
-    if (h === 'chatgpt') {
+    if (h === 'chatgpt' || h === 'grokbot') {
       assert.ok(wizardPromptText(h, 1, KEY, 'included').endsWith(step2),
         `${h}: the first-job prompt must end with that same verify/file body`)
     }
@@ -555,8 +562,8 @@ test('the RENDERED wizard prompts never inline a Bearer header or a project conf
   // self-install leaves (an earlier revision left the connector leaves uncovered
   // while the title named the whole population).
   const withPrompts = HARNESS_ORDER.filter((h) => h !== 'chatgpt')
-  // #15607: eight now — Antigravity joined the population.
-  assert.equal(withPrompts.length, 8, 'eight harnesses render a wizard prompt')
+  // #15607 added Antigravity; Grok Bot joined as the 9th prompt-bearing harness.
+  assert.equal(withPrompts.length, 9, 'nine harnesses render a wizard prompt')
   for (const h of withPrompts) {
     for (const step of [1, 2]) {
       const text = wizardPromptText(h, step, KEY, 'included') || ''

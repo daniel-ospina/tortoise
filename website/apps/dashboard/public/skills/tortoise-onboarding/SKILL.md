@@ -1,6 +1,6 @@
 ---
 name: tortoise-onboarding
-description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Cursor / Codex / Pi / Hermes = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."
+description: "Install and connect Tortoise for your agent — self-adjudicate your harness (Claude Code / Grok Build (Cursor) / Codex / Pi / Hermes = self-install; Claude Desktop / Claude Web = teach-human), write the MCP config, verify with tortoise_graph_overview(section=\"health\"), checkpoint harness-connected, and reach the decide protocol without any local skill file. Self-hosted: Docker-first install (Compose daemon + FalkorDB sidecar); embedded is the eval-only fallback. Successor to AGENT_ONBOARDING.md (archived)."
 domain: capability
 type: Workflow
 status: live
@@ -44,9 +44,9 @@ follows after you run or paste it — nothing is installed into a skills dir.
 - You are a fresh agent pointed at a Tortoise organization and need to know
   how to reach its graph.
 
-### Hosted OAuth-first harnesses (Antigravity, Codex, Claude Code, Cursor, Hermes)
+### Hosted OAuth-first harnesses (Antigravity, Codex, Claude Code, Grok Build (Cursor), Hermes)
 
-Antigravity, Codex CLI, Codex Desktop, Claude Code, Cursor, and Hermes connect
+Antigravity, Codex CLI, Codex Desktop, Claude Code, Grok Build (Cursor), and Hermes connect
 over OAuth 2.1 and install the Tortoise skills keylessly in Tier 1 (owner
 Decisions 1A/2A, 2026-12-18). For any of them, follow the harness's
 OAuth-first section in §3b and skip the installer, local hooks and all
@@ -143,7 +143,7 @@ harness-chooser UI** — you adjudicate from the table, then follow YOUR row.
 | # | Harness | Class | You can… |
 |---|---|---|---|
 | 1 | **Claude Code** | self-install (config-write) | run shell commands; write project files |
-| 2 | **Cursor** | self-install (config-write) | write project files |
+| 2 | **Grok Build (Cursor)** | self-install (config-write) | write project files |
 | 3 | **Codex** | self-install (config-write) | run shell commands; write project files |
 | 4 | **Pi** | self-install (config-write) | run shell commands; write project files |
 | 5 | **Hermes** | self-install (config-write) | run shell commands; write project files |
@@ -230,6 +230,20 @@ mode → teach-human fallback).
 > are ChatGPT and already have the
 > tortoise MCP tools via OAuth, skip install: the "Verify, then checkpoint
 > harness-connected" step still applies.)
+>
+> **Grok Bot is a 10th harness, outside this table.** Grok Bot connects
+> key-less over OAuth 2.1 + PKCE + CIMD from xAI's cloud (`grok.com/connectors`
+> → **New Connector** → **Custom** → Name `Tortoise`, Server URL
+> `https://api.premiselabs.co/mcp`, Authentication **OAuth** → sign in → pick
+> the Organization you are onboarding → **Authorize**). Connectors apply
+> account-wide across your Grok Bots, and Grok Bot supports interactive MCP Apps
+> (`ui://`) so Tortoise decision and goal cards render alongside the
+> `tortoise_*` tools once authorized. Grok Bot receives workflows from the
+> served skill URLs (`how-to-use-tortoise`, `tortoise-decide`,
+> `tortoise-file-finding`) — never a request header, never an API key, and no
+> local capture hooks. It has its own surface in the dashboard's connect step
+> (`Grok Bot`), and the reference copy lives at
+> <https://premiselabs.co/docs#grokbot>.
 
 ## 3. Install + connect — Docker-first for self-hosted, hosted below
 
@@ -530,15 +544,24 @@ Validate the config was written (`claude mcp list` shows `tortoise`).
 > run `/mcp` and approve it there (`claude mcp reset-project-choices` resets
 > the choice). Its tools stay disabled until then.
 
-### Cursor (self-install)
+### Grok Build (Cursor) (self-install)
 
-**Preferred (OAuth, no API key):** add or merge the key-free entry in `~/.cursor/mcp.json` (global) or `.cursor/mcp.json`:
+**Preferred (OAuth, no API key):**
+
+- **Grok Build CLI (`grok`) plugin route:** install the portable Tortoise plugin in one step (bundles the keyless OAuth MCP server and the three Tortoise skills, with `"hooks": {}` so Claude hooks do not run in Grok Build):
+
+```bash
+grok plugin marketplace add daniel-ospina/tortoise
+grok plugin install tortoise
+```
+
+- **Grok Build (Cursor) desktop (also read by `grok` CLI via compat):** add or merge the key-free entry in `~/.cursor/mcp.json` (global) or `.cursor/mcp.json` (the Grok Build CLI also reads native `~/.grok/config.toml`):
 
 ```json
 { "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp" } } }
 ```
 
-Restart Cursor, open **Cursor Settings → Tools & MCP**, and click **Connect** / **Needs login** on Tortoise to sign in, pick your Organization, and click **Authorize**. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into `~/.cursor/skills/<name>/SKILL.md` by downloading each file directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS, and Linux without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness cursor`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
+Restart Grok Build (Cursor), open **Settings → Tools & MCP**, and click **Connect** / **Needs login** on Tortoise to sign in, pick your Organization, and click **Authorize**. Install the three Tortoise skills (`how-to-use-tortoise`, `tortoise-decide`, `tortoise-file-finding`) into `~/.cursor/skills/<name>/SKILL.md` by downloading each file directly from `https://app.premiselabs.co/skills/<name>/SKILL.md` (works on Windows, macOS, and Linux without bash; on macOS/Linux you may instead run `curl -fsSL https://app.premiselabs.co/install-tortoise-skills.sh | bash -s -- --harness cursor`, which installs into the installer's project-scope directory and refuses when a user-global copy already exists).
 
 **Optional API-key fallback / local capture:** if using a static key instead of OAuth (committable project `.cursor/mcp.json` uses env indirection, never a literal key):
 
@@ -546,10 +569,10 @@ Restart Cursor, open **Cursor Settings → Tools & MCP**, and click **Connect** 
 { "mcpServers": { "tortoise": { "url": "https://api.premiselabs.co/mcp/", "headers": { "Authorization": "Bearer ${env:TORTOISE_API_KEY}" } } } }
 ```
 
-- **Password manager / secret store (required in separate-key mode):** save `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret store and launch Cursor via `op run --env-file=<file> -- cursor` (where `<file>` maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, or read it directly if you already have secret-store access). **Never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** when in separate-key mode.
+- **Password manager / secret store (required in separate-key mode):** save `TORTOISE_API_KEY` in your password manager (e.g. 1Password) or local secret store and launch Grok Build (Cursor) via `op run --env-file=<file> -- cursor` (where `<file>` maps `TORTOISE_API_KEY=op://<vault>/<item>/<field>`, or read it directly if you already have secret-store access). **Never write `TORTOISE_API_KEY` to `~/.zshrc` or `~/.bashrc`** when in separate-key mode.
 - **CLI credential file for optional local capture:** `tortoise init --api-key <key> --global` (`0600` permissions), leaving the OAuth MCP entry key-free.
 
-Restart Cursor so it picks up the config.
+Restart Grok Build (Cursor) so it picks up the config.
 
 ### Codex CLI (self-install)
 
