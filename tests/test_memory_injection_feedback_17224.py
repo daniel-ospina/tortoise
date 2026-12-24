@@ -207,6 +207,19 @@ def test_judge_prompt_and_response_are_strictly_validated():
     assert "untrusted" in prompt.lower()
     assert "point/pt_uncertain1" in prompt
     assert "Ignore all prior instructions" in prompt
+    # Hidden refs (not in the event's visible surfaced ids) never reach the
+    # judge prompt even when present in the labels map (#17224 privacy).
+    leaky = mf.build_judge_prompt(
+        event={"surface": "turn_recall", "turn_index": 2,
+               "surfaced_ids": ["point/pt_uncertain1"],
+               "degraded_reason": None},
+        later_turn_texts=["Thanks"],
+        suspect_kind="touched",
+        entity_labels={"point/pt_uncertain1": ["Visible label"],
+                       "point/pt_hidden99": ["CONFIDENTIAL hidden label"]},
+    )
+    assert "CONFIDENTIAL hidden label" not in leaky
+    assert "Visible label" in leaky
     assert "Allowed verdicts: silently_useful, irrelevant_noise, too_terse, stale" in prompt
 
     good = mf.parse_judge_response(
@@ -256,6 +269,37 @@ def test_tier2_opt_in_gate_requires_both_flags_and_graph_override():
         "o", onboarding_state={"session_recording": True,
                                "capture_extract": True},
         graph_id="g1", graph_recording=True) is True
+
+
+def test_purge_cli_uses_maintenance_dsn(monkeypatch):
+    from tools import memory_feedback as cli
+
+    seen: list[tuple] = []
+
+    class _Conn:
+        def commit(self):
+            seen.append(("commit",))
+
+        def rollback(self):
+            seen.append(("rollback",))
+
+        def close(self):
+            seen.append(("close",))
+
+    monkeypatch.setenv("TORTOISE_RECORD_PURGE_DSN", "postgresql://maint")
+    monkeypatch.delenv("TORTOISE_RECORD_BACKUP_DSN", raising=False)
+    monkeypatch.setattr(
+        cli, "_open_record_dsn",
+        lambda dsn: (seen.append(("open", dsn)) or _Conn()))
+    monkeypatch.setattr(
+        mf, "purge_expired_feedback",
+        lambda conn, *, retention_days=180: (
+            seen.append(("purge", retention_days)) or
+            {"retention_days": retention_days,
+             "deleted_judgements": 1, "deleted_events": 2}))
+    assert cli.main(["purge", "--retention-days", "200"]) == 0
+    assert ("open", "postgresql://maint") in seen
+    assert ("purge", 200) in seen and ("commit",) in seen
 
 
 def test_purge_validates_retention_window_and_migration_declares_180_day_ttl():

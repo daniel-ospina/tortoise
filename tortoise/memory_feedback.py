@@ -1041,7 +1041,7 @@ def compute_metrics(
 
 # ── Tier-2: offline uncertainty-routed structured judge ─────────────────────
 
-def _flag_enabled(value: object, default: bool = True) -> bool:
+def _flag_enabled(value: object, default: bool = False) -> bool:
     if value is None:
         return default
     if isinstance(value, bool):
@@ -1430,15 +1430,19 @@ def run_tier2_judge(
             continue
         turn_texts = _session_turn_texts(
             conn, org_id=org_id, graph_id=graph_id, session_id=sid)
-        all_refs: set[str] = set()
+        # Resolve visibility BEFORE fetching labels, so hidden refs never
+        # enter the labels map (and therefore never the judge prompt).
+        events_view: list[tuple[dict[str, Any], list[str], list[str]]] = []
+        visible_refs: set[str] = set()
         for event in events:
-            all_refs.update(sanitize_surfaced_ids(event["surfaced_ids"]))
-        labels = _fetch_entity_labels(
-            conn, org_id=org_id, graph_id=graph_id, refs=all_refs)
-        for event in events:
-            report["events_scanned"] += 1
             raw_surfaced = sanitize_surfaced_ids(event["surfaced_ids"])
             visible_surfaced = _visible_surfaced_ids(raw_surfaced, visible)
+            events_view.append((event, raw_surfaced, visible_surfaced))
+            visible_refs.update(visible_surfaced)
+        labels = _fetch_entity_labels(
+            conn, org_id=org_id, graph_id=graph_id, refs=visible_refs)
+        for event, raw_surfaced, visible_surfaced in events_view:
+            report["events_scanned"] += 1
             if raw_surfaced and not visible_surfaced:
                 report["visibility_suppressed"] += 1
                 continue
