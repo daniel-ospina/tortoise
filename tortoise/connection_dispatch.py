@@ -1663,6 +1663,14 @@ _COOCCUR_LEADING_NEGATORS: frozenset[str] = frozenset({
     "no", "not", "without", "never", "neither", "nor", "zero",
 })
 
+#: Co-mention/meta-document words: a sentence whose only link is that both
+#: ends were mentioned asserts no containment ("Harbor and Quickstart were
+#: both mentioned").
+_COOCCUR_MENTION_WORDS: frozenset[str] = frozenset({
+    "mention", "mentions", "mentioned", "discuss", "discusses", "discussed",
+    "refer", "refers", "referred", "co-mention", "comention",
+})
+
 _PART_ONLY_DENY_HEADS: frozenset[str] = frozenset({
     "available", "supported", "offered", "bundled", "provided", "shipped",
     "included", "contained",
@@ -1845,8 +1853,10 @@ def _item_blocks_cooccurrence_containment(
     """
     part_tokens = _content_set(part_name)
     container_tokens = _content_set(container_name)
+    # Non-ASCII or 1-char names have no token view, so no positive containment
+    # can be confirmed for them: fail closed to the grounded choice.
     if not part_tokens or not container_tokens:
-        return False
+        return True
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
     prev_sent_had_container = False
     for chunk, delimiter in _split_sentences(item_text):
@@ -1869,6 +1879,9 @@ def _item_blocks_cooccurrence_containment(
                 return True
             # Leading negation can sit in a fronted adjunct clause split off by
             # `_split_clauses` (e.g. "Without SSO, Basic runs locally.").
+            if not sent_confirmed and any(
+                    t in _COOCCUR_MENTION_WORDS for t in sent_tokens):
+                return True
             if not sent_confirmed:
                 s_part_at = _anchors_at(sent_tokens, part_tokens)
                 s_cont_at = _anchors_at(sent_tokens, container_tokens)

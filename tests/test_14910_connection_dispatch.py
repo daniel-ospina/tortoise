@@ -2867,6 +2867,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic ships without SSO.",
         "Basic lacks SSO.",
         "Basic does not support SSO.",
+        "Basic and SSO were both mentioned.",
     ])
     def test_negative_formulations_without_containment_verb_block_auto_bind(
         self, text: str,
@@ -2919,6 +2920,25 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }
         out = dispatch_connections(batch)
         assert _edges(out) == {("Basic", "SSO")}, out["decisions"]
+
+    @pytest.mark.parametrize("text,part,container", [
+        ("Y does not include X.", "X", "Y"),
+        ("제품은 팀을 포함하지 않습니다.", "팀", "제품"),
+    ])
+    def test_untokenizable_names_never_auto_bind_cooccurrence(
+        self, text: str, part: str, container: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": container, "kind": "product-strategy:product"},
+                {"name": part, "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text,
+                         "about_entities": [container, part]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), out["decisions"]
 
     @pytest.mark.parametrize("text", [
         "Basic includes SSO. Enterprise is a product. It ships without SSO.",
