@@ -306,12 +306,15 @@ class _GuardedExtraction:
             return result
         except Exception:
             if self._scratch:
-                # The fold observer runs only after all edges have been wired.
-                # A scratch append alone isn't a commit. Check the node itself.
-                after = self.point_state(pid)
-                if after and after.get("content") == content and before is not None and after != before:
-                    self._applied[pid] = before_folds + 1
+                if self._applied.get(pid, 0) > before_folds:
                     committed = True
+                else:
+                    # Fallback for custom projections that do not call
+                    # FalkorProjection._upsert: check whether the node changed.
+                    after = self.point_state(pid)
+                    if after and after.get("content") == content and before is not None and after != before:
+                        self._applied[pid] = before_folds + 1
+                        committed = True
             else:
                 committed = appended_this_call
             raise
@@ -389,6 +392,9 @@ class _GuardedExtraction:
 
     def declined_point(self, index: int) -> bool:
         return index in self._declined_indices
+
+    def committed_point(self, index: int) -> bool:
+        return index in self._committed_indices
 
     def report(self, pid: str) -> bool:
         from . import ep_visibility as ep

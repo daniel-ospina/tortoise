@@ -3681,6 +3681,46 @@ def test_r8_unhooked_m2_preserves_persisted_point_on_link_source_failure(hook_st
     assert rows and [p["id"] for p in extracted] == [rows[0][0]]
 
 
+@pytest.mark.parametrize("hooked", [False, True])
+def test_r9_m2_pre_upsert_overwrite_failure_preserves_both_nodes(hook_store, monkeypatch, hooked):
+    from tortoise.api import provenance
+
+    sdk, events = hook_store
+    if not hooked:
+        ep.set_ep_write_hook(None)
+    proj = sdk._get_proj()
+    orig_apply = proj.apply
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            pid = api.add_point("Friday", provenance(source_id, [0, 6], "Friday"))
+
+            def fail_before_upsert(ev, **kw):
+                if ev.get("type") == "PointAdded":
+                    raise RuntimeError("before upsert")
+                return orig_apply(ev, **kw)
+
+            monkeypatch.setattr(proj, "apply", fail_before_upsert)
+            api.add_point("Monday", provenance(source_id, [0, 6], "Monday"), id=pid)
+
+    extracted, meta = _run_m2(sdk, monkeypatch, Extractor())
+    assert "before upsert" in str(meta["errors"])
+    graph_rows = dict(proj.g.query("MATCH (p:Point) RETURN p.content, p.id").result_set)
+    assert set(graph_rows) == {"Monday", "Friday"}
+    assert [(r["id"], r["text"], r["dedup"]) for r in extracted] == [
+        (graph_rows["Monday"], "Monday", "new"),
+        (graph_rows["Friday"], "Friday", "new"),
+    ]
+    if hooked:
+        assert _reports(events) == [
+            (graph_rows["Monday"], "Monday", "other"),
+            (graph_rows["Friday"], "Friday", "point"),
+        ]
+
+
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):
     from tortoise.api import EventAPI, provenance
     from tortoise.mining import ConversationMiner

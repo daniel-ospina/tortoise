@@ -17,6 +17,8 @@ import json
 import logging
 import math
 import threading
+from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from operator import methodcaller
 from typing import Any, NamedTuple
@@ -2631,6 +2633,21 @@ _SOURCE_POSITIONS = (
     "b.sourcePositions=CASE WHEN $position < 0 OR $position IN coalesce(b.sourcePositions, []) "
     "THEN b.sourcePositions ELSE coalesce(b.sourcePositions, []) + [$position] END "
 )
+
+
+# Set by `live_write.write` around `projection.apply` so callers can tell
+# whether `_upsert_point_props` already persisted the Point node before a
+# post-upsert edge/link write raised (#17210).
+_POINT_PROPS_PERSISTED_OBSERVER: ContextVar[Callable[[], None] | None] = ContextVar(
+    "tortoise_projection_point_props_persisted_observer",
+    default=None,
+)
+
+
+def _live_write_note_point_props_persisted() -> None:
+    obs = _POINT_PROPS_PERSISTED_OBSERVER.get()
+    if obs is not None:
+        obs()
 
 
 class _EntityHandlers:
@@ -5393,6 +5410,7 @@ class _EntityHandlers:
                 inferred: object = None) -> None:
         """Upsert a Point: node properties via _upsert_point_props, then edges."""
         self._upsert_point_props(p, inferred=inferred)
+        _live_write_note_point_props_persisted()
         self._upsert_point_edges(p, contains_session=contains_session)
 
     def _point_status(self, pid: str):
