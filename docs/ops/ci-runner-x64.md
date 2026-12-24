@@ -1384,10 +1384,10 @@ consecutive failed passes over ~6 h while 111 jobs sat queued, and `--status` pr
 The slot is now reported instead, and its listener is still counted in `running`/`live` (a
 truncated config does not stop a process that is already up).
 
-**Repair (order matters — a human step).** The empty config cannot be restored in place; stop
-that slot's unit FIRST (its config is gone but its listener is not), THEN move the 0-byte
-`.runner` aside, THEN re-register the slot through the sanctioned installer. ⛔ **The unit cannot
-be derived from a slot number** — the install's own name lives inside the destroyed `.runner` (the
+**Repair (order matters — a human step).** The empty config cannot be restored in place. FIRST
+prove the installer will accept this slot, THEN stop that slot's unit (its config is gone but its
+listener is not), THEN move the 0-byte `.runner` aside, THEN re-register. ⛔ **The unit cannot be
+derived from a slot number** — the install's own name lives inside the destroyed `.runner` (the
 measured box has a registration named plain `cmux` at `/opt/gh-runner-x64-4`) — so read `dir` from
 `config_lost[]` and resolve the unit by its `WorkingDirectory=`:
 
@@ -1400,43 +1400,66 @@ uv run python tools/runner_autoscale.py --repo daniel-ospina/tortoise --status -
   | jq -r '.config_lost[]'
 dir=/opt/gh-runner-x64-5          # ← one of config_lost[]; the lost agentName is not recovered
 SLOT=5                            # ← this dir's instance number
-# 2. Stop THIS slot's unit FIRST (its config is gone, its listener is still up). The unit still
-#    exists and systemd keys it to the directory by WorkingDirectory= (its NAME is the agent's
-#    name, which is not derivable from the slot).
-unit=$(systemctl list-units --all --plain --no-legend --type=service \
-         'actions.runner.daniel-ospina-tortoise.*' | awk '{print $1}' \
-       | while read -r u; do
-           [ "$(systemctl show -p WorkingDirectory --value "$u")" = "$dir" ] && echo "$u"
-         done)
-echo "unit=$unit"                 # ⛔ empty -> STOP: do not move .runner under a live listener
-sudo systemctl stop "$unit"
-# 3. THEN move the 0-byte .runner aside and re-register — GATED on the stop: if `unit` is empty
-#    or still active, run neither. The installer treats any .runner as an OCCUPIED slot, so with
-#    the 0-byte file still there it prints `already configured ... reusing`, restarts the
-#    crash-looping unit and exits 0 — a repair that reports success and changes nothing.
-if [ -z "$unit" ]; then echo "no unit runs in $dir — STOP, nothing done" >&2
-elif [ "$(systemctl show -p ActiveState --value "$unit")" != inactive ]; then
-  echo "$unit is not inactive — STOP, nothing done" >&2
+# 2. ⛔ PROVE THE INSTALLER ACCEPTS THIS SLOT BEFORE STOPPING OR MOVING ANYTHING. `--dry-run`
+#    runs the same headroom guards and exits 2 on a refusal. A box whose ceiling is below $SLOT
+#    cannot be repaired by the installer at all — and stopping + moving first would leave the
+#    slot unregistered AND stop `config_lost[]` reporting it (discover() skips a dir with no
+#    .runner), so the outage would go silent.
+if ! tools/install-ci-runner-x64.sh --count "$SLOT" --dry-run; then
+  echo "installer refuses --count $SLOT — STOP: nothing was stopped or moved" >&2
 else
-  sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
-  # 4. Re-register through the installer with --count at least THIS slot's instance number.
-  tools/install-ci-runner-x64.sh --count "$SLOT"
+  # 3. Stop THIS slot's unit FIRST (its config is gone, its listener is still up). The unit
+  #    still exists and systemd keys it to the directory by WorkingDirectory= (its NAME is the
+  #    agent's name, which is not derivable from the slot).
+  unit=$(systemctl list-units --all --plain --no-legend --type=service \
+           'actions.runner.daniel-ospina-tortoise.*' | awk '{print $1}' \
+         | while read -r u; do
+             [ "$(systemctl show -p WorkingDirectory --value "$u")" = "$dir" ] && echo "$u"
+           done)
+  echo "unit=$unit"               # ⛔ empty -> STOP: do not move .runner under a live listener
+  if [ -z "$unit" ]; then
+    echo "no unit runs in $dir — STOP, nothing done" >&2
+  else
+    sudo systemctl stop "$unit"
+    # ⛔ DISABLE AN OLD-NAMED UNIT (e.g. `cmux`): the installer installs the slot-named unit
+    #    ENABLED, so an old unit left enabled starts a SECOND listener in this directory on the
+    #    next reboot. (When the name already IS the slot's, leave it enabled — the installer does
+    #    not re-enable, and a disabled unit would stay down.)
+    [ "$unit" = "actions.runner.daniel-ospina-tortoise.pi-runner-x64-$SLOT.service" ] \
+      || sudo systemctl disable "$unit"
+    # 4. THEN move the 0-byte .runner aside and re-register — GATED on the stop: with the file
+    #    still there the installer prints `already configured ... reusing` and exits 0, a repair
+    #    that reports success and changes nothing.
+    if [ "$(systemctl show -p ActiveState --value "$unit")" != inactive ]; then
+      echo "$unit is not inactive — STOP, nothing done" >&2
+    else
+      sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
+      tools/install-ci-runner-x64.sh --count "$SLOT"
+    fi
+  fi
 fi
 ```
 
+⛔ **The lost install's OLD REGISTRATION survives in the pool.** The new registration is
+`--replace`d under `pi-runner-x64-<SLOT>`, which only adopts a registration of the SAME name; when
+the old one was named differently (e.g. `cmux`) it stays in
+`repos/daniel-ospina/tortoise/actions/runners` as an `offline` phantom. Delete it by id:
+`gh api -X DELETE repos/daniel-ospina/tortoise/actions/runners/<id>`.
+
 ⛔ **`--count N` IS AN INSTANCE CEILING, NOT A SLOT SELECTOR — AND THE HEADROOM GUARD CAPS IT.**
 The installer loops instances `1..N` (slots already configured are reused), so `--count` must be
-at least this slot's instance number: `--count 2` re-registers only slots 1–2 and exits 0 without
-touching a lost slot 4–8. ⛔ It also CREATES every missing slot below N — the measured box has
-4..8 and none of 1..3, so `--count 5` there registers three NEW runners as well as re-adding slot
-5; check that is what you want. On the 8-vCPU / ~9 GB-available box (the sizing table above) the
-guards allow at most `--count 2` — `--count 3` is refused by the memory leg (3×2+4 = 10 GB) and
-`--count 4` by the CPU leg (4×2+2 = 10 cores on 8). So a lost slot numbered **above the box's
-headroom ceiling** (the measured `cmux` cell carried slots 4–8 on an 8-core box) cannot be
-re-registered by the installer while the box is that size: size the box to carry that instance
-number first, or take the over-ceiling slot out of service by hand. `--uninstall --count N` loops
-`1..N` the same way and is not a per-slot delete. ⛔ Do not lower the `CI_RUNNER_*` sizing seams to
-sneak past the guard — the headroom bound is fail-closed on purpose.
+at least this slot's instance number: `--count 2` reaches only slots 1–2 (creating them if they
+are absent) and exits 0 without touching a lost slot 4–8. ⛔ It also CREATES every missing slot
+below N — where the headroom guard allows the count at all, a box with 4..8 and none of 1..3
+registers three NEW runners as well as re-adding slot 5; check that is what you want. On the
+8-vCPU / ~9 GB-available box (the sizing table above) the guards allow at most `--count 2` —
+`--count 3` is refused by the memory leg (3×2+4 = 10 GB) and `--count 4` by the CPU leg
+(4×2+2 = 10 cores on 8). So a lost slot numbered **above the box's headroom ceiling** (the
+measured `cmux` cell carried slots 4–8 on an 8-core box) cannot be re-registered by the installer
+while the box is that size: size the box to carry that instance number first, or take the
+over-ceiling slot out of service by hand. `--uninstall --count N` loops `1..N` the same way and is
+not a per-slot delete. ⛔ Do not lower the `CI_RUNNER_*` sizing seams to sneak past the guard — the
+headroom bound is fail-closed on purpose.
 
 The four headroom guards are checked in the harness's own order — fork, then disk
 (`COUNT*8 + 20 GB`, the leg a full-disk box hits first), then `COUNT*2 + 2 <= vCPU` and

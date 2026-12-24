@@ -91,7 +91,7 @@ WHAT IT DOES, IN ORDER (every step idempotent; safe to run every few minutes)
                not an unmeasurable box.
   3. READ      the repo's pool (`gh api …/actions/runners`): name, status, busy, labels.
   4. CLASSIFY  each local install — the ORDER of these checks is the safety property
-               CONFIG-LOST its `.runner` is EMPTY (0 bytes). Checked FIRST: it has no agentName,
+               CONFIG-LOST: its `.runner` is EMPTY (0 bytes). Checked FIRST: it has no agentName,
                          so it cannot be matched to a pool row or re-registered under its old
                          name. Reported (`config_lost` + `notes`), never repaired.
                OTHER-REPO  its `.runner` names a DIFFERENT repo. Checked before the pool's own
