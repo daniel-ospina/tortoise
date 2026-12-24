@@ -2338,6 +2338,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         ("Combining AI\u0301 is distinct.", "AI", False),
         ("Superscript ² note.", "2", False),
         ("Punctuation only.", "...", False),
+        ("제품은 SSO를 포함합니다.", "제품", True),
+        ("训练包含报告", "训练", True),
     ])
     def test_unicode_width_nfc_script_anchor_boundaries(
         self, text: str, anchor: str, should_match: bool,
@@ -2431,6 +2433,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
                          if d["family"] == "part_of"]
         assert any("inverse containment already exists" in d["evidence"]
                    for d in existing_decs), existing_decs
+        with_member_of = {
+            **with_existing,
+            "relations": [{"src": "report", "dst": "training",
+                           "predicate": "memberOf"}],
+        }
+        out_member = dispatch_connections(with_member_of, declared=declared)
+        assert _edges(out_member) == set(), out_member["relations"]
 
     def test_declared_choice_requires_bounded_passage_and_holds_on_reserved_label(self) -> None:
         declared = {
@@ -2905,6 +2914,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic is independent of SSO.",
         "Basic shares nothing with SSO.",
         "Basic is disjoint from SSO.",
+        "Basic and SSO are two products.",
+        "Basic supports SSO.",
+        "Basic ships with SSO.",
+        "SSO comes with Basic.",
+        "SSO ships with Basic.",
     ])
     def test_negative_formulations_without_containment_verb_block_auto_bind(
         self, text: str,
@@ -3227,6 +3241,9 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         for text in (
             "Training includes a discussion about the report.",
             "Training has a discussion about the report.",
+            "Training includes a section on the report.",
+            "Training includes a summary of the report.",
+            "Training includes screenshots of the report.",
         ):
             assert _states_containment(
                 {"points": [{"content": text}]}, {"items": [0]}, "report", "training"

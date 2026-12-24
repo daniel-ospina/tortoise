@@ -1627,7 +1627,9 @@ def _trailing_conditional(tokens: Sequence[str], start: int) -> bool:
 _MAX_CHOICE_PASSAGE_CHARS = 2048
 
 _CONTAINMENT_INDIRECT_PREPS: frozenset[str] = frozenset({
-    "about", "regarding", "concerning",
+    "about", "regarding", "concerning", "on", "of", "to", "for",
+    "in", "into", "with", "by", "from", "at", "through", "via",
+    "across", "over", "under", "as", "like",
 })
 
 _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
@@ -1733,7 +1735,12 @@ _NO_DELIM_FAMILIES: frozenset[str] = frozenset({
 
 
 def _anchor_boundary(text: str, start: int, end: int) -> bool:
-    """True when ``text[start:end]`` sits on word or script boundaries."""
+    """True when ``text[start:end]`` sits on word or script boundaries.
+
+    Same-script adjacency only means "inside a word" for space-delimited
+    scripts: Han/Hangul/Kana have no word spaces, so a CJK anchor followed by
+    its particle is still a boundary.
+    """
     if start > 0:
         lf = _script_family(text[start - 1])
         ff = _script_family(text[start])
@@ -1974,6 +1981,93 @@ def _item_blocks_cooccurrence_containment(
     return False
 
 
+def _cross_kind_pair_supported(
+    embed_list: Mapping,
+    part: Mapping,
+    shared_items: set[int],
+    candidate: Mapping,
+    item_texts: Mapping[int, Mapping],
+) -> bool:
+    """Per-pair positive containment evidence for a cross-kind product/feature.
+
+    A shared mention alone is not evidence (#14910 "Stop exclusions from
+    creating inclusion links"): a pair is supported only by a directional
+    containment statement, an affirmative scoped feature name, or an
+    affirmative container-subject clause naming the part (never a negation,
+    question, indirect "section/summary of" object, or non-containment
+    relation verb).
+    """
+    part_name = part.get("name")
+    cand_name = candidate.get("name")
+    fwd = _states_containment(
+        embed_list, part, part_name, cand_name)
+    rev = _states_containment(
+        embed_list, part, cand_name, part_name)
+    if fwd is not None and rev is None:
+        return True
+    if rev is not None and fwd is None:
+        return False
+    container_tokens = _content_set(cand_name)
+    part_tokens = _content_set(part_name)
+    if not container_tokens or not part_tokens:
+        return False
+    scoped = _contains_anchor(str(part_name or ""), str(cand_name or ""))
+    non_containment_verbs = frozenset({
+        "supports", "support", "depends", "depend", "addresses", "address",
+        "serves", "serve", "transacts", "participates", "participate",
+        "produces", "produce", "causes", "cause", "refutes", "refute",
+        "realises", "realizes", "owns", "owned", "manages", "managed",
+    })
+    for idx in sorted(shared_items):
+        item = item_texts.get(idx) or {}
+        for field_name in ("content", "quote"):
+            text = str(item.get(field_name) or "")
+            if not text.strip():
+                continue
+            for chunk, delimiter in _split_sentences(text):
+                if "?" in delimiter:
+                    continue
+                for clause in _split_clauses(
+                        chunk, part_tokens | container_tokens):
+                    tokens = _raw_token_seq(clause)
+                    if not tokens or _has_contest_word(tokens):
+                        continue
+                    tset = _token_set_with_possessives(tokens)
+                    if not (part_tokens <= tset):
+                        continue
+                    cpos = _anchors_at(tokens, container_tokens)
+                    ppos = _anchors_at(tokens, part_tokens)
+                    if not ppos:
+                        continue
+                    if scoped:
+                        return True
+                    if not cpos or min(cpos) >= min(ppos):
+                        continue
+                    between = tokens[min(cpos) + 1:min(ppos)]
+                    if any(t in _CONTAINMENT_INDIRECT_PREPS for t in between):
+                        continue
+                    if any(t in non_containment_verbs for t in between):
+                        continue
+                    content_between = [
+                        t for t in between
+                        if t not in _STOPWORDS
+                        and t not in {"and", "or", "the", "a", "an"}
+                    ]
+                    if content_between:
+                        return True
+    return False
+
+
+def _containment_orientation(predicate: object) -> str | None:
+    """Orientation for a containment predicate, including #14936 aliases."""
+    folded = str(predicate or "").casefold()
+    if folded == "memberof":
+        return PART_FIRST
+    if folded == "hasmember":
+        return CONTAINER_FIRST
+    return CONTAINMENT_DIRECTION.get(str(predicate or ""))
+
+
 def _states_containment(embed_list: Mapping, part: Mapping,
                         part_name: object,
                         container_name: object, *,
@@ -2187,12 +2281,23 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         index > 0
                         and tokens[index - 1] in {"it", "itself"}
                         and container_present)
+                    cue_prep_ok = token in {
+                        "decomposes", "decompose", "decomposed",
+                        "decomposesinto", "composed", "comprise", "comprises",
+                        "comprised", "consists", "consisting", "comprising",
+                        "part", "partofsprint",
+                    }
                     part_after_at = [j for j in part_at
                                      if 0 < j - index <= 8
                                      and not _contrast_between(tokens, index, j)
                                      and not any(
                                          t in _CONTAINMENT_INDIRECT_PREPS
-                                         for t in tokens[index + 1:j])
+                                         and not (cue_prep_ok
+                                                  and k == index + 1
+                                                  and t in {"of", "into"})
+                                         for k, t in enumerate(
+                                             tokens[index + 1:j],
+                                             start=index + 1))
                                      and not _crosses_relative(
                                          tokens, index, j, part_tokens)]
                     part_after = bool(part_after_at)
@@ -2640,10 +2745,10 @@ def _dispatch_part_of(
     emitted = _existing_edges(embed_list)
     preexisting_containment: set[tuple[str, str]] = {
         (edge[0], edge[1])
-        if CONTAINMENT_DIRECTION[edge[2]] == CONTAINER_FIRST
+        if _containment_orientation(edge[2]) == CONTAINER_FIRST
         else (edge[1], edge[0])
         for edge in emitted
-        if edge[2] in CONTAINMENT_DIRECTION
+        if _containment_orientation(edge[2]) is not None
     }
     item_texts = {index: item for index, item in _batch_items(embed_list)}
     for part in entities:
@@ -2658,9 +2763,9 @@ def _dispatch_part_of(
         # nodes (e.g. dev:epic in theme->epic->issue, venture:program in
         # investment<-program->asset) and makes linking depend on entity list order.
         already_scoped = any(
-            edge[2] in CONTAINMENT_DIRECTION
+            _containment_orientation(edge[2]) is not None
             and part_fold == (
-                edge[0] if CONTAINMENT_DIRECTION[edge[2]] == PART_FIRST
+                edge[0] if _containment_orientation(edge[2]) == PART_FIRST
                 else edge[1]
             )
             for edge in emitted)
@@ -2728,17 +2833,21 @@ def _dispatch_part_of(
 
         fwd_cues: dict[str, str | None] = {}
         rev_cues: dict[str, str | None] = {}
+        cross_supported: dict[str, bool] = {}
         if not store_backed:
             for cand in candidates:
                 cfold = _fold(cand.get("name"))
-                same_kind = _kind_matches(
-                    cand.get("container_kind"), cand.get("part_kind"))
-                if same_kind or (single_candidate and int(cand["shared_items"]) == 0):
-                    fwd_cues[cfold] = _states_containment(
-                        embed_list, part, part.get("name"), cand.get("name"))
-                    rev_cues[cfold] = _states_containment(
-                        embed_list, part, cand.get("name"), part.get("name"))
+                fwd_cues[cfold] = _states_containment(
+                    embed_list, part, part.get("name"), cand.get("name"))
+                rev_cues[cfold] = _states_containment(
+                    embed_list, part, cand.get("name"), part.get("name"))
+                if not _kind_matches(cand.get("container_kind"), cand.get("part_kind")):
+                    cross_supported[cfold] = _cross_kind_pair_supported(
+                        embed_list, part, shared_items, cand, item_texts)
         top_blocked = _blocked_for(top) if not store_backed else False
+        top_cross_supported = (
+            cross_supported.get(_fold(top.get("name")), False)
+            if not store_backed and not top_same_kind else None)
         containment_cue = (
             fwd_cues.get(_fold(top.get("name")))
             if single_candidate
@@ -2756,14 +2865,15 @@ def _dispatch_part_of(
         strictly_leads = (
             not single_candidate
             and not top_same_kind
+            and bool(top_cross_supported)
             and int(top["shared_items"]) > int(candidates[1]["shared_items"])
             and not top_blocked
         )
         has_document_evidence = (
             not top_blocked
             and (
-                (not top_same_kind and int(top["shared_items"]) > 0)
-                or containment_cue is not None
+                (top_same_kind and containment_cue is not None)
+                or (not top_same_kind and bool(top_cross_supported))
             )
         )
         choice: dict = {}
