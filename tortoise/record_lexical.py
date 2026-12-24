@@ -986,6 +986,7 @@ def pg_search_statement(
     kinds: Sequence[str] | None = None,
     kind_concept_ids: Sequence[str] | None = None,
     include_hit_props: bool = False,
+    include_node_key: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
@@ -1009,12 +1010,13 @@ def pg_search_statement(
     )
     order_tail = _order_tail(entity_type, key_column, recency)
     detail = _hit_detail(entity_type, include_hit_props)
+    node_key_col = ", t.node_key AS _node_key" if include_node_key else ""
     bm25_query = bm25_query_text(
         query, keep_numeric=keep_numeric, expansion_terms=expansion_terms,
     )
     sql = (
         f"SELECT {key_column} AS key, "
-        f"paradedb.score(t.node_key) AS score{detail} "
+        f"paradedb.score(t.node_key) AS score{detail}{node_key_col} "
         f"FROM public.{table} AS t "
         f"WHERE t.org_id = %s AND t.graph_id = %s "
         f"AND t.node_key @@@ paradedb.parse(%s::text, lenient => true) "
@@ -1040,6 +1042,7 @@ def text_statement(
     kinds: Sequence[str] | None = None,
     kind_concept_ids: Sequence[str] | None = None,
     include_hit_props: bool = False,
+    include_node_key: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
     engine: str | None = None,
@@ -1077,7 +1080,9 @@ def text_statement(
             where=where, key_params=key_params,
             excluded_statuses=excluded_statuses, kinds=kinds,
             kind_concept_ids=kind_concept_ids,
-            include_hit_props=include_hit_props, keep_numeric=keep_numeric,
+            include_hit_props=include_hit_props,
+            include_node_key=include_node_key,
+            keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,
         )
     where, key_params = _direct_where(
@@ -1153,9 +1158,10 @@ def text_statement(
     # at exactly the window boundary (#13103 round 3, requirement 6).
     tail = _order_tail(entity_type, key_column, recency)
     detail = _hit_detail(entity_type, include_hit_props)
+    node_key_col = ", t.node_key AS _node_key" if include_node_key else ""
     if not include_hit_props:
         sql = (
-            f"SELECT {key_column} AS key, {score} AS score "
+            f"SELECT {key_column} AS key, {score} AS score{node_key_col} "
             f"FROM public.{table} AS t "
             f"WHERE t.org_id = %s AND t.graph_id = %s "
             f"AND {match} "
@@ -1190,8 +1196,9 @@ def text_statement(
     if where:
         sql += f"AND {' AND '.join(where)} "
     sql += f"ORDER BY score DESC, {', '.join(tail)} LIMIT %s) "
+    ranked_nk = ", ranked._node_key" if include_node_key else ""
     sql += (
-        f"SELECT ranked.key AS key, ranked.score AS score{detail} "
+        f"SELECT ranked.key AS key, ranked.score AS score{detail}{ranked_nk} "
         f"FROM ranked JOIN public.{table} AS t "
         f"ON t.org_id = %s AND t.graph_id = %s "
         f"AND t.node_key = ranked._node_key "
@@ -1310,7 +1317,20 @@ def text_search(
         *,
         batch_limit: int = limit,
         include_node_key: bool = False,
+        only_secondary: bool = False,
+        combine_nominate: bool = True,
     ) -> tuple[str, tuple[Any, ...]] | None:
+        if only_secondary:
+            return rpc_text_statement(
+                entity_type, scope, query, batch_limit,
+                excluded_keys=terminal_keys,
+                excluded_kinds=kinds,
+                excluded_kind_concept_ids=kind_concept_ids,
+                include_hit_props=True,
+                include_node_key=include_node_key,
+                keep_numeric=keep_numeric,
+                expansion_terms=expansion_terms,
+            )
         stmt = rpc_text_statement(
             entity_type, scope, query, batch_limit,
             excluded_keys=terminal_keys,
@@ -1324,7 +1344,8 @@ def text_search(
         )
         if stmt is None:
             return None
-        if (nominate_resident_tiers and (kinds or kind_concept_ids) and hit_props is not None
+        if (combine_nominate and nominate_resident_tiers
+                and (kinds or kind_concept_ids) and hit_props is not None
                 and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
             secondary = None
             tie = ""
@@ -1364,7 +1385,33 @@ def text_search(
         engine: str = ENGINE_TSVECTOR,
         *,
         batch_limit: int = limit,
+        include_node_key: bool = False,
+        only_secondary: bool = False,
+        combine_nominate: bool = True,
     ) -> tuple[str, tuple[Any, ...]] | None:
+        if only_secondary:
+            column = _KIND_COLUMNS[entity_type]
+            kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
+            neg_preds: list[str] = []
+            neg_params: list[Any] = []
+            if kinds:
+                neg_preds.append(f"{column} <> ALL(%s)")
+                neg_params.append(list(kinds))
+            if kind_concept_ids and kcid_col:
+                neg_preds.append(f"({kcid_col} IS NULL OR {kcid_col} <> ALL(%s))")
+                neg_params.append(list(kind_concept_ids))
+            if not neg_preds:
+                return None
+            return text_statement(
+                entity_type, scope, query, batch_limit,
+                where=[*(cur_where or []), *neg_preds],
+                key_params=(*cur_key_params, *neg_params),
+                include_hit_props=True,
+                include_node_key=include_node_key,
+                keep_numeric=keep_numeric,
+                expansion_terms=expansion_terms,
+                engine=engine,
+            )
         stmt = text_statement(
             entity_type, scope, query, batch_limit,
             where=cur_where, key_params=cur_key_params,
@@ -1372,13 +1419,15 @@ def text_search(
             kinds=kinds,
             kind_concept_ids=kind_concept_ids,
             include_hit_props=hit_props is not None,
+            include_node_key=include_node_key,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,
             engine=engine,
         )
         if stmt is None:
             return None
-        if (nominate_resident_tiers and (kinds or kind_concept_ids) and hit_props is not None
+        if (combine_nominate and nominate_resident_tiers
+                and (kinds or kind_concept_ids) and hit_props is not None
                 and entity_type in _KIND_COLUMNS and (named or entity_type == "source")):
             # A resident can have a newer kind than the record. Give these
             # candidates a separate bounded window so they cannot crowd out
@@ -1388,8 +1437,8 @@ def text_search(
             if named:
                 column = _KIND_COLUMNS[entity_type]
                 kcid_col = _KIND_CONCEPT_COLUMNS.get(entity_type)
-                neg_preds: list[str] = []
-                neg_params: list[Any] = []
+                neg_preds = []
+                neg_params = []
                 if kinds:
                     neg_preds.append(f"{column} <> ALL(%s)")
                     neg_params.append(list(kinds))
@@ -1401,6 +1450,7 @@ def text_search(
                         entity_type, scope, query, batch_limit,
                         where=[*(cur_where or []), *neg_preds],
                         key_params=(*cur_key_params, *neg_params), include_hit_props=True,
+                        include_node_key=include_node_key,
                         keep_numeric=keep_numeric, expansion_terms=expansion_terms,
                         engine=engine)
                 tie = "coalesce(created_at, '') DESC, key DESC"
@@ -1412,6 +1462,7 @@ def text_search(
                     secondary = text_statement(
                         entity_type, scope, query, batch_limit, kinds=sorted(others),
                         excluded_statuses=excluded_statuses, include_hit_props=True,
+                        include_node_key=include_node_key,
                         keep_numeric=keep_numeric, expansion_terms=expansion_terms,
                         engine=engine)
                 tie = "coalesce(nullif(updated_at, ''), created_at, '') DESC, key DESC, node_key"
@@ -1450,8 +1501,10 @@ def text_search(
         batch_limit: int,
         excluded_keys: list[str] | None,
         include_node_key: bool = False,
+        only_secondary: bool = False,
+        combine_nominate: bool = True,
     ) -> tuple[list, bool]:
-        """Run one lexical search batch; returns ``(rows, used_rpc_with_node_key)``."""
+        """Run one lexical search batch; returns ``(rows, has_node_key)``."""
         nonlocal use_direct_tsvector, use_pg_search
         cur_where = [f"{key_column} <> ALL(%s)"] if excluded_keys else None
         cur_key_params: Sequence[Any] = (excluded_keys,) if excluded_keys else ()
@@ -1460,10 +1513,13 @@ def text_search(
                 pg_stmt = _build_direct_stmt(
                     cur_where, cur_key_params,
                     engine=ENGINE_PG_SEARCH, batch_limit=batch_limit,
+                    include_node_key=include_node_key,
+                    only_secondary=only_secondary,
+                    combine_nominate=combine_nominate,
                 )
                 if pg_stmt is None:
                     return [], False
-                return _search_rows(cur, *pg_stmt), False
+                return _search_rows(cur, *pg_stmt), include_node_key
             except RecordTextError as pg_err:
                 if not _is_pg_search_unavailable_error(pg_err):
                     raise
@@ -1484,6 +1540,8 @@ def text_search(
                 excluded_keys,
                 batch_limit=batch_limit,
                 include_node_key=include_node_key,
+                only_secondary=only_secondary,
+                combine_nominate=combine_nominate,
             )
             if rpc_stmt is None:
                 return [], False
@@ -1507,10 +1565,13 @@ def text_search(
         direct_stmt = _build_direct_stmt(
             cur_where, cur_key_params,
             engine=ENGINE_TSVECTOR, batch_limit=batch_limit,
+            include_node_key=include_node_key,
+            only_secondary=only_secondary,
+            combine_nominate=combine_nominate,
         )
         if direct_stmt is None:
             return [], False
-        return _search_rows(cur, *direct_stmt), False
+        return _search_rows(cur, *direct_stmt), include_node_key
 
     # Base column count per row BEFORE any trailing `_node_key` column:
     # `(key, score)` + optional hit_props columns.
@@ -1546,101 +1607,136 @@ def text_search(
             and hit_props is not None and entity_type in _KIND_COLUMNS
             and (named or entity_type == "source")
         )
-        survivors: list = []
-        seen_keys: list[str] = []
-        seen_set: set[str] = set()
-        round_idx = 0
         want_node_key = props_status and needs_status_check
 
-        while len(survivors) < target_limit:
-            remaining = target_limit - len(survivors)
-            if not needs_status_check:
-                window = target_limit
-            else:
-                mult = _rv._FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
-                min_w = 16 if want_nominate else _rv._FOLDED_CANDIDATE_MIN_WINDOW
-                max_w = 64 if want_nominate else _rv._FOLDED_CANDIDATE_MAX_WINDOW
-                window = min(
-                    max(remaining, min(max(remaining * mult, min_w), max_w)),
-                    _rv._FOLDED_TERMINAL_KEY_BUDGET,
-                )
-            if len(seen_keys) > _rv._FOLDED_TERMINAL_KEY_BUDGET:
+        def _collect_stream(*, only_secondary: bool = False) -> list:
+            if not needs_status_check and target_limit > _rv._FOLDED_TERMINAL_KEY_BUDGET:
                 raise RecordTextDeclined(
-                    f"the `{entity_type}` candidate post-filter exceeded its "
-                    f"{_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
+                    f"the `{entity_type}` candidate fold limit ({target_limit}) "
+                    f"exceeds its {_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
 
-            batch, has_node_key = _run_batch(
-                batch_limit=window,
-                excluded_keys=seen_keys or None,
-                include_node_key=want_node_key,
-            )
-            if not batch:
-                break
+            survivors: list = []
+            seen_keys: list[str] = []
+            seen_set: set[str] = set()
+            round_idx = 0
 
-            seen_before = len(seen_set)
-            new_keys: list[str] = []
-            new_node_keys: list[str] = []
-            cleaned_batch: list[tuple[str, Any]] = []
-            for raw_row in batch:
-                try:
-                    raw_key = raw_row[0]
-                except (TypeError, IndexError):
-                    continue
-                if raw_key is None:
-                    continue
-                skey = str(raw_key)
-                if has_node_key and len(raw_row) > _base_row_cols:
-                    nkey = str(raw_row[-1]) if raw_row[-1] is not None else skey
-                    row_clean = raw_row[:-1]
+            while len(survivors) < target_limit:
+                remaining = target_limit - len(survivors)
+                if not needs_status_check:
+                    window = target_limit
                 else:
-                    nkey = skey
-                    row_clean = raw_row
-                if skey in seen_set:
-                    continue
-                seen_set.add(skey)
-                seen_keys.append(skey)
-                new_keys.append(skey)
-                new_node_keys.append(nkey)
-                cleaned_batch.append((skey, row_clean))
+                    mult = _rv._FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
+                    window = min(
+                        max(
+                            remaining,
+                            min(
+                                max(remaining * mult, _rv._FOLDED_CANDIDATE_MIN_WINDOW),
+                                _rv._FOLDED_CANDIDATE_MAX_WINDOW,
+                            ),
+                        ),
+                        _rv._FOLDED_TERMINAL_KEY_BUDGET,
+                    )
+                if len(seen_keys) > _rv._FOLDED_TERMINAL_KEY_BUDGET:
+                    raise RecordTextDeclined(
+                        f"the `{entity_type}` candidate post-filter exceeded its "
+                        f"{_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
 
-            if new_keys:
-                if folded:
+                batch, has_node_key = _run_batch(
+                    batch_limit=window,
+                    excluded_keys=seen_keys or None,
+                    include_node_key=want_node_key,
+                    only_secondary=only_secondary,
+                    combine_nominate=False,
+                )
+                if not batch:
+                    break
+
+                seen_before = len(seen_set)
+                new_keys: list[str] = []
+                new_node_keys: list[str] = []
+                cleaned_batch: list[tuple[str, Any]] = []
+                for raw_row in batch:
                     try:
-                        terminal = _rv._folded_candidate_terminal_keys(
-                            conn, cur, scope, entity_type, new_keys,
-                            excluded_statuses,
-                            folded_props=folded_props if needs_folded_props else None,
-                        )
-                    except _rv.RecordVectorDeclined as decl:
-                        raise RecordTextDeclined(str(decl)) from decl
-                    if terminal is None:
-                        raise RecordTextDeclined(
-                            f"the `{entity_type}` fold prefetch is over its "
-                            "event budget")
-                else:
-                    terminal = _rv._props_candidate_terminal_keys(
-                        cur, scope, entity_type, new_node_keys, excluded_statuses)
-
-                for skey, row_clean in cleaned_batch:
-                    if skey in terminal:
+                        raw_key = raw_row[0]
+                    except (TypeError, IndexError):
                         continue
-                    survivors.append(row_clean)
-                    if not want_nominate and len(survivors) >= target_limit:
-                        break
+                    if raw_key is None:
+                        continue
+                    skey = str(raw_key)
+                    if has_node_key and len(raw_row) > _base_row_cols:
+                        nkey = str(raw_row[-1]) if raw_row[-1] is not None else skey
+                        row_clean = raw_row[:-1]
+                    else:
+                        nkey = skey
+                        row_clean = raw_row
+                    if skey in seen_set:
+                        continue
+                    seen_set.add(skey)
+                    seen_keys.append(skey)
+                    new_keys.append(skey)
+                    new_node_keys.append(nkey)
+                    cleaned_batch.append((skey, row_clean))
 
-            if not needs_status_check:
-                break
-            if len(survivors) >= target_limit:
-                break
-            if len(batch) < window:
-                break
-            if len(seen_set) == seen_before:
-                break
-            round_idx += 1
-            if want_nominate and round_idx >= 2:
-                break
+                if new_keys:
+                    if folded:
+                        try:
+                            terminal = _rv._folded_candidate_terminal_keys(
+                                conn, cur, scope, entity_type, new_keys,
+                                excluded_statuses,
+                                folded_props=folded_props if needs_folded_props else None,
+                            )
+                        except _rv.RecordVectorDeclined as decl:
+                            raise RecordTextDeclined(str(decl)) from decl
+                        if terminal is None:
+                            raise RecordTextDeclined(
+                                f"the `{entity_type}` fold prefetch is over its "
+                                "event budget")
+                    else:
+                        terminal = _rv._props_candidate_terminal_keys(
+                            cur, scope, entity_type, new_node_keys, excluded_statuses)
 
-        return survivors if want_nominate else survivors[:target_limit]
+                    for skey, row_clean in cleaned_batch:
+                        if skey in terminal:
+                            continue
+                        survivors.append(row_clean)
+                        if len(survivors) >= target_limit:
+                            break
+
+                if not needs_status_check:
+                    break
+                if len(survivors) >= target_limit:
+                    break
+                if len(batch) < window:
+                    break
+                if len(seen_set) == seen_before:
+                    break
+                round_idx += 1
+
+            return survivors[:target_limit]
+
+        primary_rows = _collect_stream(only_secondary=False)
+        if not want_nominate:
+            return primary_rows
+        secondary_rows = _collect_stream(only_secondary=True)
+        merged: list = []
+        merged_keys: set[str] = set()
+        for r in (*primary_rows, *secondary_rows):
+            rk = str(r[0]) if r and r[0] is not None else ""
+            if not rk or rk in merged_keys:
+                continue
+            merged_keys.add(rk)
+            merged.append(r)
+        # Preserve `_combine_nominate`'s exact ordering for named entities:
+        # `ORDER BY score DESC, coalesce(created_at, '') DESC, key DESC`.
+        merged.sort(
+            key=lambda r: (
+                float(r[1] or 0.0),
+                str(r[2] or "") if len(r) > 2 else "",
+                str(r[0] or ""),
+            ),
+            reverse=True,
+        )
+        return merged
 
     try:
         cur = scope_connection(conn, scope.org_id)
