@@ -188,7 +188,10 @@ def test_unsafe_header_values_and_reserved_sentinels_rejected(tmp_path, capsys):
     bad_payloads = [
         {"org": "o1\r\nX-Evil: 1"},
         {"org": "o1\x01"},
+        {"org": "o1,o2"},
         {"write_graph": "g\nx"},
+        {"write_graph": "g1,g2"},
+        {"write_graph": "*"},
         {"write_graph": pr.WRITE_GRAPH_NONE},
         {"read_graphs": ["g1,g2"]},
         {"read_graphs": ["*"]},

@@ -133,6 +133,10 @@ def refresh_lock_path() -> Path:
     return _tortoise_home() / ".refresh.lock"
 
 
+def oauth_store_lock_path() -> Path:
+    return _tortoise_home() / ".oauth.lock"
+
+
 def _in_a_git_work_tree(directory: Path) -> bool:
     """Whether a `.git` entry sits at or above ``directory`` (fail-closed on OSError)."""
     try:
@@ -774,13 +778,16 @@ def _load_record(
 
 def _persist_record(record: dict[str, Any], resolved_backend: str) -> None:
     if resolved_backend == "plaintext":
-        entries = _load_plaintext_entries()
-        if entries is None:
-            raise CredentialStoreError(
-                "refusing to overwrite unreadable, corrupt, or unsafe OAuth store"
-            )
-        entries[_oauth_entry_key(record["api_url"], record["org_id"])] = record
-        _save_plaintext_entries(entries)
+        # Serialize read-modify-write across processes; two orgs saving concurrently
+        # must not overwrite each other with a stale snapshot.
+        with _refresh_file_lock(oauth_store_lock_path()):
+            entries = _load_plaintext_entries()
+            if entries is None:
+                raise CredentialStoreError(
+                    "refusing to overwrite unreadable, corrupt, or unsafe OAuth store"
+                )
+            entries[_oauth_entry_key(record["api_url"], record["org_id"])] = record
+            _save_plaintext_entries(entries)
         return
     payload = json.dumps(record, sort_keys=True)
     if not _keychain_set_secret(
@@ -860,14 +867,15 @@ def delete_oauth_token(
     if resolved is None:
         return False
     if resolved == "plaintext":
-        entries = _load_plaintext_entries()
-        if entries is None:
-            return False
-        key = _oauth_entry_key(norm, org)
-        if key not in entries:
-            return False
-        entries.pop(key, None)
-        _save_plaintext_entries(entries)
+        with _refresh_file_lock(oauth_store_lock_path()):
+            entries = _load_plaintext_entries()
+            if entries is None:
+                return False
+            key = _oauth_entry_key(norm, org)
+            if key not in entries:
+                return False
+            entries.pop(key, None)
+            _save_plaintext_entries(entries)
         return True
     if _keychain_get_secret(resolved, norm, org) is None:
         return False

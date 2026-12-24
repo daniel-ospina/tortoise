@@ -424,6 +424,37 @@ def test_symlinked_tortoise_dir_to_git_tracked_store_refused(
     assert cs.resolve_credential_command() is None
 
 
+def test_plaintext_oauth_store_concurrent_saves_preserve_entries(
+    _isolated_home, monkeypatch
+):
+    _no_keychain(monkeypatch)
+    original_save = cs._save_plaintext_entries
+
+    def slow_save(entries):
+        time.sleep(0.03)
+        original_save(entries)
+
+    monkeypatch.setattr(cs, "_save_plaintext_entries", slow_save)
+    orgs = [f"org-{index}" for index in range(6)]
+    barrier = threading.Barrier(len(orgs))
+    errors: list[BaseException] = []
+
+    def worker(org: str) -> None:
+        try:
+            barrier.wait(timeout=5)
+            cs.save_oauth_token("https://api.premiselabs.co", org, f"acc-{org}")
+        except BaseException as exc:  # pragma: no cover - surfaced in assertion
+            errors.append(exc)
+
+    threads = [threading.Thread(target=worker, args=(org,)) for org in orgs]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert not errors
+    assert {item["org_id"] for item in cs.list_oauth_orgs()} == set(orgs)
+
+
 def test_keychain_refuses_repo_controlled_executable_path(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)

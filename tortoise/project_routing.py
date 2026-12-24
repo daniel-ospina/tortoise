@@ -198,11 +198,16 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
     org: str | None = None
     if "org" in data:
         raw_org = data["org"]
-        if not isinstance(raw_org, str) or not raw_org.strip() or not _safe_text(raw_org):
+        if (
+            not isinstance(raw_org, str)
+            or not raw_org.strip()
+            or not _safe_text(raw_org)
+            or "," in raw_org.strip()
+        ):
             _warn_once(
                 path, "org",
-                f"⚠️  {path}: 'org' must be a non-empty single-line string — "
-                "ignoring project routing.",
+                f"⚠️  {path}: 'org' must be a non-empty single-line string without "
+                "commas — ignoring project routing.",
             )
             return None
         org = raw_org.strip()
@@ -219,15 +224,17 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
         elif (
             isinstance(raw_write, str)
             and raw_write.strip()
-            and raw_write.strip() != WRITE_GRAPH_NONE
+            and raw_write.strip() not in (WRITE_GRAPH_NONE, "*")
+            and "," not in raw_write.strip()
             and _safe_text(raw_write)
         ):
             write_graph = raw_write.strip()
         else:
             _warn_once(
                 path, "write_graph",
-                f"⚠️  {path}: 'write_graph' must be a non-empty single-line string "
-                "or null (not the reserved sentinel) — ignoring project routing.",
+                f"⚠️  {path}: 'write_graph' must be a non-empty single-line graph "
+                "id or null (no commas, wildcard, or reserved sentinel) — ignoring "
+                "project routing.",
             )
             return None
 
