@@ -1645,6 +1645,10 @@ _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "lack", "lacks", "lacked", "lacking",
     "omit", "omits", "omitted", "omitting",
     "missing", "absent", "unavailable",
+    "removed", "remove", "deleted", "delete", "retired", "retire",
+    "deprecated", "deprecate", "discontinued", "discontinue", "dropped",
+    "drop", "eliminated", "eliminate", "cancelled", "canceled",
+    "disabled", "disable", "withdraw", "withdrew", "replaced", "replace",
 })
 
 #: Weaker contest words that only deny containment when both endpoints are in
