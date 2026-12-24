@@ -596,7 +596,6 @@ def _run_backend_command(
     argv: list[str], *, input_data: str | None = None
 ) -> subprocess.CompletedProcess[bytes] | None:
     """Run a keychain CLI without ever logging argv (macOS -w carries the secret)."""
-    program = Path(argv[0]).name if argv else "backend"
     try:
         home = Path.home()
         env = _keychain_child_env(home)
@@ -615,22 +614,22 @@ def _run_backend_command(
     except (OSError, RuntimeError) as exc:
         _warn_once(
             _WARNED_BACKEND_ERRORS,
-            f"env:{program}:{type(exc).__name__}",
-            f"⚠️  credential backend environment failed ({program}): {type(exc).__name__}",
+            f"env:{type(exc).__name__}",
+            f"⚠️  credential backend environment failed: {type(exc).__name__}",
         )
         return None
     except subprocess.TimeoutExpired:
         _warn_once(
             _WARNED_BACKEND_ERRORS,
-            f"timeout:{program}",
-            f"⚠️  credential backend command timed out ({program}).",
+            "timeout",
+            "⚠️  credential backend command timed out.",
         )
         return None
     except (subprocess.SubprocessError, ValueError) as exc:
         _warn_once(
             _WARNED_BACKEND_ERRORS,
-            f"error:{program}:{type(exc).__name__}",
-            f"⚠️  credential backend command failed ({program}): {type(exc).__name__}",
+            f"error:{type(exc).__name__}",
+            f"⚠️  credential backend command failed: {type(exc).__name__}",
         )
         return None
 
