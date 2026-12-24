@@ -1619,6 +1619,10 @@ _HTML_PREF_ACCEPTS = [
     "text/*",
     "TEXT/HTML",
     "text/html;q=0.9, application/json;q=0.8",
+    # Specificity beats a wildcard's higher q: exact text/html (0.5) and exact application/json
+    # (0.1) both override */* (0.9), so HTML wins. This row discriminates RFC 9110 §12.5.1
+    # specificity from a highest-q-wins or first-match-wins parser.
+    "*/*;q=0.9, text/html;q=0.5, application/json;q=0.1",
 ]
 
 _NON_HTML_ACCEPTS = [
@@ -1631,6 +1635,9 @@ _NON_HTML_ACCEPTS = [
     "application/json;q=1, text/html;q=0.5",
     "text/html;q=0.5, application/json;q=1",
     "text/html;q=0, */*;q=1",  # text/html explicitly refused
+    # Distinguishes an honoured q=0 from a parser that defaults an explicit 0 to 1: with HTML
+    # refused and JSON acceptable at 0.5, the JSON contract must survive.
+    "text/html;q=0, application/json;q=0.5",
     "application/xhtml+xml",
     "garbage",
 ]
@@ -1663,6 +1670,14 @@ def test_content_negotiation_returns_a_safe_page_when_accept_prefers_html(
             f"the negotiated page echoes {sentinel!r} from the request — {accept!r}")
     assert "start the connection again" in body, (
         f"the negotiated page offers no way forward for Accept: {accept!r}")
+    if reason == "terminal":
+        assert "sign-in" in body.lower(), (
+            f"the terminal page does not name the failed sign-in for Accept: {accept!r}")
+        assert "reloading this page will not help" in body.lower(), (
+            f"the terminal page offers a dead-end reload for Accept: {accept!r}")
+    else:
+        assert "incomplete" in body.lower(), (
+            f"the invalid_request page does not name the incomplete link for Accept: {accept!r}")
 
 
 @pytest.mark.parametrize("accept", _NON_HTML_ACCEPTS)
