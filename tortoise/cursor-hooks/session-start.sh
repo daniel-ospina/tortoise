@@ -302,6 +302,7 @@ print(platform.python_version())' 2>/dev/null || true)"
 # ── Read session_id from stdin (#15948) ─────────────────────────────────
 # Cursor hands the sessionStart payload on stdin:
 #   {"session_id": "...", "is_background_agent": bool, "composer_mode": "..."}
+# Grok Build CLI sends the camelCase equivalent (``sessionId``).
 # Guarded on stdin NOT being a terminal so manual runs cannot hang on `cat`.
 STDIN_JSON=""
 if [ ! -t 0 ]; then

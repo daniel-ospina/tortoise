@@ -1276,6 +1276,24 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "method": "session/update",
             "params": {
                 "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "host reply"},
+                }
+            },
+        },
+        {
+            "method": "_x.ai/session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "rewind_marker",
+                    "target_prompt_index": 1,
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
                     "sessionUpdate": "user_message_chunk",
                     "_meta": {"prompt_index": 2},
                     "content": {"type": "text", "text": "bad branch"},

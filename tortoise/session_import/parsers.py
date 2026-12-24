@@ -309,8 +309,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             if text:
                 turns.append({"role": open_role, "content": text})
                 turn_indices.append(open_prompt_index)
-                if open_role == "user" and open_prompt_index is not None:
-                    last_prompt_index = open_prompt_index
+            if open_role == "user" and open_prompt_index is not None:
+                last_prompt_index = open_prompt_index
             open_role = None
             open_chunks = []
             open_prompt_index = None
@@ -346,7 +346,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     idx = update.get("targetPromptIndex")
                 if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
                     turns, turn_indices = _grok_rewind_turns(turns, turn_indices, idx)
-                    last_prompt_index = turn_indices[-1] if turn_indices else None
+                    last_prompt_index = idx
                 continue
             if is_xai:
                 continue
@@ -361,13 +361,17 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 ):
                     c_meta = content.get("_meta")
                     u_meta = update.get("_meta")
-                    if isinstance(c_meta, dict) and c_meta.get("bash_command"):
-                        continue
-                    if isinstance(u_meta, dict) and u_meta.get("host_turn") is True:
-                        continue
                     p_idx = u_meta.get("prompt_index") if isinstance(u_meta, dict) else None
                     if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
                         p_idx = None
+                    if isinstance(c_meta, dict) and c_meta.get("bash_command"):
+                        if p_idx is not None:
+                            last_prompt_index = p_idx
+                        continue
+                    if isinstance(u_meta, dict) and u_meta.get("host_turn") is True:
+                        if p_idx is not None:
+                            last_prompt_index = p_idx
+                        continue
                     if (
                         open_role == "user"
                         and p_idx is not None
