@@ -240,6 +240,21 @@ def test_nested_ordinary_repo_does_not_walk_to_outer_store(credential_checkout, 
     assert mcp_client.resolve_connection().key is None
 
 
+def test_self_referential_symlink_fails_closed_without_raising(credential_checkout, tmp_path):
+    from tortoise import mcp_client
+
+    repo_loop = credential_checkout / ".tortoise"
+    repo_loop.unlink()
+    repo_loop.symlink_to(repo_loop)
+    assert mcp_client._is_repo_controlled(repo_loop, True) is True
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_loop = outside / ".tortoise"
+    outside_loop.symlink_to(outside_loop)
+    assert mcp_client._is_repo_controlled(outside_loop, False) is False
+
+
 def _fake_git(monkeypatch, tmp_path, exit_code: int) -> None:
     """Put a `git` on PATH that exits with `exit_code` and prints nothing.
 

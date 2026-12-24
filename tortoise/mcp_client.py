@@ -550,7 +550,7 @@ def _is_repo_controlled(path: Path, repo_controlled: bool) -> bool:
     if is_link:
         try:
             target = path.resolve(strict=True)
-        except OSError:
+        except (OSError, RuntimeError):
             return repo_controlled or _in_a_git_work_tree(path.parent)
         if target != path and (repo_controlled or _in_a_git_work_tree(target.parent)) and _git_tracks(target):
             return True
