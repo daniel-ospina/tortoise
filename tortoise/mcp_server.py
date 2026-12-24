@@ -4982,8 +4982,8 @@ def _governed_mcp_write(fn, operation, args, kwargs):
                             target_scope_id=target)
 
     if operation == "mine_conversation":
-        # The transcript receipt contains a count, not the extracted point IDs.
-        kwargs["on_point_written"] = report_point
+        # Derived events use transcript scope. Keep a caller's point callback independent.
+        kwargs["_on_transcript_item"] = report_point
     if operation in ("write_question", "record_decision") or operation in _GOVERNED_MCP_ENTITY_OPS:
         token = _ep._QUESTION_EVIDENCE_WRITER.set(report_point)
         try:
