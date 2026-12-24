@@ -669,3 +669,118 @@ def test_lexical_candidate_postfold_declines_when_fold_spends_the_read_budget(mo
             scope, "object", "permissions", 1,
             record_dsn="postgresql://test", timeout_ms=20, hit_props={},
         )
+
+
+def test_lexical_candidate_postfold_multi_round_declines_when_budget_spent(monkeypatch) -> None:
+    """The shared `_FoldedArmBudget` is checked before every round: once round 1
+    spends the read budget, round 2 must decline rather than issue another
+    full-budget batch."""
+    import pytest
+
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    now = [0.0]
+    monkeypatch.setattr(record_vector, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 1)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+
+    rounds = [0]
+
+    def _fake_fold(_conn, _cur, _scope, _et, cids, _excl, **_kw):
+        if rounds[0] == 1:
+            now[0] = 0.030  # exhaust the 20 ms read after round 1
+        return set(cids)
+
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", _fake_fold)
+
+    class _Cur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            assert "record_lexical_search_object" in sql
+            rounds[0] += 1
+            self._rows = [(f"dead-{rounds[0]}", 0.9, "2026-12-23")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def __init__(self):
+            self.cur = _Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _Conn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    with pytest.raises(rl.RecordTextDeclined):
+        rl.text_search(
+            scope, "object", "permissions", 1,
+            record_dsn="postgresql://test", timeout_ms=20, hit_props={},
+        )
+    assert rounds[0] == 1
+
+
+def test_lexical_event_candidate_postfilter_declines_before_props_check_when_budget_spent(monkeypatch) -> None:
+    """An event round whose lexical query spent the read budget must decline
+    before issuing the candidate props PK lookup."""
+    import pytest
+
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    now = [0.0]
+    monkeypatch.setattr(record_vector, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 1)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+
+    props_checked: list[bool] = []
+
+    def _fake_props(*_a, **_kw):
+        props_checked.append(True)
+        return set()
+
+    monkeypatch.setattr(record_vector, "_props_candidate_terminal_keys", _fake_props)
+
+    class _Cur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, _sql, _params=()):
+            now[0] = 0.030  # exhaust the 20 ms read during the lexical query
+            self._rows = [("ev-1", 0.9, "nk-1")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _Conn:
+        def __init__(self):
+            self.cur = _Cur()
+
+        def cursor(self):
+            return self.cur
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _Conn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    with pytest.raises(rl.RecordTextDeclined):
+        rl.text_search(
+            scope, "event", "release", 1,
+            record_dsn="postgresql://test", timeout_ms=20,
+        )
+    assert props_checked == []
