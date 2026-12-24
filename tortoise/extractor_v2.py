@@ -188,6 +188,7 @@ import weakref
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as _dc_field
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -7570,7 +7571,13 @@ def _norm(s: str) -> str:
     non-str names/content — a raw .strip() would raise AttributeError on
     them and abort the whole union-classify block.
     """
-    return re.sub(r"\s+", " ", str(s or "").strip().lower())
+    features = _claim_features(s) if type(s) is str else None
+    if features is not None and s in features.norms:
+        return features.norms[s]
+    result = " ".join(str(s or "").lower().split())
+    if features is not None and len(features.norms) < features.limit:
+        features.norms[s] = result
+    return result
 
 
 # ⛔ The cap on a relation field that could NOT be validated against a closed
@@ -7771,8 +7778,14 @@ def _canonical_number_tokens(content: str) -> list[str]:
 
 def _normalized_frame_tokens(content: str) -> set[str]:
     """`_frame_tokens` after number-word spelling is canonicalized to digits."""
-    return {t for t in _canonical_number_tokens(content)
-            if t and t not in _FRAME_STOPWORDS}
+    features = _claim_features(content)
+    if features is not None and content in features.norm_frame_tokens:
+        return set(features.norm_frame_tokens[content])
+    result = frozenset(t for t in _canonical_number_tokens(content)
+                       if t and t not in _FRAME_STOPWORDS)
+    if features is not None and len(features.norm_frame_tokens) < features.limit:
+        features.norm_frame_tokens[content] = result
+    return set(result)
 
 
 def _fact_value_contradiction(content: str, about_entities: list[str] | None,
@@ -7827,8 +7840,20 @@ def _fact_value_contradiction(content: str, about_entities: list[str] | None,
 
 
 def _token_overlap(a: str, b: str) -> float:
-    ta = set(_norm(a).split())
-    tb = set(_norm(b).split())
+    fa = _claim_features(a)
+    if fa is not None and a in fa.overlap_tokens:
+        ta = fa.overlap_tokens[a]
+    else:
+        ta = frozenset(_norm(a).split())
+        if fa is not None and len(fa.overlap_tokens) < fa.limit:
+            fa.overlap_tokens[a] = ta
+    fb = _claim_features(b)
+    if fb is not None and b in fb.overlap_tokens:
+        tb = fb.overlap_tokens[b]
+    else:
+        tb = frozenset(_norm(b).split())
+        if fb is not None and len(fb.overlap_tokens) < fb.limit:
+            fb.overlap_tokens[b] = tb
     if not ta or not tb:
         return 0.0
     shared = len(ta & tb)
@@ -10837,13 +10862,20 @@ _MINUTE_WORDS = {"half": 30, "quarter": 15, "thirty": 30, "fifteen": 15,
                   "forty": 40, "forty-five": 45, "forty five": 45}
 
 
+_NUM_WORD_SPLIT_RE = re.compile(r"[\s-]+")
+
+
 def _num_word_value(s: str) -> int | None:
     """Digit value of an English number word ("six" → 6, "twenty three" →
     23); None when not a number word."""
     s = (s or "").strip().lower()
+    if not s:
+        return None
     if s in _NUMBER_WORDS:
         return _NUMBER_WORDS[s]
-    parts = re.split(r"[\s-]+", s)
+    if " " not in s and "-" not in s and not any(c.isspace() for c in s):
+        return None
+    parts = _NUM_WORD_SPLIT_RE.split(s)
     if len(parts) == 2 and parts[0] in _NUMBER_WORDS \
             and parts[1] in _NUMBER_WORDS:
         tens, ones = _NUMBER_WORDS[parts[0]], _NUMBER_WORDS[parts[1]]
@@ -10861,6 +10893,14 @@ _NUM_WORD_ALT = "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True))
 _CLOCK_RE = re.compile(
     rf"\b(\d{{1,2}}(?::\d{{2}})?|(?:{_NUM_WORD_ALT})(?:[\s-]+"
     rf"(?:{_NUM_WORD_ALT}))?)\s*(a\.?m\.?|p\.?m\.?)\b")
+_VALUE_SIG_COMPOUND_RE = re.compile(
+    r"\b\d{1,4}(?::\d{2})+(?:\.\d+)?\b(?!\s*(?:a\.?m\.?|"
+    r"p\.?m\.?))|\b\d+m\d+s\b")
+_VALUE_SIG_QUANT_RE = re.compile(
+    rf"\b(\d+(?:\.\d+)?|(?:{_NUM_WORD_ALT})(?:\s*(?:{_NUM_WORD_ALT}))?)"
+    r"\s*(k|km|mi|m|kg|lb|min|mins|h|hr|hrs|"
+    r"s|sec|secs|minutes|hours)\b")
+_WS_RUN_RE = re.compile(r"\s+")
 
 
 def _value_signature(content: str) -> str | None:
@@ -10873,6 +10913,16 @@ def _value_signature(content: str) -> str | None:
     compound numbers, and quantity+unit tokens. The clock branch is the
     single authority for HH(:MM) am/pm forms (the compound pass excludes
     them via lookahead so "6:00 pm" never double-signatures)."""
+    features = _claim_features(content)
+    if features is not None and content in features.value_signatures:
+        return features.value_signatures[content]
+    result = _build_value_signature(content)
+    if features is not None and len(features.value_signatures) < features.limit:
+        features.value_signatures[content] = result
+    return result
+
+
+def _build_value_signature(content: str) -> str | None:
     c = _norm(content)
     sigs: list[str] = []
     # clock forms: "6pm" | "6:00 pm" | "six pm" | "six thirty pm" — the
@@ -10905,21 +10955,16 @@ def _value_signature(content: str) -> str | None:
             sigs.append(f"{amp}{hour_v % 12 or 12:02d}:{minute_v:02d}")
     # compound numbers: "27:12", "1:02:30", "27m12s" (clock forms already
     # captured above — a following am/pm excludes the compound pass)
-    for m in re.finditer(
-            r"\b\d{1,4}(?::\d{2})+(?:\.\d+)?\b(?!\s*(?:a\.?m\.?|"
-            r"p\.?m\.?))|\b\d+m\d+s\b", c):
-        sigs.append(re.sub(r"\s+", "", m.group(0)))
+    for m in _VALUE_SIG_COMPOUND_RE.finditer(c):
+        sigs.append(_WS_RUN_RE.sub("", m.group(0)))
     # quantity+unit: "5k", "10km", "2 hours", "two hours".  The word form is
     # matched too, and normalised to digits, or "2 hours"/"two hours" reported
     # a value difference between two spellings of one quantity and identical
     # claims superseded one another.
-    for m in re.finditer(
-            rf"\b(\d+(?:\.\d+)?|(?:{_NUM_WORD_ALT})(?:\s*(?:{_NUM_WORD_ALT}))?)"
-            r"\s*(k|km|mi|m|kg|lb|min|mins|h|hr|hrs|"
-            r"s|sec|secs|minutes|hours)\b", c):
+    for m in _VALUE_SIG_QUANT_RE.finditer(c):
         quant, unit = m.group(1), m.group(2)
         if quant[:1].isdigit():
-            sigs.append(re.sub(r"\s+", "", quant) + unit)
+            sigs.append(_WS_RUN_RE.sub("", quant) + unit)
         else:
             v = _num_word_value(quant)
             if v is not None:
@@ -11123,6 +11168,12 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
                       for a, v in _value_bindings(old)}
     if not prior_bindings:
         return False
+    plain_cand = {(a, _canon_value_spelling(v))
+                  for a, v in _value_bindings(cand)}
+    prior_values = {value for _, value in prior_bindings}
+    plain_cand_values = {value for _, value in plain_cand}
+    if not prior_values <= plain_cand_values:
+        return False
     # A change of the claim's OTHER content is a change, not a restatement of
     # its value: "room A" → "room B" and "2 dogs" → "2 cats" restate the
     # prior's number while asserting something different. The boundary's
@@ -11133,8 +11184,8 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
         # A unit SPELLING variant ("30 days" / "30 day", "24 hrs" / "24
         # hours") is not a content substitution — the unit table reads both
         # spellings as ONE quantity, which the value comparison below requires.
-        swapped = (_content_tokens(cand) - _content_tokens(old)) \
-            | (_content_tokens(old) - _content_tokens(cand))
+        swapped = (_content_tokens_frozen(cand) - _content_tokens_frozen(old)) \
+            | (_content_tokens_frozen(old) - _content_tokens_frozen(cand))
         if identity != {"substituted_content"} or not swapped \
                 or not all(w in _UNIT_WORDS or w in _UNIT_EQUIV
                            for w in swapped):
@@ -11143,15 +11194,9 @@ def _repeats_prior_value(candidate: object, prior: object) -> bool:
     # "14 days, not 7 days" restates 14 rather than introducing a new value.
     prior_asserted = {(a, _canon_value_spelling(v))
                       for a, v in _value_bindings(old, asserted_only=True)}
-    plain_cand = {(a, _canon_value_spelling(v))
-                  for a, v in _value_bindings(cand)}
     cand_bindings = {(a, _canon_value_spelling(v))
                      for a, v in _value_bindings(cand, asserted_only=True)}
-    prior_values = {value for _, value in prior_bindings}
-    plain_cand_values = {value for _, value in plain_cand}
     cand_values = {value for _, value in cand_bindings}
-    if not prior_values <= plain_cand_values:
-        return False
     # A prior value whose polarity FLIPPED ("…is no longer 30 days") is a
     # reversal, not a restatement. Negating some OTHER quantity ("14 days, not
     # 7 days") leaves the prior value's polarity alone.
@@ -11572,7 +11617,10 @@ def _fold_unicode(s: str) -> str:
     entity dimension went silent on an invisible character.  Composition runs
     first so a decomposed accent is the same word as its precomposed form.
     """
-    text = unicodedata.normalize("NFC", str(s or ""))
+    text = str(s or "")
+    if text.isascii():
+        return text
+    text = unicodedata.normalize("NFC", text)
     return "".join(" " if unicodedata.category(c) == "Cf" else c for c in text)
 
 
@@ -11589,14 +11637,12 @@ def _rejoin_numeric_signs(seq: list[str]) -> list[str]:
     i = 0
     while i < len(seq):
         t = seq[i]
-        nxt = seq[i + 1] if i + 1 < len(seq) else ""
-        sign_only = len(t) == 1 and _keeps_numeric_edge(t, True)
-        numeric_next = (any(c.isdigit() for c in nxt)
-                        or _num_word_value(nxt) is not None)
-        if sign_only and numeric_next:
-            out.append(t + nxt)
-            i += 2
-            continue
+        if len(t) == 1 and _keeps_numeric_edge(t, True):
+            nxt = seq[i + 1] if i + 1 < len(seq) else ""
+            if any(c.isdigit() for c in nxt) or _num_word_value(nxt) is not None:
+                out.append(t + nxt)
+                i += 2
+                continue
         if (out and len(t) == 1 and _keeps_numeric_edge(t, False)
                 and out[-1][-1:].isdigit()):
             out[-1] = out[-1] + t
@@ -11614,6 +11660,7 @@ _PositionedTokens = tuple[tuple[int, str], ...]
 _FrameSplit = tuple[_PositionedTokens, _PositionedTokens]
 _claim_local = threading.local()
 _FEATURE_LIMIT = 64
+_CAPTURE_FEATURE_LIMIT = 4096
 _FEATURE_TEXT_LIMIT = 4096
 
 
@@ -11621,19 +11668,68 @@ _FEATURE_TEXT_LIMIT = 4096
 class _ClaimFeatures:
     tokens: dict[str, tuple[str, ...]]
     frames: dict[str, _FrameSplit]
+    limit: int = _FEATURE_LIMIT
+    guard_token_sets: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    content_tokens: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    content_token_seqs: dict[str, tuple[str, ...]] = _dc_field(default_factory=dict)
+    negation_markers: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    condition_markers: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    scripts: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    proper_nouns: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    possessives: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    connective_slots: dict[str, tuple[frozenset[str], ...]] = _dc_field(default_factory=dict)
+    date_tokens: dict[str, tuple[str, ...]] = _dc_field(default_factory=dict)
+    value_bindings: dict[tuple[str, bool, bool], tuple[tuple[str, ...], ...]] = _dc_field(
+        default_factory=dict
+    )
+    fold_values: dict[str, tuple[str, ...]] = _dc_field(default_factory=dict)
+    value_signatures: dict[str, str | None] = _dc_field(default_factory=dict)
+    norm_frame_tokens: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    overlap_tokens: dict[str, frozenset[str]] = _dc_field(default_factory=dict)
+    flat_words: dict[str, str] = _dc_field(default_factory=dict)
+    marker_operand_entries: dict[str, tuple[tuple[bool, tuple[str, ...]], ...]] = _dc_field(
+        default_factory=dict
+    )
+    norms: dict[str, str] = _dc_field(default_factory=dict)
+
+    def clear(self) -> None:
+        self.tokens.clear()
+        self.frames.clear()
+        self.guard_token_sets.clear()
+        self.content_tokens.clear()
+        self.content_token_seqs.clear()
+        self.negation_markers.clear()
+        self.condition_markers.clear()
+        self.scripts.clear()
+        self.proper_nouns.clear()
+        self.possessives.clear()
+        self.connective_slots.clear()
+        self.date_tokens.clear()
+        self.value_bindings.clear()
+        self.fold_values.clear()
+        self.value_signatures.clear()
+        self.norm_frame_tokens.clear()
+        self.overlap_tokens.clear()
+        self.flat_words.clear()
+        self.marker_operand_entries.clear()
+        self.norms.clear()
 
 
 @contextlib.contextmanager
-def _claim_comparison_scope() -> Iterator[None]:
+def _claim_comparison_scope(
+    *, reuse_outer: bool = False, limit: int | None = None
+) -> Iterator[None]:
     outer = getattr(_claim_local, "features", None)
-    features = _ClaimFeatures({}, {})
+    if reuse_outer and outer is not None:
+        yield
+        return
+    features = _ClaimFeatures({}, {}, limit=(_FEATURE_LIMIT if limit is None else limit))
     _claim_local.features = features
     try:
         yield
     finally:
         _claim_local.features = outer
-        features.tokens.clear()
-        features.frames.clear()
+        features.clear()
 
 
 def _claim_features(content: str) -> _ClaimFeatures | None:
@@ -11655,7 +11751,7 @@ def _guard_token_seq(content: str) -> list[str]:
     if features is not None and content in features.tokens:
         return list(features.tokens[content])
     tokens = _build_guard_token_seq(content)
-    if features is not None and len(features.tokens) < _FEATURE_LIMIT:
+    if features is not None and len(features.tokens) < features.limit:
         features.tokens[content] = tuple(tokens)
     return tokens
 
@@ -11689,6 +11785,8 @@ def _is_edge_punct(ch: str) -> bool:
     mark at a token edge is invisible and fuses a word to whatever is beside
     it, so "for\u200bAlice" read as one lower-case token and the name vanished.
     """
+    if ord(ch) < 128:
+        return ch in _ASCII_EDGE_PUNCT
     return (ch in _TOKEN_EDGE_PUNCT
             or unicodedata.category(ch)[:1] in ("P", "S", "C", "M"))
 
@@ -11708,6 +11806,27 @@ def _is_percent_like(ch: str) -> bool:
             or "PER TEN THOUSAND" in name or name == "DEGREE SIGN")
 
 
+_ASCII_EDGE_PUNCT = frozenset(
+    chr(i) for i in range(128)
+    if chr(i) in _TOKEN_EDGE_PUNCT or unicodedata.category(chr(i))[:1] in ("P", "S", "C", "M")
+)
+_ASCII_KEEPS_LEAD = frozenset(
+    chr(i) for i in range(128)
+    if unicodedata.category(chr(i)) in ("Sc", "Sm", "Pd")
+    or _is_percent_like(chr(i)) or chr(i) in _NUMERIC_LEAD
+)
+_ASCII_KEEPS_TRAIL = frozenset(
+    chr(i) for i in range(128)
+    if unicodedata.category(chr(i)) in ("Sc", "Sm")
+    or _is_percent_like(chr(i)) or chr(i) in _NUMERIC_TRAIL
+)
+_ASCII_SIGN_CHARS = frozenset(
+    chr(i) for i in range(128)
+    if chr(i) == "-" or unicodedata.category(chr(i)) in ("Sc", "Sm")
+    or _is_percent_like(chr(i)) or chr(i) in _NUMERIC_TRAIL
+)
+
+
 def _keeps_numeric_edge(ch: str, leading: bool) -> bool:
     """A symbol that changes what the numeral beside it counts.
 
@@ -11720,6 +11839,8 @@ def _keeps_numeric_edge(ch: str, leading: bool) -> bool:
     same character must not survive at the END, or "5." and "5" stop being one
     value.
     """
+    if ord(ch) < 128:
+        return ch in (_ASCII_KEEPS_LEAD if leading else _ASCII_KEEPS_TRAIL)
     if unicodedata.category(ch) in ("Sc", "Sm") or _is_percent_like(ch):
         return True
     # A LEADING dash in any of its spellings is a MINUS, not decoration (#10513
@@ -11766,6 +11887,8 @@ def _is_numeric_sign_token(t: str) -> bool:
     """
     if not t:
         return False
+    if t.isascii():
+        return all(c in _ASCII_SIGN_CHARS for c in t)
     return all(c == "-" or unicodedata.category(c) in ("Sc", "Sm")
                or _is_percent_like(c) or c in _NUMERIC_TRAIL for c in t)
 
@@ -11788,9 +11911,19 @@ def _strip_edges(t: str) -> str:
     return t[start:end]
 
 
+def _guard_tokens_frozen(content: str) -> frozenset[str]:
+    features = _claim_features(content)
+    if features is not None and content in features.guard_token_sets:
+        return features.guard_token_sets[content]
+    result = frozenset(_guard_token_seq(content))
+    if features is not None and len(features.guard_token_sets) < features.limit:
+        features.guard_token_sets[content] = result
+    return result
+
+
 def _guard_tokens(content: str) -> set[str]:
     """Lowercased whitespace tokens with edge punctuation stripped."""
-    return set(_guard_token_seq(content))
+    return set(_guard_tokens_frozen(content))
 
 
 def _canonicalise_clocks(content: str) -> str:
@@ -11853,6 +11986,9 @@ _CLAUSE_START_PUNCT = re.compile(r"^[\"'“‘(\[{]*[,;:!?—–]")
 _DASH_TOKENS = frozenset({"-", "—", "–"})
 
 
+_NON_WS_RE = re.compile(r"\S+")
+
+
 def _clause_break_indices(seq: list[str], content: str) -> set[int]:
     """Indices in ``seq`` where a new CLAUSE starts (the negation scope bound).
 
@@ -11864,7 +12000,7 @@ def _clause_break_indices(seq: list[str], content: str) -> set[int]:
     text = _fold_unicode(_norm(_canonicalise_clocks(str(content or "")))) \
         .translate(_APOSTROPHES)
     chunks: list[str] = []
-    for m in re.finditer(r"\S+", text):
+    for m in _NON_WS_RE.finditer(text):
         raw = m.group(0)
         if chunks and raw in ("'s", "'"):
             chunks[-1] = chunks[-1] + raw
@@ -11887,14 +12023,12 @@ def _clause_break_indices(seq: list[str], content: str) -> set[int]:
     i = 0
     while i < len(kept):
         t, brk = kept[i]
-        nxt = kept[i + 1][0] if i + 1 < len(kept) else ""
-        sign_only = len(t) == 1 and _keeps_numeric_edge(t, True)
-        numeric_next = (any(c.isdigit() for c in nxt)
-                        or _num_word_value(nxt) is not None)
-        if sign_only and numeric_next:
-            merged.append((t + nxt, brk))
-            i += 2
-            continue
+        if len(t) == 1 and _keeps_numeric_edge(t, True):
+            nxt = kept[i + 1][0] if i + 1 < len(kept) else ""
+            if any(c.isdigit() for c in nxt) or _num_word_value(nxt) is not None:
+                merged.append((t + nxt, brk))
+                i += 2
+                continue
         if (merged and len(t) == 1 and _keeps_numeric_edge(t, False)
                 and merged[-1][0][-1:].isdigit()):
             merged[-1] = (merged[-1][0] + t, merged[-1][1])
@@ -11943,6 +12077,10 @@ def _value_bindings(content: str, *,
     days" asserts 7, not 14). Keyword, default OFF: the shared reading is
     unchanged; only the repeat guard asks for asserted values.
     """
+    features = _claim_features(content)
+    key = (content, bool(with_following), bool(asserted_only))
+    if features is not None and key in features.value_bindings:
+        return features.value_bindings[key]
     seq = _guard_token_seq(_canonicalise_clocks(content))
     _clause_breaks = _clause_break_indices(seq, content)
     out: list[tuple[str, ...]] = []
@@ -12026,7 +12164,15 @@ def _value_bindings(content: str, *,
             # or the value itself ends the scope ("never"/"none"/"cannot" are
             # content words to this tokenizer and never end their own).
         i += 1
-    return tuple(out)
+    result = tuple(out)
+    if features is not None and len(features.value_bindings) < features.limit:
+        features.value_bindings[key] = result
+    return result
+
+
+_SUB_TOKEN_SPLIT_RE = re.compile(r"[^\w']+|_+")
+_APOSTROPHE_SPLIT_RE = re.compile(r"'+")
+_PROPER_NOUN_SPLIT_RE = re.compile(r"[^\w]|_+")
 
 
 def _sub_tokens(t: str) -> tuple[str, ...]:
@@ -12041,14 +12187,14 @@ def _sub_tokens(t: str) -> tuple[str, ...]:
     if t.isalnum():
         return ()
     out: list[str] = []
-    for part in re.split(r"[^\w']+|_+", t):
+    for part in _SUB_TOKEN_SPLIT_RE.split(t):
         if not part:
             continue
         out.append(_apostrophe_free(part))
         # An apostrophe used as a SEPARATOR is not a clitic: "do'not" is one
         # token whose parts are "do" and "not".  Reading it whole gave
         # "donot", which is no marker, and the negated claim folded.
-        out.extend(p for p in re.split(r"'+", part) if p)
+        out.extend(p for p in _APOSTROPHE_SPLIT_RE.split(part) if p)
     return tuple(out)
 
 
@@ -12066,8 +12212,11 @@ def _negation_markers(content: str) -> frozenset[str]:
     and a marker only ever refuses a fold, so over-reading is the safe
     direction.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.negation_markers:
+        return features.negation_markers[content]
     out: set[str] = set()
-    for t in _guard_tokens(content):
+    for t in _guard_tokens_frozen(content):
         canon = _canon_token(_deaccent(t))
         if canon in _NEGATION_MARKERS or _CLITIC_RE.search(canon):
             out.add(canon)
@@ -12076,7 +12225,10 @@ def _negation_markers(content: str) -> frozenset[str]:
             part = _deaccent(part)
             if part in _NEGATION_MARKERS or _CLITIC_RE.search(part):
                 out.add(part)
-    return frozenset(out)
+    result = frozenset(out)
+    if features is not None and len(features.negation_markers) < features.limit:
+        features.negation_markers[content] = result
+    return result
 
 
 def _deaccent(t: str) -> str:
@@ -12088,7 +12240,10 @@ def _deaccent(t: str) -> str:
     drop the marks + NFC makes "h\u00eds" read as "his" and "today\u0308" as
     "today".
     """
-    decomposed = unicodedata.normalize("NFD", str(t or ""))
+    s = str(t or "")
+    if s.isascii():
+        return s
+    decomposed = unicodedata.normalize("NFD", s)
     return unicodedata.normalize(
         "NFC", "".join(c for c in decomposed if unicodedata.category(c) != "Mn"))
 
@@ -12104,7 +12259,7 @@ def _wordlist_hits(content: str, words: frozenset[str]) -> frozenset[str]:
     direction.
     """
     found: set[str] = set()
-    for t in _guard_tokens(content):
+    for t in _guard_tokens_frozen(content):
         found.update(k for k in _lookup_keys(t) if k in words)
     return frozenset(found)
 
@@ -12125,9 +12280,12 @@ def _deaccent_with_map(t: str, drop: str = "") -> tuple[str, list[int]]:
     never let a real token stand inside a word.  Both reads share one ``src``
     map, so a match found in either splices back at the same raw span.
     """
+    s = str(t or "")
+    if s.isascii():
+        return s, list(range(len(s)))
     chars: list[str] = []
     src: list[int] = []
-    for i, ch in enumerate(str(t or "")):
+    for i, ch in enumerate(s):
         for d in unicodedata.normalize("NFD", ch):
             if unicodedata.category(d) == "Mn":
                 if drop:
@@ -12250,9 +12408,15 @@ def _connective_slots(content: str) -> tuple[frozenset[str], ...]:
     it is case-insensitive too — a capital must not make one pass and the
     other disagree about one phrase.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.connective_slots:
+        return features.connective_slots[content]
     text = _clause_connectives(content)
     found = _wordlist_hits(text, _CONNECTIVE_MEMBERS)
-    return tuple(found & slot for slot in _CONNECTIVE_SLOTS)
+    result = tuple(found & slot for slot in _CONNECTIVE_SLOTS)
+    if features is not None and len(features.connective_slots) < features.limit:
+        features.connective_slots[content] = result
+    return result
 
 
 def _connective_swap(a: str, b: str) -> frozenset[str]:
@@ -12290,9 +12454,14 @@ def _flat_words(s: str) -> str:
     not the entries they are.  Normalised this way, both are. Apostrophes are
     folded to ASCII FIRST so a curly contraction tokenises like a straight one.
     """
-    return re.sub(
-        r"[^\w']+|_+", " ",
-        _fold_unicode(_norm(s)).translate(_APOSTROPHES)).strip()
+    features = _claim_features(s)
+    if features is not None and s in features.flat_words:
+        return features.flat_words[s]
+    result = _SUB_TOKEN_SPLIT_RE.sub(
+        " ", _fold_unicode(_norm(s)).translate(_APOSTROPHES)).strip()
+    if features is not None and len(features.flat_words) < features.limit:
+        features.flat_words[s] = result
+    return result
 
 
 def _lookup_keys(t: str) -> tuple[str, ...]:
@@ -12315,10 +12484,16 @@ def _condition_markers(content: str) -> frozenset[str]:
     whitespace token whose parts are "if" and "the", and matching only the
     whole token left the condition invisible.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.condition_markers:
+        return features.condition_markers[content]
     found = set(_wordlist_hits(content, _CONDITION_MARKERS))
     flat = _flat_words(content)
     found.update(p for p in _CONDITION_PHRASES if p in flat)
-    return frozenset(found)
+    result = frozenset(found)
+    if features is not None and len(features.condition_markers) < features.limit:
+        features.condition_markers[content] = result
+    return result
 
 
 def _date_tokens(content: str) -> tuple[str, ...]:
@@ -12337,6 +12512,9 @@ def _date_tokens(content: str) -> tuple[str, ...]:
     own order made the tuple permutation-invariant, which put the phrase form
     straight back where the set had been.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.date_tokens:
+        return features.date_tokens[content]
     flat = _flat_words(content)
     seq = _guard_token_seq(flat)
     found: list[tuple[int, str]] = []
@@ -12360,7 +12538,10 @@ def _date_tokens(content: str) -> tuple[str, ...]:
         if start >= 0:
             found.append((flat[:start].count(" "), phrase))
     found.sort()
-    return tuple(t for _, t in found)
+    result = tuple(t for _, t in found)
+    if features is not None and len(features.date_tokens) < features.limit:
+        features.date_tokens[content] = result
+    return result
 
 
 def _proper_nouns(content: str) -> frozenset[str]:
@@ -12370,6 +12551,9 @@ def _proper_nouns(content: str) -> frozenset[str]:
     ``_norm`` discards it.  The first token is excluded because it is
     capitalised by position rather than by being a name.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.proper_nouns:
+        return features.proper_nouns[content]
     raw = [_strip_edges(t)
            for t in _fold_unicode(content).translate(_APOSTROPHES).split()]
     named: set[str] = set()
@@ -12383,14 +12567,28 @@ def _proper_nouns(content: str) -> frozenset[str]:
         # it.  BOTH spellings are registered: the part matches the split form,
         # and the fused spelling matches what the content skeleton holds, which
         # is what the one-sided test intersects against.
-        parts = [t] if t.isalnum() else [p for p in re.split(r"[^\w]|_+", t) if p]
+        parts = [t] if t.isalnum() else [p for p in _PROPER_NOUN_SPLIT_RE.split(t) if p]
         # ANY uppercase letter, not only one at a part's start: a combining
         # mark that COMPOSES leaves the capital inside the word ("fo\u0155Alice"),
         # so a start-of-part test saw no name at all.
         if any(any(c.isupper() for c in p) for p in parts):
             named.update(_apostrophe_free(_deaccent(_norm(p))) for p in parts)
             named.add(_apostrophe_free(_deaccent(_norm(t))))
-    return frozenset(named)
+    result = frozenset(named)
+    if features is not None and len(features.proper_nouns) < features.limit:
+        features.proper_nouns[content] = result
+    return result
+
+
+def _content_tokens_frozen(content: str) -> frozenset[str]:
+    features = _claim_features(content)
+    if features is not None and content in features.content_tokens:
+        return features.content_tokens[content]
+    _frame, tokens = _frame_and_content(content)
+    result = frozenset(t for _, t in tokens)
+    if features is not None and len(features.content_tokens) < features.limit:
+        features.content_tokens[content] = result
+    return result
 
 
 def _content_tokens(content: str) -> set[str]:
@@ -12413,8 +12611,7 @@ def _content_tokens(content: str) -> set[str]:
     always compared, so the two can never drift into disagreeing about which
     token is content.
     """
-    _frame, tokens = _frame_and_content(content)
-    return {t for _, t in tokens}
+    return set(_content_tokens_frozen(content))
 
 
 def _state_predicate(content: str, targets: frozenset[str] | set[str]) -> bool:
@@ -12498,7 +12695,7 @@ def _polarity_drop(a: str, b: str,
     is called standalone.
     """
     if content_a is None or content_b is None:
-        content_a, content_b = _content_tokens(a), _content_tokens(b)
+        content_a, content_b = _content_tokens_frozen(a), _content_tokens_frozen(b)
     if not content_a or not content_b:
         return frozenset()
     # The DISTINGUISHING members, not every member: a member shared with the
@@ -12530,7 +12727,7 @@ def _frame_and_content(content: str) -> _FrameSplit:
     if features is not None and content in features.frames:
         return features.frames[content]
     result = _build_frame_and_content(content)
-    if features is not None and len(features.frames) < _FEATURE_LIMIT:
+    if features is not None and len(features.frames) < features.limit:
         features.frames[content] = result
     return result
 
@@ -12954,12 +13151,18 @@ def _possessives(content: str) -> frozenset[str]:
     combining mark standing where the clitic separator belongs is not erased
     before the shape rule can see it.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.possessives:
+        return features.possessives[content]
     out: set[str] = set()
-    for t in _guard_tokens(content):
+    for t in _guard_tokens_frozen(content):
         for cand in (t, *_sub_tokens(t)):
             if _POSSESSIVE_RE.search(cand):
                 out.add(_canon_token(_deaccent(cand)))
-    return frozenset(out)
+    result = frozenset(out)
+    if features is not None and len(features.possessives) < features.limit:
+        features.possessives[content] = result
+    return result
 
 
 def _marker_scope(content: str, *, fold_pronouns: bool = False,
@@ -13087,6 +13290,10 @@ def _marker_operand_entries(content: str) -> list[tuple[bool, list[str]]]:
     build passes`) neither truncates it nor turns a comma paraphrase into a
     difference.
     """
+    features = _claim_features(content)
+    if features is not None and content in features.marker_operand_entries:
+        return [(is_cond, list(toks))
+                for is_cond, toks in features.marker_operand_entries[content]]
     text = _norm(_canonicalise_clocks(content))
     out: list[tuple[bool, list[str]]] = []
     for clause in _split_marker_clauses(text):
@@ -13129,6 +13336,10 @@ def _marker_operand_entries(content: str) -> list[tuple[bool, list[str]]]:
                 for w in seq[start:end]
                 if w not in _CONTENT_STOPWORDS]))
         i = start if is_cond else i + span
+    if features is not None and len(features.marker_operand_entries) < features.limit:
+        features.marker_operand_entries[content] = tuple(
+            (is_cond, tuple(toks)) for is_cond, toks in out
+        )
     return out
 
 
@@ -13211,12 +13422,18 @@ def _scripts(content: str) -> frozenset[str]:
     this module, below the #7949 marker), NOT nothing: contributing nothing meant
     the claim was never compared for language, so an unlisted script folded (#5329).
     """
+    features = _claim_features(content)
+    if features is not None and content in features.scripts:
+        return features.scripts[content]
     found: set[str] = set()
     for ch in _fold_unicode(content).translate(_APOSTROPHES):
         name = _script_of(ch)
         if name is not None:
             found.add(name)
-    return frozenset(found)
+    result = frozenset(found)
+    if features is not None and len(features.scripts) < features.limit:
+        features.scripts[content] = result
+    return result
 
 
 def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
@@ -13261,7 +13478,7 @@ def _identity_differences(a: str, b: str, absorbed: list[str] | None = None,
     script_a, script_b = _scripts(a), _scripts(b)
     if script_a and script_b and script_a != script_b:
         out.add("language")
-    content_a, content_b = _content_tokens(a), _content_tokens(b)
+    content_a, content_b = _content_tokens_frozen(a), _content_tokens_frozen(b)
     only_a, only_b = content_a - content_b, content_b - content_a
     one_sided = only_a | only_b
     if absorbed is not None:  # #5329: deterministic order; never a decision
@@ -13459,6 +13676,14 @@ def _drop_tokens(text: str, drop: Counter) -> str:
 
 def _role_inversion_beyond_soft_frame(a: str, b: str) -> bool:
     """Role inversion re-read past one-sided modifiers and relator swaps."""
+    _fa, ca_pos = _frame_and_content(a)
+    _fb, cb_pos = _frame_and_content(b)
+    if len(ca_pos) < 2 or len(cb_pos) < 2:
+        return False
+    set_a, set_b = _content_tokens_frozen(a), _content_tokens_frozen(b)
+    if (sum(1 for _, t in ca_pos if t in set_b) < 2
+            or sum(1 for _, t in cb_pos if t in set_a) < 2):
+        return False
     if _role_inversion(a, b):
         return True
     # One-sided CONTENT modifiers (an added `quickly`) change the content
@@ -13511,7 +13736,13 @@ def _fold_values(content: str) -> tuple[str, ...]:
     against "we have 3 cats and 2 dogs" carries one value MULTISET and two
     claims, and only the sequence sees it.
     """
-    return tuple(value for _anchor, value in _value_bindings(content))
+    features = _claim_features(content)
+    if features is not None and content in features.fold_values:
+        return features.fold_values[content]
+    result = tuple(value for _anchor, value in _value_bindings(content))
+    if features is not None and len(features.fold_values) < features.limit:
+        features.fold_values[content] = result
+    return result
 
 
 def _reversed_shared_content(a: str, b: str) -> bool:
@@ -13529,10 +13760,10 @@ def _reversed_shared_content(a: str, b: str) -> bool:
     backpressure control") is not a reversal of its shared subsequence, and
     ``_identity_differences`` already refuses the true multiset exchanges.
     """
-    seq_a = [t for t in _content_token_seq(a) if t in _content_tokens(b)]
+    seq_a = [t for t in _content_token_seq(a) if t in _content_tokens_frozen(b)]
     if len(seq_a) < 2:
         return False
-    seq_b = [t for t in _content_token_seq(b) if t in _content_tokens(a)]
+    seq_b = [t for t in _content_token_seq(b) if t in _content_tokens_frozen(a)]
     return len(seq_b) == len(seq_a) and seq_b == list(reversed(seq_a))
 
 
@@ -13739,6 +13970,9 @@ def _reordered_content(a: str, b: str) -> bool:
 
 def _content_token_seq(content: str) -> list[str]:
     """``_content_tokens`` as an ORDERED sequence (first occurrence wins)."""
+    features = _claim_features(content)
+    if features is not None and content in features.content_token_seqs:
+        return list(features.content_token_seqs[content])
     _frame, tokens = _frame_and_content(content)
     seen: set[str] = set()
     out: list[str] = []
@@ -13747,6 +13981,8 @@ def _content_token_seq(content: str) -> list[str]:
             continue
         seen.add(t)
         out.append(t)
+    if features is not None and len(features.content_token_seqs) < features.limit:
+        features.content_token_seqs[content] = tuple(out)
     return out
 
 
@@ -13768,7 +14004,7 @@ def _boundary(a: str, b: str, *, record: bool = True,
     absorbed: list[str] = []
     absorbed_fold = False
     try:
-        ta, tb = _guard_tokens(a), _guard_tokens(b)
+        ta, tb = _guard_tokens_frozen(a), _guard_tokens_frozen(b)
         if not ta or not tb:
             # Nothing to compare: refuse the fold rather than assume agreement.
             return "unreadable", _UNREADABLE
@@ -13919,6 +14155,9 @@ _SPECIAL_VALUE_UNIT_WORDS = {
 }
 
 
+_WORD_FROM_RE = re.compile(r"\bfrom\b")
+
+
 def _is_temporal_from_vs_non_temporal_to(a: str, b: str) -> bool:
     """True only when one side has temporal-origin 'from the start/beginning/end'
     (and no other 'from') while the other side has neither temporal 'to' nor 'from'."""
@@ -13927,9 +14166,9 @@ def _is_temporal_from_vs_non_temporal_to(a: str, b: str) -> bool:
         if not _TEMPORAL_FROM_RE.search(from_side):
             continue
         stripped = _TEMPORAL_FROM_RE.sub("zzframe ", from_side)
-        if re.search(r"\bfrom\b", stripped):
+        if _WORD_FROM_RE.search(stripped):
             continue
-        if _TEMPORAL_TO_RE.search(to_side) or re.search(r"\bfrom\b", to_side):
+        if _TEMPORAL_TO_RE.search(to_side) or _WORD_FROM_RE.search(to_side):
             continue
         return True
     return False
@@ -13983,12 +14222,12 @@ def hard_never_across_difference(
     least 2 content tokens.
     """
     try:
-        ta, tb = _guard_tokens(a), _guard_tokens(b)
+        ta, tb = _guard_tokens_frozen(a), _guard_tokens_frozen(b)
         if not ta or not tb:
             return "unreadable"
         vals_a, vals_b = _fold_values(a), _fold_values(b)
         count_a, count_b = Counter(vals_a), Counter(vals_b)
-        content_a, content_b = _content_tokens(a), _content_tokens(b)
+        content_a, content_b = _content_tokens_frozen(a), _content_tokens_frozen(b)
         _so_and_ok = (
             allow_value_subset
             and vals_a != vals_b
@@ -14180,8 +14419,13 @@ def value_anchored_paraphrase(a: str, b: str) -> str | None:
 
     Returns the basis string, or ``None``.
     """
-    values = _fold_values(a)
-    if not values:
+    values_a = _fold_values(a)
+    if not values_a:
+        return None
+    values_b = _fold_values(b)
+    if not values_b or Counter(values_a) != Counter(values_b):
+        return None
+    if not (_content_tokens_frozen(a) & _content_tokens_frozen(b)):
         return None
     if hard_never_across_difference(a, b) is not None:
         return None
@@ -14210,8 +14454,6 @@ def value_anchored_paraphrase(a: str, b: str) -> str | None:
                 has_delete = True
         if has_insert and has_delete and not has_replace:
             return None
-    if not (_content_tokens(a) & _content_tokens(b)):
-        return None
     return "value_anchored"
 
 
@@ -14833,7 +15075,16 @@ def classify_consolidation(point: dict, priors: list[dict], *,
     # prior set stays distinguishable from a set that was scanned and missed.
     near_ov: float | None = None
     near_code = ""
+    best_near: tuple[
+        float, dict, bool, bool, bool, bool, bool,
+        tuple[bool, Any, Any, Any, Any] | None,
+    ] | None = None
     priors_scanned = 0
+    sig_new = _value_signature(content)
+    norm_frame_new = _normalized_frame_tokens(content) if not sig_new else None
+    vals_new = _fold_values(content)
+    val_counts_new = Counter(vals_new)
+    has_guard_new = bool(_guard_tokens_frozen(content))
     for p in priors:
         if not str(p.get("id") or ""):
             continue
@@ -14847,18 +15098,52 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         entity_ok = _entity_gate(p, mentions)
         attribute_ok = _attribute_gate(point, p)
         gate = entity_ok and attribute_ok
-        sig_new = _value_signature(content)
         sig_old = _value_signature(old_content)
         both_sigs = bool(sig_new and sig_old)
         sig_equal = both_sigs and sig_new == sig_old
-        if both_sigs:
-            value_differs = not sig_equal
-        else:
-            value_differs = bool(_normalized_frame_tokens(content)
-                                 - _normalized_frame_tokens(old_content))
-        if value_differs and _repeats_prior_value(content, old_content):
-            value_differs = False
         later = _date_is_later_or_undated(current_date, p)
+        is_new_near = near_ov is None or ov > near_ov
+        if is_new_near:
+            near_ov = ov
+        priors_scanned += 1
+        # Fast-skip dead priors when a bilateral content difference guarantees
+        # `_boundary` includes `"substituted_content"` (making UPDATE,
+        # `difference is None`, `_subset_fold_band`, and census recording
+        # impossible) and no remaining NOOP/MERGE arm can fire.
+        content_old = _content_tokens_frozen(old_content)
+        content_new = _content_tokens_frozen(content)
+        bilateral_diff = (
+            has_guard_new
+            and bool(_guard_tokens_frozen(old_content))
+            and not (content_old <= content_new)
+            and not (content_new <= content_old)
+        )
+        if bilateral_diff and not merge_flagged:
+            can_sig_noop = sig_equal and (tier_a or bool(mentions)) and gate
+            can_ov_noop = ov >= NOOP_MIN_OVERLAP and gate
+            can_va_noop = (
+                gate
+                and bool(vals_new)
+                and bool(content_old & content_new)
+                and Counter(_fold_values(old_content)) == val_counts_new
+            )
+            if not (can_sig_noop or can_ov_noop or can_va_noop):
+                if is_new_near:
+                    best_near = (ov, p, entity_ok, attribute_ok, gate,
+                                 sig_equal, later, None)
+                continue
+        if gate and later:
+            if both_sigs:
+                value_differs = not sig_equal
+            else:
+                if norm_frame_new is None:
+                    norm_frame_new = _normalized_frame_tokens(content)
+                value_differs = bool(
+                    norm_frame_new - _normalized_frame_tokens(old_content))
+            if value_differs and _repeats_prior_value(content, old_content):
+                value_differs = False
+        else:
+            value_differs = False
         # D12/O4 (#5080): the boundary guards every decision that would
         # destroy the prior, not only the fold.  ``identity`` is the full set
         # of identity differences, so a value difference elsewhere in the
@@ -14874,29 +15159,11 @@ def classify_consolidation(point: dict, priors: list[dict], *,
         _va = (value_anchored_paraphrase(old_content, content)
                if gate and shared_value_anchored(old_content, content)
                else None)
-        # ── #15628: the NEAR-MISS trail — recorded, never decided ──
-        # `classify_consolidation` scans the WHOLE prior set per candidate and
-        # keeps only the winner, so on ADD every comparison it made was thrown
-        # away — and `ADD` reports `overlap=0.0, prior_id="", reason=""` by
-        # construction. A caller therefore could not answer the ONE question
-        # #15628 turns on: was the conflicting prior ABSENT from the set
-        # (retrieval — the S3 leg's problem) or PRESENT and refused (decision —
-        # this ladder's)? Keep the best-overlapping prior's number and the code
-        # of the gate that refused it. Nothing below DECIDES on these values:
-        # the ADD return publishes them (`evidence` and `near_miss`) and nothing
-        # else reads them, so recording them cannot move the outcome.
-        if near_ov is None or ov > near_ov:
-            near_ov = ov
-            near_code = _near_miss_code(
-                point=point, prior=p, content=content, mentions=mentions,
-                overlap=ov, entity_ok=entity_ok, attribute_ok=attribute_ok,
-                tier_a=tier_a, gate=gate, identity=identity,
-                difference=difference, later=later,
-                value_differs=value_differs, sig_equal=sig_equal,
-                current_date=current_date,
-                fold_difference=(None if _va is not None
-                                 else fold_difference))
-        priors_scanned += 1
+        if is_new_near:
+            best_near = (
+                ov, p, entity_ok, attribute_ok, gate, sig_equal, later,
+                (value_differs, difference, identity, fold_difference, _va),
+            )
         # 2) UPDATE — priority over NOOP
         if (gate and later and value_differs and not identity
                 and _same_origin_source(point, p, multi_source=multi_source)):
@@ -14980,6 +15247,39 @@ def classify_consolidation(point: dict, priors: list[dict], *,
             "MERGE", prior_id=str(p.get("id") or ""), overlap=round(ov, 3),
             reason="near_dup_merge", evidence=plan.evidence,
             union_entities=plan.union_entities)
+    if best_near is not None:
+        (n_ov, n_p, n_entity_ok, n_attribute_ok, n_gate,
+         n_sig_equal, n_later, cached_eval) = best_near
+        n_old = str(n_p.get("content") or "")
+        if cached_eval is not None and n_gate and n_later:
+            n_value_differs, n_diff, n_ident, n_fold_diff, n_va = cached_eval
+        else:
+            n_sig_old = _value_signature(n_old)
+            if sig_new and n_sig_old:
+                n_value_differs = not n_sig_equal
+            else:
+                if norm_frame_new is None:
+                    norm_frame_new = _normalized_frame_tokens(content)
+                n_value_differs = bool(
+                    norm_frame_new - _normalized_frame_tokens(n_old))
+            if n_value_differs and _repeats_prior_value(content, n_old):
+                n_value_differs = False
+            if cached_eval is not None:
+                _unused_vd, n_diff, n_ident, n_fold_diff, n_va = cached_eval
+            else:
+                n_diff, n_ident = _boundary(n_old, content, record=False)
+                n_fold_diff = _noop_fold_difference(n_old, content)
+                n_va = (value_anchored_paraphrase(n_old, content)
+                        if n_gate and shared_value_anchored(n_old, content)
+                        else None)
+        near_code = _near_miss_code(
+            point=point, prior=n_p, content=content, mentions=mentions,
+            overlap=n_ov, entity_ok=n_entity_ok, attribute_ok=n_attribute_ok,
+            tier_a=tier_a, gate=n_gate, identity=n_ident,
+            difference=n_diff, later=n_later,
+            value_differs=n_value_differs, sig_equal=n_sig_equal,
+            current_date=current_date,
+            fold_difference=(None if n_va is not None else n_fold_diff))
     return DecisionRecord(
         "ADD",
         # #15628: "no prior match" was a FALSE claim whenever a prior matched
@@ -17136,6 +17436,34 @@ class _BatchDedupAdjudicator:
         return dict(verdict)
 
 
+def _embed_comparison_scope(fn):
+    from functools import wraps
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        embed_arg = args[0] if args else kwargs.get("embed_list")
+        search_arg = args[1] if len(args) > 1 else kwargs.get("search")
+        n_priors = (
+            len((search_arg or {}).get("points") or ())
+            if isinstance(search_arg, Mapping)
+            else 0
+        )
+        n_cands = (
+            len((embed_arg or {}).get("points") or ())
+            if isinstance(embed_arg, Mapping)
+            else 0
+        )
+        scope_limit = min(
+            _CAPTURE_FEATURE_LIMIT,
+            max(_FEATURE_LIMIT, n_priors + n_cands + 128),
+        )
+        with _claim_comparison_scope(limit=scope_limit):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+@_embed_comparison_scope
 def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                   story_arc: str = "", summary: str = "",
                   extractor_version: str = "value@0.5.0+v2",
@@ -17864,12 +18192,18 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
             _rank_adjudicator_priors,
         )
         from tortoise.dedup_service import (
+            _entity_ids as _adj_entity_ids,
+        )
+        from tortoise.dedup_service import (
             resolve_claim as _adj_resolve_claim,
         )
 
         _batch_requests: list[dict] = []
         _req_norm_by_idx: dict[int, str] = {}
         _seen_adj_norms: set[str] = set()
+        _gray_index: tuple[
+            dict[str, list[int]], dict[str, list[int]], dict[str, list[int]]
+        ] | None = None
         _master_point_kinds = {k.lower() for k in master["points"]}
         for _pi, _p in enumerate(embed_list.get("points", []) or []):
             if not isinstance(_p, dict):
@@ -17916,15 +18250,65 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 current_date=_wv or session_date,
                 adjudicator=None,
             )
+            _det_by_idx[_pi] = _det
             if _det.outcome is not _AdjDedupOutcome.NEW:
-                _det_by_idx[_pi] = _det
                 _seen_adj_norms.add(_nk)
                 continue
-            _cand_has_vals = bool(_fold_values(_ct))
+            if _gray_index is None:
+                _by_val: dict[str, list[int]] = {}
+                _by_ent: dict[str, list[int]] = {}
+                _by_tok: dict[str, list[int]] = {}
+                for _ri, _row in enumerate(idx["points"]):
+                    if not str(_row.get("id") or ""):
+                        continue
+                    _rc_prior = str(_row.get("content") or "")
+                    if not _rc_prior.strip():
+                        continue
+                    for _v in set(_fold_values(_rc_prior)):
+                        _by_val.setdefault(_v, []).append(_ri)
+                    _ents_p = {
+                        _nm.lower()
+                        for _nm in (
+                            *_adj_entity_ids(_row),
+                            *(
+                                _sv.strip()
+                                for _sv in (_row.get("about_subject_entities") or ())
+                                if isinstance(_sv, str) and _sv.strip()
+                            ),
+                        )
+                    }
+                    for _e in _ents_p:
+                        _by_ent.setdefault(_e, []).append(_ri)
+                    for _t in _content_tokens_frozen(_rc_prior):
+                        _by_tok.setdefault(_t, []).append(_ri)
+                _gray_index = (_by_val, _by_ent, _by_tok)
+            _cand_vals = _fold_values(_ct)
+            _cand_has_vals = bool(_cand_vals)
             _cand_has_dates = bool(_date_tokens(_ct))
+            _by_val, _by_ent, _by_tok = _gray_index
+            _cand_indices: set[int] = set()
+            for _v in set(_cand_vals):
+                _hits = _by_val.get(_v)
+                if _hits:
+                    _cand_indices.update(_hits)
+            for _e in {_nm.lower() for _nm in _adj_entity_ids(_cand_row)}:
+                _hits = _by_ent.get(_e)
+                if _hits:
+                    _cand_indices.update(_hits)
+            _tok_hits: Counter[int] = Counter()
+            for _t in _content_tokens_frozen(_ct):
+                _hits = _by_tok.get(_t)
+                if _hits:
+                    _tok_hits.update(_hits)
+            for _ri, _cnt in _tok_hits.items():
+                if _cnt >= 2:
+                    _cand_indices.add(_ri)
             _gray = [
-                row for row in idx["points"]
+                row
+                for _ri in sorted(_cand_indices)
+                for row in (idx["points"][_ri],)
                 if str(row.get("id") or "")
+                and _adjudicator_prior_relevance(row, _ct, point=_cand_row) > 0.0
                 and hard_never_across_difference(
                     str(row.get("content") or ""), _ct,
                     allow_value_subset=True) is None
@@ -17936,7 +18320,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                     and _marker_free_pronoun_resubjection(
                         str(row.get("content") or ""), _ct)
                 )
-                and _adjudicator_prior_relevance(row, _ct, point=_cand_row) > 0.0
             ]
             if not _gray:
                 continue
@@ -18177,13 +18560,24 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # shape, so every branch below is unchanged — the difference is that the
         # decision is now the service's five-outcome answer instead of one
         # module's four-word one.
-        from tortoise.dedup_service import CallerMode, resolve_claim
+        from tortoise.dedup_service import CallerMode, DedupOutcome, resolve_claim
 
         # #14198/#14924: the candidate's own source identity rides into the
         # consolidation decision, so `_same_origin_source` can compare it with
         # the prior's instead of reading "unstated" on this side too.
         _cand_source = _extract_source_identity(p)
-        if _pi in _det_by_idx:
+        # #17252: reuse Pass 1's deterministic NEW decision when no adjudicator
+        # verdict applies — this intentionally avoids running
+        # `classify_consolidation` twice, keeping #5329/#10626 vocabulary-gap
+        # census counts at 1x (matching `adjudicate_model=None`) instead of
+        # inflating them 2x.
+        if _pi in _det_by_idx and (
+            _det_by_idx[_pi].outcome is not DedupOutcome.NEW
+            or not (
+                dedup_adjudicator is not None
+                or (n in _verdicts_by_norm and _active_dedup_adjudicator is not None)
+            )
+        ):
             decision = _det_by_idx[_pi]
         else:
             decision = resolve_claim(
