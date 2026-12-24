@@ -3066,12 +3066,20 @@ async def post_reject_supersession(
         if cand_id and not _admit_node(visibility, cand_id):
             raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
-        res = reject_supersession_challenge(
-            sdk,
-            transition_id,
-            actor_id=scoped_org.get("actor_user_id"),
-            reason=req.reason if req else None,
-        )
+        try:
+            res = reject_supersession_challenge(
+                sdk,
+                transition_id,
+                actor_id=scoped_org.get("actor_user_id"),
+                reason=req.reason if req else None,
+            )
+        except ValueError as exc:
+            if "no pending supersession challenge" in str(exc).lower():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Only a pending supersession challenge can be rejected",
+                ) from exc
+            raise
         ws_url = build_workspace_url(
             "entity",
             canonical_old,

@@ -519,7 +519,7 @@ def _decision_downstream_review(
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     sel_rows = proj.g.ro_query(
-        "MATCH (d:Event) WHERE coalesce(d.id, d.eventId, d.url) = $did "
+        "MATCH (d:Event) WHERE (d.id = $did OR d.eventId = $did OR d.url = $did) "
         "MATCH (w)-[:selectedIn]->(d) "
         "RETURN DISTINCT coalesce(w.id, w.eventId, w.url) AS wid, w.name AS name, "
         "       labels(w) AS labels, w.objectKind AS okind",
@@ -554,7 +554,7 @@ def _decision_downstream_review(
             "reason": "selected by the superseded decision — review before continuing work",
         })
     dep_rows = proj.g.ro_query(
-        "MATCH (d:Event) WHERE coalesce(d.id, d.eventId, d.url) = $did "
+        "MATCH (d:Event) WHERE (d.id = $did OR d.eventId = $did OR d.url = $did) "
         "MATCH (dep)-[:dependsOn]->(d) "
         "WHERE dep:Event "
         "RETURN DISTINCT coalesce(dep.id, dep.eventId, dep.url) AS dep_id, "
@@ -602,6 +602,20 @@ def _event_predecessor_guard(old_id: str, old_props: Mapping[str, Any]) -> None:
             "terminalization is one-way; the dead row keeps its recorded successor "
             "and instant."
         )
+
+
+def _canonical_id_from_props(raw_id: str, props: Mapping[str, Any] | None) -> str:
+    if props:
+        for key in ("id", "eventId", "url"):
+            val = props.get(key)
+            if val is not None and str(val):
+                return str(val)
+    return str(raw_id)
+
+
+def _canonical_node_id(proj: Any, raw_id: str) -> str:
+    info = _node_props_by_id(proj, raw_id)
+    return _canonical_id_from_props(raw_id, info[1] if info else None)
 
 
 def _node_identity_keys(raw_id: str, props: Mapping[str, Any] | None) -> set[str]:
@@ -692,10 +706,12 @@ def evaluate_and_record_supersession(
     if label == "Event":
         _event_predecessor_guard(old_id, old_props)
         _event_successor_guard(proj, old_id, new_id, old_props=old_props)
+    old_id = _canonical_id_from_props(old_id, old_props)
+    new_id = _canonical_id_from_props(new_id, new_info[1] if new_info else None)
     existing_cand = old_props.get("supersessionCandidateId")
     prior_sources: list[dict[str, Any]] = []
     prior_verifications = 0
-    if existing_cand == new_id:
+    if existing_cand and _canonical_node_id(proj, str(existing_cand)) == new_id:
         prior_sources = _parse_stored_sources(old_props.get("supersessionSources"))
         prior_verifications = int(old_props.get("supersessionVerifications") or 0)
 
@@ -738,7 +754,7 @@ def evaluate_and_record_supersession(
     # Band 1 or Band 2: record contested supersession non-destructively!
     # Predecessor stays status='live' (never erased or terminalized).
     proj.g.query(
-        "MATCH (old) WHERE coalesce(old.id, old.eventId, old.url) = $old_id "
+        "MATCH (old) WHERE (old.id = $old_id OR old.eventId = $old_id OR old.url = $old_id) "
         "AND (old:Point OR old:Object OR old:Subject OR old:Event) "
         "SET old.supersessionBand = $band, "
         "    old.supersessionCandidateId = $new_id, "
@@ -765,7 +781,7 @@ def evaluate_and_record_supersession(
         },
     )
     proj.g.query(
-        "MATCH (nw) WHERE coalesce(nw.id, nw.eventId, nw.url) = $new_id "
+        "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
         "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
         "SET nw.supersessionTargetId = $old_id, "
         "    nw.supersessionBand = $band, "
@@ -840,11 +856,21 @@ def stamp_settled_supersession(
     actor_id: str | None = None,
 ) -> None:
     """Stamp Band 3 (``settled``) metadata on ``old_id`` and ``new_id``."""
-    tid = str(meta.get("transition_id") or make_transition_id(old_id, new_id))
+    old_id = _canonical_node_id(proj, old_id)
+    new_id = _canonical_node_id(proj, new_id)
+    raw_tid = meta.get("transition_id")
+    parsed_raw = parse_transition_id(str(raw_tid)) if raw_tid else None
+    if parsed_raw is not None:
+        tid = make_transition_id(
+            _canonical_node_id(proj, parsed_raw[0]),
+            _canonical_node_id(proj, parsed_raw[1]),
+        )
+    else:
+        tid = str(raw_tid or make_transition_id(old_id, new_id))
     now = str(meta.get("updated_at") or _now_iso())
     prior_status = str(meta.get("prior_status") or "live")
     proj.g.query(
-        "MATCH (old) WHERE coalesce(old.id, old.eventId, old.url) = $old_id "
+        "MATCH (old) WHERE (old.id = $old_id OR old.eventId = $old_id OR old.url = $old_id) "
         "AND (old:Point OR old:Object OR old:Subject OR old:Event) "
         "SET old.supersessionBand = $band, "
         "    old.supersessionCandidateId = $new_id, "
@@ -875,7 +901,7 @@ def stamp_settled_supersession(
         },
     )
     proj.g.query(
-        "MATCH (nw) WHERE coalesce(nw.id, nw.eventId, nw.url) = $new_id "
+        "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
         "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
         "SET nw.supersessionTargetId = $old_id, "
         "    nw.supersessionBand = $band, "
@@ -914,6 +940,8 @@ def corroborate_supersession(
         raise ValueError(f"Supersession target not found: {old_id!r}")
     labels, _props = info
     label = _supersession_label(labels)
+    old_id = _canonical_id_from_props(old_id, _props)
+    new_id = _canonical_node_id(proj, new_id)
 
     should_settle, payload = evaluate_and_record_supersession(
         sdk,
@@ -1050,6 +1078,8 @@ def resolve_transition_endpoints(proj: Any, transition_or_old_id: str) -> tuple[
     if new_id is None:
         cand = props.get("supersessionCandidateId")
         new_id = str(cand) if cand else None
+    if new_id:
+        new_id = _canonical_node_id(proj, new_id)
     return canonical_id, new_id, label
 
 
@@ -1070,6 +1100,7 @@ def approve_and_lock_in_supersession(
     target_new_id = new_id or resolved_new_id
     if not target_new_id:
         raise ValueError(f"No supersession candidate found for {old_id!r}")
+    target_new_id = _canonical_node_id(proj, target_new_id)
 
     old_info = _node_props_by_id(proj, old_id)
     old_props = old_info[1] if old_info else {}
@@ -1137,6 +1168,25 @@ def reject_supersession_challenge(
     keep the predecessor active."""
     proj = sdk._get_proj()
     old_id, cand_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
+    old_info = _node_props_by_id(proj, old_id)
+    if old_info is None:
+        raise ValueError(f"Supersession target not found: {old_id!r}")
+    _old_labels, old_props = old_info
+    status_norm = str(old_props.get("status") or "live").strip().lower()
+    band_norm = str(old_props.get("supersessionBand") or "").strip().lower()
+    current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
+    current_cand = _canonical_node_id(proj, current_cand_raw) if current_cand_raw else ""
+    is_pending = (
+        status_norm != "superseded"
+        and not bool(old_props.get("supersededBy"))
+        and not (label == "Point" and bool(old_props.get("outdated")))
+        and band_norm in (BAND_UNVERIFIED_CHALLENGE, BAND_LIKELY_SUPERSEDED)
+        and bool(current_cand)
+    )
+    if not is_pending or (cand_id and cand_id != current_cand):
+        raise ValueError(f"No pending supersession challenge for {old_id!r}")
+    effective_cand = cand_id or current_cand
+    old_keys = sorted(_node_identity_keys(old_id, old_props))
     now = _now_iso()
     proj.g.query(
         "MATCH (old) WHERE (old.id = $old_id OR old.eventId = $old_id OR old.url = $old_id) "
@@ -1149,10 +1199,11 @@ def reject_supersession_challenge(
         "SET old.supersessionUpdatedAt = $now",
         params={"old_id": old_id, "now": now},
     )
-    if cand_id:
+    if effective_cand:
         proj.g.query(
             "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
             "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
+            "AND (nw.supersessionTargetId IS NULL OR nw.supersessionTargetId IN $old_keys) "
             "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
             "       nw.supersessionChallengeId, nw.supersessionSources, "
             "       nw.supersessionLockedIn "
@@ -1161,12 +1212,12 @@ def reject_supersession_challenge(
             "    nw.reviewVerdict = CASE WHEN nw:Point THEN 'reject' ELSE nw.reviewVerdict END, "
             "    nw.reviewVerdictAt = CASE WHEN nw:Point THEN $now ELSE nw.reviewVerdictAt END, "
             "    nw.reviewVerdictBy = CASE WHEN nw:Point THEN $actor ELSE nw.reviewVerdictBy END",
-            params={"new_id": cand_id, "now": now, "actor": actor_id},
+            params={"new_id": effective_cand, "old_keys": old_keys, "now": now, "actor": actor_id},
         )
     return {
         "action": "rejected_keep_previous",
         "old_id": old_id,
-        "new_id": cand_id,
+        "new_id": effective_cand,
         "label": label,
         "status": "live",
         "rejected_by": actor_id,
@@ -1198,12 +1249,24 @@ def restore_superseded_node(
     retired_other_way = (
         status_norm in _EVENT_TERMINAL_STATUSES and status_norm != "superseded"
     )
+    settled_outgoing = False
+    if band_norm == BAND_SETTLED and props.get("supersessionCandidateId"):
+        cand_canon = _canonical_node_id(proj, str(props.get("supersessionCandidateId")))
+        chal_raw = props.get("supersessionChallengeId")
+        parsed_chal = parse_transition_id(str(chal_raw)) if chal_raw else None
+        if parsed_chal is not None:
+            settled_outgoing = (
+                _canonical_node_id(proj, parsed_chal[0]) == old_id
+                and _canonical_node_id(proj, parsed_chal[1]) == cand_canon
+            )
+        else:
+            settled_outgoing = not bool(props.get("supersessionTargetId"))
     has_supersession_state = not retired_other_way and (
         status_norm == "superseded"
         or bool(props.get("supersededBy"))
         or (label == "Point" and bool(props.get("outdated")))
         or str(props.get("goalState") or "").strip().lower() == "superseded"
-        or (band_norm == BAND_SETTLED and bool(props.get("supersessionCandidateId")))
+        or settled_outgoing
     )
     if not has_supersession_state and not retired_other_way and label == "Point":
         has_supersession_state = bool(proj.g.ro_query(
@@ -1291,13 +1354,15 @@ def restore_superseded_node(
         )
 
     if cand_id:
+        old_keys = sorted(_node_identity_keys(old_id, props))
         proj.g.query(
             "MATCH (nw) WHERE (nw.id = $new_id OR nw.eventId = $new_id OR nw.url = $new_id) "
             "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
+            "AND (nw.supersessionTargetId IS NULL OR nw.supersessionTargetId IN $old_keys) "
             "SET nw.supersessionLockedIn = false, nw.supersessionUpdatedAt = $now "
             "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
             "       nw.supersessionChallengeId, nw.supersessionSources",
-            params={"new_id": cand_id, "now": now},
+            params={"new_id": cand_id, "old_keys": old_keys, "now": now},
         )
 
     if label in ("Point", "Event"):

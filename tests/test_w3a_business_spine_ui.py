@@ -687,3 +687,155 @@ def test_post_restore_supersession_rejects_rejected_pending_and_successor_entiti
         ).result_set == [["deprecated"]]
     finally:
         orig_close()
+
+
+def test_post_restore_supersession_rejects_overlapping_challenges_on_successor(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Overlapping challenges (pending B->C then approve A->B) must not let restore
+    treat B as superseded or strip C's pending challenge metadata."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "overlap.db"), namespace="overlap")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="overlap")
+        a_id = sdk.create_entity("object", "Goal A", objectKind="core:goal", status="live")["node"]["id"]
+        b_id = sdk.create_entity("object", "Goal B", objectKind="core:goal", status="live")["node"]["id"]
+        c_id = sdk.create_entity("object", "Goal C", objectKind="core:goal", status="live")["node"]["id"]
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (s:Source {id: $sid}) "
+                "SET s.url = $url, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                "WITH s MATCH (n {id: $nid}) MERGE (n)-[:references]->(s)",
+                params={"sid": f"ov-src-{idx}", "url": f"https://ex.test/ov-{idx}", "nid": b_id},
+            )
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk, b_id, c_id, label="Object",
+            extra_sources=[{"id": "ov-chal-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        orig_band = chal["band"]
+
+        r_app = client.post(
+            f"/v1/sense-making/supersessions/{a_id}/approve",
+            json={"new_id": b_id},
+        )
+        assert r_app.status_code == 200, r_app.text
+
+        # Restoring B while live must fail with 409 and leave C untouched.
+        r_live = client.post(
+            f"/v1/sense-making/supersessions/{b_id}/restore", json={"reason": "undo"}
+        )
+        assert r_live.status_code == 409, r_live.text
+        c_rows = graph.ro_query(
+            "MATCH (c:Object {id:$cid}) RETURN c.supersessionTargetId, c.supersessionBand",
+            params={"cid": c_id},
+        ).result_set
+        assert c_rows == [[b_id, orig_band]]
+
+        # Deprecating B must still reject restore with 409 and leave C untouched.
+        graph.query(
+            "MATCH (n:Object {id:$nid}) SET n.status = 'deprecated'",
+            params={"nid": b_id},
+        )
+        r_dep = client.post(
+            f"/v1/sense-making/supersessions/{b_id}/restore", json={"reason": "undo"}
+        )
+        assert r_dep.status_code == 409, r_dep.text
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) RETURN n.status", params={"nid": b_id}
+        ).result_set == [["deprecated"]]
+        assert graph.ro_query(
+            "MATCH (c:Object {id:$cid}) RETURN c.supersessionTargetId, c.supersessionBand",
+            params={"cid": c_id},
+        ).result_set == [[b_id, orig_band]]
+    finally:
+        orig_close()
+
+
+def test_post_reject_supersession_rejects_settled_transition_and_preserves_restore_ended_at(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Late reject on an already-settled open Decision must return HTTP 409 so
+    supersessionStampedEndedAt survives and subsequent restore clears synthetic endedAt."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "late_reject.db"), namespace="late_reject")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="late_reject")
+        old_d = sdk.create_entity("event", "Open Decision Old", eventKind="decision", status="live")["node"]["id"]
+        new_d = sdk.create_entity("event", "Open Decision New", eventKind="decision", status="live")["node"]["id"]
+        for idx in range(1, 4):
+            graph.query(
+                "MERGE (s:Source {id: $sid}) "
+                "SET s.url = $url, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                "WITH s MATCH (n {id: $nid}) MERGE (n)-[:references]->(s)",
+                params={"sid": f"lr-src-{idx}", "url": f"https://ex.test/lr-{idx}", "nid": old_d},
+            )
+        tid = make_transition_id(old_d, new_d)
+
+        should_settle, _ = evaluate_and_record_supersession(
+            sdk, old_d, new_d, label="Event",
+            extra_sources=[{"id": "lr-chal-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+
+        r_app = client.post(f"/v1/sense-making/supersessions/{tid}/approve", json={})
+        assert r_app.status_code == 200, r_app.text
+
+        r_rej = client.post(f"/v1/sense-making/supersessions/{tid}/reject", json={})
+        assert r_rej.status_code == 409, r_rej.text
+
+        r_rest = client.post(f"/v1/sense-making/supersessions/{old_d}/restore", json={})
+        assert r_rest.status_code == 200, r_rest.text
+        rows = graph.ro_query(
+            "MATCH (e:Event {id:$nid}) RETURN e.status, e.endedAt",
+            params={"nid": old_d},
+        ).result_set
+        assert rows == [["live", None]]
+    finally:
+        orig_close()
+
+
+def test_post_approve_via_legacy_event_id_and_restore_unlocks_successor(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Approving via dual-key Event secondary eventId canonicalizes both endpoints
+    so restoring via canonical id unlocks the successor cleanly."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "legacy_approve.db"), namespace="legacy_approve")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="legacy_approve")
+        graph.query(
+            "CREATE (:Event {id: 'ev-canon-old', eventId: 'ev-legacy-old', "
+            "eventKind: 'decision', status: 'live', name: 'Legacy Old Decision'})"
+        )
+        graph.query(
+            "CREATE (:Event {id: 'ev-canon-new', eventId: 'ev-legacy-new', "
+            "eventKind: 'decision', status: 'live', name: 'Legacy New Decision'})"
+        )
+
+        r_app = client.post(
+            "/v1/sense-making/supersessions/ev-legacy-old/approve",
+            json={"new_id": "ev-legacy-new"},
+        )
+        assert r_app.status_code == 200, r_app.text
+        assert graph.ro_query(
+            "MATCH (e:Event {id:'ev-canon-old'}) RETURN e.supersessionCandidateId"
+        ).result_set == [["ev-canon-new"]]
+
+        r_rest = client.post(
+            "/v1/sense-making/supersessions/ev-canon-old/restore",
+            json={"reason": "undo"},
+        )
+        assert r_rest.status_code == 200, r_rest.text
+        assert graph.ro_query(
+            "MATCH (e:Event {id:'ev-canon-old'}) RETURN e.status, e.endedAt"
+        ).result_set == [["live", None]]
+        assert graph.ro_query(
+            "MATCH (e:Event {id:'ev-canon-new'}) "
+            "RETURN e.supersessionLockedIn, e.supersessionBand, e.supersessionTargetId"
+        ).result_set == [[False, None, None]]
+    finally:
+        orig_close()
