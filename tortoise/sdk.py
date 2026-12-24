@@ -29565,7 +29565,11 @@ class TortoiseSDK:
                 "source_change_notices": [],
             }
 
-        from tortoise.extractor_v2 import extract_session_v2
+        from tortoise.extractor_v2 import (
+            _endpoint_fold_index,
+            _resolve_relation_endpoint,
+            extract_session_v2,
+        )
         if model_override is not None:
             model = model_override
         elif _session_llm_mock_enabled():
@@ -29798,6 +29802,7 @@ class TortoiseSDK:
             if isinstance(_ev, dict)
         }
         _event_content_names.discard("")
+        _event_folds = _endpoint_fold_index(_event_content_names)
         for e in payload.get("entities", []) or []:
             name = str(e.get("name", "")).strip()
             if not name:
@@ -29807,7 +29812,9 @@ class TortoiseSDK:
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
             _is_subject = is_subject_kind(_ekind or "")
-            if name in _event_content_names and _ekind and not _is_subject:
+            if (_event_content_names and _ekind and not _is_subject
+                    and _resolve_relation_endpoint(name, _event_content_names, _event_folds)
+                    is not None):
                 from tortoise.kind_layers import section_of
 
                 if section_of(_ekind) == "events" or section_of(f"core:{_ekind}") == "events":

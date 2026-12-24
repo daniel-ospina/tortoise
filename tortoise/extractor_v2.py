@@ -16531,9 +16531,9 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         _dst_kind = (str(_dst_store.get("kind") or "").strip()
                      if _dst_store is not None else kind_by_name.get(r_dst, ""))
         if predicate.casefold() == "participatesin" and payload_events is not None:
-            from .relation_write import _event_kind_folded, _subject_kind_folded
+            from .kind_layers import declares_subject
+            from .relation_write import _event_kind_folded
 
-            subjects = _subject_kind_folded() or ()
             events = _event_kind_folded() or ()
             # Try both directions. Each candidate requires a unique Subject
             # on one side and a unique declared Event on the other.
@@ -16542,7 +16542,7 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             for reverse, person_kind, ref in (
                 (False, _src_kind, dst), (True, _dst_kind, src),
             ):
-                if person_kind.casefold() not in subjects:
+                if not declares_subject(person_kind):
                     continue
                 meeting = _resolve_relation_endpoint(ref, event_names, event_folds)
                 if meeting is None:

@@ -275,6 +275,20 @@ def test_confirmed_attendance_persists_and_replays_in_both_v2_modes(
     namespace = f"test_4432_attendance_{mode}"
 
     cases = _cases()
+    # Exercise both orientations for Subject subtypes outside the core list.
+    for person, kind, reverse in (
+        ("Dana", "product-strategy:customer", False),
+        ("Len", "product-strategy:competitor", True),
+    ):
+        meeting = f"Workshop with {person}"
+        text = f"{person} attended {meeting}."
+        s2 = _confirmed_s2(person, meeting, text, duplicate_point=False)
+        s2["entities"][0]["kind"] = kind
+        s2["events"][0].pop("slots")
+        if reverse:
+            s2["relations"][0].update(src=meeting, dst=person)
+        cases.append({"id": person, "s2": s2, "text": text,
+                      "edge": (person, meeting), "quotes": []})
     warnings_by_case: dict[str, list[str]] = {}
     sdk = TortoiseSDK(db, namespace=namespace, event_log_path=journal)
     try:
@@ -396,15 +410,21 @@ def test_ambiguous_meeting_endpoints_are_refused_not_guessed(tmp_path, mode):
 
 
 @pytest.mark.parametrize("mode", ["session", "document"])
-def test_duplicate_meeting_entity_collapses_to_the_emitted_event(tmp_path, mode):
+@pytest.mark.parametrize("meeting, spelling", [
+    ("Launch Review A1", "Launch Review A1"),
+    ("Launch Review A1", "launch   review a1"),
+    ("Straße Review", "STRASSE REVIEW"),
+])
+def test_duplicate_meeting_entity_collapses_to_the_emitted_event(
+        tmp_path, mode, meeting, spelling):
     """A model that also puts the meeting in entities[] must not duplicate it."""
     db = str(tmp_path / f"dup-meeting-{mode}.db")
     journal = str(tmp_path / f"dup-meeting-{mode}.jsonl")
     namespace = f"test_4432_dup_meeting_{mode}"
-    text = ATT1
-    s2 = _confirmed_s2("Priya", "Launch Review A1", text, duplicate_point=True)
+    text = ATT1.replace("Launch Review A1", meeting)
+    s2 = _confirmed_s2("Priya", meeting, text, duplicate_point=True)
     s2["entities"].append({
-        "name": "Launch Review A1", "kind": "core:meeting",
+        "name": spelling, "kind": "core:meeting",
         "lifecycle": "created", "supersedes": None, "note": None,
     })
     case = {"id": "ATT-1-DUP", "text": text, "s2": s2}
@@ -419,12 +439,14 @@ def test_duplicate_meeting_entity_collapses_to_the_emitted_event(tmp_path, mode)
         assert len(snap["participatesIn"]) == 1
         assert snap["participatesIn"][0][1] == "Priya"
         assert snap["participatesIn"][0][3].startswith("ev_")
-        assert snap["participatesIn"][0][4] == "Launch Review A1"
+        assert snap["participatesIn"][0][4] == meeting
         assert len(snap["points"]) == 1
-        assert snap["points"][0][1] == "Priya attended Launch Review A1"
+        assert snap["points"][0][1] == f"Priya attended {meeting}"
         assert snap["points"][0][2] == text
         assert any("not duplicated as an Object" in w
                    for w in meta.get("warnings") or []), meta.get("warnings")
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert _snapshot(sdk._get_proj()) == snap
     finally:
         sdk.close()
 
@@ -476,6 +498,9 @@ def test_stored_entity_and_meeting_sharing_a_name_keep_distinct_ids(
     try:
         name = "Launch Review A1"
         product = sdk._create_object(name, "product-strategy:product")["id"]
+        # Store-only lookups must not displace the emitted feature of the same
+        # name. Use a separate layer so both identities exist in the graph.
+        team = sdk._create_subject("Checklists", "core:team")["id"]
         original = extractor_v2.extract_session_v2
 
         def with_stored_product(*args, **kwargs):
@@ -483,7 +508,8 @@ def test_stored_entity_and_meeting_sharing_a_name_keep_distinct_ids(
             # Supply the already resolved cross-document endpoint as #15701
             # would, leaving real relation planning and SDK writes in place.
             payload["resolved_store_entities"] = {
-                name: {"name": name, "id": product, "kind": "product-strategy:product"}
+                name: {"name": name, "id": product, "kind": "product-strategy:product"},
+                "Checklists": {"name": "Checklists", "id": team, "kind": "core:team"},
             }
             payload["relations"].append(
                 {"src": name, "predicate": "hasPart", "dst": "Checklists"})
@@ -502,10 +528,14 @@ def test_stored_entity_and_meeting_sharing_a_name_keep_distinct_ids(
             "MATCH (s:Subject)-[:participatesIn]->(e:Event) RETURN s.name, e.content"
         ).result_set
         assert participants == [["Priya", name]], receipt["warnings"]
-        parts = g.ro_query(
-            "MATCH (p:Object)-[:hasPart]->(f:Object) RETURN p.id, f.name"
+        features = g.ro_query(
+            "MATCH (f:Object {name:'Checklists'}) RETURN f.id"
         ).result_set
-        assert parts == [[product, "Checklists"]], receipt["warnings"]
+        assert len(features) == 1 and features[0][0] != team
+        parts = g.ro_query(
+            "MATCH (p:Object)-[:hasPart]->(f) RETURN p.id, f.id"
+        ).result_set
+        assert parts == [[product, features[0][0]]], receipt["warnings"]
         assert receipt["entities_written"] == 2
     finally:
         sdk.close()
@@ -604,3 +634,15 @@ def test_review_union_distinguishes_repeated_evidence_from_distinct_dates(second
     kept, dropped = _assemble_relations(
         merged, merged["entities"], warnings, payload_events=merged["events"])
     assert len(kept) == expected and dropped == 1 - expected, warnings
+
+
+def test_unknown_pack_cannot_claim_a_declared_subject_subtype():
+    warnings = []
+    kept, dropped = _assemble_relations(
+        {"relations": [{"src": "Dana", "dst": "Review", "predicate": "participatesIn"}]},
+        [{"name": "Dana", "kind": "unregistered:customer"}],
+        warnings,
+        payload_events=[{"content": "Review", "eventKind": "core:meeting"}],
+    )
+    assert kept == [] and dropped == 1
+    assert any("participatesIn" in w for w in warnings)

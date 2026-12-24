@@ -1186,6 +1186,7 @@ def _participates_in_orientation(
             and isinstance(dst_kind, str) and dst_kind.strip()):
         return None
     try:
+        from .kind_layers import declares_subject
         from .relation_guards import ORIENTATION_REVERSED, RULE_ORIENTATION
     except Exception:  # noqa: BLE001, RUF100 — a gate read must not raise
         return None
@@ -1195,7 +1196,11 @@ def _participates_in_orientation(
         return None
     src_norm = src_kind.strip().casefold()
     dst_norm = dst_kind.strip().casefold()
-    if not (src_norm in event_folded and dst_norm in subj_folded):
+    # Preserve legacy layer labels, and orient declared pack subtypes using
+    # the same namespace-aware check as the SDK Subject writer.
+    if src_norm not in event_folded:
+        return None
+    if dst_norm not in subj_folded and not declares_subject(dst_kind):
         return None
     return {
         "outcome": ORIENTATION_REVERSED,
