@@ -807,15 +807,17 @@ def _choice_confirm_user(text: str, labels: Sequence[str], proposed: str) -> str
 
 
 def _parse_choice_confirm(reply: object, offered: Sequence[str]) -> str | None:
-    """Read the single deciding ``LABEL:`` line after ``REASON:`` (fail-closed)."""
+    """Read the strict two-line ``REASON:`` / ``LABEL:`` confirmation (fail-closed)."""
     text = str(reply or "")
-    label_matches = list(_LABEL_LINE_RE.finditer(text))
-    if len(label_matches) != 1:
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    if len(lines) != 2:
         return None
-    reason_matches = list(_REASON_LINE_RE.finditer(text))
-    if not reason_matches or reason_matches[-1].start() >= label_matches[0].start():
+    if not _REASON_LINE_RE.fullmatch(lines[0]):
         return None
-    return _offered_in(label_matches[0].group("label"), list(offered))
+    label_match = _LABEL_LINE_RE.fullmatch(lines[1])
+    if label_match is None:
+        return None
+    return _offered_in(label_match.group("label"), list(offered))
 
 
 def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,

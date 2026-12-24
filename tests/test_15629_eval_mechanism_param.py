@@ -582,10 +582,11 @@ class TestGroundedChoiceStage2Confirm14910:
         assert s_bad["confirm_overrides"] == 1
         assert s_bad["confirm_held"] == 1
 
-        # Finding 10: duplicate LABEL lines or bare LABEL without preceding REASON fail closed.
+        # Finding 10 / R2 Finding 7: duplicate LABEL, bare LABEL, or trailing extra lines fail closed.
         for bad_reply in (
             f"REASON: it is excluded.\nLABEL: none\nLABEL: {proposed}",
             f"LABEL: {proposed}",
+            f"REASON: excluded.\nLABEL: {proposed}\nFINAL LABEL: none",
         ):
             m_mal = self._model([proposed, bad_reply])
             s_mal: dict = {}
@@ -594,6 +595,10 @@ class TestGroundedChoiceStage2Confirm14910:
             assert s_mal["confirm_calls"] == 1
             assert s_mal["confirm_overrides"] == 1
             assert s_mal["confirm_held"] == 1
+
+        assert llm_choice._parse_choice_confirm(
+            f"REASON: excluded.\nLABEL: {proposed}\nFINAL LABEL: none", offered
+        ) is None
 
     def test_dispatch_ask_confirms_unconfirmed_decider_choice_only_when_wired(self):
         from tortoise.connection_dispatch import _ask
@@ -623,3 +628,20 @@ class TestGroundedChoiceStage2Confirm14910:
             confirm=lambda *_a: (_ for _ in ()).throw(RuntimeError("boom")),
         )
         assert ans_err is None and rung_err == "held" and stats_err["confirm_held"] is True
+
+        # R2 Finding 8: explicitly unconfirmed decider without confirmer holds fail-closed.
+        from tortoise import llm_choice
+
+        unconfirmed_decider = llm_choice.as_decider(
+            self._model(["Basic"] * 3 + ["addresses"] * 3),
+            confirm_on_write=False,
+        )
+        for item_id, offered in (
+            ("part_of:SSO", ["Basic", "none"]),
+            ("declared:A->B", ["addresses", "none"]),
+        ):
+            u_ans, u_rung, u_stats = _ask(
+                item_id, "passage", offered, decider=unconfirmed_decider, escalate=None,
+            )
+            assert u_ans is None and u_rung == "held"
+            assert u_stats["decider_declined_confirm"] is True

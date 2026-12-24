@@ -620,6 +620,24 @@ def _pair_matches(container: str, part: str,
             and _kind_matches(part, decl.part_kind))
 
 
+#: Same-kind containment pairs whose members are peers by default. A product
+#: bundle (`product hasPart product`, declared `many_to_many`) is the only one:
+#: any two products may be unrelated peers, so a bare co-mention or a stored
+#: peer is not evidence of containment. Other same-kind hierarchies
+#: (`dev:epic`, `core:WorkItem`, ...) keep cross-sentence and stored-parent
+#: resolution.
+_PEER_DEFAULT_CONTAINMENT_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("product-strategy:product", "product-strategy:product"),
+})
+
+
+def _is_peer_default_pair(container_kind: object, part_kind: object) -> bool:
+    return any(
+        _kind_matches(container_kind, container)
+        and _kind_matches(part_kind, part)
+        for container, part in _PEER_DEFAULT_CONTAINMENT_PAIRS)
+
+
 def admissible_predicates(
     from_kind: object,
     to_kind: object,
@@ -1246,6 +1264,12 @@ def _ask(
                         "escalate_declined_confirm": True,
                         "proposed_unconfirmed": answer,
                     }
+                if getattr(decider, "confirms_on_write", None) is False:
+                    return None, "held", {
+                        **stats,
+                        "decider_declined_confirm": True,
+                        "proposed_unconfirmed": answer,
+                    }
             return answer, "jev", stats
     else:
         stats = {}
@@ -1352,7 +1376,8 @@ def part_of_candidates(
     mention BOTH ends) — the document-context evidence the band reads. A
     candidate with no shared item is still OFFERED (cross-sentence and
     cross-paragraph cases name the parent in an earlier section), it simply
-    ranks below one that shares an item.
+    ranks below one that shares an item — except a peer-default same-kind
+    pair (a product bundle), which requires a shared item.
     """
     out: list[dict] = []
     part_items = set(part.get("items") or ())
@@ -1360,7 +1385,8 @@ def part_of_candidates(
     for decl in declarations:
         if not _pair_matches(decl.container_kind, part.get("kind"), decl):
             continue
-        same_kind = _kind_matches(decl.container_kind, decl.part_kind)
+        peer_default = _is_peer_default_pair(
+            decl.container_kind, decl.part_kind)
         for other in entities:
             if other is part or not other.get("kind"):
                 continue
@@ -1370,9 +1396,9 @@ def part_of_candidates(
             if fold == _fold(part.get("name")) or fold in seen_parents:
                 continue
             shared = len(part_items & set(other.get("items") or ()))
-            # Same-kind entities (product/component/WorkItem) are peers by default
-            # unless co-mentioned in a batch item; cross-kind parts still resolve across sentences.
-            if same_kind and shared == 0:
+            # Peer-default same-kind pairs (product bundles) require a stated
+            # co-mention; other same-kind hierarchies still resolve across sentences.
+            if peer_default and shared == 0:
                 continue
             seen_parents.add(fold)
             out.append({
@@ -1426,9 +1452,9 @@ def _store_container_candidates(
     for decl in declarations:
         if not _pair_matches(decl.container_kind, part.get("kind"), decl):
             continue
-        # Same-kind entities are peers by default, so a standalone entity never
-        # pulls unrelated stored same-kind nodes from the graph as candidate parents.
-        if _kind_matches(decl.container_kind, decl.part_kind):
+        # Peer-default same-kind pairs (product bundles) are peers by default,
+        # so a standalone entity never pulls unrelated stored products as parents.
+        if _is_peer_default_pair(decl.container_kind, decl.part_kind):
             continue
         for other in stored:
             if not isinstance(other, Mapping) or not other.get("kind"):
@@ -1495,7 +1521,12 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "formerly", "former", "left", "planned", "roadmap",
     "add-on", "addon", "exclude", "excludes", "excluded", "excluding",
     "lacks", "lack", "missing", "removed", "deprecated", "discontinued",
+    "unavailable", "unsupported", "absent", "canceled", "cancelled",
+    "disabled", "deleted", "dropped", "retired", "mistake",
     "rumor", "allegedly",
+})
+_POSSESSIVE_NON_PRESENT_AUX: frozenset[str] = frozenset({
+    "was", "were", "had", "been", "will", "shall",
 })
 
 _STRICT_CONTAINMENT_VERBS: frozenset[str] = frozenset({
@@ -1572,10 +1603,16 @@ def _contiguous_entity_spans(
     return spans
 
 
-_CONTINUATION_OPENERS: tuple[str, ...] = (
+_ELLIPTICAL_CONTINUATION_OPENERS: tuple[str, ...] = (
     "only if", "only on", "only when", "only for",
-    "unless", "except", "however", "actually", "wait",
-    "nevermind", "never mind", "scratch that", "disregard",
+    "unless", "except", "nevermind", "never mind", "scratch that", "disregard",
+)
+_DISCOURSE_OPENERS: tuple[str, ...] = ("actually", "however", "wait")
+_DISCOURSE_STRIP_RE = re.compile(
+    r"^(?:actually|however|wait)(?:[\s,;:\u2014-]+|$)", re.IGNORECASE,
+)
+_CONTINUATION_OPENERS: tuple[str, ...] = (
+    _ELLIPTICAL_CONTINUATION_OPENERS + _DISCOURSE_OPENERS
 )
 _BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
     "it", "it's", "its", "that", "that's", "this is", "they", "they're",
@@ -1585,9 +1622,10 @@ _BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
 )
 _BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({
     "usually", "maybe", "perhaps", "probably", "possibly", "sometimes",
-    "rarely", "nope", "really", "nevermind", "never mind", "not really",
-    "not anymore", "no longer", "not true", "not included", "not supported",
-    "not available", "only if upgraded", "if purchased separately", "if you upgrade",
+    "rarely", "no", "nope", "really", "sort of", "nevermind", "never mind",
+    "not really", "not anymore", "no longer", "not true", "not included",
+    "not supported", "not available", "only if upgraded",
+    "if purchased separately", "if you upgrade",
 })
 _CORRECTION_ANAPHOR_WORDS: frozenset[str] = frozenset({
     "that", "it", "this", "no", "never", "not",
@@ -1630,29 +1668,30 @@ def _text_is_contested(text: str) -> bool:
     )
 
 
-_FOLLOWUP_SIGNAL_WORDS: frozenset[str] = (
+_FOLLOWUP_CONTEST_CUES: frozenset[str] = (
     _FAST_VERB_CUES
     | _FAST_PREP_SINGLE
     | _GENERIC_PART_NOUNS
-    | (_FAST_STOP_WORDS - {"not", "no", "never", "cannot", "without", "neither", "nor"})
     | frozenset({
         "included", "contained", "part", "member",
-        "true", "right", "correct", "available", "supported", "longer",
-        "mistake", "apply",
+        "true", "right", "correct", "available", "supported",
+        "longer", "anymore", "case", "mistake", "apply", "applies",
+        "exist", "exists", "belongs", "belong",
     })
 )
 _FOLLOWUP_NEGATIONS: frozenset[str] = frozenset({
     "not", "no", "never", "cannot", "without", "neither", "nor",
 })
-_FOLLOWUP_ALLOWED_TOKENS: frozenset[str] = (
-    _FOLLOWUP_SIGNAL_WORDS
-    | _FOLLOWUP_NEGATIONS
-    | frozenset(op for op in _BARE_ANAPHOR_OPENERS if " " not in op)
-    | frozenset({
-        "correction", "update", "note", "scratch", "disregard", "nevermind",
-        "case", "default", "plan", "only",
-    })
-)
+_FOLLOWUP_ELLIPTICAL_ALLOWED: frozenset[str] = frozenset({
+    "it", "it's", "its", "that", "that's", "this", "they", "they're",
+    "is", "are", "was", "were", "do", "does", "did",
+    "can", "could", "would", "should", "will",
+    "not", "no", "never", "really", "anymore", "longer",
+    "just", "also", "still", "yet", "at", "all",
+})
+_OBJECT_ANAPHORS: frozenset[str] = frozenset({
+    "it", "that", "this", "them", "anything", "nothing", "one",
+})
 
 
 def _cue_prefix_match(tok: str, cue: str) -> bool:
@@ -1662,25 +1701,37 @@ def _cue_prefix_match(tok: str, cue: str) -> bool:
     return n >= 4 and tok[:n] == cue[:n]
 
 
-def _followup_has_signal(
-    text: str, extra_cues: Sequence[str] | frozenset[str] = (),
+def _followup_has_contest_signal(
+    chunk: str,
+    delim: str = "",
+    extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
-    toks = _raw_token_seq(text)
+    toks = _raw_token_seq(chunk)
     if not toks:
         return False
-    cue_hit = any(
-        t in _FOLLOWUP_SIGNAL_WORDS
+    allowed_after_verb = _OBJECT_ANAPHORS | {"in", "on", "for", "by", "with"}
+    if any(
+        tok in _FAST_VERB_CUES
+        and idx + 1 < len(toks)
+        and toks[idx + 1] not in allowed_after_verb
+        for idx, tok in enumerate(toks)
+    ):
+        return False
+    has_question = "?" in delim
+    has_stop_contest = any(t in (_FAST_STOP_WORDS - _FOLLOWUP_NEGATIONS) for t in toks)
+    has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks)
+    if not (has_question or has_stop_contest or has_neg):
+        return False
+    if has_stop_contest:
+        return True
+    has_cue = any(
+        t in _FOLLOWUP_CONTEST_CUES
         or any(_cue_prefix_match(t, c) for c in extra_cues)
         for t in toks
     )
-    neg_hit = any(t in _FOLLOWUP_NEGATIONS for t in toks)
-    if not (cue_hit or neg_hit):
-        return False
-    return all(
-        t in _FOLLOWUP_ALLOWED_TOKENS
-        or any(_cue_prefix_match(t, c) for c in extra_cues)
-        for t in _content_tokens(text)
-    )
+    if has_cue:
+        return True
+    return all(t in _FOLLOWUP_ELLIPTICAL_ALLOWED for t in toks)
 
 
 def _is_followup_continuation(
@@ -1688,37 +1739,70 @@ def _is_followup_continuation(
     other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
-    """True ONLY when an unanchored follow-up turn structurally depends on the prior turn.
+    """True ONLY when an unanchored follow-up turn structurally contests the prior turn.
 
     Used exclusively to attach ``t_{k+1}`` after an anchored turn ``t_k`` into the
     choice passage and disable the deterministic fast-path so the semantic model
     sees both turns in order (#14910).
     """
     raw = str(turn or "").strip()
-    if not raw:
+    if not raw or any(ch in "$€£¥" for ch in raw):
         return False
     for name in other_entities:
         if name and _contains_anchor(raw, name):
             return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
-    for s_idx, (chunk, _d) in enumerate(_split_sentences(raw)):
+    non_empty = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
+    if len(non_empty) > 1 and any(ch.isdigit() for ch in raw):
+        return False
+    m = re.match(r"^(?:correction|update|note)\s*:\s*(.*)$", low)
+    if m:
+        rest = m.group(1).strip()
+        if not rest or ":" in rest:
+            return False
+        if _starts_with_opener(rest, _ELLIPTICAL_CONTINUATION_OPENERS):
+            return True
+        words = re.findall(r"[a-z]+", rest)
+        return bool(
+            words
+            and words[0] in _CORRECTION_ANAPHOR_WORDS
+            and _followup_has_contest_signal(rest, "?" if "?" in rest else "", extra_cues)
+        )
+    if ":" in raw:
+        return False
+    for chunk, delim in non_empty:
         clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
         if not clow:
             continue
-        pos_ok = s_idx == 0 or (":" not in low and not any(ch.isdigit() for ch in low))
-        if _starts_with_opener(clow, _CONTINUATION_OPENERS) and pos_ok:
+        clow_body = (
+            _DISCOURSE_STRIP_RE.sub("", clow).strip()
+            if _starts_with_opener(clow, _DISCOURSE_OPENERS)
+            else clow
+        )
+        if not clow_body:
+            continue
+        if _starts_with_opener(clow_body, _ELLIPTICAL_CONTINUATION_OPENERS):
             return True
-        if (_starts_with_opener(clow, _BARE_ANAPHOR_OPENERS) and pos_ok
-                and _followup_has_signal(clow, extra_cues)):
+        if (_starts_with_opener(clow_body, _BARE_ANAPHOR_OPENERS)
+                and _followup_has_contest_signal(clow_body, delim, extra_cues)):
             return True
-        if clow.strip(" .!?") in _BARE_FRAGMENT_PHRASES:
+        if clow_body.strip(" .!?") in _BARE_FRAGMENT_PHRASES:
             return True
-    m = re.match(r"^(?:correction|update|note)\s*:\s*(.*)$", low)
-    if m:
-        words = re.findall(r"[a-z]+", m.group(1))
-        return bool(words and words[0] in _CORRECTION_ANAPHOR_WORDS
-                    and _followup_has_signal(low, extra_cues))
     return False
+
+
+def _item_is_followup(
+    item: Mapping,
+    other_entities: Sequence[str],
+    extra_cues: Sequence[str] | frozenset[str] = (),
+) -> bool:
+    """True when an untagged batch item's ``quote`` or ``content`` is a follow-up."""
+    if item.get("about_entities"):
+        return False
+    return any(
+        _is_followup_continuation(str(item.get(fn) or ""), other_entities, extra_cues)
+        for fn in ("quote", "content")
+    )
 
 
 _APOSTROPHE_RE = re.compile("[\u2019\u2018\u02bc]")
@@ -1870,12 +1954,38 @@ def _turns_fit_budget(turns: Sequence[str]) -> bool:
     return total > 0
 
 
+def _turn_has_unsafe_trailing_sentence(
+    pt: _PreparedTurn,
+    anchor_norms: Sequence[str],
+) -> bool:
+    """True when a multi-sentence source turn has a trailing unanchored or anaphoric sentence."""
+    if len(pt.sentences) < 2 or not anchor_norms:
+        return False
+    turn_anaphora = CONTAINMENT_ANAPHORA | {"that", "this"}
+    first_anchor = next(
+        (
+            idx for idx, (_sc, _sd, sc_norm, _st) in enumerate(pt.sentences)
+            if any(_contains_anchor_precomputed(sc_norm, an) for an in anchor_norms)
+        ),
+        None,
+    )
+    if first_anchor is None:
+        return False
+    return any(
+        not any(_contains_anchor_precomputed(sc_norm, an) for an in anchor_norms)
+        or bool(stoks & turn_anaphora)
+        for _sc, _sd, sc_norm, stoks in pt.sentences[first_anchor + 1:]
+    )
+
+
 def _relevant_turns_for(
     source_turns: Sequence[str] | None,
     anchors: Sequence[str],
     other_entities: Sequence[str],
     *,
+    exact_anchors: Sequence[str] = (),
     cand_names: Sequence[str] = (),
+    extra_cand_names: Sequence[str] = (),
     extra_cues: Sequence[str] | frozenset[str] = (),
     prepared_turns: Sequence[_PreparedTurn] | None = None,
     anchor_turn_cache: dict[str, frozenset[int]] | None = None,
@@ -1889,14 +1999,31 @@ def _relevant_turns_for(
         else _prepare_source_turns(source_turns)
     )
     valid_anchors = [str(a).strip() for a in anchors if str(a or "").strip()]
-    if not pturns or not valid_anchors:
+    valid_exact = {
+        key for a in exact_anchors
+        if (key := _norm_anchor_key(a)) and _has_word_char(key)
+    }
+    if not pturns or (not valid_anchors and not valid_exact):
         return [], []
     cache = anchor_turn_cache if anchor_turn_cache is not None else {}
     anchored_set: set[int] = set()
     for anchor in valid_anchors:
         anchored_set |= _turns_matching_anchor(_norm_anchor_key(anchor), pturns, cache)
-    if cand_names:
-        cand_norms = [na for cn in cand_names if (na := _norm_anchor_key(cn)) and _has_word_char(na)]
+    if valid_exact:
+        for i, pt in enumerate(pturns):
+            if pt.norm_turn.strip() in valid_exact:
+                anchored_set.add(i)
+    cand_norms = [na for cn in cand_names if (na := _norm_anchor_key(cn)) and _has_word_char(na)]
+    if extra_cand_names and anchored_set:
+        seen_cn = set(cand_norms)
+        for cn in extra_cand_names:
+            na = _norm_anchor_key(cn)
+            if not na or not _has_word_char(na) or na in seen_cn:
+                continue
+            if _turns_matching_anchor(na, pturns, cache) & anchored_set:
+                cand_norms.append(na)
+                seen_cn.add(na)
+    if cand_norms:
         other_norms = [na for on in other_entities if (na := _norm_anchor_key(on)) and _has_word_char(na)]
         turn_anaphora = CONTAINMENT_ANAPHORA | {"that", "this"}
         cand_hit_idxs: set[int] = set()
@@ -2268,7 +2395,12 @@ def _span_matches_verb_subject(tokens: Sequence[str], c_start: int, c_end: int, 
     return all(t in {"also", "already", "currently"} for t in between) and len(between) <= 1
 
 
-def _span_matches_verb_object(tokens: Sequence[str], verb_pos: int, p_start: int) -> bool:
+def _span_matches_verb_object(
+    tokens: Sequence[str],
+    verb_pos: int,
+    p_start: int,
+    batch_entity_seqs: frozenset[tuple[str, ...]] = frozenset(),
+) -> bool:
     """Part sits directly after ``verb_pos`` (or after ``[a|an|the] <generic> called``)."""
     between = list(tokens[verb_pos + 1:p_start])
     while between and between[0] in {"the", "a", "an", "its", "our", "their", "one"}:
@@ -2277,17 +2409,18 @@ def _span_matches_verb_object(tokens: Sequence[str], verb_pos: int, p_start: int
         return True
     if len(between) == 2 and between[0] in _GENERIC_PART_NOUNS and between[1] == "called":
         return True
-    return (
-        2 <= len(between) <= 3
-        and between[-1] == "and"
-        and all(
-            t not in _FAST_STOP_WORDS
-            and t not in _FAST_VERB_CUES
-            and t not in CONTAINMENT_POSSESSIVE_CUES
-            and t not in {"to", "of", "for", "about", "from", "with", "by", "in", "on"}
-            for t in between[:-1]
-        )
-    )
+    if len(between) >= 2 and between[-1] == "and":
+        prefix = tuple(between[:-1])
+        if prefix in batch_entity_seqs:
+            return True
+        if (len(prefix) == 1
+                and not prefix[0].endswith("ing")
+                and prefix[0] not in _FAST_STOP_WORDS
+                and prefix[0] not in _FAST_VERB_CUES
+                and prefix[0] not in CONTAINMENT_POSSESSIVE_CUES
+                and prefix[0] not in {"to", "of", "for", "about", "from", "with", "by", "in", "on"}):
+            return True
+    return False
 
 
 def _states_containment(embed_list: Mapping, part: Mapping,
@@ -2311,6 +2444,17 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         if same_kind
         else (_STRICT_CONTAINMENT_VERBS | _CROSS_KIND_DELIVERY_CUES)
     )
+    entity_seqs: set[tuple[str, ...]] = set()
+    for ent in (embed_list.get("entities") or ()):
+        if not isinstance(ent, Mapping):
+            continue
+        seq = tuple(t.replace("\u2019", "'") for t in _raw_token_seq(ent.get("name")))
+        if not seq:
+            continue
+        entity_seqs.add(seq)
+        if len(seq) > 1 and seq[0] == "the":
+            entity_seqs.add(seq[1:])
+    batch_entity_seqs = frozenset(entity_seqs)
     part_items = set(part.get("items") or ())
     for item_index, item in _batch_items(embed_list):
         text = _verified_item_text(item, source_turns, sent_keys=source_sent_keys)
@@ -2361,7 +2505,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     for p_start, p_end in p_spans:
                         if p_start <= v:
                             continue
-                        if not _span_matches_verb_object(tokens, v, p_start):
+                        if not _span_matches_verb_object(tokens, v, p_start, batch_entity_seqs):
                             continue
                         if tok in CONTAINMENT_POSSESSIVE_CUES:
                             if "," in chunk:
@@ -2406,7 +2550,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                             for cs, ce in c_spans)
                             and any(
                                 p_start >= cue_end
-                                and _span_matches_verb_object(tokens, cue_end - 1, p_start)
+                                and _span_matches_verb_object(
+                                    tokens, cue_end - 1, p_start, batch_entity_seqs)
                                 and _part_span_ends_np(chunk, tokens, p_end, part_name)
                                 for p_start, p_end in p_spans)):
                         return cue
@@ -2427,10 +2572,28 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     for p_start, p_end in p_spans
                     if p_end <= i
                 )
+                cont_str = str(container_name or "").strip()
+                cont_rel_clause = bool(
+                    cont_str
+                    and re.search(
+                        re.escape(cont_str) + r"[^\S\n]*,\s*(?:which|who)\b",
+                        chunk,
+                        flags=re.IGNORECASE,
+                    )
+                )
                 if any(c_start >= cue_end
                        and all(t in {"the", "a", "an"} for t in tokens[cue_end:c_start])
                        for c_start, _ in c_spans):
-                    if direct_part_before:
+                    if direct_part_before and any(
+                        c_start >= cue_end
+                        and all(t in {"the", "a", "an"} for t in tokens[cue_end:c_start])
+                        and (
+                            c_end == len(tokens)
+                            or (len(tokens[c_end:]) == 1 and tokens[c_end] in _GENERIC_PART_NOUNS)
+                            or cont_rel_clause
+                        )
+                        for c_start, c_end in c_spans
+                    ):
                         return cue
                     part_str = str(part_name or "").strip()
                     rel_clause_after = bool(
@@ -3081,15 +3244,17 @@ def _dispatch_part_of(
             # Include any batch item mentioning the part or a candidate by name
             # so corrections/exclusions never drop out of the chooser passage.
             cand_names_list = [str(c.get("name") or "") for c in offered_cands if c.get("name")]
+            unanchored_followup_items: set[int] = set()
             for idx, it in item_texts.items():
                 if idx in evidence_items:
                     continue
                 blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
                 if (_contains_anchor(blob, _part_name)
-                        or any(_contains_anchor(blob, cn) for cn in cand_names_list)
-                        or (not it.get("about_entities")
-                            and _is_followup_continuation(blob, other_names))):
+                        or any(_contains_anchor(blob, cn) for cn in cand_names_list)):
                     evidence_items.add(idx)
+                elif _item_is_followup(it, other_names):
+                    evidence_items.add(idx)
+                    unanchored_followup_items.add(idx)
             part_items_ev = {
                 idx for idx in evidence_items
                 if idx in item_texts and (
@@ -3101,29 +3266,61 @@ def _dispatch_part_of(
                 )
             }
             choice_anchors = [str(_part_name or "")]
+            exact_choice_anchors: list[str] = []
             required_quotes: list[str] = []
             for idx in sorted(evidence_items):
                 it = item_texts.get(idx)
                 if not it:
                     continue
                 q_text = str(it.get("quote") or "").strip()
-                if q_text and (idx in part_items_ev or _item_contested_for(idx, other_names)):
-                    choice_anchors.append(q_text)
-                    required_quotes.append(q_text)
-                elif not q_text and _item_contested_for(idx, other_names):
-                    c_text = str(it.get("content") or "").strip()
-                    if c_text:
-                        choice_anchors.append(c_text)
-                        required_quotes.append(c_text)
+                c_text = str(it.get("content") or "").strip()
+                picked_text = q_text if q_text else c_text
+                if not picked_text:
+                    continue
+                if idx in unanchored_followup_items:
+                    required_quotes.append(picked_text)
+                    continue
+                if (q_text and (idx in part_items_ev or _item_contested_for(idx, other_names))) or (
+                    not q_text and _item_contested_for(idx, other_names)
+                ):
+                    if (_contains_anchor(picked_text, _part_name)
+                            or any(_contains_anchor(picked_text, cn) for cn in cand_names_list)):
+                        choice_anchors.append(picked_text)
+                    else:
+                        exact_choice_anchors.append(picked_text)
+                    required_quotes.append(picked_text)
+            mentioned_in_part_items = {
+                _fold(cn)
+                for cn in cand_names_list
+                if any(
+                    _contains_anchor(
+                        f"{item_texts[idx].get('content') or ''} {item_texts[idx].get('quote') or ''}",
+                        cn,
+                    )
+                    for idx in part_items_ev if idx in item_texts
+                )
+            }
             cand_turn_names = [
                 str(c.get("name") or "")
                 for c in offered_cands
                 if c.get("name")
-                and (len(offered_cands) == 1 or int(c.get("shared_items") or 0) > 0)
+                and (
+                    len(offered_cands) == 1
+                    or int(c.get("shared_items") or 0) > 0
+                    or _fold(c.get("name")) in mentioned_in_part_items
+                )
+            ]
+            cand_turn_set = {_fold(n) for n in cand_turn_names}
+            extra_cand_names = [
+                str(c.get("name") or "")
+                for c in offered_cands
+                if c.get("name") and _fold(c.get("name")) not in cand_turn_set
             ]
             relevant_turns, extra_turns = _relevant_turns_for(
                 source_turns, choice_anchors, other_names,
+                exact_anchors=exact_choice_anchors,
                 cand_names=cand_turn_names,
+                extra_cand_names=extra_cand_names,
                 prepared_turns=prepared_turns,
                 anchor_turn_cache=anchor_turn_cache)
             for t in extra_turns:
@@ -3185,15 +3382,20 @@ def _dispatch_part_of(
                         na for cn in cand_names_list
                         if (na := _norm_anchor_key(cn)) and _has_word_char(na)
                     ]
-                    source_turn_contested = pt_single.is_contested or (
-                        bool(part_norm and cand_norms)
-                        and sum(
-                            1
-                            for _sc, _sd, sc_norm, _st in pt_single.sentences
-                            if (_contains_anchor_precomputed(sc_norm, part_norm)
-                                and any(_contains_anchor_precomputed(sc_norm, cn)
-                                        for cn in cand_norms))
-                        ) >= 2
+                    anchor_norms = [a for a in (part_norm, *cand_norms) if a]
+                    source_turn_contested = (
+                        pt_single.is_contested
+                        or _turn_has_unsafe_trailing_sentence(pt_single, anchor_norms)
+                        or (
+                            bool(part_norm and cand_norms)
+                            and sum(
+                                1
+                                for _sc, _sd, sc_norm, _st in pt_single.sentences
+                                if (_contains_anchor_precomputed(sc_norm, part_norm)
+                                    and any(_contains_anchor_precomputed(sc_norm, cn)
+                                            for cn in cand_norms))
+                            ) >= 2
+                        )
                     )
                 else:
                     source_turn_contested = _text_is_contested(relevant_turns[0])
@@ -3225,8 +3427,7 @@ def _dispatch_part_of(
                     blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
                     if (idx not in part_items_ev
                             and not (lead_cand and _contains_anchor(blob, lead_cand))
-                            and not (not it.get("about_entities")
-                                     and _is_followup_continuation(blob, other_names))):
+                            and not _item_is_followup(it, other_names)):
                         continue
                     for field_name in ("content", "quote"):
                         val = str(it.get(field_name) or "")
@@ -3249,7 +3450,9 @@ def _dispatch_part_of(
                                 possessive_contested = True
                                 break
                             for sub in sc.split(":"):
-                                if (any(t in _FAST_STOP_WORDS for t in _raw_token_seq(sub))
+                                sub_toks = _raw_token_seq(sub)
+                                if ((any(t in _FAST_STOP_WORDS for t in sub_toks)
+                                     or any(t in _POSSESSIVE_NON_PRESENT_AUX for t in sub_toks))
                                         and (_contains_anchor(sub, _part_name)
                                              or (lead_cand and _contains_anchor(sub, lead_cand)))):
                                     possessive_contested = True
@@ -3386,7 +3589,7 @@ def _dispatch_part_of(
         passage, multi_turn, single_turn_ok, possessive_contested = _build_part_passage(
             choice_cands)
         cross_cands = [
-            c for c in candidates
+            c for c in choice_cands
             if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
         ]
         # Possessive-scoped entity names (e.g. "Alpha's login" under "Alpha",
@@ -3502,33 +3705,41 @@ def _dispatch_part_of(
                     _emit_chosen([sole], "band", "band", {}, cue_used=sole_cue)
                     continue
 
-        # Closed-choice path: filter out uncontested inverse same-kind candidates only
-        # when a single clean turn states the reverse direction without contesting it.
-        if not multi_turn:
-            filtered_cands = [
-                c for c in choice_cands
-                if not (
-                    _kind_matches(c.get("container_kind"), c.get("part_kind"))
-                    and _states_containment(
-                        embed_list, part, c.get("name"), part.get("name"),
-                        source_turns=source_turns, same_kind=True,
-                        source_sent_keys=source_sent_keys) is not None
-                    and _states_containment(
-                        embed_list, part, part.get("name"), c.get("name"),
-                        source_turns=source_turns, same_kind=True,
-                        source_sent_keys=source_sent_keys) is None
-                )
-            ]
-        else:
-            filtered_cands = list(choice_cands)
+        # Closed-choice path: peer-default pairs (product bundles) with neither
+        # forward nor reverse containment cue are held rather than escalating;
+        # uncontested inverse same-kind candidates are filtered on clean single turns.
+        filtered_cands: list[dict] = []
+        peer_only_without_cue = True
+        for c in choice_cands:
+            same = _kind_matches(c.get("container_kind"), c.get("part_kind"))
+            if same:
+                fwd = _states_containment(
+                    embed_list, part, part.get("name"), c.get("name"),
+                    source_turns=source_turns, same_kind=True,
+                    source_sent_keys=source_sent_keys)
+                rev = _states_containment(
+                    embed_list, part, c.get("name"), part.get("name"),
+                    source_turns=source_turns, same_kind=True,
+                    source_sent_keys=source_sent_keys)
+                if (_is_peer_default_pair(c.get("container_kind"), c.get("part_kind"))
+                        and fwd is None and rev is None):
+                    continue
+                if not multi_turn and rev is not None and fwd is None:
+                    peer_only_without_cue = False
+                    continue
+            peer_only_without_cue = False
+            filtered_cands.append(c)
         if not filtered_cands:
             stats["held"] += 1
+            evidence = (
+                "same-kind peers with no stated containment cue — held"
+                if peer_only_without_cue
+                else "all same-kind candidates contradict stated "
+                     "containment direction — held")
             out.append(Connection(
                 family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                 predicate="", band="held", rung="held",
-                evidence=(
-                    "all same-kind candidates contradict stated containment "
-                    "direction — held"),
+                evidence=evidence,
                 candidates=choice_cands))
             continue
         if any(_fold(str(c["name"])) == _fold(NONE) for c in filtered_cands):
@@ -3885,6 +4096,15 @@ def _dispatch_declared(
                 d_spans = _contiguous_entity_spans(toks, dst_name)
                 if not (s_spans and d_spans):
                     continue
+                dst_str = str(dst_name or "").strip()
+                dst_rel_clause = bool(
+                    dst_str
+                    and re.search(
+                        re.escape(dst_str) + r"[^\S\n]*,\s*(?:which|who)\b",
+                        chunk,
+                        flags=re.IGNORECASE,
+                    )
+                )
                 for pv in variants:
                     pv_len = len(pv)
                     for p0 in range(len(toks) - pv_len + 1):
@@ -3896,7 +4116,8 @@ def _dispatch_declared(
                                 and any(ds >= p1
                                         and all(t in {"the", "a", "an", "its", "our", "their"}
                                                 for t in toks[p1:ds])
-                                        for ds, _ in d_spans)):
+                                        and (de == len(toks) or dst_rel_clause)
+                                        for ds, de in d_spans)):
                             return True
         return False
 
@@ -3936,32 +4157,41 @@ def _dispatch_declared(
             n for n in all_entity_names
             if _fold(n) != _fold(src) and _fold(n) != _fold(dst)
         ]
+        unanchored_followup_items: set[int] = set()
         for idx, it in item_texts.items():
             if idx in evidence_items:
                 continue
             blob = f"{it.get('content') or ''} {it.get('quote') or ''}"
             if (_contains_anchor(blob, src)
-                    or _contains_anchor(blob, dst)
-                    or (not it.get("about_entities")
-                        and _is_followup_continuation(blob, other_names, declared_cue_tokens))):
+                    or _contains_anchor(blob, dst)):
                 evidence_items.add(idx)
+            elif _item_is_followup(it, other_names, declared_cue_tokens):
+                evidence_items.add(idx)
+                unanchored_followup_items.add(idx)
         decl_anchors = [src, dst]
+        exact_decl_anchors: list[str] = []
         decl_required_quotes: list[str] = []
         for idx in sorted(evidence_items):
             it = item_texts.get(idx)
             if not it:
                 continue
             q_text = str(it.get("quote") or "").strip()
-            if q_text:
-                decl_anchors.append(q_text)
-                decl_required_quotes.append(q_text)
-            elif _item_contested_decl(idx, other_names):
-                c_text = str(it.get("content") or "").strip()
-                if c_text:
-                    decl_anchors.append(c_text)
-                    decl_required_quotes.append(c_text)
+            c_text = str(it.get("content") or "").strip()
+            picked_text = q_text if q_text else c_text
+            if not picked_text:
+                continue
+            if idx in unanchored_followup_items:
+                decl_required_quotes.append(picked_text)
+                continue
+            if q_text or _item_contested_decl(idx, other_names):
+                if _contains_anchor(picked_text, src) or _contains_anchor(picked_text, dst):
+                    decl_anchors.append(picked_text)
+                else:
+                    exact_decl_anchors.append(picked_text)
+                decl_required_quotes.append(picked_text)
         relevant_turns, extra_turns = _relevant_turns_for(
             source_turns, decl_anchors, other_names,
+            exact_anchors=exact_decl_anchors,
             extra_cues=declared_cue_tokens,
             prepared_turns=prepared_turns,
             anchor_turn_cache=anchor_turn_cache)
@@ -3970,10 +4200,25 @@ def _dispatch_declared(
         source_turn_contested = False
         if source_turns is not None and len(relevant_turns) == 1:
             pt_decl = prepared_by_raw.get(relevant_turns[0])
-            source_turn_contested = (
-                pt_decl.is_contested if pt_decl is not None
-                else _text_is_contested(relevant_turns[0])
-            )
+            if pt_decl is not None:
+                src_norm = _norm_anchor_key(src)
+                dst_norm = _norm_anchor_key(dst)
+                decl_anchor_norms = [a for a in (src_norm, dst_norm) if a]
+                source_turn_contested = (
+                    pt_decl.is_contested
+                    or _turn_has_unsafe_trailing_sentence(pt_decl, decl_anchor_norms)
+                    or (
+                        bool(src_norm and dst_norm)
+                        and sum(
+                            1
+                            for _sc, _sd, sc_norm, _st in pt_decl.sentences
+                            if (_contains_anchor_precomputed(sc_norm, src_norm)
+                                and _contains_anchor_precomputed(sc_norm, dst_norm))
+                        ) >= 2
+                    )
+                )
+            else:
+                source_turn_contested = _text_is_contested(relevant_turns[0])
         multi_or_contested = (
             (source_turns is not None and len(relevant_turns) > 1)
             or bool(extra_turns)
