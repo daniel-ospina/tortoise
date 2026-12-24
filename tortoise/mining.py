@@ -17,6 +17,7 @@ Architecture (from plan WF4):
 """
 from __future__ import annotations  # noqa: I001
 
+import json
 import logging
 import re
 import threading
@@ -249,7 +250,7 @@ class _GuardedExtraction:
         self._hook_active = hook_active
         self._committed: dict[str, tuple[str, str | None]] = {}
         self._committed_seqs: set[int] = set()
-        self._unsequenced_committed: set[str] = set()
+        self._unsequenced_events: dict[str, int] = {}
         self._committed_indices: set[int] = set()
         self._declined_indices: set[int] = set()
         self._scratch = not getattr(api.log, "durable", True) and api.projection is not None
@@ -281,7 +282,7 @@ class _GuardedExtraction:
         # sharing the same EventLog cannot be attributed to this proposal.
         call_start = len(self._api.log.read_all()) if self._scratch else 0
         appended_this_call = False
-        appended_seqs: list[int | None] = []
+        appended_records: list[tuple[int | None, dict]] = []
         append_token = None
         if not self._scratch:
             from . import live_write as _live_write
@@ -292,7 +293,7 @@ class _GuardedExtraction:
                     pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
                     if (pt.get("id") or ev.get("id")) == pid:
                         appended_this_call = True
-                        appended_seqs.append(seq)
+                        appended_records.append((seq, ev))
 
             append_token = _live_write._JOURNAL_APPEND_OBSERVER.set(_observe_append)
 
@@ -332,11 +333,19 @@ class _GuardedExtraction:
                     self._declined_indices.update(call_indices)
             elif committed:
                 self._committed[pid] = (text, scope)
-                for seq in appended_seqs:
+                for seq, ev in appended_records:
                     if isinstance(seq, int):
                         self._committed_seqs.add(seq)
                     else:
-                        self._unsequenced_committed.add(pid)
+                        key = self._event_fingerprint(ev)
+                        self._unsequenced_events[key] = self._unsequenced_events.get(key, 0) + 1
+
+    @staticmethod
+    def _event_fingerprint(ev: dict) -> str:
+        return json.dumps([ev.get("type"), ev.get("ts"), ev.get("point")], sort_keys=True, default=str)
+
+    def unsequenced_snapshot(self) -> dict[str, int]:
+        return dict(self._unsequenced_events)
 
     def point_state(self, pid: str) -> dict | None:
         """Detached node snapshot, {} for absent, None for an unreadable state."""
@@ -355,12 +364,28 @@ class _GuardedExtraction:
     def survives(self, pid: str) -> bool:
         return bool(self.point_state(pid))
 
-    def owns_point(self, index: int, pid: str) -> bool:
+    def owns_point(
+        self,
+        index: int,
+        ev: dict,
+        *,
+        remaining_unsequenced: dict[str, int] | None = None,
+    ) -> bool:
+        pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
+        pid = pt.get("id") or ev.get("id")
+        if not isinstance(pid, str) or pid not in self._committed:
+            return False
         if self._scratch:
-            return index >= self._journal_start and index in self._committed_indices and pid in self._committed
+            return index >= self._journal_start and index in self._committed_indices
         if (index + 1) in self._committed_seqs:
-            return pid in self._committed
-        return pid in self._unsequenced_committed and pid in self._committed
+            return True
+        if remaining_unsequenced:
+            key = self._event_fingerprint(ev)
+            count = remaining_unsequenced.get(key, 0)
+            if count > 0:
+                remaining_unsequenced[key] = count - 1
+                return True
+        return False
 
     def declined_point(self, index: int) -> bool:
         return index in self._declined_indices
@@ -1112,6 +1137,7 @@ class ConversationMiner:
         run_id = getattr(api, "current_run", None)
         points: list[dict] = []
         operators: list[dict] = []
+        remaining_unsequenced = guarded.unsequenced_snapshot() if guarded is not None else None
         for index, ev in enumerate(api.log.read_all()):
             kind = ev.get("type")
             if kind not in ("PointAdded", "OperatorAdded"):
@@ -1119,7 +1145,11 @@ class ConversationMiner:
             point = ev.get("point", {})
             if kind == "PointAdded" and guarded is not None and guarded.declined_point(index):
                 continue
-            if kind == "PointAdded" and guarded is not None and guarded.owns_point(index, point.get("id")):
+            if (
+                kind == "PointAdded"
+                and guarded is not None
+                and guarded.owns_point(index, ev, remaining_unsequenced=remaining_unsequenced)
+            ):
                 points.append(point)
             else:
                 prov = point.get("provenance", {})

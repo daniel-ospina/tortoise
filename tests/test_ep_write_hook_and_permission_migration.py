@@ -3647,6 +3647,40 @@ def test_r7_durable_interleaved_writer_and_before_after_append_exceptions(tmp_pa
         ep.set_ep_write_hook(None)
 
 
+def test_r8_unsequenced_durable_append_does_not_claim_historical_same_id(tmp_path):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.log import EventLog
+    from tortoise.mining import ConversationMiner, _GuardedExtraction
+
+    class UnsequencedEventLog(EventLog):
+        def append(self, event: dict):
+            super().append(event)
+            return None
+
+    log = UnsequencedEventLog(str(tmp_path / "unseq.jsonl"))
+    api_b = EventAPI(log, initiated_by="extractor")
+    api_b.add_point("Other", provenance("b", [0, 5], "Other"), id="shared")
+
+    api_a = EventAPI(log, initiated_by="extractor")
+    api_a.current_run = "mine"
+    guard = _GuardedExtraction(api_a, {}, hook_active=False)
+    guard.add_point("First", provenance("a", [0, 5], "First"), id="shared")
+
+    points, _ops = ConversationMiner()._collect_recent(api_a, "a", guard)
+    assert [p["content"] for p in points] == ["First"]
+
+
+def test_r8_unhooked_m2_preserves_persisted_point_on_link_source_failure(hook_store, monkeypatch):
+    sdk, _events = hook_store
+    ep.set_ep_write_hook(None)
+    proj = sdk._get_proj()
+    monkeypatch.setattr(proj, "_link_source", Mock(side_effect=RuntimeError("projection interrupted")))
+    extracted, meta = _run_m2(sdk, monkeypatch, _QuoteExtractor())
+    assert "projection interrupted" in str(meta["errors"])
+    rows = proj.g.query("MATCH (p:Point) RETURN p.id, p.content").result_set
+    assert rows and [p["id"] for p in extracted] == [rows[0][0]]
+
+
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):
     from tortoise.api import EventAPI, provenance
     from tortoise.mining import ConversationMiner

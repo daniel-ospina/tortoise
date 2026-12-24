@@ -170,6 +170,10 @@ _CACHE_FOLD_OBSERVER: ContextVar[Callable[[dict], None] | None] = ContextVar(
     "tortoise_live_write_cache_fold_observer",
     default=None,
 )
+_CACHE_FOLD_DECLINE_OBSERVER: ContextVar[Callable[[Mapping[str, Any]], None] | None] = ContextVar(
+    "tortoise_live_write_cache_fold_decline_observer",
+    default=None,
+)
 _JOURNAL_APPEND_OBSERVER: ContextVar[Callable[[int | None, Mapping[str, Any]], None] | None] = ContextVar(
     "tortoise_live_write_journal_append_observer",
     default=None,
@@ -933,6 +937,9 @@ def write(event: Mapping[str, Any], *,
                 "its cap, so it lags until a replay folds this record. Reads "
                 "are served from the record.",
                 getattr(denial, "detail", denial), holder)
+            _decline_obs = _CACHE_FOLD_DECLINE_OBSERVER.get()
+            if _decline_obs is not None:
+                _decline_obs(event)
         else:
             from .projection import FalkorProjection, _live_write_scope
 
