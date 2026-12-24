@@ -1870,7 +1870,14 @@ def test_r18_concurrent_scratch_miners_directory_mining_overcap_keys_and_cleanup
         ep.set_ep_write_hook(
             lambda e: (
                 scope_events.append((e.get("target_scope_id"), e.get("item_id"))) if e["event"] == "item_written" else None,
-                {"action": "allow", "scope_id": "scopeA" if "srcA" in (e.get("content") or "") else "scopeB"},
+                {
+                    "action": "allow",
+                    "scope_id": (
+                        "scopeA"
+                        if ("srcA" in (e.get("content") or "") or "Claim from A" in (e.get("content") or ""))
+                        else "scopeB"
+                    ),
+                },
             )[1],
         )
         t_a = threading.Thread(
@@ -2076,7 +2083,8 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
             with ep.bind_ep_point_writer("Capped claim", "s1"):
                 cap1 = b_sdk.create_entity(
                     "point", "Capped claim", key="claim-r23-cap", dedup=True,
-                    extractedFrom="session:cap-alpha", embedding=[0.2, 0.3, 0.4],
+                    extractedFrom="session:cap-alpha",
+                    embedding=[0.2] * (b_sdk._get_proj().required_embedding_dim or 3),
                 )
             with ep.bind_ep_point_writer("Capped claim", "s1"):
                 cap2 = b_sdk.create_entity(
@@ -2952,3 +2960,202 @@ def test_r19_key_over_graph_content_snapshot_toctou_partial_dir_reentrant_and_ze
         assert ("scopeA", id_by_content["Point srcB"]) not in pairs
     finally:
         r_sdk.close()
+
+
+def test_r32_mining_m2_and_bundle_entity_write_hooks(tmp_path, monkeypatch):
+    from tortoise import mcp_server as mcp
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    monkeypatch.setattr("tortoise.embeddings.encode_for_row", lambda *a, **kw: None)
+    monkeypatch.setattr("tortoise.embeddings.encode_batch_for_store", lambda texts, *a, **kw: [None for _ in texts])
+    monkeypatch.setattr(http.TortoiseSDK, "_session_embedding", lambda *a, **kw: None)
+    r32_dir = tmp_path / "r32_mine_m2_bundle"
+    r32_dir.mkdir()
+    r32_corpus = r32_dir / "corpus"
+    r32_corpus.mkdir()
+    (r32_corpus / "sample.md").write_text(
+        "---\nsessionId: sample_r32\ntitle: Sample\n---\n"
+        "Alice: The team decided to ship the new release on Friday.\n",
+        encoding="utf-8",
+    )
+    r32_log = r32_dir / "r32.jsonl"
+    r32_sdk = http.TortoiseSDK(db_path=str(r32_dir / "r32.db"), event_log_path=str(r32_log))
+    try:
+        r32_proj = r32_sdk._get_proj()
+
+        # R32-1a: Directory mining refuses a denied proposed point before EventAPI writes to either store.
+        class _R32Model:
+            def __init__(self, point_text: str):
+                self.id = "r32-det"
+                self._text = point_text
+
+            def complete(self, *, system: str, user: str) -> str:
+                if "extract_points" in system:
+                    return json.dumps({"points": {"0": self._text}})
+                return json.dumps({"relations": []})
+
+        r32_events: list[dict] = []
+
+        def _r32_hook(e: dict) -> dict:
+            r32_events.append(e)
+            if e["event"] == "pre_write" and "reviewmarker" in (e.get("content") or ""):
+                return {"action": "deny", "reason": "marker blocked"}
+            if e["event"] == "pre_write" and "point_special_tag" in (e.get("content") or ""):
+                return {"action": "allow", "scope_id": "pt_specific_space"}
+            return {"action": "allow", "scope_id": "file_space"}
+
+        ep.set_ep_write_hook(_r32_hook)
+        with pytest.raises(ep.EPWriteDeniedError):
+            r32_sdk._mine_corpus(
+                str(r32_corpus),
+                extract_entities=False,
+                model=_R32Model("The team decided to ship the new release on Friday with reviewmarker."),
+            )
+        assert r32_proj.g.query(
+            "MATCH (p:Point) WHERE p.content CONTAINS 'reviewmarker' RETURN p.id",
+        ).result_set == []
+        assert not r32_log.exists() or "reviewmarker" not in r32_log.read_text()
+
+        # R32-1b: Allowed proposed point retains its point-selected scope rather than enclosing file scope.
+        r32_events.clear()
+        (r32_corpus / "sample2.md").write_text(
+            "---\nsessionId: sample_r32_ok\ntitle: Sample OK\n---\n"
+            "Alice: We agreed on the rollout plan.\n",
+            encoding="utf-8",
+        )
+        r32_sdk._mine_corpus(
+            str(r32_corpus),
+            extract_entities=False,
+            model=_R32Model("We agreed on the rollout plan point_special_tag."),
+        )
+        pt_written = [
+            e for e in r32_events
+            if e["event"] == "item_written" and "point_special_tag" in (e.get("content") or "")
+        ]
+        assert len(pt_written) == 1 and pt_written[0]["target_scope_id"] == "pt_specific_space"
+
+        # R32-1c: Stdio MCP mine_conversations denies an exact proposed sentence even when enclosing transcript passed.
+        monkeypatch.setattr(mcp, "_get_org_sdk", lambda: r32_sdk)
+        monkeypatch.setattr(mcp, "_enforce_quota", lambda *a, **kw: None)
+        monkeypatch.setattr(mcp, "_transport_mode", Mock(get=lambda: "stdio"))
+        exact_sent = "The exact restricted sentence."
+        ep.set_ep_write_hook(
+            lambda e: (
+                {"action": "deny", "reason": "exact denied"}
+                if e["event"] == "pre_write" and (e.get("content") or "") == exact_sent
+                else {"action": "allow", "scope_id": "file_space"}
+            ),
+        )
+        mcp_deny = mcp.tortoise_mine_conversations(
+            transcript=f"Alice: {exact_sent}",
+            source_id="src_exact_r32",
+            extract_entities=False,
+            content_dedup=False,
+        )
+        assert isinstance(mcp_deny, mcp._SafeError) and mcp_deny.get("status") == 403
+        assert r32_proj.g.query(
+            "MATCH (p:Point) WHERE p.content = $c RETURN p.id",
+            params={"c": exact_sent},
+        ).result_set == []
+
+        # R32-2: M2 capture reports zero notifications under graph-storage denial and strictly 1 for repeated claim.
+        ep.set_ep_write_hook(_r32_hook)
+        monkeypatch.setenv("TORTOISE_SESSION_EXTRACTOR", "m2")
+        monkeypatch.setenv("TORTOISE_SESSION_LLM_MOCK", "1")
+        r32_events.clear()
+        with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+            r32_sdk._extract_session_llm(
+                [{"role": "user", "content": "The project is ready for acceptance testing."}],
+                "sess_r32_cap",
+                "2026-12-23T00:00:00Z",
+            )
+        assert [e for e in r32_events if e["event"] == "item_written"] == []
+        assert r32_proj.g.query(
+            "MATCH (p:Point) WHERE p.content CONTAINS 'acceptance testing' RETURN p.id",
+        ).result_set == []
+
+        r32_events.clear()
+        m2_ext, _m2_meta = r32_sdk._extract_session_llm(
+            [{
+                "role": "user",
+                "content": "The entire team will arrive on Friday. The entire team will arrive on Friday.",
+            }],
+            "sess_r32_dup",
+            "2026-12-23T00:00:01Z",
+        )
+        m2_written = [e["item_id"] for e in r32_events if e["event"] == "item_written"]
+        assert len(m2_written) == 1
+        surviving_ids = {item["id"] for item in m2_ext}
+        assert surviving_ids == set(m2_written)
+        assert r32_proj.g.query(
+            "MATCH (p:Point {id: $id}) RETURN p.id", params={"id": m2_written[0]},
+        ).result_set == [[m2_written[0]]]
+
+
+        def written():
+            return [(e["item_id"], e["target_scope_id"]) for e in r32_events if e["event"] == "item_written"]
+
+        r32_events.clear()
+        with pytest.raises(ep.EPWriteDeniedError):
+            r32_sdk._extract_session_llm(
+                [{"role": "user", "content": "We approved the new design. We rejected reviewmarker."}],
+                "partial_m2", "2026-12-23T00:00:02Z",
+            )
+        rows = r32_proj.g.query("MATCH (p:Point) WHERE p.content CONTAINS 'approved the new design' RETURN p.id").result_set
+        assert len(rows) == 1 and written() == [(rows[0][0], "file_space")]
+
+        class PartialExtractor:
+            def run(self, transcript, source_id, api):
+                prov = provenance(source_id, [0, 5], "First")
+                api.add_point("First", prov, pointKind="statement")
+                api.add_point("Second", prov, quote="reviewmarker")
+
+        miner = ConversationMiner()
+        monkeypatch.setattr(miner, "_make_extractor", PartialExtractor)
+        for denied in (False, True):
+            r32_events.clear()
+            api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", agent_id="test", projection=r32_proj)
+            denial = CacheFoldDenial("graph_storage", 200, 150, 100, False, "test") if denied else None
+            with cache_fold_denial_scope(denial), pytest.raises(ep.EPWriteDeniedError):
+                miner.mine("First Second", f"partial_{denied}", api, extract_entities=False)
+            rows = r32_proj.g.query("MATCH (p:Point) WHERE p.content IN ['First','Second'] RETURN p.id,p.content").result_set
+            assert len(rows) == 1 and rows[0][1] == "First"
+            assert written() == ([] if denied else [(rows[0][0], "file_space")])
+
+        # Without a projection the scratch log itself is the observable result.
+        r32_events.clear()
+        scratch = _InMemoryEventLog()
+        api = EventAPI(scratch, initiated_by="extractor", agent_id="test")
+        with pytest.raises(ep.EPWriteDeniedError):
+            miner.mine("First Second", "standalone", api, extract_entities=False)
+        points = [e["point"] for e in scratch.read_all() if e["type"] == "PointAdded"]
+        assert len(points) == 1 and written() == [(points[0]["id"], "file_space")]
+
+        for kind, value in [
+            ("event", "meeting"), ("document", "report"), ("subject", "organization"),
+            ("object", "core:skill"), ("object", "core:team"), ("subject", "core:skill"),
+        ]:
+            entity = {"type": kind, "name": f"Example {kind} {value}", f"{kind}Kind": value}
+            bundle = {"entities": [entity]}
+            r32_events.clear()
+            first = r32_sdk._ingest(bundle, granularity="granular")
+            assert written() == [(first["ids"]["entities"][0], "file_space")]
+            r32_events.clear()
+            second = r32_sdk._ingest(bundle, granularity="granular")
+            if kind in ("subject", "object"):
+                assert second["deduped"]["entities"] == 1
+                assert second["ids"]["entities"] == first["ids"]["entities"]
+                assert not written()
+            else:
+                assert second["ids"]["entities"] != first["ids"]["entities"]
+                assert written() == [(second["ids"]["entities"][0], "file_space")]
+
+        url = "https://example.org/blocked"
+        with pytest.raises(ep.EPWriteDeniedError):
+            r32_sdk._ingest({"sources": [{"url": url, "sourceKind": "report"}], "entities": [{"type": "subject", "name": "reviewmarker"}]})
+        assert not r32_proj.g.query("MATCH (s:Source {url:$url}) RETURN s", params={"url": url}).result_set
+    finally:
+        r32_sdk.close()

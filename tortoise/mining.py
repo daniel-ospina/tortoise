@@ -309,17 +309,21 @@ class ConversationMiner:
         batch_id = batch_id or ulid()
 
         # 1. Run extractor: Points + IMPL/NAND operators
+        from tortoise import ep_visibility as _ep
+
+        hook_active = _ep.get_ep_write_hook() is not None
         log = getattr(api, "log", None)
         log_durable = log is not None and bool(getattr(log, "durable", True))
         proj = getattr(api, "projection", None)
         applied_point_ids: list[str] = []
         applied_event_ids: set[str] = set()
+        point_meta: dict[str, tuple[str, str | None]] = {}
         _obs_token = None
-        if on_point_written is not None:
+        if on_point_written is not None or hook_active:
             # A durable log can contain earlier extractions of this source.
             # Scope the read-back to the points this call actually writes.
             api.current_run = ulid()
-            if not log_durable:
+            if not log_durable and proj is not None:
                 from tortoise import live_write as _live_write
 
                 def _observe_scratch_fold(ev: dict) -> None:
@@ -337,19 +341,51 @@ class ConversationMiner:
                                 applied_event_ids.add(eid)
 
                 _obs_token = _live_write._CACHE_FOLD_OBSERVER.set(_observe_scratch_fold)
+        run_api = api
+        if hook_active:
+            class _GuardedMineAPI:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def __getattr__(self, name):
+                    return getattr(self._inner, name)
+
+                def add_point(self, content, provenance, **fields):
+                    pt_text = str(content or "")
+                    extra_quote = fields.get("quote")
+                    if isinstance(extra_quote, str) and extra_quote.strip():
+                        pt_text = f"{pt_text}\n{extra_quote}" if pt_text else extra_quote
+                    pt_scope = _ep.check_ep_write(pt_text)
+                    pid = self._inner.add_point(content, provenance, **fields)
+                    if isinstance(pid, str) and pid:
+                        point_meta[pid] = (pt_text, pt_scope)
+                    return pid
+
+            run_api = _GuardedMineAPI(api)
         try:
             extractor = self._make_extractor()
             try:
-                extractor.run(transcript, source_id, api)
+                extractor.run(transcript, source_id, run_api)
             finally:
-                if on_point_written is not None:
-                    if log_durable:
+                if on_point_written is not None or hook_active:
+                    if log_durable or proj is None:
                         committed_points, _ = self._collect_recent(api, source_id)
-                        for point in committed_points:
-                            if point.get("id"):
-                                on_point_written(point["id"])
+                        committed_ids = [
+                            point["id"] for point in committed_points
+                            if isinstance(point.get("id"), str) and point["id"]
+                        ]
                     else:
-                        for pid in applied_point_ids:
+                        committed_ids = applied_point_ids
+                    for pid in dict.fromkeys(committed_ids):
+                        if hook_active and pid in point_meta:
+                            pt_text, pt_scope = point_meta[pid]
+                            _ep.notify_ep_write(
+                                "item_written",
+                                item_id=pid,
+                                content=pt_text,
+                                target_scope_id=pt_scope,
+                            )
+                        elif on_point_written is not None:
                             on_point_written(pid)
 
             # 2. Collect what was just produced by reading back from the log
@@ -1542,6 +1578,8 @@ def mine_corpus_with_sdk(
             objects += res["objects"]
             dedup_hits += res["dedup_hits"]
             drafts += res["drafts"]
+        except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError):
+            raise
         except Exception as e:
             errors.append({"file": rel, "error": str(e), "retryable": True})
             continue

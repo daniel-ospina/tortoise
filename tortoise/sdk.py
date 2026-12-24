@@ -28972,19 +28972,41 @@ class TortoiseSDK:
             }
         transcript, _est = _session_llm_transcript(conversation)
 
+        from tortoise import live_write as _live_write
         from tortoise.api import EventAPI
         from tortoise.projection import fold, split
 
         log = _InMemoryEventLog()
 
         api_type = EventAPI
-        if _ep.get_ep_write_hook() is not None:
+        m2_hook_active = _ep.get_ep_write_hook() is not None
+        m2_point_meta: dict[str, tuple[str, str | None]] = {}
+        applied_m2_ids: dict[str, None] = {}
+        notified_m2_ids: set[str] = set()
+
+        def _notify_m2_id(item_id: str) -> None:
+            if not item_id or item_id in notified_m2_ids or item_id not in m2_point_meta:
+                return
+            notified_m2_ids.add(item_id)
+            pt_content, pt_target = m2_point_meta[item_id]
+            _ep.notify_ep_write(
+                "item_written",
+                item_id=item_id,
+                content=pt_content,
+                target_scope_id=pt_target,
+            )
+
+        if m2_hook_active:
             class CaptureEventAPI(EventAPI):
                 def add_point(self, content, provenance, **fields):
-                    target = _ep.check_ep_write(content)
+                    pt_text = str(content or "")
+                    quote = fields.get("quote")
+                    if isinstance(quote, str) and quote.strip():
+                        pt_text = f"{pt_text}\n{quote}" if pt_text else quote
+                    target = _ep.check_ep_write(pt_text)
                     pid = super().add_point(content, provenance, **fields)
-                    _ep.notify_ep_write("item_written", item_id=pid, content=content,
-                                        target_scope_id=target)
+                    if isinstance(pid, str) and pid:
+                        m2_point_meta[pid] = (pt_text, target)
                     return pid
 
             api_type = CaptureEventAPI
@@ -28997,12 +29019,27 @@ class TortoiseSDK:
         # over whatever the run() partially logged (partial emission is
         # reported, never lost, never a raw exception after partial writes).
         errors: list[str] = []
+        _m2_obs_tok = None
+        if m2_hook_active:
+            def _observe_m2_fold(ev: dict) -> None:
+                if isinstance(ev, dict) and ev.get("type") == "PointAdded":
+                    pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
+                    pid = pt.get("id") or ev.get("id")
+                    if isinstance(pid, str) and pid:
+                        applied_m2_ids[pid] = None
+
+            _m2_obs_tok = _live_write._CACHE_FOLD_OBSERVER.set(_observe_m2_fold)
         try:
             extractor.run(transcript, source_id, api)
         except (_ep.EPWriteQuarantinedError, _ep.EPWriteDeniedError):
+            for _applied_pid in applied_m2_ids:
+                _notify_m2_id(_applied_pid)
             raise
         except Exception as e:
             errors.append(f"{type(e).__name__}: {e}")
+        finally:
+            if _m2_obs_tok is not None:
+                _live_write._CACHE_FOLD_OBSERVER.reset(_m2_obs_tok)
 
         extracted: list[dict] = []
         proj = self._get_proj()
@@ -29188,6 +29225,8 @@ class TortoiseSDK:
                 if dedup == DEDUP_NEW:
                     canonical_by_hash[_content_hash(content)] = pid
                     canonical_contents.append((pid, content))
+                    if m2_hook_active and pid in applied_m2_ids:
+                        _notify_m2_id(pid)
                     link_session_point(proj, session_id, pid, sdk=self, new_point=p)
                 # #3778: report what the NODE holds — never the folded
                 # statement dict's payload. This lane's write is the shared
@@ -29230,6 +29269,19 @@ class TortoiseSDK:
                     "dedup": dedup,
                 })
         except Exception as e:
+            if m2_hook_active:
+                for _applied_pid in applied_m2_ids:
+                    if _applied_pid in notified_m2_ids:
+                        continue
+                    try:
+                        _exists = proj.g.query(
+                            "MATCH (n:Point {id:$id}) RETURN n.id LIMIT 1",
+                            params={"id": _applied_pid},
+                        ).result_set
+                    except Exception:
+                        _exists = None
+                    if _exists:
+                        _notify_m2_id(_applied_pid)
             errors.append(f"{type(e).__name__}: {e}")
 
         if not errors and not extracted and not warnings:
@@ -49411,17 +49463,19 @@ class TortoiseSDK:
             from .exceptions import BundleValidationError
             raise BundleValidationError(violations)
 
-        # Preflight every point before even a Source can be committed. Report
+        # Preflight every point and entity before even a Source can be committed. Report
         # each successful write below since a later item can still fail.
         point_scopes = None
+        entity_scopes: list[tuple[str, str | None]] | None = None
         if _ep.get_ep_write_hook() is not None:
             import json as _json
 
             non_point = {
                 k: v for k, v in bundle.items()
-                if k != "points" and v is not None and v != "" and v != [] and v != {}
+                if k not in ("points", "entities")
+                and v is not None and v != "" and v != [] and v != {}
             }
-            if non_point or not (bundle.get("points") or []):
+            if non_point or not (bundle.get("points") or bundle.get("entities")):
                 _ep.check_ep_write(
                     _json.dumps(non_point, ensure_ascii=False, sort_keys=True, default=str)
                     if non_point else ""
@@ -49438,6 +49492,10 @@ class TortoiseSDK:
                     if extra_pt else pt["content"]
                 )
                 point_scopes.append(_ep.check_ep_write(pt_text))
+            entity_scopes = []
+            for ent in bundle.get("entities") or []:
+                ent_text = _json.dumps(ent, ensure_ascii=False, sort_keys=True, default=str)
+                entity_scopes.append((ent_text, _ep.check_ep_write(ent_text)))
 
         proj = self._get_proj()
         # §4.2 (A4): deterministic content-derived batch_id over the canonical
@@ -49847,33 +49905,32 @@ class TortoiseSDK:
                         "aboutDocument"):
                 if isinstance(item.get(key), str) and item[key] in refs:
                     item[key] = refs[item[key]]
-            if etype == "subject":
-                # ── #9964 review: probe the label the WRITE lands on, not the one
-                # the item declared (the door re-labels by the kind). See
-                # `_existing_entity_ids`.
-                existed = _existing_entity_ids(proj.g, etype, item, name)
-                node = self._create_subject(name, **item)
-                canonical = node.get("id") or name
-            elif etype == "object":
-                existed = _existing_entity_ids(proj.g, etype, item, name)
-                node = self._create_object(name, **item)
-                canonical = node.get("id") or name
-            elif etype == "event":
-                event_kind = item.pop("eventKind", None)
-                node = self._create_event(name, event_kind, **item)
-                canonical = node.get("eventId") or node.get("id") or name
-                existed = []  # Event records are append-only — never deduped
-            elif etype == "document":
-                doc_kind = item.pop("documentKind", None)
-                node = self._create_document(name, doc_kind, **item)
-                canonical = node.get("id") or name
-                existed = []  # Document records are append-only — never deduped
-            else:
-                raise Phase2Error(
-                    f"ingest: entities[{i}] type must be "
-                    f"{'|'.join(_ENTITY_ITEM_LABELS)}, got {etype!r}",
-                    batch_id=batch_id,
-                )
+            # Probe the label selected by the kind. Events and documents are append-only.
+            existed = _existing_entity_ids(proj.g, etype, item, name) if etype in ("subject", "object") else []
+            ent_text, ent_scope = entity_scopes[i] if entity_scopes is not None else ("", None)
+            with _ep.bind_ep_point_writer(
+                ent_text, ent_scope, active=entity_scopes is not None and not existed,
+            ):
+                if etype == "subject":
+                    node = self._create_subject(name, **item)
+                    canonical = node.get("id") or name
+                elif etype == "object":
+                    node = self._create_object(name, **item)
+                    canonical = node.get("id") or name
+                elif etype == "event":
+                    event_kind = item.pop("eventKind", None)
+                    node = self._create_event(name, event_kind, **item)
+                    canonical = node.get("eventId") or node.get("id") or name
+                elif etype == "document":
+                    doc_kind = item.pop("documentKind", None)
+                    node = self._create_document(name, doc_kind, **item)
+                    canonical = node.get("id") or name
+                else:
+                    raise Phase2Error(
+                        f"ingest: entities[{i}] type must be "
+                        f"{'|'.join(_ENTITY_ITEM_LABELS)}, got {etype!r}",
+                        batch_id=batch_id,
+                    )
             if ref:
                 _register_ref(ref, canonical, "entities")
             ids["entities"].append(canonical)
