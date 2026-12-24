@@ -33,7 +33,10 @@ from .security import (
     scrub_error_for_log,
     validate_entity_type,
 )
-from .validity import window_read_fields  # #2350: ONE read-projection home
+from .validity import (  # #2350: ONE read-projection home
+    _numeric_bound_names_an_instant,
+    window_read_fields,
+)
 # #4889's fail-loud marker lives beside the producer it describes — see the note
 # at its re-export below, where the two guards that once could not both hold in
 # THIS file are explained (docs/architecture/STORAGE-ARCHITECTURE.md §13's
@@ -6742,9 +6745,16 @@ def _created_sort_key(value):
     grammar, never a fourth local copy). An epoch spelled as a STRING stays in
     the unparseable bucket — that is the #9202 ruling, not an oversight: the
     bucket is what makes a present-but-un-orderable window end ``END_UNKNOWN``.
+
+    Numeric epochs are accepted only inside validity's authored epoch-seconds
+    span (#10478): ``nan``/``inf`` and out-of-span numbers bucket as
+    ``(1, str(value))`` so they cannot order as absurd far-future instants or
+    return an unorderable ``(0, nan)``.
     """
     if isinstance(value, (int, float)):
-        return (0, float(value))
+        if _numeric_bound_names_an_instant(value):
+            return (0, float(value))
+        return (1, str(value))
     s = str(value or "")
     if s and s[0].isdigit() and len(s) >= 10 and (
             "-" in s or "T" in s or "/" in s):

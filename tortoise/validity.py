@@ -162,6 +162,19 @@ _EPOCH_AS_STRING_RE = re.compile(r"^-?\d{9,}$")
 _EPOCH_SECONDS_SANE_MIN = -2208988800
 _EPOCH_SECONDS_SANE_MAX = 4102444800
 
+
+def _numeric_bound_names_an_instant(bound: int | float) -> bool:
+    """True iff a numeric bound names an authored epoch-seconds instant.
+
+    Finite and inside the authored span (1900..2100, epoch seconds). The chained
+    comparison is exact for arbitrary-precision ints (no ``float()``, so
+    ``10**400`` cannot raise ``OverflowError``) and is false for ``nan``/
+    ``inf`` (IEEE-754 comparisons with NaN are false). Shared by
+    ``validity._names_an_instant``, ``retrieval._bounds_an_instant`` and
+    ``search_engine._created_sort_key`` so all three predicates agree (#10478).
+    """
+    return _EPOCH_SECONDS_SANE_MIN <= bound <= _EPOCH_SECONDS_SANE_MAX
+
 #: The forms the field accepts, quoted into EVERY refusal: a refusal that does
 #: not name the repair manufactures a retry loop (§7 trap 2).
 #:
@@ -221,14 +234,16 @@ def _names_an_instant(bound: object) -> bool:
 
     The measure is ``search_engine._created_sort_key``, imported lazily (no
     import cycle) — never a second notion of "parseable". A NUMERIC bound
-    (``int``/``float``, and so ``bool``) is an instant without consulting it: an
-    integer too large for ``float()`` would otherwise raise ``OverflowError`` out
-    of a read path, and ``nan``/``inf`` keep their pre-#9201 reading (#9201
-    review P3). ``retrieval._bounds_an_instant`` is the render-side twin of this
+    (``int``/``float``, and so ``bool``) names an instant iff it is finite and
+    inside the authored epoch-seconds span (see
+    :func:`_numeric_bound_names_an_instant`), checked by exact comparison so
+    ``10**400`` cannot raise ``OverflowError`` out of a read path (#9201 review
+    P3). ``nan``/``inf``/``-inf`` and out-of-span numbers name no instant
+    (#10478). ``retrieval._bounds_an_instant`` is the render-side twin of this
     predicate (same measure, plus a falsey short-circuit for the marker).
     """
     if isinstance(bound, (int, float)):
-        return True
+        return _numeric_bound_names_an_instant(bound)
     from .search_engine import _created_sort_key  # lazy — no import cycle
     return _created_sort_key(bound)[0] == 0
 
@@ -261,8 +276,9 @@ def effective_precision(bound: object, declared: object) -> str | None:
     (``validate_validity_precision``), so reading it back as the caller
     declared it is not a lie about a stored instant.
 
-    A NUMERIC bound (``int``/``float``) names an instant without consulting the
-    ordering primitive — see ``_names_an_instant`` (#9201 review P3).
+    A NUMERIC bound (``int``/``float``) names an instant only when finite and
+    inside the authored epoch-seconds span — see ``_names_an_instant`` (#9201
+    review P3, #10478).
     """
     declared_token = normalize_precision(declared, field="precision")
     if bound is None:
@@ -443,6 +459,13 @@ def read_caller_end(value: object, declared_precision: object = None,
         return canonical_variant, None
     if _names_an_instant(value):
         return value, None         # a real instant: accepted, never re-spelled
+    if isinstance(value, (int, float)):
+        raise _end_refusal(
+            value,
+            "a NUMBER bound must be finite and inside the authored epoch-seconds "
+            "span (1900-01-01..2100-01-01, in SECONDS) — a non-finite or "
+            "out-of-span number names no instant (#10478)",
+        ) from None
     if isinstance(value, str):
         token = value.strip()
         if not token or token.lower() in _END_UNKNOWN_MARKER_SET:

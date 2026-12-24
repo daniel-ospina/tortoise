@@ -63,6 +63,7 @@ from .env_truthy import env_flag  # #4097: the declared truthy contract
 from .validity import (  # #2350: the 3-state end
     _EPOCH_SECONDS_SANE_MAX,
     _EPOCH_SECONDS_SANE_MIN,
+    _numeric_bound_names_an_instant,
     END_UNKNOWN,
     PRECISION_UNKNOWN,
 )
@@ -95,9 +96,9 @@ BOUND_RENDER_OUTCOMES: dict[str, int] = {
 #: threshold, is the point: ``search_engine._created_sort_key`` — the measure
 #: every temporal query ORDERS by, and the one
 #: ``commit_schema.validate_validity_window`` accepts a window with — reads a
-#: NUMBER as seconds, and ``validity.effective_precision`` short-circuits
-#: numerics to ``"day"`` on that same reading. Any other unit rule here makes
-#: the reader state a date the query engine contradicts.
+#: NUMBER as seconds inside that same span, and ``validity.effective_precision``
+#: names an instant only there too (#10478). Any other unit rule here makes the
+#: reader state a date the query engine contradicts.
 #:
 #: This REPLACES an earlier round of this PR that read a NUMBER past 1e11 as
 #: epoch MILLIS: ``valid_from = 1719792000000`` then rendered
@@ -1458,16 +1459,12 @@ def _validity_marker(h: dict) -> str:
         does spell, the first ten characters for a dashed prefix — so a
         STRING never reaches this arm, however un-datable the text it produces.
         The shapes above are the ones that produced NO text at all.
-        ⚠️ ``time_aware.is_stale_entry`` answers a DIFFERENT question (which
+        ``time_aware.is_stale_entry`` answers a DIFFERENT question (which
         version ranks first) and is corroboration ONLY for the spellings
-        ``validity.end_state`` calls ``END_UNKNOWN``; for an un-pinnable
-        NUMBER it disagrees, because ``_names_an_instant`` short-circuits
-        every number to ``END_KNOWN`` (``validity.py:203-207``) and the
-        numeric keys order them PAST the question date instead of failing to
-        order — ``nan`` is the only genuinely unordered one (``inf`` and an
-        out-of-span number both order, to roughly year 55 000) — so
-        ``nan``/``inf`` still rank as current (measured; root **#10478**). It
-        cannot be cited as the reason this arm is right — the ruling is.
+        ``validity.end_state`` calls ``END_UNKNOWN``; since #10478 the numeric
+        predicates share validity's authored epoch-seconds span, so non-finite
+        and out-of-span numbers read ``END_UNKNOWN`` and rank ended there too.
+        It cannot be cited as the reason this arm is right — the ruling is.
         It is gated on ``not valid_to``: a STATABLE end owns the window's end
         and is never relabelled by an unstatable expiry beside it. And it
         reaches only what ``_display_bound`` SKIPS — the expiry that produced
@@ -1590,9 +1587,9 @@ def _validity_marker(h: dict) -> str:
     # ASSERTED end, so its un-datable spelling is END_UNKNOWN, never END_OPEN).
     # It renders that vocabulary's own END_UNKNOWN form, the same one a
     # ``"TBD"`` end renders — no new spelling, and nothing asserted about the
-    # instant. This is the residual ``validity.end_state`` does not model: it
-    # short-circuits EVERY numeric to ``known`` (``_names_an_instant``), and the
-    # home for that question stays ``validity``, not this renderer.
+    # instant. Since #10478 ``validity.end_state`` agrees on non-finite and
+    # out-of-span numbers too (they are ``END_UNKNOWN``); this arm is the
+    # renderer's own guard for an unstatable stored expiry.
     # (Same class as #9741 review P2's start/end asymmetry, found in the same
     # read of the same arm — a PRESENT unstatable bound must never be relabelled
     # as the absence of one.)
@@ -1607,14 +1604,11 @@ def _validity_marker(h: dict) -> str:
     # ``END_UNKNOWN`` and never ``END_OPEN`` (``validity.py:35-42``; the state
     # is defined as "the window ENDED, but at a time we cannot pin",
     # ``validity.py:23``). One stored fact, one answer, on the surface that
-    # states it to a reader. The citation for it is that RULING — ⚠️ not
-    # ``time_aware.is_stale_entry``, which answers the RANKING question and
-    # agrees only on the shapes ``validity.end_state`` calls ``END_UNKNOWN``:
-    # on an un-pinnable NUMBER it reads "still current" instead (numeric
-    # short-circuit at ``validity.py:203-207``; measured, root **#10478**), so
-    # it is neither evidence for nor against this rendering. The census above
-    # already saw the bound, which made the wrong reading sharper rather than
-    # smaller.
+    # states it to a reader. The citation for it is that RULING — not
+    # ``time_aware.is_stale_entry``, which answers the RANKING question and is
+    # corroboration only for the shapes ``validity.end_state`` calls
+    # ``END_UNKNOWN`` (which since #10478 include non-finite/out-of-span
+    # numbers). The census above already saw the bound.
     #
     # Gated on ``not vt``: a STATABLE ``valid_to`` owns the window's end and is
     # never relabelled by an unstatable expiry riding beside it as a
@@ -1672,15 +1666,9 @@ def _validity_marker(h: dict) -> str:
         # epoch 0 IS an instant, and #9741 removed the truthiness trap that used
         # to drop it). NO start clause renders for a present-but-unorderable
         # STRING — and none for a NUMBER OUTSIDE that span either:
-        # ``_display_bound`` skips it and the hit is counted, never re-read in
-        # another unit, because the short-circuit at the gate answers "is it
-        # orderable", not "can this renderer date it" — so ``valid_from =
-        # 1719792000000`` renders ``[valid]``. That residual is REAL, KNOWN and
-        # PINNED (``_bounds_an_instant``'s out-of-span note;
-        # ``test_a_millis_bound_is_skipped_rather_than_restating_the_unit``), so
-        # this arm must not claim a NUMBER always states a day — the sentence
-        # here said exactly that, contradicting both the docstring's out-of-span
-        # paragraph and the note below it (#9741 review P3).
+        # ``_bounds_an_instant`` now shares the authored-span rule (#10478), so
+        # ``valid_from = 1719792000000`` renders ``[valid]`` and its precision
+        # agrees (None), matching ``_display_bound``'s skip.
         vfd = vf if _bounds_an_instant(raw_vf) else ""
         since = f" since {vfd}" if vfd else ""
         if end_state_unknown or end_unreadable:
@@ -1759,30 +1747,13 @@ def _bounds_an_instant(value: object) -> bool:
     ``validity.effective_precision`` does: ``retrieval`` sits in the import
     graph ``search_engine`` is assembled from, and the eager edge is the cycle.
 
-    ⚠️ The OUT-OF-SPAN NUMERIC is not parity, and pretending otherwise is what
-    this docstring did before #9741 review P2-2. A number outside the authored
-    span is still short-circuited to True here (and to ``"day"`` in
-    ``validity.effective_precision``), because the numeric short-circuit exists
-    for ``OverflowError`` safety, not as a parse verdict — while
-    ``_display_bound`` SKIPS it, since it names no day inside the span the
-    renderer will state. So ``valid_from = 1719792000000`` renders ``[valid]``
-    ("no start recorded") beside a ``"day"`` precision. That residual is REAL,
-    KNOWN and PINNED — ``tests/test_2350_validity_precision.py``
-    ::test_a_millis_bound_is_skipped_rather_than_restating_the_unit asserts both
-    sides of it — and it is not repaired here on purpose: the skip-and-count
-    reading is the correct one (re-reading the number in another unit would
-    state a date ``_created_sort_key`` denies), and making the precision agree
-    is a ``validity`` question about what a NUMBER bound means, not a
-    renderer-local rule. Naming it here is the point: before #9741 the sentence
-    was VACUOUSLY true (the numeric branch was unreachable) and said so; it is
-    now reachable, so the residual is stated instead of denied.
-
-    A NUMERIC bound (``int``/``float``, and so ``bool``) short-circuits to True
-    — mirroring ``validity.effective_precision``'s own short-circuit, which is
-    there so that an integer too large for ``float()`` cannot raise
-    ``OverflowError`` out of the ordering primitive (a read path must not
-    acquire a failure mode it never had). A numeric epoch ``0`` therefore IS an
-    instant here too (1970-01-01T00:00:00Z).
+    A NUMERIC bound (``int``/``float``, and so ``bool``) names an instant iff
+    it is finite and inside the authored epoch-seconds span — the SAME rule and
+    the SAME overflow-safe comparison ``validity._names_an_instant`` and
+    ``search_engine._created_sort_key`` use (#10478). ``nan``/``inf`` and
+    out-of-span numbers return False (no ``float()`` conversion, so ``10**400``
+    cannot raise ``OverflowError`` out of a read path, #9201 review P3). A
+    numeric epoch ``0`` therefore IS an instant here too (1970-01-01T00:00:00Z).
 
     ✅ Reachable from ``_validity_marker`` since #9741, and the numeric branch is
     the reason it must exist: the marker no longer gates its start clause on a
@@ -1798,7 +1769,7 @@ def _bounds_an_instant(value: object) -> bool:
     before #9741).
     """
     if isinstance(value, (int, float)):
-        return True
+        return _numeric_bound_names_an_instant(value)
     if not value:
         return False
     from .search_engine import _created_sort_key  # lazy — no import cycle
