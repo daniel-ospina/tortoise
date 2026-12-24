@@ -1822,7 +1822,10 @@ def _is_bare_retraction_or_anaphor(
     bare_pred = (
         CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
         | _CROSS_KIND_DELIVERY_VERBS
-        | frozenset({"longer", "anymore", "either", "really", "actually", "true", "false"})
+        | frozenset({"longer", "anymore", "either", "really", "actually",
+                     "true", "false", "support", "supported", "available",
+                     "unavailable", "offered", "shipped", "provided",
+                     "bundled", "added", "introduced"})
     )
     bare_anaphor_preds = (
         CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
@@ -1831,7 +1834,8 @@ def _is_bare_retraction_or_anaphor(
             "exclude", "excludes", "excluded", "excluding",
             "remove", "removed", "omit", "omitted", "drop", "dropped",
             "disable", "disabled", "deprecated", "retired", "optional",
-            "separate", "separately",
+            "separate", "separately", "support", "supported", "available",
+            "unavailable",
         })
     )
     bare_subj_next = frozenset({
@@ -1864,16 +1868,30 @@ def _is_bare_retraction_or_anaphor(
     while subj_body and subj_body[0] in discourse_prefix:
         subj_body.pop(0)
     body_content = {t for t in subj_body if t not in _STOPWORDS}
+    anaphor_refs = CONTAINMENT_ANAPHORA | frozenset({
+        "that", "this", "it's", "that's", "they're", "they",
+    })
     bare_subject = bool(subj_body) and (
-        subj_body[0] in frozenset({"it", "itself"})
+        subj_body[0] in frozenset({"it", "itself", "it's", "that's", "they're", "they"})
         or (
             subj_body[0] in frozenset({"that", "this"})
             and len(subj_body) > 1
             and subj_body[1] in bare_subj_next
         )
+        or (
+            subj_body[0] in frozenset({"does", "do", "did", "is", "are", "was",
+                                       "were", "has", "have", "had", "can",
+                                       "cannot", "will", "would"})
+            and any(t in anaphor_refs for t in subj_body[1:])
+        )
     )
-    if (any(t in (CONTAINMENT_ANAPHORA | frozenset({"that", "this"})) for t in subj_body)
+    if (body and body[0] in frozenset({"not", "no", "never"})
+            and (any(t in bare_pred or t in bare_anaphor_preds for t in body[1:])
+                 or _has_contest_word(body))):
+        return True
+    if (any(t in anaphor_refs for t in subj_body)
             and (_has_contest_word(body)
+                 or any(t == "false" for t in body)
                  or any(t in _COOCCUR_WEAK_CONTEST_WORDS for t in body))):
         if bare_subject and not (
             body_content - _COOCCUR_CONTEST_WORDS - _COOCCUR_WEAK_CONTEST_WORDS
@@ -2267,8 +2285,12 @@ def _item_blocks_cooccurrence_containment(
                     if (tok == "not" and idx + 1 < len(ctoks)
                             and ctoks[idx + 1] in {"only", "just"}):
                         continue
-                    if tok != "not" or idx != hi + 1:
+                    if tok == "not":
+                        if (idx == hi + 1 and idx + 1 < len(ctoks)
+                                and ctoks[idx + 1] not in _NOT_DENIAL_TAILS):
+                            continue
                         return True
+                    return True
             if check_containment_cues and not sent_confirmed and sent_has_part and (
                 any(
                     t in strong_cues
@@ -4161,6 +4183,15 @@ CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({
 _BARE_REF_WORDS: frozenset[str] = CONTAINMENT_ANAPHORA | frozenset({
     "that", "this", "these", "those", "above", "previous", "earlier",
     "former", "latter", "statement", "claim", "point", "entry",
+    "it's", "that's", "they're", "they",
+})
+
+#: Words after a post-part `not` that turn it into a denial rather than an
+#: exclusion of some other object ("Basic includes SSO, not the audit log").
+_NOT_DENIAL_TAILS: frozenset[str] = frozenset({
+    "really", "true", "false", "at", "all", "by", "default", "anymore",
+    "now", "actually", "quite", "included", "supported", "available",
+    "unavailable", "either", "so", "very", "ever",
 })
 
 
