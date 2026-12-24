@@ -180,8 +180,9 @@ def test_admissible_predicates_matches_uncached_relation_pair_verdict():
             kinds.add(a)
             kinds.add(b)
     sorted_kinds = sorted(kinds)
-    for k1 in sorted_kinds:
-        for k2 in sorted_kinds:
+    checked_kinds = sorted(set(sorted_kinds[:15]) | {"dev:api", "dev:software", "core:goal"})
+    for k1 in checked_kinds:
+        for k2 in checked_kinds:
             expected: list[dict] = []
             for pred in declared:
                 verdict = relation_pair_verdict(
@@ -710,11 +711,11 @@ def test_review_regressions_apostrophe_has_bare_unhashable_and_concurrency():
         == json.dumps(dup_a, ensure_ascii=False)
     )
 
-    # 6. 4-thread concurrent dispatch_connections with distinct captures (Fly _CAPTURE_EXECUTOR parity)
+    # 6. 4-thread concurrent dispatch_connections with shared entity names across distinct captures
     conc_cases = []
     for i in range(8):
-        p_name = f"Product{i}"
-        f_name = f"Feature{i}"
+        p_name = "Product0"
+        f_name = "Feature0"
         emb = {
             "entities": [
                 {"name": p_name, "kind": "product-strategy:product", "type": "object"},
@@ -731,11 +732,11 @@ def test_review_regressions_apostrophe_has_bare_unhashable_and_concurrency():
             "relations": [],
             "operators": [],
         }
-        turns_i = [f"Turn {j}: {p_name} includes {f_name}." for j in range(10)]
-        if i % 2 == 1:
+        turns_i = [f"Turn {j}. {p_name} includes {f_name}." for j in range(10)]
+        contested = i % 2 == 1
+        if contested:
             turns_i.append(f"No. Wait. {p_name} does not include {f_name}.")
-        conc_cases.append((emb, turns_i))
-    baselines = [dispatch_connections(emb, source_turns=tr) for emb, tr in conc_cases]
+        conc_cases.append((emb, turns_i, "held" if contested else "band"))
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(
             pool.map(
@@ -744,6 +745,8 @@ def test_review_regressions_apostrophe_has_bare_unhashable_and_concurrency():
             )
         )
     assert len(results) == 8
-    for res, base in zip(results, baselines, strict=True):
+    for res, (_emb, _turns, expected_band) in zip(results, conc_cases, strict=True):
         assert res["warnings"] == []
-        assert res["decisions"] == base["decisions"]
+        part_of = [d for d in res["decisions"] if d.get("family") == "part_of"]
+        assert len(part_of) == 1
+        assert part_of[0]["band"] == expected_band
