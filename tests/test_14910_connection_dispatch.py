@@ -2885,6 +2885,59 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             out = dispatch_connections(candidate_batch)
             assert _edges(out) == set(), (text, out["decisions"])
 
+    @pytest.mark.parametrize("text", [
+        "Basic runs locally, but SSO is optional.",
+        "Basic includes SSO, but SSO is excluded.",
+        "Basic includes SSO, but SSO is not included.",
+        "Basic includes SSO, but SSO is not supported.",
+    ])
+    def test_feature_only_exclusion_or_denial_clause_blocks_binding(
+        self, text: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), (text, out["decisions"])
+
+    def test_feature_only_non_denial_clause_preserves_binding(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{
+                "content": "Basic includes SSO, and SSO never stores passwords.",
+                "about_entities": ["Basic", "SSO"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == {("Basic", "SSO")}, out["decisions"]
+
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO. Enterprise is a product. It ships without SSO.",
+        "Basic includes SSO. The mobile app is sold separately. It ships without SSO.",
+    ])
+    def test_anaphoric_denial_does_not_attach_across_intervening_subject(
+        self, text: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+
     def test_band_reuse_blocked_by_ship_without_formulation(self) -> None:
         batch = {
             "entities": [

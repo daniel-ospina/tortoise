@@ -1663,6 +1663,15 @@ _COOCCUR_LEADING_NEGATORS: frozenset[str] = frozenset({
     "no", "not", "without", "never", "neither", "nor", "zero",
 })
 
+_PART_ONLY_DENY_HEADS: frozenset[str] = frozenset({
+    "available", "supported", "offered", "bundled", "provided", "shipped",
+    "included", "contained",
+})
+
+_PART_ONLY_ABSENCE_WORDS: frozenset[str] = frozenset({
+    "unavailable", "missing", "absent",
+})
+
 
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
@@ -1839,22 +1848,28 @@ def _item_blocks_cooccurrence_containment(
     if not part_tokens or not container_tokens:
         return False
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
-    container_seen = False
+    prev_sent_had_container = False
     for chunk, delimiter in _split_sentences(item_text):
         sent_tokens = _raw_token_seq(chunk)
-        if sent_tokens:
-            sent_tset = _token_set_with_possessives(sent_tokens)
-            sent_confirmed = (
-                _states_containment(
-                    {"points": [{"content": chunk + delimiter}]},
-                    {"items": [0]}, part_name, container_name)
-                is not None
-            )
+        if not sent_tokens:
+            continue
+        sent_tset = _token_set_with_possessives(sent_tokens)
+        sent_has_container = container_tokens <= sent_tset
+        sent_has_part = part_tokens <= sent_tset
+        sent_confirmed = (
+            _states_containment(
+                {"points": [{"content": chunk + delimiter}]},
+                {"items": [0]}, part_name, container_name)
+            is not None
+        )
+        if sent_has_part and sent_has_container:
+            if "?" in delimiter:
+                return True
+            if any(t in _COOCCUR_BLOCK_WORDS for t in sent_tokens):
+                return True
             # Leading negation can sit in a fronted adjunct clause split off by
             # `_split_clauses` (e.g. "Without SSO, Basic runs locally.").
-            if (not sent_confirmed
-                    and part_tokens <= sent_tset
-                    and container_tokens <= sent_tset):
+            if not sent_confirmed:
                 s_part_at = _anchors_at(sent_tokens, part_tokens)
                 s_cont_at = _anchors_at(sent_tokens, container_tokens)
                 if s_part_at and s_cont_at:
@@ -1862,8 +1877,7 @@ def _item_blocks_cooccurrence_containment(
                     if any(t in _COOCCUR_LEADING_NEGATORS
                            for t in sent_tokens[max(0, s_lo - 2):s_lo]):
                         return True
-        else:
-            sent_confirmed = False
+        clause_container_seen = False
         for clause in _split_clauses(chunk, part_tokens | container_tokens):
             tokens = _raw_token_seq(clause)
             if not tokens:
@@ -1871,20 +1885,51 @@ def _item_blocks_cooccurrence_containment(
             tset = _token_set_with_possessives(tokens)
             has_container = container_tokens <= tset
             if has_container:
-                container_seen = True
+                clause_container_seen = True
             has_part = part_tokens <= tset
             anaphor_positions = [
                 i for i, t in enumerate(tokens) if t in CONTAINMENT_ANAPHORA
             ]
             has_anaphor_container = (
-                (not has_container) and container_seen and bool(anaphor_positions)
+                (not has_container)
+                and (clause_container_seen or prev_sent_had_container)
+                and bool(anaphor_positions)
             )
-            if not (has_part and (has_container or has_anaphor_container)):
+            part_only_in_container_sent = (
+                has_part
+                and not has_container
+                and not has_anaphor_container
+                and sent_has_container
+            )
+            if not (has_part and (has_container or has_anaphor_container
+                                  or part_only_in_container_sent)):
                 continue
             if "?" in delimiter:
                 return True
             if any(t in _COOCCUR_BLOCK_WORDS for t in tokens):
                 return True
+            if part_only_in_container_sent:
+                clause_has_neg = any(
+                    t in _COOCCUR_BETWEEN_NEGATORS for t in tokens
+                )
+                has_strong_cue = any(
+                    t in strong_cues
+                    and (t != "part" or (i + 1 < len(tokens) and tokens[i + 1] == "of"))
+                    for i, t in enumerate(tokens)
+                )
+                part_at = _anchors_at(tokens, part_tokens)
+                if has_strong_cue and (clause_has_neg or not sent_confirmed):
+                    return True
+                if any(t in _PART_ONLY_ABSENCE_WORDS for t in tokens):
+                    return True
+                if clause_has_neg and any(t in _PART_ONLY_DENY_HEADS for t in tokens):
+                    return True
+                if part_at and any(
+                    t in _COOCCUR_LEADING_NEGATORS
+                    for t in tokens[max(0, min(part_at) - 2):min(part_at)]
+                ):
+                    return True
+                continue
             # Evaluate confirmation PER CLAUSE so an affirmative clause cannot
             # suppress a subsequent denial or anaphoric correction (#14910).
             # When the container is referenced anaphorically from an earlier
@@ -1938,6 +1983,7 @@ def _item_blocks_cooccurrence_containment(
                             and any(j < i for j in container_at)
                             and any(p > i for p in part_at)):
                         return True
+        prev_sent_had_container = sent_has_container
     return False
 
 
