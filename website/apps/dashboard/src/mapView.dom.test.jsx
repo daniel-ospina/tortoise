@@ -1973,9 +1973,13 @@ describe('MapView', () => {
 
     // Deferred stale response must not repopulate the cache after projection reset.
     let resolveStale
-    const staleLoad = vi.fn(
-      () => new Promise((resolve) => { resolveStale = resolve }),
-    )
+    const staleLoad = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve }))
+      .mockResolvedValueOnce({
+        items: [{ id: 'fresh-leaf', title: 'Fresh Branch Child', kind_label: 'Work item', status: 'live', child_count: 0, has_children: false }],
+        total_count: 1,
+        has_more: false,
+      })
     const { rerender } = render(
       <WorkCascadeView workData={workData} groupBy="goal" cacheRevision={1} onLoadChildren={staleLoad} />,
     )
@@ -1993,6 +1997,90 @@ describe('MapView', () => {
       })
     })
     expect(screen.queryByText('Stale Branch Child')).toBeNull()
+
+    // Reopening Root Goal must re-fetch rather than serve the stale cached branch.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Root Goal' }))
+    await waitFor(() => expect(staleLoad).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('Fresh Branch Child')).not.toBeNull()
+    expect(screen.queryByText('Stale Branch Child')).toBeNull()
+  })
+
+  test('filtering down to a single goal keeps filter-clear controls accessible on overview and detail view', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/focus-options')) {
+        return jsonResponse({
+          products: [{ id: 'prod-core', label: 'Checkout Core', source: 'entity' }],
+          segments: [],
+          owners: [],
+          lifecycles: [{ value: 'active', label: 'Active only' }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals?')) {
+        const filtered = s.includes('product=prod-core')
+        return jsonResponse({
+          goals: filtered
+            ? [{ id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal' }]
+            : [
+                { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal' },
+                { id: 'g-2', title: 'Growth 2027', kind_label: 'Goal' },
+              ],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-single-filter"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).toBeTruthy())
+
+    // Filtering down to 1 goal must stay on overview with Focus Bar & Clear filters visible.
+    fireEvent.change(screen.getByLabelText('Filter by product or area'), { target: { value: 'prod-core' } })
+    expect(navigated.at(-1)).toBe('#/map?product=prod-core')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(1\)$/i })).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Focal goal' })).toBeNull()
+
+    // Clicking Goals (1) while filtered stays on overview rather than trapping in detail view.
+    fireEvent.click(screen.getByRole('button', { name: /^Goals \(1\)$/i }))
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
+
+    // Explicitly zooming into the goal hides irrelevant dropdowns, keeping Clear filters & All goals.
+    fireEvent.click(await screen.findByRole('article', { name: 'Reliability 2027' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Zoom into Reliability 2027' }))
+    await screen.findByRole('region', { name: 'Focal goal' })
+    expect(screen.queryByLabelText('Filter by product or area')).toBeNull()
+    expect(screen.getByRole('button', { name: /All goals/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
+
+    // Clear filters removes the query param and restores all goals.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
+    expect(navigated.at(-1)).not.toContain('product=prod-core')
   })
 
   test('does not claim goals are unplaced when the goal list was truncated', async () => {

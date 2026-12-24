@@ -1092,7 +1092,7 @@ export function GoalCascadeMap({
             </>
           ) : (
             <>
-              {typeof onShowAllGoals === 'function' && totalGoalCount > 1 && (
+              {typeof onShowAllGoals === 'function' && (
                 <button
                   type="button"
                   className="sm-chip-btn sm-btn-xs"

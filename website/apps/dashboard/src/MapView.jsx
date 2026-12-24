@@ -897,8 +897,9 @@ export function MapView({
         }
       } else if (selectedGoalId) {
         await loadGoalDetail(selectedGoalId, { autoSelected: false })
-      } else if (gList.length > 1) {
-        // Multi-goal graphs land on the All-Goals overview rather than forcing a single goal first
+      } else if (gList.length > 1 || (hasFocusFilters && gList.length === 1)) {
+        // Multi-goal graphs (or focus-filtered results) land on the All-Goals overview
+        // so the Focus Bar stays visible instead of trapping the user in a detail view.
         setCascade(null)
         setDecisionGraph(null)
         setModelInstances(null)
@@ -2192,7 +2193,12 @@ export function MapView({
     !unavailableError &&
     !actionError
 
-  const isAllGoalsOverview = mode === 'goal' && !selectedGoalId && !cascade && goals.length > 1 && !unavailableError
+  const isAllGoalsOverview =
+    mode === 'goal' &&
+    !selectedGoalId &&
+    !cascade &&
+    (goals.length > 1 || (hasActiveFocusFilters && goals.length === 1)) &&
+    !unavailableError
   const shouldExpectInstances = Boolean(selectedModelKind) || modelViewPref === 'instances'
   const hasModelCanvas =
     mode === 'model' &&
@@ -2513,7 +2519,7 @@ export function MapView({
                   type="button"
                   className={`sm-seg-btn ${mode === 'goal' ? 'active' : ''}`}
                   onClick={() => {
-                    if (goals.length === 1 && goals[0]?.id) {
+                    if (goals.length === 1 && goals[0]?.id && !hasActiveFocusFilters) {
                       handleOpenGoal(goals[0].id)
                     } else {
                       handleShowAllGoals()
@@ -2633,6 +2639,15 @@ export function MapView({
           onChange={handleFocusFilterChange}
           onClear={handleClearFocusFilters}
         />
+      )}
+
+      {isDetailView && hasActiveFocusFilters && (mode === 'goal' || mode === 'decision') && !graphsPending && (
+        <div className="sm-banner" role="status" aria-label="Active map filters">
+          <span>Map filters are active in this view.</span>
+          <button type="button" className="sm-chip-btn" onClick={handleClearFocusFilters}>
+            Clear filters
+          </button>
+        </div>
       )}
 
       {actionError && (
@@ -3002,7 +3017,7 @@ export function MapView({
             setSelectedEntityId(null)
             syncRoute('goals', id)
           }}
-          onShowAllGoals={goals.length > 1 ? handleShowAllGoals : null}
+          onShowAllGoals={(goals.length > 1 || hasActiveFocusFilters) ? handleShowAllGoals : null}
           onOpenDecision={(did) => {
             setMode('decision')
             setSelectedDecisionId(did)
