@@ -1517,6 +1517,21 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # Whitespace-only displayText falls back to the raw wire text.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 10},
+                    "content": {
+                        "type": "text",
+                        "text": "EXPANDED_BODY",
+                        "_meta": {"displayText": "   "},
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1535,6 +1550,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         {"role": "user", "content": (
             "Why does <fork-context>mid</fork-context> work?"
         )},
+        {"role": "user", "content": "EXPANDED_BODY"},
     ]
 
 
@@ -1900,6 +1916,26 @@ def test_parse_cursor_grok_build_rewind_legacy_index_resets_and_marks(tmp_path):
     assert parse_cursor(tail_path) == [
         {"role": "user", "content": "t0"},
         {"role": "assistant", "content": "T0"},
+    ]
+
+
+def test_parse_cursor_grok_build_legacy_chat_history_jsonl(tmp_path):
+    """Old Grok sessions persist version-0 ChatRequestMessage records."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    history = tmp_path / "chat_history.jsonl"
+    records = [
+        {"role": "system", "content": "System prompt"},
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"},
+    ]
+    history.write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+
+    assert parse_cursor(history) == [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi"},
     ]
 
 

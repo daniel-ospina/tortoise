@@ -480,7 +480,9 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 display_text = (
                     c_meta.get("displayText") if isinstance(c_meta, dict) else None
                 )
-                if not (isinstance(display_text, str) and display_text):
+                if isinstance(display_text, str):
+                    display_text = display_text.strip() or None
+                else:
                     display_text = None
                 if isinstance(u_meta, dict) and u_meta.get("interjection") is True:
                     if not is_text:
@@ -588,6 +590,17 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 text = _text_from_parts(rec.get("content"))
                 if text:
                     turns.append({"role": "assistant", "content": text})
+                    turn_indices.append(None)
+            continue
+
+        # ── Grok Build CLI legacy chat_history.jsonl (ChatRequestMessage) ────
+        if "message" not in rec and "role" in rec and "content" in rec:
+            flush()
+            role = rec.get("role")
+            if role in _KEEP_ROLES:
+                text = _text_from_parts(rec.get("content"))
+                if text:
+                    turns.append({"role": role, "content": text})
                     turn_indices.append(None)
             continue
 
