@@ -2579,11 +2579,19 @@ class RecordWriter:
             _replay_t0 = time.perf_counter()
             _replay_outcome = "ok"
             try:
+                # #17162: on the bounded live path only, let a turn point
+                # batch split on statement_timeout instead of losing the whole
+                # carrier; backfill/replay keeps its unmodified plan.
+                replay_kwargs: dict[str, Any] = {}
+                if (statement_timeout_ms is not None
+                        and _seed_savepoint_supported(target)):
+                    replay_kwargs["adaptive_turn_batches"] = True
                 report = record_projection.replay(
                     records, target, org_id=org_id, graph_id=graph_id,
                     start_seq=first_seq, position=position, allocate=allocate,
                     carried_positions=carried_positions,
                     derived=derived or None,
+                    **replay_kwargs,
                 )
             except BaseException:
                 _replay_outcome = "error"
