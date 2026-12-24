@@ -180,8 +180,8 @@ def test_admissible_predicates_matches_uncached_relation_pair_verdict():
             kinds.add(a)
             kinds.add(b)
     sorted_kinds = sorted(kinds)
-    for k1 in sorted_kinds[:15]:
-        for k2 in sorted_kinds[:15]:
+    for k1 in sorted_kinds:
+        for k2 in sorted_kinds:
             expected: list[dict] = []
             for pred in declared:
                 verdict = relation_pair_verdict(
@@ -488,17 +488,26 @@ def test_budget_early_exit_parity():
     assert len(exact_prompts) == 3
     assert exact_conns[0].band == "choice"
 
-    over_conns, over_prompts = _run_part([over_turn])
-    assert over_prompts == []
-    assert over_conns[0].band == "held"
-    assert "budget" in over_conns[0].evidence
+    from unittest.mock import patch
 
-    # Multi-turn combined > 2048
-    t1 = "No. Wait. " + ("x" * 1050)
-    t2 = "Really? " + ("y" * 1050)
-    multi_conns, multi_prompts = _run_part([t1, t2])
-    assert multi_prompts == []
-    assert multi_conns[0].band == "held"
+    import tortoise.connection_dispatch as cd_mod
+
+    with patch.object(
+        cd_mod,
+        "_choice_passage",
+        side_effect=AssertionError("_choice_passage must be skipped on budget early exit"),
+    ):
+        over_conns, over_prompts = _run_part([over_turn])
+        assert over_prompts == []
+        assert over_conns[0].band == "held"
+        assert "budget" in over_conns[0].evidence
+
+        # Multi-turn combined > 2048
+        t1 = "No. Wait. " + ("x" * 1050)
+        t2 = "Really? " + ("y" * 1050)
+        multi_conns, multi_prompts = _run_part([t1, t2])
+        assert multi_prompts == []
+        assert multi_conns[0].band == "held"
 
     # Combining-mark / whitespace turn that matches after NFC fold
     comb_turn = "  Cafe\u0301 FeatureX is not included.  "
@@ -546,15 +555,20 @@ def test_budget_early_exit_parity():
     decl_over = ["StratA addresses GoalA.", "No. Wait. " + ("z" * 2100)]
     decl_stats_over = {"held": 0, "no_candidate": 0, "truncated": 0}
     decl_prompts_over: list[str] = []
-    res_over = _dispatch_declared(
-        decl_embed,
-        decl_entities,
-        declared,
-        decider=lambda items: (decl_prompts_over.append(items[0][1]) or ({items[0][0]: items[0][2][0]}, {})),
-        escalate=None,
-        stats=decl_stats_over,
-        source_turns=decl_over,
-    )
+    with patch.object(
+        cd_mod,
+        "_choice_passage",
+        side_effect=AssertionError("_choice_passage must be skipped on budget early exit"),
+    ):
+        res_over = _dispatch_declared(
+            decl_embed,
+            decl_entities,
+            declared,
+            decider=lambda items: (decl_prompts_over.append(items[0][1]) or ({items[0][0]: items[0][2][0]}, {})),
+            escalate=None,
+            stats=decl_stats_over,
+            source_turns=decl_over,
+        )
     assert decl_prompts_over == []
     assert res_over[0].band == "held"
     assert "budget" in res_over[0].evidence
@@ -696,33 +710,40 @@ def test_review_regressions_apostrophe_has_bare_unhashable_and_concurrency():
         == json.dumps(dup_a, ensure_ascii=False)
     )
 
-    # 6. 4-thread concurrent dispatch_connections (Fly _CAPTURE_EXECUTOR parity)
-    conc_embed = {
-        "entities": [
-            {"name": "Product0", "kind": "product-strategy:product", "type": "object"},
-            {"name": "Feature0", "kind": "product-strategy:feature", "type": "object"},
-        ],
-        "points": [
-            {
-                "content": "Product0 includes Feature0.",
-                "quote": "Product0 includes Feature0.",
-                "about_entities": ["Product0", "Feature0"],
-            }
-        ],
-        "events": [],
-        "relations": [],
-        "operators": [],
-    }
-    conc_turns = [f"Turn {i}: Product0 includes Feature0." for i in range(40)]
+    # 6. 4-thread concurrent dispatch_connections with distinct captures (Fly _CAPTURE_EXECUTOR parity)
+    conc_cases = []
+    for i in range(8):
+        p_name = f"Product{i}"
+        f_name = f"Feature{i}"
+        emb = {
+            "entities": [
+                {"name": p_name, "kind": "product-strategy:product", "type": "object"},
+                {"name": f_name, "kind": "product-strategy:feature", "type": "object"},
+            ],
+            "points": [
+                {
+                    "content": f"{p_name} includes {f_name}.",
+                    "quote": f"{p_name} includes {f_name}.",
+                    "about_entities": [p_name, f_name],
+                }
+            ],
+            "events": [],
+            "relations": [],
+            "operators": [],
+        }
+        turns_i = [f"Turn {j}: {p_name} includes {f_name}." for j in range(10)]
+        if i % 2 == 1:
+            turns_i.append(f"No. Wait. {p_name} does not include {f_name}.")
+        conc_cases.append((emb, turns_i))
+    baselines = [dispatch_connections(emb, source_turns=tr) for emb, tr in conc_cases]
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(
             pool.map(
-                lambda _i: dispatch_connections(conc_embed, source_turns=conc_turns),
-                range(8),
+                lambda case: dispatch_connections(case[0], source_turns=case[1]),
+                conc_cases,
             )
         )
     assert len(results) == 8
-    first_decisions = results[0]["decisions"]
-    for res in results:
+    for res, base in zip(results, baselines, strict=True):
         assert res["warnings"] == []
-        assert res["decisions"] == first_decisions
+        assert res["decisions"] == base["decisions"]
