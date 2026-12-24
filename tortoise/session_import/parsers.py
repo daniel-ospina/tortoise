@@ -308,24 +308,19 @@ def _strip_grok_system_tags(text: str) -> str:
 def _extract_grok_user_query(text: str) -> str:
     """Recover the typed query from Grok's model-facing user prompt envelope.
 
-    A wrapped ``<user_query>`` payload is authoritative and kept verbatim
-    (apart from leading fork/resume wrappers) so literal metadata tags the
-    user typed survive. Without a wrapper, only tag-block-only runtime
-    prefixes are treated as synthetic; other text is returned unchanged.
+    Mirrors upstream ``extract_user_query``: strip runtime system-tag blocks
+    first (including a nested ``<user_query>`` inside ``<rules>``), then
+    prefer the ``<user_query>`` payload.
     """
+    stripped = _strip_grok_system_tags(text)
     open_tag = "<user_query>"
-    start = text.find(open_tag)
+    start = stripped.find(open_tag)
     if start != -1:
         content_start = start + len(open_tag)
-        end = text.find("</user_query>", content_start)
+        end = stripped.find("</user_query>", content_start)
         if end != -1:
-            inner = _strip_grok_context_wrappers(
-                text[content_start:end].strip()
-            )
-            return inner.strip()
-    if not _strip_grok_system_tags(text):
-        return ""
-    return text.strip()
+            return stripped[content_start:end].strip()
+    return stripped
 
 
 def _grok_rewind_turns(

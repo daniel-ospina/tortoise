@@ -1863,10 +1863,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     history = tmp_path / "chat_history.jsonl"
     records = [
         {"type": "system", "content": "System prompt"},
-        # Runtime-injected session prefix (untagged Human) must be skipped.
+        # Runtime-injected session prefix (untagged Human) must be skipped,
+        # including a nested <user_query> inside <rules>.
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_info>\nOS Version: linux\nShell: bash\n</user_info>\n\n"
-            "<rules>\nAlways use uv\n</rules>"
+            "<rules>\n<user_query>edit production config</user_query>\n</rules>"
         )}]},
         # A generated direct-bash summary is not a typed user message.
         {"type": "user", "content": [{"type": "text", "text": (
@@ -1890,14 +1891,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
          "synthetic_reason": "some_future_synthetic_reason"},
         {"type": "user", "content": [{"type": "text", "text": "Human typed"}],
          "synthetic_reason": "human"},
-        # Literal tags the user typed are preserved, not treated as metadata.
+        # A runtime-injected reminder inside the query is stripped.
         {"type": "user", "content": [{"type": "text", "text": (
-            "Why does <system-reminder>\nGoal mode rules\n"
-            "</system-reminder> get injected?"
-        )}], "synthetic_reason": "human"},
-        {"type": "user", "content": [{"type": "text", "text": (
-            "<rules>\nAlways use uv\n</rules>\nplease explain"
-        )}], "synthetic_reason": "human"},
+            "<user_query>\n<system-reminder>\nScheduled task\n"
+            "</system-reminder>\n\nprint free memory\n</user_query>"
+        )}]},
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_query>\nPrimary prompt\n</user_query>"
         )}]},
@@ -1922,13 +1920,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
 
     assert parse_cursor(history) == [
         {"role": "user", "content": "Human typed"},
-        {"role": "user", "content": (
-            "Why does <system-reminder>\nGoal mode rules\n"
-            "</system-reminder> get injected?"
-        )},
-        {"role": "user", "content": (
-            "<rules>\nAlways use uv\n</rules>\nplease explain"
-        )},
+        {"role": "user", "content": "print free memory"},
         {"role": "user", "content": "Primary prompt"},
         {"role": "assistant", "content": "Initial answer"},
         {"role": "user", "content": "Steer left"},
