@@ -134,9 +134,13 @@ def test_effective_precision_denies_a_bound_that_names_no_instant():
     # epoch 0 is an INSTANT, not an absent start
     assert effective_precision(0, None) == "day"
     assert effective_precision(False, None) == "day"
-    # a numeric bound is an instant even when ``_created_sort_key`` cannot
-    # float() it — the read path must not acquire a raise it never had
-    assert effective_precision(10 ** 400, None) == "day"
+    # a non-finite or out-of-span numeric bound names no instant either
+    # (#10478), and a huge int must not raise OverflowError on a read path
+    # (#9201 review P3).
+    assert effective_precision(10 ** 400, None) is None
+    assert effective_precision(float("nan"), None) is None
+    assert effective_precision(float("inf"), None) is None
+    assert effective_precision(1719792000000, None) is None
     # #9244 REVERSES the pre-#9244 assertion here (``("TBD", "year") ==
     # "year"``, "a caller-DECLARED token is an assertion, not a derivation:
     # it wins"): a declaration ANNOTATES a bound, it cannot summon one.
@@ -175,11 +179,14 @@ def test_declared_precision_does_not_resurrect_a_bound_that_names_no_instant():
     assert effective_precision(None, "unknown") == "unknown"
     assert effective_precision(None, None) is None
     assert effective_precision(None, "year") == "year"
-    # a NUMERIC bound always names an instant: the declaration wins, and the
-    # no-declaration default stays ``day`` without an ``OverflowError``.
+    # an in-span NUMERIC bound names an instant: the declaration wins and the
+    # no-declaration default stays ``day``; out-of-span/huge numerics name no
+    # instant, so no declaration can resurrect them (#10478) and none raises.
     assert effective_precision(0, "year") == "year"
     assert effective_precision(0, None) == "day"
-    assert effective_precision(10 ** 400, "year") == "year"
+    assert effective_precision(1735689600, None) == "day"
+    assert effective_precision(10 ** 400, "year") is None
+    assert effective_precision(float("nan"), "year") is None
     # the ONE read projection reports the same ``None``, key still emitted.
     assert window_read_fields("TBD", None, "year", None) == {
         "valid_from_precision": None,
@@ -1055,35 +1062,30 @@ def test_a_padded_start_is_gated_on_the_raw_bound_not_the_display_copy(lane):
 
 
 def test_bounds_an_instant_agrees_with_the_read_gate_on_every_bound_it_sees():
-    """#9730 P3: ``_bounds_an_instant`` resolves orderability exactly as
-    ``validity.effective_precision`` does — including that helper's NUMERIC
-    short-circuit, not just its ``_created_sort_key`` gate.
+    """#9730 P3 → #10478: ``_bounds_an_instant`` resolves orderability exactly as
+    ``validity.effective_precision`` and ``search_engine._created_sort_key`` do,
+    including the authored epoch-seconds span for numerics.
 
-    Scope, precisely: this pins the PREDICATE parity (the two helpers agree on
-    every value either is handed). The renderer consults it for every bound
-    since #9741 (the old ``(raw_vf or "")`` truthiness drop is gone), pinned by
-    ``test_an_epoch_zero_start_renders_its_day``.
-
-    ``effective_precision`` short-circuits ``int``/``float`` BEFORE ordering,
-    deliberately: an integer too large for ``float()`` raises ``OverflowError``
-    out of ``_created_sort_key``, and a read path must not acquire a failure
-    mode it never had (#9201 review P3). Without the same branch here, a
-    numeric bound makes the two surfaces disagree — ``effective_precision(0,
-    None) == "day"`` while ``_bounds_an_instant(0)`` was ``False`` (the falsey
-    shortcut) and a huge int RAISED.
-
-    (1) FAILS pre-fix: ``_bounds_an_instant(0)`` was False and
-        ``_bounds_an_instant(10**400)`` raised OverflowError.
-    (2) REACHABLE: both args are bounds ``_created_sort_key`` documents as
-        supported (a mixed ISO/epoch graph), and the assertion is on the real
-        helpers.
+    Scope, precisely: this pins the PREDICATE parity (all three helpers agree on
+    every value either is handed). In-span numerics are instants; non-finite
+    (`nan`/`inf`/`-inf`) and out-of-span numbers (`1719792000000`, `10**20`,
+    `10**400`) name no instant and bucket unparseable — without a `float()`
+    conversion, so `10**400` cannot raise `OverflowError` (#9201 review P3,
+    #10478).
     """
     from tortoise.retrieval import _bounds_an_instant
+    from tortoise.search_engine import _created_sort_key
     from tortoise.validity import effective_precision
 
-    for numeric in (0, 0.0, False, 1735689600, 10 ** 400):
+    for numeric in (0, 0.0, False, 1735689600):
         assert _bounds_an_instant(numeric) is True, numeric
         assert effective_precision(numeric, None) == "day", numeric
+        assert _created_sort_key(numeric)[0] == 0, numeric
+    for numeric in (float("nan"), float("inf"), float("-inf"),
+                    1719792000000, 10 ** 20, 10 ** 400):
+        assert _bounds_an_instant(numeric) is False, numeric
+        assert effective_precision(numeric, None) is None, numeric
+        assert _created_sort_key(numeric)[0] == 1, numeric
     # the string half is unchanged — parity for absent and unorderable text.
     for text in ("", None, "TBD", "not-a-date", "2026"):
         assert _bounds_an_instant(text) is False, text
@@ -1233,14 +1235,10 @@ def test_a_millis_bound_is_skipped_rather_than_restating_the_unit():
     the ``[valid]`` (no start clause) one — the pre-fix marker printed
     ``[valid since 2024-07-01]`` for the same stored value.
 
-    ⚠️ This test also PINS the residual, as a measurement rather than prose
-    (#9741 review P2-2): the marker states no start while
-    ``validity.effective_precision`` still reports ``"day"`` beside it, because
-    the numeric short-circuit in BOTH predicates exists for ``OverflowError``
-    safety and not as a parse verdict. Naming the divergence here is what stops
-    the parity sentence in ``retrieval._bounds_an_instant`` from reading as a
-    guarantee — repairing the precision side is a ``validity`` question about
-    what a NUMBER bound means, and this lane deliberately does not decide it.
+    #10478 closed the residual this test used to pin: the ordering measure now
+    looks only at the authored epoch-seconds span, so the millis number is an
+    unparseable bucket (not year-56468 ordering) and `validity`'s precision
+    agrees with the marker (`None`, not `"day"`).
     """
     from tortoise.retrieval import BOUND_RENDER_OUTCOMES, _validity_marker
     from tortoise.search_engine import _created_sort_key
@@ -1248,22 +1246,43 @@ def test_a_millis_bound_is_skipped_rather_than_restating_the_unit():
 
     millis = 1719792000000          # 2024-07-01 as MILLIS
     seconds = 1719792000            # 2024-07-01 as SECONDS
-    # the ordering measure really does read it as seconds: not the same day.
-    assert _created_sort_key(millis)[1] != _created_sort_key(seconds)[1]
+    # the ordering measure accepts only authored in-span seconds: millis buckets
+    # unparseable rather than ordering at year 56468.
+    assert _created_sort_key(seconds)[0] == 0
+    assert _created_sort_key(millis)[0] == 1
     assert _validity_marker({"id": "p", "valid_from": seconds,
                              "end_state": "open"}) == "[valid since 2024-07-01]"
     before = BOUND_RENDER_OUTCOMES["unreadable_bound"]
     assert _validity_marker({"id": "p", "valid_from": millis,
                              "end_state": "open"}) == "[valid]"
     assert BOUND_RENDER_OUTCOMES["unreadable_bound"] == before + 1
-    # ⚠️ the KNOWN residual, measured: no start clause in the marker, "day" from
-    # the precision beside it. Pinned so a change to EITHER surface reds here
-    # instead of silently re-splitting two answers about one stored value.
-    assert effective_precision(millis, None) == "day"
+    # #10478: all three surfaces agree — marker skips, precision None, ordering
+    # unparseable.
+    assert effective_precision(millis, None) is None
     assert effective_precision(seconds, None) == "day"
     # an int too large for a calendar is the same class, not a crash
     assert _validity_marker({"id": "p", "valid_from": 10 ** 20,
                              "end_state": "open"}) == "[valid]"
+    assert effective_precision(10 ** 20, None) is None
+
+
+def test_a_nonfinite_or_out_of_span_numeric_end_is_refused_with_numeric_copy():
+    """#10478 write-door consequence: a numeric `validTo` naming no instant is
+    refused with numeric-specific fault text (not the generic ISO/dmy message),
+    while in-span numeric ends stay accepted."""
+    from tortoise.validity import read_caller_end
+
+    for numeric in (float("nan"), float("inf"), float("-inf"),
+                    1719792000000, 10 ** 20, 10 ** 400):
+        with pytest.raises(ValueError) as excinfo:
+            read_caller_end(numeric)
+        msg = str(excinfo.value)
+        assert "non-finite or out-of-span" in msg, (numeric, msg)
+        assert "authored epoch-seconds span" in msg, (numeric, msg)
+        assert "no date could be recovered from it" not in msg, (numeric, msg)
+    for accepted in (0, False, 1735689600, 1735689600.0):
+        stored, token = read_caller_end(accepted)
+        assert stored == accepted and token is None
 
 
 def test_a_basic_format_bound_states_its_own_day_not_a_sliced_fragment():
@@ -1452,11 +1471,11 @@ def test_an_unreadable_end_never_reads_as_an_open_window():
     settles its answer: an end column carrying a value is an ASSERTED end, so
     its un-datable spelling is ``END_UNKNOWN``, never ``END_OPEN``.
 
-    ``validity.end_state`` cannot cover this residual — it short-circuits EVERY
-    numeric to ``known`` (``_names_an_instant``), so a ``nan`` or an out-of-span
-    numeric end arrives already labelled known. The marker's answer for it is
-    the vocabulary's own END_UNKNOWN form, the same text a ``"TBD"`` end renders,
-    so no new spelling and no instant is asserted.
+    ``validity.end_state`` now itself returns ``END_UNKNOWN`` for a non-finite or
+    out-of-span numeric end (#10478); this renderer arm still handles the shapes
+    the marker sees directly / hand-built rows that arrive labelled ``known``,
+    and always states the vocabulary's own END_UNKNOWN form — the same text a
+    ``"TBD"`` end renders — so no new spelling and no instant is asserted.
 
     Fails pre-fix: the junk-end shapes rendered ``[valid since 2024-06-01]`` —
     an open window the stored end contradicts.
@@ -1514,10 +1533,10 @@ def test_an_unreadable_expiry_never_reads_as_an_open_window():
     ``_end_state_is_unknown`` either: on the wire ``end_state`` is resolved
     from ``valid_to`` ONLY, so ``end_state: "known"`` says nothing about the
     expiry. ``time_aware.is_stale_entry`` is corroboration ONLY, and only for
-    the spellings ``validity.end_state`` calls ``END_UNKNOWN`` — on an
-    un-pinnable NUMBER it answers "still current" instead (root #10478), which
-    ``test_the_ranking_surface_agrees_only_where_the_state_is_END_UNKNOWN``
-    measures so this sentence cannot rot back into an over-claim.
+    the spellings ``validity.end_state`` calls ``END_UNKNOWN`` — since #10478
+    non-finite and out-of-span numbers are in that set too, and
+    ``test_the_ranking_surface_agrees_with_end_state_on_unstatable_spellings``
+    pins the agreement.
 
     Fails pre-fix: every junk-expiry shape rendered ``[valid since
     2024-06-01]``.
@@ -1555,60 +1574,36 @@ def test_an_unreadable_expiry_never_reads_as_an_open_window():
         "[valid 2024-06-01 → 2024-09-01; expired 2026-01-02]"
 
 
-def test_the_ranking_surface_agrees_only_where_the_state_is_END_UNKNOWN():
-    """#9741 review P3 — the expiry arm's corroboration, MEASURED, not assumed.
+def test_the_ranking_surface_agrees_with_end_state_on_unstatable_spellings():
+    """#9741 review P3 -> #10478: the ranking surface agrees with END_UNKNOWN.
 
-    The arm's rationale cites ``time_aware.is_stale_entry`` beside the #9202
-    ruling. That citation is honest only for the spellings
-    ``validity.end_state`` calls ``END_UNKNOWN``: there the ranking resolver
-    answers ENDED as well, and this test pins the agreement so the sentence
-    cannot drift back into the blanket "the two surfaces always agree" it used
-    to state (a reviewer read that version against a stale ``time_aware`` and
-    reported it as wrong — the claim, not the behaviour, was the defect).
-
-    The numeric half is the exception and is pinned AS A MEASUREMENT (root
-    **#10478**, open): ``validity._names_an_instant`` short-circuits EVERY
-    number to "names an instant" (``validity.py:203-207``), so a ``nan``/
-    ``inf``/out-of-span epoch reports ``END_KNOWN``, ``time_aware._as_date``
-    yields nothing, and the numeric keys ``(0, nan)`` / ``(0, 1.7e12)`` do not
-    order against the question date — the resolver then returns "not stale",
-    the fail-open #10478 records. The home for that question is ``validity``;
-    this renderer must NOT be "aligned" to it, and this block is what tells
-    the next lane the divergence is KNOWN rather than undetected. If #10478
-    lands and the numerics start reading ENDED, this block fails on purpose:
-    the prose citing the divergence has to be re-read at that point.
-
-    Non-vacuous both ways: it fails on the pre-#10462 ``time_aware`` (whose
-    ``continue`` made every shape here "not stale"), and it fails if the
-    measured divergence silently disappears.
+    The expiry arm's rationale cites ``time_aware.is_stale_entry`` beside the
+    #9202 ruling. The citation is honest for the spellings ``validity.end_state``
+    calls ``END_UNKNOWN``: since #10478 that includes non-finite and out-of-span
+    numbers, which now report ``END_UNKNOWN``, render the vocabulary's own
+    ``end unknown`` form, bucket unparseable in ``_created_sort_key``, and read
+    ENDED in ``is_stale_entry`` — while in-span numerics keep ``END_KNOWN``.
     """
     from tortoise.retrieval import _validity_marker
+    from tortoise.search_engine import _created_sort_key
     from tortoise.time_aware import is_stale_entry
     from tortoise.validity import END_KNOWN, END_UNKNOWN, end_state
 
-    qd = "2024-07-01"
+    qd = "2026-07-01"
+    # in-span numeric positive: END_KNOWN stays a real state (dated instant)
+    assert end_state(1735689600, None) == END_KNOWN
+    assert end_state(0, None) == END_KNOWN
+    assert is_stale_entry({"valid_to": 1735689600}, question_date=qd) is True
     unstatable = ({"nested": 1}, ["x"], float("nan"), float("inf"),
-                  1719792000000, 10 ** 20)
-    states = [end_state(v, None) for v in unstatable]
-    # ... the comparison below is only meaningful if BOTH sides occur here.
-    assert END_UNKNOWN in states and END_KNOWN in states, states
-
-    for raw, state in zip(unstatable, states, strict=True):
+                  float("-inf"), 1719792000000, 10 ** 20, 10 ** 400)
+    for raw in unstatable:
+        assert end_state(raw, None) == END_UNKNOWN, raw
+        assert _created_sort_key(raw)[0] == 1, raw
         entry = {"id": "p", "valid_from": "2024-06-01",
                  "expired_at": raw, "end_state": "known"}
-        ended = is_stale_entry({"expired_at": raw}, question_date=qd)
-        if state == END_UNKNOWN:
-            # AGREEMENT: the ranking resolver reads it ENDED too, which is the
-            # only sense in which it corroborates this arm.
-            assert ended is True, (raw, state, ended)
-            # ... and the marker states the vocabulary's own END_UNKNOWN form
-            # rather than the "still true" reading the arm exists to prevent.
-            assert _validity_marker(entry) == \
-                "[valid since 2024-06-01; end unknown]", raw
-        else:
-            # THE RECORDED DIVERGENCE (root #10478): pinned, never "fixed"
-            # here by widening or narrowing the marker's arm.
-            assert state == END_KNOWN and ended is False, (raw, state, ended)
+        assert is_stale_entry({"expired_at": raw}, question_date=qd) is True, raw
+        assert _validity_marker(entry) == \
+            "[valid since 2024-06-01; end unknown]", raw
 
     # The residual the arm deliberately does NOT reach (recorded on #9741,
     # pre-existing on ``main``): ``_display_bound`` returns a stored STRING

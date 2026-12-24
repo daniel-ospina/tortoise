@@ -1203,6 +1203,21 @@ def test_an_unorderable_valid_from_warns_at_the_write_boundary(sdk, caplog):
         "validFrom=0 names the epoch instant — it is a real start, not a warning"
     )
 
+    # #10478: an out-of-span numeric validFrom names no instant, so it keeps the
+    # #6140 warn-only reading — stored, not refused, one warning. (Both values
+    # fit FalkorDB's 64-bit numeric range; 10**20 is covered in unit tests.)
+    for bad_numeric in (1719792000000, 4102444801):
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger="tortoise.sdk"):
+            pt = _make_point(sdk, content=f"out-of-span numeric start {bad_numeric}",
+                             validFrom=bad_numeric)
+        assert _props(sdk, pt["id"])["validFrom"] == bad_numeric
+        hits = [r for r in caplog.records if "no instant" in r.getMessage()]
+        assert len(hits) == 1, (
+            "an out-of-span numeric validFrom must warn exactly once, not refuse: "
+            f"got {len(hits)}"
+        )
+
     # ONE warning per write ATTEMPT, even when the attempt re-enters the
     # boundary: a dedup hit creates, then routes through `update_point` with
     # the same props, so the same value reaches the write boundary twice while

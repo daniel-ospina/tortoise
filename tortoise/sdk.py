@@ -16012,10 +16012,11 @@ def _supersede_window_end(*, old_id, new_id, old_vfs, valid_from,
     END.)
 
     Returns the value AS PERSISTED.  The ``stored_vf`` branches stay RAW (no
-    ``str()``): a numeric stored value must keep keying as ``(0, float)``
+    ``str()``): an in-span numeric stored value must keep keying as ``(0, float)``
     (``_created_sort_key`` documents numeric epochs as supported and seeded
-    corpora carry them) — passing it through ``str()`` makes it unparseable
-    ``(1, text)`` and REINTRODUCES the unbounded predecessor window the
+    corpora carry them; out-of-span/non-finite numbers are unparseable since
+    #10478) — passing it through ``str()`` makes it unparseable ``(1, text)``
+    and REINTRODUCES the unbounded predecessor window the
     ``valid_from``-agreement guard exists to prevent.
 
     Refuses when ANY of the predecessor's own starts is present, ORDERABLE and
