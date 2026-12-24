@@ -1786,10 +1786,16 @@ _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
     "scratch", "disregard", "nevermind",
 })
 
-_BARE_FALSITY_WORDS: frozenset[str] = frozenset({
+_BARE_FALSITY_ADJS: frozenset[str] = frozenset({
     "false", "untrue", "wrong", "incorrect", "inaccurate",
-    "lie", "mistake", "error", "outdated", "stale",
+    "outdated", "stale",
 })
+
+_BARE_FALSITY_NOUNS: frozenset[str] = frozenset({
+    "lie", "mistake", "error",
+})
+
+_BARE_FALSITY_WORDS: frozenset[str] = _BARE_FALSITY_ADJS | _BARE_FALSITY_NOUNS
 
 #: Closed positive delivery/composition verbs allowed for cross-kind
 #: fast-path binding when a shared item names both the full container and
@@ -1875,6 +1881,13 @@ def _is_bare_retraction_or_anaphor(
     anaphor_refs = CONTAINMENT_ANAPHORA | frozenset({
         "that", "this", "it's", "that's", "they're", "they",
     })
+    bare_q_preds = (bare_pred - _BARE_FALSITY_NOUNS) | bare_anaphor_preds
+    q_pre_pred_mods = frozenset({
+        "not", "no", "never", "still", "also", "already", "really",
+        "actually", "even", "only", "always", "usually", "normally",
+        "typically", "generally", "often", "sometimes", "ever",
+        "currently", "now", "just", "be", "been", "being",
+    }) | _COOCCUR_HEDGE_WORDS
     if is_question and (
         (
             len(body) <= 4
@@ -1894,18 +1907,15 @@ def _is_bare_retraction_or_anaphor(
                 body[1] in {"it", "they"}
                 or (
                     body[1] in {"that", "this"}
-                    and body[2] in (bare_pred | bare_anaphor_preds | bare_subj_next)
+                    and (body[2] in bare_q_preds or body[2] in q_pre_pred_mods)
                 )
             )
             and (
-                body[2] in (bare_pred | bare_anaphor_preds)
+                body[2] in bare_q_preds
                 or (
                     len(body) >= 4
-                    and body[2] in {
-                        "not", "no", "never", "still", "also", "already",
-                        "really", "actually", "even", "only", "be", "been", "being",
-                    }
-                    and body[3] in (bare_pred | bare_anaphor_preds)
+                    and body[2] in q_pre_pred_mods
+                    and body[3] in bare_q_preds
                 )
             )
         )
@@ -1981,12 +1991,33 @@ def _is_bare_retraction_or_anaphor(
             and len(body) <= 6
         ):
             return True
+        cond_pronouns = CONTAINMENT_ANAPHORA | frozenset({
+            "it's", "that's", "they're", "they", "you", "we",
+            "not", "never", "still", "already",
+        })
+        cond_generic_subjs = frozenset({
+            "users", "user", "customers", "customer", "teams", "team",
+            "admins", "admin", "accounts", "account", "orgs", "org",
+            "clients", "client", "members", "member", "plans", "plan",
+            "tiers", "tier",
+        })
         if (
             body[0] in {"if", "unless", "provided", "assuming"}
-            and 2 <= len(body) <= 6
+            and len(body) >= 2
             and (
-                body[1] in (anaphor_refs | {"you", "we", "they", "not", "never", "still", "already"})
-                or body[1].endswith("ed")
+                (
+                    len(body) <= 6
+                    and (
+                        body[1] in cond_pronouns
+                        or body[1].endswith("ed")
+                        or (
+                            body[1] in {"this", "that"}
+                            and len(body) > 2
+                            and body[2] in bare_subj_next
+                        )
+                    )
+                )
+                or (len(body) <= 4 and body[1] in cond_generic_subjs)
             )
         ):
             return True
@@ -2403,7 +2434,6 @@ def _item_blocks_cooccurrence_containment(
                                 or (
                                     len(tail) >= 2
                                     and tail[1] not in _NOT_DENIAL_TAILS
-                                    and not tail[1].endswith("ly")
                                 )
                             )
                         ):
@@ -2497,13 +2527,44 @@ def _clause_affirmative_containment(
         | frozenset({"included", "built-in", "builtin", "native",
                      "default", "core", "standard"})
     )
+    _block_or_falsity = _CONTAINMENT_BLOCK_BEFORE | _BARE_FALSITY_WORDS
+    _subj_lead_allowed = (
+        _LEADING_SUBJECT_ALLOWED | _POSSESSIVE_MODIFIERS
+        | _POSSESSIVE_PART_HEADS | REUSE_CUES
+        | frozenset({"both", "all", "each", "our", "their", "these", "those",
+                     "products", "tiers", "plans"})
+    )
+
+    def _no_unanchored_complementizer(limit: int) -> bool:
+        return not any(
+            ctoks[k] == "that"
+            and not any(s < k for s, _ in c_spans)
+            and not any(s < k for s, _ in p_spans)
+            for k in range(1, limit)
+        )
+
     for ps, pe in p_spans:
         for cs, ce in c_spans:
             if ce <= ps and _part_tail_ok(ctoks, pe, part_tokens, clause):
+                lead_ok = (
+                    all(t in _subj_lead_allowed for t in ctoks[:cs])
+                    or (
+                        any(t == "and" for t in ctoks[:cs])
+                        and not any(
+                            t in (_block_or_falsity | _PREP_BEFORE_CONTAINER)
+                            or t == "that"
+                            or _looks_like_verb(t, ctoks, k, container_tokens)
+                            for k, t in enumerate(ctoks[:cs])
+                        )
+                    )
+                )
+                if not lead_ok:
+                    continue
                 for v in range(ce, ps):
                     if ctoks[v] in _REUSE_COMPOSITION_VERBS:
                         if (
-                            not any(t in _CONTAINMENT_BLOCK_BEFORE for t in ctoks[:v])
+                            not any(t in _block_or_falsity for t in ctoks[:v])
+                            and _no_unanchored_complementizer(v)
                             and not _contrast_before(ctoks, v)
                             and not _trailing_conditional(ctoks, pe)
                             and v > 0
@@ -2526,7 +2587,8 @@ def _clause_affirmative_containment(
                         ctoks[v] in {"come", "comes", "came"}
                         and v + 1 < ps
                         and ctoks[v + 1] == "with"
-                        and not any(t in _CONTAINMENT_BLOCK_BEFORE for t in ctoks[:v])
+                        and not any(t in _block_or_falsity for t in ctoks[:v])
+                        and _no_unanchored_complementizer(v)
                         and not _contrast_before(ctoks, v)
                         and not _trailing_conditional(ctoks, pe)
                         and _subject_span_ok(ctoks, v, ce - 1, container_tokens)
@@ -2542,7 +2604,8 @@ def _clause_affirmative_containment(
                     )
                     for t in ctoks[:ps]
                 )
-                and not any(t in _CONTAINMENT_BLOCK_BEFORE for t in ctoks[:cs])
+                and not any(t in _block_or_falsity for t in ctoks[:cs])
+                and _no_unanchored_complementizer(cs)
                 and not _trailing_conditional(ctoks, ce)
             ):
                 for v in range(pe, cs):
@@ -4548,6 +4611,8 @@ _PART_OBJECT_TAIL_ALLOWED: frozenset[str] = (
         "today", "now", "already", "currently", "still", "also",
         "too", "here", "there", "exclusively", "solely", "jointly",
         "together", "separately", "only", "just", "well", "etc",
+        "free", "native", "builtin", "built-in", "available", "ready",
+        "live", "online", "offline", "active",
     })
 )
 
@@ -4580,12 +4645,31 @@ def _part_tail_ok(
     clause: str = "",
 ) -> bool:
     """Reject bare noun-modifier tails like ``SSO documentation`` or ``SSO alternatives``."""
+    if p_end >= len(tokens):
+        return True
     k = p_end
     while k < len(tokens) and tokens[k] in _PART_SURFACE_HEADS:
         k += 1
     if k >= len(tokens):
         return True
     nxt = tokens[k]
+    if clause and k > 0:
+        norm_clause = _normalize_width_and_fold(clause)
+        if re.search(
+            rf"{re.escape(tokens[k - 1])}\s*[,;]\s*{re.escape(nxt)}",
+            norm_clause,
+        ) and nxt not in (
+            _COOCCUR_CONTEST_WORDS
+            | _COOCCUR_WEAK_CONTEST_WORDS
+            | _BARE_FALSITY_WORDS
+            | frozenset({
+                "competitor", "competitors", "alternative", "alternatives",
+                "replacement", "replacements", "rival", "rivals",
+            })
+        ):
+            return True
+    if nxt in _NON_PART_MODIFIER_HEADS:
+        return False
     if (
         nxt in _PART_OBJECT_TAIL_ALLOWED
         or nxt in part_tokens
@@ -4593,12 +4677,14 @@ def _part_tail_ok(
         or (len(nxt) >= 4 and nxt.endswith(("ed", "ing")))
     ):
         return True
-    if (
+    return (
         k > p_end
         and len(tokens) - k >= 2
+        and (nxt in {"we", "they", "you"} or nxt.endswith("s"))
+        and not tokens[k + 1].endswith("s")
+        and not any(t in _NON_PART_MODIFIER_HEADS for t in tokens[k:k + 3])
         and nxt not in (
-            _NON_PART_MODIFIER_HEADS
-            | _COOCCUR_CONTEST_WORDS
+            _COOCCUR_CONTEST_WORDS
             | _COOCCUR_WEAK_CONTEST_WORDS
             | _BARE_FALSITY_WORDS
         )
@@ -4606,21 +4692,7 @@ def _part_tail_ok(
             _PREP_BEFORE_CONTAINER
             | {"the", "a", "an", "and", "or", "of", "for", "in", "on", "to", "with", "by", "from", "at"}
         )
-    ):
-        return True
-    if clause and k == p_end and p_end > 0:
-        norm_clause = _normalize_width_and_fold(clause)
-        if re.search(
-            rf"{re.escape(tokens[p_end - 1])}\s*[,;]\s*{re.escape(nxt)}",
-            norm_clause,
-        ) and nxt not in (
-            _NON_PART_MODIFIER_HEADS
-            | _COOCCUR_CONTEST_WORDS
-            | _COOCCUR_WEAK_CONTEST_WORDS
-            | _BARE_FALSITY_WORDS
-        ):
-            return True
-    return False
+    )
 
 
 #: Determiners/prepositions before a plural noun (`for teams`, `in all
