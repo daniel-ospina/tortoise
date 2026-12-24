@@ -242,9 +242,10 @@ _MILESTONE_WORDS = (
 class _GuardedExtraction:
     """Keep each proposal's scope through EventAPI emission and partial folds."""
 
-    def __init__(self, api: EventAPI, applied: dict[str, None]):
+    def __init__(self, api: EventAPI, applied: dict[str, None], *, hook_active: bool = True):
         self._api = api
         self._applied = applied
+        self._hook_active = hook_active
         self._pending: dict[str, tuple[str, str | None]] = {}
 
     def __getattr__(self, name):
@@ -259,37 +260,59 @@ class _GuardedExtraction:
             if isinstance(quote, str) and quote.strip() and quote not in parts:
                 parts.append(quote)
         text = "\n".join(parts)
-        scope = ep.check_ep_write(text)
+        scope = ep.check_ep_write(text) if self._hook_active else None
         # EventAPI applies fields to its PointAdded record before emitting it.
         # Reserve the id here so a failure after append/upsert cannot orphan it.
+        scratch = not getattr(self._api.log, "durable", True)
+        explicit_id = "id" in fields
         pid = fields.setdefault("id", ulid())
+        before = self.point_state(pid) if scratch and explicit_id else None
         self._pending[pid] = (text, scope)
         try:
             return self._api.add_point(content, provenance, **fields)
         except Exception:
             # The fold observer only runs after *all* edges have been wired.
             # A scratch append alone isn't a commit. Check the node itself.
-            if self.survives(pid):
-                self._applied[pid] = None
+            if scratch:
+                after = self.point_state(pid)
+                if (after and after[0][0] == content
+                        and (not explicit_id or (before is not None and after != before))):
+                    self._applied[pid] = None
             raise
 
-    def survives(self, pid: str) -> bool:
+    def point_state(self, pid: str) -> list | None:
         proj = self._api.projection
         if proj is None:
-            return False
+            return None
         try:
-            return bool(proj.g.query(
-                "MATCH (p:Point {id:$id}) RETURN p.id LIMIT 1", params={"id": pid},
-            ).result_set)
+            return proj.g.query(
+                "MATCH (p:Point {id:$id}) RETURN p.content, p.createdAt LIMIT 1", params={"id": pid},
+            ).result_set
         except Exception:
-            logger.exception("Cannot confirm point after extraction failure")
-            return False
+            logger.exception("Cannot read point state for extraction recovery")
+            return None
+
+    def survives(self, pid: str) -> bool:
+        return bool(self.point_state(pid))
+
+    def committed_ids(self, events, journal_start: int, source_id: str):
+        for index, event in enumerate(events):
+            if event.get("type") == "PointAdded":
+                point = event.get("point", {})
+                pid = point.get("id")
+                provenance = point.get("provenance", {})
+                if isinstance(pid, str) and pid and (
+                    (index >= journal_start and pid in self._pending)
+                    or (provenance.get("run_id") == self._api.current_run
+                        and provenance.get("source_id") == source_id)
+                ):
+                    yield pid
 
     def report(self, pid: str) -> bool:
         from . import ep_visibility as ep
 
         proposal = self._pending.pop(pid, None)
-        if proposal is None:
+        if proposal is None or not self._hook_active:
             return False
         text, scope = proposal
         ep.notify_ep_write("item_written", item_id=pid, content=text, target_scope_id=scope)
@@ -406,19 +429,21 @@ class ConversationMiner:
                                 applied_event_ids.add(eid)
 
                 _obs_token = _live_write._CACHE_FOLD_OBSERVER.set(_observe_scratch_fold)
-        guarded = _GuardedExtraction(api, applied_point_ids) if hook_active else None
+        journal_tracked = track_writes and (log_durable or proj is None)
+        journal_start = len(log.read_all()) if journal_tracked else 0
+        guarded = (
+            _GuardedExtraction(api, applied_point_ids, hook_active=hook_active)
+            if hook_active or journal_tracked else None
+        )
         try:
             extractor = self._make_extractor()
             try:
                 extractor.run(transcript, source_id, guarded or api)
             finally:
                 if track_writes:
-                    if log_durable or proj is None:
-                        committed_points, _ = self._collect_recent(api, source_id)
-                        for point in committed_points:
-                            pid = point.get("id")
-                            if isinstance(pid, str) and pid:
-                                applied_point_ids[pid] = None
+                    if journal_tracked:
+                        for pid in guarded.committed_ids(log.read_all(), journal_start, source_id):
+                            applied_point_ids[pid] = None
                     for pid in applied_point_ids:
                         reported = guarded is not None and guarded.report(pid)
                         if not reported and _on_transcript_item is not None:
@@ -478,6 +503,15 @@ class ConversationMiner:
                                     ((log_durable or proj is None) and eid in _event_recorded_ids(log))
                                     or (not log_durable and eid in applied_event_ids)
                                 )
+                                if (not log_durable and proj is not None
+                                        and not persisted and eid not in existing_event_ids):
+                                    try:
+                                        persisted = bool(proj.g.query(
+                                            "MATCH (e:Event {eventId:$id}) RETURN e.eventId LIMIT 1",
+                                            params={"id": eid},
+                                        ).result_set)
+                                    except Exception:
+                                        logger.exception("Cannot confirm event after mining failure")
                                 if persisted and eid not in existing_event_ids:
                                     existing_event_ids.add(eid)
                                     new_event_ids.append(eid)

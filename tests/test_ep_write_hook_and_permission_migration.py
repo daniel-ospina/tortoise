@@ -3402,3 +3402,82 @@ def test_r1_strict_durable_event_before_projection(hook_store, monkeypatch):
         sdk.write_knowledge_batch({"entities": [item]})
     [record] = [e for e in sdk._get_event_log().read_all() if e["type"] == "EventRecorded"]
     assert _reports(events) == [(record["id"], json.dumps(item, sort_keys=True), "other")]
+
+
+def test_r2_failed_scratch_point_does_not_report_existing_id(hook_store, monkeypatch):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    proj = sdk._get_proj()
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", projection=proj)
+    old_id = api.add_point("Original", provenance("old", [0, 8], "Original"))
+
+    class Extractor:
+        def run(self, transcript, source_id, api):
+            api.add_point("Friday", provenance(source_id, [0, 6], "Friday"), id=old_id)
+
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", Extractor)
+    monkeypatch.setattr(proj, "apply", Mock(side_effect=RuntimeError("before fold")))
+    seen = []
+    with pytest.raises(RuntimeError, match="before fold"):
+        miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    assert proj.g.query("MATCH (p:Point) RETURN p.id, p.content").result_set == [[old_id, "Original"]]
+    assert _reports(events) == []
+    assert seen == []
+
+
+def test_r2_durable_point_reports_explicit_provenance_run(hook_store, monkeypatch):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            prov = provenance(source_id, [0, 6], "Friday")
+            prov["run_id"] = "previous-run"
+            api.add_point("Friday", prov)
+
+    sdk, events = hook_store
+    log = sdk._get_event_log()
+    api = EventAPI(log, initiated_by="extractor", projection=sdk._get_proj())
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", Extractor)
+    seen = []
+    miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    [point] = [event["point"] for event in log.read_all() if event["type"] == "PointAdded"]
+    assert point["provenance"]["run_id"] == "previous-run"
+    assert seen == [point["id"]]
+    assert _reports(events).count((point["id"], "Friday", "point")) == 1
+
+
+@pytest.mark.parametrize("after_fold", [False, True])
+def test_r2_scratch_meeting_reports_once_after_fold(hook_store, monkeypatch, after_fold):
+    from tortoise.api import EventAPI
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    proj = sdk._get_proj()
+    apply = proj.apply
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", projection=proj)
+
+    def interrupted(event, *args, **kwargs):
+        if event.get("type") != "EventRecorded":
+            return apply(event, *args, **kwargs)
+        if after_fold:
+            apply(event, *args, **kwargs)
+        raise RuntimeError("meeting fold interrupted")
+
+    miner = ConversationMiner()
+    monkeypatch.setattr(proj, "apply", interrupted)
+    with pytest.raises(RuntimeError, match="meeting fold interrupted"):
+        miner.mine("", "sample", api, extract_entities=False)
+    expected = [("meeting-sample", "", "other")]
+    assert _reports(events) == (expected if after_fold else [])
+    monkeypatch.setattr(proj, "apply", apply)
+    miner.mine("", "sample", api, extract_entities=False)
+    assert _reports(events) == expected
