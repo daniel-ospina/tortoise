@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# tortoise-hook-version: 11
-# Tortoise session capture for Cursor — sessionEnd hook (#3819).
+# tortoise-hook-version: 12
+# Tortoise session capture for Cursor & Grok Build CLI — sessionEnd hook (#3819).
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
 # for this hook (see tortoise/hook_install.py): column-0, one per file, bumped
@@ -42,11 +42,17 @@
 # and subject to Cursor's own `.agent-data-cleanup-*` sweep, so it is a best
 # effort, never a guarantee.
 #
-# The transcript is parsed by the canonical Cursor parser
+# The transcript is parsed by the canonical Cursor / Grok Build CLI parser
 # (`tortoise.session_import.parsers.parse_cursor`) and filed through
 # `tortoise sessions import --harness cursor` — the SAME `/v1/sessions`
 # contract the Claude/Codex seams use, with the real session_id as the
 # idempotency key.
+#
+# Grok Build CLI (`grok`) loads `~/.cursor/hooks.json` natively via vendor
+# compatibility, passing both camelCase and snake_case keys on stdin with
+# `transcript_path` pointing at `$GROK_HOME/sessions/<encoded-cwd>/<session-id>/updates.jsonl`
+# (alongside `chat_history.jsonl`). When `transcript_path` is null, this hook
+# falls back to `$GROK_HOME/sessions/` after checking `~/.cursor/projects/`.
 #
 # ── WHY THIS HOOK DETACHES ─────────────────────────────────────────────────
 # Cursor's `onWillShutdown` JOINS the sessionEnd hook promise, so a hook that
@@ -436,8 +442,10 @@ except Exception:
     sys.exit(0)
 roots = d.get("workspace_roots") or []
 root0 = roots[0] if isinstance(roots, list) and roots else ""
-print(d.get("transcript_path") or "")
-print(d.get("session_id") or d.get("conversation_id") or "")
+if not root0:
+    root0 = d.get("workspace_root") or d.get("cwd") or ""
+print(d.get("transcript_path") or d.get("transcriptPath") or "")
+print(d.get("session_id") or d.get("sessionId") or d.get("conversation_id") or "")
 print(root0)
 ' < "$PAYLOAD" 2>/dev/null || true)"
   rm -f "$PAYLOAD" 2>/dev/null || true
@@ -479,8 +487,31 @@ cands += [
     os.path.join(base, "*", "agent-transcripts", cid, cid + ".jsonl"),
     os.path.join(base, "*", "agent-transcripts", cid + ".jsonl"),
 ]
+# Grok Build CLI fallback: $GROK_HOME/sessions/<encoded-cwd>/<sid>/{updates,chat_history}.jsonl
+# Guard `sid` as a single path segment (no separators, traversal, NUL, or glob chars).
+safe_grok_sid = (
+    bool(sid)
+    and sid not in (".", "..")
+    and "/" not in sid
+    and "\\" not in sid
+    and ".." not in sid
+    and "\x00" not in sid
+    and not any(ch in sid for ch in "*?[]")
+)
+if safe_grok_sid:
+    grok_home = os.path.expanduser(os.environ.get("GROK_HOME") or os.path.join("~", ".grok"))
+    grok_sessions = os.path.join(grok_home, "sessions")
+    if cwd:
+        enc_cwd = urllib.parse.quote(os.path.expanduser(cwd), safe="")
+        for fname in ("updates.jsonl", "chat_history.jsonl"):
+            cands.append(os.path.join(grok_sessions, enc_cwd, sid, fname))
+    for fname in ("updates.jsonl", "chat_history.jsonl"):
+        cands.append(os.path.join(grok_sessions, "*", sid, fname))
 for pattern in cands:
-    hits = sorted(glob.glob(pattern))
+    if "*" in pattern:
+        hits = sorted(glob.glob(pattern))
+    else:
+        hits = [pattern] if os.path.isfile(pattern) else []
     if hits:
         print(hits[0])
         break

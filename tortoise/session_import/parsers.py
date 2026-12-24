@@ -244,15 +244,192 @@ def parse_claude_desktop(path: str | Path) -> list[dict]:
     return _walk_codex_records(Path(path), role_key="message")
 
 
-def parse_cursor(path: str | Path) -> list[dict]:
-    """Parse a Cursor agent transcript JSONL into conversation turns.
+_GROK_HUMAN_REASONS = frozenset({"human", "interjection", "parent_human_message"})
+_GROK_CONTEXT_WRAPPER_RE = re.compile(
+    r"<(?:fork|resume)-context>[\s\S]*?</(?:fork|resume)-context>"
+)
 
-    #3819: Cursor's agent transcripts use their own shape
-    (``{"role": …, "message": {"content": [parts]}}``, with ``metadata`` and
-    ``turn_ended`` markers interleaved) — a DEDICATED branch, not the Claude
-    parser, whose ``message.role`` lookup returns nothing for Cursor records
-    and would silently file 0 turns for every session."""
-    return _walk_codex_records(Path(path), role_key="cursor")
+
+def _strip_grok_context_wrappers(text: str) -> str:
+    """Strip ``<fork-context>`` / ``<resume-context>`` wrappers from Grok Build prompts."""
+    while True:
+        stripped = _GROK_CONTEXT_WRAPPER_RE.sub("", text)
+        if stripped == text:
+            return stripped
+        text = stripped
+
+
+def _grok_rewind_turns(turns: list[dict], target_prompt_index: int) -> list[dict]:
+    """Keep turns strictly before 0-based user turn ``target_prompt_index``."""
+    kept: list[dict] = []
+    seen_user = 0
+    for turn in turns:
+        if turn["role"] == "user":
+            if seen_user >= target_prompt_index:
+                break
+            seen_user += 1
+        kept.append(turn)
+    return kept
+
+
+def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
+    """Parse Cursor desktop agent transcripts and Grok Build CLI JSONL logs.
+
+    Supports all three formats sharing the ``cursor`` harness seam:
+    1. Cursor desktop agent transcripts (``{"role": ..., "message": {"content": [...]}}``);
+    2. Grok Build CLI ``chat_history.jsonl`` (``ConversationItem`` records with
+       allow-listed human ``synthetic_reason`` values);
+    3. Grok Build CLI ``updates.jsonl`` (ACP ``session/update`` stream with
+       ``user_message_chunk`` / ``agent_message_chunk`` delta concatenation and
+       ``rewind_marker`` truncation).
+    """
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as e:
+        raise ValueError(f"cannot read session file {path}: {e}") from e
+
+    turns: list[dict] = []
+    open_role: str | None = None
+    open_chunks: list[str] = []
+    open_prompt_index: int | None = None
+
+    def flush() -> None:
+        nonlocal open_role, open_chunks, open_prompt_index
+        if open_role is not None:
+            text = "".join(open_chunks).strip()
+            if text:
+                turns.append({"role": open_role, "content": text})
+            open_role = None
+            open_chunks = []
+            open_prompt_index = None
+
+    for lineno, line in enumerate(lines, 1):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            _logger.debug("skip unparsable line %d in %s", lineno, path)
+            continue
+        if not isinstance(rec, dict):
+            continue
+
+        # ── Grok Build CLI updates.jsonl (ACP / xAI envelope or bare update) ──
+        is_xai = False
+        update = None
+        params = rec.get("params")
+        if isinstance(params, dict) and isinstance(params.get("update"), dict):
+            update = params["update"]
+            is_xai = rec.get("method") == "_x.ai/session/update"
+        elif isinstance(rec.get("update"), dict):
+            update = rec["update"]
+
+        if update is not None and isinstance(update.get("sessionUpdate"), str):
+            tag = update["sessionUpdate"]
+            if tag == "rewind_marker":
+                flush()
+                idx = update.get("target_prompt_index")
+                if idx is None:
+                    idx = update.get("targetPromptIndex")
+                if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
+                    turns = _grok_rewind_turns(turns, idx)
+                continue
+            if is_xai:
+                continue
+            if tag == "user_message_chunk":
+                if open_role == "assistant":
+                    flush()
+                content = update.get("content")
+                if (
+                    isinstance(content, dict)
+                    and content.get("type") == "text"
+                    and isinstance(content.get("text"), str)
+                ):
+                    c_meta = content.get("_meta")
+                    u_meta = update.get("_meta")
+                    if isinstance(c_meta, dict) and c_meta.get("bash_command"):
+                        continue
+                    if isinstance(u_meta, dict) and u_meta.get("host_turn") is True:
+                        continue
+                    p_idx = u_meta.get("prompt_index") if isinstance(u_meta, dict) else None
+                    if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
+                        p_idx = None
+                    if (
+                        open_role == "user"
+                        and p_idx is not None
+                        and open_prompt_index is not None
+                        and p_idx != open_prompt_index
+                    ):
+                        flush()
+                    cleaned = _strip_grok_context_wrappers(content["text"])
+                    if open_role != "user":
+                        open_role = "user"
+                        open_chunks = []
+                        open_prompt_index = p_idx
+                    elif open_prompt_index is None and p_idx is not None:
+                        open_prompt_index = p_idx
+                    open_chunks.append(cleaned)
+                continue
+            if tag == "agent_message_chunk":
+                if open_role == "user":
+                    flush()
+                content = update.get("content")
+                if (
+                    isinstance(content, dict)
+                    and content.get("type") == "text"
+                    and isinstance(content.get("text"), str)
+                ):
+                    if open_role != "assistant":
+                        open_role = "assistant"
+                        open_chunks = []
+                        open_prompt_index = None
+                    open_chunks.append(content["text"])
+                continue
+            if tag == "agent_thought_chunk":
+                continue
+            flush()
+            continue
+
+        # ── Grok Build CLI chat_history.jsonl (ConversationItem) ──────────────
+        rtype = rec.get("type")
+        if isinstance(rtype, str):
+            flush()
+            if rtype == "user":
+                reason = rec.get("synthetic_reason")
+                if reason is None or (isinstance(reason, str) and reason in _GROK_HUMAN_REASONS):
+                    text = _text_from_parts(rec.get("content"))
+                    if text:
+                        turns.append({"role": "user", "content": text})
+            elif rtype == "assistant":
+                text = _text_from_parts(rec.get("content"))
+                if text:
+                    turns.append({"role": "assistant", "content": text})
+            continue
+
+        # ── Cursor desktop agent transcript ───────────────────────────────────
+        flush()
+        role, content = _role_content(rec, "cursor")
+        if role not in _KEEP_ROLES:
+            continue
+        text = _text_from_parts(content)
+        if not text:
+            continue
+        turns.append({"role": role, "content": text})
+
+    flush()
+    return turns
+
+
+def parse_cursor(path: str | Path) -> list[dict]:
+    """Parse a Cursor desktop or Grok Build CLI transcript JSONL into turns.
+
+    #3819: Cursor's agent transcripts use ``{"role": …, "message": {"content":
+    [parts]}}`` (with ``metadata`` and ``turn_ended`` markers interleaved).
+    Grok Build CLI shares the ``cursor`` hook seam and persists either
+    ``updates.jsonl`` (ACP ``session/update`` stream) or ``chat_history.jsonl``
+    (``ConversationItem`` records)."""
+    return _parse_cursor_and_grok_build(Path(path))
 
 
 # Hermes `state.db` selector separator: ``<state.db>::<session-id>``.

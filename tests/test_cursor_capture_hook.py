@@ -36,7 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 HOOK = REPO_ROOT / "tortoise" / "cursor-hooks" / "session-end.sh"
 SESSION_START_HOOK = (REPO_ROOT / "tortoise" / "cursor-hooks"
                       / "session-start.sh")
-VERSION_MARKER = "# tortoise-hook-version: 11"
+VERSION_MARKER = "# tortoise-hook-version: 12"
 
 #: How long a DETACHED worker may take to reach its own completion event.
 #:
@@ -175,7 +175,7 @@ def test_hook_artifact_carries_the_version_marker():
     """The install contract is one marker, column-0, one per file, and ONE
     generation for the whole Cursor seam.
 
-    Mutation: delete ``# tortoise-hook-version: 11`` from the shipped hook — the
+    Mutation: delete ``# tortoise-hook-version: 12`` from the shipped hook — the
     install then has no generation to compare and this REDs; give the two
     script files different numbers — ``contract_version`` collapses to ``None``
     and the generation pin REDs."""
@@ -183,12 +183,12 @@ def test_hook_artifact_carries_the_version_marker():
         text = path.read_text(encoding="utf-8")
         assert text.startswith(f"#!/usr/bin/env bash\n{VERSION_MARKER}\n"), (
             path, text[:120])
-        assert read_hook_version(path) == 11, path
+        assert read_hook_version(path) == 12, path
         assert count_canonical_markers(path) == 1, (
             "exactly one column-0 marker (an in-body mention is not a "
             f"declaration): {path}")
     assert hook_install.contract_version(
-        hook_install.get_layout("cursor")) == 11, (
+        hook_install.get_layout("cursor")) == 12, (
         "Cursor grades its seam as ONE generation — both scripts must agree")
 
 
@@ -1178,7 +1178,7 @@ def test_upgrade_from_a_generation_3_install_adds_the_injection_half(tmp_path):
     (root / "hooks.json").write_text(json.dumps(doc))
     stale = root / "hooks" / "tortoise-session-end.sh"
     stale.write_text(stale.read_text(encoding="utf-8").replace(
-        "# tortoise-hook-version: 11", "# tortoise-hook-version: 3"))
+        "# tortoise-hook-version: 12", "# tortoise-hook-version: 3"))
 
     kinds = {f.kind for f in hook_install.detect_install(root, "cursor")}
     assert {"stale-script", "missing-script", "missing-hook-entry"} <= kinds, kinds
@@ -1189,3 +1189,339 @@ def test_upgrade_from_a_generation_3_install_adds_the_injection_half(tmp_path):
     assert (root / "hooks" / "tortoise-session-start.sh").is_file()
     assert json.loads((root / "hooks.json").read_text())[
         "hooks"]["sessionStart"]
+
+
+def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
+    """``parse_cursor`` parses Grok Build CLI ``updates.jsonl`` (ACP envelopes
+    and bare updates), concatenating streaming chunks without spurious spaces,
+    skipping thought chunks / host turns / bash commands, stripping context
+    wrappers, flushing around tool calls, and honouring ``rewind_marker``."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    updates = tmp_path / "updates.jsonl"
+    records = [
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"prompt_index": 0},
+                    "content": {
+                        "type": "text",
+                        "text": "<fork-context>hidden</fork-context>How do we ship?",
+                    },
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Hel"},
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "internal thought"},
+                }
+            },
+        },
+        {
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": "lo!"},
+            }
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "title": "read_file",
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"host_turn": True},
+                    "content": {"type": "text", "text": "host wake"},
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": "!ls",
+                        "_meta": {"bash_command": "ls"},
+                    },
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"prompt_index": 1},
+                    "content": {"type": "text", "text": "bad branch"},
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "dropped reply"},
+                }
+            },
+        },
+        {
+            "method": "_x.ai/session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "rewind_marker",
+                    "target_prompt_index": 1,
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"prompt_index": 1},
+                    "content": {
+                        "type": "text",
+                        "text": "<resume-context>prev</resume-context>Use canary.",
+                    },
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "Canary set."},
+                }
+            },
+        },
+        # Non-rewind xAI control event must be skipped.
+        {
+            "method": "_x.ai/session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": "xai control noise"},
+                }
+            },
+        },
+    ]
+    updates.write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
+        encoding="utf-8",
+    )
+
+    assert parse_cursor(updates) == [
+        {"role": "user", "content": "How do we ship?"},
+        {"role": "assistant", "content": "Hello!"},
+        {"role": "user", "content": "Use canary."},
+        {"role": "assistant", "content": "Canary set."},
+    ]
+
+
+def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
+    """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
+    allow-list for human ``synthetic_reason`` values and skipping non-dialogue
+    ``ConversationItem`` types."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    history = tmp_path / "chat_history.jsonl"
+    records = [
+        {"type": "system", "content": "System prompt"},
+        {"type": "user", "content": [{"type": "text", "text": "injected"}],
+         "synthetic_reason": "system_reminder"},
+        {"type": "user", "content": [{"type": "text", "text": "AGENTS.md"}],
+         "synthetic_reason": "project_instructions"},
+        {"type": "user", "content": [{"type": "text", "text": "compacted"}],
+         "synthetic_reason": "compaction_meta"},
+        {"type": "user", "content": [{"type": "text", "text": "auto"}],
+         "synthetic_reason": "auto_continue"},
+        {"type": "user", "content": [{"type": "text", "text": "future"}],
+         "synthetic_reason": "some_future_synthetic_reason"},
+        {"type": "user", "content": [{"type": "text", "text": "Primary prompt"}]},
+        {"type": "assistant", "content": "Initial answer"},
+        {"type": "tool_result", "tool_call_id": "t1", "content": "file body"},
+        {"type": "backend_tool_call", "kind": {"tool_type": "web_search"}},
+        {"type": "reasoning", "summary": "thinking"},
+        {"type": "user", "content": [{"type": "text", "text": "Steer left"}],
+         "synthetic_reason": "interjection"},
+        {"type": "user", "content": [{"type": "text", "text": "From parent"}],
+         "synthetic_reason": "parent_human_message"},
+        {"type": "assistant", "content": [{"type": "text", "text": "Done."}]},
+    ]
+    history.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+
+    assert parse_cursor(history) == [
+        {"role": "user", "content": "Primary prompt"},
+        {"role": "assistant", "content": "Initial answer"},
+        {"role": "user", "content": "Steer left"},
+        {"role": "user", "content": "From parent"},
+        {"role": "assistant", "content": "Done."},
+    ]
+
+
+def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_path):
+    """``session-end.sh`` handles Grok Build CLI stdin envelopes (explicit
+    ``transcript_path`` -> ``updates.jsonl``, plus ``$GROK_HOME/sessions/``
+    fallback for both ``updates.jsonl`` and ``chat_history.jsonl``) and rejects
+    path-traversal ``session_id`` values."""
+    from urllib.parse import quote
+
+    # (a) Explicit transcript_path pointing at updates.jsonl
+    home_a = tmp_path / "home_a"
+    bin_a = tmp_path / "bin_a"
+    log_a = tmp_path / "log_a.txt"
+    home_a.mkdir()
+    bin_a.mkdir()
+    _fake_tortoise(bin_a, log_a)
+    explicit = tmp_path / "explicit" / "updates.jsonl"
+    explicit.parent.mkdir(parents=True)
+    explicit.write_text('{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}}}\n', encoding="utf-8")
+    proc_a, _ = _run_hook(
+        json.dumps({
+            "hookEventName": "session_end",
+            "hook_event_name": "SessionEnd",
+            "sessionId": "gb-explicit-1",
+            "cwd": "/repo/app",
+            "workspace_root": "/repo/app",
+            "transcript_path": str(explicit),
+        }),
+        home=home_a, bindir=bin_a,
+    )
+    assert proc_a.returncode == 0
+    _wait_for_worker(bin_a / "nohup.log")
+    _wait_for_done(log_a)
+    lines_a = log_a.read_text(encoding="utf-8").splitlines()
+    assert lines_a[:6] == [
+        "sessions", "import", "--file", str(explicit), "--harness", "cursor"
+    ], lines_a
+    assert "gb-explicit-1" in lines_a, lines_a
+
+    # (b) transcript_path null -> $GROK_HOME/sessions/<encoded-cwd>/<sid>/updates.jsonl
+    home_b = tmp_path / "home_b"
+    grok_home_b = tmp_path / "grok_b"
+    bin_b = tmp_path / "bin_b"
+    log_b = tmp_path / "log_b.txt"
+    home_b.mkdir()
+    bin_b.mkdir()
+    _fake_tortoise(bin_b, log_b)
+    cwd_b = "/Users/dev/project"
+    sdir_b = grok_home_b / "sessions" / quote(cwd_b, safe="") / "gb-store-1"
+    sdir_b.mkdir(parents=True)
+    updates_b = sdir_b / "updates.jsonl"
+    updates_b.write_text("{}\n", encoding="utf-8")
+    proc_b, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-store-1",
+            "cwd": cwd_b,
+            "workspace_root": cwd_b,
+            "transcript_path": None,
+        }),
+        home=home_b, bindir=bin_b, extra_env={"GROK_HOME": str(grok_home_b)},
+    )
+    assert proc_b.returncode == 0
+    _wait_for_worker(bin_b / "nohup.log")
+    _wait_for_done(log_b)
+    lines_b = log_b.read_text(encoding="utf-8").splitlines()
+    assert str(updates_b) in lines_b, lines_b
+
+    # (c) Only chat_history.jsonl present in $GROK_HOME/sessions/
+    home_c = tmp_path / "home_c"
+    grok_home_c = tmp_path / "grok_c"
+    bin_c = tmp_path / "bin_c"
+    log_c = tmp_path / "log_c.txt"
+    home_c.mkdir()
+    bin_c.mkdir()
+    _fake_tortoise(bin_c, log_c)
+    sdir_c = grok_home_c / "sessions" / "slug-cwd" / "gb-hist-1"
+    sdir_c.mkdir(parents=True)
+    hist_c = sdir_c / "chat_history.jsonl"
+    hist_c.write_text("{}\n", encoding="utf-8")
+    proc_c, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-hist-1",
+            "cwd": "/different/cwd",
+            "transcript_path": None,
+        }),
+        home=home_c, bindir=bin_c, extra_env={"GROK_HOME": str(grok_home_c)},
+    )
+    assert proc_c.returncode == 0
+    _wait_for_worker(bin_c / "nohup.log")
+    _wait_for_done(log_c)
+    lines_c = log_c.read_text(encoding="utf-8").splitlines()
+    assert str(hist_c) in lines_c, lines_c
+
+    # (d) Traversal session_id must NOT escape $GROK_HOME/sessions/
+    home_d = tmp_path / "home_d"
+    grok_home_d = tmp_path / "grok_d"
+    bin_d = tmp_path / "bin_d"
+    log_d = tmp_path / "log_d.txt"
+    home_d.mkdir()
+    bin_d.mkdir()
+    _fake_tortoise(bin_d, log_d)
+    (grok_home_d / "sessions" / "enc").mkdir(parents=True)
+    secret = grok_home_d / "updates.jsonl"
+    secret.write_text('{"type":"user","content":"secret"}\n', encoding="utf-8")
+    proc_d, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "../../updates.jsonl",
+            "cwd": "/repo",
+            "transcript_path": None,
+        }),
+        home=home_d, bindir=bin_d, extra_env={"GROK_HOME": str(grok_home_d)},
+    )
+    assert proc_d.returncode == 0
+    _wait_for_worker(bin_d / "nohup.log")
+    assert not log_d.exists(), "traversal session_id must not capture files outside sessions/"
+
+
+def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
+    """``session-start.sh`` reads camelCase ``sessionId`` when Grok Build omits
+    snake_case ``session_id`` and emits Cursor's ``additional_context`` JSON."""
+    home = tmp_path / "home"
+    home.mkdir()
+    bindir = tmp_path / "bin"
+    log = tmp_path / "reflex.log"
+    _fake_reflex(bindir, digest="# Tortoise memory\n- Grok Build context\n", log=log)
+
+    r = _run_session_start(
+        json.dumps({
+            "hookEventName": "session_start",
+            "sessionId": "gb-camel-1",
+            "cwd": "/repo",
+            "workspace_root": "/repo",
+        }),
+        home=home, bindir=bindir,
+    )
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {
+        "additional_context": "# Tortoise memory\n- Grok Build context"
+    }
+    assert "--session-id=gb-camel-1" in log.read_text(encoding="utf-8").splitlines()
