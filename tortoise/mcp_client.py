@@ -341,6 +341,12 @@ def _checkout_roots(cwd: Path) -> Iterator[Path]:
             continue
         if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
             yield root
+        elif stat.S_ISLNK(mode):
+            try:
+                if marker.is_dir():
+                    yield root
+            except (OSError, RuntimeError):
+                pass
         if stat.S_ISREG(mode):
             git_path = _read_git_path(marker, b"gitdir: ")
             if git_path is not None:

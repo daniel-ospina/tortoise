@@ -255,6 +255,22 @@ def test_self_referential_symlink_fails_closed_without_raising(credential_checko
     assert mcp_client._is_repo_controlled(outside_loop, False) is False
 
 
+def test_symlinked_git_directory_preserves_root_store_discovery(
+    credential_checkout, monkeypatch, tmp_path,
+):
+    from tortoise import mcp_client
+
+    real_git = tmp_path / "external.git"
+    (credential_checkout / ".git").rename(real_git)
+    (credential_checkout / ".git").symlink_to(real_git)
+    sub = credential_checkout / "nested" / "sub"
+    sub.mkdir(parents=True)
+    monkeypatch.chdir(sub)
+
+    assert (credential_checkout / ".tortoise", True) in mcp_client._credential_paths()
+    assert mcp_client.resolve_connection().key == "tt_checkout"
+
+
 def _fake_git(monkeypatch, tmp_path, exit_code: int) -> None:
     """Put a `git` on PATH that exits with `exit_code` and prints nothing.
 
