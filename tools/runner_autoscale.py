@@ -1705,6 +1705,8 @@ def converge(
             )
             break
         index = _next_free_slot(root)
+        if _fill_would_walk_a_config_lost_slot(root, record, index):
+            break
         if dry_run:
             # A DRY RUN CANNOT MODEL A CONVERGENCE IT CANNOT MEASURE. The old plan assumed +1 per
             # call and printed N steps ending `converged`, while the real pass on the same box
@@ -2185,6 +2187,40 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     return 0
 
+
+
+def _slot_index(root: str, directory: str) -> int | None:
+    """The instance number of an install dir in the provisioner's own numbering, or None.
+
+    Instance 1 is the base dir and instance N is `<base>-N` (`runner_dir()` in
+    tools/install-ci-runner-x64.sh). A dir outside that numbering has no index.
+    """
+    base = os.environ.get("RUNNER_AUTOSCALE_BASE") or str(Path(root) / "gh-runner-x64")
+    directory = str(Path(directory))
+    if directory == base:
+        return 1
+    prefix = base + "-"
+    return int(directory[len(prefix):]) if directory.startswith(prefix) and directory[len(prefix):].isdigit() else None
+
+
+def _fill_would_walk_a_config_lost_slot(root: str, record: dict, index: int) -> bool:
+    """⛔ THE INSTALLER WALKS EVERY SLOT 1..--count, SO A FILL THAT REACHES A CONFIG-LOST SLOT
+    WOULD TOUCH THE ONE INSTALL THIS TOOL PROMISES NEVER TO REPAIR (`install-ci-runner-x64.sh`
+    takes its `.runner`-present branch for it, chowns the dir and starts its unit) — and turn the
+    promised exit 7 into `action-failed` when it dies there. Refuse the fill and say why.
+    """
+    blocked = sorted(
+        d
+        for d in record.get("config_lost", [])
+        if (n := _slot_index(root, d)) is not None and n <= index
+    )
+    if blocked:
+        record["notes"].append(
+            f"fill STOPPED: the installer's --count {index} walks every slot 1..{index}, which "
+            f"includes the CONFIG-LOST install(s) {', '.join(blocked)} this tool never touches "
+            "— a human must repair that slot first"
+        )
+    return bool(blocked)
 
 if __name__ == "__main__":
     sys.exit(main())

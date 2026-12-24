@@ -2800,6 +2800,28 @@ def test_a_NON_EMPTY_unreadable_runner_config_still_makes_the_box_unmeasurable(e
         assert rec["verdict"] == "unmeasurable", (body, rec)
 
 
+def test_the_FILL_leg_never_drives_the_installer_over_a_CONFIG_LOST_slot(env):
+    """⛔ THE INSTALLER WALKS EVERY SLOT 1..--count, SO A FILL THAT REACHES A CONFIG-LOST SLOT
+    WOULD TOUCH THE ONE INSTALL THIS TOOL PROMISES NEVER TO REPAIR.
+
+    Slot 1 at the base dir carries a 0-byte `.runner`: `_next_free_slot` reports slot 2 (the
+    installer's own "occupied = `.runner` present" predicate), and `install-ci-runner-x64.sh
+    --count 2` walks slot 1 — its `.runner`-present branch reuses it, chowns the dir and starts
+    its unit. The pass must refuse the fill, name it, and keep exit 7.
+    """
+    e = env(
+        ncpu=8,
+        pool=[("r1", "online", False, "")],
+        installs=[("gh-runner-x64", "r1")],
+        empty_configs=["gh-runner-x64"],
+    )
+    rec = e.record()
+    assert rec["verdict"] == "config-lost", rec
+    assert rec["_rc"] == 7, rec
+    assert e.provisioned() == [], f"the installer was called over a CONFIG-LOST slot: {e.provisioned()}"
+    assert any("fill STOPPED" in n and "CONFIG-LOST" in n for n in rec["notes"]), rec["notes"]
+
+
 def test_a_status_read_never_calls_a_box_with_a_DEAD_install_converged(env):
     """A DEAD registration is `offline` in the repo's runner list while its unit reads active.
 

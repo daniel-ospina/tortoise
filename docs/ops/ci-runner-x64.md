@@ -1424,7 +1424,7 @@ else
     # ⛔ DISABLE AN OLD-NAMED UNIT (e.g. `cmux`): the installer installs the slot-named unit
     #    ENABLED, so an old unit left enabled starts a SECOND listener in this directory on the
     #    next reboot. (When the name already IS the slot's, leave it enabled — the installer does
-    #    not re-enable, and a disabled unit would stay down.)
+    #    not re-enable, so disabling it would cost the unit its reboot survival.)
     [ "$unit" = "actions.runner.daniel-ospina-tortoise.pi-runner-x64-$SLOT.service" ] \
       || sudo systemctl disable "$unit"
     # 4. THEN move the 0-byte .runner aside and re-register — GATED on the stop: with the file
