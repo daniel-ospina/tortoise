@@ -88292,6 +88292,10 @@ class TortoiseSDK:
         _tgt_label, tgt_kind = kinds.get(to_id, (None, None)) \
             if isinstance(to_id, str) else (None, None)
         candidates = predicates_between(src_kind, tgt_kind)
+        if candidates == ["tests"]:
+            raise ValueError(
+                "Testing requires explicit intent. Pass relation='tests' to name "
+                "the statement under investigation, or 'related' for a general association.")
         if len(candidates) == 1:
             return candidates[0]
         if candidates:
@@ -88618,7 +88622,7 @@ class TortoiseSDK:
                 for s, t in pairs):
             _raise_cache_fold_quota_exceeded(_cache_denial)
         # ── #11656: endpoint-kind binding gate (D1 default-block) ────────────
-        from .kind_pair_binding import enforce_kind_pair, extract_kind_from_props
+        from .kind_pair_binding import enforce_kind_pair, structural_endpoint_kind
 
         _bound_ns = (
             proj.get_installed_pack_namespaces()
@@ -88627,10 +88631,14 @@ class TortoiseSDK:
         for s, t in pairs:
             enforce_kind_pair(
                 predicate=relation,
-                from_kind=extract_kind_from_props(s.get("properties")),
-                to_kind=extract_kind_from_props(t.get("properties")),
+                from_kind=structural_endpoint_kind(relation, s),
+                to_kind=structural_endpoint_kind(relation, t),
                 from_label=s.get("label"),
                 to_label=t.get("label"),
+                from_is_operator=bool(
+                    (s.get("properties") or {}).get("is_operator")),
+                to_is_operator=bool(
+                    (t.get("properties") or {}).get("is_operator")),
                 bound_ns=_bound_ns,
                 surface="create_edge",
             )

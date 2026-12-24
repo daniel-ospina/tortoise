@@ -6699,9 +6699,23 @@ def _relation_upsert_statement(
         # edge already existed keeps whatever it was created with.
         if column != "source_version"
     )
+    guard = ""
+    if rel_type == "tests":
+        # Resolve ambiguous legacy IDs before checking their layers. Never
+        # select a different endpoint merely because it fits the new shape.
+        source_layer = "src.node_label" if src_label is None else "%s"
+        target_layer = "tgt.node_label" if tgt_label is None else "%s"
+        guard = (
+            f"WHERE {source_layer} IN ('Object', 'Event') AND {target_layer} = 'Point' "
+            "AND EXISTS (SELECT 1 FROM public.point p WHERE p.org_id = %s "
+            "AND p.graph_id = %s AND p.node_key = tgt.node_key "
+            "AND p.is_operator IS NOT TRUE) "
+        )
+        params.extend(label for label in (src_label, tgt_label) if label is not None)
+        params.extend((org_id, graph_id))
     return [_RelationUpsertStatement(
         f"INSERT INTO public.relation ({', '.join(columns_)}) "
-        f"SELECT {select_list} FROM {src_select}, {tgt_select} "
+        f"SELECT {select_list} FROM {src_select}, {tgt_select} {guard}"
         "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
         f"tgt_label, tgt_key, idx) DO UPDATE SET {updates}",
         tuple(params),
@@ -12901,6 +12915,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         why = (
                             "an endpoint is absent from the record under its "
                             "declared label")
+                    if statement.rel_type == "tests":
+                        why += " or the resolved pair violates the tests layer or operator constraint"
                     _LOGGER.warning(
                         "record relation %s %s(%s)->%s(%s) produced NO row: %s "
                         "— the edge was not attached",

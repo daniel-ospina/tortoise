@@ -1107,3 +1107,66 @@ def test_the_guard_refuses_a_star_import_from_a_driver_root(tmp_path):
         _probe(tmp_path, "from falkordb import *\n")) == ["falkordb", "falkordb.*"]
     assert _cache_reaching_imports(
         _probe(tmp_path, "from tortoise import *\n")) == []
+
+
+@pytest.mark.parametrize(("invalid", "omitted"), [
+    (False, ()), (True, ()), (True, ("source_label",)), (True, ("target_label",)),
+    (True, ("source_label", "target_label")),
+])
+def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, omitted):
+    """Malformed targets never become record facts, even with resolvable ids."""
+    from contextlib import closing
+
+    from tests.test_9078_record_written_by_production_path import _record_replay_db
+    from tortoise.cache_projection import read_record_view
+    from tortoise.record_projection import replay
+
+    org, graph = tenant
+    scope = dict(org_id=org, graph_id=graph)
+    events = [
+        {"type": "ObjectRegistered", "id": "work", "name": "Plan", "objectKind": "core:WorkItem"},
+        {"type": "ObjectRegistered", "id": "old", "name": "Archive", "objectKind": "core:Project"},
+        {"type": "EventRecorded", "id": "run", "eventId": "run", "eventKind": "experiment"},
+        {"type": "PointAdded", "id": "claim", "point": {
+            "id": "claim", "content": "Pricing matters", "pointKind": "statement"}},
+        {"type": "PointAdded", "id": "other", "point": {
+            "id": "other", "content": "A second claim", "pointKind": "statement"}},
+        {"type": "OperatorAdded", "id": "op", "point": {
+            "id": "op", "content": "Inference", "pointKind": "statement",
+            "is_operator": True, "op_type": "IMPL"}},
+    ]
+    labels = {"work": "Object", "old": "Object", "run": "Event",
+              "claim": "Point", "other": "Point", "op": "Point"}
+    expected = {("work", "claim"), ("run", "claim"), ("old", "claim")}
+    malformed = [("work", "op"), ("other", "claim"), ("work", "old")] if invalid else []
+    for src, tgt in malformed + sorted(expected):
+        events.append({
+            "type": "DirectEdgeCreated", "edge_type": "tests", "id": f"{src}->{tgt}:tests",
+            "source_label": labels[src], "target_label": labels[tgt], "src": src, "tgt": tgt,
+        })
+        for field in omitted:
+            del events[-1][field]
+    for event in events:
+        event["ts"] = "2026-04-10T12:00:00Z"
+    sdk, _ = unarmed
+    with closing(_record_replay_db()) as conn:
+        for _ in range(2):
+            replay(events, conn, **scope)
+            conn.commit()
+            view = read_record_view(conn, labels=("Object", "Point", "Event"), **scope)
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT src_key, tgt_key FROM public.relation "
+                    "WHERE org_id=%s AND graph_id=%s AND rel_type='tests' ORDER BY 1, 2",
+                    (org, graph))
+                stored = cur.fetchall()
+            assert sorted((r.src_key, r.tgt_key) for r in view.relations
+                          if r.rel_type == "tests") == stored
+            proj = sdk._get_proj()
+            proj.rebuild_from_record(view, confirm_destructive=True)
+            restored = proj.g.ro_query(
+                "MATCH (s)-[:tests]->(t) RETURN s.id, t.id ORDER BY s.id, t.id").result_set
+            assert proj.g.ro_query(
+                "MATCH (n:Point {id:'op'}) RETURN n.is_operator, n.pointKind"
+            ).result_set == [[True, "statement"]]
+            assert (stored, [tuple(row) for row in restored]) == (sorted(expected), sorted(expected))

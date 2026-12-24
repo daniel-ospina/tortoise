@@ -628,6 +628,62 @@ def _pure_point_kinds_and_pack_points(reg: Any) -> tuple[frozenset[str], frozens
     return frozenset(pure), frozenset(point_axis)
 
 
+# An Object can also carry a stray pointKind. Only its own kind identifies
+# an endpoint, both at write time and when diagnosing historical records.
+TEST_ENDPOINT_FIELDS = {"Object": "objectKind", "Event": "eventKind", "Point": "pointKind"}
+
+
+def structural_endpoint_kind(predicate: str, endpoint: dict) -> str | None:
+    props = endpoint.get("properties") or {}
+    if predicate != "tests":
+        return extract_kind_from_props(props)
+    key = TEST_ENDPOINT_FIELDS.get(endpoint.get("label", ""))
+    value = props.get(key) if key else None
+    return value if isinstance(value, str) else None
+
+
+def valid_test_target_shape(source: str | None, target: str | None, operator: bool | None) -> bool:
+    """Immutable carrier shape, independent of today's installed packs (#17200)."""
+    return source in ("Object", "Event") and target == "Point" and not operator
+
+
+def _test_target_verdict(
+    reg: Any, from_kind: str | None, to_kind: str | None,
+    from_label: str | None, to_label: str | None, from_is_operator: bool | None,
+    to_is_operator: bool | None, direction: str | None, surface: str,
+) -> KindPairVerdict:
+    # Positive binding only. In particular, a legacy plan Point cannot act
+    # as a plan Object. Use the existing SKOS closure for pack specializations.
+    from tortoise.pack_registry import CORE_RELATIONS
+
+    pairs = tuple((r["fromKind"], r["toKind"]) for r in CORE_RELATIONS
+                  if r["predicate"] == "tests")
+    # Reject reuse as a label on the operator, direct and ingest paths.
+    if surface not in ("", "create_edge", "DirectEdgeCreated.replay"):
+        return KindPairVerdict(
+            "mismatch", "tests", from_kind, to_kind, declared_pairs=pairs,
+            message=f"{surface}: tests is structural. Use link_entities('tests', work_id, statement_id).",
+        )
+    if (reg is not None
+            and direction in (None, "->") and not from_is_operator
+            and valid_test_target_shape(from_label, to_label, to_is_operator)
+            and isinstance(from_kind, str) and isinstance(to_kind, str)
+            and not _is_unknown_kind(from_kind) and not _is_unknown_kind(to_kind)):
+        for fk, tk in pairs:
+            source_layer = "Event" if fk == "core:experiment" else "Object"
+            if (from_label == source_layer
+                    and from_kind.strip().lower() in _closure_for_declared(reg, fk)
+                    and to_kind.strip().lower() in _closure_for_declared(reg, tk)):
+                return KindPairVerdict("ok", "tests", from_kind, to_kind, matched_pack="core")
+    return KindPairVerdict(
+        "mismatch", "tests", from_kind, to_kind, declared_pairs=pairs,
+        message=(f"{surface}: tests requires a structural link from a WorkItem or plan "
+                 "Object or an experiment Event to a non-operator statement Point "
+                 f"(got {from_label} {from_kind} -> {to_label} {to_kind}). "
+                 + ("Kind registry unavailable." if reg is None else "")),
+    )
+
+
 def kind_pair_verdict(
     *,
     predicate: str | None,
@@ -639,6 +695,8 @@ def kind_pair_verdict(
     bound_ns: frozenset[str] | None = None,
     registry: Any = None,
     surface: str = "",
+    from_is_operator: bool | None = None,
+    to_is_operator: bool | None = None,
 ) -> KindPairVerdict:
     """Evaluate endpoint-kind binding for ``(predicate, from_kind, to_kind)``."""
     if not predicate or not isinstance(predicate, str) or not predicate.strip():
@@ -648,7 +706,14 @@ def kind_pair_verdict(
             from_kind=from_kind,
             to_kind=to_kind,
         )
+    from tortoise.relation_guards import _fold
+
     reg = _get_registry(registry)
+    if _fold(predicate) == "tests":
+        return _test_target_verdict(
+            reg, from_kind, to_kind, from_label, to_label,
+            from_is_operator, to_is_operator, direction, surface,
+        )
     if reg is None:
         return KindPairVerdict(
             verdict="unbound",
@@ -929,6 +994,8 @@ def enforce_kind_pair(
     stats: dict[str, int] | None = None,
     mismatch_sink: list[dict[str, Any]] | None = None,
     surface: str = "",
+    from_is_operator: bool | None = None,
+    to_is_operator: bool | None = None,
 ) -> KindPairVerdict:
     """Check, record, and (on live ``block``) refuse a kind-pair mismatch."""
     verdict = kind_pair_verdict(
@@ -941,6 +1008,8 @@ def enforce_kind_pair(
         bound_ns=bound_ns,
         registry=registry,
         surface=surface,
+        from_is_operator=from_is_operator,
+        to_is_operator=to_is_operator,
     )
     if stats is not None:
         stats[verdict.verdict] = stats.get(verdict.verdict, 0) + 1
@@ -967,6 +1036,6 @@ def enforce_kind_pair(
             sev = resolve_kind_pair_severity(
                 verdict.predicate, bound_ns=bound_ns, registry=registry
             )
-            if sev == "block":
+            if verdict.predicate == "tests" or sev == "block":
                 raise KindPairViolationError(verdict)
     return verdict

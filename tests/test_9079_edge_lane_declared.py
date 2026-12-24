@@ -165,6 +165,7 @@ def _endpoints(sdk) -> dict:
     first = sdk._create_point("statement", "edge-lane source 9195")
     second = sdk._create_point("statement", "edge-lane target 9195")
     third = sdk._create_point("statement", "edge-lane wrapper entity 9195")
+    work = sdk._create_object("edge-lane work 9195", "core:WorkItem")
     owner = sdk._create_subject("edge-lane owner 9195", "organization")
     sdk.register_source(DOC_URL, "web", documentKind="page")
 
@@ -172,7 +173,7 @@ def _endpoints(sdk) -> dict:
         return p["id"] if isinstance(p, dict) else p
 
     return {"source": _id(first), "target": _id(second),
-            "entity": _id(third), "subject": _id(owner),
+            "entity": _id(third), "work": _id(work), "subject": _id(owner),
             "doc": DOC_URL}
 
 
@@ -190,7 +191,10 @@ def _walk_the_edge_lane(proj, endpoints) -> None:
             target = endpoints["subject"]
         else:
             target = endpoints["target"]
-        proj.create_edge(endpoints["source"], target, predicate)
+        # #17200: `tests` requires a WorkItem/plan Object or experiment Event
+        # source and a non-operator statement Point target.
+        source = endpoints["work"] if predicate == "tests" else endpoints["source"]
+        proj.create_edge(source, target, predicate)
     for about_type in sorted(_VALID_ABOUT_EDGE_PREDICATES):
         target = endpoints["doc"] if about_type == "aboutDocument" \
             else endpoints["target"]

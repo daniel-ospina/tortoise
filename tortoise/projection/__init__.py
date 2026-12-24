@@ -22037,14 +22037,19 @@ class FalkorProjection(
                     # the journal route while live still moved it.
                     return
                 from tortoise.kind_pair_binding import (
+                    TEST_ENDPOINT_FIELDS,
                     enforce_kind_pair,
                     kind_coalesce_cypher,
                 )
 
                 labels: dict[str, str] = {}
                 kinds: dict[str, str | None] = {}
+                operators: dict[str, bool] = {}
                 _kind_expr = kind_coalesce_cypher("p")
                 for _label in (*EPISTEMIC_LABELS, "Source"):
+                    if etype == "tests":
+                        field = TEST_ENDPOINT_FIELDS.get(_label)
+                        _kind_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator"
                     rows = self.g.query(
                         f"MATCH (p:{_label}) WHERE p.id IN $ids "
                         f"RETURN p.id, {_kind_expr}",
@@ -22053,6 +22058,8 @@ class FalkorProjection(
                     for r in rows:
                         if r[0] not in labels:
                             labels[r[0]] = _label
+                            if etype == "tests":
+                                operators[r[0]] = bool(r[2])
                             raw_k = r[1] if len(r) > 1 else None
                             kinds[r[0]] = (
                                 raw_k.strip()
@@ -22069,14 +22076,17 @@ class FalkorProjection(
                 # #11656 Pin 15b: classify & count on DirectEdgeCreated replay.
                 # Predicate lives in ev["label"] for create_direct_edge records
                 # and in edge_type for structural-edge lane records.
-                # NEVER raise and NEVER skip the MERGE below.
-                _kp_pred = ev.get("label") or etype
+                # A kind mismatch alone never vetoes replay. Only the physical
+                # carrier determines shape, even if a legacy label says "tests".
+                _kp_pred = etype if etype == "tests" else ev.get("label") or etype
                 enforce_kind_pair(
                     predicate=_kp_pred,
                     from_kind=kinds.get(src),
                     to_kind=kinds.get(tgt),
                     from_label=labels.get(src),
                     to_label=labels.get(tgt),
+                    from_is_operator=operators.get(src),
+                    to_is_operator=operators.get(tgt),
                     bound_ns=self.get_installed_pack_namespaces(),
                     direction=ev.get("direction"),
                     replay=True,
@@ -22084,6 +22094,13 @@ class FalkorProjection(
                     mismatch_sink=self._kind_pair_replay_mismatches,
                     surface="DirectEdgeCreated.replay",
                 )
+                if etype == "tests":
+                    from tortoise.kind_pair_binding import valid_test_target_shape
+
+                    if not valid_test_target_shape(labels[src], labels[tgt], operators.get(tgt)):
+                        logger.warning("rebuild: malformed tests edge omitted (record=%s)",
+                                       ev.get("event_id") or ev.get("id") or ev_seq)
+                        return
                 # Two-step MERGE (never duplicate nodes), mirroring
                 # create_direct_edge byte-for-byte on the edge shape.
                 self.g.query(
@@ -23766,7 +23783,7 @@ class FalkorProjection(
             # The plan's own size, stated as such: it is what the projection
             # SELECTED from the record, and it is NOT a write count.
             "nodes_selected": len(nodes),
-            "relations_selected": len(relations) + skos_relations_selected,
+            "relations_selected": len(plan.relations) + skos_relations_selected,
             # #9604 review P2: the rows this projection DECLINED to project, so
             # the `nodes_selected` denominator is auditable instead of merely
             # asserted. This is the set behind the "a refused row is not a
