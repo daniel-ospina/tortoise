@@ -367,6 +367,19 @@ from .skos_kind_resolver import (
 import threading
 from datetime import UTC
 
+_ANALYTIC_FENCING_LOCKS_GUARD = threading.Lock()
+_ANALYTIC_FENCING_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+
+
+def _analytic_fencing_lock(graph_key: str, coordinate: str) -> threading.Lock:
+    key = (graph_key, coordinate)
+    with _ANALYTIC_FENCING_LOCKS_GUARD:
+        lock = _ANALYTIC_FENCING_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _ANALYTIC_FENCING_LOCKS[key] = lock
+        return lock
+
 
 class _QueryVecDeclined:
     """Sentinel caching a budget-declined dense query encode within one read (#16154)."""
@@ -83279,6 +83292,236 @@ class TortoiseSDK:
                                _provenance_source_url=_provenance_source_url,
                                _provenance_source_kind=_provenance_source_kind,
                                **props))
+
+    def _analytic_fencing_graph_key(self) -> str:
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            return f"pg:{pg_scope[0]}:{pg_scope[1]}"
+        graph_name = getattr(self, "_graph_name", None)
+        if isinstance(graph_name, str) and graph_name:
+            return f"g:{graph_name}"
+        proj = self._get_proj()
+        g_name = getattr(proj, "graph_name", None)
+        if isinstance(g_name, str) and g_name:
+            return f"g:{g_name}"
+        return f"obj:{id(getattr(proj, 'g', proj))}"
+
+    def _analytic_coord_events_snapshot(
+        self,
+        coordinate: str,
+        *,
+        extra_event_ids: tuple[str, ...] = (),
+    ) -> list[dict]:
+        """Read all Event property maps for ``coordinate`` across graph + Postgres record."""
+        from collections.abc import Mapping
+
+        from .connectors.analytic_base import _parse_run_source_revision
+
+        terminal_statuses = {"retracted", "superseded", "archived", "outdated"}
+        extra_ids = [eid for eid in extra_event_ids if isinstance(eid, str) and eid]
+        by_id: dict[str, dict] = {}
+        proj = self._get_proj()
+        if extra_ids:
+            cypher = (
+                "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord "
+                "OR e.id IN $eids RETURN properties(e)"
+            )
+            params: dict = {"coord": coordinate, "eids": extra_ids}
+        else:
+            cypher = "MATCH (e:Event) WHERE e.snapshotCoordinate = $coord RETURN properties(e)"
+            params = {"coord": coordinate}
+        rows = proj.g.ro_query(cypher, params=params).result_set
+        for row in rows or ():
+            if row and isinstance(row[0], Mapping):
+                ev = dict(row[0])
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if ev_id:
+                    by_id[ev_id] = ev
+        pg_scope = self._pg_record_scope()
+        if pg_scope is not None:
+            org_id, graph_id = pg_scope
+            with self._scoped_pg_record(org_id) as (_conn, cur):
+                if extra_ids:
+                    cur.execute(
+                        "SELECT id, event_id, event_status, props FROM public.event "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND (props->>'snapshotCoordinate' = %s OR node_key = ANY(%s))",
+                        (org_id, graph_id, coordinate, extra_ids),
+                    )
+                else:
+                    cur.execute(
+                        "SELECT id, event_id, event_status, props FROM public.event "
+                        "WHERE org_id = %s AND graph_id = %s "
+                        "AND props->>'snapshotCoordinate' = %s",
+                        (org_id, graph_id, coordinate),
+                    )
+                pg_rows = cur.fetchall() or ()
+            for prow in pg_rows:
+                if isinstance(prow, Mapping):
+                    rid = prow.get("id")
+                    reid = prow.get("event_id")
+                    rstatus = prow.get("event_status")
+                    rprops = prow.get("props")
+                else:
+                    rid, reid, rstatus, rprops = prow[0], prow[1], prow[2], prow[3]
+                merged = dict(rprops) if isinstance(rprops, Mapping) else {}
+                if rid and not merged.get("id"):
+                    merged["id"] = rid
+                if reid and not merged.get("eventId"):
+                    merged["eventId"] = reid
+                if (
+                    rstatus is not None
+                    and str(rstatus).strip()
+                    and ("status" not in merged or str(rstatus).strip().lower() in terminal_statuses)
+                ):
+                    merged["status"] = rstatus
+                ev_id = str(merged.get("id") or merged.get("eventId") or "")
+                if not ev_id:
+                    continue
+                if ev_id in by_id:
+                    combined = dict(by_id[ev_id])
+                    for k, v in merged.items():
+                        if k not in combined or combined[k] is None:
+                            combined[k] = v
+                    # Always prefer terminal state from Postgres (record of truth).
+                    if str(merged.get("status") or "").strip().lower() in terminal_statuses:
+                        combined["status"] = merged["status"]
+                    if merged.get("outdated"):
+                        combined["outdated"] = True
+                    if merged.get("supersededBy"):
+                        combined["supersededBy"] = merged["supersededBy"]
+                    # Preserve highest revision markers across both stores.
+                    for rev_key in ("sourceRevision", "lastVerifiedSourceRevision"):
+                        gv = by_id[ev_id].get(rev_key)
+                        pv = merged.get(rev_key)
+                        g_int = gv if isinstance(gv, int) and not isinstance(gv, bool) else 0
+                        p_int = pv if isinstance(pv, int) and not isinstance(pv, bool) else 0
+                        if max(g_int, p_int) > 0:
+                            combined[rev_key] = max(g_int, p_int)
+                    for run_key in ("snapshotRunId", "retractedByRunId"):
+                        gv = by_id[ev_id].get(run_key)
+                        pv = merged.get(run_key)
+                        g_sr = _parse_run_source_revision(gv)
+                        p_sr = _parse_run_source_revision(pv)
+                        if p_sr > g_sr:
+                            combined[run_key] = pv
+                        elif g_sr > p_sr:
+                            combined[run_key] = gv
+                    by_id[ev_id] = combined
+                else:
+                    by_id[ev_id] = merged
+        return list(by_id.values())
+
+    def _fenced_create_event(
+        self,
+        name: str,
+        eventKind: str,
+        *,
+        fencing_coordinate: str,
+        fencing_revision: int,
+        fencing_check=None,
+        **kwargs,
+    ) -> dict:
+        """Internal source-revision-fenced Event create for analytic connectors."""
+        from .connectors.analytic_base import (
+            StaleSourceRevisionError,
+            _effective_event_source_revision,
+        )
+
+        if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
+            raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
+        server_id = kwargs.get("_server_id")
+        with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+            if fencing_check is not None:
+                fencing_check()
+            events = self._analytic_coord_events_snapshot(fencing_coordinate)
+            max_rev = 0
+            for ev in events:
+                ev_id = str(ev.get("id") or ev.get("eventId") or "")
+                if server_id and ev_id == str(server_id):
+                    continue
+                max_rev = max(max_rev, _effective_event_source_revision(ev))
+            if max_rev >= fencing_revision:
+                raise StaleSourceRevisionError(
+                    f"stale_fenced_create:{fencing_revision}<={max_rev}:{fencing_coordinate}"
+                )
+            return self._create_event(name, eventKind, **kwargs)
+
+    def _fenced_update_event(
+        self,
+        id: str,
+        *,
+        fencing_coordinate: str,
+        fencing_revision: int,
+        fencing_mode: str = "strict_lt",
+        successor_id: str | None = None,
+        fencing_check=None,
+        **props,
+    ) -> dict:
+        """Internal source-revision-fenced Event update for analytic connectors."""
+        from .connectors.analytic_base import (
+            StaleSourceRevisionError,
+            _effective_event_source_revision,
+        )
+
+        if isinstance(fencing_revision, bool) or not isinstance(fencing_revision, int) or fencing_revision < 1:
+            raise ValueError(f"fencing_revision must be a positive exact int, got {fencing_revision!r}")
+        if fencing_mode not in ("strict_lt", "retire_predecessor"):
+            raise ValueError(f"unknown fencing_mode: {fencing_mode!r}")
+        extra_ids = (id, successor_id) if successor_id else (id,)
+        with _analytic_fencing_lock(self._analytic_fencing_graph_key(), fencing_coordinate):
+            if fencing_check is not None:
+                fencing_check()
+            events = self._analytic_coord_events_snapshot(
+                fencing_coordinate,
+                extra_event_ids=extra_ids,
+            )
+            by_id = {
+                str(ev.get("id") or ev.get("eventId") or ""): ev
+                for ev in events
+                if ev.get("id") or ev.get("eventId")
+            }
+            target = by_id.get(str(id))
+            if target is None:
+                raise StaleSourceRevisionError(
+                    f"fenced_update_target_missing:{id}:{fencing_coordinate}"
+                )
+            if fencing_mode == "strict_lt":
+                st = str(target.get("status") or "").strip().lower()
+                if st in {"retracted", "superseded", "archived", "outdated"} or bool(target.get("outdated")) or bool(target.get("supersededBy")):
+                    raise StaleSourceRevisionError(
+                        f"fenced_update_target_not_live:{id}:{fencing_coordinate}"
+                    )
+                coord_max = 0
+                for ev in events:
+                    if str(ev.get("snapshotCoordinate") or "") == fencing_coordinate or str(ev.get("id") or ev.get("eventId") or "") == str(id):
+                        coord_max = max(coord_max, _effective_event_source_revision(ev))
+                if coord_max >= fencing_revision:
+                    raise StaleSourceRevisionError(
+                        f"stale_fenced_update:{fencing_revision}<={coord_max}:{fencing_coordinate}"
+                    )
+            else:
+                target_rev = _effective_event_source_revision(target)
+                if target_rev >= fencing_revision:
+                    raise StaleSourceRevisionError(
+                        f"stale_predecessor_retire:{fencing_revision}<={target_rev}:{id}"
+                    )
+                if not successor_id or str(successor_id) not in by_id:
+                    raise StaleSourceRevisionError(
+                        f"retire_predecessor_missing_successor:{successor_id}:{id}"
+                    )
+                succ = by_id[str(successor_id)]
+                succ_st = str(succ.get("status") or "").strip().lower()
+                if succ_st in {"retracted", "outdated", "archived"} or bool(succ.get("outdated")):
+                    raise StaleSourceRevisionError(
+                        f"retire_predecessor_invalid_successor:{successor_id}:{id}"
+                    )
+                succ_rev = _effective_event_source_revision(succ)
+                if succ_rev < fencing_revision:
+                    raise StaleSourceRevisionError(
+                        f"retire_predecessor_stale_successor:{succ_rev}<{fencing_revision}:{successor_id}"
+                    )
+            return self.update_knowledge(id, **props)
 
 
     # ── Session Indexing (AgentSession) ─────────────────────────

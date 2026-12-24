@@ -54,6 +54,41 @@ CREATE POLICY connector_logical_source_state_service_role_all ON public.connecto
 REVOKE ALL ON TABLE public.connector_logical_source_state FROM anon, authenticated, public;
 GRANT ALL ON TABLE public.connector_logical_source_state TO service_role;
 
+-- Idempotent upgrade-path backfill from existing valid cursor and committed-run revisions.
+-- Active lease columns are left untouched if a row already exists.
+INSERT INTO public.connector_logical_source_state (
+    org_id, logical_source_key, max_committed_revision, max_allocated_revision, updated_at
+)
+SELECT org_id, logical_source_key, MAX(rev) AS max_rev, MAX(rev) AS max_alloc, clock_timestamp()
+  FROM (
+      SELECT c.org_id,
+             COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) AS logical_source_key,
+             (c.sync_cursor->>'source_revision')::BIGINT AS rev
+        FROM public.connectors c
+       WHERE c.sync_cursor IS NOT NULL
+         AND jsonb_typeof(c.sync_cursor) = 'object'
+         AND jsonb_typeof(c.sync_cursor->'source_revision') = 'number'
+         AND (c.sync_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
+      UNION ALL
+      SELECT r.org_id,
+             COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) AS logical_source_key,
+             (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
+        FROM public.connector_snapshot_runs r
+        JOIN public.connectors c
+          ON c.id = r.connector_id
+         AND c.org_id = r.org_id
+       WHERE r.status = 'committed'
+         AND r.watermark_cursor_snapshot IS NOT NULL
+         AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
+         AND jsonb_typeof(r.watermark_cursor_snapshot->'source_revision') = 'number'
+         AND (r.watermark_cursor_snapshot->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
+  ) seeded
+ GROUP BY org_id, logical_source_key
+ON CONFLICT (org_id, logical_source_key) DO UPDATE SET
+    max_committed_revision = GREATEST(public.connector_logical_source_state.max_committed_revision, EXCLUDED.max_committed_revision),
+    max_allocated_revision = GREATEST(public.connector_logical_source_state.max_allocated_revision, EXCLUDED.max_allocated_revision),
+    updated_at = clock_timestamp();
+
 CREATE OR REPLACE FUNCTION public.acquire_connector_source_lease(
     p_org_id TEXT,
     p_connector_id UUID,
@@ -169,20 +204,22 @@ BEGIN
       FROM (
           SELECT COALESCE(v_state.max_committed_revision, 0) AS rev
           UNION ALL
-          SELECT CASE
-                     WHEN v_current_cursor IS NOT NULL
-                      AND jsonb_typeof(v_current_cursor) = 'object'
-                      AND jsonb_typeof(v_current_cursor->'source_revision') = 'number'
-                      AND (v_current_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
-                     THEN (v_current_cursor->>'source_revision')::BIGINT
-                     ELSE 0
-                 END AS rev
+          SELECT (c.sync_cursor->>'source_revision')::BIGINT AS rev
+            FROM public.connectors c
+           WHERE c.org_id = p_org_id
+             AND COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) = v_logical_key
+             AND c.sync_cursor IS NOT NULL
+             AND jsonb_typeof(c.sync_cursor) = 'object'
+             AND jsonb_typeof(c.sync_cursor->'source_revision') = 'number'
+             AND (c.sync_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
           UNION ALL
           SELECT (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
             FROM public.connector_snapshot_runs r
+            JOIN public.connectors c
+              ON c.id = r.connector_id
+             AND c.org_id = r.org_id
            WHERE r.org_id = p_org_id
-             AND r.connector_id = p_connector_id
-             AND r.config_generation = p_expected_config_generation
+             AND COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) = v_logical_key
              AND r.status = 'committed'
              AND r.watermark_cursor_snapshot IS NOT NULL
              AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
@@ -204,7 +241,7 @@ BEGIN
             'acquired', false,
             'reason', 'sync_lease_held',
             'max_committed_revision', v_committed_floor,
-            'max_allocated_revision', v_state.max_allocated_revision,
+            'max_allocated_revision', GREATEST(COALESCE(v_state.max_allocated_revision, 0), v_committed_floor),
             'lease_expires_at', v_state.lease_expires_at,
             'config_generation', v_actual_gen
         );
@@ -226,6 +263,7 @@ BEGIN
            SET lease_expires_at = v_new_expires,
                active_lease_generation = p_expected_config_generation,
                max_committed_revision = GREATEST(max_committed_revision, v_committed_floor),
+               max_allocated_revision = GREATEST(max_allocated_revision, v_committed_floor),
                updated_at = v_now
          WHERE org_id = p_org_id
            AND logical_source_key = v_logical_key;
@@ -236,7 +274,7 @@ BEGIN
             'logical_source_key', v_logical_key,
             'source_revision', v_state.active_lease_rev,
             'max_committed_revision', v_committed_floor,
-            'max_allocated_revision', v_state.max_allocated_revision,
+            'max_allocated_revision', GREATEST(COALESCE(v_state.max_allocated_revision, 0), v_committed_floor),
             'lease_expires_at', v_new_expires,
             'config_generation', v_actual_gen
         );
@@ -247,7 +285,7 @@ BEGIN
             'acquired', false,
             'reason', 'stale_sync_lease',
             'max_committed_revision', v_committed_floor,
-            'max_allocated_revision', v_state.max_allocated_revision,
+            'max_allocated_revision', GREATEST(COALESCE(v_state.max_allocated_revision, 0), v_committed_floor),
             'config_generation', v_actual_gen
         );
     END IF;
@@ -276,6 +314,7 @@ BEGIN
         v_next_rev := NULL;
         UPDATE public.connector_logical_source_state
            SET max_committed_revision = GREATEST(max_committed_revision, v_committed_floor),
+               max_allocated_revision = GREATEST(max_allocated_revision, v_committed_floor),
                active_lease_token = p_lease_token,
                active_lease_rev = NULL,
                active_lease_connector_id = p_connector_id,
@@ -292,7 +331,7 @@ BEGIN
         'logical_source_key', v_logical_key,
         'source_revision', v_next_rev,
         'max_committed_revision', GREATEST(COALESCE(v_state.max_committed_revision, 0), v_committed_floor),
-        'max_allocated_revision', GREATEST(COALESCE(v_state.max_allocated_revision, 0), COALESCE(v_next_rev, 0)),
+        'max_allocated_revision', GREATEST(COALESCE(v_state.max_allocated_revision, 0), v_committed_floor, COALESCE(v_next_rev, 0)),
         'lease_expires_at', v_new_expires,
         'config_generation', v_actual_gen
     );
@@ -376,6 +415,7 @@ DECLARE
     v_prefix_max_rev BIGINT := 0;
     v_high_rev BIGINT := 0;
     v_frontier_rev BIGINT := 0;
+    v_persist_rev BIGINT := 0;
     v_run RECORD;
     v_state public.connector_logical_source_state%ROWTYPE;
     v_has_state BOOLEAN := false;
@@ -475,20 +515,22 @@ BEGIN
       FROM (
           SELECT CASE WHEN v_has_state THEN COALESCE(v_state.max_committed_revision, 0) ELSE 0 END AS rev
           UNION ALL
-          SELECT CASE
-                     WHEN v_current_cursor IS NOT NULL
-                      AND jsonb_typeof(v_current_cursor) = 'object'
-                      AND jsonb_typeof(v_current_cursor->'source_revision') = 'number'
-                      AND (v_current_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
-                     THEN (v_current_cursor->>'source_revision')::BIGINT
-                     ELSE 0
-                 END AS rev
+          SELECT (c.sync_cursor->>'source_revision')::BIGINT AS rev
+            FROM public.connectors c
+           WHERE c.org_id = p_org_id
+             AND COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) = v_logical_key
+             AND c.sync_cursor IS NOT NULL
+             AND jsonb_typeof(c.sync_cursor) = 'object'
+             AND jsonb_typeof(c.sync_cursor->'source_revision') = 'number'
+             AND (c.sync_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$'
           UNION ALL
           SELECT (r.watermark_cursor_snapshot->>'source_revision')::BIGINT AS rev
             FROM public.connector_snapshot_runs r
+            JOIN public.connectors c
+              ON c.id = r.connector_id
+             AND c.org_id = r.org_id
            WHERE r.org_id = p_org_id
-             AND r.connector_id = p_connector_id
-             AND r.config_generation = p_expected_config_generation
+             AND COALESCE(NULLIF(c.logical_source_key, ''), c.source_type || ':' || c.id::text) = v_logical_key
              AND r.status = 'committed'
              AND r.watermark_cursor_snapshot IS NOT NULL
              AND jsonb_typeof(r.watermark_cursor_snapshot) = 'object'
@@ -698,45 +740,51 @@ BEGIN
        );
 
     IF v_earliest_incomplete IS NOT NULL AND v_run.period_start >= v_earliest_incomplete THEN
-        IF v_incoming_rev IS NOT NULL THEN
+        v_persist_rev := GREATEST(COALESCE(v_incoming_rev, 0), v_max_committed_rev);
+        IF v_persist_rev > 0 THEN
             INSERT INTO public.connector_logical_source_state (
                 org_id, logical_source_key, max_committed_revision, max_allocated_revision, updated_at
             ) VALUES (
-                p_org_id, v_logical_key, v_incoming_rev, v_incoming_rev, v_now
+                p_org_id, v_logical_key, v_persist_rev, v_persist_rev, v_now
             )
             ON CONFLICT (org_id, logical_source_key) DO UPDATE SET
                 max_committed_revision = GREATEST(public.connector_logical_source_state.max_committed_revision, EXCLUDED.max_committed_revision),
                 max_allocated_revision = GREATEST(public.connector_logical_source_state.max_allocated_revision, EXCLUDED.max_allocated_revision),
                 active_lease_token = CASE
-                    WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                    WHEN v_incoming_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                      AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                      AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_token
                 END,
                 active_lease_rev = CASE
-                    WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                    WHEN v_incoming_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                      AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                      AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_rev
                 END,
                 active_lease_connector_id = CASE
-                    WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                    WHEN v_incoming_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                      AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                      AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_connector_id
                 END,
                 active_lease_generation = CASE
-                    WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                    WHEN v_incoming_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                      AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                      AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_generation
                 END,
                 lease_expires_at = CASE
-                    WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                    WHEN v_incoming_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                      AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                      AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
@@ -907,45 +955,51 @@ BEGIN
         );
     END IF;
 
-    IF v_incoming_rev IS NOT NULL THEN
+    v_persist_rev := GREATEST(COALESCE(v_incoming_rev, 0), v_max_committed_rev);
+    IF v_persist_rev > 0 THEN
         INSERT INTO public.connector_logical_source_state (
             org_id, logical_source_key, max_committed_revision, max_allocated_revision, updated_at
         ) VALUES (
-            p_org_id, v_logical_key, v_incoming_rev, v_incoming_rev, v_now
+            p_org_id, v_logical_key, v_persist_rev, v_persist_rev, v_now
         )
         ON CONFLICT (org_id, logical_source_key) DO UPDATE SET
             max_committed_revision = GREATEST(public.connector_logical_source_state.max_committed_revision, EXCLUDED.max_committed_revision),
             max_allocated_revision = GREATEST(public.connector_logical_source_state.max_allocated_revision, EXCLUDED.max_allocated_revision),
             active_lease_token = CASE
-                WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                WHEN v_incoming_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                  AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                  AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_token
             END,
             active_lease_rev = CASE
-                WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                WHEN v_incoming_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                  AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                  AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_rev
             END,
             active_lease_connector_id = CASE
-                WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                WHEN v_incoming_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                  AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                  AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_connector_id
             END,
             active_lease_generation = CASE
-                WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                WHEN v_incoming_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                  AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                  AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_generation
             END,
             lease_expires_at = CASE
-                WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
+                WHEN v_incoming_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_connector_id = p_connector_id
                  AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
                  AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL

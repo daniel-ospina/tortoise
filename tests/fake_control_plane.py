@@ -850,15 +850,20 @@ class FakeControlPlane:
                     return found
 
                 def _record_source_state_commit(
-                    org_key: str, lsk_key: str, cid_key: str, rev_val: int,
+                    org_key: str,
+                    lsk_key: str,
+                    cid_key: str,
+                    persist_rev: int,
+                    incoming_rev_val: int | None,
                 ) -> None:
                     st = _get_or_init_source_state(org_key, lsk_key)
-                    st["max_committed_revision"] = max(int(st.get("max_committed_revision") or 0), rev_val)
-                    st["max_allocated_revision"] = max(int(st.get("max_allocated_revision") or 0), rev_val)
+                    st["max_committed_revision"] = max(int(st.get("max_committed_revision") or 0), persist_rev)
+                    st["max_allocated_revision"] = max(int(st.get("max_allocated_revision") or 0), persist_rev)
                     if (
-                        str(st.get("active_lease_connector_id") or "") == str(cid_key)
+                        incoming_rev_val is not None
+                        and str(st.get("active_lease_connector_id") or "") == str(cid_key)
                         and st.get("active_lease_rev") is not None
-                        and int(st["active_lease_rev"]) == rev_val
+                        and int(st["active_lease_rev"]) == incoming_rev_val
                     ):
                         st["active_lease_token"] = None
                         st["active_lease_rev"] = None
@@ -867,20 +872,26 @@ class FakeControlPlane:
                         st["lease_expires_at"] = None
                     st["updated_at"] = _utcnow().isoformat()
 
-                logical_key = conn.get("logical_source_key") or (
-                    f"{conn.get('source_type') or 'connector'}:{conn.get('id')}"
-                )
-                source_state = _get_or_init_source_state(org_id, logical_key)
+                def _lsk_of(c_row: dict[str, Any]) -> str:
+                    return c_row.get("logical_source_key") or (
+                        f"{c_row.get('source_type') or 'connector'}:{c_row.get('id')}"
+                    )
 
-                max_committed_rev = max(
-                    int((source_state or {}).get("max_committed_revision") or 0),
-                    _cursor_rev_or_zero(conn.get("sync_cursor")),
-                )
+                logical_key = _lsk_of(conn)
+                source_state = _get_or_init_source_state(org_id, logical_key)
+                sibling_conns = [
+                    c for c in self.tables.get("connectors", [])
+                    if c.get("org_id") == org_id and _lsk_of(c) == logical_key
+                ]
+                sibling_cids = {str(c.get("id")) for c in sibling_conns}
+
+                max_committed_rev = int((source_state or {}).get("max_committed_revision") or 0)
+                for c_row in sibling_conns:
+                    max_committed_rev = max(max_committed_rev, _cursor_rev_or_zero(c_row.get("sync_cursor")))
                 for r in self.tables.get("connector_snapshot_runs", []):
                     if (
                         r.get("org_id") == org_id
-                        and str(r.get("connector_id")) == str(connector_id)
-                        and int(r.get("config_generation") or 0) == int(expected_gen)
+                        and str(r.get("connector_id")) in sibling_cids
                         and r.get("status") == "committed"
                     ):
                         max_committed_rev = max(
@@ -1049,8 +1060,9 @@ class FakeControlPlane:
 
                 earliest_incomplete = min(incomplete, key=lambda pair: pair[0]) if incomplete else None
                 if earliest_incomplete is not None and _ts(run.get("period_start")) >= earliest_incomplete[0]:
-                    if incoming_rev is not None:
-                        _record_source_state_commit(org_id, logical_key, str(connector_id), incoming_rev)
+                    persist_rev = max(incoming_rev or 0, max_committed_rev)
+                    if persist_rev > 0:
+                        _record_source_state_commit(org_id, logical_key, str(connector_id), persist_rev, incoming_rev)
                     return {
                         "committed": True,
                         "cursor_advanced": False,
@@ -1117,8 +1129,9 @@ class FakeControlPlane:
                         "reason": "erased_cursor_tombstoned",
                         "config_generation": actual_gen,
                     }
-                if incoming_rev is not None:
-                    _record_source_state_commit(org_id, logical_key, str(connector_id), incoming_rev)
+                persist_rev = max(incoming_rev or 0, max_committed_rev)
+                if persist_rev > 0:
+                    _record_source_state_commit(org_id, logical_key, str(connector_id), persist_rev, incoming_rev)
                 if frontier_cursor is not None:
                     conn["sync_cursor"] = copy.deepcopy(frontier_cursor)
                 if earliest_incomplete is None:
@@ -1211,16 +1224,24 @@ class FakeControlPlane:
                             return v
                     return 0
 
-                committed_floor = max(int(st.get("max_committed_revision") or 0), _rev_of(conn.get("sync_cursor")))
+                sibling_conns = [
+                    c for c in self.tables.get("connectors", [])
+                    if c.get("org_id") == org_id
+                    and (c.get("logical_source_key") or f"{c.get('source_type') or 'connector'}:{c.get('id')}") == lsk
+                ]
+                sibling_cids = {str(c.get("id")) for c in sibling_conns}
+                committed_floor = int(st.get("max_committed_revision") or 0)
+                for c_row in sibling_conns:
+                    committed_floor = max(committed_floor, _rev_of(c_row.get("sync_cursor")))
                 for r in self.tables.get("connector_snapshot_runs", []):
                     if (
                         r.get("org_id") == org_id
-                        and str(r.get("connector_id")) == str(connector_id)
-                        and int(r.get("config_generation") or 0) == int(expected_gen)
+                        and str(r.get("connector_id")) in sibling_cids
                         and r.get("status") == "committed"
                     ):
                         committed_floor = max(committed_floor, _rev_of(r.get("watermark_cursor_snapshot")))
-                alloc_floor = max(int(st.get("max_allocated_revision") or 0), committed_floor, min_floor)
+                reported_alloc = max(int(st.get("max_allocated_revision") or 0), committed_floor)
+                alloc_floor = max(reported_alloc, min_floor)
                 from datetime import timedelta
                 now_dt = _utcnow()
                 new_expires = (now_dt + timedelta(seconds=ttl_s)).isoformat()
@@ -1235,7 +1256,7 @@ class FakeControlPlane:
                         "acquired": False,
                         "reason": "sync_lease_held",
                         "max_committed_revision": committed_floor,
-                        "max_allocated_revision": int(st.get("max_allocated_revision") or 0),
+                        "max_allocated_revision": reported_alloc,
                         "lease_expires_at": st.get("lease_expires_at"),
                         "config_generation": actual_gen,
                     }
@@ -1254,6 +1275,7 @@ class FakeControlPlane:
                     st["lease_expires_at"] = new_expires
                     st["active_lease_generation"] = int(expected_gen)
                     st["max_committed_revision"] = max(int(st.get("max_committed_revision") or 0), committed_floor)
+                    st["max_allocated_revision"] = max(int(st.get("max_allocated_revision") or 0), committed_floor)
                     st["updated_at"] = now_dt.isoformat()
                     return {
                         "acquired": True,
@@ -1261,7 +1283,7 @@ class FakeControlPlane:
                         "logical_source_key": lsk,
                         "source_revision": st.get("active_lease_rev"),
                         "max_committed_revision": committed_floor,
-                        "max_allocated_revision": int(st.get("max_allocated_revision") or 0),
+                        "max_allocated_revision": int(st["max_allocated_revision"]),
                         "lease_expires_at": new_expires,
                         "config_generation": actual_gen,
                     }
@@ -1270,7 +1292,7 @@ class FakeControlPlane:
                         "acquired": False,
                         "reason": "stale_sync_lease",
                         "max_committed_revision": committed_floor,
-                        "max_allocated_revision": int(st.get("max_allocated_revision") or 0),
+                        "max_allocated_revision": reported_alloc,
                         "config_generation": actual_gen,
                     }
                 if allocate_rev:
@@ -1285,6 +1307,7 @@ class FakeControlPlane:
                     st["active_lease_rev"] = next_rev
                 else:
                     next_rev = None
+                    st["max_allocated_revision"] = max(int(st.get("max_allocated_revision") or 0), committed_floor)
                     st["active_lease_rev"] = None
                 st["max_committed_revision"] = max(int(st.get("max_committed_revision") or 0), committed_floor)
                 st["active_lease_token"] = lease_token

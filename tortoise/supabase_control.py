@@ -3892,6 +3892,8 @@ def snapshot_run_complete(cp, *, run_id: str, org_id: str, connector_id: str,
     ``config_generation`` AND ensures no earlier incomplete window blocks
     advancing ``connectors.sync_cursor`` / ``sync_status``.
     """
+    if isinstance(expected_config_generation, bool) or not isinstance(expected_config_generation, int):
+        raise ValueError("expected_config_generation must be an exact int")
     if (
         isinstance(new_cursor, dict)
         and "source_revision" in new_cursor
@@ -3987,6 +3989,8 @@ def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,
                       expected_config_generation: int,
                       error: str = "") -> dict:
     """Atomically mark a running snapshot run failed via RPC without clobbering newer commits."""
+    if isinstance(expected_config_generation, bool) or not isinstance(expected_config_generation, int):
+        raise ValueError("expected_config_generation must be an exact int")
     result = cp.rpc_value(
         "fail_connector_snapshot_run",
         {

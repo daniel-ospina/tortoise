@@ -282,7 +282,7 @@ class _PGliteCursor:
 class _PGliteRecordConnection:
     """Real PGlite Postgres connection enforcing migrations + RLS for tests."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, stop_before_migration: str | None = None) -> None:
         driver = r"""
 import { PGlite } from '@electric-sql/pglite';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -346,11 +346,15 @@ function stripSqlComments(sql) {
 }
 
 const migDir = process.env.MIG_DIR;
+const stopBefore = process.env.STOP_BEFORE_MIGRATION || '';
 const versionOf = (f) => (f.match(/^([0-9]+)_/) || [, f])[1];
 const files = readdirSync(migDir)
   .filter((f) => f.endsWith('.sql'))
   .sort((a, b) => (versionOf(a) < versionOf(b) ? -1 : versionOf(a) > versionOf(b) ? 1 : 0));
 for (const f of files) {
+  if (stopBefore && f === stopBefore) {
+    break;
+  }
   const sql = readFileSync(`${migDir}/${f}`, 'utf8');
   const executable = stripSqlComments(sql);
   if (/CREATE\s+EXTENSION\s+(?:IF\s+NOT\s+EXISTS\s+)?["']?vector\b/i.test(executable)) {
@@ -393,6 +397,8 @@ for await (const line of rl) {
 """
         env = dict(os.environ)
         env["MIG_DIR"] = str(REPO_ROOT / "supabase" / "migrations")
+        if stop_before_migration:
+            env["STOP_BEFORE_MIGRATION"] = stop_before_migration
         self._proc = subprocess.Popen(
             ["node", "--input-type=module", "-e", driver],
             cwd=str(REPO_ROOT / "supabase" / "tests" / "pglite"),
@@ -3481,6 +3487,79 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         s["logical_source_key"] == "synthetic_feed:org_front" and int(s["max_committed_revision"]) > 0
         for s in cp_front.tables.get("connector_logical_source_state", [])
     )
+    # R5 helper exact-int validation for snapshot_run_complete and snapshot_run_fail.
+    for bad_gen in (True, False, 1.5, "1"):
+        with pytest.raises(ValueError, match="exact int"):
+            sc.snapshot_run_complete(
+                cp_ls, run_id="r-bad", org_id=org_ls,
+                connector_id=c_ls2_id, expected_config_generation=bad_gen,  # type: ignore[arg-type]
+                new_cursor={"source_revision": 99},
+            )
+        with pytest.raises(ValueError, match="exact int"):
+            sc.snapshot_run_fail(
+                cp_ls, run_id="r-bad", org_id=org_ls,
+                connector_id=c_ls2_id, expected_config_generation=bad_gen,  # type: ignore[arg-type]
+                error="boom",
+            )
+    # R5 FakeControlPlane cross-connector, cross-generation, and revisionless floor healing.
+    lsk_r5 = f"synthetic_feed:{org_ls}:r5_heal"
+    c_r5_a = sc.connector_create(
+        cp_ls, org_id=org_ls, source_type="synthetic_feed_r5a", config={},
+        graph_id="g_ls", config_generation=1, logical_source_key=lsk_r5,
+    )
+    c_r5_b = sc.connector_create(
+        cp_ls, org_id=org_ls, source_type="synthetic_feed_r5b", config={},
+        graph_id="g_ls", config_generation=1, logical_source_key=lsk_r5,
+    )
+    assert c_r5_a is not None and c_r5_b is not None
+    c_r5_a_id, c_r5_b_id = str(c_r5_a["id"]), str(c_r5_b["id"])
+    r_r5_g1 = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_r5_a_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="r5g1", observed_at="2026-11-09T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 55},
+    )
+    assert r_r5_g1 is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_r5_g1["run_id"]), org_id=org_ls,
+        connector_id=c_r5_a_id, expected_config_generation=1,
+        new_cursor={"source_revision": 55},
+    )["committed"] is True
+    # Drop state row and bump c_r5_a to gen=2 with NULL cursor; revisionless completion heals to (55, 55).
+    cp_ls.tables["connector_logical_source_state"] = [
+        s for s in cp_ls.tables.get("connector_logical_source_state", [])
+        if not (s.get("org_id") == org_ls and s.get("logical_source_key") == lsk_r5)
+    ]
+    c_r5_a_row = next(c for c in cp_ls.tables["connectors"] if str(c["id"]) == c_r5_a_id)
+    c_r5_a_row["config_generation"] = 2
+    c_r5_a_row["sync_cursor"] = None
+    r_r5_revless = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_r5_a_id,
+        config_generation=2, provider="synthetic_feed",
+        period_start="2026-11-09T00:00:00Z", period_end="2026-11-16T00:00:00Z",
+        payload_hash="r5rl", observed_at="2026-11-16T01:00:00Z",
+    )
+    assert r_r5_revless is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_r5_revless["run_id"]), org_id=org_ls,
+        connector_id=c_r5_a_id, expected_config_generation=2,
+        new_cursor={"page": 1},
+    )["committed"] is True
+    healed_r5 = next(
+        s for s in cp_ls.tables["connector_logical_source_state"]
+        if s.get("org_id") == org_ls and s.get("logical_source_key") == lsk_r5
+    )
+    assert healed_r5["max_committed_revision"] == 55
+    assert healed_r5["max_allocated_revision"] == 55
+    la_r5_b = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_r5_b_id, expected_config_generation=1,
+        logical_source_key=lsk_r5, lease_token="tok_r5_b", ttl_seconds=60,
+    )
+    assert la_r5_b["acquired"] is True and la_r5_b["source_revision"] == 56
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_r5, lease_token="tok_r5_b",
+    )["released"] is True
 
     # Real SQL verification (psycopg or PGlite) directly against public.complete_connector_snapshot_run!
     pg_suffix = uuid.uuid4().hex[:8]
@@ -3933,6 +4012,63 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
             f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_ident_lsk}', 'pg_tok_ident') AS res",
             "res",
         )["released"] is True
+        # 11) R5 runtime floor healing (deleted state row + sibling connector + cross-generation).
+        pg_r5_lsk = f"synthetic_feed:{pg_org}:r5_heal"
+        pg_r5_a = str(uuid.uuid4())
+        pg_r5_b = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key, sync_cursor) VALUES "
+            f"('{pg_r5_a}', '{pg_org}', 'synthetic_feed_r5a', '{{}}'::jsonb, 1, '{pg_r5_lsk}', '{{\"source_revision\":41}}'::jsonb), "
+            f"('{pg_r5_b}', '{pg_org}', 'synthetic_feed_r5b', '{{}}'::jsonb, 1, '{pg_r5_lsk}', NULL);"
+        )
+        _exec(
+            f"DELETE FROM public.connector_logical_source_state WHERE org_id = '{pg_org}' AND logical_source_key = '{pg_r5_lsk}';"
+        )
+        id_r5_rl = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+            f"VALUES ('{id_r5_rl}', '{pg_org}', '{pg_graph}', '{pg_r5_a}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'r5rlpg', 'running');"
+        )
+        assert _pg_complete(id_r5_rl, pg_r5_a, "'{\"page\":1}'::jsonb")["committed"] is True
+        assert _query_one(
+            f"SELECT jsonb_build_object('c', max_committed_revision, 'a', max_allocated_revision) AS st "
+            f"FROM public.connector_logical_source_state WHERE org_id = '{pg_org}' AND logical_source_key = '{pg_r5_lsk}'",
+            "st",
+        ) == {"c": 41, "a": 41}
+        id_r5_b1 = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+            f"VALUES ('{id_r5_b1}', '{pg_org}', '{pg_graph}', '{pg_r5_b}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'r5b1pg', 'running');"
+        )
+        r5_b1_res = _pg_complete(id_r5_b1, pg_r5_b, "'{\"source_revision\":1}'::jsonb")
+        assert r5_b1_res["committed"] is False and r5_b1_res["reason"] == "stale_source_revision"
+        pg_r5_lease = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_r5_b}'::uuid, 1, '{pg_r5_lsk}', 'pg_r5_tok', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pg_r5_lease["acquired"] is True and pg_r5_lease["source_revision"] == 42
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_r5_lsk}', 'pg_r5_tok') AS res",
+            "res",
+        )["released"] is True
+        # Cross-generation: gen=1 committed rev 55 blocks rev 1..55 on gen=2 even with NULL cursor and absent state row.
+        pg_r5_g_lsk = f"synthetic_feed:{pg_org}:r5_xgen"
+        pg_r5_g = str(uuid.uuid4())
+        id_r5_g1 = str(uuid.uuid4())
+        id_r5_g2_bad = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key, sync_cursor) "
+            f"VALUES ('{pg_r5_g}', '{pg_org}', 'synthetic_feed_r5g', '{{}}'::jsonb, 2, '{pg_r5_g_lsk}', NULL);\n"
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{id_r5_g1}', '{pg_org}', '{pg_graph}', '{pg_r5_g}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'r5xg1', 'committed', '{{\"source_revision\":55}}'::jsonb), "
+            f"('{id_r5_g2_bad}', '{pg_org}', '{pg_graph}', '{pg_r5_g}', 2, 'synthetic_feed', '2026-11-09T00:00:00Z', '2026-11-16T00:00:00Z', 'r5xg2', 'running', NULL);"
+        )
+        r5_g2_res = _query_one(
+            f"SELECT public.complete_connector_snapshot_run('{id_r5_g2_bad}'::uuid, '{pg_org}', '{pg_r5_g}'::uuid, 2, '{{\"source_revision\":55}}'::jsonb) AS res",
+            "res",
+        )
+        assert r5_g2_res["committed"] is False and r5_g2_res["reason"] == "stale_source_revision"
+        assert r5_g2_res["actual_source_revision"] == 55
         # Same-transaction 1s lease expiry must see clock_timestamp(), not frozen now().
         tx_cur = pg_conn.cursor()
         tx_cur.execute("BEGIN")
@@ -3957,3 +4093,236 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
                 pg_conn.exec_raw("COMMIT;")
     finally:
         pg_conn.close()
+
+    # 12) True pre-migration -> post-migration upgrade path (PGlite) proving backfill & idempotency.
+    pglite_pkg = REPO_ROOT / "supabase" / "tests" / "pglite" / "node_modules" / "@electric-sql" / "pglite"
+    if pglite_pkg.exists() or not os.environ.get("TORTOISE_RECORD_DSN"):
+        mig_name = "20261224020000_complete_snapshot_run_monotonic_revision.sql"
+        mig_sql = (REPO_ROOT / "supabase" / "migrations" / mig_name).read_text(encoding="utf-8")
+        upg_conn = _PGliteRecordConnection(stop_before_migration=mig_name)
+        try:
+            def _uexec(sql_stmt: str) -> None:
+                upg_conn.exec_raw(sql_stmt)
+
+            def _uq(sql_stmt: str, col: str):
+                cur = upg_conn.cursor()
+                cur.execute(sql_stmt)
+                row = cur.fetchone()
+                assert row is not None
+                return row[col] if isinstance(row, dict) else row[0]
+
+            assert _uq("SELECT to_regclass('public.connector_logical_source_state') AS t", "t") is None
+            u_org = "org_upg"
+            u_graph = "g_upg"
+            _uexec(
+                f"INSERT INTO public.organizations (id, name, graph_name) VALUES ('{u_org}', '{u_org}', 'org_{u_org}');\n"
+                f"INSERT INTO public.graphs (id, org_id, name, namespace) VALUES ('{u_graph}', '{u_org}', '{u_graph}', 'org_{u_org}_{u_graph}');"
+            )
+            u_c1 = str(uuid.uuid4())
+            u_c_rot = str(uuid.uuid4())
+            u_c_empty = str(uuid.uuid4())
+            u_c_bad = str(uuid.uuid4())
+            _uexec(
+                f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key, sync_cursor) VALUES "
+                f"('{u_c1}', '{u_org}', 'synthetic_feed', '{{}}'::jsonb, 1, 'synthetic_feed:upg_acct', NULL), "
+                f"('{u_c_rot}', '{u_org}', 'synthetic_feed_rot', '{{}}'::jsonb, 2, 'synthetic_feed:upg_rot', NULL), "
+                f"('{u_c_empty}', '{u_org}', 'synthetic_feed_empty', '{{}}'::jsonb, 1, '', '{{\"source_revision\":19}}'::jsonb), "
+                f"('{u_c_bad}', '{u_org}', 'synthetic_feed_bad', '{{}}'::jsonb, 1, 'synthetic_feed:upg_bad', '{{\"source_revision\":\"bad\"}}'::jsonb);"
+            )
+            u_r41 = str(uuid.uuid4())
+            u_rgap = str(uuid.uuid4())
+            u_r48 = str(uuid.uuid4())
+            u_r55 = str(uuid.uuid4())
+            u_rbad = str(uuid.uuid4())
+            _uexec(
+                f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+                f"('{u_r41}', '{u_org}', '{u_graph}', '{u_c1}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'u41', 'running', '{{\"source_revision\":41}}'::jsonb), "
+                f"('{u_rgap}', '{u_org}', '{u_graph}', '{u_c1}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-11-23T00:00:00Z', 'ugap', 'failed', NULL), "
+                f"('{u_r48}', '{u_org}', '{u_graph}', '{u_c1}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-11-30T00:00:00Z', 'u48', 'running', '{{\"source_revision\":48}}'::jsonb), "
+                f"('{u_r55}', '{u_org}', '{u_graph}', '{u_c_rot}', 1, 'synthetic_feed_rot', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'u55', 'committed', '{{\"source_revision\":55}}'::jsonb), "
+                f"('{u_rbad}', '{u_org}', '{u_graph}', '{u_c_bad}', 1, 'synthetic_feed_bad', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'ubad', 'committed', '{{\"source_revision\":1.5}}'::jsonb);"
+            )
+            assert _uq(
+                f"SELECT public.complete_connector_snapshot_run('{u_r41}'::uuid, '{u_org}', '{u_c1}'::uuid, 1, '{{\"source_revision\":41}}'::jsonb) AS res",
+                "res",
+            )["committed"] is True
+            assert _uq(
+                f"SELECT public.complete_connector_snapshot_run('{u_r48}'::uuid, '{u_org}', '{u_c1}'::uuid, 1, '{{\"source_revision\":48}}'::jsonb) AS res",
+                "res",
+            )["reason"] == "earlier_incomplete_run"
+            # Apply migration TWICE (upgrade + idempotency).
+            _uexec(mig_sql)
+            _uexec(mig_sql)
+            # Assert immediate seeded rows BEFORE any new RPC call.
+            for key_name, expected in (
+                ("synthetic_feed:upg_acct", {"c": 48, "a": 48}),
+                ("synthetic_feed:upg_rot", {"c": 55, "a": 55}),
+                (f"synthetic_feed_empty:{u_c_empty}", {"c": 19, "a": 19}),
+            ):
+                assert _uq(
+                    f"SELECT jsonb_build_object('c', max_committed_revision, 'a', max_allocated_revision) AS st "
+                    f"FROM public.connector_logical_source_state WHERE org_id = '{u_org}' AND logical_source_key = '{key_name}'",
+                    "st",
+                ) == expected
+            assert _uq(
+                f"SELECT COUNT(*)::int AS cnt FROM public.connector_logical_source_state "
+                f"WHERE org_id = '{u_org}' AND logical_source_key = 'synthetic_feed:upg_bad'",
+                "cnt",
+            ) == 0
+            # Revisionless completion on c1 keeps cursor 41 AND keeps state at 48.
+            u_rl = str(uuid.uuid4())
+            _uexec(
+                f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+                f"VALUES ('{u_rl}', '{u_org}', '{u_graph}', '{u_c1}', 1, 'synthetic_feed', '2026-11-09T00:00:00Z', '2026-11-16T00:00:00Z', 'url', 'running');"
+            )
+            u_rl_res = _uq(
+                f"SELECT public.complete_connector_snapshot_run('{u_rl}'::uuid, '{u_org}', '{u_c1}'::uuid, 1, '{{\"page\":2}}'::jsonb) AS res",
+                "res",
+            )
+            assert u_rl_res["committed"] is True and u_rl_res["sync_cursor"] == {"page": 2, "source_revision": 41}
+            assert _uq(
+                f"SELECT max_committed_revision::int AS mc FROM public.connector_logical_source_state "
+                f"WHERE org_id = '{u_org}' AND logical_source_key = 'synthetic_feed:upg_acct'",
+                "mc",
+            ) == 48
+            # Sibling connector c2 sharing synthetic_feed:upg_acct cannot commit rev 1 and allocates 49.
+            u_c2 = str(uuid.uuid4())
+            u_c2_r1 = str(uuid.uuid4())
+            _uexec(
+                f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) "
+                f"VALUES ('{u_c2}', '{u_org}', 'synthetic_feed_sib', '{{}}'::jsonb, 1, 'synthetic_feed:upg_acct');\n"
+                f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+                f"VALUES ('{u_c2_r1}', '{u_org}', '{u_graph}', '{u_c2}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'uc2r1', 'running');"
+            )
+            u_c2_bad = _uq(
+                f"SELECT public.complete_connector_snapshot_run('{u_c2_r1}'::uuid, '{u_org}', '{u_c2}'::uuid, 1, '{{\"source_revision\":1}}'::jsonb) AS res",
+                "res",
+            )
+            assert u_c2_bad["committed"] is False and u_c2_bad["reason"] == "stale_source_revision"
+            assert u_c2_bad["actual_source_revision"] == 48
+            u_c2_l = _uq(
+                f"SELECT public.acquire_connector_source_lease('{u_org}', '{u_c2}'::uuid, 1, 'synthetic_feed:upg_acct', 'u_tok_49', 60, 0, true, false) AS res",
+                "res",
+            )
+            assert u_c2_l["acquired"] is True and u_c2_l["source_revision"] == 49
+            assert _uq(
+                f"SELECT public.release_connector_source_lease('{u_org}', 'synthetic_feed:upg_acct', 'u_tok_49') AS res",
+                "res",
+            )["released"] is True
+            # Disconnect c1 & c2, reconnect c3 -> allocates 50 and rejects rev 1 & 48.
+            u_c3 = str(uuid.uuid4())
+            _uexec(
+                f"DELETE FROM public.connectors WHERE id IN ('{u_c1}'::uuid, '{u_c2}'::uuid) AND org_id = '{u_org}';\n"
+                f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) "
+                f"VALUES ('{u_c3}', '{u_org}', 'synthetic_feed', '{{}}'::jsonb, 1, 'synthetic_feed:upg_acct');"
+            )
+            u_c3_l = _uq(
+                f"SELECT public.acquire_connector_source_lease('{u_org}', '{u_c3}'::uuid, 1, 'synthetic_feed:upg_acct', 'u_tok_50', 60, 0, true, false) AS res",
+                "res",
+            )
+            assert u_c3_l["acquired"] is True and u_c3_l["source_revision"] == 50
+            for stale_r in (1, 48):
+                sid = str(uuid.uuid4())
+                _uexec(
+                    f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+                    f"VALUES ('{sid}', '{u_org}', '{u_graph}', '{u_c3}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'u_st_{stale_r}', 'running');"
+                )
+                s_res = _uq(
+                    f"SELECT public.complete_connector_snapshot_run('{sid}'::uuid, '{u_org}', '{u_c3}'::uuid, 1, '{{\"source_revision\":{stale_r}}}'::jsonb) AS res",
+                    "res",
+                )
+                assert s_res["committed"] is False and s_res["reason"] == "stale_source_revision"
+        finally:
+            upg_conn.close()
+
+
+def test_sdk_fenced_writes_and_source_revision_aware_reconciliation(sdk_factory, tmp_path) -> None:
+    """Real TortoiseSDK _fenced_create_event/_fenced_update_event and orphan-aware _live_reading_props."""
+    from tortoise.connectors.analytic_base import StaleSourceRevisionError
+
+    events_dir = tmp_path / "events_fenced"
+    events_dir.mkdir()
+    sdk = _make_journaled_sdk(sdk_factory, events_dir / "events.jsonl")
+    cp = FakeControlPlane(tables={"connectors": []})
+    conn = _seed_connector(cp, logical_source_key="synthetic_feed:fenced_1")
+    feed = _SyntheticConnector(cp=cp, sdk=sdk, org_id=ORG_A, connector_id=conn["id"], expected_generation=1)
+    try:
+        r7 = _make_reading(
+            conn["id"], metric_key="m_fence", indicator_slug="m_fence",
+            value_props=quantity_props(12, unit="people", quantity_exponent=0),
+            payload_hash="hf-12", logical_source_key="synthetic_feed:fenced_1",
+        )
+        coord = r7.snapshot_key.coordinate()
+        res7 = feed.project_reading_event(reading=r7, snapshot_run_id="run_a|sr=7", revision=7)
+        e7_id = str(res7["event_id"])
+        assert res7["created"] is True
+        # Verify E7 at rev 10 via _fenced_update_event.
+        sdk._fenced_update_event(
+            e7_id,
+            fencing_coordinate=coord,
+            fencing_revision=10,
+            fencing_mode="strict_lt",
+            lastVerifiedSourceRevision=10,
+        )
+        # Stale fenced create (rev 9) fails closed with zero duplicate created.
+        with pytest.raises(StaleSourceRevisionError):
+            sdk._fenced_create_event(
+                "m_fence reading",
+                "measurement",
+                fencing_coordinate=coord,
+                fencing_revision=9,
+                _server_id=r7.snapshot_key.event_id(9),
+                aboutObject=res7["indicator_id"],
+                snapshotCoordinate=coord,
+                sourceRevision=9,
+                snapshotRunId="run_stale|sr=9",
+                quantityMinor=13,
+                quantityExponent=0,
+                unit="people",
+            )
+        assert feed._event_props_by_id(r7.snapshot_key.event_id(9)) is None
+        # Stale fenced withdrawal (rev 10) fails closed leaving E7 live at lastVerifiedSourceRevision=10.
+        with pytest.raises(StaleSourceRevisionError):
+            sdk._fenced_update_event(
+                e7_id,
+                fencing_coordinate=coord,
+                fencing_revision=10,
+                fencing_mode="strict_lt",
+                status="retracted",
+                retractedByRunId="run_w|sr=10",
+            )
+        e7_after = feed._event_props_by_id(e7_id)
+        assert e7_after is not None and feed._is_event_live(e7_after)
+        assert e7_after.get("lastVerifiedSourceRevision") == 10
+        # Force-create a stale orphan E9 (sr=9, supersedesEventId=E7) directly via raw _create_event.
+        orphan_id = r7.snapshot_key.event_id(9)
+        sdk._create_event(
+            "m_fence reading",
+            "measurement",
+            _server_id=orphan_id,
+            aboutObject=res7["indicator_id"],
+            snapshotCoordinate=coord,
+            originKey=coord,
+            sourceRevision=9,
+            snapshotRunId="run_orphan|sr=9",
+            supersedesEventId=e7_id,
+            payloadHash="hf-13",
+            quantityMinor=13,
+            quantityExponent=0,
+            unit="people",
+        )
+        # Read-only lookup returns E7 without mutating E9.
+        ro_head = feed._live_reading_props(coord, reconcile_chain=False)
+        assert ro_head is not None and str(ro_head.get("id")) == e7_id
+        e9_ro = feed._event_props_by_id(orphan_id)
+        assert e9_ro is not None and feed._is_event_live(e9_ro)
+        # Reconciling retracts stale orphan E9 and keeps E7 live.
+        rec_head = feed._live_reading_props(coord, reconcile_chain=True)
+        assert rec_head is not None and str(rec_head.get("id")) == e7_id
+        e7_final = feed._event_props_by_id(e7_id)
+        e9_final = feed._event_props_by_id(orphan_id)
+        assert e7_final is not None and feed._is_event_live(e7_final)
+        assert e9_final is not None and not feed._is_event_live(e9_final)
+        assert e9_final.get("retractedReason") == "stale_superseded_orphan"
+    finally:
+        sdk.close()
