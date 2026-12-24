@@ -2280,7 +2280,14 @@ def list_sense_making_goals(
                 "signal_weight": w_score,
             })
 
-    return {"goals": capped_goals, "edges": goal_edges, "count": len(capped_goals)}
+    # `truncated` tells the client that `edges` only span the capped slice, so an
+    # edge-less goal cannot be reported as unplaced (the UI's Standalone tray).
+    return {
+        "goals": capped_goals,
+        "edges": goal_edges,
+        "count": len(capped_goals),
+        "truncated": len(goals) > cap,
+    }
 
 
 def _quantity_from_props(props: Mapping[str, Any]) -> float | None:

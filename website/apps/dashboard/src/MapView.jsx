@@ -217,6 +217,7 @@ export function MapView({
   })
 
   const [goals, setGoals] = useState([])
+  const [goalsTruncated, setGoalsTruncated] = useState(false)
   const [goalEdges, setGoalEdges] = useState([])
   const [listProjectionStatus, setListProjectionStatus] = useState({ goals: null, decisions: null })
   const [workData, setWorkData] = useState(null)
@@ -260,6 +261,7 @@ export function MapView({
   const lastRequestedKeyRef = useRef(null)
   const blueprintFetchKeyRef = useRef(null)
   const focusOptionsFetchKeyRef = useRef(null)
+  const driftQueueFetchKeyRef = useRef(null)
 
   // Registry mode assigns the default graph a generated `g_…` id rather than
   // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
@@ -661,6 +663,8 @@ export function MapView({
         routeQuery.lifecycle === 'include_drafts' || routeQuery.lifecycle === 'all'
       const focusOptionsKey = `${orgId}:${resolvedGraphId}:${includeFocusDrafts ? 1 : 0}:${reloadNonce}`
       const shouldFetchFocusOptions = focusOptionsFetchKeyRef.current !== focusOptionsKey
+      const driftQueueKey = `${orgId}:${resolvedGraphId}:${reloadNonce}`
+      const shouldFetchDriftQueue = driftQueueFetchKeyRef.current !== driftQueueKey
       const focusParams = {
         product: routeQuery.product,
         segment: routeQuery.segment,
@@ -674,7 +678,10 @@ export function MapView({
           (focusParams.lifecycle && focusParams.lifecycle !== 'active'),
       )
       const [gRes, dRes, fRes, bpRes, focusRes, driftRes, clarifyRes] = await Promise.all([
-        api.listGoals(focusParams),
+        api.listGoals({
+          ...focusParams,
+          includeDrafts: includeFocusDrafts,
+        }),
         api.listDecisions({ includeLoggedNotes, ...focusParams }),
         api.getFeeds().catch(() => ({ connected: [], catalog: [] })),
         shouldFetchBlueprint
@@ -683,7 +690,9 @@ export function MapView({
         shouldFetchFocusOptions
           ? api.getFocusOptions({ includeDrafts: includeFocusDrafts }).catch(() => null)
           : Promise.resolve(null),
-        api.getCanonicalDriftQueue({ limit: 50 }).catch(() => ({ items: [], total: 0 })),
+        shouldFetchDriftQueue
+          ? api.getCanonicalDriftQueue({ limit: 50 }).catch(() => ({ items: [], total: 0 }))
+          : Promise.resolve(null),
         api.getClarifyQueue({ limit: 5, includeSnoozed: false }).catch(() => ({
           items: [],
           count: 0,
@@ -691,7 +700,10 @@ export function MapView({
         })),
       ])
       if (loadSeqRef.current !== seq) return
-      setDriftQueue(driftRes || { items: [], total: 0 })
+      if (driftRes !== null) {
+        setDriftQueue(driftRes)
+        driftQueueFetchKeyRef.current = driftQueueKey
+      }
       setClarifyQueue(clarifyRes || { items: [], count: 0, total_open: 0 })
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
       const rawDecisions = Array.isArray(dRes?.decisions) ? dRes.decisions : []
@@ -706,6 +718,7 @@ export function MapView({
           : rawDecisions.filter((d) => !isStructuredDecision(d)).length
       const visibleDecisions = includeLoggedNotes ? rawDecisions : structuredDecisions
       setGoals(gList)
+      setGoalsTruncated(gRes?.truncated === true)
       setGoalEdges(Array.isArray(gRes?.edges) ? gRes.edges : [])
       setListProjectionStatus({
         goals: gRes?.projection_status || null,
@@ -893,6 +906,12 @@ export function MapView({
           setCascade(null)
           setDecisionGraph(null)
         }
+      } else if (!hasFocusFilters && !explicitGoalsViewRef.current && nextLoggedNotesCount > 0) {
+        setMode('decision')
+        setCascade(null)
+        setDecisionGraph(null)
+        setModelInstances(null)
+        setEntityNeighborhood(null)
       } else {
         setCascade(null)
         setDecisionGraph(null)
@@ -1001,11 +1020,13 @@ export function MapView({
   // the new graph and 404), and drop graph-scoped errors from the old one.
   useEffect(() => {
     setGoals([])
+    setGoalsTruncated(false)
     setGoalEdges([])
     setListProjectionStatus({ goals: null, decisions: null })
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
+    driftQueueFetchKeyRef.current = null
     setDriftDrawerOpen(false)
     setDriftDrawerEntityId(null)
     setDriftNotice('')
@@ -1062,11 +1083,13 @@ export function MapView({
     // never shows its empty state/selectors/canvas (or error banner) under the
     // newly selected graph's name.
     setGoals([])
+    setGoalsTruncated(false)
     setGoalEdges([])
     setListProjectionStatus({ goals: null, decisions: null })
     setWorkData(null)
     setSpineData(null)
     setDriftQueue(null)
+    driftQueueFetchKeyRef.current = null
     setDriftDrawerOpen(false)
     setDriftDrawerEntityId(null)
     setDriftNotice('')
@@ -1155,6 +1178,7 @@ export function MapView({
       // A successful write changes counts/kinds, so invalidate cached blueprint, focus options & work branches.
       blueprintFetchKeyRef.current = null
       focusOptionsFetchKeyRef.current = null
+      driftQueueFetchKeyRef.current = null
       setWorkMutationRev((v) => v + 1)
       const clearingWork = Boolean(opts.clearWorkSelectionId && opts.clearWorkSelectionId === selectedWorkId)
       if (clearingWork) {
@@ -1165,6 +1189,11 @@ export function MapView({
       await reloadWorkspace(clearingWork ? { selectedWorkId: null } : {})
       return res
     } catch (err) {
+      if (opts.reloadOnError) {
+        driftQueueFetchKeyRef.current = null
+        setWorkMutationRev((v) => v + 1)
+        await reloadWorkspace()
+      }
       setActionError(err?.message || 'Action was rejected by the server.')
       // Rethrow so callers do not treat a rejected write as success (e.g. a failed
       // Retract must not show a green "retracted" notice or close the editor).
@@ -1238,8 +1267,12 @@ export function MapView({
     setSelectedDecisionId(null)
     setSelectedEntityId(null)
     setSelectedModelKind(null)
-    syncRoute('spine', spineId || null)
-  }, [syncRoute])
+    historySeqRef.current += 1
+    setHistoryState({ data: null, loading: false, error: '' })
+    const nextQuery = { ...routeQuery, drawer: null }
+    setRouteQuery(nextQuery)
+    syncRoute('spine', spineId || null, resolvedGraphId, nextQuery)
+  }, [routeQuery, resolvedGraphId, syncRoute])
 
   const handleOpenWork = useCallback((workId = null) => {
     autoSelectedTargetRef.current = null
@@ -1364,26 +1397,20 @@ export function MapView({
             predicate: 'hasPart',
           })
         }
-      }),
+      }, { reloadOnError: true }),
     [api, runWrite],
   )
 
   const handleMarkTopLevelGoals = useCallback(
-    (goalObjs) =>
-      runWrite(async () => {
-        const nextTop = new Set(topLevelGoalIds)
-        for (const goal of goalObjs) {
-          if (!goal?.id) continue
-          if (goal.is_draft) {
-            await api.promoteEntity(goal.id)
-          }
-          await api.patchEntity(goal.id, { goalState: 'active' })
-          nextTop.add(goal.id)
-        }
-        setTopLevelGoalIds(nextTop)
-        saveTopLevelGoalIds(orgId, resolvedGraphId, nextTop)
-      }),
-    [api, runWrite, topLevelGoalIds, orgId, resolvedGraphId],
+    (goalObjs) => {
+      const nextTop = new Set(topLevelGoalIds)
+      for (const goal of goalObjs) {
+        if (goal?.id) nextTop.add(goal.id)
+      }
+      setTopLevelGoalIds(nextTop)
+      saveTopLevelGoalIds(orgId, resolvedGraphId, nextTop)
+    },
+    [topLevelGoalIds, orgId, resolvedGraphId],
   )
 
   const handleSearch = useCallback((q, opts) => api.search(q, opts), [api])
@@ -2418,7 +2445,11 @@ export function MapView({
     totalModelEntities > 0 ||
     totalWorkItems > 0 ||
     Number(spineData?.total_count || 0) > 0
+  const isDetailView =
+    (mode === 'goal' && Boolean(selectedGoalId || cascade)) ||
+    (mode === 'decision' && Boolean(selectedDecisionId || decisionGraph))
   const showFocusBar =
+    !isDetailView &&
     (mode === 'spine' || mode === 'goal' || mode === 'work' || mode === 'decision') &&
     !graphsPending &&
     (graphHasAnyItems || hasActiveFocusFilters)
@@ -2949,6 +2980,7 @@ export function MapView({
           cascade={cascade}
           overview={isAllGoalsOverview ? { goals, edges: goalEdges } : null}
           totalGoalCount={goals.length}
+          goalsTruncated={goalsTruncated}
           canWrite={canWrite}
           feeds={feeds}
           externalInspector={externalInspector}

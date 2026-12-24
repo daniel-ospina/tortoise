@@ -70,6 +70,7 @@ export function GoalCascadeMap({
   cascade = null,
   overview = null,
   totalGoalCount = 0,
+  goalsTruncated = false,
   canWrite = true,
   feeds = null,
   externalInspector = null,
@@ -144,6 +145,13 @@ export function GoalCascadeMap({
     if (!isOverview) {
       return { connectedOverviewGoals: [], standaloneOverviewGoals: [] }
     }
+    // A capped goal list computes its edges only among the returned slice, so an
+    // edge-less goal may still be linked through a goal that was cut off. Never
+    // claim a goal is "Standalone / Unplaced" (or offer placement against it) from
+    // an incomplete edge set.
+    if (goalsTruncated) {
+      return { connectedOverviewGoals: visibleOverviewGoals, standaloneOverviewGoals: [] }
+    }
     const validIds = new Set(visibleOverviewGoals.map((g) => g.id))
     const connectedIds = new Set()
     for (const e of overviewEdges) {
@@ -163,7 +171,7 @@ export function GoalCascadeMap({
       }
     }
     return { connectedOverviewGoals: connected, standaloneOverviewGoals: standalone }
-  }, [isOverview, visibleOverviewGoals, overviewEdges, topLevelGoalIds])
+  }, [isOverview, visibleOverviewGoals, overviewEdges, topLevelGoalIds, goalsTruncated])
 
   const standaloneTrayOpen =
     standaloneTrayPref !== null ? standaloneTrayPref : standaloneOverviewGoals.length <= 10
