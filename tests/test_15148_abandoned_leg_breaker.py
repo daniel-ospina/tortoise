@@ -218,6 +218,41 @@ def test_a_wedged_backend_with_a_live_handle_still_trips_the_breaker():
                for e in trace), trace
 
 
+def test_transport_closed_separates_caller_teardown_from_a_shared_pool():
+    """The breaker's teardown signal distinguishes the two close shapes.
+
+    A closed own-client projection tore its transport down (ignore the
+    abandoned failure); a closed projection on a SHARED host pool removed no
+    transport, so a late outcome there is still backend health evidence.
+    """
+    from tortoise.projection import FalkorProjection
+
+    class _Db:
+        def __init__(self):
+            self.closed = 0
+
+        def close(self):
+            self.closed += 1
+
+    def _proj(shared: bool):
+        p = object.__new__(FalkorProjection)
+        p._closed = False
+        p._db_shared = shared
+        p.db = _Db()
+        return p
+
+    own = _proj(shared=False)
+    assert own.transport_closed() is False
+    own.close()
+    assert own.db.closed == 1
+    assert own.transport_closed() is True
+
+    shared = _proj(shared=True)
+    shared.close()
+    assert shared.db.closed == 0, "a shared pool must outlive the projection"
+    assert shared.transport_closed() is False
+
+
 def test_an_abandoned_half_open_probe_returns_its_permit():
     """A discarded HALF_OPEN probe must not latch the breaker shut forever."""
     failing = _FakeGraph(exc=RuntimeError("connection refused"))
