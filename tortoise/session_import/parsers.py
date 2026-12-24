@@ -305,26 +305,30 @@ def _strip_grok_system_tags(text: str) -> str:
     return text.strip()
 
 
+_GROK_QUERY_PREFIXES = (
+    "",
+    "The user sent a message while you were working:\n",
+    "The user interrupted the previous turn:\n",
+)
+
+
 def _extract_grok_user_query(text: str) -> str:
     """Recover the typed query from Grok's model-facing user prompt envelope.
 
-    A ``<user_query>`` envelope mirrors upstream ``extract_user_query``
-    (strip runtime system-tag blocks first, including a nested
-    ``<user_query>`` inside ``<rules>``, then take the query payload).
-    Text without an envelope is only dropped when it is entirely runtime
-    tags; literal tags the user typed elsewhere are preserved verbatim.
+    Strip runtime system-tag blocks first, then unwrap a leading
+    ``<user_query>`` envelope (optionally preceded by the interjection /
+    interrupt note). Literal tags in unwrapped user text are preserved.
     """
-    if "<user_query>" in text:
-        stripped = _strip_grok_system_tags(text)
-        open_tag = "<user_query>"
-        start = stripped.find(open_tag)
-        if start != -1:
-            content_start = start + len(open_tag)
-            end = stripped.find("</user_query>", content_start)
-            if end != -1:
+    stripped = _strip_grok_system_tags(text)
+    open_tag = "<user_query>"
+    for prefix in _GROK_QUERY_PREFIXES:
+        lead = prefix + open_tag
+        if stripped.startswith(lead):
+            content_start = len(lead)
+            end = stripped.rfind("</user_query>")
+            if end > content_start:
                 return stripped[content_start:end].strip()
-        return stripped
-    if not _strip_grok_system_tags(text):
+    if not stripped:
         return ""
     return text.strip()
 
