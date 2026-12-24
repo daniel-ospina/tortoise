@@ -56,7 +56,7 @@ import contextlib
 import json
 import logging
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 _logger = logging.getLogger(__name__)
@@ -176,7 +176,7 @@ RECORD_KIND = {
 
 SET_ID_PREFIX = "cs_"
 
-# ── §7.6 · the fifteen refusal states, each with its own third part ────────
+# ── §7.6 · the sixteen refusal states, each with its own third part ────────
 #
 # The third part is the PERFORMABLE repair (AX rule 2): a state without one is a
 # caller left with no route. `detail` varies per call; the repair does not.
@@ -198,6 +198,7 @@ REFUSAL_PAIR_PRICED = "pair already priced"
 REFUSAL_BARE_EDGE = "pair carries a bare edge"
 REFUSAL_AMBIGUOUS_SET = "ambiguous set"
 REFUSAL_DERIVED_OVER_ASSERTED = "derived over asserted"
+REFUSAL_KIND_PAIR = "kind pair not permitted"
 REFUSAL_WORD_NOT_PERMITTED = "word not permitted for this source"
 REFUSAL_JOURNAL_UNAVAILABLE = "journal unavailable"
 
@@ -989,9 +990,24 @@ def _claim_classes(proj, ids: Iterable[str]) -> dict[str, set[str]]:
     return out
 
 
+def _epistemic_label(node: NodeInfo | None) -> str | None:
+    """The node's epistemic label, matching ``sdk._probe_operator_endpoints``."""
+    from .live import EPISTEMIC_LABELS
+
+    if node is None:
+        return None
+    for label in node.labels:
+        if label in EPISTEMIC_LABELS:
+            return label
+    return None
+
+
 def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
                   own_operator_ids: set[str],
-                  sets: dict[str, SetState]
+                  sets: dict[str, SetState],
+                  *,
+                  word: str = "",
+                  nodes: dict[str, NodeInfo] | None = None
                   ) -> tuple[str, str] | None:
     """The pre-flight for ONE pair — ``(refusal, skip_reason)``, or ``None``.
 
@@ -1014,7 +1030,14 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
     body produced a sentence where the design pins a phrase.
     """
     from . import claim_class as _claim_class
-    from .sdk import _mechanism_pair_conflicts
+    from .enforcement import emit_violation
+    from .kind_pair_binding import (
+        extract_kind_from_props,
+        kind_pair_verdict,
+        resolve_kind_pair_severity,
+    )
+    from .live import EPISTEMIC_LABELS
+    from .sdk import _mechanism_pair_conflicts, is_constraint_provenance_label
 
     a, b = pair
     findings = _mechanism_pair_conflicts(proj, [(a, b)], charge)
@@ -1069,6 +1092,66 @@ def _pair_refusal(sdk, proj, pair: tuple[str, str], charge: str,
                 "claim cannot bear a set coupling"),
             "a derived claim cannot be coupled to an asserted one (#2351)",
         )
+    # #11656 / #15195 — mirror `sdk._create_operator`'s endpoint-kind binding
+    # gate BEFORE any journal row or `hasMember` edge is written. Uses full
+    # namespaced kinds from `extract_kind_from_props`, never `NodeInfo.kind`.
+    if word and not is_constraint_provenance_label(charge, word):
+        pair_nodes = dict(nodes) if nodes is not None else {}
+        missing_nodes = [nid for nid in (a, b) if nid not in pair_nodes]
+        if missing_nodes:
+            pair_nodes.update(read_nodes(proj, missing_nodes))
+        still_missing = [nid for nid in (a, b) if nid not in pair_nodes]
+        if still_missing and hasattr(sdk, "_lookup_nodes_in_record"):
+            for rid, (rlabel, rprops) in sdk._lookup_nodes_in_record(
+                    still_missing, labels=tuple(EPISTEMIC_LABELS)).items():
+                pair_nodes.setdefault(
+                    str(rid),
+                    NodeInfo(id=str(rid), labels=(rlabel,),
+                             props=dict(rprops or {})),
+                )
+        node_a = pair_nodes.get(a)
+        node_b = pair_nodes.get(b)
+        from_kind = extract_kind_from_props(node_a.props) if node_a else None
+        to_kind = extract_kind_from_props(node_b.props) if node_b else None
+        bound_ns = (
+            proj.get_installed_pack_namespaces()
+            if hasattr(proj, "get_installed_pack_namespaces") else None
+        )
+        verdict = kind_pair_verdict(
+            predicate=word,
+            from_kind=from_kind,
+            to_kind=to_kind,
+            from_label=_epistemic_label(node_a),
+            to_label=_epistemic_label(node_b),
+            bound_ns=bound_ns,
+            direction=_word_direction(word, charge),
+            surface=f"choice_sets({charge})",
+        )
+        if verdict.verdict == "mismatch":
+            emit_violation(
+                code="kind_pair_mismatch",
+                relation=verdict.predicate,
+                detail=verdict.message,
+            )
+            if resolve_kind_pair_severity(
+                    verdict.predicate, bound_ns=bound_ns) == "block":
+                if verdict.alternatives:
+                    alts = ", ".join(verdict.alternatives)
+                    repair = (
+                        f"use a declared relation for these kinds ({alts}), "
+                        f"record neutral membership with `word='hasMember'`, "
+                        f"or use endpoints whose kinds match {word!r}"
+                    )
+                else:
+                    repair = (
+                        f"record neutral membership with `word='hasMember'`, "
+                        f"or use endpoints whose kinds match {word!r}"
+                    )
+                return (
+                    _refusal(REFUSAL_KIND_PAIR, verdict.message, repair),
+                    f"{word} not permitted for {verdict.from_kind} -> "
+                    f"{verdict.to_kind}",
+                )
     return None
 
 
@@ -1228,7 +1311,9 @@ def _resolvable(proj, states: Iterable[SetState]) -> list[SetState]:
     return [s for s in candidates if s.source in edges]
 
 
-def _write_membership(sdk, proj, state: SetState, members: list[str]
+def _write_membership(sdk, proj, state: SetState, members: list[str], *,
+                      initial_snapshots: Mapping[str, list[str]] | None = None,
+                      readd: set[str] | frozenset[str] = frozenset(),
                       ) -> tuple[int, int, list[str]]:
     """Write the edges + journal rows for these members.
 
@@ -1239,61 +1324,64 @@ def _write_membership(sdk, proj, state: SetState, members: list[str]
     added: list[str] = []
     already = 0
     for member in members:
-        if member in state.live:
+        was_live = member in state.live
+        if was_live and member not in readd:
             already += 1
             continue
-        proj.create_edge(state.source, member, "hasMember")
+        if not was_live:
+            proj.create_edge(state.source, member, "hasMember")
+        if initial_snapshots is not None:
+            ids = list(initial_snapshots.get(member, ()))
+        else:
+            ids = list(state.live.get(member, ()) or ())
         _emit_journal(sdk, MEMBER_ADDED, state.set_id, member=member,
-                      operator_ids=list(state.live.get(member, ()) or ()))
-        state.live[member] = list(state.live.get(member, ()) or ())
+                      operator_ids=ids)
+        state.live[member] = ids
         state.retired.discard(member)
         added.append(member)
     return len(added), already, added
 
 
-def _expand(sdk, proj, state: SetState, members: list[str],
-            sets: dict[str, SetState]) -> tuple[int, list[tuple[int, str]], list[str]]:
-    """Create the pairs this set is missing.
-
-    Returns ``(couplings added, [(count, reason)] skips, [new operator ids])``.
-
-    EXPANSION IS A DIFF (§6.1): it adds the pairs that are missing and deletes
-    only the pairs the fold no longer produces, so unchanged pairs and their
-    mitigations survive any re-derivation. A pair the pre-flight would refuse is
-    SKIPPED (a caller write is refused instead, in `_add`/`_merge`, before any
-    journal record exists).
-    """
-    if state.charge == NONE_CHARGE:
-        return 0, [], []
-    # Only PRICEABLE members price pairs, so the write that adds a draft creates no
-    # coupling for it and the promotion is what does (§6.1/§6.3).
-    live = _current_member_ids(proj, state)
-    desired = _pairs_for_charge(state.charge, state.source, live)
-    own = set(state.inventory)
-    priced = _priced_pairs_of_operator(proj, own)
-    have: set[frozenset] = set()
-    for pairs in priced.values():
-        for pair in pairs:
-            have.add(frozenset(pair))
-    created: list[str] = []
-    skipped: list[tuple[int, str]] = []
+def _missing_pairs(
+    desired: Iterable[tuple[str, str]],
+    have: Iterable[frozenset],
+) -> list[tuple[str, str]]:
+    """Pairs in ``desired`` not yet present in ``have``, deduped in order."""
+    seen = set(have)
+    missing: list[tuple[str, str]] = []
     for pair in desired:
-        if frozenset(pair) in have:
+        key = frozenset(pair)
+        if key in seen:
             continue
-        refusal = _pair_refusal(sdk, proj, pair, state.charge, own, sets)
-        if refusal is not None:
-            skipped.append((1, refusal[1]))
-            continue
-        op_id = _create_pair_operator(sdk, pair, state.charge, state.word)
-        if op_id:
-            created.append(op_id)
-            have.add(frozenset(pair))
-    return len(created), skipped, created
+        seen.add(key)
+        missing.append(pair)
+    return missing
+
+
+def _mint_missing_pairs(
+    sdk,
+    charge: str,
+    word: str,
+    pairs: Iterable[tuple[str, str]],
+) -> tuple[int, list[str]]:
+    """Mint each missing pair operator, rolling back partial mints on failure."""
+    created: list[str] = []
+    try:
+        for pair in pairs:
+            op_id = _create_pair_operator(sdk, pair, charge, word)
+            if op_id:
+                created.append(op_id)
+    except BaseException:
+        if created:
+            _delete_operators(sdk, created)
+        raise
+    return len(created), created
 
 
 def _record_snapshots(sdk, proj, state: SetState,
                       members: Iterable[str] | None = None,
-                      extra_ops: Iterable[str] = ()) -> None:
+                      extra_ops: Iterable[str] = (),
+                      exclude_ops: Iterable[str] = ()) -> None:
     """Re-record ``memberAdded`` for these members with their CURRENT ids.
 
     §6.4: a write that creates ZERO new pairs still re-records the unmodified
@@ -1301,12 +1389,18 @@ def _record_snapshots(sdk, proj, state: SetState,
     journal idempotent and keeps the union from naming a deleted operator.
 
     ``extra_ops`` carries the ids this call just minted: ``state.inventory`` is
-    derived FROM the snapshots, so it does not yet know them.
+    derived FROM the snapshots, so it does not yet know them. ``exclude_ops``
+    removes prior operators scheduled for deletion in the same ``merge`` so a
+    surviving member's snapshot never retains a soon-to-be-deleted id.
     """
     live = [m for m in (state.live if members is None else members) if m]
     if not live:
         return
-    owned = list(dict.fromkeys(list(state.inventory) + list(extra_ops)))
+    excluded = set(exclude_ops)
+    owned = [
+        oid for oid in dict.fromkeys(list(state.inventory) + list(extra_ops))
+        if oid not in excluded
+    ]
     snapshots = _snapshot_members(proj, state.source, list(state.live),
                                   state.charge, owned)
     for member in live:
@@ -1653,28 +1747,49 @@ def _add(sdk, proj, source_id: str, word: str, charge: str,
     priced = _priced_pairs_of_operator(proj, state.inventory)
     have = {frozenset(p) for pairs in priced.values() for p in pairs}
     own = set(state.inventory)
-    for pair in desired:
-        if frozenset(pair) in have:
-            continue
-        refusal = _pair_refusal(sdk, proj, pair, charge, own, sets)
+    missing_pairs = _missing_pairs(desired, have)
+    for pair in missing_pairs:
+        refusal = _pair_refusal(
+            sdk, proj, pair, charge, own, sets, word=word, nodes=nodes)
         if refusal is not None:
             # ⛔ On failure NOTHING is touched: no journal record, no edge, no
             # operator — and the `member unresolved` lines are SUPPRESSED,
             # because a refusal is reported ALONE (§6.3, §7.6).
             return {"ok": False, "receipt": refusal[0]}
 
+    skipped: list[tuple[int, str]] = []
     with _cache_write_authorized(WRITE_LANE):
-        if minting:
-            _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
-                          word=word, charge=charge)
-            sets[state.set_id] = state
-        added, already, _new = _write_membership(sdk, proj, state, resolved)
-        couplings, skipped, created_ops = _expand(sdk, proj, state, resolved, sets)
-        # ⛔ EVERY live member re-records, not only the ones this call named: a
-        # newly added member's `member↔member` pairs are incident to members that
-        # are not in `resolved`, and their snapshots must name them or a later
-        # retirement leaves an operator with a deleted input (§6.4).
-        _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+        couplings, created_ops = _mint_missing_pairs(
+            sdk, charge, word, missing_pairs)
+        try:
+            # Compute snapshots read-only BEFORE any journal write so every
+            # MEMBER_ADDED immediately references its minted operators (#15195).
+            post_live = list(dict.fromkeys(list(state.live) + resolved))
+            owned = list(dict.fromkeys(list(state.inventory) + list(created_ops)))
+            snapshots = _snapshot_members(
+                proj, state.source, post_live, state.charge, owned)
+            if minting:
+                _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
+                              word=word, charge=charge)
+                sets[state.set_id] = state
+            added, already, _new = _write_membership(
+                sdk, proj, state, resolved, initial_snapshots=snapshots)
+            # ⛔ EVERY live member re-records, not only the ones this call named: a
+            # newly added member's `member↔member` pairs are incident to members that
+            # are not in `resolved`, and their snapshots must name them or a later
+            # retirement leaves an operator with a deleted input (§6.4).
+            _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+        except BaseException:
+            # Roll back only newly minted operators not already referenced by a
+            # committed member snapshot, so a late failure never leaves live
+            # membership with zero operators across `rebuild_all`.
+            referenced = {
+                oid for ids in state.live.values() for oid in (ids or ())
+            }
+            orphan_ops = [oid for oid in created_ops if oid not in referenced]
+            if orphan_ops:
+                _delete_operators(sdk, orphan_ops)
+            raise
 
     live_now = len([m for m in state.live if m])
     lines: list[str] = []
@@ -1756,42 +1871,98 @@ def _merge(sdk, proj, source_id: str, word: str, charge: str,
     retire_ids = _canonical_ids(proj, retire or ())
     retire_targets = [m for m in retire_ids if m in state.live]
     new_members = [m for m in resolved if m not in state.live]
+    readded = set(retire_targets) & set(resolved)
 
     # The pre-flight runs BEFORE any journal record, edge or operator, over the
     # pairs this write will CREATE — the same priceable projection expansion uses.
     nodes = read_nodes(proj, list(state.live) + new_members + [source_id])
-    priceable = [m for m in list(state.live) + new_members
-                 if m not in retire_targets and _priceable(nodes.get(m))]
+    priceable = [
+        m for m in dict.fromkeys(list(state.live) + resolved)
+        if (m not in retire_targets or m in readded)
+        and _priceable(nodes.get(m))
+    ]
     desired = ([] if not _priceable(nodes.get(source_id)) else
                _pairs_for_charge(charge, source_id, priceable))
     priced = _priced_pairs_of_operator(proj, state.inventory)
-    have = {frozenset(p) for pairs in priced.values() for p in pairs}
+    # Exclude operators owned by `retire_targets` from `have` so a retired-and-
+    # readded member's replacement pair is validated in pre-flight AND minted
+    # before the old operator is deleted or `MemberRetired` is emitted (#15195).
+    retire_op_ids = {
+        oid for member in retire_targets
+        for oid in state.snapshot_for(member) if oid
+    }
+    have = {
+        frozenset(p)
+        for oid, pairs in priced.items()
+        if oid not in retire_op_ids
+        for p in pairs
+    }
     own = set(state.inventory)
-    for pair in desired:
-        if frozenset(pair) in have:
-            continue
-        refusal = _pair_refusal(sdk, proj, pair, charge, own, sets)
+    missing_pairs = _missing_pairs(desired, have)
+    for pair in missing_pairs:
+        refusal = _pair_refusal(
+            sdk, proj, pair, charge, own, sets, word=word, nodes=nodes)
         if refusal is not None:
             return {"ok": False, "receipt": refusal[0]}
 
     removed = 0
     lost: set[str] = set()
+    skipped: list[tuple[int, str]] = []
     with _cache_write_authorized(WRITE_LANE):
-        if minting:
-            _emit_journal(sdk, SET_CREATED, state.set_id, source=source_id,
-                          word=word, charge=charge)
-            sets[state.set_id] = state
-        for member in retire_targets:
-            ops = [oid for oid in state.snapshot_for(member) if oid]
-            lost |= _mitigations_of(proj, ops)
-            _emit_journal(sdk, MEMBER_RETIRED, state.set_id, member=member)
-            state.live.pop(member, None)
-            state.retired.add(member)
-            n, _m = _delete_operators(sdk, ops)
-            removed += n
-        added, already, _new = _write_membership(sdk, proj, state, resolved)
-        couplings, skipped, created_ops = _expand(sdk, proj, state, resolved, sets)
-        _record_snapshots(sdk, proj, state, extra_ops=created_ops)
+        # Pre-flight and minting run before any journal mutation; read-only
+        # snapshot planning also runs before any journal write. Prior operators
+        # are deleted only after membership and snapshots commit, and rollback
+        # deletes only unreferenced newly minted operators (#15195).
+        couplings, created_ops = _mint_missing_pairs(
+            sdk, charge, word, missing_pairs)
+        try:
+            retire_plan = [
+                (m, [oid for oid in state.snapshot_for(m) if oid])
+                for m in retire_targets
+            ]
+            lost = _mitigations_of(
+                proj, [oid for _m, ops in retire_plan for oid in ops])
+            post_live = [
+                m for m in dict.fromkeys(list(state.live) + resolved)
+                if m not in retire_targets or m in readded
+            ]
+            owned = [
+                oid for oid in dict.fromkeys(list(state.inventory) + list(created_ops))
+                if oid not in retire_op_ids
+            ]
+            snapshots = _snapshot_members(
+                proj, state.source, post_live, state.charge, owned)
+            if minting:
+                _emit_journal(sdk, SET_CREATED, state.set_id,
+                              source=source_id, word=word, charge=charge)
+                sets[state.set_id] = state
+            # Commit new/re-added memberships with populated snapshots BEFORE
+            # emitting MEMBER_RETIRED for non-readded targets, so a failure in
+            # `_write_membership` emits no premature `MemberRetired` row.
+            added, already, _new = _write_membership(
+                sdk, proj, state, resolved,
+                initial_snapshots=snapshots, readd=readded)
+            for member in retire_targets:
+                if member in readded:
+                    continue
+                _emit_journal(sdk, MEMBER_RETIRED, state.set_id,
+                              member=member)
+                state.live.pop(member, None)
+                state.retired.add(member)
+            _record_snapshots(
+                sdk, proj, state,
+                extra_ops=created_ops, exclude_ops=retire_op_ids)
+            for _member, ops in retire_plan:
+                n, _m = _delete_operators(sdk, ops)
+                removed += n
+        except BaseException:
+            referenced = {
+                oid for ids in state.live.values() for oid in (ids or ())
+            }
+            orphan_ops = [oid for oid in created_ops if oid not in referenced]
+            if orphan_ops:
+                _delete_operators(sdk, orphan_ops)
+            raise
 
     live_now = len([m for m in state.live if m])
     lines: list[str] = []
@@ -2290,6 +2461,7 @@ def rederive_for_currency(sdk, node_id: str,
     with _cache_write_authorized(WRITE_LANE):
         for state in touched.values():
             current = _current_member_ids(proj, state)
+            state_nodes = read_nodes(proj, [state.source, *current])
             desired = desired_pairs(state, current)
             own = set(state.inventory)
             have = owned_pair_index(proj, state)
@@ -2304,8 +2476,9 @@ def rederive_for_currency(sdk, node_id: str,
             for pair in desired:
                 if frozenset(pair) in have:
                     continue
-                refusal = _pair_refusal(sdk, proj, pair, state.charge,
-                                        own - set(stale), sets)
+                refusal = _pair_refusal(
+                    sdk, proj, pair, state.charge, own - set(stale), sets,
+                    word=state.word, nodes=state_nodes)
                 if refusal is not None:
                     skipped.append((1, refusal[1]))
                     continue
