@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +28,12 @@ def _open_record():
     from tortoise.record_serve import open_record
 
     return open_record(statement_timeout_ms=15000)
+
+
+def _open_record_dsn(dsn: str):
+    from tortoise.record_serve import open_record
+
+    return open_record(dsn, statement_timeout_ms=15000)
 
 
 def _emit(payload: object) -> None:
@@ -106,7 +113,13 @@ def _cmd_judge(args) -> int:
 def _cmd_purge(args) -> int:
     from tortoise import memory_feedback as mf
 
-    conn = _open_record()
+    # The cross-tenant TTL purge helper is SECURITY DEFINER + service_role-only;
+    # point this command at a maintenance/service DSN, never the RLS-bound app
+    # role (which is refused by the function's grant).
+    purge_dsn = (os.environ.get("TORTOISE_RECORD_PURGE_DSN")
+                 or os.environ.get("TORTOISE_RECORD_BACKUP_DSN")
+                 or os.environ.get("TORTOISE_RECORD_DSN"))
+    conn = _open_record() if not purge_dsn else _open_record_dsn(purge_dsn)
     try:
         result = mf.purge_expired_feedback(
             conn, retention_days=args.retention_days)

@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import os
 import re
+import secrets
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -156,10 +158,12 @@ def sanitize_surfaced_ids(values: object) -> list[str]:
 def _clean_session_id(value: object) -> str | None:
     if not isinstance(value, str):
         return None
-    cleaned = value.replace("\r", "").replace("\n", "").replace("\x00", "").strip()
-    if not cleaned:
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > MAX_SESSION_ID_CHARS:
         return None
-    return cleaned[:MAX_SESSION_ID_CHARS]
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]{1,256}", cleaned):
+        return None
+    return cleaned
 
 
 def _clean_turn_index(value: object) -> int | None:
@@ -453,31 +457,72 @@ def emit_injection_event(
 
 # ── Tier-1 deterministic correlator (0 LLM tokens) ──────────────────────────
 
-def _turn_texts(turns: Sequence[Any]) -> list[tuple[int | None, str]]:
-    out: list[tuple[int | None, str]] = []
+def _turn_texts(turns: Sequence[Any]) -> list[tuple[int | None, str, Any]]:
+    out: list[tuple[int | None, str, Any]] = []
     for turn in turns:
         if isinstance(turn, Mapping):
             idx = turn.get("index")
             text = turn.get("content") or turn.get("text") or ""
+            created = turn.get("created_at")
         else:
             idx = getattr(turn, "index", None)
             text = getattr(turn, "content", "") or ""
+            created = getattr(turn, "created_at", None)
         if isinstance(text, str) and text.strip():
             out.append((idx if isinstance(idx, int) and not isinstance(idx, bool) else None,
-                        text))
+                        text, created))
     return out
 
 
-def _later_texts(turn_texts: Sequence[tuple[int | None, str]],
+def _parse_ts(value: object):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
                  turn_index: int | None,
-                 lookahead: int = LOOKAHEAD_TURNS) -> list[str]:
-    selected: list[str] = []
-    for idx, text in turn_texts:
-        if turn_index is None or idx is None or idx + 1 >= turn_index:
-            selected.append(text)
-        if len(selected) >= lookahead:
-            break
-    return selected
+                 lookahead: int = LOOKAHEAD_TURNS,
+                 *,
+                 surface: str | None = None,
+                 event_created_at: object = None) -> list[str]:
+    """Select up to ``lookahead`` turns that can follow the injection event.
+
+    A ``session_digest`` event runs at session start, so every turn is after
+    it. A ``turn_index``-bearing event anchors on that index. A turn_recall
+    event without a turn index must use its own created_at to avoid attributing
+    pre-injection turns (fail closed when no timestamp anchors it).
+    """
+    if turn_index is None:
+        if surface == "session_digest":
+            candidates = list(turn_texts)
+        else:
+            ev_dt = _parse_ts(event_created_at)
+            if ev_dt is None:
+                return []
+            candidates = []
+            for idx, text, created in turn_texts:
+                dt = _parse_ts(created)
+                if dt is not None and dt >= ev_dt:
+                    candidates.append((idx, text, created))
+    else:
+        candidates = [
+            (idx, text, created)
+            for idx, text, created in turn_texts
+            if idx is None or idx + 1 >= turn_index
+        ]
+    return [text for _, text, _ in candidates[:max(0, lookahead)]]
 
 
 def _significant_tokens(texts: Iterable[str]) -> set[str]:
@@ -527,9 +572,11 @@ def deterministic_signals(
             continue
         labels = (entity_labels or {}).get(ref) or ()
         tokens = _significant_tokens(labels)
-        if len(bare_l) >= 4 and _clean_opaque_id(bare):
-            tokens.add(bare_l)
-        if any(_token_in_text(tok, text) for tok in tokens for text in lowered):
+        bare_match = (len(bare_l) >= 4 and _clean_opaque_id(bare)
+                      and any(_token_in_text(bare_l, text) for text in lowered))
+        matched = {tok for tok in tokens
+                   if any(_token_in_text(tok, text) for text in lowered)}
+        if bare_match or len(matched) >= 2:
             signals.append({
                 "verdict": "grounded_positive",
                 "entity_id": ref,
@@ -561,7 +608,7 @@ def _fetch_entity_labels(conn: Any, *, org_id: str, graph_id: str,
         return {}
     sql_by_prefix = {
         "point": (
-            "SELECT id, coalesce(label, ''), coalesce(content, '') "
+            "SELECT id, coalesce(label, '') "
             "FROM public.point WHERE org_id = %s AND graph_id = %s "
             "AND id = ANY(%s)"
         ),
@@ -571,8 +618,7 @@ def _fetch_entity_labels(conn: Any, *, org_id: str, graph_id: str,
             "AND id = ANY(%s)"
         ),
         "event": (
-            "SELECT id, coalesce(name, ''), coalesce(summary, ''), "
-            "coalesce(content, '') FROM public.event "
+            "SELECT id, coalesce(name, '') FROM public.event "
             "WHERE org_id = %s AND graph_id = %s AND id = ANY(%s)"
         ),
         "subject": (
@@ -630,6 +676,12 @@ def write_judgement(
     from tortoise.record_projection import scope_connection
 
     cursor = scope_connection(conn, tenant[0])
+    if tier == "tier2_judge":
+        cursor.execute(
+            "DELETE FROM public.memory_feedback_judgements "
+            "WHERE org_id = %s AND event_id = %s AND tier = 'tier2_judge'",
+            (tenant[0], exp_event),
+        )
     cursor.execute(
         "INSERT INTO public.memory_feedback_judgements "
         "(event_id, org_id, graph_id, tier, verdict, miss_cause, entity_id, "
@@ -676,7 +728,7 @@ def _session_turn_texts(conn: Any, *, org_id: str, graph_id: str,
         return turn_rows
     if isinstance(text.narrative, str) and text.narrative.strip():
         lines = [ln.strip() for ln in text.narrative.splitlines() if ln.strip()]
-        return [(None, ln) for ln in lines[:50]]
+        return [(None, ln, None) for ln in lines[:50]]
     return []
 
 
@@ -729,8 +781,10 @@ def correlate_session(
     signals_count = 0
     written = 0
     for event in events:
-        later = _later_texts(turn_texts, event.get("turn_index"),
-                             lookahead=lookahead_turns)
+        later = _later_texts(
+            turn_texts, event.get("turn_index"), lookahead=lookahead_turns,
+            surface=event.get("surface"),
+            event_created_at=event.get("created_at"))
         signals = deterministic_signals(event, later, labels)
         signals_count += len(signals)
         for sig in signals:
@@ -997,15 +1051,30 @@ def _flag_enabled(value: object, default: bool = True) -> bool:
     return bool(value)
 
 
+_UNSET = object()
+
+
 def tier2_opt_in_allowed(
     org_id: str,
     *,
+    graph_id: str | None = None,
+    graph_recording: object = _UNSET,
     onboarding_state: Mapping[str, Any] | None = None,
     control_plane: Any = None,
 ) -> bool:
-    """Gate Tier-2 on ``session_recording`` and ``capture_extract``."""
+    """Gate Tier-2 on the EFFECTIVE recording and extraction flags.
+
+    ``session_recording`` is an opt-out: absence means OFF (matching
+    ``hosted_api._session_recording_allowed``), and a per-graph
+    ``recording=false`` override restricts an org that is otherwise ON.
+    ``capture_extract`` is an opt-in-consumed setting whose absence means ON.
+    Missing/unreadable settings fail closed.
+    """
     state: Mapping[str, Any] | None = onboarding_state
-    if state is None:
+    rec_override = graph_recording
+    needs_cp = state is None or (
+        graph_id is not None and rec_override is _UNSET)
+    if needs_cp:
         try:
             from tortoise.supabase_control import (
                 get_control_plane,
@@ -1016,13 +1085,31 @@ def tier2_opt_in_allowed(
             if not is_supabase_enabled():
                 return False
             cp = control_plane if control_plane is not None else get_control_plane()
-            state = org_onboarding_state(cp, org_id)
+            if state is None:
+                state = org_onboarding_state(cp, org_id)
+            if graph_id is not None and rec_override is _UNSET:
+                rows = cp.query(
+                    "graphs", select=["recording"],
+                    filters=[("id", "eq", graph_id), ("org_id", "eq", org_id),
+                             ("status", "eq", "active")],
+                )
+                if not rows:
+                    return False
+                rec_override = rows[0].get("recording")
         except Exception:
             return False
     if not isinstance(state, Mapping):
         return False
-    return (_flag_enabled(state.get("session_recording"), True)
-            and _flag_enabled(state.get("capture_extract"), True))
+    # session_recording opt-out polarity: absence = OFF (#1927 / C6).
+    if not _flag_enabled(state.get("session_recording"), False):
+        return False
+    if not _flag_enabled(state.get("capture_extract"), True):
+        return False
+    # Per-graph override can only restrict an ON org; NULL inherits.
+    return not (
+        rec_override is not _UNSET and rec_override is not None
+        and not _flag_enabled(rec_override, False)
+    )
 
 
 _JUDGE_SYSTEM = (
@@ -1072,25 +1159,33 @@ def build_judge_prompt(
             "null."
         )
 
+    def _scrub(value: str) -> str:
+        # Static envelope markers in untrusted data could otherwise close the
+        # envelope early; strip them before wrapping.
+        return value.replace(UNTRUSTED_OPEN_MARKER, "[marker-removed]").replace(
+            UNTRUSTED_CLOSE_MARKER, "[marker-removed]")
+
     surfaced = sanitize_surfaced_ids(event.get("surfaced_ids"))
+    allowed_refs = set(surfaced)
     meta_lines = [
-        f"surface={event.get('surface')}",
-        f"turn_index={event.get('turn_index')}",
-        f"degraded_reason={event.get('degraded_reason')}",
-        f"surfaced_ids={json.dumps(surfaced)}",
+        f"surface={_scrub(str(event.get('surface')))}",
+        f"turn_index={_scrub(str(event.get('turn_index')))}",
+        f"degraded_reason={_scrub(str(event.get('degraded_reason')))}",
+        f"surfaced_ids={_scrub(json.dumps(surfaced))}",
     ]
     if entity_labels:
         compact = {
-            ref: [str(v)[:160] for v in list(vals)[:3]]
-            for ref, vals in entity_labels.items() if vals
+            ref: [_scrub(str(v)[:160]) for v in list(vals)[:3]]
+            for ref, vals in entity_labels.items()
+            if vals and ref in allowed_refs
         }
         if compact:
-            meta_lines.append("surfaced_labels=" + json.dumps(
-                compact, ensure_ascii=False)[:2000])
+            meta_lines.append("surfaced_labels=" + _scrub(json.dumps(
+                compact, ensure_ascii=False)[:2000]))
     transcript_parts = []
     budget = max(200, max_transcript_chars)
     for idx, text in enumerate(later_turn_texts):
-        snippet = str(text)[:2000]
+        snippet = _scrub(str(text)[:2000])
         entry = f"[turn {idx}] {snippet}"
         if len(entry) > budget:
             entry = entry[:budget]
@@ -1239,21 +1334,18 @@ def classify_tier2_route(
     uncertain enough to judge.
     """
     suspended = sanitize_surfaced_ids(event.get("surfaced_ids"))
-    degraded = event.get("degraded_reason") is not None
     positive = any(s.get("verdict") in (
         "traversed_positive", "grounded_positive") for s in signals)
     manual_search = any(
         s.get("verdict") == "post_empty_search_fn" for s in signals)
     if positive:
         return ("skip", None)
-    if not suspended and not degraded and not manual_search:
-        return ("skip", None)
     if manual_search:
         return ("judge", "miss")
-    if suspended and not positive:
+    if suspended:
         return ("judge", "touched")
-    if not suspended and degraded:
-        return ("judge", "miss")
+    # Empty/degraded with NO subsequent manual search is a quiet negative:
+    # there is no follow-up evidence to diagnose, so skip the LLM.
     return ("skip", None)
 
 
@@ -1267,6 +1359,7 @@ def run_tier2_judge(
     max_sessions: int = DEFAULT_SESSIONS_PER_RUN,
     judge_callable: Callable[..., str] | None = None,
     onboarding_state: Mapping[str, Any] | None = None,
+    graph_recording: object = _UNSET,
     control_plane: Any = None,
     model_id: str | None = None,
 ) -> dict[str, Any]:
@@ -1281,7 +1374,9 @@ def run_tier2_judge(
         return {"gated": True, "reason": "invalid_tenant"}
     org_id, graph_id = tenant
     if not tier2_opt_in_allowed(
-            org_id, onboarding_state=onboarding_state,
+            org_id, graph_id=graph_id,
+            graph_recording=graph_recording,
+            onboarding_state=onboarding_state,
             control_plane=control_plane):
         return {"gated": True, "reason": "org_opt_out_or_unavailable"}
     from tortoise.record_projection import scope_connection
@@ -1348,8 +1443,13 @@ def run_tier2_judge(
                 report["visibility_suppressed"] += 1
                 continue
             event_for_eval = {**event, "surfaced_ids": visible_surfaced}
-            later = _later_texts(turn_texts, event.get("turn_index"))
-            signals = deterministic_signals(event_for_eval, later, labels)
+            event_labels = {
+                ref: labels[ref] for ref in visible_surfaced if ref in labels}
+            later = _later_texts(
+                turn_texts, event.get("turn_index"),
+                surface=event.get("surface"),
+                event_created_at=event.get("created_at"))
+            signals = deterministic_signals(event_for_eval, later, event_labels)
             report["tier1_signals"] += len(signals)
             for sig in signals:
                 write_judgement(
@@ -1370,7 +1470,7 @@ def run_tier2_judge(
                 continue
             prompt = build_judge_prompt(
                 event=event_for_eval, later_turn_texts=later,
-                suspect_kind=suspect_kind, entity_labels=labels)
+                suspect_kind=suspect_kind, entity_labels=event_labels)
             allowed = (("post_empty_search_fn",) if suspect_kind == "miss"
                        else ("silently_useful", "irrelevant_noise",
                              "too_terse", "stale"))
@@ -1433,8 +1533,10 @@ def purge_expired_feedback(conn: Any, *, retention_days: int = RETENTION_DAYS_DE
     }
 
 
-def _anonymous_id(prefix: str, value: str) -> str:
-    digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+def _anonymous_id(prefix: str, value: str, salt: str) -> str:
+    digest = hmac.new(
+        salt.encode("utf-8"), value.encode("utf-8"), hashlib.sha256
+    ).hexdigest()[:12]
     return f"{prefix}_{digest}"
 
 
@@ -1444,15 +1546,25 @@ def export_anonymized_summary(
     org_id: str,
     graph_id: str,
     since_days: int = 30,
+    salt: str | None = None,
 ) -> dict[str, Any]:
-    """Build the anonymized aggregate report consumed by eval suites."""
+    """Build the anonymized aggregate report consumed by eval suites.
+
+    Identifiers are keyed with a per-report (or operator-supplied
+    ``TORTOISE_FEEDBACK_ANON_SALT``) salt so reports are not cross-linkable.
+    """
+    effective_salt = (
+        salt
+        or os.environ.get("TORTOISE_FEEDBACK_ANON_SALT", "").strip()
+        or secrets.token_hex(16)
+    )
     metrics = compute_metrics(
         conn, org_id=org_id, graph_id=graph_id, since_days=since_days)
     return {
         "schema": "memory_injection_feedback_summary_v1",
         "generated_at": datetime.now(UTC).isoformat(),
-        "org": _anonymous_id("org", str(org_id)),
-        "graph": _anonymous_id("graph", str(graph_id)),
+        "org": _anonymous_id("org", str(org_id), effective_salt),
+        "graph": _anonymous_id("graph", str(graph_id), effective_salt),
         "window_days": int(since_days),
         "metrics": metrics,
     }

@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS public.memory_injection_events (
     ) PRIMARY KEY,
     org_id          text NOT NULL,
     graph_id        text NOT NULL,
-    session_id      text CHECK (session_id IS NULL OR session_id <> ''),
+    session_id      text CHECK (session_id IS NULL
+                                   OR (session_id ~ '^[A-Za-z0-9_.:-]+$'
+                                       AND char_length(session_id) <= 256)),
     turn_index      integer CHECK (turn_index IS NULL
                                    OR (turn_index >= 0 AND turn_index <= 10000)),
     surface         text NOT NULL
@@ -137,6 +139,11 @@ CREATE UNIQUE INDEX IF NOT EXISTS memory_feedback_judgements_idem_idx
     ON public.memory_feedback_judgements
        (org_id, event_id, tier, verdict, coalesce(entity_id, ''),
         coalesce(miss_cause, ''));
+-- One current Tier-2 verdict per event: a rerun replaces rather than accumulating
+-- contradictory judge rows.
+CREATE UNIQUE INDEX IF NOT EXISTS memory_feedback_judgements_tier2_once_idx
+    ON public.memory_feedback_judgements (org_id, event_id)
+    WHERE tier = 'tier2_judge';
 CREATE INDEX IF NOT EXISTS memory_feedback_judgements_event_idx
     ON public.memory_feedback_judgements (org_id, event_id);
 CREATE INDEX IF NOT EXISTS memory_feedback_judgements_created_idx
@@ -229,9 +236,9 @@ BEGIN
 END $$;
 
 COMMENT ON FUNCTION public.purge_memory_feedback_expired(integer) IS
-    '180-day TTL purge for compact memory-feedback telemetry (#17224): deletes memory_feedback_judgements and memory_injection_events older than p_retention_days (default 180), returning the two deleted counts. SECURITY DEFINER; EXECUTE for service_role and tortoise_record_app only.';
+    '180-day TTL purge for compact memory-feedback telemetry (#17224): deletes memory_feedback_judgements and memory_injection_events older than p_retention_days (default 180), returning the two deleted counts. SECURITY DEFINER; EXECUTE for service_role only (a cross-tenant maintenance operation, never the RLS-bound runtime role).';
 
 REVOKE ALL ON FUNCTION public.purge_memory_feedback_expired(integer)
     FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.purge_memory_feedback_expired(integer)
-    TO service_role, tortoise_record_app;
+    TO service_role;

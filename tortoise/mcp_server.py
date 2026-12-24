@@ -3795,6 +3795,12 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
         graph_ref: str | None = None
         try:
             graph_ref = _take_graph_argument(name, arguments)
+            if graph_ref is not None:
+                # #17224: an explicit graph= switches the record tenant inside
+                # the dispatch task; the scope captured here is the credential's
+                # default graph, so skip the signal rather than attribute it to
+                # the wrong graph.
+                _feedback_tenant = None
         except ToolError:
             if not _wait_bound_refused():
                 raise
