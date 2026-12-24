@@ -6773,9 +6773,6 @@ def _cmd_context(args) -> int:
         return 0
 
     from tortoise.inject_continuity import (
-        extract_canonical_refs as _extract_canonical_refs,
-    )
-    from tortoise.inject_continuity import (
         record_session_start as _record_session_start,
     )
     from tortoise.inject_continuity import (
@@ -6806,11 +6803,9 @@ def _cmd_context(args) -> int:
         return 0
     if _ctx_sid:
         # #17306: record only refs actually emitted into the rendered digest
-        # so truncated server candidates never blackhole per-turn recall.
-        _surfaced_ids = (
-            _sanitize_delivered_ids(rendered_refs)
-            or _extract_canonical_refs(digest)
-        )
+        # so truncated server candidates never blackhole per-turn recall, and
+        # never scrape untrusted prose for incidental `point/...` mentions.
+        _surfaced_ids = _sanitize_delivered_ids(rendered_refs)
         _record_session_start(_ctx_harness, _ctx_sid, _surfaced_ids)
     print(digest, end="")
     return 0
@@ -7173,21 +7168,31 @@ def _cmd_volunteer(args) -> int:
             if not ss_data.get("no_prior_sessions") and _session_context_has_items(ss_data):
                 if isinstance(ss_data.get("digest_block"), str) and ss_data.get("digest_block").strip():
                     digest_block = ss_data["digest_block"]
-                    # #17306: intersect server surfaced_ids with refs actually present in
-                    # digest_block so older servers cannot over-claim truncated items.
+                    # #17306: intersect server `surfaced_ids` with refs actually
+                    # rendered in `digest_block` so (a) older servers cannot
+                    # over-claim truncated items even when `extracted_refs` is
+                    # empty, and (b) incidental `point/...` mentions inside
+                    # entity prose are not falsely added when the server omitted
+                    # them. Fall back to `extracted_refs` only when the server
+                    # omitted `surfaced_ids` entirely.
                     extracted_refs = _extract_canonical_refs(digest_block)
-                    digest_surfaced_ids = (
-                        extracted_refs
-                        or _sanitize_delivered_ids(ss_data.get("surfaced_ids"))
-                    )
+                    server_refs = _sanitize_delivered_ids(ss_data.get("surfaced_ids"))
+                    if server_refs:
+                        extracted_set = set(extracted_refs)
+                        extracted_bare = {
+                            r.split("/", 1)[1] for r in extracted_refs if "/" in r
+                        }
+                        digest_surfaced_ids = [
+                            r for r in server_refs
+                            if (r in extracted_set) or ("/" not in r and r in extracted_bare)
+                        ]
+                    else:
+                        digest_surfaced_ids = extracted_refs
                 else:
                     digest_block, rendered_refs = _render_session_digest_with_refs(
                         ss_data, source_label=ss_source_label,
                     )
-                    digest_surfaced_ids = (
-                        _sanitize_delivered_ids(rendered_refs)
-                        or _extract_canonical_refs(digest_block)
-                    )
+                    digest_surfaced_ids = _sanitize_delivered_ids(rendered_refs)
             # Seed delivered_ids & session_start_injected BEFORE per-turn reflex so
             # Turn 1 under `mode="both"` never duplicates SessionStart items.
             eff_delivered_ids = _merge_continuity_ids(

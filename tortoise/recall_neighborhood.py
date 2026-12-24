@@ -537,7 +537,7 @@ def render_session_digest_with_refs(
     for g in (data.get("active_goals") or [])[:5]:
         if not isinstance(g, dict):
             continue
-        gid = one_line(g.get("id") or "", max_chars=128)
+        gid = one_line(g.get("id") or "", max_chars=120)
         gkind = one_line(g.get("objectKind") or "goal", max_chars=32) or "goal"
         gname = one_line(g.get("name") or g.get("content") or "", max_chars=140)
         if not gname:
@@ -557,7 +557,7 @@ def render_session_digest_with_refs(
     for ev in decisions[:5]:
         if not isinstance(ev, dict):
             continue
-        eid = one_line(ev.get("id") or ev.get("eventId") or "", max_chars=128)
+        eid = one_line(ev.get("id") or ev.get("eventId") or "", max_chars=120)
         ekind = one_line(ev.get("eventKind") or "decision", max_chars=32) or "decision"
         ename = one_line(ev.get("name") or ev.get("subject") or ev.get("content") or "", max_chars=140)
         if not ename:
@@ -571,7 +571,7 @@ def render_session_digest_with_refs(
     for d in (data.get("active_disputes") or [])[:3]:
         if not isinstance(d, dict):
             continue
-        did = one_line(d.get("id") or "", max_chars=128)
+        did = one_line(d.get("id") or "", max_chars=120)
         dtext = one_line(d.get("content") or "", max_chars=140)
         if not dtext:
             continue
@@ -586,7 +586,7 @@ def render_session_digest_with_refs(
     for p in (data.get("diary_entries") or [])[:5]:
         if not isinstance(p, dict):
             continue
-        pid = one_line(p.get("id") or "", max_chars=128)
+        pid = one_line(p.get("id") or "", max_chars=120)
         raw_ts = p.get("createdAt")
         ts = one_line(raw_ts, max_chars=16)[:10] if isinstance(raw_ts, str) else ""
         text = one_line(p.get("content") or "", max_chars=160)
@@ -607,7 +607,7 @@ def render_session_digest_with_refs(
     ]
     ctx_items: list[tuple[list[str], str | None]] = []
     for p in deduped_points[:8]:
-        pid = one_line(p.get("id") or "", max_chars=128)
+        pid = one_line(p.get("id") or "", max_chars=120)
         kind = one_line(p.get("pointKind") or "point", max_chars=32) or "point"
         text = one_line(p.get("content") or "", max_chars=160)
         if not text:
@@ -625,7 +625,7 @@ def render_session_digest_with_refs(
     ]
     conf_items: list[tuple[list[str], str | None]] = []
     for c in conf[:5]:
-        cid = one_line(c.get("id") or "", max_chars=128)
+        cid = one_line(c.get("id") or "", max_chars=120)
         cval = c.get("confidence")
         score = f"{float(cval):.2f}" if isinstance(cval, (int, float)) else "unmeasured"
         text = one_line(c.get("content") or "", max_chars=120)

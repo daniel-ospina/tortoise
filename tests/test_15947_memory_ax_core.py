@@ -460,3 +460,143 @@ def test_17306_session_digest_surfaced_ids_never_overclaim_truncated_items(monke
         f"Truncated active dispute was blackholed on Turn 1; surfaced pointers={ptr_ids}"
     )
 
+
+def test_17306_cli_emulate_ss_intersects_server_surfaced_ids_with_rendered_digest(monkeypatch, tmp_path, capsys):
+    """#17306 CLI parity tests: `_cmd_volunteer` (emulate_ss) and `_cmd_context`
+    must intersect server `surfaced_ids` with refs actually rendered in
+    `digest_block`, never fall back to unfiltered over-claimed `surfaced_ids`,
+    and never falsely suppress incidental `point/...` mentions inside prose."""
+    import io
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from tortoise.__main__ import _cmd_context, _cmd_volunteer
+
+    class _FakeResp:
+        def __init__(self, payload: dict):
+            self._body = json.dumps(payload).encode("utf-8")
+            self.status = 200
+
+        def read(self) -> bytes:
+            return self._body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _run_emulate_ss(ss_payload: dict, session_id: str) -> list[str]:
+        seen_post_bodies: list[dict] = []
+
+        def _urlopen(req, timeout=8):
+            if req.get_method() == "GET":
+                return _FakeResp(ss_payload)
+            seen_post_bodies.append(json.loads(req.data.decode("utf-8")))
+            return _FakeResp({"pointers": [], "why": [], "block": "", "degraded_reason": None})
+
+        args = SimpleNamespace(
+            file=None,
+            db=None,
+            json=True,
+            auto=True,
+            harness="codex",
+            session_id=session_id,
+            mode="both",
+            visibility=None,
+            max_pointers=None,
+            min_confidence=None,
+            why=True,
+            turn_index=1,
+            delivered_ids=None,
+            session_start_injected=False,
+        )
+        with (
+            patch("tortoise.__main__._resolve_config_path", return_value=(None, {}, "tt_fake", "https://api.premiselabs.co")),
+            patch("urllib.request.urlopen", side_effect=_urlopen),
+            patch("sys.stdin", io.StringIO(json.dumps([{"role": "user", "content": "Check permissions model"}]))),
+            patch("tortoise.inject_continuity.ledger_dir", return_value=tmp_path),
+        ):
+            rc = _cmd_volunteer(args)
+        assert rc == 0
+        capsys.readouterr()
+        assert len(seen_post_bodies) == 1
+        return list(seen_post_bodies[0].get("delivered_ids") or [])
+
+    # Case A: older server over-claims truncated dispute AND prose mentions another point.
+    # Intersection keeps ONLY `object/goal_1234`, dropping both truncated `point/disp_trunc_9999`
+    # and prose-mentioned `point/pt_prose_8888`.
+    digest_with_prose = (
+        "# Tortoise memory\n"
+        "- (core:goal) object/goal_1234 — Keep latency low (see point/pt_prose_8888)\n"
+    )
+    delivered_a = _run_emulate_ss({
+        "no_prior_sessions": False,
+        "active_goals": [{"id": "goal_1234", "name": "Keep latency low"}],
+        "digest_block": digest_with_prose,
+        "surfaced_ids": ["object/goal_1234", "point/disp_trunc_9999"],
+    }, "sess_17306_a")
+    assert delivered_a == ["object/goal_1234"]
+
+    # Case B: digest_block has NO canonical >=4-char refs (e.g. legacy format / short IDs)
+    # alongside over-claimed surfaced_ids -> must NOT fall back to unfiltered surfaced_ids!
+    delivered_b = _run_emulate_ss({
+        "no_prior_sessions": False,
+        "active_goals": [{"id": "g1", "name": "Short id goal"}],
+        "digest_block": "# Tortoise memory\n- Short id goal without canonical ref\n",
+        "surfaced_ids": ["object/g1", "point/disp_trunc_9999"],
+    }, "sess_17306_b")
+    assert "point/disp_trunc_9999" not in delivered_b
+    assert delivered_b == []
+
+    # Case C: older server omits surfaced_ids entirely -> extracts canonical refs from digest_block.
+    delivered_c = _run_emulate_ss({
+        "no_prior_sessions": False,
+        "active_goals": [{"id": "goal_5678", "name": "Goal five six seven eight"}],
+        "digest_block": "# Tortoise memory\n- (core:goal) object/goal_5678 — Goal five six seven eight\n",
+    }, "sess_17306_c")
+    assert delivered_c == ["object/goal_5678"]
+
+    # Case D: `_cmd_context` renders locally and records ONLY emitted refs (not prose mentions or truncated disputes).
+    recorded: list[list[str]] = []
+    ctx_args = SimpleNamespace(
+        db=None,
+        session_id="sess_ctx_17306",
+        harness="codex",
+        json=False,
+        days=7,
+    )
+    with (
+        patch("tortoise.__main__._resolve_config_path", return_value=(None, {}, "tt_fake", "https://api.premiselabs.co")),
+        patch(
+            "urllib.request.urlopen",
+            return_value=_FakeResp({
+                "no_prior_sessions": False,
+                "active_goals": [
+                    {"id": f"goal_ctx_{i}", "objectKind": "core:goal", "name": f"Long goal {i} mentioning point/pt_prose_7777 for reliability and unit economics"}
+                    for i in range(5)
+                ],
+                "recent_decisions": [
+                    {"id": f"dec_ctx_{i}", "eventKind": "decision", "name": f"Recorded architecture decision {i} for storage and tenant boundaries"}
+                    for i in range(5)
+                ],
+                "active_disputes": [
+                    {"id": "disp_ctx_0000", "content": "Truncated dispute claim that must not be recorded in surfaced_ids"}
+                ],
+                "surfaced_ids": ["object/goal_ctx_0", "point/disp_ctx_0000"],
+            }),
+        ),
+        patch("tortoise.inject_continuity.record_session_start", side_effect=lambda h, s, ids: recorded.append(list(ids))),
+    ):
+        rc_ctx = _cmd_context(ctx_args)
+    assert rc_ctx == 0
+    out_digest = capsys.readouterr().out
+    assert len(recorded) == 1
+    assert "point/disp_ctx_0000" not in out_digest
+    assert "point/disp_ctx_0000" not in recorded[0]
+    assert "point/pt_prose_7777" not in recorded[0]
+    for ref in recorded[0]:
+        assert ref in out_digest
+
+

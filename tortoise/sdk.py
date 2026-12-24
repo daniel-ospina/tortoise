@@ -63127,7 +63127,7 @@ class TortoiseSDK:
         #15947: excludes terminal & draft rows via `live._live_only`, surfaces active
         `:Object` commitments (`commitments.enumerate_live_commitments`, fail-open),
         settled `:Event` decisions, active `challenged` disputes, flat `surfaced_ids`,
-        and pre-rendered `digest_block` via `recall_neighborhood.render_session_digest`.
+        and pre-rendered `digest_block` via `recall_neighborhood.render_session_digest_with_refs`.
         """
         from . import commitments as _commitments
         from . import live as _live
