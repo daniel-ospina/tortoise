@@ -1410,6 +1410,22 @@ def test_post_restore_refuses_stale_transition_and_enforces_current_successor_vi
             "MATCH (o:Object {id:$oid}) RETURN o.supersessionChallengeId, o.supersessionCandidateId",
             params={"oid": old_id},
         ).result_set == [[chal["transition_id"], new_id]]
+
+        # Approve parity: stale transition ID with hidden active successor returns 404;
+        # when the active successor is visible it returns 409.
+        r_app_hid = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(old_id, stale_id)}/approve",
+            json={"reason": "stale"},
+        )
+        assert r_app_hid.status_code == 404, r_app_hid.text
+        assert new_id not in r_app_hid.text
+        vis_holder["ids"] = frozenset({old_id, new_id, stale_id})
+        r_app_vis = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(old_id, stale_id)}/approve",
+            json={"reason": "stale"},
+        )
+        assert r_app_vis.status_code == 409, r_app_vis.text
+        assert new_id not in r_app_vis.text
     finally:
         orig_close()
 
@@ -1516,5 +1532,148 @@ def test_post_reject_clears_pending_challenge_on_invalidated_point(
             "MATCH (:Point)-[r:CORRECTS]->(p:Point {id:$i}) RETURN count(r)",
             params={"i": p_id},
         ).result_set == [[1]]
+    finally:
+        orig_close()
+
+
+def test_transition_shaped_canonical_id_cannot_redirect_supersession_routes_to_hidden_nodes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A canonical predecessor ID shaped like ``sup__hidden__other`` must never
+    be reparsed through the transition parser after authorization."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "trans_shaped.db"), namespace="trans_shaped")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        graph.query(
+            "CREATE "
+            "(:Event {id:'hidden', eventId:'hiddenalias', name:'Hidden Decision', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'other', eventId:'otheralias', name:'Other Decision', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'sup__hidden__other', eventId:'public', name:'Public Decision', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'vis-succ', eventId:'vis-succ-alias', name:'Visible Successor', eventKind:'decision', status:'live'})"
+        )
+
+        async def _vis_auth(org, _mode, _op, graph_id=None):
+            scoped = dict(org)
+            scoped.setdefault("namespace", "trans_shaped")
+            return (
+                scoped,
+                {"can_write": True, "can_promote": True, "can_writeback": True},
+                _StaticVisibility(frozenset({"sup__hidden__other", "vis-succ"})),
+            )
+
+        monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="trans_shaped")
+
+        # 1. Approve on 'public' must not touch 'hidden' or 'other'.
+        r_app = client.post("/v1/sense-making/supersessions/public/approve", json={})
+        assert r_app.status_code == 422, r_app.text
+        assert graph.ro_query(
+            "MATCH (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "RETURN h.status, o.supersessionLockedIn"
+        ).result_set == [["live", None]]
+
+        # 2. Restore on 'public' must not touch superseded 'hidden' or locked 'other'.
+        graph.query(
+            "MATCH (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "SET h.status = 'superseded', h.supersessionCandidateId = 'other', "
+            "    h.supersessionBand = 'settled', h.supersessionChallengeId = 'sup__hidden__other', "
+            "    o.supersessionLockedIn = true, o.supersessionTargetId = 'hidden'"
+        )
+        r_res = client.post("/v1/sense-making/supersessions/public/restore", json={})
+        assert r_res.status_code == 409, r_res.text
+        assert graph.ro_query(
+            "MATCH (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "RETURN h.status, o.supersessionLockedIn, o.supersessionTargetId"
+        ).result_set == [["superseded", True, "hidden"]]
+
+        # 3. Reject on 'public' must not remove pending 'hidden -> other' challenge.
+        graph.query(
+            "MATCH (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "SET h.status = 'live', h.supersessionBand = 'unverified_challenge', "
+            "    h.supersessionCandidateId = 'other', h.supersessionChallengeId = 'sup__hidden__other', "
+            "    o.supersessionLockedIn = false, o.supersessionTargetId = 'hidden'"
+        )
+        r_rej = client.post("/v1/sense-making/supersessions/public/reject", json={})
+        assert r_rej.status_code == 409, r_rej.text
+        assert graph.ro_query(
+            "MATCH (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "RETURN h.supersessionBand, h.supersessionCandidateId, o.supersessionTargetId"
+        ).result_set == [["unverified_challenge", "other", "hidden"]]
+
+        # 4. Positive control: approving and restoring 'public' with a visible
+        # successor operates strictly on 'sup__hidden__other' and 'vis-succ'.
+        r_ok = client.post(
+            "/v1/sense-making/supersessions/public/approve",
+            json={"new_id": "vis-succ"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        assert graph.ro_query(
+            "MATCH (p:Event {id:'sup__hidden__other'}), (v:Event {id:'vis-succ'}), "
+            "      (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "RETURN p.status, v.supersessionLockedIn, h.supersessionBand, "
+            "       h.supersessionCandidateId, o.supersessionTargetId"
+        ).result_set == [["superseded", True, "unverified_challenge", "other", "hidden"]]
+
+        r_undo = client.post("/v1/sense-making/supersessions/public/restore", json={})
+        assert r_undo.status_code == 200, r_undo.text
+        assert graph.ro_query(
+            "MATCH (p:Event {id:'sup__hidden__other'}), (v:Event {id:'vis-succ'}), "
+            "      (h:Event {id:'hidden'}), (o:Event {id:'other'}) "
+            "RETURN p.status, v.supersessionLockedIn, h.supersessionBand, "
+            "       h.supersessionCandidateId, o.supersessionTargetId"
+        ).result_set == [["live", False, "unverified_challenge", "other", "hidden"]]
+    finally:
+        orig_close()
+
+
+def test_hidden_predecessor_alias_404_never_leaks_canonical_id(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Hidden predecessor aliases must return the exact same sanitized 404 body
+    as an unknown identifier across approve, reject, and restore routes."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "hidden_alias.db"), namespace="hidden_alias")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        graph.query(
+            "CREATE "
+            "(:Event {id:'private-canonical', eventId:'known-alias', name:'Private Decision', eventKind:'decision', status:'live'}), "
+            "(:Event {id:'vis', eventId:'vis-alias', name:'Visible Decision', eventKind:'decision', status:'live'})"
+        )
+
+        async def _vis_auth(org, _mode, _op, graph_id=None):
+            scoped = dict(org)
+            scoped.setdefault("namespace", "hidden_alias")
+            return (
+                scoped,
+                {"can_write": True, "can_promote": True, "can_writeback": True},
+                _StaticVisibility(frozenset({"vis"})),
+            )
+
+        monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="hidden_alias")
+
+        for ident in ("known-alias", "sup__known-alias__vis"):
+            for action in ("approve", "reject", "restore"):
+                resp = client.post(
+                    f"/v1/sense-making/supersessions/{ident}/{action}",
+                    json={},
+                )
+                assert resp.status_code == 404, f"{ident}/{action}: {resp.text}"
+                assert "private-canonical" not in resp.text
+                assert resp.json()["detail"] == f"Entity not found: {ident!r}"
+
+        r_unk = client.post("/v1/sense-making/supersessions/unknown-alias/restore", json={})
+        assert r_unk.status_code == 404, r_unk.text
+        assert r_unk.json()["detail"] == "Entity not found: 'unknown-alias'"
+
+        r_succ = client.post(
+            "/v1/sense-making/supersessions/vis/approve",
+            json={"new_id": "known-alias"},
+        )
+        assert r_succ.status_code == 404, r_succ.text
+        assert "private-canonical" not in r_succ.text
+        assert r_succ.json()["detail"] == "Entity not found: 'vis'"
     finally:
         orig_close()

@@ -27,6 +27,7 @@ import contextlib
 import json
 import math
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -107,6 +108,33 @@ def parse_transition_id(transition_id: str) -> tuple[str, str] | None:
     if len(parts) != 2 or not parts[0] or not parts[1]:
         return None
     return parts[0], parts[1]
+
+
+def _challenge_id_matches(
+    proj: Any,
+    chal_raw: Any,
+    old_id: str,
+    new_id: str,
+    *,
+    default_when_unparseable: bool,
+) -> bool:
+    """True when stored ``supersessionChallengeId`` names ``old_id -> new_id``.
+
+    Checks exact ``make_transition_id(old_id, new_id)`` first so canonical IDs
+    that contain ``__`` or start with ``sup__`` match without mis-splitting.
+    """
+    chal_str = str(chal_raw or "").strip()
+    if not chal_str:
+        return default_when_unparseable
+    if chal_str == make_transition_id(old_id, new_id):
+        return True
+    parsed = parse_transition_id(chal_str)
+    if parsed is None:
+        return default_when_unparseable
+    return (
+        _canonical_node_id(proj, parsed[0]) == old_id
+        and _canonical_node_id(proj, parsed[1]) == new_id
+    )
 
 
 def _source_key(src: Any, idx: int) -> str:
@@ -547,6 +575,26 @@ def _resolve_node(
     return gid, labels, props, _canonical_id_from_props(node_id, props)
 
 
+def _resolve_node_by_gid(
+    proj: Any,
+    gid: int,
+    *,
+    fallback_id: str = "",
+) -> tuple[int, list[str], dict[str, Any], str] | None:
+    """Re-read one previously resolved node by internal graph ID ``ID(n)``."""
+    rows = proj.g.ro_query(
+        "MATCH (n) WHERE ID(n) = $gid "
+        "AND (n:Point OR n:Object OR n:Subject OR n:Event) "
+        "RETURN ID(n), labels(n), properties(n) LIMIT 1",
+        params={"gid": int(gid)},
+    ).result_set
+    if not rows:
+        return None
+    labels = list(rows[0][1] or ())
+    props = dict(rows[0][2] or {})
+    return int(rows[0][0]), labels, props, _canonical_id_from_props(fallback_id, props)
+
+
 def _node_props_by_id(proj: Any, node_id: str) -> tuple[list[str], dict[str, Any]] | None:
     res = _resolve_node(proj, node_id)
     return (res[1], res[2]) if res is not None else None
@@ -937,14 +985,10 @@ def stamp_settled_supersession(
     old_id = old_res[3] if old_res is not None else str(old_id)
     new_id = new_res[3] if new_res is not None else str(new_id)
     raw_tid = meta.get("transition_id")
-    parsed_raw = parse_transition_id(str(raw_tid)) if raw_tid else None
-    if parsed_raw is not None:
-        tid = make_transition_id(
-            _canonical_node_id(proj, parsed_raw[0]),
-            _canonical_node_id(proj, parsed_raw[1]),
-        )
+    if not raw_tid or str(raw_tid).startswith("sup__"):
+        tid = make_transition_id(old_id, new_id)
     else:
-        tid = str(raw_tid or make_transition_id(old_id, new_id))
+        tid = str(raw_tid)
     now = str(meta.get("updated_at") or _now_iso())
     prior_status = str(meta.get("prior_status") or "live")
     if resolved_old_gid is not None:
@@ -1138,6 +1182,54 @@ def _execute_settled_supersession(
     return sdk._supersede_entity(label, old_id, new_id, _bypass_probabilistic_gate=True)
 
 
+@dataclass(frozen=True)
+class ResolvedTransitionEndpoints:
+    """Structured supersession endpoints resolved once from caller input.
+
+    Carrying this value through authorization and mutation prevents canonical
+    node IDs shaped like ``sup__a__b`` from being reparsed as transitions.
+    """
+
+    old_id: str
+    new_id: str | None
+    label: str
+    explicit_new: bool = False
+    old_gid: int | None = None
+    old_props: Mapping[str, Any] | None = None
+
+
+def resolve_transition_target(
+    proj: Any,
+    transition_or_old_id: str,
+) -> ResolvedTransitionEndpoints:
+    """Resolve structured endpoints from a ``transition_id`` or ``old_id``."""
+    parsed = parse_transition_id(transition_or_old_id)
+    if parsed is not None:
+        raw_old, raw_new = parsed
+        explicit_new = True
+    else:
+        raw_old, raw_new = transition_or_old_id, None
+        explicit_new = False
+
+    old_res = _resolve_node(proj, raw_old)
+    if old_res is None:
+        raise ValueError(f"Supersession target not found: {raw_old!r}")
+    old_gid, labels, props, canonical_id = old_res
+    label = _supersession_label(labels)
+    if raw_new is None:
+        cand = props.get("supersessionCandidateId")
+        raw_new = str(cand) if cand else None
+    resolved_new = _canonical_node_id(proj, raw_new) if raw_new else None
+    return ResolvedTransitionEndpoints(
+        old_id=canonical_id,
+        new_id=resolved_new,
+        label=label,
+        explicit_new=explicit_new,
+        old_gid=old_gid,
+        old_props=props,
+    )
+
+
 def resolve_transition_endpoints(proj: Any, transition_or_old_id: str) -> tuple[str, str | None, str]:
     """Resolve ``(old_id, new_id, label)`` from a ``transition_id`` or ``old_id``.
 
@@ -1145,26 +1237,8 @@ def resolve_transition_endpoints(proj: Any, transition_or_old_id: str) -> tuple[
     the caller's alias — the write arms match ``{id: …}`` and an un-canonicalized
     url/eventId alias would silently no-op while reporting success.
     """
-    parsed = parse_transition_id(transition_or_old_id)
-    if parsed is not None:
-        old_id, new_id = parsed
-    else:
-        old_id, new_id = transition_or_old_id, None
-
-    info = _node_props_by_id(proj, old_id)
-    if info is None:
-        raise ValueError(f"Supersession target not found: {old_id!r}")
-    labels, props = info
-    label = _supersession_label(labels)
-    canonical_id = str(
-        props.get("id") or props.get("eventId") or props.get("url") or old_id
-    )
-    if new_id is None:
-        cand = props.get("supersessionCandidateId")
-        new_id = str(cand) if cand else None
-    if new_id:
-        new_id = _canonical_node_id(proj, new_id)
-    return canonical_id, new_id, label
+    target = resolve_transition_target(proj, transition_or_old_id)
+    return target.old_id, target.new_id, target.label
 
 
 def _successor_cleanup_scope(
@@ -1190,15 +1264,13 @@ def _successor_cleanup_scope(
     target_matches_old = bool(nw_target_canon) and nw_target_canon == old_id
     clear_target = (not nw_target_canon) or target_matches_old
 
-    nw_chal_raw = str(nw_props.get("supersessionChallengeId") or "").strip()
-    nw_parsed_chal = parse_transition_id(nw_chal_raw) if nw_chal_raw else None
-    if nw_parsed_chal is not None:
-        shared_matches_this = (
-            _canonical_node_id(proj, nw_parsed_chal[0]) == old_id
-            and _canonical_node_id(proj, nw_parsed_chal[1]) == nw_canon
-        )
-    else:
-        shared_matches_this = not bool(nw_props.get("supersessionCandidateId"))
+    shared_matches_this = _challenge_id_matches(
+        proj,
+        nw_props.get("supersessionChallengeId"),
+        old_id,
+        nw_canon,
+        default_when_unparseable=not bool(nw_props.get("supersessionCandidateId")),
+    )
     clear_shared = clear_target and shared_matches_this
 
     nw_status = str(nw_props.get("status") or "").strip().lower()
@@ -1222,16 +1294,25 @@ def approve_and_lock_in_supersession(
     actor_id: str | None = None,
     reason: str | None = None,
     visibility: Any = None,
+    resolved: ResolvedTransitionEndpoints | None = None,
 ) -> dict[str, Any]:
     """Authorized Approve & Lock In: immediately settles to Band 3 (``settled``)
     and stamps ``supersessionLockedIn=True`` so low-authority chatter cannot
     silently undo it. Remains cleanly reversible via :func:`restore_superseded_node`."""
     proj = sdk._get_proj()
-    old_id, resolved_new_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
+    if resolved is not None:
+        old_id, resolved_new_id, label = resolved.old_id, resolved.new_id, resolved.label
+        old_res = (
+            _resolve_node_by_gid(proj, resolved.old_gid, fallback_id=old_id)
+            if resolved.old_gid is not None
+            else _resolve_node(proj, old_id)
+        )
+    else:
+        old_id, resolved_new_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
+        old_res = _resolve_node(proj, old_id)
     target_new_id = new_id or resolved_new_id
     if not target_new_id:
         raise ValueError(f"No supersession candidate found for {old_id!r}")
-    old_res = _resolve_node(proj, old_id)
     new_res = _resolve_node(proj, target_new_id)
     old_gid = old_res[0] if old_res is not None else None
     old_props = old_res[2] if old_res is not None else {}
@@ -1317,12 +1398,21 @@ def reject_supersession_challenge(
     *,
     actor_id: str | None = None,
     reason: str | None = None,
+    resolved: ResolvedTransitionEndpoints | None = None,
 ) -> dict[str, Any]:
     """Keep Previous / Reject: dismiss a contested supersession challenge and
     keep the predecessor active."""
     proj = sdk._get_proj()
-    old_id, cand_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
-    old_res = _resolve_node(proj, old_id)
+    if resolved is not None:
+        old_id, cand_id, label = resolved.old_id, resolved.new_id, resolved.label
+        old_res = (
+            _resolve_node_by_gid(proj, resolved.old_gid, fallback_id=old_id)
+            if resolved.old_gid is not None
+            else _resolve_node(proj, old_id)
+        )
+    else:
+        old_id, cand_id, label = resolve_transition_endpoints(proj, transition_or_old_id)
+        old_res = _resolve_node(proj, old_id)
     if old_res is None:
         raise ValueError(f"Supersession target not found: {old_id!r}")
     old_gid, _old_labels, old_props, old_id = old_res
@@ -1330,14 +1420,13 @@ def reject_supersession_challenge(
     band_norm = str(old_props.get("supersessionBand") or "").strip().lower()
     current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
     current_cand = _canonical_node_id(proj, current_cand_raw) if current_cand_raw else ""
-    chal_raw = old_props.get("supersessionChallengeId")
-    parsed_chal = parse_transition_id(str(chal_raw)) if chal_raw else None
-    chal_matches_outgoing = True
-    if parsed_chal is not None:
-        chal_matches_outgoing = (
-            _canonical_node_id(proj, parsed_chal[0]) == old_id
-            and _canonical_node_id(proj, parsed_chal[1]) == current_cand
-        )
+    chal_matches_outgoing = _challenge_id_matches(
+        proj,
+        old_props.get("supersessionChallengeId"),
+        old_id,
+        current_cand,
+        default_when_unparseable=True,
+    )
     is_pending = (
         status_norm != "superseded"
         and not bool(old_props.get("supersededBy"))
@@ -1401,12 +1490,21 @@ def restore_superseded_node(
     *,
     actor_id: str | None = None,
     reason: str | None = None,
+    resolved: ResolvedTransitionEndpoints | None = None,
 ) -> dict[str, Any]:
     """Reversible Restore: restore a superseded / locked-in predecessor back to
     ``status='live'`` while preserving audit history timestamps."""
     proj = sdk._get_proj()
-    old_id, cand_id, label = resolve_transition_endpoints(proj, entity_or_transition_id)
-    old_res = _resolve_node(proj, old_id)
+    if resolved is not None:
+        old_id, cand_id, label = resolved.old_id, resolved.new_id, resolved.label
+        old_res = (
+            _resolve_node_by_gid(proj, resolved.old_gid, fallback_id=old_id)
+            if resolved.old_gid is not None
+            else _resolve_node(proj, old_id)
+        )
+    else:
+        old_id, cand_id, label = resolve_transition_endpoints(proj, entity_or_transition_id)
+        old_res = _resolve_node(proj, old_id)
     if old_res is None:
         raise ValueError(f"Entity not found: {old_id!r}")
     old_gid, _labels, props, old_id = old_res
@@ -1437,15 +1535,13 @@ def restore_superseded_node(
     settled_outgoing = False
     if band_norm == BAND_SETTLED and props.get("supersessionCandidateId"):
         cand_canon = _canonical_node_id(proj, str(props.get("supersessionCandidateId")))
-        chal_raw = props.get("supersessionChallengeId")
-        parsed_chal = parse_transition_id(str(chal_raw)) if chal_raw else None
-        if parsed_chal is not None:
-            settled_outgoing = (
-                _canonical_node_id(proj, parsed_chal[0]) == old_id
-                and _canonical_node_id(proj, parsed_chal[1]) == cand_canon
-            )
-        else:
-            settled_outgoing = not bool(props.get("supersessionTargetId"))
+        settled_outgoing = _challenge_id_matches(
+            proj,
+            props.get("supersessionChallengeId"),
+            old_id,
+            cand_canon,
+            default_when_unparseable=not bool(props.get("supersessionTargetId")),
+        )
     # `outdated=true` + an inbound CORRECTS edge is also written by invalidation
     # (invalid_at + corrected_by_id) with status left live, so it identifies no
     # supersession — only supersession state does.
