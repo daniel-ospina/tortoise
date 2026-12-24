@@ -1082,6 +1082,25 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
         assert any(t["id"] == tgt_orphan_url for t in cascade["targets"]), cascade["targets"]
         assert any(item["id"] == epic for item in work_cascade_projection(sdk, parent_id=url)["items"])
 
+        # Assert URL indicator uses the indexed anchor (kills M2 even when the
+        # unanchored fallback query could still return the same reading via label scan).
+        from tortoise.goal_judgement import _indicator_anchor, latest_readings
+
+        raw_g = sdk._get_proj().g
+        assert _indicator_anchor(raw_g, ind_url) == ("Object", "url")
+        rec_g = _RecordingGraph(raw_g)
+        sdk._get_proj().g = rec_g
+        try:
+            url_readings = latest_readings(sdk, ind_url)
+            assert [r.value for r in url_readings] == [5.0]
+        finally:
+            sdk._get_proj().g = raw_g
+        about_calls = [
+            (q, p) for q, p in rec_g.calls if "aboutObject" in q and "EXPLAIN" not in q
+        ]
+        assert about_calls, rec_g.queries
+        assert _explain_all_arms(raw_g, about_calls) >= 2
+
         # URL-only decisions stay out of decision_argument_graph until participation
         # and ranking lookups support URL identity (prevents misleading is_concluded/selected=[]).
         decision_url = "https://ex.test/decision"
@@ -1158,5 +1177,74 @@ def test_op_type_only_operator_does_not_shadow_url_object_anchor(sdk_factory) ->
         assert cascade["root"]["layer"] == "Object"
         assert cascade["root"]["id"] == shared_key
         assert any(node["id"] == epic for node in cascade["nodes"])
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("kind", ["object_id", "object_url", "event_id"])
+def test_latest_readings_excludes_superseded_readings_for_all_indicator_identities(
+    sdk_factory, kind: str
+) -> None:
+    """Both supersession sweep queries in latest_readings must reuse the resolved
+    anchor predicate so retracted successors still suppress superseded readings
+    on Object.url and Event.eventId indicators."""
+    from tortoise.goal_judgement import latest_readings
+
+    sdk = sdk_factory()
+    try:
+        ind_key = f"https://ex.test/sup-ind/{kind}" if kind == "object_url" else f"sup-ind-{kind}"
+        if kind == "object_id":
+            _write(sdk, "CREATE (:Object {id:$k, objectKind:'core:indicator', status:'live'})", {"k": ind_key})
+            match_ind = "MATCH (o:Object {id:$k})"
+        elif kind == "object_url":
+            _write(sdk, "CREATE (:Object {url:$k, objectKind:'core:indicator', status:'live'})", {"k": ind_key})
+            match_ind = "MATCH (o:Object {url:$k})"
+        else:
+            _write(sdk, "CREATE (:Event {eventId:$k, eventKind:'indicator', status:'live'})", {"k": ind_key})
+            match_ind = "MATCH (o:Event {eventId:$k})"
+
+        _write(
+            sdk,
+            f"{match_ind} "
+            "CREATE (m1:Event {id:$m1, eventKind:'measurement', value:5.0, unit:'ms', "
+            "  startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(m2:Event {id:$m2, eventKind:'measurement', value:9.0, unit:'ms', "
+            "  startedAt:'2026-12-21T00:00:00Z', status:'retracted', supersedesEventId:$m1}) "
+            "CREATE (m1)-[:aboutObject]->(o), (m2)-[:aboutObject]->(o)",
+            {"k": ind_key, "m1": f"m1-{kind}", "m2": f"m2-{kind}"},
+        )
+        assert latest_readings(sdk, ind_key) == []
+    finally:
+        sdk.close()
+
+
+def test_op_type_only_operator_does_not_shadow_url_indicator_readings(sdk_factory) -> None:
+    """An operator Point carrying op_type (without is_operator) must not shadow
+    a URL-only indicator inside _indicator_anchor."""
+    from tortoise.goal_judgement import _indicator_anchor
+
+    sdk = sdk_factory()
+    try:
+        goal_id = sdk.create_entity("object", "Op Ind Goal", objectKind="core:goal", status="live")["node"]["id"]
+        ind_url = "https://ex.test/op-shadow-ind"
+        tgt_url = "https://ex.test/op-shadow-tgt"
+        _write(
+            sdk,
+            "CREATE (:Point {id:$iurl, op_type:'IMPL', status:'live'}), "
+            "(ind:Object {url:$iurl, name:'Shadowed Latency', objectKind:'core:indicator', status:'live'}), "
+            "(t:Object {url:$turl, name:'Under 10ms', objectKind:'core:target', comparator:'<=', threshold:10.0, status:'live'}), "
+            "(m:Event {id:'m-op-shadow', eventKind:'measurement', value:5.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "WITH ind, t, m "
+            "MATCH (g:Object {id:$gid}) "
+            "CREATE (g)-[:measuredBy]->(ind), (ind)-[:hasTarget]->(t), (m)-[:aboutObject]->(ind)",
+            {"gid": goal_id, "iurl": ind_url, "turl": tgt_url},
+        )
+        assert _indicator_anchor(sdk._get_proj().g, ind_url) == ("Object", "url")
+        cascade = goal_cascade_projection(sdk, goal_id, depth=1)
+        ind_entry = next((ind for ind in cascade["indicators"] if ind["id"] == ind_url), None)
+        assert ind_entry is not None, cascade["indicators"]
+        assert ind_entry["readings_unavailable"] is False
+        assert [r["value"] for r in ind_entry["readings"]] == [5.0]
+        assert any(t["id"] == tgt_url for t in ind_entry["targets"])
     finally:
         sdk.close()

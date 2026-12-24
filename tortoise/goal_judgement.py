@@ -1373,6 +1373,8 @@ def _indicator_anchor(g: Any, indicator_id: str) -> tuple[str, str] | None:
     arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
         f"MATCH (o:{label} {{{prop}: $indicator}}) "
+        "WHERE coalesce(o.is_operator, false) = false AND o.op_type IS NULL "
+        "AND NOT o:Concept AND NOT o:ConceptScheme AND NOT o:Tag AND NOT o:GraphEvent "
         f"RETURN '{label}' AS label, '{prop}' AS prop LIMIT 1"
         for label, prop in ordered_arms
     ]
@@ -1719,7 +1721,7 @@ def latest_readings(
         expected_sup = int(
             g.ro_query(
                 f"{anchor}MATCH (s:Event)-[:aboutObject]->(o) "
-                "WHERE o.id = $indicator "
+                f"WHERE {o_pred} "
                 "AND s.supersedesEventId IS NOT NULL "
                 "AND s.supersedesEventId <> '' "
                 "RETURN count(s)",
@@ -1729,7 +1731,7 @@ def latest_readings(
         if expected_sup > 0:
             supersedes_cypher = (
                 f"{anchor}MATCH (s:Event)-[:aboutObject]->(o) "
-                "WHERE o.id = $indicator "
+                f"WHERE {o_pred} "
                 "AND s.supersedesEventId IS NOT NULL "
                 "AND s.supersedesEventId <> '' "
                 "AND id(s) >= $cursor "
