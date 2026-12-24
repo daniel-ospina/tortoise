@@ -108,6 +108,7 @@ import json
 import logging
 import math
 import re
+import threading
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -748,7 +749,7 @@ def _tokenise(text: object) -> list[str]:
     """
     out: list[str] = []
     for token in _TOKEN_RE.findall(
-            str(text or "").casefold().translate(_APOSTROPHES)):
+            _normalize_width_and_fold(text).translate(_APOSTROPHES)):
         out.extend(_expand_contraction(token))
     return out
 
@@ -1521,6 +1522,8 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "denied", "refuted", "refute", "refutes", "withdrawn", "retracted",
     "deny", "denies", "dispute", "disputes", "disputed",
     "reject", "rejects", "rejected", "retract",
+    "forbid", "forbids", "forbidden", "prohibit", "prohibits", "prohibited",
+    "restrict", "restricts", "restricted",
     "formerly", "former", "left", "planned", "roadmap",
     "add-on", "addon", "exclude", "excludes", "excluded", "excluding",
     "lacks", "lack", "missing", "removed", "deprecated", "discontinued",
@@ -1531,7 +1534,15 @@ _FAST_STOP_WORDS: frozenset[str] = frozenset({
 _POSSESSIVE_NON_PRESENT_AUX: frozenset[str] = frozenset({
     "was", "were", "had", "been", "will", "shall",
 })
-_QUESTION_CHARS: frozenset[str] = frozenset("?\uff1f\u061f\u00bf")
+_QUESTION_CHARS: frozenset[str] = frozenset(
+    chr(cp)
+    for cp in range(0x0020, 0x10000)
+    if unicodedata.category(chr(cp)).startswith("P")
+    and ("QUESTION" in unicodedata.name(chr(cp), "") or chr(cp) in {"?", "\u203d", "\u2e2e"})
+) | frozenset("?\uff1f\u061f\u00bf\u2047\u2048\u2049\ufe56\u203d\u2e2e\u037e")
+_SENT_STRIP_CHARS: str = (
+    " .!;:\"'?\u3002\uff01\uff1b\uff1a\uff1f" + "".join(sorted(_QUESTION_CHARS))
+)
 
 
 def _is_question_text(text: object) -> bool:
@@ -1593,9 +1604,44 @@ _REL_CLAUSE_BLOCKED_FIRST: frozenset[str] = (
         "is", "are", "was", "were", "be", "been", "being",
         "can", "could", "may", "might", "will", "would", "should", "shall",
         "do", "does", "did", "has", "have", "had", "not", "no", "never",
+        "applies", "apply", "exists", "exist", "counts", "count",
+        "holds", "hold", "qualifies", "qualify", "depends", "depend",
+        "requires", "require", "needs", "need", "belongs", "belong",
+        "ships", "ship", "activates", "activate", "unlocks", "unlock",
+        "becomes", "become",
     })
     | _FAST_STOP_WORDS
 )
+_ENTITLEMENT_CONDITIONS: frozenset[str] = frozenset({
+    "licensed", "purchased", "paid", "upgraded", "subscribed", "contracted",
+    "approved", "enabled", "activated", "ordered", "requested", "authorized",
+    "permitted", "entitled", "eligible",
+})
+_DELIVERY_CONTAINER_NOUNS: frozenset[str] = frozenset({
+    "offering", "offerings", "suite", "platform", "product", "package",
+    "bundle", "core", "service", "edition", "tier", "plan", "lineup", "stack",
+})
+_BENIGN_GENERIC_MODIFIERS: frozenset[str] = frozenset({
+    "new", "newest", "latest", "main", "core", "primary", "key",
+    "first", "default", "standard", "built-in", "central", "top", "major",
+})
+_POSSESSIVE_ABSENCE_PREDS: frozenset[str] = frozenset({
+    "gone", "dead", "lost", "cut", "sold", "frozen", "broken", "off",
+    "void", "fake", "stale", "obsolete", "defunct", "over", "done", "out",
+})
+_EXCLUSIVITY_WORDS: frozenset[str] = frozenset({
+    "only", "restricted", "restricts", "restrict", "exclusively", "solely",
+})
+_NEG_EXCLUSION_VERBS: frozenset[str] = frozenset({
+    "exclude", "excludes", "excluded", "forbid", "forbids",
+    "prohibit", "prohibits", "lack", "lacks", "omit", "omits",
+    "drop", "drops", "dropped", "remove", "removed",
+})
+_REUSE_UNSAFE_TRAILING_WORDS: frozenset[str] = frozenset({
+    "was", "were", "had", "did", "used", "will", "shall", "would",
+    "could", "might", "should", "may", "require", "requires", "required",
+    "upgrade", "paid", "fee", "cost", "license", "licensed",
+})
 _COORD_BLOCKED_TOKENS: frozenset[str] = (
     frozenset({
         "to", "of", "for", "about", "from", "with", "by", "in", "on",
@@ -1605,7 +1651,9 @@ _COORD_BLOCKED_TOKENS: frozenset[str] = (
     | _FAST_VERB_CUES
     | _CLAUSE_QUALIFIER_WORDS
 )
+CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({"it", "itself", "its"})
 _CAND_PART_ANAPHORA: frozenset[str] = frozenset({"it", "that", "this", "them"})
+_PART_REF_ANAPHORA: frozenset[str] = CONTAINMENT_ANAPHORA | _CAND_PART_ANAPHORA
 _FOLLOWUP_MODAL_HEDGES: frozenset[str] = frozenset({
     "may", "might", "could", "would", "should", "maybe", "perhaps", "probably", "usually",
 })
@@ -1666,6 +1714,7 @@ _BARE_ANAPHOR_OPENERS: tuple[str, ...] = (
     "is it", "does it", "was it",
     "not", "no longer", "does not", "do not",
 )
+_SPEAKER_ANAPHOR_OPENERS: tuple[str, ...] = ("we", "i")
 _BARE_FRAGMENT_PHRASES: frozenset[str] = frozenset({
     "usually", "maybe", "perhaps", "probably", "possibly", "sometimes",
     "rarely", "no", "nope", "really", "sort of", "nevermind", "never mind",
@@ -1697,7 +1746,7 @@ def _sentence_is_contested(chunk: str, delim: str) -> bool:
         return True
     clow = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
     if (_starts_with_opener(clow, _CONTINUATION_OPENERS)
-            or clow.strip(" .!?\u3002\uff01\uff1f") in _BARE_FRAGMENT_PHRASES):
+            or clow.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES):
         return True
     stoks = _raw_token_seq(chunk)
     return any(
@@ -1718,14 +1767,44 @@ def _trailing_sentence_is_unsafe(
         return True
     if not any(_contains_anchor_precomputed(sc_norm, an) for an in anchor_norms):
         return True
-    turn_anaphora = CONTAINMENT_ANAPHORA | {"that", "this", "they", "them"}
-    if stoks & turn_anaphora:
+    if stoks & (_PART_REF_ANAPHORA | {"they"}):
         return True
     return bool(stoks & _TRAILING_TENSE_OR_CUE_WORDS)
 
 
+def _reuse_trailing_sentence_is_unsafe(
+    lc: str,
+    ld: str,
+    lt_set: frozenset[str] | set[str],
+) -> bool:
+    """True when a sentence after a reuse claim contests, restricts, shifts tense, or lacks reuse cues."""
+    if _sentence_is_contested(lc, ld):
+        return True
+    if lt_set & (_CLAUSE_QUALIFIER_WORDS | _REUSE_UNSAFE_TRAILING_WORDS):
+        return True
+    return not bool(lt_set & REUSE_CUES)
+
+
+def _source_trailing_sentences(
+    chunk: str,
+    delim: str,
+    pt_single: _PreparedTurn | None,
+) -> tuple[tuple[str, str, str, frozenset[str]], ...]:
+    """Return raw source sentences AFTER the matched claim sentence, or all sentences if unmatched."""
+    if pt_single is None or len(pt_single.sentences) < 2:
+        return ()
+    target_key = _normalize_sentence_key(chunk) + ("?" if _is_question_text(delim) else "")
+    if not target_key:
+        return pt_single.sentences
+    for idx, (sc, sd, _sn, _st) in enumerate(pt_single.sentences):
+        sk = _normalize_sentence_key(sc) + ("?" if _is_question_text(sd) else "")
+        if sk == target_key:
+            return pt_single.sentences[idx + 1:]
+    return pt_single.sentences
+
+
 def _valid_descriptive_rel_clause(chunk: str, name_str: str) -> bool:
-    """True only for a descriptive ``, which <verb ...>`` clause without contest/stop words."""
+    """True only for an affirmative descriptive ``, which <verb ...>`` clause."""
     if not name_str:
         return False
     m = re.search(
@@ -1736,10 +1815,37 @@ def _valid_descriptive_rel_clause(chunk: str, name_str: str) -> bool:
     if not m:
         return False
     rel_toks = _raw_token_seq(m.group(1))
-    return (
-        bool(rel_toks)
-        and rel_toks[0] not in _REL_CLAUSE_BLOCKED_FIRST
-        and not any(t in _FAST_STOP_WORDS for t in rel_toks)
+    if (
+        not rel_toks
+        or rel_toks[0] in _REL_CLAUSE_BLOCKED_FIRST
+        or any(
+            t in _FAST_STOP_WORDS or t in (_CLAUSE_QUALIFIER_WORDS - {"when"})
+            for t in rel_toks
+        )
+    ):
+        return False
+    return not any(
+        rel_toks[k] == "when"
+        and k + 1 < len(rel_toks)
+        and rel_toks[k + 1] in _ENTITLEMENT_CONDITIONS
+        for k in range(len(rel_toks))
+    )
+
+
+def _sentence_qualifies_or_past_tense(
+    sc: str,
+    stoks_seq: Sequence[str],
+    part_name: object,
+) -> bool:
+    """True when a sentence qualifies containment or uses past tense on a containment/status cue."""
+    stoks = frozenset(stoks_seq)
+    if _valid_descriptive_rel_clause(sc, str(part_name or "").strip()):
+        return False
+    if stoks & _CLAUSE_QUALIFIER_WORDS:
+        return True
+    return bool(
+        (stoks & (_POSSESSIVE_NON_PRESENT_AUX | {"used", "did"}))
+        and (stoks & (_FOLLOWUP_CONTEST_CUES | _FAST_VERB_CUES))
     )
 
 
@@ -1751,31 +1857,60 @@ def _possessive_clause_is_contested(
         return True
     sc_low = _normalize_width_and_fold(chunk).replace("\u2019", "'").strip()
     if (_starts_with_opener(sc_low, _CONTINUATION_OPENERS)
-            or sc_low.strip(" .!?\u3002\uff01\uff1f") in _BARE_FRAGMENT_PHRASES):
+            or sc_low.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES):
         return True
     skip_after_copula = frozenset({
         "a", "an", "the", "currently", "now", "also", "still", "permanently", "temporarily",
     })
     benign_un_words = frozenset({"unique", "unified", "universal"})
-    for sub in chunk.split(":"):
-        if not (_contains_anchor(sub, part_name)
-                or (lead_cand and _contains_anchor(sub, lead_cand))):
-            continue
+    never_behavior_blocked = _FAST_STOP_WORDS | _FAST_VERB_CUES | {
+        "is", "was", "has", "exists", "applies", "belongs", "works",
+    }
+    for sub_idx, sub in enumerate(chunk.split(":")):
         sub_toks = _raw_token_seq(sub)
-        if any(
-            t in _FAST_STOP_WORDS or t in _POSSESSIVE_NON_PRESENT_AUX or t in _CLAUSE_QUALIFIER_WORDS
-            for t in sub_toks
-        ):
-            return True
+        owns_sub = (
+            _contains_anchor(sub, part_name)
+            or (lead_cand and _contains_anchor(sub, lead_cand))
+        )
+        anaphoric_sub = sub_idx > 0 and (
+            bool(set(sub_toks) & _PART_REF_ANAPHORA)
+            or _sentence_qualifies_followup(sub, delim)
+        )
+        if not (owns_sub or anaphoric_sub):
+            continue
+        if owns_sub:
+            if any(
+                t in _FAST_STOP_WORDS or t in _POSSESSIVE_NON_PRESENT_AUX or t in _CLAUSE_QUALIFIER_WORDS
+                for t in sub_toks
+            ):
+                return True
+        else:
+            if any(
+                t in (_FAST_STOP_WORDS - {"never"})
+                or t in _POSSESSIVE_NON_PRESENT_AUX
+                or t in _CLAUSE_QUALIFIER_WORDS
+                for t in sub_toks
+            ):
+                return True
+            for k, tok in enumerate(sub_toks):
+                if tok != "never":
+                    continue
+                if k + 1 >= len(sub_toks):
+                    return True
+                nxt = sub_toks[k + 1]
+                if not nxt.endswith("s") or nxt in never_behavior_blocked:
+                    return True
         for idx, tok in enumerate(sub_toks):
             if tok not in {"is", "are", "remains", "stays"}:
                 continue
             j = idx + 1
-            while j < len(sub_toks) and sub_toks[j] in skip_after_copula:
+            while j < len(sub_toks) and (
+                sub_toks[j] in skip_after_copula or sub_toks[j].endswith("ly")
+            ):
                 j += 1
             if j < len(sub_toks):
                 pred = sub_toks[j]
-                if pred.endswith("ed"):
+                if pred.endswith("ed") or pred in _POSSESSIVE_ABSENCE_PREDS:
                     return True
                 if pred.startswith("non") or (
                     pred.startswith("un") and len(pred) >= 5 and pred not in benign_un_words
@@ -1825,12 +1960,55 @@ def _cue_prefix_match(tok: str, cue: str) -> bool:
     return n >= 4 and tok[:n] == cue[:n]
 
 
+_ISO_CURRENCY_RE = re.compile(
+    r"\b(?:USD|EUR|GBP|CHF|JPY|CAD|AUD|NZD|CNY|RMB|INR|KRW|SEK|NOK|DKK|PLN|BRL|MXN|SGD|HKD|ZAR)\s*\d"
+    r"|\d\s*(?:USD|EUR|GBP|CHF|JPY|CAD|AUD|NZD|CNY|RMB|INR|KRW|SEK|NOK|DKK|PLN|BRL|MXN|SGD|HKD|ZAR)\b",
+    re.IGNORECASE,
+)
+_CORRECTION_PREFIX_RE = re.compile(r"^(?:correction|update|note)\s*:\s*", re.IGNORECASE)
+_TRANSITIVE_CONTEST_VERBS: frozenset[str] = frozenset({
+    "canceled", "cancelled", "removed", "dropped", "deleted", "disabled",
+    "deprecated", "discontinued", "retired", "excluded", "exclude", "excludes",
+    "rejected", "reject", "rejects", "refuted", "refute", "refutes",
+    "denied", "deny", "denies", "retracted", "retract", "disputed",
+    "dispute", "disputes", "forbid", "forbids", "prohibit", "prohibits",
+    "withdrew", "lacks", "lack",
+})
+_AFTER_TRANSITIVE_ALLOWED: frozenset[str] = _OBJECT_ANAPHORS | frozenset({
+    "in", "on", "for", "by", "from", "with", "at", "after", "before",
+    "last", "recently", "already", "entirely", "completely", "permanently",
+    "altogether", "too", "also", "yesterday", "today", "now", "here", "there", "instead",
+})
+
+
 def _has_currency(text: str) -> bool:
-    return any(unicodedata.category(ch) == "Sc" for ch in text)
+    return any(unicodedata.category(ch) == "Sc" for ch in text) or bool(
+        _ISO_CURRENCY_RE.search(text)
+    )
 
 
 def _has_personal_pii_pronoun(toks: Sequence[str]) -> bool:
     return any(t in {"my", "her", "his"} for t in toks)
+
+
+def _has_mid_sentence_proper_noun(chunk: str, endpoint_norms: Sequence[str]) -> bool:
+    """True when a non-initial token starts with uppercase outside in-scope endpoints."""
+    body = _CORRECTION_PREFIX_RE.sub("", str(chunk or "").strip())
+    if _starts_with_opener(_normalize_width_and_fold(body), _DISCOURSE_OPENERS):
+        body = _DISCOURSE_STRIP_RE.sub("", body).strip()
+    words = re.findall(r"[A-Za-z][A-Za-z'\-]*", body)
+    if len(words) < 2:
+        return False
+    ep_tokens: set[str] = {
+        t for en in endpoint_norms for t in _raw_token_seq(en)
+    }
+    for w in words[1:]:
+        if w == "I" or not w[0].isupper():
+            continue
+        wf = _normalize_width_and_fold(w)
+        if wf not in ep_tokens:
+            return True
+    return False
 
 
 def _followup_has_contest_signal(
@@ -1838,14 +2016,30 @@ def _followup_has_contest_signal(
     delim: str = "",
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
+    """True when a follow-up sentence structurally contests the prior claim (privacy-independent)."""
     toks = _raw_token_seq(chunk)
-    if not toks or _has_personal_pii_pronoun(toks):
+    if not toks:
         return False
     allowed_after_verb = _OBJECT_ANAPHORS | {"in", "on", "for", "by", "with"}
     if any(
         tok in _FAST_VERB_CUES
         and idx + 1 < len(toks)
         and toks[idx + 1] not in allowed_after_verb
+        for idx, tok in enumerate(toks)
+    ):
+        return False
+    if any(
+        tok in _TRANSITIVE_CONTEST_VERBS
+        and idx + 1 < len(toks)
+        and toks[idx + 1] not in _AFTER_TRANSITIVE_ALLOWED
+        for idx, tok in enumerate(toks)
+    ):
+        return False
+    if any(
+        tok in {"wrong", "incorrect", "mistaken"}
+        and idx + 2 < len(toks)
+        and toks[idx + 1] == "about"
+        and toks[idx + 2] not in _OBJECT_ANAPHORS
         for idx, tok in enumerate(toks)
     ):
         return False
@@ -1865,9 +2059,15 @@ def _followup_has_contest_signal(
     has_retraction = any(t in _FOLLOWUP_RETRACTION_WORDS for t in toks) and not any(
         toks[k] == "to" and k + 1 < len(toks) for k in range(len(toks))
     )
+    has_used_to = any(
+        toks[k] == "used" and k + 1 < len(toks) and toks[k + 1] == "to"
+        for k in range(len(toks))
+    )
     has_modal = any(t in _FOLLOWUP_MODAL_HEDGES for t in toks)
     has_neg = any(t in _FOLLOWUP_NEGATIONS for t in toks)
     if has_removal or has_retraction:
+        return True
+    if has_used_to and has_cue:
         return True
     if has_modal and not has_cue:
         return False
@@ -1898,7 +2098,13 @@ def _sentence_qualifies_followup(
     if (_starts_with_opener(clow_body, _BARE_ANAPHOR_OPENERS)
             and _followup_has_contest_signal(clow_body, delim, extra_cues)):
         return True
-    return clow_body.strip(" .!?\u3002\uff01\uff1f") in _BARE_FRAGMENT_PHRASES
+    if (
+        _starts_with_opener(clow_body, _SPEAKER_ANAPHOR_OPENERS)
+        and bool(set(_raw_token_seq(clow_body)) & _OBJECT_ANAPHORS)
+        and _followup_has_contest_signal(clow_body, delim, extra_cues)
+    ):
+        return True
+    return clow_body.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES
 
 
 def _followup_vetoes_fast_path(
@@ -1914,23 +2120,37 @@ def _followup_vetoes_fast_path(
         if name and _contains_anchor(raw, name):
             return False
     low = _normalize_width_and_fold(raw).replace("\u2019", "'").strip()
-    m = re.match(r"^(?:correction|update|note)\s*:\s*(.*)$", low)
+    m = _CORRECTION_PREFIX_RE.match(low)
     if m:
-        rest = m.group(1).strip()
+        rest = low[m.end():].strip()
         if not rest or ":" in rest:
             return False
         if _starts_with_opener(rest, _ELLIPTICAL_CONTINUATION_OPENERS):
             return True
-        words = re.findall(r"[a-z]+", rest)
-        return bool(
-            words
-            and words[0] in _CORRECTION_ANAPHOR_WORDS
-            and _followup_has_contest_signal(
-                rest, "?" if _is_question_text(rest) else "", extra_cues,
-            )
-        )
-    if ":" in raw:
+        for sc, sd in _split_sentences(rest):
+            sc_clean = sc.strip()
+            if not sc_clean:
+                continue
+            words = re.findall(r"[a-z]+", sc_clean)
+            if _starts_with_opener(sc_clean, _ELLIPTICAL_CONTINUATION_OPENERS):
+                return True
+            if (
+                _sentence_qualifies_followup(sc_clean, sd, extra_cues)
+                or (
+                    words
+                    and words[0] in _CORRECTION_ANAPHOR_WORDS
+                    and _followup_has_contest_signal(
+                        sc_clean, sd or ("?" if _is_question_text(sc_clean) else ""), extra_cues,
+                    )
+                )
+            ):
+                return True
         return False
+    if ":" in raw:
+        head, _, _ = raw.partition(":")
+        return _sentence_qualifies_followup(
+            head, "?" if _is_question_text(head) else "", extra_cues,
+        )
     return any(
         _sentence_qualifies_followup(chunk, delim, extra_cues)
         for chunk, delim in _split_sentences(raw)
@@ -1938,21 +2158,80 @@ def _followup_vetoes_fast_path(
     )
 
 
+def _turn_safe_to_disclose(
+    raw_turn: str,
+    *,
+    direct_focus_norms: Sequence[str] = (),
+    endpoint_norms: Sequence[str] = (),
+    other_norms: Sequence[str] = (),
+    extra_cues: Sequence[str] | frozenset[str] = (),
+    tagged_focus: bool = False,
+) -> bool:
+    """Final allowlist disclosure gate applied to selected raw turns and fields."""
+    raw = str(raw_turn or "").strip()
+    if not raw:
+        return True
+    norm = _norm_ws_fold(raw)
+    if direct_focus_norms and any(_contains_anchor_precomputed(norm, fn) for fn in direct_focus_norms):
+        return True
+    if _has_currency(raw) or _has_personal_pii_pronoun(_raw_token_seq(raw)):
+        return False
+    if other_norms and any(_contains_anchor_precomputed(norm, on) for on in other_norms):
+        return False
+    m_corr = _CORRECTION_PREFIX_RE.match(raw)
+    if ":" in raw and not m_corr:
+        return False
+    body = raw[m_corr.end():].strip() if m_corr else raw
+    if m_corr and (not body or ":" in body):
+        return False
+    if (
+        tagged_focus
+        and not _text_is_contested(raw)
+        and not _followup_vetoes_fast_path(raw, (), extra_cues)
+    ):
+        return True
+    non_empty = [(sc, sd) for sc, sd in _split_sentences(body) if sc.strip()]
+    if not non_empty:
+        return False
+    for sc, sd in non_empty:
+        sc_norm = _norm_ws_fold(sc)
+        if (
+            endpoint_norms
+            and any(_contains_anchor_precomputed(sc_norm, en) for en in endpoint_norms)
+            and not _has_mid_sentence_proper_noun(sc, endpoint_norms)
+        ):
+            continue
+        if (
+            len(non_empty) > 1
+            and sc_norm.strip(_SENT_STRIP_CHARS) in _DISCOURSE_OPENERS
+        ):
+            continue
+        if _sentence_qualifies_followup(sc, sd, extra_cues) and not _has_mid_sentence_proper_noun(
+            sc, endpoint_norms
+        ):
+            continue
+        return False
+    return True
+
+
 def _followup_safe_to_disclose(
     turn: str,
     other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    endpoint_names: Sequence[str] = (),
 ) -> bool:
     """True ONLY when a contesting follow-up turn is safe to forward to an external LLM."""
-    raw = str(turn or "").strip()
-    if not raw or _has_currency(raw) or _has_personal_pii_pronoun(_raw_token_seq(raw)):
+    if not _followup_vetoes_fast_path(turn, other_entities, extra_cues):
         return False
-    if not _followup_vetoes_fast_path(raw, other_entities, extra_cues):
-        return False
-    non_empty = [(sc, sd) for sc, sd in _split_sentences(raw) if sc.strip()]
-    if len(non_empty) > 1 and any(ch.isdigit() for ch in raw):
-        return all(_sentence_qualifies_followup(sc, sd, extra_cues) for sc, sd in non_empty)
-    return True
+    other_norms = [na for on in other_entities if (na := _norm_anchor_key(on)) and _has_word_char(na)]
+    ep_norms = [na for en in endpoint_names if (na := _norm_anchor_key(en)) and _has_word_char(na)]
+    return _turn_safe_to_disclose(
+        turn,
+        endpoint_norms=ep_norms,
+        other_norms=other_norms,
+        extra_cues=extra_cues,
+    )
 
 
 _is_followup_continuation = _followup_safe_to_disclose
@@ -1996,12 +2275,17 @@ def _item_is_followup(
     item: Mapping,
     other_entities: Sequence[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    endpoint_names: Sequence[str] = (),
 ) -> bool:
     """True when an untagged batch item's ``quote`` or ``content`` is a disclosable follow-up."""
     if item.get("about_entities"):
         return False
     return any(
-        _followup_safe_to_disclose(str(item.get(fn) or ""), other_entities, extra_cues)
+        _followup_safe_to_disclose(
+            str(item.get(fn) or ""), other_entities, extra_cues,
+            endpoint_names=endpoint_names,
+        )
         for fn in ("quote", "content")
     )
 
@@ -2013,14 +2297,11 @@ def _cand_sentence_relates_to_part(
     extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
     """True when a candidate-mentioning sentence anaphorically references/contests the part."""
-    if not (stoks & _CAND_PART_ANAPHORA):
+    if not (stoks & _PART_REF_ANAPHORA):
         return False
     if _followup_has_contest_signal(sc, sd, extra_cues):
         return True
-    return (
-        bool(stoks & (_FOLLOWUP_CONTEST_CUES | _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS))
-        and not _has_personal_pii_pronoun(list(stoks))
-    )
+    return bool(stoks & (_FOLLOWUP_CONTEST_CUES | _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS))
 
 
 _APOSTROPHE_RE = re.compile("[\u2019\u2018\u02bc]")
@@ -2083,7 +2364,7 @@ def _prepare_source_turns(
     if not source_turns:
         return []
     prepared: list[_PreparedTurn] = []
-    turn_anaphora = CONTAINMENT_ANAPHORA | {"that", "this"}
+    turn_anaphora = _PART_REF_ANAPHORA
     sent_cache: dict[tuple[str, str], tuple[str, frozenset[str], bool, bool, str]] = {}
     for raw in source_turns:
         raw_turn = str(raw or "")
@@ -2256,17 +2537,11 @@ def _relevant_turns_and_veto(
                 and _cand_sentence_relates_to_part(sc, sd, stoks, extra_cues)
                 for sc, sd, sc_norm, stoks in pt.sentences
             ):
-                safe = (
-                    not _has_currency(pt.raw_turn)
-                    and not _has_personal_pii_pronoun(_raw_token_seq(pt.raw_turn))
-                    and not (
-                        len(pt.sentences) > 1
-                        and any(ch.isdigit() for ch in pt.raw_turn)
-                        and not all(
-                            _cand_sentence_relates_to_part(sc, sd, stoks, extra_cues)
-                            for sc, sd, _sn, stoks in pt.sentences
-                        )
-                    )
+                safe = _turn_safe_to_disclose(
+                    pt.raw_turn,
+                    endpoint_norms=cand_norms,
+                    other_norms=other_norms,
+                    extra_cues=extra_cues,
                 )
                 if safe:
                     anchored_set.add(i)
@@ -2275,11 +2550,14 @@ def _relevant_turns_and_veto(
     anchored_idx = sorted(anchored_set)
     selected_idx = set(anchored_idx)
     extra_idx: set[int] = set()
+    ep_for_followup = (*valid_anchors, *cand_names)
     for i in anchored_idx:
         j = i + 1
         while j < len(pturns) and j not in selected_idx and j not in veto_only_idx:
             raw_next = pturns[j].raw_turn
-            if _followup_safe_to_disclose(raw_next, other_entities, extra_cues):
+            if _followup_safe_to_disclose(
+                raw_next, other_entities, extra_cues, endpoint_names=ep_for_followup,
+            ):
                 selected_idx.add(j)
                 extra_idx.add(j)
                 j += 1
@@ -2528,7 +2806,11 @@ _SENT_PROTECT_RE = re.compile(
     r"|\b[ei]\.e\.",
     re.IGNORECASE,
 )
-_SENT_SPLIT_RE = re.compile(r"([.!?;\uff01\uff1f\u3002\uff1b\u061f]+|\n+)")
+_SENT_SPLIT_RE = re.compile(
+    r"([.!?;\uff01\uff1f\u3002\uff1b\u061f"
+    + re.escape("".join(sorted(_QUESTION_CHARS)))
+    + r"]+|\n+)"
+)
 
 
 def _replace_protected_dot(match: re.Match[str]) -> str:
@@ -2561,7 +2843,7 @@ def _containment_orientation(predicate: object) -> str | None:
 
 def _normalize_sentence_key(text: object) -> str:
     """Canonical comparison key for exact sentence-level source grounding."""
-    return " ".join(_normalize_width_and_fold(text).split()).strip(" .!;:\"'?\u3002\uff01\uff1b\uff1a\uff1f")
+    return " ".join(_normalize_width_and_fold(text).split()).strip(_SENT_STRIP_CHARS)
 
 
 def _source_sentence_keys(source_turns: Sequence[str]) -> frozenset[str]:
@@ -2648,7 +2930,7 @@ def _part_span_ends_np(chunk: str, tokens: Sequence[str], part_end: int, part_na
                 len(tail) == 5
                 and tail[1:3] == ["part", "of"]
                 and tail[3] in {"its", "their", "our", "the"}
-                and tail[4] not in _COORD_BLOCKED_TOKENS
+                and tail[4] in _DELIVERY_CONTAINER_NOUNS
             )
         )
     if tail[0] == "and" and 1 <= len(tail[1:]) <= 3:
@@ -2698,6 +2980,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         source_turns: Sequence[str] | None = None,
                         same_kind: bool = False,
                         source_sent_keys: frozenset[str] | None = None,
+                        source_turn: _PreparedTurn | None = None,
                         **_ignored: Any) -> str | None:
     """Lean, precision-first direct containment cue detector.
 
@@ -2752,6 +3035,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     lc, ld, _norm_ws_fold(lc), frozenset(_raw_token_seq(lc)), anchor_norms,
                 )
                 for lc, ld in non_empty_sents[s_idx + 1:]
+            ) or any(
+                _trailing_sentence_is_unsafe(sc, sd, sc_norm, stoks, anchor_norms)
+                for sc, sd, sc_norm, stoks in _source_trailing_sentences(chunk, delim, source_turn)
             ):
                 continue
             if (_is_question_text(delim) or _is_question_text(chunk)
@@ -2777,21 +3063,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                             continue
                         if not _span_matches_verb_object(tokens, v, p_start, batch_entity_seqs):
                             continue
-                        if tok in CONTAINMENT_POSSESSIVE_CUES:
-                            if "," in chunk:
-                                continue
-                            tail = tokens[p_end:]
-                            if tail and tail[0] == "as":
-                                ok_as = (
-                                    (len(tail) >= 2 and tail[1] in _GENERIC_PART_NOUNS)
-                                    or (len(tail) >= 3 and tail[1] in {"a", "an", "the"}
-                                        and tail[2] in _GENERIC_PART_NOUNS)
-                                )
-                                if not ok_as:
-                                    continue
-                            elif not _part_span_ends_np(chunk, tokens, p_end, part_name):
-                                continue
-                        elif not _part_span_ends_np(chunk, tokens, p_end, part_name):
+                        if tok in CONTAINMENT_POSSESSIVE_CUES and "," in chunk:
+                            continue
+                        if not _part_span_ends_np(chunk, tokens, p_end, part_name):
                             continue
                         return tok
             # 2. Prepositional form: "<part> ... <prep> ... <container>"
@@ -2843,9 +3117,15 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                     if p_end <= i
                 )
                 generic_part_subject = (
-                    1 <= i <= 3
-                    and tokens[0] in {"the", "a", "an", "our", "their", "one", "each"}
-                    and tokens[i - 1] in _GENERIC_PART_NOUNS
+                    tokens[0] in {"the", "a", "an", "our", "their", "one", "each"}
+                    and (
+                        (i == 2 and tokens[1] in _GENERIC_PART_NOUNS)
+                        or (
+                            i == 3
+                            and tokens[1] in _BENIGN_GENERIC_MODIFIERS
+                            and tokens[2] in _GENERIC_PART_NOUNS
+                        )
+                    )
                 )
                 if any(c_start >= cue_end
                        and all(t in {"the", "a", "an"} for t in tokens[cue_end:c_start])
@@ -3218,6 +3498,10 @@ def containment_proposal_grounding(
             if isinstance(e, Mapping)
             and _fold(e.get("name")) not in {_fold(part), _fold(container)}
         ]
+        other_norms = [
+            na for n in other_names
+            if (na := _norm_anchor_key(n)) and _has_word_char(na)
+        ]
         rev_cue = _states_containment(
             embed_list, part_record, container, part,
             require_named_container=True,
@@ -3225,6 +3509,7 @@ def containment_proposal_grounding(
         if rev_cue is not None:
             cue = None
         else:
+            subject_pronouns = frozenset({"it", "they", "this", "that", "we", "i"})
             for _idx, item in _batch_items(embed_list):
                 if _item_vetoes_followup(item, other_names):
                     cue = None
@@ -3233,12 +3518,40 @@ def containment_proposal_grounding(
                     val = str(item.get(fn) or "")
                     if not val:
                         continue
-                    v_norm = _norm_ws_fold(val)
-                    mentions_p = bool(p_norm and _contains_anchor_precomputed(v_norm, p_norm))
-                    mentions_c = bool(c_norm and _contains_anchor_precomputed(v_norm, c_norm))
-                    if ((mentions_p or (mentions_c and bool(set(_raw_token_seq(val)) & _CAND_PART_ANAPHORA)))
-                            and _text_is_contested(val)):
-                        cue = None
+                    for sc, sd in _split_sentences(val):
+                        if not sc.strip():
+                            continue
+                        sc_norm = _norm_ws_fold(sc)
+                        stoks_seq = _raw_token_seq(sc)
+                        stoks = frozenset(stoks_seq)
+                        mentions_p = bool(p_norm and _contains_anchor_precomputed(sc_norm, p_norm))
+                        mentions_c = bool(c_norm and _contains_anchor_precomputed(sc_norm, c_norm))
+                        if not (
+                            mentions_p
+                            or (mentions_c and bool(stoks & _PART_REF_ANAPHORA))
+                        ):
+                            continue
+                        if mentions_p and not mentions_c and not (stoks & _EXCLUSIVITY_WORDS):
+                            mentions_other = any(
+                                _contains_anchor_precomputed(sc_norm, on) for on in other_norms
+                            )
+                            p_spans = _contiguous_entity_spans(stoks_seq, part)
+                            other_subj_excl = any(
+                                stoks_seq[vi] in _NEG_EXCLUSION_VERBS
+                                and any(ps > vi for ps, _pe in p_spans)
+                                and vi > 0
+                                and stoks_seq[vi - 1] not in subject_pronouns
+                                and not any(ps <= vi - 1 < pe for ps, pe in p_spans)
+                                for vi in range(len(stoks_seq))
+                            )
+                            if mentions_other or other_subj_excl:
+                                continue
+                        if _sentence_is_contested(sc, sd) or _sentence_qualifies_or_past_tense(
+                            sc, stoks_seq, part
+                        ):
+                            cue = None
+                            break
+                    if cue is None:
                         break
                 if cue is None:
                     break
@@ -3355,20 +3668,27 @@ def _dispatch_part_of(
         cross_cands: Sequence[Mapping],
         part_name: object,
         shared_set: set[int],
+        *,
+        source_turn: _PreparedTurn | None = None,
+        sibling_items: set[int] = frozenset(),
     ) -> list[Mapping]:
         if len(cross_cands) < 2 or not (shared_set & reuse_items):
             return []
         active_verbs = frozenset({
-            "use", "uses", "used", "share", "shares",
+            "use", "uses", "share", "shares",
             "include", "includes", "contain", "contains",
             "comprise", "comprises", "consume", "consumes",
         })
         passive_verbs = frozenset({
             "shared", "reused", "used", "consumed", "included", "contained",
         })
-        passive_aux = frozenset({"is", "are", "was", "were"})
+        passive_aux = frozenset({"is", "are"})
         subj_fillers = frozenset({"both", "all", "and", "each", "the", "our", "their"})
         obj_fillers = frozenset({"the", "same", "common", "shared"})
+        part_norm = _norm_anchor_key(part_name)
+        cand_norms_reuse = [
+            na for c in cross_cands if (na := _norm_anchor_key(c.get("name"))) and _has_word_char(na)
+        ]
         matched_folds: set[str] = set()
         for idx in sorted(shared_set & reuse_items):
             item_obj = item_texts.get(idx)
@@ -3377,14 +3697,41 @@ def _dispatch_part_of(
             text_val = _verified_item_text(item_obj, source_turns, sent_keys=source_sent_keys)
             if not text_val or _has_framed_quote(text_val) or _is_question_text(text_val):
                 continue
+            sibling_unsafe = False
+            for s_item_idx in sibling_items:
+                if s_item_idx == idx:
+                    continue
+                sib_it = item_texts.get(s_item_idx)
+                if not sib_it:
+                    continue
+                for fn in ("quote", "content"):
+                    sval = str(sib_it.get(fn) or "")
+                    if not sval:
+                        continue
+                    for lsc, lsd in _split_sentences(sval):
+                        if not lsc.strip():
+                            continue
+                        lsc_norm = _norm_ws_fold(lsc)
+                        lstoks = frozenset(_raw_token_seq(lsc))
+                        mentions_p = bool(part_norm and _contains_anchor_precomputed(lsc_norm, part_norm))
+                        mentions_c_anaph = bool(lstoks & _PART_REF_ANAPHORA) and any(
+                            _contains_anchor_precomputed(lsc_norm, cn) for cn in cand_norms_reuse
+                        )
+                        if (mentions_p or mentions_c_anaph) and _reuse_trailing_sentence_is_unsafe(
+                            lsc, lsd, lstoks
+                        ):
+                            sibling_unsafe = True
+                            break
+                    if sibling_unsafe:
+                        break
+                if sibling_unsafe:
+                    break
+            if sibling_unsafe:
+                continue
             item_sents = [
                 (sc, sd, _raw_token_seq(sc))
                 for sc, sd in _split_sentences(text_val)
                 if sc.strip()
-            ]
-            reuse_anchor_norms = [
-                an for n in (part_name, *(c.get("name") for c in cross_cands))
-                if (an := _norm_anchor_key(n))
             ]
             item_matched: set[str] = set()
             for s_idx, (chunk, delim, stoks) in enumerate(item_sents):
@@ -3392,20 +3739,11 @@ def _dispatch_part_of(
                         or _has_framed_quote(chunk) or _MULTICLAUSE_COORD_RE.search(chunk)):
                     continue
                 if any(
-                    _sentence_is_contested(lc, ld)
-                    or bool(
-                        set(lt) & (
-                            _CLAUSE_QUALIFIER_WORDS
-                            | {"was", "were", "had", "did", "used", "will",
-                               "shall", "would", "could", "might", "should", "may"}
-                        )
-                    )
-                    or not (
-                        any(_contains_anchor_precomputed(_norm_ws_fold(lc), an)
-                            for an in reuse_anchor_norms)
-                        or bool(set(lt) & REUSE_CUES)
-                    )
+                    _reuse_trailing_sentence_is_unsafe(lc, ld, set(lt))
                     for lc, ld, lt in item_sents[s_idx + 1:]
+                ) or any(
+                    _reuse_trailing_sentence_is_unsafe(sc, sd, lstoks)
+                    for sc, sd, _sn, lstoks in _source_trailing_sentences(chunk, delim, source_turn)
                 ):
                     continue
                 if not stoks or any(t in _FAST_STOP_WORDS for t in stoks):
@@ -3543,7 +3881,7 @@ def _dispatch_part_of(
             offered_cands: Sequence[Mapping],
             _shared: set[int] = shared_items,
             _part_name: object = part.get("name"),
-        ) -> tuple[str | None, bool, bool, bool]:
+        ) -> tuple[str | None, bool, bool, bool, _PreparedTurn | None, set[int]]:
             cand_folds = {_fold(c.get("name")) for c in offered_cands}
             other_names = [
                 n for n in all_entity_names
@@ -3582,6 +3920,17 @@ def _dispatch_part_of(
             connected_cand_names = [
                 cn for cn in cand_names_list if _fold(cn) in connected_cand_folds
             ]
+            part_norm = _norm_anchor_key(_part_name)
+            cand_norms = [
+                na for cn in cand_names_list
+                if (na := _norm_anchor_key(cn)) and _has_word_char(na)
+            ]
+            other_norms = [
+                na for on in other_names
+                if (na := _norm_anchor_key(on)) and _has_word_char(na)
+            ]
+            direct_focus_norms = [part_norm] if (part_norm and _has_word_char(part_norm)) else []
+            endpoint_norms = [*direct_focus_norms, *cand_norms]
             unanchored_followup_items: set[int] = set()
             veto_only_items: set[int] = set()
             for idx, it in item_texts.items():
@@ -3602,25 +3951,21 @@ def _dispatch_part_of(
                         and _cand_sentence_relates_to_part(sc, sd, frozenset(_raw_token_seq(sc)))
                         for sc, sd in sents
                     ):
-                        safe_item = (
-                            not _has_currency(blob)
-                            and not _has_personal_pii_pronoun(_raw_token_seq(blob))
-                            and not (
-                                len(sents) > 1
-                                and any(ch.isdigit() for ch in blob)
-                                and not all(
-                                    _cand_sentence_relates_to_part(
-                                        sc, sd, frozenset(_raw_token_seq(sc)),
-                                    )
-                                    for sc, sd in sents
-                                )
+                        fields = [str(it.get(fn) or "") for fn in ("content", "quote") if str(it.get(fn) or "").strip()]
+                        safe_item = all(
+                            _turn_safe_to_disclose(
+                                fv,
+                                direct_focus_norms=direct_focus_norms,
+                                endpoint_norms=endpoint_norms,
+                                other_norms=other_norms,
                             )
+                            for fv in fields
                         )
                         if safe_item:
                             evidence_items.add(idx)
                         else:
                             veto_only_items.add(idx)
-                elif _item_is_followup(it, other_names):
+                elif _item_is_followup(it, other_names, endpoint_names=[str(_part_name or ""), *cand_names_list]):
                     evidence_items.add(idx)
                     unanchored_followup_items.add(idx)
                 elif _item_vetoes_followup(it, other_names):
@@ -3660,7 +4005,56 @@ def _dispatch_part_of(
                 extra_cand_names=extra_cand_names,
                 prepared_turns=prepared_turns,
                 anchor_turn_cache=anchor_turn_cache)
+            # Final disclosure gate over the ACTUAL selected turns/fields.
+            tagged_focus_exact_keys: set[str] = set()
+            part_fold_local = _fold(_part_name)
+            for idx in evidence_items:
+                it = item_texts.get(idx)
+                if not it:
+                    continue
+                if part_fold_local not in {_fold(x) for x in _iter_names(it.get("about_entities"))}:
+                    continue
+                for fn in ("quote", "content"):
+                    raw_v = str(it.get(fn) or "").strip()
+                    if raw_v:
+                        tagged_focus_exact_keys.add(_normalize_sentence_key(raw_v))
             has_veto_only = bool(veto_only_items or veto_only_turns)
+            if not has_veto_only:
+                if source_turns is not None:
+                    for raw_t in relevant_turns:
+                        pt_chk = prepared_by_raw.get(raw_t)
+                        t_key = _normalize_sentence_key(pt_chk.turn if pt_chk is not None else raw_t)
+                        is_tagged = bool(t_key and t_key in tagged_focus_exact_keys)
+                        if not _turn_safe_to_disclose(
+                            raw_t,
+                            direct_focus_norms=direct_focus_norms,
+                            endpoint_norms=endpoint_norms,
+                            other_norms=other_norms,
+                            tagged_focus=is_tagged,
+                        ):
+                            has_veto_only = True
+                            break
+                else:
+                    for idx in evidence_items:
+                        it = item_texts.get(idx)
+                        if not it:
+                            continue
+                        is_tagged = part_fold_local in {
+                            _fold(x) for x in _iter_names(it.get("about_entities"))
+                        }
+                        for fn in ("content", "quote"):
+                            fv = str(it.get(fn) or "")
+                            if fv.strip() and not _turn_safe_to_disclose(
+                                fv,
+                                direct_focus_norms=direct_focus_norms,
+                                endpoint_norms=endpoint_norms,
+                                other_norms=other_norms,
+                                tagged_focus=is_tagged,
+                            ):
+                                has_veto_only = True
+                                break
+                        if has_veto_only:
+                            break
             for t in extra_turns:
                 required_quotes.append(t)
             if has_veto_only or (source_turns is not None and not _turns_fit_budget(relevant_turns)):
@@ -3688,7 +4082,7 @@ def _dispatch_part_of(
                             continue
                         sc_low = _normalize_width_and_fold(sc).replace("\u2019", "'").strip()
                         if (_starts_with_opener(sc_low, _CONTINUATION_OPENERS)
-                                or sc_low.strip(" .!?\u3002\uff01\uff1f") in _BARE_FRAGMENT_PHRASES):
+                                or sc_low.strip(_SENT_STRIP_CHARS) in _BARE_FRAGMENT_PHRASES):
                             return True
                         stoks = _raw_token_seq(sc)
                         is_contested = (
@@ -3701,10 +4095,14 @@ def _dispatch_part_of(
                             )
                         )
                         if not is_contested:
+                            if idx in part_items_ev and part_norm and _contains_anchor_precomputed(
+                                _norm_ws_fold(sc), part_norm
+                            ) and _sentence_qualifies_or_past_tense(sc, stoks, _part_name):
+                                return True
                             continue
                         if (idx in part_items_ev
                                 or (sc_idx == 0 and _followup_vetoes_fast_path(sc, other_names))
-                                or (any(t in CONTAINMENT_ANAPHORA for t in stoks)
+                                or (any(t in _PART_REF_ANAPHORA for t in stoks)
                                     and (len(stoks) <= 6
                                          or any(_contains_anchor(sc, cn)
                                                 for cn in cand_names_list)))):
@@ -3712,22 +4110,17 @@ def _dispatch_part_of(
                 return False
 
             contested = any(_item_has_part_or_anaphor_contest(idx) for idx in evidence_items)
+            pt_single: _PreparedTurn | None = None
             source_turn_contested = False
             lead_cand = cand_names_list[0] if cand_names_list else ""
             possessive_source_contested = False
             if source_turns is not None and len(relevant_turns) == 1:
                 pt_single = prepared_by_raw.get(relevant_turns[0])
                 if pt_single is not None:
-                    part_norm = _norm_anchor_key(_part_name)
-                    cand_norms = [
-                        na for cn in cand_names_list
-                        if (na := _norm_anchor_key(cn)) and _has_word_char(na)
-                    ]
-                    anchor_norms = [a for a in (part_norm, *cand_norms) if a]
-                    unsafe_trailing = _turn_has_unsafe_trailing_sentence(pt_single, anchor_norms)
+                    poss_anchors = [part_norm] if part_norm else []
+                    unsafe_poss_trailing = _turn_has_unsafe_trailing_sentence(pt_single, poss_anchors)
                     source_turn_contested = (
                         pt_single.is_contested
-                        or unsafe_trailing
                         or (
                             bool(part_norm and cand_norms)
                             and sum(
@@ -3740,7 +4133,7 @@ def _dispatch_part_of(
                         )
                     )
                     possessive_source_contested = (
-                        unsafe_trailing
+                        unsafe_poss_trailing
                         or any(
                             _possessive_clause_is_contested(sc, sd, _part_name, lead_cand)
                             for sc, sd, _sn, _st in pt_single.sentences
@@ -3807,7 +4200,7 @@ def _dispatch_part_of(
                             break
                     if possessive_contested:
                         break
-            return passage, multi_turn, single_turn_ok, possessive_contested
+            return passage, multi_turn, single_turn_ok, possessive_contested, pt_single, evidence_items
 
         def _emit_chosen(
             chosen_list: Sequence[Mapping],
@@ -3872,7 +4265,7 @@ def _dispatch_part_of(
                     evidence="conflicting choice label: a candidate name matches `none`",
                     candidates=offered_cands))
                 continue
-            passage, _, _, _ = _build_part_passage(offered_cands)
+            passage, _, _, _, _, _ = _build_part_passage(offered_cands)
             if passage is None:
                 stats["held"] += 1
                 stats["store_parents_held"] = int(stats.get("store_parents_held") or 0) + 1
@@ -3926,8 +4319,9 @@ def _dispatch_part_of(
                 evidence="conflicting choice label: a candidate name matches `none`",
                 candidates=choice_cands))
             continue
-        passage, multi_turn, single_turn_ok, possessive_contested = _build_part_passage(
-            choice_cands)
+        passage, multi_turn, single_turn_ok, possessive_contested, pt_single, part_ev_items = (
+            _build_part_passage(choice_cands)
+        )
         cross_cands = [
             c for c in choice_cands
             if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
@@ -3964,13 +4358,15 @@ def _dispatch_part_of(
             continue
         if not multi_turn:
             reused_cands = _disjoint_reuse_containers(
-                cross_cands, part.get("name"), shared_items)
+                cross_cands, part.get("name"), shared_items,
+                source_turn=pt_single, sibling_items=part_ev_items)
             if reused_cands and any(
                 _states_containment(
                     embed_list, part, c.get("name"), part.get("name"),
                     source_turns=source_turns,
                     same_kind=_kind_matches(c.get("container_kind"), c.get("part_kind")),
                     source_sent_keys=source_sent_keys,
+                    source_turn=pt_single,
                 ) is not None
                 for c in reused_cands
             ):
@@ -3991,11 +4387,11 @@ def _dispatch_part_of(
             fwd_cue = _states_containment(
                 embed_list, part, part.get("name"), top.get("name"),
                 source_turns=source_turns, same_kind=top_same_kind,
-                source_sent_keys=source_sent_keys)
+                source_sent_keys=source_sent_keys, source_turn=pt_single)
             rev_cue = _states_containment(
                 embed_list, part, top.get("name"), part.get("name"),
                 source_turns=source_turns, same_kind=top_same_kind,
-                source_sent_keys=source_sent_keys)
+                source_sent_keys=source_sent_keys, source_turn=pt_single)
             strictly_leads = (
                 not single_candidate
                 and not top_same_kind
@@ -4023,12 +4419,12 @@ def _dispatch_part_of(
                     fc = _states_containment(
                         embed_list, part, part.get("name"), cand.get("name"),
                         source_turns=source_turns, same_kind=sk,
-                        source_sent_keys=source_sent_keys)
+                        source_sent_keys=source_sent_keys, source_turn=pt_single)
                     if fc is not None:
                         rc = _states_containment(
                             embed_list, part, cand.get("name"), part.get("name"),
                             source_turns=source_turns, same_kind=sk,
-                            source_sent_keys=source_sent_keys)
+                            source_sent_keys=source_sent_keys, source_turn=pt_single)
                         fwd_matches.append((cand, fc, rc))
                 if len(fwd_matches) == 1 and fwd_matches[0][2] is None:
                     sole, sole_cue, _ = fwd_matches[0]
@@ -4056,11 +4452,11 @@ def _dispatch_part_of(
                 fwd = _states_containment(
                     embed_list, part, part.get("name"), c.get("name"),
                     source_turns=source_turns, same_kind=True,
-                    source_sent_keys=source_sent_keys)
+                    source_sent_keys=source_sent_keys, source_turn=pt_single)
                 rev = _states_containment(
                     embed_list, part, c.get("name"), part.get("name"),
                     source_turns=source_turns, same_kind=True,
-                    source_sent_keys=source_sent_keys)
+                    source_sent_keys=source_sent_keys, source_turn=pt_single)
                 if (_is_peer_default_pair(c.get("container_kind"), c.get("part_kind"))
                         and fwd is None and rev is None):
                     continue
@@ -4226,8 +4622,6 @@ CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
 
 CONTAINMENT_POSSESSIVE_CUES: frozenset[str] = frozenset({"has", "have"})
 
-CONTAINMENT_ANAPHORA: frozenset[str] = frozenset({"it", "itself", "its"})
-
 
 def _dispatch_declared(
     embed_list: Mapping,
@@ -4388,7 +4782,14 @@ def _dispatch_declared(
         tok for name in (declared or ()) for tok in _raw_token_seq(name)
     )
 
-    def _states_declared_directly(src_name: str, dst_name: str, pred_name: str, shared: set[int]) -> bool:
+    def _states_declared_directly(
+        src_name: str,
+        dst_name: str,
+        pred_name: str,
+        shared: set[int],
+        *,
+        source_turn: _PreparedTurn | None = None,
+    ) -> bool:
         split_pred = _raw_token_seq(_normalize_width_and_fold(
             re.sub(r"[\s_-]+", " ", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", pred_name))
         ))
@@ -4411,6 +4812,11 @@ def _dispatch_declared(
                         lc, ld, _norm_ws_fold(lc), frozenset(_raw_token_seq(lc)), decl_norms,
                     )
                     for lc, ld in non_empty_sents[s_idx + 1:]
+                ) or any(
+                    _trailing_sentence_is_unsafe(sc, sd, sc_norm, stoks, decl_norms)
+                    for sc, sd, sc_norm, stoks in _source_trailing_sentences(
+                        chunk, delim, source_turn
+                    )
                 ):
                     continue
                 if (_is_question_text(delim) or _is_question_text(chunk)
@@ -4486,7 +4892,9 @@ def _dispatch_declared(
             if (_contains_anchor(blob, src)
                     or _contains_anchor(blob, dst)):
                 evidence_items.add(idx)
-            elif _item_is_followup(it, other_names, declared_cue_tokens):
+            elif _item_is_followup(
+                it, other_names, declared_cue_tokens, endpoint_names=(src, dst),
+            ):
                 evidence_items.add(idx)
                 unanchored_followup_items.add(idx)
             elif _item_vetoes_followup(it, other_names, declared_cue_tokens):
@@ -4518,19 +4926,73 @@ def _dispatch_declared(
             extra_cues=declared_cue_tokens,
             prepared_turns=prepared_turns,
             anchor_turn_cache=anchor_turn_cache)
+        src_norm = _norm_anchor_key(src)
+        dst_norm = _norm_anchor_key(dst)
+        decl_direct_norms = [a for a in (src_norm, dst_norm) if a and _has_word_char(a)]
+        decl_other_norms = [
+            na for on in other_names
+            if (na := _norm_anchor_key(on)) and _has_word_char(na)
+        ]
+        decl_tagged_keys: set[str] = set()
+        decl_focus_folds = {_fold(src), _fold(dst)}
+        for idx in evidence_items:
+            it = item_texts.get(idx)
+            if not it:
+                continue
+            if not ({_fold(x) for x in _iter_names(it.get("about_entities"))} & decl_focus_folds):
+                continue
+            for fn in ("quote", "content"):
+                raw_v = str(it.get(fn) or "").strip()
+                if raw_v:
+                    decl_tagged_keys.add(_normalize_sentence_key(raw_v))
         decl_has_veto_only = bool(decl_veto_only_items or decl_veto_only_turns)
+        if not decl_has_veto_only:
+            if source_turns is not None:
+                for raw_t in relevant_turns:
+                    pt_chk = prepared_by_raw.get(raw_t)
+                    t_key = _normalize_sentence_key(pt_chk.turn if pt_chk is not None else raw_t)
+                    is_tagged = bool(t_key and t_key in decl_tagged_keys)
+                    if not _turn_safe_to_disclose(
+                        raw_t,
+                        direct_focus_norms=decl_direct_norms,
+                        endpoint_norms=decl_direct_norms,
+                        other_norms=decl_other_norms,
+                        extra_cues=declared_cue_tokens,
+                        tagged_focus=is_tagged,
+                    ):
+                        decl_has_veto_only = True
+                        break
+            else:
+                for idx in evidence_items:
+                    it = item_texts.get(idx)
+                    if not it:
+                        continue
+                    is_tagged = bool(
+                        {_fold(x) for x in _iter_names(it.get("about_entities"))} & decl_focus_folds
+                    )
+                    for fn in ("content", "quote"):
+                        fv = str(it.get(fn) or "")
+                        if fv.strip() and not _turn_safe_to_disclose(
+                            fv,
+                            direct_focus_norms=decl_direct_norms,
+                            endpoint_norms=decl_direct_norms,
+                            other_norms=decl_other_norms,
+                            extra_cues=declared_cue_tokens,
+                            tagged_focus=is_tagged,
+                        ):
+                            decl_has_veto_only = True
+                            break
+                    if decl_has_veto_only:
+                        break
         for t in extra_turns:
             decl_required_quotes.append(t)
+        pt_decl: _PreparedTurn | None = None
         source_turn_contested = False
         if source_turns is not None and len(relevant_turns) == 1:
             pt_decl = prepared_by_raw.get(relevant_turns[0])
             if pt_decl is not None:
-                src_norm = _norm_anchor_key(src)
-                dst_norm = _norm_anchor_key(dst)
-                decl_anchor_norms = [a for a in (src_norm, dst_norm) if a]
                 source_turn_contested = (
                     pt_decl.is_contested
-                    or _turn_has_unsafe_trailing_sentence(pt_decl, decl_anchor_norms)
                     or (
                         bool(src_norm and dst_norm)
                         and sum(
@@ -4554,7 +5016,7 @@ def _dispatch_declared(
             len(offered) == 1
             and not from_store
             and not multi_or_contested
-            and _states_declared_directly(src, dst, offered[0], both_items)
+            and _states_declared_directly(src, dst, offered[0], both_items, source_turn=pt_decl)
         )
         passage: str | None = None
         if decl_has_veto_only or (source_turns is not None and not _turns_fit_budget(relevant_turns)):
@@ -6611,15 +7073,19 @@ def _bounded_confirm(
     """
     if confirm is None:
         return None
+    budget_lock = budget.setdefault("_lock", threading.Lock())
 
     def bounded(item_id: str, text: str, offered: Sequence[str],
                 proposed: str) -> str | None:
-        used = int(budget.get("calls") or 0)
-        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
-            budget["exhausted"] = True
-            return None
-        budget["calls"] = used + 1
-        return confirm(item_id, text, offered, proposed)
+        with budget_lock:
+            used = int(budget.get("calls") or 0)
+            if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+                budget["exhausted"] = True
+                return None
+            budget["calls"] = used + 1
+        from .llm_choice import confirm_budget_gate
+        with confirm_budget_gate(None):
+            return confirm(item_id, text, offered, proposed)
 
     return bounded
 
@@ -6645,24 +7111,28 @@ def _bounded_escalate(
     """
     if escalate is None:
         return None
+    budget_lock = budget.setdefault("_lock", threading.Lock())
 
     def _reserve_confirm_call() -> bool:
-        used_now = int(budget.get("calls") or 0)
-        if used_now >= MAX_ESCALATE_CALLS_PER_CAPTURE:
-            budget["exhausted"] = True
-            return False
-        budget["calls"] = used_now + 1
-        return True
+        with budget_lock:
+            used_now = int(budget.get("calls") or 0)
+            if used_now >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+                budget["exhausted"] = True
+                return False
+            budget["calls"] = used_now + 1
+            return True
 
     def bounded(item_id: str, text: str, offered: Sequence[str]) -> str | None:
-        used = int(budget.get("calls") or 0)
-        if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
-            budget["exhausted"] = True
-            return None
-        budget["calls"] = used + 1
+        with budget_lock:
+            used = int(budget.get("calls") or 0)
+            if used >= MAX_ESCALATE_CALLS_PER_CAPTURE:
+                budget["exhausted"] = True
+                return None
+            budget["calls"] = used + 1
         from .llm_choice import confirm_budget_gate
-        with confirm_budget_gate(_reserve_confirm_call):
-            return escalate(item_id, text, offered)
+        text_token = (text[:1] + text[1:]) if len(text) >= 2 else str(text)
+        with confirm_budget_gate(_reserve_confirm_call, text_token=text_token):
+            return escalate(item_id, text_token, offered)
 
     raw_confirm = getattr(escalate, "confirm_write", None)
     if callable(raw_confirm):
@@ -6896,109 +7366,112 @@ def dispatch_connections(
     )
     shared_anchor_cache: dict[str, frozenset[int]] = {}
 
-    for family, fn in (
-        (FAMILY_PART_OF, lambda: _dispatch_part_of(
-            embed_list, entities, containment_declarations(declared),
-            decider=decider, escalate=bounded_escalate, stats=stats,
-            store_entities=stored, source_turns=source_turns,
-            confirm=bounded_confirm,
-            _prepared_turns=shared_prepared_turns,
-            _source_sent_keys=shared_sent_keys,
-            _anchor_turn_cache=shared_anchor_cache)),
-        (FAMILY_DECLARED, lambda: _dispatch_declared(
-            embed_list, entities, declared, decider=decider,
-            escalate=bounded_escalate, stats=stats,
-            store_entities=stored, source_turns=source_turns,
-            confirm=bounded_confirm,
-            _prepared_turns=shared_prepared_turns,
-            _source_sent_keys=shared_sent_keys,
-            _anchor_turn_cache=shared_anchor_cache)),
-        (FAMILY_IMPL, lambda: _dispatch_impl(
-            embed_list, entities, decider=decider, escalate=bounded_escalate,
-            stats=stats)),
-        (FAMILY_MITIGATION, lambda: _dispatch_mitigation(
-            embed_list, entities, decider=decider, escalate=bounded_escalate,
-            stats=stats)),
-    ):
-        before_held = stats["held"]
-        try:
-            found = fn()
-        except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
-            warnings.append(
-                f"connection dispatch: {family} search failed "
-                f"({type(exc).__name__}: {exc}) — that family contributed no "
-                "connection to this capture")
-            continue
-        per_family[family] = len(found)
-        decisions.extend(found)
-        stats["bands"][family]["held"] += stats["held"] - before_held
+    from .llm_choice import confirm_budget_gate
 
-    # ⛔ The NAND stage is guarded like every family: it runs on the same batch
-    # rows a malformed capture can mistype (`about_entities` as a scalar), and an
-    # unguarded raise here discarded the four families' already-computed
-    # connections — the outer handler in `extract_session_v2` then reported "no
-    # type-dispatched connection was proposed" over work that had been done.
-    # ── the business rules this deployment declares (#14924) ───────────────
-    # ⛔ `None` is NOT "no constraints". A catalog that could not be read means the
-    # arithmetic leg is missing an input it is entitled to, and the receipt says so
-    # rather than reporting a clean run over a rule set nobody looked up.
-    try:
-        from .declared_constraints import declared_constraints as _declared_rules
-    except Exception:
-        _declared_rules = None  # type: ignore[assignment]
-    # ⛔ THE CALL IS GUARDED, NOT ONLY THE IMPORT (#14978 review F5). It sat outside
-    # every try, so a raise inside the loader propagated to the caller — and this
-    # function's docstring promises the opposite ("never raises: a dispatch failure
-    # must not lose a capture"). One pack typo therefore lost the dispatch for every
-    # capture. A failure here is the documented `None`: the catalog could not be read.
-    constraints = None
-    # ⛔ ONE FAILURE IS ONE WARNING (#14978 review round 21, finding 2). The `except`
-    # arm appended the SPECIFIC message and the `if constraints is None:` fallback then
-    # appended the GENERIC one as well, because `constraints` was still `None` — so a
-    # receipt carried two lines for one event and the second contradicted the first's
-    # detail. The generic line is now the `else` of the same decision, not a second
-    # reader of the same variable.
-    if _declared_rules is None:
-        warnings.append(
-            "connection dispatch: the packs' declared business constraints could "
-            "not be read — the arithmetic leg ran with the implicit share rule "
-            "only, and any pack-declared sum/exclusivity rule was NOT checked")
-    else:
+    with confirm_budget_gate(None):
+        for family, fn in (
+            (FAMILY_PART_OF, lambda: _dispatch_part_of(
+                embed_list, entities, containment_declarations(declared),
+                decider=decider, escalate=bounded_escalate, stats=stats,
+                store_entities=stored, source_turns=source_turns,
+                confirm=bounded_confirm,
+                _prepared_turns=shared_prepared_turns,
+                _source_sent_keys=shared_sent_keys,
+                _anchor_turn_cache=shared_anchor_cache)),
+            (FAMILY_DECLARED, lambda: _dispatch_declared(
+                embed_list, entities, declared, decider=decider,
+                escalate=bounded_escalate, stats=stats,
+                store_entities=stored, source_turns=source_turns,
+                confirm=bounded_confirm,
+                _prepared_turns=shared_prepared_turns,
+                _source_sent_keys=shared_sent_keys,
+                _anchor_turn_cache=shared_anchor_cache)),
+            (FAMILY_IMPL, lambda: _dispatch_impl(
+                embed_list, entities, decider=decider, escalate=bounded_escalate,
+                stats=stats)),
+            (FAMILY_MITIGATION, lambda: _dispatch_mitigation(
+                embed_list, entities, decider=decider, escalate=bounded_escalate,
+                stats=stats)),
+        ):
+            before_held = stats["held"]
+            try:
+                found = fn()
+            except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                warnings.append(
+                    f"connection dispatch: {family} search failed "
+                    f"({type(exc).__name__}: {exc}) — that family contributed no "
+                    "connection to this capture")
+                continue
+            per_family[family] = len(found)
+            decisions.extend(found)
+            stats["bands"][family]["held"] += stats["held"] - before_held
+
+        # ⛔ The NAND stage is guarded like every family: it runs on the same batch
+        # rows a malformed capture can mistype (`about_entities` as a scalar), and an
+        # unguarded raise here discarded the four families' already-computed
+        # connections — the outer handler in `extract_session_v2` then reported "no
+        # type-dispatched connection was proposed" over work that had been done.
+        # ── the business rules this deployment declares (#14924) ───────────────
+        # ⛔ `None` is NOT "no constraints". A catalog that could not be read means the
+        # arithmetic leg is missing an input it is entitled to, and the receipt says so
+        # rather than reporting a clean run over a rule set nobody looked up.
         try:
-            constraints = _declared_rules()
+            from .declared_constraints import declared_constraints as _declared_rules
+        except Exception:
+            _declared_rules = None  # type: ignore[assignment]
+        # ⛔ THE CALL IS GUARDED, NOT ONLY THE IMPORT (#14978 review F5). It sat outside
+        # every try, so a raise inside the loader propagated to the caller — and this
+        # function's docstring promises the opposite ("never raises: a dispatch failure
+        # must not lose a capture"). One pack typo therefore lost the dispatch for every
+        # capture. A failure here is the documented `None`: the catalog could not be read.
+        constraints = None
+        # ⛔ ONE FAILURE IS ONE WARNING (#14978 review round 21, finding 2). The `except`
+        # arm appended the SPECIFIC message and the `if constraints is None:` fallback then
+        # appended the GENERIC one as well, because `constraints` was still `None` — so a
+        # receipt carried two lines for one event and the second contradicted the first's
+        # detail. The generic line is now the `else` of the same decision, not a second
+        # reader of the same variable.
+        if _declared_rules is None:
+            warnings.append(
+                "connection dispatch: the packs' declared business constraints could "
+                "not be read — the arithmetic leg ran with the implicit share rule "
+                "only, and any pack-declared sum/exclusivity rule was NOT checked")
+        else:
+            try:
+                constraints = _declared_rules()
+            except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
+                warnings.append(
+                    "connection dispatch: the packs' declared business constraints "
+                    f"could not be read ({type(exc).__name__}: {exc}) — the arithmetic "
+                    "leg ran with the implicit share rule only, and any pack-declared "
+                    "sum/exclusivity rule was NOT checked")
+            else:
+                if constraints is None:
+                    warnings.append(
+                        "connection dispatch: the packs' declared business constraints could "
+                        "not be read — the arithmetic leg ran with the implicit share rule "
+                        "only, and any pack-declared sum/exclusivity rule was NOT checked")
+        try:
+            scopes = nand_candidates(embed_list, entities, constraints=constraints)
+            nand_verdicts, nand_stats = triage_pairs(
+                scopes, decider=decider, escalate=bounded_escalate,
+                constraints=constraints,
+                confirm=bounded_confirm,
+                #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
+                #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
+                #: item is AMBIGUOUS, the turns still named several sources and no item carries
+                #: one, so the rows alone cannot answer this. Derived from the WHOLE batch and
+                #: not from `scopes`, because `nand_candidates` drops already-seen assertions
+                #: and could lose the second source (#16005 review).
+                multi_source=(bool(embed_list.get("_multi_source"))
+                              or _names_more_than_one_source(
+                                  [*(embed_list.get("points") or ()),
+                                   *(embed_list.get("events") or ())])))
         except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
             warnings.append(
-                "connection dispatch: the packs' declared business constraints "
-                f"could not be read ({type(exc).__name__}: {exc}) — the arithmetic "
-                "leg ran with the implicit share rule only, and any pack-declared "
-                "sum/exclusivity rule was NOT checked")
-        else:
-            if constraints is None:
-                warnings.append(
-                    "connection dispatch: the packs' declared business constraints could "
-                    "not be read — the arithmetic leg ran with the implicit share rule "
-                    "only, and any pack-declared sum/exclusivity rule was NOT checked")
-    try:
-        scopes = nand_candidates(embed_list, entities, constraints=constraints)
-        nand_verdicts, nand_stats = triage_pairs(
-            scopes, decider=decider, escalate=bounded_escalate,
-            constraints=constraints,
-            confirm=bounded_confirm,
-            #: THE STAMPED BATCH'S OWN EVIDENCE FIRST (`_multi_source`, written by
-            #: `extractor_v2.stamp_batch_source_identity`), then the item rows: when every
-            #: item is AMBIGUOUS, the turns still named several sources and no item carries
-            #: one, so the rows alone cannot answer this. Derived from the WHOLE batch and
-            #: not from `scopes`, because `nand_candidates` drops already-seen assertions
-            #: and could lose the second source (#16005 review).
-            multi_source=(bool(embed_list.get("_multi_source"))
-                          or _names_more_than_one_source(
-                              [*(embed_list.get("points") or ()),
-                               *(embed_list.get("events") or ())])))
-    except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
-        warnings.append(
-            f"connection dispatch: nand search failed ({type(exc).__name__}: "
-            f"{exc}) — that family contributed no connection to this capture")
-        nand_verdicts, nand_stats = [], {}
+                f"connection dispatch: nand search failed ({type(exc).__name__}: "
+                f"{exc}) — that family contributed no connection to this capture")
+            nand_verdicts, nand_stats = [], {}
     stats["nand"] = nand_stats
     stats["cost_usd"] += float(nand_stats.get("cost_usd") or 0.0)
 

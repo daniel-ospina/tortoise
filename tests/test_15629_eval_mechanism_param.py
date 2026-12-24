@@ -664,3 +664,184 @@ class TestGroundedChoiceStage2Confirm14910:
             )
             assert u_ans is None and u_rung == "held"
             assert u_stats["decider_declined_confirm"] is True
+
+    @pytest.mark.parametrize("bad_reason", [
+        "\u3164",
+        "\u115f",
+        "\u1160",
+        "\uffa0",
+        "\u2800",
+        "\u034f",
+        "\u200b",
+    ])
+    def test_parse_choice_confirm_rejects_non_rendering_reason_chars(self, bad_reason):
+        from tortoise import llm_choice
+
+        assert llm_choice._parse_choice_confirm(
+            f"REASON: {bad_reason}\nLABEL: Basic", ["Basic", "none"]
+        ) is None
+
+    def test_parse_choice_confirm_enforces_physical_line_framing(self):
+        from tortoise import llm_choice
+
+        assert llm_choice._parse_choice_confirm(
+            "REASON: explicitly stated.\nLABEL: Basic\n", ["Basic", "none"]
+        ) == "Basic"
+        for bad in (
+            "\nREASON: explicitly stated.\nLABEL: Basic",
+            "REASON: explicitly stated.\nLABEL: Basic\n\n",
+            "REASON: explicitly stated.\u2028LABEL: Basic",
+            "REASON: explicitly stated.\x0bLABEL: Basic",
+        ):
+            assert llm_choice._parse_choice_confirm(bad, ["Basic", "none"]) is None, bad
+
+    def test_dispatch_decider_uses_shape_precedence_over_nli_vocabulary(self):
+        import json
+
+        from tortoise import llm_choice
+        from tortoise.s2_decision_seam import dispatch_decider
+
+        seen: list[dict] = []
+
+        def fake_transport(payload: dict) -> dict:
+            seen.append(payload)
+            answers = {}
+            for qname, qdef in payload["questions"].items():
+                criteria = qdef.get("criteria") or {}
+                pick = next(
+                    (k for k, v in criteria.items() if "neutral" in str(v).lower() or k == "neutral"),
+                    list(criteria)[-1],
+                )
+                answers[qname] = {"type": "choice", "choice": pick}
+            return {
+                "model": "jev-test",
+                "answers": answers,
+                "usage": {"input_tokens": 10, "output_tokens": 1},
+            }
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement", "none"]
+        dec = dispatch_decider(transport=fake_transport)
+        assign, _stats = dec([
+            ("part_of:SSO", "passage A", nli_labels),
+            ("declared:SSO->Banks", "passage B", nli_labels),
+            ("nli:pair", "A: x\nB: y", nli_labels),
+        ])
+        assert set(assign.keys()) == {"part_of:SSO", "declared:SSO->Banks", "nli:pair"}
+        nli_payloads = [p for p in seen if any(k.startswith("rel_") for k in p["questions"])]
+        choice_payloads = [p for p in seen if not any(k.startswith("rel_") for k in p["questions"])]
+        assert len(nli_payloads) == 1, seen
+        assert len(choice_payloads) == 1, seen
+        assert len(choice_payloads[0]["questions"]) == 2, choice_payloads[0]
+        joined = json.dumps(choice_payloads)
+        assert llm_choice.PART_OF_QUESTION in joined
+        assert llm_choice.DECLARED_RELATION_QUESTION in joined
+        assert "rel_c0" not in joined
+
+    def test_confirm_budget_nested_isolation_and_worker_thread_propagation(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            MAX_ESCALATE_CALLS_PER_CAPTURE,
+            dispatch_connections,
+        )
+
+        def sixteen_batch() -> tuple[dict, str]:
+            feats = [f"Feat{i}" for i in range(16)]
+            text = "Basic mentions " + ", ".join(feats) + "."
+            return {
+                "entities": [{"name": "Basic", "kind": "product-strategy:product"}]
+                + [{"name": f, "kind": "product-strategy:feature"} for f in feats],
+                "points": [{"content": text, "quote": text,
+                            "about_entities": ["Basic", *feats]}],
+                "events": [], "operators": [], "relations": [],
+            }, text
+
+        inner_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.",
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        # 1. Nested dispatch with unconfirmed decider + explicit confirmer does not double-charge outer.
+        inner_receipts: list[dict] = []
+
+        class _OuterNestModel:
+            model = "fake"
+            last_cost_usd = None
+            last_prompt_tokens = 1
+            last_completion_tokens = 1
+            last_route = "fake"
+
+            def __init__(self, trigger_on: set[int]) -> None:
+                self.calls = 0
+                self._trigger_on = trigger_on
+
+            def complete(self, **_kw):
+                self.calls += 1
+                if self.calls in self._trigger_on:
+                    m_in = self_model(["Basic", "Basic", "Basic", "REASON: stated.\nLABEL: Basic"])
+                    res = dispatch_connections(
+                        inner_batch, source_turns=["Basic mentions SSO."],
+                        decider=llm_choice.as_decider(m_in, confirm_on_write=False),
+                        confirm=llm_choice.as_confirm(m_in),
+                    )
+                    inner_receipts.append({
+                        **res["stats"],
+                        "inner_edges": len(res["relations"]),
+                        "inner_model_calls": len(m_in.calls),
+                    })
+                return "Basic" if self.calls % 2 == 1 else "REASON: ok.\nLABEL: Basic"
+
+        self_model = self._model
+        outer_batch, outer_text = sixteen_batch()
+        m_nest = _OuterNestModel(set(range(1, 20)))
+        outer_out = dispatch_connections(
+            outer_batch, source_turns=[outer_text],
+            escalate=llm_choice.as_escalate(model=m_nest),
+        )
+        assert m_nest.calls == MAX_ESCALATE_CALLS_PER_CAPTURE, m_nest.calls
+        assert outer_out["stats"]["escalate"]["ceiling"]["attempts"] == MAX_ESCALATE_CALLS_PER_CAPTURE
+        assert len(outer_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
+
+        # 2. Nesting on the 16th outer call still confirms inside the inner capture.
+        inner_receipts.clear()
+        m_last = _OuterNestModel({16})
+        dispatch_connections(
+            outer_batch, source_turns=[outer_text],
+            escalate=llm_choice.as_escalate(model=m_last),
+        )
+        assert len(inner_receipts) == 1
+        assert inner_receipts[0]["escalate"]["ceiling"]["attempts"] == 1
+        assert inner_receipts[0]["escalate"]["ceiling"]["exhausted"] is False
+        assert inner_receipts[0]["inner_edges"] == 1
+        assert inner_receipts[0]["inner_model_calls"] == 4
+
+        # 3. Single-worker ThreadPoolExecutor wrapping as_escalate enforces the 16-call ceiling.
+        m_pool = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
+        raw_esc = llm_choice.as_escalate(model=m_pool)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool_out = dispatch_connections(
+                outer_batch, source_turns=[outer_text],
+                escalate=lambda i, t, o: pool.submit(raw_esc, i, t, o).result(),
+            )
+        assert len(m_pool.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_pool.calls)
+        assert len(pool_out["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2
+        assert pool_out["stats"]["escalate"]["ceiling"]["attempts"] == MAX_ESCALATE_CALLS_PER_CAPTURE
+
+        # 4. Four concurrent dispatch threads remain isolated.
+        def run_one(_idx: int) -> tuple[int, int]:
+            m_t = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 20)
+            o_t = dispatch_connections(
+                outer_batch, source_turns=[outer_text],
+                escalate=llm_choice.as_escalate(model=m_t),
+            )
+            return len(m_t.calls), len(o_t["relations"])
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(run_one, range(4)))
+        assert results == [(16, 8)] * 4, results

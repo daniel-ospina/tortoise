@@ -2111,7 +2111,7 @@ def dispatch_decider(
         from .llm_choice import (
             DECLARED_RELATION_QUESTION,
             PART_OF_QUESTION,
-            is_nli_choice,
+            is_nli_question,
         )
 
         nli_rows: list[tuple[str, str, list[str]]] = []
@@ -2121,7 +2121,7 @@ def dispatch_decider(
         # exhausted before the chosen leg reads it.
         for iid, text, offered in items:
             labels = [str(k) for k in offered]
-            if labels and is_nli_choice(labels):
+            if labels and is_nli_question(labels, iid):
                 nli_rows.append((iid, text, labels))
             else:
                 other_rows.append((iid, text, labels))

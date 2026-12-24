@@ -64,6 +64,7 @@ from __future__ import annotations
 import contextvars
 import os
 import re
+import threading
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from typing import Any
@@ -506,19 +507,47 @@ def _is_nli_question(offered: Sequence[str], item_id: object = None) -> bool:
     return is_nli_choice(offered)
 
 
-_confirm_budget_gate: contextvars.ContextVar[Callable[[], bool] | None] = (
-    contextvars.ContextVar("_confirm_budget_gate", default=None)
+is_nli_question = _is_nli_question
+
+_GATE_UNSET = object()
+_GATE_NONE = object()
+_ACTIVE_INVOCATION_GATES: dict[int, Callable[[], bool]] = {}
+_ACTIVE_INVOCATION_LOCK = threading.Lock()
+_confirm_budget_gate: contextvars.ContextVar[object] = (
+    contextvars.ContextVar("_confirm_budget_gate", default=_GATE_UNSET)
 )
 
 
 @contextmanager
-def confirm_budget_gate(reserve: Callable[[], bool] | None):
+def confirm_budget_gate(
+    reserve: Callable[[], bool] | None,
+    *,
+    text_token: str | None = None,
+):
     """Charge Stage-2 confirmations inside ``ask`` against a caller's budget."""
-    token = _confirm_budget_gate.set(reserve)
+    sentinel = _GATE_NONE if reserve is None else reserve
+    token = _confirm_budget_gate.set(sentinel)
+    token_id: int | None = None
+    if reserve is not None and text_token is not None:
+        token_id = id(text_token)
+        with _ACTIVE_INVOCATION_LOCK:
+            _ACTIVE_INVOCATION_GATES[token_id] = reserve
     try:
         yield
     finally:
+        if token_id is not None:
+            with _ACTIVE_INVOCATION_LOCK:
+                if _ACTIVE_INVOCATION_GATES.get(token_id) is reserve:
+                    _ACTIVE_INVOCATION_GATES.pop(token_id, None)
         _confirm_budget_gate.reset(token)
+
+
+def _resolve_confirm_budget_gate(text: object) -> Callable[[], bool] | None:
+    ctx = _confirm_budget_gate.get()
+    if ctx is not _GATE_UNSET:
+        return None if ctx is _GATE_NONE else ctx  # type: ignore[return-value]
+    with _ACTIVE_INVOCATION_LOCK:
+        return _ACTIVE_INVOCATION_GATES.get(id(text))
 
 
 def model_id() -> str | None:
@@ -831,21 +860,42 @@ def _choice_confirm_user(text: str, labels: Sequence[str], proposed: str) -> str
             "LABEL: <one label from the list>")
 
 
+_NON_RENDERING_REASON_CHARS: frozenset[str] = frozenset({
+    "\u115f",  # HANGUL CHOSEONG FILLER (Lo)
+    "\u1160",  # HANGUL JUNGSEONG FILLER (Lo)
+    "\u3164",  # HANGUL FILLER (Lo)
+    "\uffa0",  # HALFWIDTH HANGUL FILLER (Lo)
+    "\u2800",  # BRAILLE PATTERN BLANK (So)
+    "\U0001d159",  # MUSICAL SYMBOL NULL NOTEHEAD (So)
+    "\u034f",  # COMBINING GRAPHEME JOINER (Mn)
+    "\u17b4",  # KHMER VOWEL INHERENT AQ (Mn)
+    "\u17b5",  # KHMER VOWEL INHERENT AA (Mn)
+}) | frozenset(chr(cp) for cp in range(0x180b, 0x1810)) \
+  | frozenset(chr(cp) for cp in range(0xfe00, 0xfe10)) \
+  | frozenset(chr(cp) for cp in range(0xe0100, 0xe01f0))
+
+
 def _parse_choice_confirm(reply: object, offered: Sequence[str]) -> str | None:
     """Read the strict physical two-line ``REASON:`` / ``LABEL:`` confirmation (fail-closed)."""
-    text = str(reply or "").strip("\r\n")
-    if not text:
+    raw = str(reply or "")
+    if raw.endswith("\r\n"):
+        raw = raw[:-2]
+    elif raw.endswith("\n") or raw.endswith("\r"):
+        raw = raw[:-1]
+    if not raw or raw.startswith(("\n", "\r")) or raw.endswith(("\n", "\r")):
         return None
-    lines = text.splitlines()
+    if any(ch in "\x0b\x0c\u0085\u2028\u2029" for ch in raw):
+        return None
+    lines = raw.splitlines()
     if len(lines) != 2:
         return None
     reason_match = _REASON_LINE_RE.fullmatch(lines[0])
     if reason_match is None:
         return None
-    visible_reason = re.sub(
-        r"[*_`~>#\-\[\]().:,;!?\"'\s]+", "", reason_match.group("reason")
-    )
-    if not any(ch.isalnum() for ch in visible_reason):
+    if not any(
+        ch.isalnum() and ch.isprintable() and ch not in _NON_RENDERING_REASON_CHARS
+        for ch in reason_match.group("reason")
+    ):
         return None
     label_match = _LABEL_LINE_RE.fullmatch(lines[1])
     if label_match is None:
@@ -885,7 +935,7 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
         shape = str(item_id or "").split(":", 1)[0]
         if shape not in _CHOICE_SHAPES or _normalise(matched) == _ESCAPE_LABEL:
             return matched
-        gate = _confirm_budget_gate.get()
+        gate = _resolve_confirm_budget_gate(text)
         if gate is not None and not gate():
             if stats is not None:
                 stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
@@ -909,7 +959,7 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     # maps the seam's spellings, so the gate is closed whichever spelling armed it.
     if _canonical_label(matched) not in NLI_MUTATING_LABELS:
         return matched
-    gate = _confirm_budget_gate.get()
+    gate = _resolve_confirm_budget_gate(text)
     if gate is not None and not gate():
         if stats is not None:
             stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
