@@ -6511,3 +6511,64 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }, source_turns=[text])
         assert _edges(out) == set(), (text, out["decisions"])
         assert not any(d["band"] == "band_reuse" for d in out["decisions"]), out["decisions"]
+
+    @pytest.mark.parametrize("later", [
+        "If upgraded soon.",
+        "If paid upfront.",
+        "If billed monthly.",
+    ])
+    def test_conditional_qualifier_adverbs_route_to_chooser(self, later: str) -> None:
+        intro = "Basic includes SSO."
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[intro, later])
+        assert _edges(out) == set(), (later, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO, and that is a lie.",
+        "Basic includes SSO, but that is a lie.",
+        "SSO is a feature of Basic subject to approval.",
+        "SSO is a feature of Basic depending on your plan.",
+        "Basic comes with SSO at an extra cost.",
+        "SSO is a feature of Basic in beta.",
+    ])
+    def test_clause_retractions_and_qualified_restatements_blocked(
+        self, text: str,
+    ) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO, the error console, and export.",
+        "Basic includes SSO audit logs.",
+        "Basic includes SSO usage reports.",
+        "Basic includes SSO review workflows.",
+        "Basic includes SSO migration tools.",
+    ])
+    def test_falsity_noun_list_items_and_capability_compounds_bind(
+        self, text: str,
+    ) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])

@@ -2041,10 +2041,18 @@ def _is_bare_retraction_or_anaphor(
             | frozenset({"otherwise"})
         )
 
+        cond_tail_adverbs = frozenset({
+            "soon", "later", "upfront", "monthly", "annually", "yearly",
+            "weekly", "daily", "quarterly", "immediately", "default",
+            "first", "again", "together", "instead", "forever", "once", "twice",
+        })
+
         def _cond_pred_token(t: str) -> bool:
             return (
                 t in cond_pred_allow
-                or (len(t) >= 4 and t.endswith(("ed", "en", "ly")))
+                or t in cond_tail_adverbs
+                or t.endswith("ly")
+                or (len(t) >= 4 and t.endswith(("ed", "en")))
             )
 
         if (
@@ -2066,8 +2074,12 @@ def _is_bare_retraction_or_anaphor(
                 and all(_cond_pred_token(t) for t in rest[1:])
             ):
                 return True
+            cond_participles = _PAST_PARTICIPLE_IRREGULAR | frozenset({
+                "paid", "bought", "sold", "sent", "told", "kept", "left",
+                "met", "put", "set", "spent", "lent", "burnt",
+            })
             if (
-                rest[0].endswith(("ed", "en"))
+                (rest[0].endswith(("ed", "en")) or rest[0] in cond_participles)
                 and rest[0] not in {"need", "speed", "feed", "seed", "weed", "deed"}
             ):
                 return all(_cond_pred_token(t) for t in rest[1:])
@@ -2434,10 +2446,11 @@ def _item_blocks_cooccurrence_containment(
             seen_endpoint_clause = seen_endpoint_clause or has_part or has_container
             clause_confirmed: bool | None = None
             if not (has_part or has_container):
-                if (any(t in CONTAINMENT_ANAPHORA for t in ctoks)
+                if ((any(t in (CONTAINMENT_ANAPHORA | _BARE_REF_WORDS) for t in ctoks))
                         and (_has_contest_word(ctoks)
                              or any(t in _COOCCUR_WEAK_CONTEST_WORDS
-                                    for t in ctoks))):
+                                    for t in ctoks)
+                             or any(t in _BARE_FALSITY_WORDS for t in ctoks))):
                     return True
                 if _governed_prohibition(ctoks, part_tokens | container_tokens):
                     return True
@@ -2585,7 +2598,21 @@ def _clause_affirmative_containment(
         if (
             prev_t in _FALSITY_PREDICATE_PREV
             or (prev_t in {"a", "an", "the"} and prev2_t in _FALSITY_COPULA_PREV)
-            or (prev_t in {"a", "an", "the"} and _has_punct_between(clause, i - 1))
+            or (
+                prev_t in {"a", "an", "the"}
+                and _has_punct_between(clause, i - 1)
+                and (
+                    i == len(ctoks) - 1
+                    or (
+                        i + 1 < len(ctoks)
+                        and ctoks[i + 1] in {
+                            "that", "which", "who", "whom", "whose",
+                            "we", "they", "he", "she", "it",
+                            "is", "are", "was", "were", "and", "but", "or",
+                        }
+                    )
+                )
+            )
             or (i == len(ctoks) - 1 and t in _BARE_FALSITY_ADJS)
             or (
                 i == len(ctoks) - 1
@@ -2689,6 +2716,7 @@ def _clause_affirmative_containment(
                         and not _trailing_conditional(ctoks, pe)
                         and _subject_span_ok(ctoks, v, ce - 1, container_tokens)
                         and all(t in _clause_obj_allowed for t in ctoks[v + 2:ps])
+                        and pe == len(ctoks)
                     ):
                         return True
             if (
@@ -2721,6 +2749,7 @@ def _clause_affirmative_containment(
                             t in {"by", "in", "within", "across"}
                             for t in ctoks[v + 1:cs]
                         )
+                        and ce == len(ctoks)
                     ):
                         return True
                     if (
@@ -2733,9 +2762,11 @@ def _clause_affirmative_containment(
                             t in (_PREP_OBJECT_ALLOWED | _POSSESSIVE_MODIFIERS)
                             for t in ctoks[v + 2:cs]
                         )
+                        and ce == len(ctoks)
                     ):
                         return True
-                if pe < cs and ctoks[pe] in {"is", "are", "was", "were"} and not _contrast_before(ctoks, cs):
+                if (pe < cs and ctoks[pe] in {"is", "are", "was", "were"}
+                        and not _contrast_before(ctoks, cs) and ce == len(ctoks)):
                     for of_idx in range(pe + 1, cs):
                         if (
                             ctoks[of_idx] == "of"
@@ -4797,10 +4828,10 @@ _NON_PART_MODIFIER_HEADS: frozenset[str] = frozenset({
     "tutorial", "tutorials", "notes", "changelog", "spec", "specs",
     "alternative", "alternatives", "replacement", "replacements",
     "competitor", "competitors", "rival", "rivals", "substitute", "substitutes",
-    "pricing", "price", "prices", "cost", "costs", "fee", "fees",
-    "migration", "migrations", "roadmap", "comparison", "comparisons",
-    "brochure", "brochures", "faq", "faqs", "review", "reviews",
-    "report", "reports", "audit", "audits", "invoice", "invoices",
+    "pricing", "price", "prices", "fee", "fees",
+    "comparison", "comparisons",
+    "brochure", "brochures", "faq", "faqs",
+    "invoice", "invoices",
 })
 
 
