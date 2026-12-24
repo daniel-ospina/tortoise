@@ -390,10 +390,9 @@ def test_each_word_derives_the_charge_the_ONTOLOGY_gives_it(lane):
 
 
 def test_a_has_part_set_carries_the_expected_undeclared_pair_note(lane):
-    """§9 `tolerated note`: a product→feature `hasPart` set writes `label="hasPart"`
-    and therefore carries an expected `UNDECLARED_PAIR` note naming `contains` —
-    TOLERATED, not a defect, and not "fixed" by switching the word (which would
-    leave the closed six)."""
+    """A product→feature `hasPart` set is now accepted directly (#17016 declared
+    `hasPart` for `product-strategy:product -> product-strategy:feature`) and
+    writes `label="hasPart"`."""
     from tortoise.relation_guards import relation_pair_verdict
 
     product = lane.product()
@@ -401,12 +400,7 @@ def test_a_has_part_set_carries_the_expected_undeclared_pair_note(lane):
     verdict = relation_pair_verdict(
         "hasPart", from_kind="product-strategy:product",
         to_kind="product-strategy:feature")
-    # The note is TOLERATED: the pack declares `contains` for this exact pair, and
-    # the set still writes `hasPart` — which is the closed six's word (§3), not a
-    # mistake to "fix" by switching it.
-    assert verdict.outcome == "undeclared_pair"
-    assert "contains" in str(verdict.to_note() if hasattr(verdict, "to_note")
-                            else verdict)
+    assert verdict.outcome == "accept", verdict
 
     result = lane.write(operation="add", word="hasPart", source=product,
                         members=[feature])
@@ -1918,3 +1912,267 @@ def test_link_entities_refuses_hasMember_and_names_the_one_writer(lane):
     assert "tortoise_choices" in message, message             # 3. what to do
     # …and nothing was written: the refusal is not a partial write.
     assert lane.members(me) == []
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# Atomicity & kind-pair pre-flight parity (#15195)
+# ══════════════════════════════════════════════════════════════════════════
+
+
+class TestAtomicKindPairPreflight:
+    """Kind-pair refusals happen BEFORE any journal row, edge, or operator."""
+
+    def test_all_invalid_create_writes_nothing_before_or_after_rebuild(self, lane):
+        suite = lane.product("Suite")
+        mail = lane.product("Mail")
+        docs = lane.product("Docs")
+
+        result = lane.write(operation="add", word="hasPart", source=suite,
+                            members=[mail, docs])
+
+        assert not result["ok"], result
+        assert cs.REFUSAL_KIND_PAIR in _receipt(result), result
+        assert lane.members(suite) == []
+        assert lane.operators() == []
+        assert lane.set_records() == []
+        assert lane.read(read="browse")["lines"] == []
+
+        lane.rebuild()
+        assert lane.members(suite) == []
+        assert lane.operators() == []
+        assert lane.set_records() == []
+        assert lane.read(read="browse")["lines"] == []
+
+    @pytest.mark.parametrize("order", ["valid_first", "invalid_first"])
+    def test_mixed_valid_and_invalid_create_writes_nothing(self, lane, order):
+        suite = lane.product("Suite")
+        calendar = lane.feature("Calendar")
+        mail = lane.product("Mail")
+        members = [calendar, mail] if order == "valid_first" else [mail, calendar]
+
+        result = lane.write(operation="add", word="hasPart", source=suite,
+                            members=members)
+
+        assert not result["ok"], result
+        assert cs.REFUSAL_KIND_PAIR in _receipt(result), result
+        assert lane.members(suite) == []
+        assert lane.operators() == []
+        assert lane.set_records() == []
+
+        lane.rebuild()
+        assert lane.members(suite) == []
+        assert lane.operators() == []
+        assert lane.set_records() == []
+
+    def test_existing_live_set_invalid_add_leaves_set_intact(self, lane):
+        suite = lane.product("Suite")
+        calendar = lane.feature("Calendar")
+        mail = lane.product("Mail")
+
+        first = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[calendar])
+        assert first["ok"], first
+        ops_before = lane.operators()
+        records_before = sorted(lane.set_records())
+
+        bad = lane.write(operation="add", word="hasPart", source=suite,
+                         members=[mail])
+
+        assert not bad["ok"], bad
+        assert cs.REFUSAL_KIND_PAIR in _receipt(bad), bad
+        assert lane.members(suite) == [calendar]
+        assert lane.operators() == ops_before
+        assert sorted(lane.set_records()) == records_before
+
+        lane.rebuild()
+        assert lane.members(suite) == [calendar]
+        assert lane.operators() == ops_before
+        assert sorted(lane.set_records()) == records_before
+
+    def test_re_add_valid_after_refusal_creates_clean_set(self, lane):
+        suite = lane.product("Suite")
+        mail = lane.product("Mail")
+        docs = lane.product("Docs")
+        calendar = lane.feature("Calendar")
+
+        bad = lane.write(operation="add", word="hasPart", source=suite,
+                         members=[mail, docs])
+        assert not bad["ok"], bad
+
+        good = lane.write(operation="add", word="hasPart", source=suite,
+                          members=[calendar])
+        assert good["ok"], good
+        assert _receipt(good) == (
+            "set created · 1 member · coherence · hasPart · 1 couplings added"
+        ), good
+        assert lane.members(suite) == [calendar]
+        assert len(lane.operators(label="hasPart")) == 1
+
+    def test_merge_retire_plus_invalid_add_keeps_retired_member_live(self, lane):
+        suite = lane.product("Suite")
+        calendar = lane.feature("Calendar")
+        mail = lane.product("Mail")
+
+        first = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[calendar])
+        assert first["ok"], first
+        ops_before = lane.operators()
+        records_before = sorted(lane.set_records())
+
+        bad = lane.write(operation="merge", word="hasPart", source=suite,
+                         retire=[calendar], members=[mail])
+
+        assert not bad["ok"], bad
+        assert cs.REFUSAL_KIND_PAIR in _receipt(bad), bad
+        assert lane.members(suite) == [calendar]
+        assert lane.operators() == ops_before
+        assert sorted(lane.set_records()) == records_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+        lane.rebuild()
+        assert lane.members(suite) == [calendar]
+        assert lane.operators() == ops_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+    def test_merge_retire_and_readd_plus_invalid_add_keeps_set_intact(self, lane):
+        suite = lane.product("Suite")
+        calendar = lane.feature("Calendar")
+        mail = lane.product("Mail")
+
+        first = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[calendar])
+        assert first["ok"], first
+        ops_before = lane.operators()
+        records_before = sorted(lane.set_records())
+
+        bad = lane.write(operation="merge", word="hasPart", source=suite,
+                         retire=[calendar], members=[calendar, mail])
+
+        assert not bad["ok"], bad
+        assert cs.REFUSAL_KIND_PAIR in _receipt(bad), bad
+        assert lane.members(suite) == [calendar]
+        assert lane.operators() == ops_before
+        assert sorted(lane.set_records()) == records_before
+        assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+    def test_merge_readd_checks_readded_pair_in_preflight(self, lane):
+        """A NAND set retiring and re-adding member A alongside new member B
+        must still validate (A, B) in pre-flight before retiring A."""
+        me = lane.product("Tortoise")
+        a = lane.point("Alpha")
+        b = lane.point("Beta")
+
+        first = lane.write(operation="add", word="mutuallyExclusive",
+                           source=me, members=[a])
+        assert first["ok"], first
+        # Conflicting IMPL operator on (a, b) belongs to no set.
+        lane.sdk._create_operator("IMPL", a, [b])
+        records_before = sorted(lane.set_records())
+        ops_before = lane.operators()
+
+        bad = lane.write(operation="merge", word="mutuallyExclusive",
+                         source=me, retire=[a], members=[a, b])
+
+        assert not bad["ok"], bad
+        assert cs.REFUSAL_PAIR_PRICED in _receipt(bad), bad
+        assert lane.members(me) == [a]
+        assert lane.operators() == ops_before
+        assert sorted(lane.set_records()) == records_before
+
+    def test_promoting_draft_invalid_member_skips_instead_of_raising(self, lane):
+        suite = lane.product("Suite")
+        draft_mail = lane.sdk.create_entity(
+            "object", "Mail", objectKind="product-strategy:product",
+            status="draft")["node"]["id"]
+
+        added = lane.write(operation="add", word="hasPart", source=suite,
+                           members=[draft_mail])
+        assert added["ok"], added
+        assert lane.operators() == []
+
+        reply = lane.sdk.update_knowledge(draft_mail, status="live")
+        note = reply.get("choice_sets") or ""
+        assert "1 pair skipped" in note, reply
+        assert "hasPart not permitted" in note, reply
+        assert lane.operators() == []
+
+    def test_kind_pair_refusal_suppresses_member_unresolved(self, lane):
+        suite = lane.product("Suite")
+        mail = lane.product("Mail")
+
+        result = lane.write(operation="add", word="hasPart", source=suite,
+                            members=[mail, "nonexistent-member"])
+
+        assert not result["ok"], result
+        assert cs.REFUSAL_KIND_PAIR in _receipt(result), result
+        assert cs.REFUSAL_MEMBER_UNRESOLVED not in _receipt(result), result
+        assert lane.members(suite) == []
+        assert lane.set_records() == []
+
+    def test_unexpected_create_operator_failure_rolls_back_partial_mints(
+        self, lane, monkeypatch
+    ):
+        suite = lane.product("Suite")
+        f1 = lane.feature("Calendar")
+        f2 = lane.feature("Search")
+        real_create = lane.sdk._create_operator
+        calls = 0
+
+        def flaky_create(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("simulated operator failure")
+            return real_create(*args, **kwargs)
+
+        monkeypatch.setattr(lane.sdk, "_create_operator", flaky_create)
+
+        with pytest.raises(RuntimeError, match="simulated operator failure"):
+            lane.write(operation="add", word="hasPart", source=suite,
+                       members=[f1, f2])
+
+        assert calls == 2
+        assert lane.operators() == []
+        assert lane.members(suite) == []
+        assert lane.set_records() == []
+
+        lane.rebuild()
+        assert lane.operators() == []
+        assert lane.members(suite) == []
+        assert lane.set_records() == []
+
+    def test_preflight_preserves_full_namespaced_kind(self, lane):
+        """`NodeInfo.kind` strips the namespace; pre-flight must pass full
+        namespaced kinds (`extract_kind_from_props`) so `_pair_refusal` agrees
+        with `sdk._create_operator` in both directions:
+        - `product-strategy:product -> core:Product` is `unbound` (allowed),
+          whereas bare `product -> product` would falsely collide with the
+          pack's `product-strategy:product` rule.
+        - `product-strategy:product -> product-strategy:product` is `mismatch`
+          (refused), matching `KindPairViolationError`."""
+        from tortoise.kind_pair_binding import KindPairViolationError
+
+        proj = lane.sdk._get_proj()
+        suite = lane.sdk.create_entity(
+            "object", "Suite", objectKind="product-strategy:product")["node"]["id"]
+        core_prod = lane.sdk.create_entity(
+            "object", "Legacy", objectKind="core:Product")["node"]["id"]
+        mail = lane.sdk.create_entity(
+            "object", "Mail", objectKind="product-strategy:product")["node"]["id"]
+
+        sets = cs.fold_journal(cs.read_journal(proj))
+        r_cross = cs._pair_refusal(
+            lane.sdk, proj, (suite, core_prod), "coherence", set(), sets,
+            word="hasPart")
+        assert r_cross is None, r_cross
+        ok_add = lane.write(operation="add", word="hasPart", source=suite,
+                            members=[core_prod])
+        assert ok_add["ok"], ok_add
+
+        r_same = cs._pair_refusal(
+            lane.sdk, proj, (suite, mail), "coherence", set(), sets,
+            word="hasPart")
+        assert r_same is not None and cs.REFUSAL_KIND_PAIR in r_same[0], r_same
+        with pytest.raises(KindPairViolationError):
+            lane.sdk._create_operator(
+                "coherence", suite, [mail], label="hasPart", direction="<-")
