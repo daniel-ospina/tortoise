@@ -521,22 +521,39 @@ def test_stage35_one_sided_nand_criteria_do_not_starve_settled_decisions(monkeyp
     assert "pt_settled_perm" in surfaced_ids
 
 
-def test_significant_tokens_preserves_camelcase_compounds_and_parts():
-    """CamelCase proper nouns (OpenRouter, FalkorDB, FastEmbed) must keep BOTH
-    the whole lowercased compound token and split parts so PascalCase prompts
-    match lowercase graph tokens (`openrouter-proxy`, `falkordb`)."""
+def test_significant_tokens_preserves_camelcase_compounds_without_double_counting():
+    """CamelCase proper nouns (OpenRouter, FalkorDB, FastAPI) must stay a single
+    canonical token so PascalCase prompts match lowercase graph tokens AND a
+    single shared CamelCase word never inflates overlap count to >= 2."""
     from tortoise import volunteer as vol
 
     toks_or = vol._significant_tokens("What are our OpenRouter ZDR requirements?")
     assert "openrouter" in toks_or
-    assert "router" in toks_or
+    assert "router" not in toks_or  # never split + double-count one word
     assert "zdr" in toks_or
+    assert vol._significant_tokens("openrouter") <= toks_or
 
     toks_fk = vol._significant_tokens("Migrating FalkorDB and FastEmbed indexes")
     assert "falkordb" in toks_fk
-    assert "falkor" in toks_fk
     assert vol._significant_tokens("fastembed") <= toks_fk
-    assert vol._significant_tokens("openrouter") <= toks_or
+
+    # Negative-control anti-inflation pin: one shared CamelCase word (`FastAPI`)
+    # must produce total_hits == 1 (< min_req=2), never 2-3.
+    q_fa = "Write a minimal FastAPI hello world endpoint"
+    p_fa = "Tortoise CI deploys FastAPI workers on Fly"
+    tot, spec, _ts, has_spec = vol._topic_match_stats(
+        vol._significant_tokens(q_fa), vol._significant_tokens(p_fa)
+    )
+    assert has_spec is True
+    assert tot == 1 and spec == 1
+    assert vol._point_matches_window(
+        {"id": "pt_fa"},
+        window_tokens=vol._significant_tokens(q_fa),
+        content_tokens=vol._significant_tokens(p_fa),
+        nand_tokens=set(),
+        window_lower=q_fa.lower(),
+        content_text=p_fa,
+    ) is False
 
 
 def test_point_matches_window_reads_dense_cosine_from_scores_vector():
@@ -675,6 +692,20 @@ def test_entity_matches_window_concise_object_coverage_and_negative_control_abst
         entity_type="object",
     )
     assert matched_first is False
+
+    # Ontological object kinds (`epic`, `Project`, `capability`) must never act
+    # as the sole specific subject token under the concise-object coverage rule.
+    q_proj = "Let's create a new Python project structure for sorting algorithms"
+    w_proj = vol._significant_tokens(q_proj)
+    matched_proj, _, _ = vol._entity_matches_window(
+        {"id": "obj_unrelated_proj"},
+        window_tokens=w_proj,
+        entity_tokens=vol._significant_tokens("Active Plan Project"),
+        window_lower=q_proj.lower(),
+        content_text="Active Plan",
+        entity_type="object",
+    )
+    assert matched_proj is False
 
 
 def test_tier1_ranking_prefers_lead_specific_match_over_distant_meta_heavy_mention(monkeypatch):

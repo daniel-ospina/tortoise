@@ -510,7 +510,6 @@ def extract_candidates(window: list[dict]) -> dict:
     }
 
 
-_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SUFFIX_RULES = (
     ("ations", "at"),
     ("ation", "at"),
@@ -553,23 +552,25 @@ def _significant_tokens(text: str | None, *, min_len: int = 3) -> set[str]:
     API, DPA, PII, SLO, TTL, WAL, JWT, OKR, RFC, ADR) while filtering common
     3-letter English filler via `_STOPWORDS`.
 
-    Preserves BOTH the whole lowercased compound word (e.g. `openrouter`,
-    `falkordb`, `fastembed`, `workitem`) AND its CamelCase-split sub-tokens
-    (`open`, `router`) so PascalCase proper nouns in prompts match lowercase
-    graph tokens and vice versa.
+    Keeps each CamelCase/PascalCase proper noun as ONE canonical token (e.g.
+    `OpenRouter` -> `openrouter`, `FalkorDB` -> `falkordb`, `FastAPI` ->
+    `fastapi`) rather than splitting it into multiple sub-tokens:
+      1. PascalCase prompts (`OpenRouter`) match lowercase graph tokens
+         (`openrouter-proxy`) identically.
+      2. A single shared CamelCase word (`FastAPI`) contributes exactly 1
+         token hit instead of inflating `total_hits` to 2-3 and defeating
+         `min_req = 2` on negative controls.
     """
-    base = (text or "").replace("_", " ")
-    split = _CAMEL_BOUNDARY_RE.sub(r"\1 \2", base)
+    raw = (text or "").replace("_", " ").lower()
     out: set[str] = set()
-    for src in (base.lower(), split.lower()):
-        for w in re.findall(r"[a-z0-9']+", src):
-            if len(w) < min_len or w in _STOPWORDS:
-                continue
-            stem = _stem_token(w)
-            if stem not in _STOPWORDS and len(stem) >= 3:
-                out.add(stem)
-            else:
-                out.add(w)
+    for w in re.findall(r"[a-z0-9']+", raw):
+        if len(w) < min_len or w in _STOPWORDS:
+            continue
+        stem = _stem_token(w)
+        if stem not in _STOPWORDS and len(stem) >= 3:
+            out.add(stem)
+        else:
+            out.add(w)
     return out
 
 
@@ -589,7 +590,12 @@ _GENERIC_TOPIC_META_WORDS: tuple[str, ...] = (
     "plan", "planning", "record", "doc", "docs", "document", "documents",
     "rule", "rules", "policy", "policies", "goal", "goals",
     "objective", "objectives", "strategy", "standard", "standards",
-    "requirement", "requirements", "feature", "component", "process", "flow",
+    "requirement", "requirements", "feature", "component", "capability",
+    "capabilities", "process", "flow",
+    "target", "targets", "criterion", "criteria", "rationale",
+    "constraint", "constraints", "warning", "warnings",
+    "epic", "epics", "project", "projects", "workitem", "pullrequest",
+    "item", "items", "pull", "request", "requests",
     "question", "questions", "option", "options", "status", "state",
     "tradeoff", "tradeoffs", "priority", "priorities", "approach", "pattern",
     "spec", "note", "summary", "summarize", "update", "history", "context",
@@ -676,10 +682,12 @@ def _entity_match_details(
         min_req = 1 if len(specific_window) == 1 else 2
         matched = specific_hits >= 1 and total_hits >= min_req
         if not matched and entity_type == "object" and specific_hits == 1:
-            entity_specific = entity_tokens - _GENERIC_TOPIC_META_TOKENS
-            if len(entity_specific) == 1:
-                only_tok = next(iter(entity_specific))
-                if len(only_tok) >= 4:
+            # Evaluate strictly on `content_text` tokens (never `kind_tok`) so an
+            # ontological kind name can never masquerade as the sole subject token.
+            title_specific = _significant_tokens(content_text) - _GENERIC_TOPIC_META_TOKENS
+            if len(title_specific) == 1:
+                only_tok = next(iter(title_specific))
+                if only_tok in specific_window and len(only_tok) >= 4:
                     matched = True
         return matched, total_hits, specific_hits, lead_specific_hits, topic_score
     return total_hits >= 2, total_hits, 0, 0, topic_score
@@ -2147,10 +2155,12 @@ def run_volunteer_pipeline(
         # Tier 3: live high-value [unmeasured] :Point (capped to max 1 slot)
         # Tier 4: superseded warnings
         def _priority_key(c: dict) -> tuple:
+            # Uniform 7-tuple across every tier:
+            # (tier, k1, k2, k3, k4, rrank, id)
             if c["superseded"]:
-                return (4, 0, -(c["mean"] or 0.0), c["rrank"], c["id"])
+                return (4, 0, 0, 0, -(c["mean"] or 0.0), c["rrank"], c["id"])
             if c["challenged"] and c["conflict_relevant"]:
-                return (0, 0 if c["high_severity"] else 1, -c["contention"], c["rrank"], c["id"])
+                return (0, 0 if c["high_severity"] else 1, 0, -c["contention"], 0.0, c["rrank"], c["id"])
             if c["entity_type"] in ("object", "event"):
                 return (
                     1,
@@ -2162,8 +2172,8 @@ def run_volunteer_pipeline(
                     c["id"],
                 )
             if c["mean"] is not None:
-                return (2, 0 if c.get("has_tradeoffs") else 1, -c["mean"], c["rrank"], c["id"])
-            return (3, 0, 0.0, c["rrank"], c["id"])
+                return (2, 0 if c.get("has_tradeoffs") else 1, 0, 0, -c["mean"], c["rrank"], c["id"])
+            return (3, 0, 0, 0, 0.0, c["rrank"], c["id"])
 
         kept.sort(key=_priority_key)
         selected: list[dict] = []
