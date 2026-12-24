@@ -1463,6 +1463,51 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
     ]
 
 
+def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
+    """A persisted mid-turn interjection is its own user turn showing the typed
+    ``displayText``, even while the previous user turn is still open."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    def envelope(update):
+        return {"method": "session/update", "params": {"update": update}}
+
+    wrapped = (
+        "The user sent a message while you were working:\n"
+        "<user_query>\nstop now\n</user_query>\n"
+        "If the user is asking for a response, address the user first."
+    )
+    updates = tmp_path / "updates.jsonl"
+    records = [
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"promptIndex": 0},
+            "content": {"type": "text", "text": "P0"},
+        }),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"modelId": "m", "interjection": True},
+            "content": {
+                "type": "text",
+                "text": wrapped,
+                "_meta": {"displayText": "stop now"},
+            },
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "A0"},
+        }),
+    ]
+    updates.write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+
+    assert parse_cursor(updates) == [
+        {"role": "user", "content": "P0"},
+        {"role": "user", "content": "stop now"},
+        {"role": "assistant", "content": "A0"},
+    ]
+
+
 def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
     allow-list for human ``synthetic_reason`` values and skipping non-dialogue

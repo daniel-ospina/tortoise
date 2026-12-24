@@ -373,6 +373,24 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     u_meta.get("hostTurn") is True
                     or u_meta.get("host_turn") is True
                 )
+                if isinstance(u_meta, dict) and u_meta.get("interjection") is True:
+                    if not is_text:
+                        continue
+                    # A mid-turn interjection is its own user item; upstream
+                    # wraps its model-facing text and keeps the typed text in
+                    # content._meta.displayText.
+                    display_text = (
+                        c_meta.get("displayText") if isinstance(c_meta, dict) else None
+                    )
+                    flush()
+                    open_role = "user"
+                    open_chunks = [
+                        display_text
+                        if isinstance(display_text, str) and display_text
+                        else content["text"]
+                    ]
+                    open_prompt_index = last_prompt_index
+                    continue
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
                 ) or host_turn
