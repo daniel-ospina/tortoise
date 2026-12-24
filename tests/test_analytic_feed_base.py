@@ -3303,9 +3303,50 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         allocate_revision=False,
     )
     assert lo["acquired"] is True and lo["source_revision"] is None and lo["max_allocated_revision"] == 3
+    r_ls_lock = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ls2_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-09T00:00:00Z", period_end="2026-11-16T00:00:00Z",
+        payload_hash="lslock", observed_at="2026-11-16T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 4},
+    )
+    assert r_ls_lock is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ls_lock["run_id"]), org_id=org_ls,
+        connector_id=c_ls2_id, expected_config_generation=1,
+        new_cursor={"source_revision": 4},
+    )["reason"] == "stale_sync_lease"
     assert sc.connector_source_lease_release(
         cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="tok_lock",
     )["released"] is True
+    # A live allocated lease also fences revisionless commits and is cleared once
+    # its allocated revision commits.
+    la4 = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls2_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_d", ttl_seconds=60,
+    )
+    assert la4["acquired"] is True and la4["source_revision"] == 4
+    r_ls_revless = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ls2_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-16T00:00:00Z", period_end="2026-11-23T00:00:00Z",
+        payload_hash="lsrevless", observed_at="2026-11-23T01:00:00Z",
+        watermark_cursor_snapshot={"page": 1},
+    )
+    assert r_ls_revless is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ls_revless["run_id"]), org_id=org_ls,
+        connector_id=c_ls2_id, expected_config_generation=1,
+        new_cursor={"page": 1},
+    )["reason"] == "stale_sync_lease"
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ls_revless["run_id"]), org_id=org_ls,
+        connector_id=c_ls2_id, expected_config_generation=1,
+        new_cursor={"source_revision": 4},
+    )["committed"] is True
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="tok_d",
+    )["released"] is False
     c_lsb = sc.connector_create(
         cp_ls, org_id=org_ls, source_type="synthetic_feed_b",
         config={}, graph_id="g_ls", config_generation=1,
@@ -3607,10 +3648,32 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
             "res",
         )
         assert pg_lock["acquired"] is True and pg_lock["source_revision"] is None and pg_lock["max_allocated_revision"] == 3
+        ipg_lock = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) "
+            f"VALUES ('{ipg_lock}', '{pg_org}', '{pg_graph}', '{pg_ls_cid2}', 1, 'synthetic_feed', '2026-11-09T00:00:00Z', '2026-11-16T00:00:00Z', 'pglock', 'running', '{{\"source_revision\":4}}'::jsonb);"
+        )
+        assert _pg_complete(ipg_lock, pg_ls_cid2, "'{\"source_revision\":4}'::jsonb")["reason"] == "stale_sync_lease"
         assert _query_one(
             f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'pg_tok_lock') AS res",
             "res",
         )["released"] is True
+        pga4 = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_d', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pga4["acquired"] is True and pga4["source_revision"] == 4
+        ipg_norev = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) "
+            f"VALUES ('{ipg_norev}', '{pg_org}', '{pg_graph}', '{pg_ls_cid2}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-11-23T00:00:00Z', 'pgnorev', 'running', '{{\"page\":1}}'::jsonb);"
+        )
+        assert _pg_complete(ipg_norev, pg_ls_cid2, "'{\"page\":1}'::jsonb")["reason"] == "stale_sync_lease"
+        assert _pg_complete(ipg_norev, pg_ls_cid2, "'{\"source_revision\":4}'::jsonb")["committed"] is True
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'pg_tok_d') AS res",
+            "res",
+        )["released"] is False
         pg_b1 = _query_one(
             f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_b_cid}'::uuid, 1, '{pg_lsk_b}', 'pg_tok_inst_b', 60, 0, true, false) AS res",
             "res",

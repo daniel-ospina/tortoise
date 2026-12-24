@@ -546,9 +546,9 @@ BEGIN
                 'config_generation', v_actual_gen
             );
         END IF;
-        IF v_state.active_lease_rev IS NOT NULL
-           AND v_incoming_rev IS NOT NULL
-           AND v_incoming_rev <> v_state.active_lease_rev THEN
+        IF v_state.active_lease_rev IS NULL
+           OR v_incoming_rev IS NULL
+           OR v_incoming_rev <> v_state.active_lease_rev THEN
             RETURN jsonb_build_object(
                 'committed', false,
                 'cursor_advanced', false,
@@ -653,36 +653,36 @@ BEGIN
                 max_allocated_revision = GREATEST(public.connector_logical_source_state.max_allocated_revision, EXCLUDED.max_allocated_revision),
                 active_lease_token = CASE
                     WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                     AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                          OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                     AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_token
                 END,
                 active_lease_rev = CASE
                     WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                     AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                          OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                     AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_rev
                 END,
                 active_lease_connector_id = CASE
                     WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                     AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                          OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                     AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_connector_id
                 END,
                 active_lease_generation = CASE
                     WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                     AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                          OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                     AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.active_lease_generation
                 END,
                 lease_expires_at = CASE
                     WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                     AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                          OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                     AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                     AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                     THEN NULL
                     ELSE public.connector_logical_source_state.lease_expires_at
                 END,
@@ -862,36 +862,36 @@ BEGIN
             max_allocated_revision = GREATEST(public.connector_logical_source_state.max_allocated_revision, EXCLUDED.max_allocated_revision),
             active_lease_token = CASE
                 WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                 AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                      OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                 AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_token
             END,
             active_lease_rev = CASE
                 WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                 AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                      OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                 AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_rev
             END,
             active_lease_connector_id = CASE
                 WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                 AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                      OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                 AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_connector_id
             END,
             active_lease_generation = CASE
                 WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                 AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                      OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                 AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.active_lease_generation
             END,
             lease_expires_at = CASE
                 WHEN public.connector_logical_source_state.active_lease_connector_id = p_connector_id
-                 AND (public.connector_logical_source_state.active_lease_rev IS NULL
-                      OR public.connector_logical_source_state.active_lease_rev = v_incoming_rev)
+                 AND public.connector_logical_source_state.active_lease_rev IS NOT NULL
+                 AND public.connector_logical_source_state.active_lease_rev = v_incoming_rev
                 THEN NULL
                 ELSE public.connector_logical_source_state.lease_expires_at
             END,

@@ -855,7 +855,8 @@ class FakeControlPlane:
                     st["max_allocated_revision"] = max(int(st.get("max_allocated_revision") or 0), rev_val)
                     if (
                         str(st.get("active_lease_connector_id") or "") == str(cid_key)
-                        and (st.get("active_lease_rev") is None or int(st["active_lease_rev"]) == rev_val)
+                        and st.get("active_lease_rev") is not None
+                        and int(st["active_lease_rev"]) == rev_val
                     ):
                         st["active_lease_token"] = None
                         st["active_lease_rev"] = None
@@ -958,15 +959,18 @@ class FakeControlPlane:
                             "config_generation": actual_gen,
                         }
                     if (
-                        source_state.get("active_lease_rev") is not None
-                        and incoming_rev is not None
-                        and incoming_rev != int(source_state["active_lease_rev"])
+                        source_state.get("active_lease_rev") is None
+                        or incoming_rev is None
+                        or incoming_rev != int(source_state["active_lease_rev"])
                     ):
+                        actual_lease_rev = source_state.get("active_lease_rev")
                         return {
                             "committed": False,
                             "cursor_advanced": False,
                             "reason": "stale_sync_lease",
-                            "actual_source_revision": int(source_state["active_lease_rev"]),
+                            "actual_source_revision": (
+                                int(actual_lease_rev) if actual_lease_rev is not None else None
+                            ),
                             "config_generation": actual_gen,
                         }
 
