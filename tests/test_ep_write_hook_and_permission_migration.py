@@ -3429,6 +3429,64 @@ def test_r2_failed_scratch_point_does_not_report_existing_id(hook_store, monkeyp
     assert seen == []
 
 
+def test_r3_failed_overwrite_preserves_committed_scope(hook_store, monkeypatch):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    proj = sdk._get_proj()
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", projection=proj)
+
+    class Extractor:
+        def run(self, transcript, source_id, api):
+            pid = api.add_point("Friday", provenance(source_id, [0, 6], "Friday"))
+            monkeypatch.setattr(proj, "apply", Mock(side_effect=RuntimeError("before fold")))
+            api.add_point("Monday", provenance(source_id, [0, 6], "Monday"), id=pid)
+
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", Extractor)
+    seen = []
+    with pytest.raises(RuntimeError, match="before fold"):
+        miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    [[pid, content]] = proj.g.query("MATCH (p:Point) RETURN p.id, p.content").result_set
+    assert content == "Friday"
+    assert seen == [pid]
+    assert _reports(events) == [(pid, "Friday", "point")]
+
+
+def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    proj = sdk._get_proj()
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", projection=proj)
+    created = "2026-12-21T00:00:00Z"
+    pid = api.add_point("Friday", provenance("old", [0, 6], "Friday"), createdAt=created)
+    apply = proj.apply
+
+    def fail_after_fold(*args, **kwargs):
+        apply(*args, **kwargs)
+        raise RuntimeError("after fold")
+
+    class Extractor:
+        def run(self, transcript, source_id, api):
+            api.add_point("Friday", provenance(source_id, [0, 6], "Friday"),
+                          id=pid, createdAt=created, status="live")
+
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", Extractor)
+    monkeypatch.setattr(proj, "apply", fail_after_fold)
+    seen = []
+    with pytest.raises(RuntimeError, match="after fold"):
+        miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    assert proj.g.query("MATCH (p:Point) RETURN p.id, p.status").result_set == [[pid, "live"]]
+    assert seen == [pid]
+    assert _reports(events) == [(pid, "Friday", "point")]
+
+
 def test_r2_durable_point_reports_explicit_provenance_run(hook_store, monkeypatch):
     from tortoise.api import EventAPI, provenance
     from tortoise.mining import ConversationMiner
@@ -3444,14 +3502,24 @@ def test_r2_durable_point_reports_explicit_provenance_run(hook_store, monkeypatc
     sdk, events = hook_store
     log = sdk._get_event_log()
     api = EventAPI(log, initiated_by="extractor", projection=sdk._get_proj())
+    api.current_run = "previous-run"
+    prior = api.add_point("Monday", provenance("sample", [0, 6], "Monday"))
     miner = ConversationMiner()
     monkeypatch.setattr(miner, "_make_extractor", Extractor)
     seen = []
-    miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
-    [point] = [event["point"] for event in log.read_all() if event["type"] == "PointAdded"]
+    result = miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    [old, point] = [event["point"] for event in log.read_all() if event["type"] == "PointAdded"]
+    assert old["id"] == prior
     assert point["provenance"]["run_id"] == "previous-run"
     assert seen == [point["id"]]
-    assert _reports(events).count((point["id"], "Friday", "point")) == 1
+    assert _reports(events) == [(point["id"], "Friday", "point")] + [
+        (eid, "Friday", "point") for eid in result["event_ids"]
+    ]
+    assert result["points"] == result["drafts"] == 1
+    assert result["batch_status"] == "committed", result["batch_reason"]
+    assert api.projection.g.query(
+        "MATCH (p:Point {batch_id:$batch}) RETURN p.id", params={"batch": result["batch_id"]},
+    ).result_set == [[point["id"]]]
 
 
 @pytest.mark.parametrize("after_fold", [False, True])

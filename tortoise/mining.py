@@ -21,6 +21,7 @@ import logging
 import re
 import threading
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import datetime, timezone
 
 from typing import Any
@@ -246,7 +247,9 @@ class _GuardedExtraction:
         self._api = api
         self._applied = applied
         self._hook_active = hook_active
-        self._pending: dict[str, tuple[str, str | None]] = {}
+        self._committed: dict[str, tuple[str, str | None]] = {}
+        self._scratch = not getattr(api.log, "durable", True) and api.projection is not None
+        self._journal_start = len(api.log.read_all())
 
     def __getattr__(self, name):
         return getattr(self._api, name)
@@ -263,31 +266,49 @@ class _GuardedExtraction:
         scope = ep.check_ep_write(text) if self._hook_active else None
         # EventAPI applies fields to its PointAdded record before emitting it.
         # Reserve the id here so a failure after append/upsert cannot orphan it.
-        scratch = not getattr(self._api.log, "durable", True)
         explicit_id = "id" in fields
         pid = fields.setdefault("id", ulid())
-        before = self.point_state(pid) if scratch and explicit_id else None
-        self._pending[pid] = (text, scope)
-        try:
-            return self._api.add_point(content, provenance, **fields)
-        except Exception:
-            # The fold observer only runs after *all* edges have been wired.
-            # A scratch append alone isn't a commit. Check the node itself.
-            if scratch:
-                after = self.point_state(pid)
-                if (after and after[0][0] == content
-                        and (not explicit_id or (before is not None and after != before))):
-                    self._applied[pid] = None
-            raise
+        before = self.point_state(pid) if self._scratch and explicit_id else {}
+        # A repeated id needs its own append boundary for error recovery.
+        start = self._journal_start
+        if not self._scratch and pid in self._committed:
+            start = len(self._api.log.read_all())
 
-    def point_state(self, pid: str) -> list | None:
+        # Keep the attempt local. A failed retry must not replace the scope
+        # of an earlier commit, even when both writes use the same id.
+        committed = False
+        try:
+            result = self._api.add_point(content, provenance, **fields)
+            committed = not self._scratch or pid in self._applied
+            return result
+        except Exception:
+            if self._scratch:
+                # The fold observer runs only after all edges have been wired.
+                # A scratch append alone isn't a commit. Check the node itself.
+                after = self.point_state(pid)
+                if after and after.get("content") == content and before is not None and after != before:
+                    self._applied[pid] = None
+                    committed = True
+            else:
+                committed = any(
+                    ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
+                    for ev in self._api.log.read_all()[start:]
+                )
+            raise
+        finally:
+            if committed:
+                self._committed[pid] = (text, scope)
+
+    def point_state(self, pid: str) -> dict | None:
+        """Detached node snapshot, {} for absent, None for an unreadable state."""
         proj = self._api.projection
         if proj is None:
             return None
         try:
-            return proj.g.query(
-                "MATCH (p:Point {id:$id}) RETURN p.content, p.createdAt LIMIT 1", params={"id": pid},
+            rows = proj.g.query(
+                "MATCH (p:Point {id:$id}) RETURN properties(p) LIMIT 1", params={"id": pid},
             ).result_set
+            return deepcopy(rows[0][0]) if rows else {}
         except Exception:
             logger.exception("Cannot read point state for extraction recovery")
             return None
@@ -295,23 +316,13 @@ class _GuardedExtraction:
     def survives(self, pid: str) -> bool:
         return bool(self.point_state(pid))
 
-    def committed_ids(self, events, journal_start: int, source_id: str):
-        for index, event in enumerate(events):
-            if event.get("type") == "PointAdded":
-                point = event.get("point", {})
-                pid = point.get("id")
-                provenance = point.get("provenance", {})
-                if isinstance(pid, str) and pid and (
-                    (index >= journal_start and pid in self._pending)
-                    or (provenance.get("run_id") == self._api.current_run
-                        and provenance.get("source_id") == source_id)
-                ):
-                    yield pid
+    def owns_point(self, index: int, pid: str) -> bool:
+        return index >= self._journal_start and pid in self._committed
 
     def report(self, pid: str) -> bool:
         from . import ep_visibility as ep
 
-        proposal = self._pending.pop(pid, None)
+        proposal = self._committed.pop(pid, None)
         if proposal is None or not self._hook_active:
             return False
         text, scope = proposal
@@ -322,7 +333,7 @@ class _GuardedExtraction:
         # A later wiring failure can strand other applied ids, but a completed
         # duplicate fold may already have deleted one of them.
         for pid in self._applied:
-            if pid in self._pending and self.survives(pid):
+            if pid in self._committed and self.survives(pid):
                 self.report(pid)
 
 
@@ -406,6 +417,7 @@ class ConversationMiner:
         applied_point_ids: dict[str, None] = {}
         applied_event_ids: set[str] = set()
         track_writes = on_point_written is not None or hook_active or _on_transcript_item is not None
+        guarded = _GuardedExtraction(api, applied_point_ids, hook_active=hook_active) if track_writes else None
         _obs_token = None
         if track_writes:
             # A durable log can contain earlier extractions of this source.
@@ -429,23 +441,22 @@ class ConversationMiner:
                                 applied_event_ids.add(eid)
 
                 _obs_token = _live_write._CACHE_FOLD_OBSERVER.set(_observe_scratch_fold)
-        journal_tracked = track_writes and (log_durable or proj is None)
-        journal_start = len(log.read_all()) if journal_tracked else 0
-        guarded = (
-            _GuardedExtraction(api, applied_point_ids, hook_active=hook_active)
-            if hook_active or journal_tracked else None
-        )
         try:
             extractor = self._make_extractor()
             try:
                 extractor.run(transcript, source_id, guarded or api)
             finally:
-                if track_writes:
-                    if journal_tracked:
-                        for pid in guarded.committed_ids(log.read_all(), journal_start, source_id):
-                            applied_point_ids[pid] = None
+                if guarded is not None:
+                    # Read once, before reporting consumes the proposal scopes.
+                    # A durable append counts even if the subsequent fold raised.
+                    points, operators = self._collect_recent(api, source_id, guarded)
+                    if log_durable or proj is None:
+                        for point in points:
+                            pid = point.get("id")
+                            if isinstance(pid, str) and pid:
+                                applied_point_ids[pid] = None
                     for pid in applied_point_ids:
-                        reported = guarded is not None and guarded.report(pid)
+                        reported = guarded.report(pid)
                         if not reported and _on_transcript_item is not None:
                             _on_transcript_item(pid)
                     if on_point_written is not None:
@@ -453,7 +464,8 @@ class ConversationMiner:
                             on_point_written(pid)
 
             # 2. Collect what was just produced by reading back from the log
-            points, operators = self._collect_recent(api, source_id)
+            if guarded is None:
+                points, operators = self._collect_recent(api, source_id)
 
             # 3. Derive session-level EventRecorded events
             events = self._derive_events(
@@ -1034,12 +1046,13 @@ class ConversationMiner:
             return LLMExtractor(self.model, self.model)
         return MockExtractor()
 
-    def _collect_recent(self, api: EventAPI,
-                        source_id: str | None = None) -> tuple[list[dict], list[dict]]:
+    def _collect_recent(self, api: EventAPI, source_id: str | None = None,
+                        guarded: _GuardedExtraction | None = None) -> tuple[list[dict], list[dict]]:
         """Collect PointAdded and OperatorAdded events from the current run.
 
-        Run boundary (DE2E-review): filters by ``api.current_run`` when set AND
-        by provenance source_id when given. A corpus loop reusing ONE EventAPI
+        A guarded point may carry an explicit provenance run. Attribute it by
+        proposal id only within this invocation's journal suffix. Otherwise
+        filter by run and source. A corpus loop reusing ONE EventAPI
         across files must never inherit a prior file's points — otherwise
         cross-session aboutObject/aboutEvent wiring, wrong per-session event
         content, duplicate derived events, and re-mine stacking occur.
@@ -1047,23 +1060,20 @@ class ConversationMiner:
         run_id = getattr(api, "current_run", None)
         points: list[dict] = []
         operators: list[dict] = []
-        for ev in api.log.read_all():
-            if ev.get("type") == "PointAdded":
-                p = ev.get("point", {})
-                prov = p.get("provenance", {})
+        for index, ev in enumerate(api.log.read_all()):
+            kind = ev.get("type")
+            if kind not in ("PointAdded", "OperatorAdded"):
+                continue
+            point = ev.get("point", {})
+            if kind == "PointAdded" and guarded is not None and guarded.owns_point(index, point.get("id")):
+                points.append(point)
+            else:
+                prov = point.get("provenance", {})
                 if run_id and prov.get("run_id") != run_id:
                     continue
                 if source_id is not None and prov.get("source_id") != source_id:
                     continue
-                points.append(p)
-            elif ev.get("type") == "OperatorAdded":
-                op = ev.get("point", {})
-                prov = op.get("provenance", {})
-                if run_id and prov.get("run_id") != run_id:
-                    continue
-                if source_id is not None and prov.get("source_id") != source_id:
-                    continue
-                operators.append(op)
+                (points if kind == "PointAdded" else operators).append(point)
         return points, operators
 
     def _derive_events(
