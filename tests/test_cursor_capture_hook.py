@@ -1429,10 +1429,11 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
         {"method": "_x.ai/session/update", "params": {"update": {
             "sessionUpdate": "rewind_marker", "target_prompt_index": 1,
         }}},
-        # A non-text user attachment prompt consumes promptIndex 1.
+        # A non-text user attachment prompt consumes promptIndex 2; a reply
+        # after it must be attributed to 2 and dropped by rewind target 2.
         envelope({
             "sessionUpdate": "user_message_chunk",
-            "_meta": {"promptIndex": 1},
+            "_meta": {"promptIndex": 2},
             "content": {"type": "image", "data": "..."},
         }),
         envelope({
@@ -1440,7 +1441,7 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
             "content": {"type": "text", "text": "attachment reply"},
         }),
         {"method": "_x.ai/session/update", "params": {"update": {
-            "sessionUpdate": "rewind_marker", "target_prompt_index": 1,
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 2,
         }}},
         envelope({
             "sessionUpdate": "user_message_chunk",
@@ -1451,6 +1452,33 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
             "sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": "real a"},
         }),
+        # A bash_command prompt consumes promptIndex 3; its reply must be
+        # dropped by rewind target 3.
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"promptIndex": 3},
+            "content": {
+                "type": "text",
+                "text": "!ls",
+                "_meta": {"bash_command": "ls"},
+            },
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "bash reply"},
+        }),
+        {"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 3,
+        }}},
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"promptIndex": 3},
+            "content": {"type": "text", "text": "final q"},
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "final a"},
+        }),
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
@@ -1460,6 +1488,8 @@ def test_parse_cursor_grok_build_skipped_prompts_advance_rewind_index(tmp_path):
         {"role": "user", "content": "hello"},
         {"role": "user", "content": "real q"},
         {"role": "assistant", "content": "real a"},
+        {"role": "user", "content": "final q"},
+        {"role": "assistant", "content": "final a"},
     ]
 
 
@@ -1599,6 +1629,11 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     sdir_b.mkdir(parents=True)
     updates_b = sdir_b / "updates.jsonl"
     updates_b.write_text("{}\n", encoding="utf-8")
+    # A decoy slug that sorts before the encoded-cwd dir: only the
+    # cwd-specific candidate (not the wildcard fallback) picks updates_b.
+    decoy_b = grok_home_b / "sessions" / "!other" / "gb-store-1" / "updates.jsonl"
+    decoy_b.parent.mkdir(parents=True)
+    decoy_b.write_text("{}\n", encoding="utf-8")
     proc_b, _ = _run_hook(
         json.dumps({
             "hook_event_name": "SessionEnd",
@@ -1614,6 +1649,7 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     _wait_for_done(log_b)
     lines_b = log_b.read_text(encoding="utf-8").splitlines()
     assert str(updates_b) in lines_b, lines_b
+    assert str(decoy_b) not in lines_b, lines_b
 
     # (c) Only chat_history.jsonl present in $GROK_HOME/sessions/
     home_c = tmp_path / "home_c"
@@ -1651,12 +1687,13 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     bin_d.mkdir()
     _fake_tortoise(bin_d, log_d)
     (grok_home_d / "sessions" / "enc").mkdir(parents=True)
-    secret = grok_home_d / "updates.jsonl"
+    (grok_home_d / "gb-escape").mkdir(parents=True)
+    secret = grok_home_d / "gb-escape" / "updates.jsonl"
     secret.write_text('{"type":"user","content":"secret"}\n', encoding="utf-8")
     proc_d, _ = _run_hook(
         json.dumps({
             "hook_event_name": "SessionEnd",
-            "session_id": "../../updates.jsonl",
+            "session_id": "../../gb-escape",
             "cwd": "/repo",
             "transcript_path": None,
         }),
@@ -1698,6 +1735,7 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     home_f.mkdir()
     bin_f.mkdir()
     _fake_tortoise(bin_f, log_f)
+    (grok_home_f / "sessions").mkdir(parents=True)
     (grok_home_f / "gb-rel-1").mkdir(parents=True)
     outside = grok_home_f / "gb-rel-1" / "updates.jsonl"
     outside.write_text('{"type":"user","content":"outside"}\n', encoding="utf-8")
