@@ -667,7 +667,16 @@ r2_put_once() { # key body_file -> 0 created, 1 already exists, 2 UNRESOLVED (lo
   return 2
 }
 r2_get() { # key -> body (empty on failure)
-  aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>/dev/null || true
+  # `get-object ... /dev/stdout` ALSO emits the CLI's response-metadata JSON on
+  # stdout, so capture into a temp file and read only the body back.
+  local tmp rc=0
+  tmp="$(mktemp)"
+  if ! aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
+      --key "$1" "$tmp" >/dev/null 2>&1; then
+    rc=1
+  fi
+  if [ "$rc" = "0" ]; then cat "$tmp"; fi
+  rm -f "$tmp"
 }
 r2_get_state() { # key -> body on stdout; rc 0 read OK, 1 ABSENT, 2 READ FAILED
   # `r2_get` collapses ABSENT, UNREADABLE and a genuinely empty body into "", and
@@ -677,18 +686,21 @@ r2_get_state() { # key -> body on stdout; rc 0 read OK, 1 ABSENT, 2 READ FAILED
   # NoSuchKey is the only absence signal the CLI gives; everything else is a
   # failure, so an unmodelled error falls to 2 — the direction that keeps the
   # object.
-  local out err
-  # stderr goes to its own file so the BODY stays pure on the success path (a CLI
-  # warning merged into it would fail the JSON parse and read as unattributable).
-  err="${TMPDIR:-/tmp}/r2-get-state.$$.err"
-  if out="$(aws s3api get-object --endpoint-url "$R2_ENDPOINT" \
-      --bucket "$R2_BUCKET" --key "$1" /dev/stdout 2>"$err")"; then
-    rm -f "$err"
-    printf '%s' "$out"
+  #
+  # The body goes to a temp file because `get-object ... /dev/stdout` also prints
+  # the CLI's response-metadata JSON on stdout — a JSON object concatenated onto
+  # the body, which made a valid state object look like a multi-value document.
+  local out err tmp
+  err="$(mktemp)"
+  tmp="$(mktemp)"
+  if aws s3api get-object --endpoint-url "$R2_ENDPOINT" \
+      --bucket "$R2_BUCKET" --key "$1" "$tmp" >/dev/null 2>"$err"; then
+    cat "$tmp"
+    rm -f "$tmp" "$err"
     return 0
   fi
   out="$(cat "$err" 2>/dev/null || true)"
-  rm -f "$err"
+  rm -f "$tmp" "$err"
   case "$out" in
     *NoSuchKey*|*"404"*) return 1 ;;
   esac
@@ -2186,11 +2198,10 @@ if [ "$R2_OK" = "1" ]; then
   if [ -n "$TEAMS" ]; then
     # Review F5 (security): a predictable /tmp path is a symlink/overwrite
     # hazard on a shared runner and can be read back stale. Use mktemp.
-    IDX_ERR="$(mktemp)"
     # #3659: the per-team listing stderr is captured (not /dev/null'd) so a
-    # genuine failure is DIAGNOSABLE — mirroring IDX_ERR. Without it the run
-    # log carried only the driver's own sentence and could not be told apart
-    # from the empty-prefix edge case it was actually hitting.
+    # genuine failure is DIAGNOSABLE — mirroring the top-level listing's stderr
+    # capture. Without it the run log carried only the driver's own sentence and
+    # could not be told apart from the empty-prefix edge case it was hitting.
     DEFAULT_ERR="$(mktemp)"
     FLAT_ERR="$(mktemp)"
     # `while read` rather than `for $TEAMS`: an unquoted expansion word-splits
@@ -2297,9 +2308,8 @@ if [ "$R2_OK" = "1" ]; then
         # dump and mask a stale default. Only a definitive absence
         # (NoSuchKey/404) means the pre-#2370 parity.
         idx=""; idx_rc=0
-        idx="$(aws s3api get-object --endpoint-url "$R2_ENDPOINT" --bucket "$R2_BUCKET" \
-          --key "ops/legacy-flat-index/${org_id}.json" /dev/stdout 2>"$IDX_ERR")" || idx_rc=$?
-        if [ "$idx_rc" != "0" ] && ! grep -qiE 'NoSuchKey|404|Not Found' "$IDX_ERR" 2>/dev/null; then
+        idx="$(r2_get_state "ops/legacy-flat-index/${org_id}.json")" || idx_rc=$?
+        if [ "$idx_rc" != "0" ] && [ "$idx_rc" != "1" ]; then
           log "team ${org_id}: legacy-flat index read FAILED — freshness UNKNOWN"
           R2_LIST_OK=0
           continue
@@ -2402,7 +2412,7 @@ if [ "$R2_OK" = "1" ]; then
         fi
       fi
     done < <(printf '%s\n' "$TEAMS" | tr '\t' '\n')
-    rm -f "$IDX_ERR" "$DEFAULT_ERR" "$FLAT_ERR"
+    rm -f "$DEFAULT_ERR" "$FLAT_ERR"
   fi
 fi
 
@@ -3190,9 +3200,110 @@ if [ "${#SWEEP_TIMEOUT_S}" -gt 4 ] \
   fail "SWEEP_TIMEOUT_S must be between 60 and 1800 seconds (the job ceiling is 45 min and the sweep's ride-alongs and listings need the rest), got '${SWEEP_TIMEOUT_S}'"
   exit 1
 fi
-RUN="$(curl -sS -m "$SWEEP_TIMEOUT_S" -X POST -H "Authorization: Bearer $KEY" \
-  -H "Content-Type: application/json" -d '{}' \
-  "${API}/v1/internal/backups/sweep" 2>/dev/null)" || CURL_RC=$?
+# Strip leading zeros before arithmetic: bash parses a leading-zero integer as
+# OCTAL in `$(( … ))` (0900 is invalid, 0060 becomes 48).
+SWEEP_TIMEOUT_S="${SWEEP_TIMEOUT_S#"${SWEEP_TIMEOUT_S%%[!0]*}"}"
+SWEEP_TIMEOUT_S="${SWEEP_TIMEOUT_S:-0}"
+# #17259: the sweep is a long-running request (~10-15 min) and an app deploy
+# restarts the single machine mid-flight, which cancels the request (plain 500 /
+# empty body). Retry the idempotent POST inside the SAME total budget so a
+# transient restart does not fabricate SWEEP_NO_COVERAGE; a final failure still
+# classifies/fails closed exactly as before. Never retry our own rc=28 timeout or
+# a readable app report (including error).
+SWEEP_BUDGET_S="$SWEEP_TIMEOUT_S"
+SWEEP_DEADLINE=$(( SWEEP_START + SWEEP_BUDGET_S ))
+SWEEP_MAX_ATTEMPTS="${SWEEP_MAX_ATTEMPTS:-4}"
+case "$SWEEP_MAX_ATTEMPTS" in ''|*[!0-9]*) SWEEP_MAX_ATTEMPTS=4 ;; esac
+SWEEP_MAX_ATTEMPTS="${SWEEP_MAX_ATTEMPTS#"${SWEEP_MAX_ATTEMPTS%%[!0]*}"}"
+SWEEP_MAX_ATTEMPTS="${SWEEP_MAX_ATTEMPTS:-0}"
+if [ "${#SWEEP_MAX_ATTEMPTS}" -gt 2 ] \
+   || [ "$SWEEP_MAX_ATTEMPTS" -lt 1 ] || [ "$SWEEP_MAX_ATTEMPTS" -gt 10 ]; then
+  SWEEP_MAX_ATTEMPTS=4
+fi
+SWEEP_RETRY_DELAY_S="${SWEEP_RETRY_DELAY_S:-15}"
+case "$SWEEP_RETRY_DELAY_S" in ''|*[!0-9]*) SWEEP_RETRY_DELAY_S=15 ;; esac
+SWEEP_RETRY_DELAY_S="${SWEEP_RETRY_DELAY_S#"${SWEEP_RETRY_DELAY_S%%[!0]*}"}"
+SWEEP_RETRY_DELAY_S="${SWEEP_RETRY_DELAY_S:-0}"
+if [ "${#SWEEP_RETRY_DELAY_S}" -gt 4 ] \
+   || [ "$SWEEP_RETRY_DELAY_S" -gt 3600 ]; then
+  SWEEP_RETRY_DELAY_S=15
+fi
+SWEEP_RETRY_MIN_DEFAULT=$(( SWEEP_BUDGET_S / 5 ))
+SWEEP_RETRY_MIN_REMAINING_S="${SWEEP_RETRY_MIN_REMAINING_S:-$SWEEP_RETRY_MIN_DEFAULT}"
+case "$SWEEP_RETRY_MIN_REMAINING_S" in ''|*[!0-9]*) SWEEP_RETRY_MIN_REMAINING_S="$SWEEP_RETRY_MIN_DEFAULT" ;; esac
+SWEEP_RETRY_MIN_REMAINING_S="${SWEEP_RETRY_MIN_REMAINING_S#"${SWEEP_RETRY_MIN_REMAINING_S%%[!0]*}"}"
+SWEEP_RETRY_MIN_REMAINING_S="${SWEEP_RETRY_MIN_REMAINING_S:-$SWEEP_RETRY_MIN_DEFAULT}"
+if [ "${#SWEEP_RETRY_MIN_REMAINING_S}" -gt 4 ] \
+   || [ "$SWEEP_RETRY_MIN_REMAINING_S" -gt "$SWEEP_BUDGET_S" ]; then
+  SWEEP_RETRY_MIN_REMAINING_S="$SWEEP_RETRY_MIN_DEFAULT"
+fi
+sweep_no_report_rank() { # <curl_rc> <body> <reported yes|no> -> severity rank
+  local rc="$1" body="$2" reported="$3"
+  if [ "$rc" -eq 28 ]; then printf '0'
+  elif [ "$rc" -ne 0 ]; then printf '3'
+  elif [ "$reported" = "yes" ]; then printf '%s' '-1'
+  elif [ -z "${body//[[:space:]]/}" ]; then printf '1'
+  else printf '2'
+  fi
+}
+SWEEP_PRIOR_BAD_SET=0
+SWEEP_PRIOR_BAD_RANK=-1
+SWEEP_PRIOR_BAD_RUN=""
+SWEEP_PRIOR_BAD_RC=0
+SWEEP_ATTEMPTS=0
+while :; do
+  SWEEP_ATTEMPTS=$(( SWEEP_ATTEMPTS + 1 ))
+  SWEEP_REMAINING=$(( SWEEP_DEADLINE - $(date +%s) ))
+  if [ "$SWEEP_REMAINING" -le 0 ]; then break; fi
+  SWEEP_TIMEOUT_S="$SWEEP_REMAINING"
+  RUN=""
+  CURL_RC=0
+  ATTEMPT_START="$(date +%s)"
+  RUN="$(curl -sS -m "$SWEEP_TIMEOUT_S" -X POST -H "Authorization: Bearer $KEY" \
+    -H "Content-Type: application/json" -d '{}' \
+    "${API}/v1/internal/backups/sweep" 2>/dev/null)" || CURL_RC=$?
+  ATTEMPT_ELAPSED=$(( $(date +%s) - ATTEMPT_START ))
+  ATTEMPT_REPORTED="$(printf '%s' "$RUN" | jq -r 'if (type=="object") and (.status|type=="string") and (.status|test("\\S")) then "yes" else "no" end' 2>/dev/null || echo no)"
+  case "$ATTEMPT_REPORTED" in yes) ;; *) ATTEMPT_REPORTED=no ;; esac
+  RETRYABLE=0
+  if [ "$CURL_RC" -eq 28 ]; then
+    RETRYABLE=0
+  elif [ "$CURL_RC" -ne 0 ]; then
+    RETRYABLE=1
+  elif [ -z "${RUN//[[:space:]]/}" ]; then
+    RETRYABLE=1
+  elif [ "$ATTEMPT_REPORTED" != "yes" ]; then
+    RETRYABLE=1
+  fi
+  ATTEMPT_RANK="$(sweep_no_report_rank "$CURL_RC" "$RUN" "$ATTEMPT_REPORTED")"
+  if [ "$ATTEMPT_RANK" -ge 0 ] \
+     && { [ "$SWEEP_PRIOR_BAD_SET" = "0" ] || [ "$ATTEMPT_RANK" -gt "$SWEEP_PRIOR_BAD_RANK" ]; }; then
+    SWEEP_PRIOR_BAD_SET=1
+    SWEEP_PRIOR_BAD_RANK="$ATTEMPT_RANK"
+    SWEEP_PRIOR_BAD_RUN="$RUN"
+    SWEEP_PRIOR_BAD_RC="$CURL_RC"
+  fi
+  if [ "$RETRYABLE" = "1" ] && [ "$SWEEP_ATTEMPTS" -lt "$SWEEP_MAX_ATTEMPTS" ]; then
+    REMAINING_AFTER=$(( SWEEP_DEADLINE - $(date +%s) ))
+    if [ "$REMAINING_AFTER" -gt 1 ] && [ "$REMAINING_AFTER" -ge "$SWEEP_RETRY_MIN_REMAINING_S" ]; then
+      RETRY_DELAY="$SWEEP_RETRY_DELAY_S"
+      if [ "$RETRY_DELAY" -ge "$REMAINING_AFTER" ]; then
+        RETRY_DELAY=$(( REMAINING_AFTER - 1 ))
+      fi
+      log "sweep attempt ${SWEEP_ATTEMPTS}/${SWEEP_MAX_ATTEMPTS} returned no readable report (curl rc=${CURL_RC}, took ${ATTEMPT_ELAPSED}s) — retrying in ${RETRY_DELAY}s with ${REMAINING_AFTER}s of the sweep budget left"
+      if [ "$RETRY_DELAY" -gt 0 ]; then sleep "$RETRY_DELAY"; fi
+      continue
+    fi
+  fi
+  break
+done
+FINAL_RANK="$(sweep_no_report_rank "$CURL_RC" "$RUN" "$ATTEMPT_REPORTED")"
+if [ "$FINAL_RANK" -ge 0 ] && [ "$SWEEP_PRIOR_BAD_SET" = "1" ] \
+   && [ "$SWEEP_PRIOR_BAD_RANK" -gt "$FINAL_RANK" ]; then
+  log "sweep retries exhausted without a readable report — preserving the earlier no-readable-report failure (curl rc=${SWEEP_PRIOR_BAD_RC}) for classification"
+  RUN="$SWEEP_PRIOR_BAD_RUN"
+  CURL_RC="$SWEEP_PRIOR_BAD_RC"
+fi
 SWEEP_ELAPSED=$(( $(date +%s) - SWEEP_START ))
 # #10234 review P1: name the SHAPE, and do not fold two different faults into
 # one. rc=28 is the caller's OWN ceiling (a budget artifact). ANY other non-zero

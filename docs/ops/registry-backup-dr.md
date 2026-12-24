@@ -669,6 +669,15 @@ jurisdiction-restricted buckets require the `cf-r2-jurisdiction` header.)
 > auto-resolves it on the first run where both legs actually succeed (with the `aws` CLI
 > missing the close is deferred to a CLI-present run, #12135).
 >
+> **Transient sweep failures are retried inside the same budget (#17259).** An app deploy
+> restarts the single Fly machine while the 10–15 min POST is in flight, cancelling it into
+> a plain 500 / empty body (`empty_response`) or a transport break. The driver retries the
+> idempotent POST (up to 4 attempts, 15 s apart) only while the SAME `SWEEP_TIMEOUT_S` total
+> budget remains (at least 20% of it left for a retry); it never retries `rc=28` (the
+> client's own ceiling) or a readable app report. A recovered retry lets the ride-alongs run
+> and files nothing; a persistent failure still classifies and files `SWEEP_NO_COVERAGE`
+> exactly as below, so the fail-closed contract is unchanged.
+>
 > ⚠️ **The sweep ceiling was 600 s and that was the bug (#10234).** The
 > server-side sweep measures ≈19–34 min, so a 600 s client killed a healthy
 > sweep on every hourly run and then reported the abandonment as a coverage
@@ -729,7 +738,7 @@ jurisdiction-restricted buckets require the `cf-r2-jurisdiction` header.)
 - `ops/teams/{team}/graphs/{graph_id}/state.json` — per-graph transition-guard counts (#2313); same fields as above.
 - `ops/state.json` — team count (enumeration-delta guard), `census_peak` + `census_peak_source` (the **monotone** enumeration high-water mark the #8040 collapse guard compares against, and the population DEFINITION that produced it (`<dialect>:<enumerator-predicate>`, e.g. `registry:enumerate_orgs[…]`) — it rises on every larger run, and is re-seeded only by an operator ACCEPTANCE (`TORTOISE_SUPPRESS_ENUM_DELTA=1` for one run) or a population-definition change; ⚠️ an **unparsable** object is the third case and it is a LOSS, not a re-baseline (`census_baseline_unparsable`; a field that parses as JSON but NOT as a number — `{"census_peak": "112abc"}` — is a fourth, and reports its own `census_baseline_unusable` with a warning, because the coercion would otherwise re-seed the mark silently — and blindness is decided by the BASIS, so that flag fires only when `last_team_count` cannot rebuild the floor either; a bad peak beside a usable count still compares against the previous run's count and is warned about, not blind): the read collapses to `{}`, the run logs a warning and reports `census_baseline_unparsable`, and the watermark is re-seeded from that run's population — restore the object if the peak matters. ⛔ Restoring it is what keeps an ALREADY-OPEN `ENUM_DELTA` open: the re-seed makes that run's collapsed count the new reference, `census_baseline_unparsable` suppresses resolution for that run ONLY, and the `DR_RECOVERY_STREAK` window then clears the incident two runs later at the collapsed size — so a corrupt roll-up during a real collapse ends in a silent close, not a red; ⚠️ a storage **fault** on that read — any failure other than a missing object, e.g. an R2 503 — is deliberately NOT one of these cases: it raises, the run answers `503 Sweep failed`, and **nothing is written**, so the peak is preserved rather than lowered. It must never be folded into "absent", because a run that read `{}` writes today's population as the new peak and disarms the guard silently) + sweep timestamps.
 - `ops/drills/last.json` — #2317 drill record (pass/fail + measured restore time vs RTO; overwritten per drill; `/status` → `last_drill`).
-- `ops/ride-along-state.json` — #11154 durable driver state for the purge/reconcile ride-alongs: `consecutive_skips` plus the streak's first/last skip and the last confirmed per-leg/both-leg success timestamps. The driver rewrites it read→write (no conditional flag); an unreadable, corrupt, or unwritable object reds the run and is never treated as 0.
+- `ops/ride-along-state.json` — #11154 durable driver state for the purge/reconcile ride-alongs: `consecutive_skips` plus the streak's first/last skip and the last confirmed per-leg/both-leg success timestamps. The driver rewrites it read→write (no conditional flag); reads download the object to a temp file so the CLI's response-metadata stdout is never concatenated onto the JSON body (#17259); an unreadable, corrupt, or unwritable object reds the run and is never treated as 0.
 - Alerts are keyed per (kind, subject): team incidents use the team id; CUSTOM-graph incidents use `"{team}:{graph}"` (#2313) — the same subject re-baseline resolves and the watcher opens.
 - `ops/watcher-heartbeat.json`, `ops/driver-heartbeat.json` — mutual supervision.
 - `ops/alerts/`, `ops/pending-push/`, `ops/simulate/`, `ops/suppression.json`.
