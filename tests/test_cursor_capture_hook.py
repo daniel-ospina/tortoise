@@ -1549,6 +1549,23 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # A leading runtime <system-reminder> block is stripped from the turn.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 12},
+                    "content": {
+                        "type": "text",
+                        "text": (
+                            "<system-reminder>\nScheduled task\n"
+                            "</system-reminder>\n\nrun the job"
+                        ),
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1569,6 +1586,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
         )},
         {"role": "user", "content": "EXPANDED_BODY"},
         {"role": "user", "content": "Double wrapped"},
+        {"role": "user", "content": "run the job"},
     ]
 
 
@@ -2044,6 +2062,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "<skill_information>\nExample: <user_query>\nfoo\n</user_query>\n"
             "</skill_information>"
         )}]},
+        # A literal </user_query> inside the wrapped query does not truncate it.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\nwhy does </user_query> break?\n</user_query>"
+        )}]},
         # Every remaining runtime metadata tag is stripped from tag-only text.
         {"type": "user", "content": [{"type": "text", "text": (
             "<project_layout>\nlayout\n</project_layout>\n"
@@ -2106,6 +2128,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": "describe this"},
         {"role": "user", "content": "fix the bug"},
         {"role": "user", "content": "fix the parser"},
+        {"role": "user", "content": "why does </user_query> break?"},
         {"role": "user", "content": "resume please"},
         {"role": "user", "content": "print free memory"},
         {"role": "user", "content": "Primary prompt"},

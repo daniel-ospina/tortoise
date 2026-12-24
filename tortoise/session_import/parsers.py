@@ -328,33 +328,49 @@ def _strip_grok_envelope_prefixes(text: str) -> str:
             text = text[match.end() :]
 
 
+_GROK_QUERY_TRAILERS = (
+    "<skill_information>",
+    "<attached_files>",
+    "<focused_files>",
+    "<open_files>",
+    "<system-reminder>",
+    "If the user is asking for a response,",
+)
+
+
 def _grok_user_query_body(text: str) -> str | None:
-    """Return the body of a leading ``<user_query>`` block, honoring nesting."""
+    """Return the body of a leading ``<user_query>`` block."""
     open_tag = "<user_query>"
     close_tag = "</user_query>"
     start = text.find(open_tag)
     if start == -1:
         return None
     body_start = start + len(open_tag)
-    i = body_start
-    depth = 1
-    while i < len(text):
-        next_open = text.find(open_tag, i)
-        next_close = text.find(close_tag, i)
-        if next_close == -1:
-            break
-        if next_open != -1 and next_open < next_close:
-            depth += 1
-            i = next_open + len(open_tag)
-        else:
-            depth -= 1
-            if depth == 0:
-                return text[body_start:next_close].strip()
-            i = next_close + len(close_tag)
-    end = text.find(close_tag, body_start)
-    if end == -1:
+    first_close = text.find(close_tag, body_start)
+    if first_close == -1:
         return None
-    return text[body_start:end].strip()
+    fallback = first_close
+    search = first_close
+    while search != -1:
+        suffix = text[search + len(close_tag) :].lstrip()
+        if not suffix or any(suffix.startswith(t) for t in _GROK_QUERY_TRAILERS):
+            return text[body_start:search].strip()
+        search = text.find(close_tag, search + len(close_tag))
+        if search != -1:
+            fallback = search
+    # No close followed only by a known trailing block: use the last close
+    # (nesting) so a literal inner pair does not truncate the query.
+    return text[body_start:fallback].strip()
+
+
+def _strip_leading_system_reminders(text: str) -> str:
+    """Drop leading runtime ``<system-reminder>`` blocks from a prompt."""
+    text = text.lstrip()
+    while True:
+        match = re.match(r"<system-reminder>[\s\S]*?</system-reminder>", text)
+        if match is None:
+            return text
+        text = text[match.end() :].lstrip()
 
 
 def _extract_grok_user_query(text: str) -> str:
@@ -547,9 +563,12 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     isinstance(u_meta, dict)
                     and u_meta.get("hideFromScrollback") is True
                 )
+                user_text = display_text
+                if user_text is None and is_text:
+                    user_text = _strip_leading_system_reminders(content["text"])
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
-                ) or host_turn or hidden
+                ) or host_turn or hidden or not user_text
                 if not is_text or skipped:
                     # Skipped prompts still consume a prompt_index: advance it so
                     # a reply after them is attributed to their index, not the
@@ -580,7 +599,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                         legacy_index += 1
                     else:
                         open_prompt_index = p_idx
-                open_chunks.append(display_text or content["text"])
+                open_chunks.append(user_text)
                 continue
             if tag == "agent_message_chunk":
                 if open_role == "user":
