@@ -46,8 +46,9 @@ thing that blocks the merge and that nobody else can supply.**
 - **Drive your own PR to terminal.** Wait for its own checks to finish (bounded), read the *failing
   names*, fix them, push, re-wait — then take it to the repo's merge path (its rail, or the harness's
   per-PR chain). Spare capacity flows to MERGING, not just to producing.
-- **Cap the loop.** The harness cap is 3 rounds, enforced in code (`lane-merge.sh`). **A lane stuck in
-  round 5 is a failure, not thoroughness** — a fix round that has not converged is a diagnosis to report.
+- **Research between loops; escalate at 10.** After each review/fix loop with significant unresolved
+  issues, do brief SOTA research as part of solving them rather than patching symptoms. Cap at
+  **10 rounds** — if a lane has not converged by round 10, escalate for review with a diagnosis.
 - **Never attest your own review.** A review record is minted only from a fresh-context reviewer's
   verified evidence. Recording a review that did not happen is a gate bypass, whichever way it is framed.
 - **Never edit the PR body after a review is recorded** — the attestation lives in that body and an
