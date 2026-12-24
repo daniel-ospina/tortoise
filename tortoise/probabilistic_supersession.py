@@ -373,17 +373,19 @@ def fetch_node_grounding(
         locked_in = bool(is_locked)
         node_labels = set(raw_lbls or ())
 
+    # Anchor on the resolved node's primary key: OR-matching `url` here would
+    # merge signals from every node sharing it into one grounding.
     sources = fetch_node_sources(
-        proj, node_id, visibility=visibility, vis_set=vis_set
+        proj, canonical_id, visibility=visibility, vis_set=vis_set
     )
 
     # Also collect sources from inbound claims about this Object/Subject
     claim_src_rows = proj.g.ro_query(
         "MATCH (p:Point)-[:aboutObject|aboutSubject|aboutPoint|aboutEvent]->(n) "
-        "WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+        "WHERE coalesce(n.id, n.eventId, n.url) = $nid "
         "MATCH (p)-[:references|extractedFrom]->(s:Source) "
         "RETURN DISTINCT p.id AS pid, coalesce(s.id, s.url) AS sid, properties(s) AS sp",
-        params={"nid": node_id},
+        params={"nid": canonical_id},
     ).result_set
     seen_sids = {str(s.get("id") or "") for s in sources}
     for pid, sid, sp in claim_src_rows:
@@ -400,13 +402,13 @@ def fetch_node_grounding(
 
     # Cross-spine neighbor diversity: Decision Events, Goal objects/points, distinct kinds
     nbr_rows = proj.g.ro_query(
-        "MATCH (n)-[r]-(m) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
+        "MATCH (n)-[r]-(m) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
         "AND m <> n "
         "AND coalesce(m.id, m.eventId, m.url) IS NOT NULL "
         "AND NOT m:Source AND NOT m:Concept AND NOT m:ConceptScheme AND NOT m:Tag "
         "RETURN DISTINCT coalesce(m.id, m.eventId, m.url), labels(m), "
         "       m.objectKind, m.subjectKind, m.pointKind, m.eventKind",
-        params={"nid": node_id},
+        params={"nid": canonical_id},
     ).result_set
     decision_links = 0
     seen_goal_ids: set[str] = set()
@@ -1249,6 +1251,17 @@ def restore_superseded_node(
     if info is None:
         raise ValueError(f"Entity not found: {old_id!r}")
     _labels, props = info
+    current_cand_raw = str(props.get("supersessionCandidateId") or "").strip()
+    current_cand = (
+        _canonical_node_id(proj, current_cand_raw) if current_cand_raw else None
+    )
+    if current_cand:
+        if cand_id and cand_id != current_cand:
+            raise ValueError(
+                f"Transition successor {cand_id!r} does not match the current "
+                f"candidate {current_cand!r} for {old_id!r}"
+            )
+        cand_id = current_cand
     status_norm = str(props.get("status") or "").strip().lower()
     band_norm = str(props.get("supersessionBand") or "").strip().lower()
     # A terminal word other than 'superseded' means the record was retired by

@@ -696,6 +696,21 @@ def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
     sdk.supersede_knowledge(shared_a, shared_b)
     assert _node_row(sdk, shared_a)["props"]["status"] == "superseded"
 
+    # A stale transition id must not redirect the restore to another successor.
+    with pytest.raises(ValueError, match="does not match the current candidate"):
+        restore_superseded_node(sdk, make_transition_id(retired_id, shared_b))
+
+    # A shared url does not amalgamate two distinct nodes' grounding.
+    _attach_source_to_node(
+        sdk, shared_a, "https://docs.example.test/shared-a-src", tier="T1"
+    )
+    _attach_source_to_node(
+        sdk, shared_b, "https://docs.example.test/shared-b-src", tier="T1"
+    )
+    g_a, _ = fetch_node_grounding(proj, shared_a)
+    g_b, _ = fetch_node_grounding(proj, shared_b)
+    assert g_a["distinct_sources"] == g_b["distinct_sources"] == 1
+
 
 def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
     source = sdk.create_entity("point", "Ordinary source")["node"]["id"]
