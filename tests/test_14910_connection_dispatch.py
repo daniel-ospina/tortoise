@@ -5460,3 +5460,40 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         )
         assert unindexed == "includes"
         assert indexed == unindexed
+
+    @pytest.mark.parametrize("text", [
+        "In Basic, SSO is fully included.",
+        "Basic includes SSO fully.",
+        "Basic actually includes SSO.",
+    ])
+    def test_intensifier_fully_still_binds_affirmative_containment(
+        self, text: str,
+    ) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO, and SSO includes Basic.",
+        "Basic includes SSO, and Basic has SSO as a competitor.",
+    ])
+    def test_multiclause_inverted_cue_and_non_containment_has_block_fast_path(
+        self, text: str,
+    ) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])

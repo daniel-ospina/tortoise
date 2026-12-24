@@ -1777,8 +1777,7 @@ _COOCCUR_HEDGE_WORDS: frozenset[str] = frozenset({
     "usually", "often", "typically", "generally", "commonly", "largely",
     "mostly", "sometimes", "occasionally", "frequently", "normally",
     "ordinarily", "maybe", "perhaps", "probably", "possibly", "likely",
-    "might", "may", "could", "would", "really", "necessarily",
-    "exactly", "entirely", "quite", "fully", "actually", "simply",
+    "might", "may", "could", "would",
 })
 
 _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
@@ -1803,9 +1802,7 @@ _CROSS_KIND_DELIVERY_VERBS: frozenset[str] = frozenset({
 _REUSE_COMPOSITION_VERBS: frozenset[str] = (
     _CROSS_KIND_DELIVERY_VERBS
     | frozenset({"use", "uses", "used", "share", "shares", "shared",
-                 "reuse", "reused", "consumed", "include", "includes",
-                 "included", "contain", "contains", "contained",
-                 "comprise", "comprises", "haspart"})
+                 "reuse", "reused", "consumed"})
 )
 
 def _has_complementizer_before(tokens: Sequence[str], pos: int) -> bool:
@@ -2234,9 +2231,8 @@ def _item_blocks_cooccurrence_containment(
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
     container_norm = _normalize_width_and_fold(container_name)
     part_name_norm = _normalize_width_and_fold(part_name)
-    possessive_scoped = bool(container_norm) and (
-        f"{container_norm}'s" in part_name_norm
-        or f"{container_norm}\u2019s" in part_name_norm
+    possessive_scoped = bool(container_norm) and part_name_norm.startswith(
+        (f"{container_norm}'s ", f"{container_norm}\u2019s ")
     )
     prev_sent_endpoint = False
     sentences = [
@@ -2293,8 +2289,9 @@ def _item_blocks_cooccurrence_containment(
                 {"items": [0]}, part_name, container_name)
             is not None
         ) if (check_containment_cues and sent_has_part) else False
+        clauses = _split_clauses(chunk, part_tokens | container_tokens)
         seen_endpoint_clause = False
-        for clause in _split_clauses(chunk, part_tokens | container_tokens):
+        for clause in clauses:
             ctoks = _raw_token_seq(clause)
             if not ctoks:
                 continue
@@ -2303,6 +2300,7 @@ def _item_blocks_cooccurrence_containment(
             has_container = container_tokens <= ctset
             had_endpoint_clause = seen_endpoint_clause
             seen_endpoint_clause = seen_endpoint_clause or has_part or has_container
+            clause_confirmed: bool | None = None
             if not (has_part or has_container):
                 if (any(t in CONTAINMENT_ANAPHORA for t in ctoks)
                         and (_has_contest_word(ctoks)
@@ -2360,24 +2358,27 @@ def _item_blocks_cooccurrence_containment(
                 return True
             # Allow-list gate (#14910): a clause naming BOTH endpoints must
             # carry affirmative containment evidence — a confirmed directional
-            # cue, a closed delivery/composition verb, a possessive cue, or a
+            # cue, a closed delivery/reuse verb, or a prefix-anchored
             # possessive-scoped name. Any other both-endpoint claim (an
-            # unrecognised denial verb like "prohibits"/"forbids"/"rejects")
-            # blocks the fast path instead of relying on a denial blocklist.
+            # unrecognised denial verb like "prohibits"/"forbids"/"rejects",
+            # an inverted cue, or a non-containment "has") blocks the fast
+            # path instead of relying on a denial blocklist.
             if check_containment_cues and has_part and has_container:
-                clause_states = (
-                    _states_containment(
-                        {"points": [{"content": clause + delim}]},
-                        {"items": [0]}, part_name, container_name)
-                    is not None
-                )
-                affirmative = clause_states or possessive_scoped or any(
-                    (t in strong_cues
-                     and (t != "part"
-                          or (i + 1 < len(ctoks) and ctoks[i + 1] == "of")))
-                    or t in _REUSE_COMPOSITION_VERBS
-                    or t in CONTAINMENT_POSSESSIVE_CUES
-                    for i, t in enumerate(ctoks)
+                if clause_confirmed is not None:
+                    clause_states = clause_confirmed
+                elif len(clauses) == 1:
+                    clause_states = sent_confirmed
+                else:
+                    clause_states = (
+                        _states_containment(
+                            {"points": [{"content": clause + delim}]},
+                            {"items": [0]}, part_name, container_name)
+                        is not None
+                    )
+                affirmative = (
+                    clause_states
+                    or possessive_scoped
+                    or any(t in _REUSE_COMPOSITION_VERBS for t in ctoks)
                 )
                 if not affirmative:
                     return True
