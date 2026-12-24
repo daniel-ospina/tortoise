@@ -630,8 +630,10 @@ _PEER_DEFAULT_CONTAINMENT_PAIRS: frozenset[tuple[str, str]] = frozenset({
 
 
 def _is_peer_default_pair(container_kind: object, part_kind: object) -> bool:
-    return (_kind_key(container_kind), _kind_key(part_kind)) in (
-        _PEER_DEFAULT_CONTAINMENT_PAIRS)
+    return any(
+        _kind_matches(container_kind, container)
+        and _kind_matches(part_kind, part)
+        for container, part in _PEER_DEFAULT_CONTAINMENT_PAIRS)
 
 
 def admissible_predicates(
@@ -1373,7 +1375,8 @@ def part_of_candidates(
     mention BOTH ends) — the document-context evidence the band reads. A
     candidate with no shared item is still OFFERED (cross-sentence and
     cross-paragraph cases name the parent in an earlier section), it simply
-    ranks below one that shares an item.
+    ranks below one that shares an item — except a peer-default same-kind
+    pair (a product bundle), which requires a shared item.
     """
     out: list[dict] = []
     part_items = set(part.get("items") or ())

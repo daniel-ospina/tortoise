@@ -5566,6 +5566,14 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert "part_of:Basic" not in seen_ids, seen_ids
         assert "part_of:Pro" not in seen_ids, seen_ids
         assert _edges(out) == {("Basic", "SSO"), ("Pro", "Analytics")}, out["decisions"]
+        # Without the zero-shared-item filter each product is offered as a
+        # product→product candidate and the row is held; with it no bundle
+        # candidate is produced at all.
+        assert not [
+            d for d in out["decisions"]
+            if any(c.get("part_kind") == "product-strategy:product"
+                   for c in (d.get("candidates") or []))
+        ], out["decisions"]
 
     def test_co_mentioned_peer_products_without_cue_do_not_escalate(self) -> None:
         text = "Both Basic and Pro include SSO."
