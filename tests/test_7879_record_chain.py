@@ -1131,14 +1131,20 @@ def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, om
             "id": "claim", "content": "Pricing matters", "pointKind": "statement"}},
         {"type": "PointAdded", "id": "other", "point": {
             "id": "other", "content": "A second claim", "pointKind": "statement"}},
+        {"type": "PointAdded", "id": "legacy", "point": {
+            "id": "legacy", "content": "Old operator", "pointKind": "statement",
+            "op_type": "IMPL"}},
         {"type": "OperatorAdded", "id": "op", "point": {
             "id": "op", "content": "Inference", "pointKind": "statement",
             "is_operator": True, "op_type": "IMPL"}},
     ]
     labels = {"work": "Object", "old": "Object", "run": "Event",
-              "claim": "Point", "other": "Point", "op": "Point"}
+              "claim": "Point", "other": "Point", "op": "Point", "legacy": "Point"}
     expected = {("work", "claim"), ("run", "claim"), ("old", "claim")}
-    malformed = [("work", "op"), ("other", "claim"), ("work", "old")] if invalid else []
+    malformed = [("work", "op"), ("work", "legacy"), ("other", "claim"), ("work", "old")] if invalid else []
+    if invalid:
+        events.append({"type": "DirectEdgeRepoint", "edge_type": "tests",
+                       "src": "work", "tgt": "other", "attrs": {}})
     for src, tgt in malformed + sorted(expected):
         events.append({
             "type": "DirectEdgeCreated", "edge_type": "tests", "id": f"{src}->{tgt}:tests",
@@ -1146,6 +1152,7 @@ def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, om
         })
         for field in omitted:
             del events[-1][field]
+    events.append(dict(events[-1], idx=1))
     for event in events:
         event["ts"] = "2026-04-10T12:00:00Z"
     sdk, _ = unarmed

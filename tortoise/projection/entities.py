@@ -4027,8 +4027,11 @@ class _EntityHandlers:
             # #8488 scope 1: the enriched text (None for a non-enriched Point —
             # the absolute clause above then leaves/clears the property).
             "et": p.get("embeddingText"),
-            "isop": bool(op) and not _mitigation_record,
-            "opt": None if _mitigation_record else (op.get("op_type") if op else None),
+            # Preserve flat operator identity when no nested descriptor
+            # exists. Otherwise a rebuild makes an IMPL Point eligible as
+            # a statement target (#17200). A mitigation remains a non-operator.
+            "isop": not _mitigation_record and (bool(op) or p.get("is_operator") is True),
+            "opt": None if _mitigation_record else (op or p).get("op_type"),
             "pk": p.get("pointKind"),
             "st": p.get("status"),
             "ab": p.get("authoredBy"),

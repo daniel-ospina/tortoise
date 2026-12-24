@@ -19529,6 +19529,9 @@ class FalkorProjection(
                 # ``DirectEdgeCreated`` that FOLLOWS its own transfer is the
                 # later writer, so this leg and the created-fold are replayed
                 # as ONE seq-ordered stream (``direct_edge_replay``).
+                if ev.get("edge_type") == "tests":
+                    logger.warning("rebuild: ignored tests repoint at %s. Targets stay on their version", seq)
+                    continue
                 direct_repoint_events.append((seq, ev))
             elif t == "DocumentCreated":
                 self._upsert_document(ev)
@@ -22049,7 +22052,7 @@ class FalkorProjection(
                 for _label in (*EPISTEMIC_LABELS, "Source"):
                     if etype == "tests":
                         field = TEST_ENDPOINT_FIELDS.get(_label)
-                        _kind_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator"
+                        _kind_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
                     rows = self.g.query(
                         f"MATCH (p:{_label}) WHERE p.id IN $ids "
                         f"RETURN p.id, {_kind_expr}",
@@ -22059,7 +22062,7 @@ class FalkorProjection(
                         if r[0] not in labels:
                             labels[r[0]] = _label
                             if etype == "tests":
-                                operators[r[0]] = bool(r[2])
+                                operators[r[0]] = bool(r[2]) or r[3] is not None
                             raw_k = r[1] if len(r) > 1 else None
                             kinds[r[0]] = (
                                 raw_k.strip()
@@ -22078,7 +22081,9 @@ class FalkorProjection(
                 # and in edge_type for structural-edge lane records.
                 # A kind mismatch alone never vetoes replay. Only the physical
                 # carrier determines shape, even if a legacy label says "tests".
+                from tortoise.relation_guards import _fold as fold_predicate
                 _kp_pred = etype if etype == "tests" else ev.get("label") or etype
+                legacy_test_label = etype != "tests" and fold_predicate(_kp_pred) == "tests"
                 enforce_kind_pair(
                     predicate=_kp_pred,
                     from_kind=kinds.get(src),
@@ -22092,7 +22097,8 @@ class FalkorProjection(
                     replay=True,
                     stats=self._kind_pair_replay_stats,
                     mismatch_sink=self._kind_pair_replay_mismatches,
-                    surface="DirectEdgeCreated.replay",
+                    surface=("DirectEdgeCreated.replay.label" if legacy_test_label
+                             else "DirectEdgeCreated.replay"),
                 )
                 if etype == "tests":
                     from tortoise.kind_pair_binding import valid_test_target_shape
@@ -23574,6 +23580,9 @@ class FalkorProjection(
         # is intact and pass only the prepared values to the writer.
         skos_rels = []
         for row in getattr(view, "skos_relations", ()) or ():
+            if row.get("rel_type") == "tests":
+                logger.warning("record restore: omitted tests edge with a Concept endpoint")
+                continue
             attributes, _ = relation_properties_from_row(row)
             validate_rel_type(row["rel_type"])
             skos_rels.append({**row, "idx": int(row.get("idx") or 0), "props": attributes})

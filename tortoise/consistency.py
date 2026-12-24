@@ -1763,12 +1763,12 @@ def _fold_journal(events: list[dict], retracted_out: dict | None = None,
                     # The writer's NON-coalesce SET clauses: an omitted key is
                     # RESET, not preserved (`n.content=$content` with
                     # `p.get("content", "")`; `n.is_operator=$isop` /
-                    # `n.op_type=$opt` from the NESTED operator key).
+                    # `n.op_type=$opt` from the nested or flat snapshot).
                     merged["content"] = p.get("content", "")
                     if "operator" not in p:
                         merged.pop("operator", None)
-                        merged["is_operator"] = False
-                        merged["op_type"] = None
+                        merged["is_operator"] = p.get("is_operator") is True
+                        merged["op_type"] = p.get("op_type")
                     by_id[p["id"]] = merged
                 else:
                     by_id[p["id"]] = p

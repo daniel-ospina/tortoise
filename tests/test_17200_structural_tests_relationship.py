@@ -54,8 +54,10 @@ def _sdk(tmp_path: Path, *, journal: bool = False) -> TortoiseSDK:
 
 
 def _tests_edges(sdk: TortoiseSDK, rel: str = "tests") -> set[tuple[str, str]]:
+    # Project the relationship ID. FalkorDB can collapse parallel edges
+    # when a query asks only for endpoint properties.
     rows = sdk._get_proj().g.query(
-        f"MATCH (a)-[r:{rel}]->(b) RETURN a.id, b.id"
+        f"MATCH (a)-[r:{rel}]->(b) RETURN a.id, b.id, id(r)"
     ).result_set
     pairs = {(r[0], r[1]) for r in rows}
     assert len(rows) == len(pairs), "duplicate structural edges"
@@ -179,6 +181,7 @@ def test_registry_contract_for_test_targets():
 def test_only_structural_writers_carry_test_targets():
     assert "tests" in _VALID_EDGE_PREDICATES
     assert "tests" in RECORD_CARRIED_STRUCTURAL_RELS
+    assert edges_mod.structural_edge_record_carrier("tests") == "record"
     assert "tests" in KNOWN_REL_TYPES
     # Structural, not operator/transfer vocabulary.
     assert "tests" not in STRUCTURAL_REL_LABELS
@@ -363,6 +366,8 @@ def test_wrong_endpoints_operator_missing_kind_and_operator_label_are_refused(tm
             "MATCH (o:Point {id:$id}) SET o.pointKind='statement'",
             params={"id": op_id},
         )
+        with pytest.raises(ValueError, match="structural"):
+            sdk.update_knowledge(op_id, label="tests")
         no_kind = "nokind-17200"
         sdk._get_proj().g.query(
             "CREATE (:Point {id:$id, content:'missing kind', status:'live'})",
@@ -647,6 +652,8 @@ def test_pack_unavailable_on_replay_preserves_history_and_reports_mismatch(
         ("point_source", ("statement", "statement"), False),
         ("object_target", ("WorkItem", "plan"), False),
         ("historical_kind", ("Project", "statement"), True),
+        ("legacy_operator", ("WorkItem", "statement"), False),
+        ("flag_only", ("WorkItem", "statement"), False),
     ],
 )
 def test_replay_distinguishes_malformed_layers_from_changed_kinds(
@@ -656,7 +663,15 @@ def test_replay_distinguishes_malformed_layers_from_changed_kinds(
         work, plan, _, claim, other = _nodes(sdk)
         project = sdk._create_object("Archived project", "core:Project")["id"]
         assert sdk.link_entities("tests", work, claim)["created"]
+        if case == "legacy_operator":
+            legacy = sdk._create_point("statement", "Old operator", status="live",
+                                       op_type="IMPL", dedup=False)["id"]
+            assert sdk._resolve_entity_in_record(legacy)[0]["properties"]["op_type"] == "IMPL"
+        else:
+            legacy = other
         src, tgt = {
+            "legacy_operator": (work, legacy),
+            "flag_only": (work, "flag-only"),
             "point_source": (other, claim),
             "object_target": (work, plan),
             "historical_kind": (project, claim),
@@ -664,6 +679,11 @@ def test_replay_distinguishes_malformed_layers_from_changed_kinds(
         # Plausible labels in a record cannot override actual node layers.
         journal = tmp_path / "journal.jsonl"
         with journal.open("a", encoding="utf-8") as fh:
+            if case == "flag_only":
+                fh.write(json.dumps({
+                    "type": "PointAdded", "id": tgt, "point": {
+                        "id": tgt, "content": "Legacy", "pointKind": "statement", "is_operator": True},
+                }) + "\n")
             fh.write(json.dumps({
                 "type": "DirectEdgeCreated", "id": f"{src}->{tgt}:tests",
                 "src": src, "tgt": tgt, "edge_type": "tests",
@@ -697,23 +717,32 @@ def test_record_view_rejects_malformed_test_targets_even_without_sql(tmp_path):
     from tortoise import cache_projection as cp
 
     labels = {"work": "Object", "old": "Object", "run": "Event",
-              "claim": "Point", "other": "Point", "op": "Point"}
+              "claim": "Point", "other": "Point", "op": "Point", "legacy": "Point"}
     nodes = (
         cp.node_from_row("Object", {"id": "work", "object_kind": "core:WorkItem"}),
         cp.node_from_row("Object", {"id": "old", "object_kind": "core:Project"}),
         cp.node_from_row("Event", {"id": "run", "event_kind": "experiment"}),
         cp.node_from_row("Point", {"id": "claim", "point_kind": "statement"}),
         cp.node_from_row("Point", {"id": "other", "point_kind": "statement"}),
+        cp.node_from_row("Point", {"id": "legacy", "point_kind": "statement",
+                                   "op_type": "IMPL"}),
         cp.node_from_row("Point", {"id": "op", "point_kind": "statement",
                                    "is_operator": True, "op_type": "IMPL"}),
     )
     expected = {("work", "claim"), ("run", "claim"), ("old", "claim")}
-    pairs = [("work", "op"), ("other", "claim"), ("work", "old"), *sorted(expected)]
+    pairs = [("work", "op"), ("work", "legacy"), ("other", "claim"), ("work", "old"), *sorted(expected)]
     rels = tuple(cp.relation_from_row({
         "rel_type": "tests", "src_label": labels[src], "src_key": src,
         "tgt_label": labels[tgt], "tgt_key": tgt,
     }) for src, tgt in pairs)
-    view = cp.RecordView(nodes=nodes, relations=rels)
+    duplicate = cp.relation_from_row({
+        "rel_type": "tests", "src_label": "Object", "src_key": "work",
+        "tgt_label": "Point", "tgt_key": "claim", "idx": 1,
+    })
+    view = cp.RecordView(nodes=nodes, relations=(*rels, duplicate), skos_relations=({
+        "rel_type": "tests", "src_label": "Object", "src_key": "work",
+        "tgt_label": "Concept", "tgt_key": "term",
+    },))
     sdk = _sdk(tmp_path)
     try:
         proj = sdk._get_proj()
@@ -730,16 +759,19 @@ def test_record_view_rejects_malformed_test_targets_even_without_sql(tmp_path):
 
 
 @pytest.mark.parametrize("mechanism", ["IMPL", "NAND"])
-def test_old_user_label_tests_does_not_retype_or_remove_an_inference(tmp_path, mechanism):
+@pytest.mark.parametrize("source_label", ["Point", "Object"])
+def test_old_user_label_tests_does_not_retype_or_remove_an_inference(tmp_path, mechanism, source_label):
     sdk = _sdk(tmp_path, journal=True)
     try:
-        work, _, _, src, tgt = _nodes(sdk)
+        work, plan, _, src, tgt = _nodes(sdk)
+        if source_label == "Object":
+            src = plan
         journal = tmp_path / "journal.jsonl"
         with journal.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps({
                 "type": "DirectEdgeCreated", "id": f"{src}->{tgt}:{mechanism}",
                 "edge_type": mechanism, "label": "tests", "direction": "->",
-                "source_label": "Point", "target_label": "Point",
+                "source_label": source_label, "target_label": "Point",
                 "src": src, "tgt": tgt,
             }) + "\n")
         _append_valid_target_after(journal, work, tgt)
@@ -750,7 +782,7 @@ def test_old_user_label_tests_does_not_retype_or_remove_an_inference(tmp_path, m
             proj.rebuild_all(str(tmp_path), confirm_destructive=True)
             assert _tests_edges(sdk) == {(work, tgt)}
             assert proj.g.ro_query(
-                f"MATCH (a:Point)-[r:{mechanism}]->(b:Point) RETURN a.id,b.id,r.label"
+                f"MATCH (a:{source_label})-[r:{mechanism}]->(b:Point) RETURN a.id,b.id,r.label"
             ).result_set == [[src, tgt, "tests"]]
             assert proj._kind_pair_replay_stats.get("mismatch") == 1
             assert [m["predicate"] for m in proj._kind_pair_replay_mismatches] == ["tests"]
@@ -782,6 +814,8 @@ def test_only_the_actual_layer_kind_identifies_test_endpoints(tmp_path, monkeypa
         project = sdk._create_object("Archive", "core:Project", pointKind="plan")["id"]
         work = sdk._create_object("Work", "core:WorkItem", pointKind="other")["id"]
         claim = sdk._create_point("statement", "A claim", status="live", dedup=False)["id"]
+        legacy = sdk._create_point("statement", "Hybrid", status="live",
+                                   op_type="IMPL", dedup=False)["id"]
         if declined:
             denial = CacheFoldDenial(
                 dimension="graph_storage", used=200, limit=100, allowance=100,
@@ -790,11 +824,132 @@ def test_only_the_actual_layer_kind_identifies_test_endpoints(tmp_path, monkeypa
             monkeypatch.setattr(sdk_mod, "_published_cache_fold_denial", lambda: denial)
         with pytest.raises(KindPairViolationError):
             sdk.link_entities("tests", project, claim)
+        with pytest.raises(KindPairViolationError):
+            sdk.link_entities("tests", work, legacy)
         assert sdk.link_entities("tests", work, claim)["created"]
         proj = sdk._get_proj()
         proj._kind_pair_replay_mismatches.clear()
         proj.rebuild_all(str(tmp_path), confirm_destructive=True)
         assert _tests_edges(sdk) == {(work, claim)}
         assert not [m for m in proj._kind_pair_replay_mismatches if m["predicate"] == "tests"]
+        monkeypatch.undo()
+        assert proj.g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.is_operator, p.op_type",
+            params={"id": legacy}).result_set == [[False, "IMPL"]]
+        with pytest.raises(KindPairViolationError):
+            sdk.link_entities("tests", work, legacy)
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert _tests_edges(sdk) == {(work, claim)}
+    finally:
+        sdk.close()
+
+
+def test_repoint_cannot_move_or_create_test_targets(tmp_path):
+    sdk = _sdk(tmp_path, journal=True)
+    try:
+        work, plan, _, claim, other = _nodes(sdk)
+        journal = tmp_path / "journal.jsonl"
+        with journal.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"type": "DirectEdgeRepoint", "edge_type": "tests",
+                                 "src": work, "tgt": other, "attrs": {}}) + "\n")
+        _append_valid_target_after(journal, plan, claim)
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert _tests_edges(sdk) == {(plan, claim)}
+    finally:
+        sdk.close()
+
+
+def test_batch_cannot_silently_drop_a_second_target(tmp_path):
+    from tortoise.exceptions import BundleValidationError
+
+    sdk = _sdk(tmp_path, journal=True)
+    try:
+        work, _, _, claim, other = _nodes(sdk)
+        with pytest.raises(BundleValidationError, match="one target"):
+            sdk.write_knowledge_batch({"connections": [
+                {"from": work, "to": [claim, other], "relation": "tests"}]})
+        assert not _tests_edges(sdk)
+        sdk.write_knowledge_batch({"connections": [
+            {"from": work, "to": target, "relation": "tests"} for target in (claim, other)]})
+        assert _tests_edges(sdk) == {(work, claim), (work, other)}
+    finally:
+        sdk.close()
+
+
+def test_automatic_dispatch_never_offers_test_intent():
+    from tortoise.connection_dispatch import admissible_predicates
+
+    for source in ("core:WorkItem", "core:plan", "core:experiment"):
+        for pair in [(source, "core:statement"), ("core:statement", source)]:
+            assert "tests" not in {row["predicate"] for row in admissible_predicates(*pair)}
+
+
+def test_declined_write_validates_the_current_record_kind(tmp_path, monkeypatch):
+    sdk = _sdk(tmp_path, journal=True)
+    try:
+        work, _, _, claim, _ = _nodes(sdk)
+        denial = CacheFoldDenial(
+            dimension="graph_storage", used=200, limit=100, allowance=100,
+            estimated=False, detail="storage cap reached",
+        )
+        monkeypatch.setattr(sdk_mod, "_published_cache_fold_denial", lambda: denial)
+        sdk._update_point(claim, pointKind="observation")
+        assert sdk._get_proj().g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.pointKind",
+            params={"id": claim}).result_set == [["statement"]]
+        assert sdk._resolve_entity_in_record(claim)[0]["properties"]["pointKind"] == "observation"
+        with pytest.raises(KindPairViolationError):
+            sdk.link_entities("tests", work, claim)
+        # Lifting the cap does not refresh the cache.
+        monkeypatch.undo()
+        with pytest.raises(KindPairViolationError):
+            sdk.link_entities("tests", work, claim)
+        with pytest.raises(KindPairViolationError):
+            sdk.write_knowledge_batch({"connections": [
+                {"from": work, "to": claim, "relation": "tests"}]})
+        sdk._update_point(claim, pointKind="statement")
+        assert sdk.link_entities("tests", work, claim)["created"]
+    finally:
+        sdk.close()
+
+
+def test_capture_cannot_invent_test_intent():
+    from tortoise.extractor_v2 import _assemble_relations
+
+    warnings = []
+    kept, dropped = _assemble_relations(
+        {"relations": [{"src": "Pilot", "dst": "Claim", "predicate": "Tests"}]},
+        [{"name": "Pilot", "kind": "core:WorkItem"}, {"name": "Claim", "kind": "core:statement"}],
+        warnings)
+    assert kept == [] and dropped == 1
+    assert any("explicit" in w for w in warnings)
+
+
+@pytest.mark.parametrize(("flat", "identity"), [
+    ({"op_type": "IMPL"}, (False, "IMPL")),
+    ({"is_operator": True}, (True, None)),
+    ({}, (False, None)),
+])
+def test_flat_promotion_agrees_with_rebuilt_target_identity(tmp_path, flat, identity):
+    from tortoise.consistency import _fold_journal
+
+    sdk = _sdk(tmp_path, journal=True)
+    try:
+        pid = sdk._create_point("statement", "Draft", status="draft", dedup=False)["id"]
+        path = tmp_path / "journal.jsonl"
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "type": "PointPromoted", "id": pid, "point": {
+                    "id": pid, "content": "Draft", "pointKind": "statement",
+                    "status": "live", **flat},
+            }) + "\n")
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        row = proj.g.ro_query(
+            "MATCH (p:Point {id:$id}) RETURN p.is_operator, p.op_type",
+            params={"id": pid}).result_set
+        assert row == [list(identity)]
+        expected = _fold_journal([json.loads(line) for line in path.read_text().splitlines()])[pid]
+        assert (expected["is_operator"], expected["op_type"]) == identity
     finally:
         sdk.close()

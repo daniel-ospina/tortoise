@@ -6588,6 +6588,8 @@ def _relation_upsert_statement(
     not a recorded read version).
     """
     rel_type, src_label, src, tgt_label, tgt, idx = _relation_coordinates(rel, payload)
+    if rel_type == "tests":
+        idx = 0  # No operator slots. One row per pair.
     col_values, tail = _split_properties(
         "relation", {k: payload[k] for k in rel.attrs if k in payload},
         columns=columns, refused=refused,
@@ -6709,7 +6711,7 @@ def _relation_upsert_statement(
             f"WHERE {source_layer} IN ('Object', 'Event') AND {target_layer} = 'Point' "
             "AND EXISTS (SELECT 1 FROM public.point p WHERE p.org_id = %s "
             "AND p.graph_id = %s AND p.node_key = tgt.node_key "
-            "AND p.is_operator IS NOT TRUE) "
+            "AND p.is_operator IS NOT TRUE AND p.op_type IS NULL) "
         )
         params.extend(label for label in (src_label, tgt_label) if label is not None)
         params.extend((org_id, graph_id))
@@ -10206,6 +10208,9 @@ def _declared_mutations(
     if isinstance(effect, SkosMutation):
         return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns, source_position)
     if isinstance(effect, RelationUpsert):
+        if (record_type != "DirectEdgeCreated"
+                and (record.get("edge_type") or record.get("type_of_edge")) == "tests"):
+            return []  # Only an explicit structural creation can name a test target.
         if record_type == "EntityLinked":
             if (record.get("edge_type") or record.get("type_of_edge")) == "CONTAINS":
                 # No fallback labels or endpoint aliases for session membership.

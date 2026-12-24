@@ -5438,8 +5438,10 @@ def record_plan(nodes: Iterable[RecordNode],
     if any(r.rel_type == "tests" for r in rels_t):
         # Directly supplied views and older rows can bypass SQL validation.
         from tortoise.kind_pair_binding import valid_test_target_shape
+        from tortoise.navigation import is_operator_node
 
         by_key = {(n.label, n.key): n for n in nodes_t}
+        seen: set[tuple[str, str, str]] = set()
 
         def keep(rel: RecordRelation) -> bool:
             if rel.rel_type != "tests":
@@ -5447,13 +5449,18 @@ def record_plan(nodes: Iterable[RecordNode],
             src = by_key.get((rel.src_label, rel.src_key))
             tgt = by_key.get((rel.tgt_label, rel.tgt_key))
             if src and tgt and valid_test_target_shape(
-                    src.label, tgt.label, tgt.props.get("is_operator")):
+                    src.label, tgt.label, is_operator_node(tgt.props)):
+                key = (src.label, src.key, tgt.key)
+                if key in seen:
+                    return False
+                seen.add(key)
                 return True
             _logger.warning("record restore: omitted malformed tests edge %s -> %s",
                             rel.src_key, rel.tgt_key)
             return False
 
-        rels_t = tuple(r for r in rels_t if keep(r))
+        rels_t = tuple(replace(r, idx=0) if r.rel_type == "tests" else r
+                       for r in rels_t if keep(r))
     statements = [node_statement(n) for n in nodes_t]
     statements.extend(relation_statement(r) for r in rels_t)
     return ProjectionPlan(statements=tuple(statements), nodes=nodes_t,

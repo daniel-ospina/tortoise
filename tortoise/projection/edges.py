@@ -3825,6 +3825,7 @@ class _EdgeHandlers:
                             f"Circular ownership: {target_id} already owned by {source_id}")
         # #11656: endpoint-kind binding gate on create_edge (uses resolved props).
         from tortoise.kind_pair_binding import enforce_kind_pair, structural_endpoint_kind
+        from tortoise.navigation import is_operator_node
 
         _ns_fn = getattr(self, "get_installed_pack_namespaces", None)
         _bound_ns = _ns_fn() if callable(_ns_fn) else None
@@ -3836,10 +3837,8 @@ class _EdgeHandlers:
                     to_kind=structural_endpoint_kind(predicate, t),
                     from_label=s.get("label"),
                     to_label=t.get("label"),
-                    from_is_operator=bool(
-                        (s.get("properties") or {}).get("is_operator")),
-                    to_is_operator=bool(
-                        (t.get("properties") or {}).get("is_operator")),
+                    from_is_operator=is_operator_node(s.get("properties") or {}),
+                    to_is_operator=is_operator_node(t.get("properties") or {}),
                     bound_ns=_bound_ns,
                     surface="create_edge",
                 )

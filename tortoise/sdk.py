@@ -44625,6 +44625,12 @@ class TortoiseSDK:
                 # and normalised to `access` on write (no separate :uses edge).
                 rel = "access"
             from .projection.edges import _VALID_EDGE_PREDICATES
+            if rel == "tests" and isinstance(tos, list) and len(tos) > 1:
+                violations.append({
+                    "section": "connections", "index": index,
+                    "message": f"ingest: connections[{index}] tests accepts one target "
+                               "per connection. Supply a separate row for each statement.",
+                })
             if rel != "extractedFrom" and rel not in _VALID_EDGE_PREDICATES:
                 violations.append({
                     "section": "connections", "index": index,
@@ -50557,7 +50563,10 @@ class TortoiseSDK:
                         params={"f": src, "t": dsts[0]},
                     ).result_set
                     try:
-                        ok = proj.create_edge(src, dsts[0], rel)
+                        if rel == "tests":
+                            ok = self._create_structural_edge_with_denial(src, dsts[0], rel)
+                        else:
+                            ok = proj.create_edge(src, dsts[0], rel)
                     except ValueError as e:
                         # Only `aboutDocument` has a target contract, so only
                         # that refusal is re-shaped — `create_edge` raises
@@ -77111,6 +77120,18 @@ class TortoiseSDK:
                 id_val,
                 labels=("Point", "Object", "Subject", "Event", "Source"),
                 graph_rows_empty=graph_rows_empty)
+        if "label" in props:
+            from .relation_guards import _fold
+            if _fold(props["label"]) == "tests":
+                from .navigation import is_operator_node
+                point = _ue_record_rows(False).get(":Point")
+                if point is None:
+                    rows = self._get_proj().g.ro_query(
+                        "MATCH (p:Point {id:$id}) RETURN p.is_operator, p.op_type",
+                        params={"id": id_val}).result_set
+                    point = {"is_operator": rows[0][0], "op_type": rows[0][1]} if rows else None
+                if point is not None and (is_operator_node(point) or is_operator_node(props)):
+                    raise ValueError("tests is a structural link. Use link_entities('tests', work_id, statement_id).")
         _refuse_reading_value_update(
             self._get_proj().g, props, node_id=id_val,
             door="update_knowledge", keys=_entity_identity_probes(),
@@ -88546,7 +88567,9 @@ class TortoiseSDK:
         """
         proj = self._get_proj()
         _cache_denial = _published_cache_fold_denial()
-        if _cache_denial is None:
+        verify_record = relation == "tests" and (
+            self._has_unprojected_jsonl_writes() or self._pg_record_scope() is not None)
+        if _cache_denial is None and not verify_record:
             if (relation == "ownedBy"
                     and from_id != to_id
                     and self._has_owned_by_path_in_record([to_id], [from_id])):
@@ -88581,14 +88604,25 @@ class TortoiseSDK:
                 f"pack declares is written there through its declared mechanism, "
                 f"with the verb as the Layer-3 label (#7852, #15144)."
             )
-        sources = proj._resolve_entity(
-            from_id, by_id=True, by_eventId=True, by_url=True)
-        if not sources:
-            sources = self._resolve_entity_in_record(from_id)
-        targets = proj._resolve_entity(
-            to_id, by_id=True, by_eventId=True, by_url=True)
-        if not targets:
-            targets = self._resolve_entity_in_record(to_id)
+        if relation == "tests":
+            # A cache hit can predate a record-only revision of the kind.
+            # Resolve both IDs together and validate every matching label.
+            current = self._lookup_nodes_by_label_in_record([from_id, to_id])
+
+            def endpoints(node_id: str) -> list[dict]:
+                return [{"label": label, "key": "id", "value": nid, "properties": props}
+                        for (label, nid), props in current.items() if nid == node_id]
+
+            sources, targets = endpoints(from_id), endpoints(to_id)
+        else:
+            sources = proj._resolve_entity(
+                from_id, by_id=True, by_eventId=True, by_url=True)
+            if not sources:
+                sources = self._resolve_entity_in_record(from_id)
+            targets = proj._resolve_entity(
+                to_id, by_id=True, by_eventId=True, by_url=True)
+            if not targets:
+                targets = self._resolve_entity_in_record(to_id)
         if not sources or not targets:
             return False
         if relation == "aboutDocument":
@@ -88620,9 +88654,12 @@ class TortoiseSDK:
         if not pairs or any(
                 not _record_addressable(s) or not _record_addressable(t)
                 for s, t in pairs):
+            if _cache_denial is None:
+                return False
             _raise_cache_fold_quota_exceeded(_cache_denial)
         # ── #11656: endpoint-kind binding gate (D1 default-block) ────────────
         from .kind_pair_binding import enforce_kind_pair, structural_endpoint_kind
+        from .navigation import is_operator_node
 
         _bound_ns = (
             proj.get_installed_pack_namespaces()
@@ -88635,13 +88672,13 @@ class TortoiseSDK:
                 to_kind=structural_endpoint_kind(relation, t),
                 from_label=s.get("label"),
                 to_label=t.get("label"),
-                from_is_operator=bool(
-                    (s.get("properties") or {}).get("is_operator")),
-                to_is_operator=bool(
-                    (t.get("properties") or {}).get("is_operator")),
+                from_is_operator=is_operator_node(s.get("properties") or {}),
+                to_is_operator=is_operator_node(t.get("properties") or {}),
                 bound_ns=_bound_ns,
                 surface="create_edge",
             )
+        if _cache_denial is None:
+            return proj.create_edge(from_id, to_id, relation)
         for s, t in pairs:
             _rc = self._emit_event(
                 "DirectEdgeCreated",

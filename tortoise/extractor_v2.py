@@ -16470,6 +16470,10 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             dropped += 1
             continue
         predicate = str(item.get("predicate") or "").strip()
+        if predicate.casefold() == "tests":
+            warnings.append(f"relations[{i}] tests requires explicit user intent — dropped")
+            dropped += 1
+            continue
         if not (src and dst and predicate):
             warnings.append(
                 f"relations[{i}] is missing src/dst/predicate "

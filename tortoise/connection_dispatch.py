@@ -680,6 +680,9 @@ def admissible_predicates(
     )
     out: list[dict] = []
     for predicate in declared:
+        # Stage 3 works from pairs, which omit the registry's extractable flag.
+        if predicate == "tests":
+            continue
         verdict = relation_pair_verdict(
             predicate, from_kind, to_kind, declared=declared,
             inherit_skos_broader=True,
