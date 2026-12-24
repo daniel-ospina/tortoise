@@ -1644,6 +1644,53 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
     ]
 
 
+def test_parse_cursor_grok_build_marked_unmarked_prompt_transitions(tmp_path):
+    """Marked and unmarked user chunks are separate turns, as upstream replay
+    flushes on any marked<->unmarked promptIndex transition."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    def envelope(update):
+        return {"method": "session/update", "params": {"update": update}}
+
+    def user(text, prompt_index=None):
+        meta = {} if prompt_index is None else {"_meta": {"promptIndex": prompt_index}}
+        return envelope({
+            "sessionUpdate": "user_message_chunk",
+            **meta,
+            "content": {"type": "text", "text": text},
+        })
+
+    updates = tmp_path / "updates.jsonl"
+    records = [
+        # Marked prompt still open, then an unmarked parent/injected chunk.
+        user("P0", prompt_index=0),
+        user("parent steer"),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "A0"},
+        }),
+        # Unmarked chunk followed by the next marked prompt.
+        user("steer note"),
+        user("P1", prompt_index=1),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "A1"},
+        }),
+    ]
+    updates.write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+
+    assert parse_cursor(updates) == [
+        {"role": "user", "content": "P0"},
+        {"role": "user", "content": "parent steer"},
+        {"role": "assistant", "content": "A0"},
+        {"role": "user", "content": "steer note"},
+        {"role": "user", "content": "P1"},
+        {"role": "assistant", "content": "A1"},
+    ]
+
+
 def test_parse_cursor_grok_build_rewind_legacy_unmarked_turns(tmp_path):
     """Rewind counts legacy prompts that predate `_meta.promptIndex`."""
     from tortoise.session_import.parsers import parse_cursor

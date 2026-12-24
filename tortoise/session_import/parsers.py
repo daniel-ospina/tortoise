@@ -349,12 +349,14 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
     open_role: str | None = None
     open_chunks: list[str] = []
     open_prompt_index: int | None = None
+    open_prompt_marked = False
     last_prompt_index: int | None = None
     seen_marker = False
     legacy_index = 0
 
     def flush() -> None:
-        nonlocal open_role, open_chunks, open_prompt_index, last_prompt_index
+        nonlocal open_role, open_chunks, open_prompt_index, open_prompt_marked
+        nonlocal last_prompt_index
         if open_role is not None:
             text = "".join(open_chunks)
             if open_role == "user":
@@ -368,6 +370,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             open_role = None
             open_chunks = []
             open_prompt_index = None
+            open_prompt_marked = False
 
     for lineno, line in enumerate(lines, 1):
         line = line.strip()
@@ -445,6 +448,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     open_role = "user"
                     open_chunks = [display_text or content["text"]]
                     open_prompt_index = last_prompt_index
+                    open_prompt_marked = False
                     continue
                 hidden = (
                     isinstance(u_meta, dict)
@@ -466,23 +470,24 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                         if open_role != "user":
                             last_prompt_index = p_idx
                     continue
-                if (
-                    open_role == "user"
-                    and p_idx is not None
-                    and open_prompt_index is not None
-                    and p_idx != open_prompt_index
+                if open_role == "user" and (
+                    (p_idx is not None) != open_prompt_marked
+                    or (
+                        p_idx is not None
+                        and open_prompt_marked
+                        and p_idx != open_prompt_index
+                    )
                 ):
                     flush()
                 if open_role != "user":
                     open_role = "user"
                     open_chunks = []
+                    open_prompt_marked = p_idx is not None
                     if p_idx is None and not seen_marker:
                         open_prompt_index = legacy_index
                         legacy_index += 1
                     else:
                         open_prompt_index = p_idx
-                elif open_prompt_index is None and p_idx is not None:
-                    open_prompt_index = p_idx
                 open_chunks.append(display_text or content["text"])
                 continue
             if tag == "agent_message_chunk":
