@@ -824,6 +824,7 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "point.provenance_source",
     "point.quote",
     "point.reviewed",
+    "point.search_tsv",
     "point.source_date",
     "point.source_harness",
     "point.source_session",

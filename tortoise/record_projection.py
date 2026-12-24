@@ -530,6 +530,12 @@ RECORD_MIGRATIONS: tuple[str, ...] = (
     # QueryCanceled) while preserving all five #16614 security invariants and exact
     # score/ORDER BY parity. Contributes no COLUMN or table; listed for closure.
     "20261223020000_record_lexical_twophase_point_rpc.sql",
+    # Metadata-only stored `search_tsv tsvector` column + write-time maintenance
+    # trigger + autovacuum visibility-map tuning on `public.point`, plus
+    # `coalesce(t.search_tsv, to_tsvector(...))` in `record_lexical_search_point`.
+    # Contributes `point.search_tsv` (DB-trigger-maintained, listed in
+    # `GENERATED_COLUMNS` so journal projection never binds it).
+    "20261223030000_record_point_search_tsv_and_autovacuum.sql",
 )
 
 #: The tenancy GUC every record RLS policy reads (`*_read_org`, `*_app_tenant`).
@@ -2976,6 +2982,10 @@ _DECLARED_TYPE_ALTERNATION = (
     # (see the `embedding_vec` entry there — a bound `vector` parameter would be
     # adapted by the driver as an ARRAY and fail on the column type).
     r"|vector"
+    # Precomputed FTS projection (`public.point.search_tsv`, maintained by
+    # `trg_point_maintain_search_tsv` in 20261223030000). Listed in
+    # `GENERATED_COLUMNS` so journal projection never binds or emits it.
+    r"|tsvector"
 )
 
 #: One column definition of a `CREATE TABLE`, with its TYPE. The name-only
@@ -4214,6 +4224,9 @@ GENERATED_COLUMNS: frozenset[str] = frozenset({
     # flags out of journal bindings and out of reconstructed cache properties.
     "_skos_kind_auto", "_skos_genre_auto",
     "embedding_vec",
+    # DB-trigger-maintained FTS projection (`20261223030000`): never bound by
+    # Python journal replay and never reconstructed into cache properties.
+    "search_tsv",
 })
 
 #: DERIVED names that now HAVE a column, and may still never be carried by a

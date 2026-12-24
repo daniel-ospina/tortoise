@@ -302,3 +302,84 @@ def test_cli_inject_verify_reports_health_and_fails_on_timeout(tmp_path, capsys,
     assert rc2 == 1
     assert out2["ok"] is False
     assert out2["per_turn_recall"]["degraded_reason"] == "timeout"
+
+
+def test_generic_meta_word_relevance_gate_blocks_offtopic_collisions() -> None:
+    """Queries naming a specific subject wrapped in generic ontology/meta words
+    (e.g. 'permissions architecture' + 'decisions') must reject off-topic items
+    that only match meta-words ('the storage architecture decision record'),
+    abstain cleanly on unknown topics ('Kubernetes ingress architecture'), and
+    still allow pure meta queries ('active goals and recent decisions')."""
+    from tortoise.volunteer import (
+        _entity_matches_window,
+        _point_matches_window,
+        _significant_tokens,
+    )
+
+    # 1. Permissions architecture query must NOT match storage architecture decision record
+    q_perm = "What decisions did we make about permissions architecture?"
+    w_perm = _significant_tokens(q_perm)
+    storage_doc = "the storage architecture decision record"
+    matched_storage, _hits, _score = _entity_matches_window(
+        {"id": "obj_storage_adr", "content": storage_doc},
+        window_tokens=w_perm,
+        entity_tokens=_significant_tokens(f"{storage_doc} decision"),
+        window_lower=q_perm.lower(),
+        content_text=storage_doc,
+    )
+    assert matched_storage is False
+
+    # Same rejection for :Point candidates without dense vector match
+    assert _point_matches_window(
+        {"id": "pt_storage_adr", "match_source": "fts"},
+        window_tokens=w_perm,
+        content_tokens=_significant_tokens(storage_doc),
+        nand_tokens=set(),
+        window_lower=q_perm.lower(),
+        content_text=storage_doc,
+    ) is False
+
+    # On-topic permissions entity and point MUST match (even when only 'permissions' overlaps)
+    perm_doc = "RBAC permissions enforcement"
+    matched_perm, _hits2, score_perm = _entity_matches_window(
+        {"id": "obj_perm_rbac", "content": perm_doc},
+        window_tokens=w_perm,
+        entity_tokens=_significant_tokens(f"{perm_doc} decision"),
+        window_lower=q_perm.lower(),
+        content_text=perm_doc,
+    )
+    assert matched_perm is True
+    assert score_perm >= 2
+
+    assert _point_matches_window(
+        {"id": "pt_perm_rbac", "match_source": "fts"},
+        window_tokens=w_perm,
+        content_tokens=_significant_tokens("RBAC permissions use scoped team roles"),
+        nand_tokens=set(),
+        window_lower=q_perm.lower(),
+        content_text="RBAC permissions use scoped team roles",
+    ) is True
+
+    # 2. Unrelated topic wrapped in meta words must abstain cleanly
+    q_k8s = "What decisions should we make about Kubernetes ingress architecture?"
+    w_k8s = _significant_tokens(q_k8s)
+    matched_k8s, _, _ = _entity_matches_window(
+        {"id": "obj_storage_adr", "content": storage_doc},
+        window_tokens=w_k8s,
+        entity_tokens=_significant_tokens(f"{storage_doc} decision"),
+        window_lower=q_k8s.lower(),
+        content_text=storage_doc,
+    )
+    assert matched_k8s is False
+
+    # 3. Pure meta query (empty specific_window) still matches goals & decisions
+    q_meta = "What are our active goals and recent decisions?"
+    w_meta = _significant_tokens(q_meta)
+    matched_meta, _, _ = _entity_matches_window(
+        {"id": "obj_goal_1", "content": "Active product goal decision"},
+        window_tokens=w_meta,
+        entity_tokens=_significant_tokens("Active product goal decision"),
+        window_lower=q_meta.lower(),
+        content_text="Active product goal decision",
+    )
+    assert matched_meta is True

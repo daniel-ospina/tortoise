@@ -564,6 +564,12 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     # `REVOKE`/`GRANT`, re-apply safe, creates=None).
     (REPO_ROOT / "supabase" / "migrations"
      / "20261223020000_record_lexical_twophase_point_rpc.sql", None),
+    # Metadata-only `public.point.search_tsv` column + trigger + autovacuum
+    # tuning + `coalesce(t.search_tsv, ...)` in `record_lexical_search_point`
+    # (`ADD COLUMN IF NOT EXISTS`, `DROP/CREATE TRIGGER`, `CREATE OR REPLACE`,
+    # re-apply safe, creates=None).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261223030000_record_point_search_tsv_and_autovacuum.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
