@@ -111,10 +111,13 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import lru_cache
 from typing import Any
 
 from .relation_guards import (
     REVERSED_PAIR,
+    _declared_endpoint_locals,
+    _skos_broader_ancestors,
     canonical_predicate,
     declared_relation_pairs,
     relation_pair_verdict,
@@ -471,6 +474,8 @@ CONTRACTIONS: dict[str, tuple[str, ...]] = {
 #: Typographic apostrophes folded to ``'`` before tokenising, so a capture that used
 #: ``hasn’t`` is the SAME token as ``hasn't`` instead of ``hasn`` + a lost ``t``.
 _APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
+_APOSTROPHE_RE = re.compile("[" + "".join(chr(k) for k in _APOSTROPHES) + "]")
+_SINGLE_NEWLINE_RE = re.compile(r"(?<!\n)\n(?!\n)")
 
 
 # ── the declared declarations, read in one place ───────────────────────────
@@ -643,11 +648,26 @@ def admissible_predicates(
         declared = declared_relation_pairs()
     if declared is None:
         return []
+    in_scope = _declared_endpoint_locals(declared)
+    from_anc = (
+        _skos_broader_ancestors(from_kind.strip())
+        if isinstance(from_kind, str) and from_kind.strip()
+        else frozenset()
+    )
+    to_anc = (
+        _skos_broader_ancestors(to_kind.strip())
+        if isinstance(to_kind, str) and to_kind.strip()
+        else frozenset()
+    )
     out: list[dict] = []
     for predicate in declared:
         verdict = relation_pair_verdict(
             predicate, from_kind, to_kind, declared=declared,
-            inherit_skos_broader=True)
+            inherit_skos_broader=True,
+            _in_scope=in_scope,
+            _from_ancestors=from_anc,
+            _to_ancestors=to_anc,
+            _build_payload=False)
         if verdict.accepted:
             spelling = canonical_predicate(verdict.predicate, declared) \
                 or verdict.predicate
@@ -708,9 +728,11 @@ def _tokenise(text: object) -> list[str]:
     :func:`_raw_token_seq` keeps it whole for the declared cue sets and for the
     clause reads below.
     """
+    s = str(text or "").casefold()
+    if not s.isascii() and _APOSTROPHE_RE.search(s):
+        s = s.translate(_APOSTROPHES)
     out: list[str] = []
-    for token in _TOKEN_RE.findall(
-            str(text or "").casefold().translate(_APOSTROPHES)):
+    for token in _TOKEN_RE.findall(s):
         out.extend(_expand_contraction(token))
     return out
 
@@ -898,19 +920,29 @@ def _normalize_sentence_key(text: object) -> str:
     return " ".join(_normalize_width_and_fold(text).split()).strip(" .!?;:\"'")
 
 
-def _build_source_sentence_index(source_turns: Sequence[str]) -> frozenset[str]:
+def _build_source_sentence_index(
+    source_turns: Sequence[str],
+    *,
+    _prepared_turns: Sequence[_PreparedTurn] | None = None,
+) -> frozenset[str]:
     """Precompute exact normalized turn and sentence keys once per dispatch call.
 
     Single newlines collapse to spaces so a line-wrapped prefix such as
     ``"We refute that\\nHarbor ships Quickstart."`` never exposes the wrapped
     tail as a standalone grounded sentence (#14910).
     """
+    if _prepared_turns is not None:
+        return (
+            frozenset().union(*(pt.sentence_keys for pt in _prepared_turns))
+            if _prepared_turns
+            else frozenset()
+        )
     keys: set[str] = set()
     for raw_turn in source_turns:
         turn = str(raw_turn or "").strip()
         if not turn:
             continue
-        collapsed = re.sub(r"(?<!\n)\n(?!\n)", " ", turn)
+        collapsed = _SINGLE_NEWLINE_RE.sub(" ", turn)
         full_key = _normalize_sentence_key(collapsed)
         if full_key:
             keys.add(full_key)
@@ -938,7 +970,7 @@ def _positive_item_text(
     text = quote if quote else str(item.get("content") or "").strip()
     if not text:
         return ""
-    collapsed = re.sub(r"(?<!\n)\n(?!\n)", " ", text)
+    collapsed = _SINGLE_NEWLINE_RE.sub(" ", text)
     if source_sentences is not None or source_turns is not None:
         sent_index = (
             source_sentences
@@ -1830,118 +1862,72 @@ def _is_bare_retraction_or_anaphor(
     if not tokens:
         return False
     content = {t for t in tokens if t not in _STOPWORDS}
-    bare_pred = (
-        CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
-        | _CROSS_KIND_DELIVERY_VERBS
-        | frozenset({"longer", "anymore", "either", "really", "actually",
-                     "true", "false", "support", "supported", "available",
-                     "unavailable", "offered", "shipped", "provided",
-                     "bundled", "added", "introduced"})
-    )
-    bare_anaphor_preds = (
-        CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
-        | _CROSS_KIND_DELIVERY_VERBS
-        | frozenset({
-            "exclude", "excludes", "excluded", "excluding",
-            "remove", "removed", "omit", "omitted", "drop", "dropped",
-            "disable", "disabled", "deprecated", "retired", "optional",
-            "separate", "separately", "support", "supported", "available",
-            "unavailable",
-        })
-    )
-    bare_subj_next = frozenset({
-        "is", "are", "was", "were", "be", "been", "does", "do", "did",
-        "has", "have", "had", "will", "would", "can", "cannot", "may",
-        "might", "could", "should", "must", "not", "no", "never",
-        "also", "still", "actually", "really",
-    }) | bare_anaphor_preds
-    discourse_prefix = frozenset({"no", "nope", "wait", "sorry", "actually"})
-    body = list(tokens)
+    body: Sequence[str] = tokens
     if any(t in _COOCCUR_RETRACTION_WORDS for t in tokens):
-        if not (
-            content - _COOCCUR_RETRACTION_WORDS - _COOCCUR_CONTEST_WORDS
-            - _COOCCUR_WEAK_CONTEST_WORDS - _BARE_REF_WORDS - bare_pred
-        ):
+        if content <= _BARE_RETRACTION_EXCL:
             return True
         body = [t for t in tokens if t not in _COOCCUR_RETRACTION_WORDS]
         if not body:
             return False
-    anaphor_refs = CONTAINMENT_ANAPHORA | frozenset({
-        "that", "this", "it's", "that's", "they're", "they",
-    })
     if is_question and (
         (
             len(body) <= 4
-            and all(
-                t in (
-                    _STOPWORDS | _BARE_REF_WORDS | _COOCCUR_HEDGE_WORDS
-                    | _COOCCUR_CONTEST_WORDS | bare_pred | bare_anaphor_preds
-                    | bare_subj_next
-                )
-                for t in body
-            )
+            and all(t in _BARE_QUESTION_ALLOWED for t in body)
         )
         or (
             len(body) >= 3
-            and body[0] in {"is", "are", "was", "were", "does", "do", "did", "can", "will", "would"}
-            and body[1] in anaphor_refs
-            and any(t in (bare_pred | bare_anaphor_preds) for t in body[2:])
+            and body[0] in _BARE_QUESTION_AUX
+            and body[1] in _BARE_ANAPHOR_REFS
+            and any(t in _BARE_PRED_OR_ANAPHOR for t in body[2:])
         )
     ):
         return True
-    subj_body = list(body)
-    while subj_body and subj_body[0] in discourse_prefix:
-        subj_body.pop(0)
+    subj_start = 0
+    body_len = len(body)
+    while subj_start < body_len and body[subj_start] in _BARE_DISCOURSE_PREFIX:
+        subj_start += 1
+    subj_body = body[subj_start:]
     body_content = {t for t in subj_body if t not in _STOPWORDS}
     bare_subject = bool(subj_body) and (
-        subj_body[0] in frozenset({"it", "itself", "it's", "that's", "they're", "they"})
+        subj_body[0] in _BARE_SUBJ_PRONOUNS
         or (
-            subj_body[0] in frozenset({"that", "this"})
+            subj_body[0] in _BARE_SUBJ_DEMONSTRATIVES
             and len(subj_body) > 1
-            and subj_body[1] in bare_subj_next
+            and subj_body[1] in _BARE_SUBJ_NEXT
         )
         or (
-            subj_body[0] in frozenset({"does", "do", "did", "is", "are", "was",
-                                       "were", "has", "have", "had", "can",
-                                       "cannot", "will", "would"})
-            and any(t in anaphor_refs for t in subj_body[1:])
+            subj_body[0] in _BARE_SUBJ_AUX
+            and any(t in _BARE_ANAPHOR_REFS for t in subj_body[1:])
         )
     )
-    elliptical_preds = bare_pred | bare_anaphor_preds | _COOCCUR_CONTEST_WORDS
     if body and (
         (
             body[0] in {"not", "never"}
             and len(body) > 1
-            and body[1] in elliptical_preds
+            and body[1] in _BARE_ELLIPTICAL_PREDS
         )
         or (
-            body[:2] == ["no", "longer"]
-            and len(body) > 2
-            and body[2] in elliptical_preds
+            len(body) > 2
+            and body[0] == "no"
+            and body[1] == "longer"
+            and body[2] in _BARE_ELLIPTICAL_PREDS
         )
     ):
         return True
-    if (any(t in anaphor_refs for t in subj_body)
+    if (any(t in _BARE_ANAPHOR_REFS for t in subj_body)
             and (_has_contest_word(body)
                  or any(t == "false" for t in body)
                  or any(t in _COOCCUR_WEAK_CONTEST_WORDS for t in body))):
-        if bare_subject and not (
-            body_content - _COOCCUR_CONTEST_WORDS - _COOCCUR_WEAK_CONTEST_WORDS
-            - _BARE_REF_WORDS - bare_pred
-        ):
+        if bare_subject and body_content <= _BARE_ANAPHOR_EXCL:
             return True
         if (
             bare_subject
             and _has_contest_word(body)
             and (
-                any(t in bare_anaphor_preds for t in subj_body)
+                any(t in _BARE_ANAPHOR_PREDS for t in subj_body)
                 or (
-                    subj_body[-1] in (anaphor_refs | {"them", "him", "her"})
-                    and len(
-                        body_content - _COOCCUR_CONTEST_WORDS
-                        - _COOCCUR_WEAK_CONTEST_WORDS - _BARE_REF_WORDS
-                        - {"them", "him", "her"}
-                    ) <= 1
+                    subj_body[-1] in _BARE_ANAPHOR_REFS_OBJ
+                    and len(body_content - _BARE_ANAPHOR_OBJ_EXCL) <= 1
                 )
             )
         ):
@@ -1951,19 +1937,16 @@ def _is_bare_retraction_or_anaphor(
         if (
             body[0] == "only"
             and len(body) > 1
-            and body[1] in {"if", "unless", "when", "provided", "assuming"}
+            and body[1] in _BARE_COND_STARTERS_ONLY
             and len(body) <= (5 if has_anaph else 4)
         ):
             return True
         if (
-            body[0] in {"if", "unless", "provided", "assuming"}
+            body[0] in _BARE_COND_STARTERS
             and len(body) <= (4 if has_anaph else 3)
         ):
             return True
-    if content and content <= (
-        _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS
-        | frozenset({"really", "anymore", "longer"})
-    ):
+    if content and content <= _BARE_HEDGE_ALLOWED:
         return (
             any(t in _COOCCUR_HEDGE_WORDS for t in content)
             or _has_contest_word(tokens)
@@ -1971,18 +1954,15 @@ def _is_bare_retraction_or_anaphor(
     return bool(
         content
         and _has_contest_word(tokens)
-        and content <= (_COOCCUR_CONTEST_WORDS | bare_pred | frozenset({"really", "anymore", "longer"}))
+        and content <= _BARE_CONTEST_ALLOWED
     )
 
 
-def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
-    """True when any sentence in ``text`` is a bare retraction/anaphor/hedge/fragment."""
-    norm = _normalize_width_and_fold(text)
-    if not norm.strip():
-        return False
+def _has_bare_retraction_or_anaphor_sentences(
+    sentences: Sequence[tuple[str, str, list[str], set[str]]],
+) -> bool:
     seen_nonempty_sentence = False
-    for chunk, delim in _split_sentences(norm):
-        toks = _raw_token_seq(chunk)
+    for chunk, delim, toks, _tset in sentences:
         if not toks:
             continue
         if _is_bare_retraction_or_anaphor(
@@ -1993,6 +1973,19 @@ def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
             return True
         seen_nonempty_sentence = True
     return False
+
+
+def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
+    """True when any sentence in ``text`` is a bare retraction/anaphor/hedge/fragment."""
+    norm = _normalize_width_and_fold(text)
+    if not norm.strip():
+        return False
+    sentences = [
+        (chunk, delim, toks, set())
+        for chunk, delim in _split_sentences(norm)
+        if (toks := _raw_token_seq(chunk))
+    ]
+    return _has_bare_retraction_or_anaphor_sentences(sentences)
 
 def _has_contest_word(tokens: Sequence[str]) -> bool:
     """True when ``tokens`` carries a negation/exclusion/optionality cue.
@@ -2011,6 +2004,17 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
     return False
 
 
+_WS_RE = re.compile(r"\s+")
+_WIDTH_TRANSLATE_TABLE: dict[int, str] = {
+    _cp: "".join(chr(int(_part, 16)) for _part in _decomp.split()[1:])
+    for _cp in range(0x0080, 0x10000)
+    if (_decomp := unicodedata.decomposition(chr(_cp))).startswith(("<wide> ", "<narrow> "))
+}
+
+
+_WIDTH_CHAR_RE = re.compile(r"[\u3000\uff01-\uffee]")
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -2021,14 +2025,205 @@ def _normalize_width_and_fold(text: object) -> str:
     s = str(text or "")
     if s.isascii():
         return s.casefold()
-    mapped: list[str] = []
-    for ch in s:
-        decomp = unicodedata.decomposition(ch)
-        if decomp.startswith(("<wide> ", "<narrow> ")):
-            mapped.extend(chr(int(cp, 16)) for cp in decomp.split()[1:])
+    if _WIDTH_CHAR_RE.search(s):
+        s = s.translate(_WIDTH_TRANSLATE_TABLE)
+    return unicodedata.normalize("NFC", s).casefold()
+
+
+def _norm_ws_fold(text: object) -> str:
+    """Width-normalize, NFC-compose, casefold, and collapse whitespace runs."""
+    return _WS_RE.sub(" ", _normalize_width_and_fold(text))
+
+
+def _norm_anchor_key(anchor: object) -> str:
+    """Canonical anchor key for substring matching inside ``_norm_ws_fold`` text."""
+    return _norm_ws_fold(anchor).strip()
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedSentence:
+    chunk: str
+    delim: str
+    tokens: tuple[str, ...]
+    tset: frozenset[str]
+    is_bare_q: bool
+    has_anaphor_contest: bool
+    has_followup: bool
+    has_cue: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedTurn:
+    raw_turn: str
+    turn: str
+    norm_raw_ws: str
+    norm_turn: str
+    raw_norm_turn: str
+    encoded_len: int
+    has_word_char: bool
+    matches_self_anchor: bool
+    sentence_keys: frozenset[str]
+    sentences: tuple[_PreparedSentence, ...]
+    tset: frozenset[str]
+    has_retraction: bool
+    has_bare: bool
+    sent_idxs_by_tok: dict[str, set[int]]
+    always_trigger_idxs: frozenset[int]
+    followup_idxs: frozenset[int]
+
+
+def _prepare_source_turns(
+    source_turns: Sequence[str] | None,
+) -> list[_PreparedTurn]:
+    """Pre-normalize and pre-parse non-blank source turns once per dispatch."""
+    if not source_turns:
+        return []
+    prepared: list[_PreparedTurn] = []
+    sent_parse_cache: dict[tuple[str, str], tuple[_PreparedSentence, bool] | None] = {}
+    for raw in source_turns:
+        raw_turn = str(raw or "")
+        turn = raw_turn.strip()
+        if not turn:
+            continue
+        norm_raw_ws = _normalize_width_and_fold(turn)
+        norm_turn = _WS_RE.sub(" ", norm_raw_ws)
+        raw_norm_turn = norm_turn if raw_turn == turn else _norm_ws_fold(raw_turn)
+        encoded_len = len(json.dumps(raw_turn, ensure_ascii=False))
+        norm_anchor = norm_turn.strip()
+        has_word_char = bool(norm_anchor and _has_word_char(norm_anchor))
+        matches_self_anchor = has_word_char and (
+            raw_turn == turn
+            or _contains_anchor_precomputed(raw_norm_turn, norm_anchor)
+        )
+        fast_sent_keys = (
+            "\n" not in turn
+            and "\u017f" not in turn
+            and not _WIDTH_CHAR_RE.search(turn)
+        )
+        turn_sent_keys: set[str] = set()
+        if fast_sent_keys:
+            full_key = norm_turn.strip(" .!?;:\"'")
+            if full_key:
+                turn_sent_keys.add(full_key)
         else:
-            mapped.append(ch)
-    return unicodedata.normalize("NFC", "".join(mapped)).casefold()
+            collapsed = _SINGLE_NEWLINE_RE.sub(" ", turn)
+            full_key = _normalize_sentence_key(collapsed)
+            if full_key:
+                turn_sent_keys.add(full_key)
+            for s_chunk, _s_delim in _split_sentences(collapsed):
+                ck = _normalize_sentence_key(s_chunk)
+                if ck:
+                    turn_sent_keys.add(ck)
+        sentences_list: list[_PreparedSentence] = []
+        sent_idxs_by_tok: dict[str, set[int]] = {}
+        always_trigger: list[int] = []
+        followup: list[int] = []
+        all_tset: set[str] = set()
+        has_retraction = False
+        has_bare = False
+        for chunk, delim in _split_sentences(norm_raw_ws):
+            if fast_sent_keys:
+                ck = " ".join(chunk.split()).strip(" .!?;:\"'")
+                if ck:
+                    turn_sent_keys.add(ck)
+            cache_key = (chunk, delim)
+            cached_sent = sent_parse_cache.get(cache_key)
+            if cached_sent is None and cache_key not in sent_parse_cache:
+                toks_list = _raw_token_seq(chunk)
+                if not toks_list:
+                    sent_parse_cache[cache_key] = None
+                    continue
+                toks = tuple(toks_list)
+                raw_set = frozenset(toks)
+                s_tset = frozenset(_token_set_with_possessives(toks))
+                has_q = "?" in delim
+                has_comma = "," in chunk
+                is_bare_q = _is_bare_retraction_or_anaphor(
+                    toks, has_comma=has_comma, is_question=has_q,
+                )
+                has_anaphor_contest = (
+                    (not raw_set.isdisjoint(CONTAINMENT_ANAPHORA))
+                    and (not raw_set.isdisjoint(_COOCCUR_CONTEST_OR_WEAK))
+                )
+                has_followup = has_q or (not raw_set.isdisjoint(_COOCCUR_FOLLOWUP_WORDS))
+                has_cue = (
+                    (not raw_set.isdisjoint(_ALL_CONTAINMENT_CUES))
+                    or (
+                        ("-" in chunk or "'" in chunk)
+                        and any(c in chunk for c in _ALL_CONTAINMENT_CUES)
+                    )
+                )
+                ps = _PreparedSentence(
+                    chunk=chunk,
+                    delim=delim,
+                    tokens=toks,
+                    tset=s_tset,
+                    is_bare_q=is_bare_q,
+                    has_anaphor_contest=has_anaphor_contest,
+                    has_followup=has_followup,
+                    has_cue=has_cue,
+                )
+                sent_has_retraction = not raw_set.isdisjoint(_COOCCUR_RETRACTION_WORDS)
+                cached_sent = (ps, sent_has_retraction)
+                sent_parse_cache[cache_key] = cached_sent
+            elif cached_sent is None:
+                continue
+            ps, sent_has_retraction = cached_sent
+            s_idx = len(sentences_list)
+            sentences_list.append(ps)
+            all_tset.update(ps.tset)
+            for tok in ps.tset:
+                sent_idxs_by_tok.setdefault(tok, set()).add(s_idx)
+            if ps.is_bare_q or ps.has_anaphor_contest:
+                always_trigger.append(s_idx)
+            if ps.has_followup:
+                followup.append(s_idx)
+            if not has_retraction and sent_has_retraction:
+                has_retraction = True
+            if not has_bare:
+                if s_idx == 0 or "?" not in ps.delim:
+                    has_bare = ps.is_bare_q
+                else:
+                    has_bare = _is_bare_retraction_or_anaphor(
+                        ps.tokens, has_comma=("," in ps.chunk), is_question=False,
+                    )
+        prepared.append(_PreparedTurn(
+            raw_turn=raw_turn,
+            turn=turn,
+            norm_raw_ws=norm_raw_ws,
+            norm_turn=norm_turn,
+            raw_norm_turn=raw_norm_turn,
+            encoded_len=encoded_len,
+            has_word_char=has_word_char,
+            matches_self_anchor=matches_self_anchor,
+            sentence_keys=frozenset(turn_sent_keys),
+            sentences=tuple(sentences_list),
+            tset=frozenset(all_tset),
+            has_retraction=has_retraction,
+            has_bare=has_bare,
+            sent_idxs_by_tok=sent_idxs_by_tok,
+            always_trigger_idxs=frozenset(always_trigger),
+            followup_idxs=frozenset(followup),
+        ))
+    return prepared
+
+
+def _turns_matching_anchor(
+    norm_anchor: str,
+    prepared_turns: Sequence[_PreparedTurn],
+    anchor_turn_cache: dict[str, frozenset[int]],
+) -> frozenset[int]:
+    if not norm_anchor or not _has_word_char(norm_anchor):
+        return _EMPTY_INT_SET
+    cached = anchor_turn_cache.get(norm_anchor)
+    if cached is not None:
+        return cached
+    hits = frozenset(
+        i for i, pt in enumerate(prepared_turns)
+        if _contains_anchor_precomputed(pt.norm_turn, norm_anchor)
+    )
+    anchor_turn_cache[norm_anchor] = hits
+    return hits
 
 
 def _script_family(ch: str) -> str:
@@ -2090,11 +2285,12 @@ def _has_word_char(text: str) -> bool:
     return any(unicodedata.category(ch)[0] in ("L", "N") for ch in text)
 
 
-def _contains_anchor_norm(norm_text: str, anchor: object) -> bool:
-    """Match ``anchor`` inside already-normalized ``norm_text``."""
-    norm_anchor = re.sub(r"\s+", " ", _normalize_width_and_fold(anchor).strip())
-    if not norm_anchor or not _has_word_char(norm_anchor):
+def _contains_anchor_precomputed(norm_text: str, norm_anchor: str) -> bool:
+    """Match a pre-normalized, word-bearing ``norm_anchor`` inside ``norm_text``."""
+    if not norm_anchor or len(norm_anchor) > len(norm_text):
         return False
+    if norm_anchor == norm_text:
+        return True
     start = 0
     while True:
         pos = norm_text.find(norm_anchor, start)
@@ -2106,10 +2302,17 @@ def _contains_anchor_norm(norm_text: str, anchor: object) -> bool:
         start = pos + 1
 
 
+def _contains_anchor_norm(norm_text: str, anchor: object) -> bool:
+    """Match ``anchor`` inside already-normalized ``norm_text``."""
+    norm_anchor = _norm_anchor_key(anchor)
+    if not norm_anchor or not _has_word_char(norm_anchor):
+        return False
+    return _contains_anchor_precomputed(norm_text, norm_anchor)
+
+
 def _contains_anchor(text: object, anchor: object) -> bool:
     """Match ``anchor`` inside ``text`` across width, NFC, and script boundaries."""
-    norm_text = re.sub(r"\s+", " ", _normalize_width_and_fold(text))
-    return _contains_anchor_norm(norm_text, anchor)
+    return _contains_anchor_norm(_norm_ws_fold(text), anchor)
 
 
 def _choice_passage(
@@ -2119,6 +2322,8 @@ def _choice_passage(
     *,
     anchors: Sequence[str],
     required_quotes: Sequence[str] = (),
+    _prepared_raw_turns: Sequence[tuple[str, str]] | None = None,
+    _precomputed_norms: Mapping[str, str] | None = None,
 ) -> str | None:
     """Original, bounded source passage for a grounded closed choice (#14910).
 
@@ -2128,37 +2333,67 @@ def _choice_passage(
     any required quote is missing from the matching source turns, or the
     complete matching passage would exceed the budget.
     """
-    valid_anchors: list[str] = []
+    valid_norm_anchors: list[str] = []
     seen_anchors: set[str] = set()
     for raw in anchors:
         text = str(raw or "").strip()
-        norm = re.sub(r"\s+", " ", _normalize_width_and_fold(text))
+        norm = _precomputed_norms.get(text) if _precomputed_norms is not None else None
+        if norm is None:
+            norm = _norm_ws_fold(text)
         if not norm or not _has_word_char(norm) or norm in seen_anchors:
             continue
         seen_anchors.add(norm)
-        valid_anchors.append(text)
-    if not valid_anchors:
+        valid_norm_anchors.append(norm.strip())
+    if not valid_norm_anchors:
         return None
+    exact_norm_anchors = set(valid_norm_anchors)
     selected: list[str] = []
-    if source_turns is not None:
-        for raw_turn in source_turns:
-            turn = str(raw_turn or "")
+    encoded_selected: list[str] = []
+    selected_norms: list[str] = []
+    running_len = 0
+    if source_turns is not None or _prepared_raw_turns is not None:
+        if _prepared_raw_turns is not None:
+            turn_iter: Iterable[tuple[str, str | None]] = _prepared_raw_turns
+        else:
+            turn_iter = (
+                (str(raw_turn or ""), None)
+                for raw_turn in (source_turns or ())
+            )
+        for turn, pre_norm in turn_iter:
             if not turn.strip():
                 continue
             # Collapse only consecutive duplicates so a later repeated
             # statement after an intervening correction stays intact (#14910).
-            if (any(_contains_anchor(turn, anchor) for anchor in valid_anchors)
-                    and (not selected or selected[-1] != turn)):
+            if selected and selected[-1] == turn:
+                continue
+            norm_turn = pre_norm if pre_norm is not None else _norm_ws_fold(turn)
+            if (
+                norm_turn in exact_norm_anchors
+                or any(_contains_anchor_precomputed(norm_turn, na)
+                       for na in valid_norm_anchors)
+            ):
+                encoded = json.dumps(turn, ensure_ascii=False)
+                running_len += len(encoded) + (1 if selected else 0)
+                if running_len > _MAX_CHOICE_PASSAGE_CHARS:
+                    return None
                 selected.append(turn)
+                encoded_selected.append(encoded)
+                selected_norms.append(norm_turn)
         for raw_quote in required_quotes:
             quote = str(raw_quote or "").strip()
             if not quote:
                 continue
-            norm_q = re.sub(r"\s+", " ", _normalize_width_and_fold(quote))
+            norm_q = _precomputed_norms.get(quote) if _precomputed_norms is not None else None
+            if norm_q is None:
+                norm_q = _norm_ws_fold(quote)
             if not norm_q or not _has_word_char(norm_q):
                 return None
-            if not any(_contains_anchor(turn, quote) for turn in selected):
+            if not any(_contains_anchor_precomputed(nt, norm_q)
+                       for nt in selected_norms):
                 return None
+        if not encoded_selected:
+            return None
+        return "\n".join(encoded_selected)
     else:
         for index, item in _batch_items(embed_list):
             if index not in focus_items:
@@ -2166,26 +2401,37 @@ def _choice_passage(
             for field_name in ("content", "quote"):
                 text = str(item.get(field_name) or "")
                 if text.strip() and (not selected or selected[-1] != text):
+                    encoded = json.dumps(text, ensure_ascii=False)
+                    running_len += len(encoded) + (1 if selected else 0)
+                    if running_len > _MAX_CHOICE_PASSAGE_CHARS:
+                        return None
                     selected.append(text)
-    if not selected:
+                    encoded_selected.append(encoded)
+    if not encoded_selected:
         return None
-    serialized = "\n".join(json.dumps(t, ensure_ascii=False) for t in selected)
-    if len(serialized) > _MAX_CHOICE_PASSAGE_CHARS:
-        return None
-    return serialized
+    return "\n".join(encoded_selected)
+
+
+_SENT_PROTECT_RE = re.compile(
+    r"(?<=\d)\.(?=\d)"
+    r"|\b(?:Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)\."
+    r"|\b[ei]\.g\."
+    r"|\b[ei]\.e\.",
+    re.IGNORECASE,
+)
+_SENT_SPLIT_RE = re.compile(r"([.!?;]+|\n+)")
+
+
+def _replace_protected_dot(match: re.Match[str]) -> str:
+    return match.group(0).replace(".", "\u2024")
 
 
 def _split_sentences(text: object) -> list[tuple[str, str]]:
     """Split text into ``(chunk, delimiter)`` pairs preserving decimals/abbreviations."""
     _text = str(text or "")
-    _text = re.sub(r"(?<=\d)\.(?=\d)", "\u2024", _text)
-    _text = re.sub(r"\b(Inc|Ltd|Co|Corp|vs|Dr|Mr|Mrs|Ms|St|etc)[.]",
-                   "\\1\u2024", _text, flags=re.IGNORECASE)
-    _text = re.sub(r"\b([ei])[.]g[.]", "\\1\u2024g\u2024", _text,
-                   flags=re.IGNORECASE)
-    _text = re.sub(r"\b([ei])[.]e[.]", "\\1\u2024e\u2024", _text,
-                   flags=re.IGNORECASE)
-    pieces = re.split(r"([.!?;]+|\n+)", _text)
+    if "." in _text:
+        _text = _SENT_PROTECT_RE.sub(_replace_protected_dot, _text)
+    pieces = _SENT_SPLIT_RE.split(_text)
     return [
         (pieces[i].replace("\u2024", "."),
          pieces[i + 1] if i + 1 < len(pieces) else "")
@@ -2203,6 +2449,7 @@ def _item_blocks_cooccurrence_containment(
     container_tagged: bool = False,
     item_has_tags: bool = False,
     check_containment_cues: bool = True,
+    _preparsed: _PreparedTurn | None = None,
 ) -> bool:
     """True when an item touching the candidate pair is contested for fast-path binding.
 
@@ -2217,74 +2464,137 @@ def _item_blocks_cooccurrence_containment(
     """
     part_tokens = _content_set(part_name)
     container_tokens = _content_set(container_name)
-    norm_text = _normalize_width_and_fold(item_text)
+    if _preparsed is not None:
+        norm_text = _preparsed.norm_raw_ws
+        item_tset = _preparsed.tset
+        has_retraction = _preparsed.has_retraction
+        has_bare = _preparsed.has_bare
+    else:
+        norm_text = _normalize_width_and_fold(item_text)
+        item_tset = None
+        has_retraction = None
+        has_bare = None
     # Non-ASCII or 1-char names have no token view, so no positive containment
     # can be confirmed for them: fail closed when the part is implicated, when
     # a container-side item carries a retraction or contest word, or on an
     # untagged bare retraction/anaphor (#14910).
     if not part_tokens or not container_tokens:
-        if co_tagged or _contains_anchor(item_text, part_name):
+        part_in_text = (
+            _contains_anchor_norm(_preparsed.norm_turn, part_name)
+            if _preparsed is not None
+            else _contains_anchor(item_text, part_name)
+        )
+        if co_tagged or part_in_text:
             return True
         raw_toks = _raw_token_seq(norm_text)
-        if container_tagged or _contains_anchor(item_text, container_name):
+        container_in_text = (
+            _contains_anchor_norm(_preparsed.norm_turn, container_name)
+            if _preparsed is not None
+            else _contains_anchor(item_text, container_name)
+        )
+        if container_tagged or container_in_text:
             return (
                 any(t in _COOCCUR_RETRACTION_WORDS for t in raw_toks)
                 or _has_contest_word(raw_toks)
             )
-        return (not item_has_tags) and _has_bare_retraction_or_anaphor_sentence(item_text)
-    strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+        if item_has_tags:
+            return False
+        if has_bare is not None:
+            return has_bare
+        return _has_bare_retraction_or_anaphor_sentence(item_text)
     container_norm = _normalize_width_and_fold(container_name)
     part_name_norm = _normalize_width_and_fold(part_name)
     possessive_scoped = bool(container_norm) and part_name_norm.startswith(
         (f"{container_norm}'s ", f"{container_norm}\u2019s ")
     )
-    prev_sent_endpoint = False
-    sentences = [
-        (chunk, delim, toks, _token_set_with_possessives(toks))
-        for chunk, delim in _split_sentences(norm_text)
-        if (toks := _raw_token_seq(chunk))
-    ]
-    if not sentences:
-        return False
-    item_tset = set().union(*(tset for _, _, _, tset in sentences))
-    mentions_part = part_tokens <= item_tset
-    mentions_container = container_tokens <= item_tset
-    tagged_relevant = co_tagged or part_tagged or container_tagged
-    text_relevant = mentions_part or mentions_container
-    has_retraction = any(
-        t in _COOCCUR_RETRACTION_WORDS
-        for _, _, toks, _ in sentences for t in toks
-    )
-    if not (tagged_relevant or text_relevant):
-        return (not item_has_tags) and _has_bare_retraction_or_anaphor_sentence(item_text)
-    if has_retraction:
-        return True
-    for chunk, delim, sent_tokens, sent_tset in sentences:
-        sent_has_part = part_tokens <= sent_tset
-        sent_has_container = container_tokens <= sent_tset
-        had_endpoint_before = prev_sent_endpoint
-        prev_sent_endpoint = prev_sent_endpoint or sent_has_part or sent_has_container
-        if not (sent_has_part or sent_has_container):
-            if _is_bare_retraction_or_anaphor(
-                sent_tokens, has_comma=("," in chunk), is_question=("?" in delim),
-            ):
+    anchor_union = part_tokens | container_tokens
+    if _preparsed is not None:
+        if not _preparsed.sentences:
+            return False
+        mentions_part = part_tokens <= item_tset
+        mentions_container = container_tokens <= item_tset
+        tagged_relevant = co_tagged or part_tagged or container_tagged
+        if not (tagged_relevant or mentions_part or mentions_container):
+            return False if item_has_tags else has_bare
+        if has_retraction:
+            return True
+        if mentions_part:
+            p_sets = [_preparsed.sent_idxs_by_tok[t] for t in part_tokens]
+            part_sent_idxs = set.intersection(*p_sets)
+        else:
+            part_sent_idxs = set()
+        if mentions_container:
+            c_sets = [_preparsed.sent_idxs_by_tok[t] for t in container_tokens]
+            cont_sent_idxs = set.intersection(*c_sets)
+        else:
+            cont_sent_idxs = set()
+        endpoint_idxs = part_sent_idxs | cont_sent_idxs
+        if _preparsed.always_trigger_idxs and not _preparsed.always_trigger_idxs.issubset(endpoint_idxs):
+            return True
+        if endpoint_idxs and _preparsed.followup_idxs:
+            first_ep = min(endpoint_idxs)
+            if any(fi > first_ep and fi not in endpoint_idxs for fi in _preparsed.followup_idxs):
                 return True
-            if (any(t in CONTAINMENT_ANAPHORA for t in sent_tokens)
-                    and any(
-                        t in _COOCCUR_CONTEST_WORDS
-                        or t in _COOCCUR_WEAK_CONTEST_WORDS
-                        for t in sent_tokens)):
-                return True
-            if had_endpoint_before and (
-                    "?" in delim
-                    or any(
-                        t in _COOCCUR_CONTEST_WORDS
-                        or t in _COOCCUR_WEAK_CONTEST_WORDS
-                        or t in _COOCCUR_HEDGE_WORDS
-                        or t in _CONTAINMENT_POST_CONDITIONAL
-                        for t in sent_tokens)):
-                return True
-            continue
+        endpoint_items: list[tuple[str, str, bool, bool, bool]] = [
+            (
+                (ps := _preparsed.sentences[s_idx]).chunk,
+                ps.delim,
+                s_idx in part_sent_idxs,
+                s_idx in cont_sent_idxs,
+                ps.has_cue,
+            )
+            for s_idx in sorted(endpoint_idxs)
+        ]
+    else:
+        sentences = [
+            (chunk, delim, toks, _token_set_with_possessives(toks))
+            for chunk, delim in _split_sentences(norm_text)
+            if (toks := _raw_token_seq(chunk))
+        ]
+        if not sentences:
+            return False
+        item_tset = frozenset().union(*(tset for _, _, _, tset in sentences))
+        mentions_part = part_tokens <= item_tset
+        mentions_container = container_tokens <= item_tset
+        tagged_relevant = co_tagged or part_tagged or container_tagged
+        if not (tagged_relevant or mentions_part or mentions_container):
+            if item_has_tags:
+                return False
+            return _has_bare_retraction_or_anaphor_sentences(sentences)
+        if any(
+            t in _COOCCUR_RETRACTION_WORDS
+            for _, _, toks, _ in sentences for t in toks
+        ):
+            return True
+        prev_sent_endpoint = False
+        endpoint_items = []
+        for chunk, delim, sent_tokens, sent_tset in sentences:
+            sent_has_part = part_tokens <= sent_tset
+            sent_has_container = container_tokens <= sent_tset
+            had_endpoint_before = prev_sent_endpoint
+            prev_sent_endpoint = prev_sent_endpoint or sent_has_part or sent_has_container
+            if not (sent_has_part or sent_has_container):
+                if _is_bare_retraction_or_anaphor(
+                    sent_tokens, has_comma=("," in chunk), is_question=("?" in delim),
+                ):
+                    return True
+                if (any(t in CONTAINMENT_ANAPHORA for t in sent_tokens)
+                        and any(t in _COOCCUR_CONTEST_OR_WEAK for t in sent_tokens)):
+                    return True
+                if had_endpoint_before and (
+                        "?" in delim
+                        or any(t in _COOCCUR_FOLLOWUP_WORDS for t in sent_tokens)):
+                    return True
+                continue
+            sent_has_cue = (
+                any(t in _ALL_CONTAINMENT_CUES for t in sent_tokens)
+                or (
+                    ("-" in chunk or "'" in chunk)
+                    and any(c in chunk for c in _ALL_CONTAINMENT_CUES)
+                )
+            )
+            endpoint_items.append((chunk, delim, sent_has_part, sent_has_container, sent_has_cue))
+    for chunk, delim, sent_has_part, _sent_has_container, sent_has_cue in endpoint_items:
         if "?" in delim:
             return True
         sent_confirmed = (
@@ -2292,11 +2602,10 @@ def _item_blocks_cooccurrence_containment(
                 {"points": [{"content": chunk + delim}]},
                 {"items": [0]}, part_name, container_name)
             is not None
-        ) if (check_containment_cues and sent_has_part) else False
-        clauses = _split_clauses(chunk, part_tokens | container_tokens)
+        ) if (check_containment_cues and sent_has_part and sent_has_cue) else False
+        clauses = _split_clauses_with_tokens(chunk, anchor_union)
         seen_endpoint_clause = False
-        for clause in clauses:
-            ctoks = _raw_token_seq(clause)
+        for clause, ctoks in clauses:
             if not ctoks:
                 continue
             ctset = _token_set_with_possessives(ctoks)
@@ -2335,15 +2644,14 @@ def _item_blocks_cooccurrence_containment(
                         {"points": [{"content": clause + delim}]},
                         {"items": [0]}, part_name, container_name)
                     is not None
-                ) if (check_containment_cues and has_part and has_container) else False
+                ) if (check_containment_cues and has_part and has_container and sent_has_cue) else False
                 if not clause_confirmed:
                     return True
                 c_at = _anchors_at(ctoks, container_tokens)
                 p_at = _anchors_at(ctoks, part_tokens)
                 hi = max(max(c_at, default=-1), max(p_at, default=-1))
                 for idx, tok in enumerate(ctoks):
-                    if (tok not in _COOCCUR_CONTEST_WORDS
-                            and tok not in _COOCCUR_WEAK_CONTEST_WORDS):
+                    if tok not in _COOCCUR_CONTEST_OR_WEAK:
                         continue
                     if (tok == "not" and idx + 1 < len(ctoks)
                             and ctoks[idx + 1] in {"only", "just"}):
@@ -2358,7 +2666,7 @@ def _item_blocks_cooccurrence_containment(
                     return True
             if check_containment_cues and not sent_confirmed and sent_has_part and (
                 any(
-                    t in strong_cues
+                    t in _STRONG_CONTAINMENT_CUES
                     and (t != "part" or (i + 1 < len(ctoks) and ctoks[i + 1] == "of"))
                     for i, t in enumerate(ctoks)
                 )
@@ -2378,6 +2686,8 @@ def _item_blocks_cooccurrence_containment(
             if check_containment_cues and has_part and has_container:
                 if clause_confirmed is not None:
                     clause_states = clause_confirmed
+                elif not sent_has_cue:
+                    clause_states = False
                 elif len(clauses) == 1:
                     clause_states = sent_confirmed
                 else:
@@ -2477,9 +2787,8 @@ def _cross_kind_pair_supported(
         for chunk, delimiter in _split_sentences(text):
             if "?" in delimiter:
                 continue
-            for clause in _split_clauses(
+            for _clause, tokens in _split_clauses_with_tokens(
                     chunk, part_tokens | container_tokens):
-                tokens = _raw_token_seq(clause)
                 if (not tokens
                         or _has_contest_word(tokens)
                         or any(t in _COOCCUR_WEAK_CONTEST_WORDS
@@ -2619,6 +2928,14 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             sentence_tokens = _raw_token_seq(chunk)
             if not sentence_tokens:
                 continue
+            if (
+                _ALL_CONTAINMENT_CUES.isdisjoint(sentence_tokens)
+                and not (
+                    ("-" in chunk or "'" in chunk)
+                    and any(c in chunk.casefold() for c in _ALL_CONTAINMENT_CUES)
+                )
+            ):
+                continue
             sentence_set = _token_set_with_possessives(sentence_tokens)
             # Presence is SENTENCE-wide so the anaphor/wrong-side guards can
             # see a container named in another clause ("Quickstart is part of
@@ -2638,9 +2955,8 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 else (part_tokens <= sentence_set)
             )
             clause_spans = []
-            for clause in _split_clauses(
+            for _clause, ctoks in _split_clauses_with_tokens(
                     chunk, part_tokens | container_tokens):
-                ctoks = _raw_token_seq(clause)
                 if not ctoks:
                     continue
                 if container_present:
@@ -3246,6 +3562,10 @@ def _dispatch_part_of(
     stats: dict,
     store_entities: Sequence[Mapping] | None = None,
     source_turns: Sequence[str] | None = None,
+    _source_sentences: frozenset[str] | None = None,
+    _prepared_turns: Sequence[_PreparedTurn] | None = None,
+    _anchor_turn_cache: dict[str, frozenset[int]] | None = None,
+    _bare_turn_idxs: frozenset[int] | None = None,
 ) -> list[Connection]:
     """The ``part_of`` search: for every part-candidate entity, identify its
     parent from DOCUMENT CONTEXT and bind it — or hold it.
@@ -3295,19 +3615,33 @@ def _dispatch_part_of(
     # a per-section `enumerate` here restarts at 0, so a point carrying the cue
     # word read as "event 0 shares it too" and the arm bound every candidate.
     source_sentences = (
-        _build_source_sentence_index(source_turns)
+        _source_sentences
+        if _source_sentences is not None
+        else (
+            _build_source_sentence_index(source_turns)
+            if source_turns is not None
+            else None
+        )
+    )
+    prepared_turns = (
+        list(_prepared_turns)
+        if _prepared_turns is not None
+        else _prepare_source_turns(source_turns)
+    )
+    anchor_turn_cache: dict[str, frozenset[int]] = (
+        _anchor_turn_cache if _anchor_turn_cache is not None else {}
+    )
+    bare_turn_idxs: frozenset[int] = (
+        _bare_turn_idxs
+        if _bare_turn_idxs is not None
+        else frozenset(i for i, pt in enumerate(prepared_turns) if pt.has_bare)
+    )
+    prepared_raw_turns: list[tuple[str, str]] | None = (
+        [(pt.raw_turn, pt.raw_norm_turn) for pt in prepared_turns]
         if source_turns is not None
         else None
     )
-    prepared_turns: list[tuple[str, str, bool]] = [
-        (
-            turn,
-            re.sub(r"\s+", " ", _normalize_width_and_fold(turn)),
-            _has_bare_retraction_or_anaphor_sentence(turn),
-        )
-        for raw_turn in source_turns or ()
-        if (turn := str(raw_turn or "").strip())
-    ]
+    norm_turn_by_text: dict[str, str] = {pt.turn: pt.norm_turn for pt in prepared_turns}
     item_texts = {index: item for index, item in _batch_items(embed_list)}
     positive_texts = {
         index: _positive_item_text(item, source_sentences=source_sentences)
@@ -3389,11 +3723,20 @@ def _dispatch_part_of(
         top = candidates[0]
         top_same_kind = _kind_matches(top.get("container_kind"), top.get("part_kind"))
 
+        _blocking_items_cache: dict[tuple[str, str], set[int]] = {}
+        _blocking_turns_cache: dict[tuple[str, str], list[int]] = {}
+        _blocking_turns_bool_cache: dict[tuple[str, str], bool] = {}
+
         def _blocking_items_for(
             cand: Mapping,
             _shared: set[int] = shared_items,
             _part_name: object = part.get("name"),
+            _items_cache: dict[tuple[str, str], set[int]] = _blocking_items_cache,
         ) -> set[int]:
+            cache_key = (_fold(_part_name), _fold(cand.get("name")))
+            cached = _items_cache.get(cache_key)
+            if cached is not None:
+                return cached
             ent = by_name.get(_fold(cand.get("name")))
             # Scan ALL batch items even for store-backed candidates (ent is None)
             # so untagged/container-only retractions block fast-path binding AND
@@ -3412,10 +3755,10 @@ def _dispatch_part_of(
                 cand_idxs = _shared | ent_items | p_mention | c_mention | bare_untagged_items
             else:
                 cand_idxs = set(item_texts)
-            return {
+            result = {
                 idx
                 for idx in cand_idxs
-                if any(
+                if idx in item_texts and any(
                     _item_blocks_cooccurrence_containment(
                         item_texts[idx].get(field), _part_name, cand.get("name"),
                         co_tagged=(idx in both),
@@ -3426,46 +3769,116 @@ def _dispatch_part_of(
                     if item_texts[idx].get(field)
                 )
             }
+            _items_cache[cache_key] = result
+            return result
 
-        def _blocking_source_turns_for(
+        def _pair_has_blocking_source_turn(
             cand: Mapping,
             _part_name: object = part.get("name"),
-        ) -> list[str]:
+            _turns_cache: dict[tuple[str, str], list[int]] = _blocking_turns_cache,
+            _bool_cache: dict[tuple[str, str], bool] = _blocking_turns_bool_cache,
+        ) -> bool:
             if not prepared_turns:
-                return []
+                return False
             cand_name = cand.get("name")
-            hits: list[str] = []
-            for turn, norm_turn, has_bare in prepared_turns:
-                endpoint_match = (
-                    _contains_anchor_norm(norm_turn, _part_name)
-                    or _contains_anchor_norm(norm_turn, cand_name)
-                )
-                bare_match = (not endpoint_match) and has_bare
-                if not (endpoint_match or bare_match):
-                    continue
+            cache_key = (_fold(_part_name), _fold(cand_name))
+            cached_list = _turns_cache.get(cache_key)
+            if cached_list is not None:
+                return bool(cached_list)
+            cached_bool = _bool_cache.get(cache_key)
+            if cached_bool is not None:
+                return cached_bool
+            part_norm_anchor = _norm_anchor_key(_part_name)
+            cand_norm_anchor = _norm_anchor_key(cand_name)
+            ep_idxs = (
+                _turns_matching_anchor(part_norm_anchor, prepared_turns, anchor_turn_cache)
+                | _turns_matching_anchor(cand_norm_anchor, prepared_turns, anchor_turn_cache)
+            )
+            for i in sorted(ep_idxs | bare_turn_idxs):
+                pt = prepared_turns[i]
                 if _item_blocks_cooccurrence_containment(
-                        turn, _part_name, cand_name,
-                        item_has_tags=endpoint_match):
-                    hits.append(turn)
-            return hits
+                        pt.turn, _part_name, cand_name,
+                        item_has_tags=(i in ep_idxs),
+                        _preparsed=pt):
+                    _bool_cache[cache_key] = True
+                    return True
+            _bool_cache[cache_key] = False
+            _turns_cache[cache_key] = []
+            return False
 
-        def _blocked_for(cand: Mapping) -> bool:
-            return bool(_blocking_items_for(cand) or _blocking_source_turns_for(cand))
+        def _blocked_for(
+            cand: Mapping,
+            _part_name: object = part.get("name"),
+            _pair_turns: Callable[..., bool] = _pair_has_blocking_source_turn,
+        ) -> bool:
+            if _blocking_items_for(cand):
+                return True
+            return _pair_turns(cand, _part_name=_part_name)
 
         def _build_part_passage(
             offered_cands: Sequence[Mapping],
             _shared: set[int] = shared_items,
             _part_name: object = part.get("name"),
+            _turns_cache: dict[tuple[str, str], list[int]] = _blocking_turns_cache,
+            _bool_cache: dict[tuple[str, str], bool] = _blocking_turns_bool_cache,
         ) -> str | None:
             blocking_items: set[int] = set()
             blocking_turns: list[str] = []
             seen_turns: set[str] = set()
+            seen_raw_turns: set[str] = set()
+            min_blocking_chars = 0
+            part_norm_anchor = _norm_anchor_key(_part_name)
+            part_ep_idxs = (
+                _turns_matching_anchor(part_norm_anchor, prepared_turns, anchor_turn_cache)
+                if prepared_turns
+                else _EMPTY_INT_SET
+            )
             for cand in offered_cands:
                 blocking_items |= _blocking_items_for(cand)
-                for turn in _blocking_source_turns_for(cand):
-                    if turn not in seen_turns:
-                        seen_turns.add(turn)
-                        blocking_turns.append(turn)
+                if not prepared_turns:
+                    continue
+                cand_name = cand.get("name")
+                cache_key = (_fold(_part_name), _fold(cand_name))
+                cached = _turns_cache.get(cache_key)
+                if cached is not None:
+                    for i in cached:
+                        pt = prepared_turns[i]
+                        if not pt.has_word_char:
+                            return None
+                        if pt.matches_self_anchor and pt.raw_turn not in seen_raw_turns:
+                            seen_raw_turns.add(pt.raw_turn)
+                            min_blocking_chars += pt.encoded_len + (1 if len(seen_raw_turns) > 1 else 0)
+                            if min_blocking_chars > _MAX_CHOICE_PASSAGE_CHARS:
+                                return None
+                        if pt.turn not in seen_turns:
+                            seen_turns.add(pt.turn)
+                            blocking_turns.append(pt.turn)
+                    continue
+                cand_norm_anchor = _norm_anchor_key(cand_name)
+                ep_idxs = part_ep_idxs | _turns_matching_anchor(
+                    cand_norm_anchor, prepared_turns, anchor_turn_cache
+                )
+                cand_hits: list[int] = []
+                for i in sorted(ep_idxs | bare_turn_idxs):
+                    pt = prepared_turns[i]
+                    if _item_blocks_cooccurrence_containment(
+                            pt.turn, _part_name, cand_name,
+                            item_has_tags=(i in ep_idxs),
+                            _preparsed=pt):
+                        _bool_cache[cache_key] = True
+                        cand_hits.append(i)
+                        if not pt.has_word_char:
+                            return None
+                        if pt.matches_self_anchor and pt.raw_turn not in seen_raw_turns:
+                            seen_raw_turns.add(pt.raw_turn)
+                            min_blocking_chars += pt.encoded_len + (1 if len(seen_raw_turns) > 1 else 0)
+                            if min_blocking_chars > _MAX_CHOICE_PASSAGE_CHARS:
+                                return None
+                        if pt.turn not in seen_turns:
+                            seen_turns.add(pt.turn)
+                            blocking_turns.append(pt.turn)
+                _turns_cache[cache_key] = cand_hits
+                _bool_cache[cache_key] = bool(cand_hits)
             evidence_items = set(_shared) | blocking_items
             choice_anchors = [str(_part_name or "")]
             choice_required_quotes: list[str] = []
@@ -3486,7 +3899,9 @@ def _dispatch_part_of(
                 choice_required_quotes.append(turn)
             return _choice_passage(
                 embed_list, evidence_items, source_turns,
-                anchors=choice_anchors, required_quotes=choice_required_quotes)
+                anchors=choice_anchors, required_quotes=choice_required_quotes,
+                _prepared_raw_turns=prepared_raw_turns,
+                _precomputed_norms=norm_turn_by_text)
 
         fwd_cues: dict[str, str | None] = {}
         rev_cues: dict[str, str | None] = {}
@@ -3700,21 +4115,23 @@ def _dispatch_part_of(
                                 check_containment_cues=True,
                             ):
                                 return True
-                for turn, norm_turn, has_bare in prepared_turns:
-                    endpoint_match = (
-                        _contains_anchor_norm(norm_turn, _part_name)
-                        or _contains_anchor_norm(norm_turn, cand_name)
-                    )
-                    bare_match = (not endpoint_match) and has_bare
-                    if not (endpoint_match or bare_match):
-                        continue
+                part_norm_anchor = _norm_anchor_key(_part_name)
+                cand_norm_anchor = _norm_anchor_key(cand_name)
+                ep_idxs = (
+                    _turns_matching_anchor(part_norm_anchor, prepared_turns, anchor_turn_cache)
+                    | _turns_matching_anchor(cand_norm_anchor, prepared_turns, anchor_turn_cache)
+                )
+                for i in sorted(ep_idxs | bare_turn_idxs):
+                    pt = prepared_turns[i]
+                    endpoint_match = i in ep_idxs
                     if _item_blocks_cooccurrence_containment(
-                        turn, _part_name, cand_name,
+                        pt.turn, _part_name, cand_name,
                         item_has_tags=endpoint_match,
                         check_containment_cues=False,
+                        _preparsed=pt,
                     ):
                         return True
-                    for rchunk, rdelim in _split_sentences(turn):
+                    for rchunk, rdelim in _split_sentences(pt.turn):
                         if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
                             continue
                         if _item_blocks_cooccurrence_containment(
@@ -3925,8 +4342,8 @@ def _dispatch_part_of(
                     ent_items = set((ent or {}).get("items") or ())
                     both = _shared & ent_items
                     return (
-                        bool(_blocking_source_turns_for(
-                            {"name": _part_name}, _part_name=cand.get("name")))
+                        _pair_has_blocking_source_turn(
+                            {"name": _part_name}, _part_name=cand.get("name"))
                         or any(
                             _item_blocks_cooccurrence_containment(
                                 item_texts[idx].get(field), cand.get("name"), _part_name,
@@ -4293,6 +4710,87 @@ _NOT_DENIAL_TAILS: frozenset[str] = frozenset({
     "unavailable", "either", "so", "very", "ever", "yet",
 })
 
+# Hoisted derived sets used across hot per-sentence/per-turn checks (#17245).
+_EMPTY_INT_SET: frozenset[int] = frozenset()
+_STRONG_CONTAINMENT_CUES: frozenset[str] = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+_ALL_CONTAINMENT_CUES: frozenset[str] = _STRONG_CONTAINMENT_CUES | CONTAINMENT_POSSESSIVE_CUES
+_COOCCUR_CONTEST_OR_WEAK: frozenset[str] = _COOCCUR_CONTEST_WORDS | _COOCCUR_WEAK_CONTEST_WORDS
+_COOCCUR_FOLLOWUP_WORDS: frozenset[str] = (
+    _COOCCUR_CONTEST_OR_WEAK | _COOCCUR_HEDGE_WORDS | _CONTAINMENT_POST_CONDITIONAL
+)
+
+_BARE_PRED: frozenset[str] = (
+    _STRONG_CONTAINMENT_CUES
+    | _CROSS_KIND_DELIVERY_VERBS
+    | frozenset({
+        "longer", "anymore", "either", "really", "actually",
+        "true", "false", "support", "supported", "available",
+        "unavailable", "offered", "shipped", "provided",
+        "bundled", "added", "introduced",
+    })
+)
+_BARE_ANAPHOR_PREDS: frozenset[str] = (
+    _STRONG_CONTAINMENT_CUES
+    | _CROSS_KIND_DELIVERY_VERBS
+    | frozenset({
+        "exclude", "excludes", "excluded", "excluding",
+        "remove", "removed", "omit", "omitted", "drop", "dropped",
+        "disable", "disabled", "deprecated", "retired", "optional",
+        "separate", "separately", "support", "supported", "available",
+        "unavailable",
+    })
+)
+_BARE_PRED_OR_ANAPHOR: frozenset[str] = _BARE_PRED | _BARE_ANAPHOR_PREDS
+_BARE_SUBJ_NEXT: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "be", "been", "does", "do", "did",
+    "has", "have", "had", "will", "would", "can", "cannot", "may",
+    "might", "could", "should", "must", "not", "no", "never",
+    "also", "still", "actually", "really",
+}) | _BARE_ANAPHOR_PREDS
+_BARE_DISCOURSE_PREFIX: frozenset[str] = frozenset({"no", "nope", "wait", "sorry", "actually"})
+_BARE_ANAPHOR_REFS: frozenset[str] = CONTAINMENT_ANAPHORA | frozenset({
+    "that", "this", "it's", "that's", "they're", "they",
+})
+_BARE_QUESTION_ALLOWED: frozenset[str] = (
+    _STOPWORDS | _BARE_REF_WORDS | _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS
+    | _BARE_PRED_OR_ANAPHOR | _BARE_SUBJ_NEXT
+)
+_BARE_QUESTION_AUX: frozenset[str] = frozenset({
+    "is", "are", "was", "were", "does", "do", "did", "can", "will", "would",
+})
+_BARE_SUBJ_PRONOUNS: frozenset[str] = frozenset({
+    "it", "itself", "it's", "that's", "they're", "they",
+})
+_BARE_SUBJ_DEMONSTRATIVES: frozenset[str] = frozenset({"that", "this"})
+_BARE_SUBJ_AUX: frozenset[str] = frozenset({
+    "does", "do", "did", "is", "are", "was", "were", "has", "have",
+    "had", "can", "cannot", "will", "would",
+})
+_BARE_ELLIPTICAL_PREDS: frozenset[str] = _BARE_PRED_OR_ANAPHOR | _COOCCUR_CONTEST_WORDS
+_BARE_RETRACTION_EXCL: frozenset[str] = (
+    _COOCCUR_RETRACTION_WORDS | _COOCCUR_CONTEST_OR_WEAK | _BARE_REF_WORDS | _BARE_PRED
+)
+_BARE_ANAPHOR_EXCL: frozenset[str] = (
+    _COOCCUR_CONTEST_OR_WEAK | _BARE_REF_WORDS | _BARE_PRED
+)
+_BARE_ANAPHOR_OBJ_WORDS: frozenset[str] = frozenset({"them", "him", "her"})
+_BARE_ANAPHOR_OBJ_EXCL: frozenset[str] = (
+    _COOCCUR_CONTEST_OR_WEAK | _BARE_REF_WORDS | _BARE_ANAPHOR_OBJ_WORDS
+)
+_BARE_ANAPHOR_REFS_OBJ: frozenset[str] = _BARE_ANAPHOR_REFS | _BARE_ANAPHOR_OBJ_WORDS
+_BARE_COND_STARTERS_ONLY: frozenset[str] = frozenset({
+    "if", "unless", "when", "provided", "assuming",
+})
+_BARE_COND_STARTERS: frozenset[str] = frozenset({
+    "if", "unless", "provided", "assuming",
+})
+_BARE_HEDGE_ALLOWED: frozenset[str] = (
+    _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS | frozenset({"really", "anymore", "longer"})
+)
+_BARE_CONTEST_ALLOWED: frozenset[str] = (
+    _COOCCUR_CONTEST_WORDS | _BARE_PRED | frozenset({"really", "anymore", "longer"})
+)
+
 
 #: Clause boundary inside a sentence: a comma/semicolon introducing a
 #: coordinating or subordinating conjunction. A cue's anchor must sit in the
@@ -4309,6 +4807,11 @@ _CLAUSE_BREAK_RE = re.compile(
     r"(?:and|but|while|whereas|although|though|yet|however|nor|or)"
     r"(?![A-Za-z0-9_]))",
     re.IGNORECASE)
+_SUBJ_I_RE = re.compile(r"^\s*i\s+[a-z]", re.IGNORECASE)
+_COLON_DASH_DELIMS: frozenset[str] = frozenset({":", "—", "–"})
+_LOCATIVE_COMMA_PREPS: frozenset[str] = frozenset({"in", "inside", "within"})
+_TEMPORAL_COMMA_STARTERS: frozenset[str] = frozenset({"once", "when"})
+_SUBJ_PRONOUNS: frozenset[str] = frozenset({"we", "they", "he", "she", "you"})
 
 #: Tokens that make a `, and`/`, or` follower a real clause rather than a
 #: serial-comma list item ("search, export, and Quickstart").
@@ -4375,6 +4878,99 @@ _LEADING_PHRASE_STARTERS: frozenset[str] = frozenset({
 })
 
 
+@lru_cache(maxsize=4096)
+def _split_clause_parts(
+    chunk: str,
+) -> tuple[
+    str,
+    tuple[str, ...],
+    tuple[tuple[str, str, str, tuple[str, ...], tuple[str, ...], bool], ...],
+]:
+    parts = _CLAUSE_BREAK_RE.split(chunk)
+    head = parts[0]
+    head_toks = tuple(_raw_token_seq(head))
+    rest = tuple(
+        (
+            parts[i],
+            parts[i].strip(),
+            parts[i + 1],
+            tuple(_raw_token_seq(parts[i])),
+            tuple(_raw_token_seq(parts[i + 1])),
+            bool(_SUBJ_I_RE.match(parts[i + 1])),
+        )
+        for i in range(1, len(parts), 2)
+    )
+    return (head, head_toks, rest)
+
+
+@lru_cache(maxsize=4096)
+def _split_clauses_with_tokens_cached(
+    chunk: str,
+    anchors: frozenset[str],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    head, head_toks, rest = _split_clause_parts(chunk)
+    clauses: list[str] = [head]
+    clause_toks: list[list[str]] = [list(head_toks)]
+    for delimiter, bare, following, delim_toks, follow, starts_subj_i in rest:
+        has_finite = any(_looks_like_verb(t, follow, k, anchors)
+                         for k, t in enumerate(follow))
+        if bare == ";":
+            split = True
+        elif bare in _COLON_DASH_DELIMS:
+            split = has_finite and (not _STRONG_CONTAINMENT_CUES.isdisjoint(clause_toks[-1]))
+        elif bare == ",":
+            left = clause_toks[-1]
+            if not left or (left[0] in _LOCATIVE_COMMA_PREPS
+                            and (len(left) <= 2
+                                 or any(_anchor_matches(t, anchors)
+                                        for t in left))):
+                split = False
+            elif left[0] in _CONDITIONAL_STARTERS:
+                # Only temporal reduced adjuncts ("Once installed", "When
+                # configured") are discarded; conditional prefixes ("If
+                # upgraded", "Unless disabled") stay attached so the
+                # block-before guard rejects unasserted claims (#14910).
+                split = left[0] in _TEMPORAL_COMMA_STARTERS and len(left[1:]) <= 1
+            else:
+                split = left[0] in _LEADING_PHRASE_STARTERS
+        else:
+            # A bare conjunction at the START of the sentence has no left
+            # clause to split from; keeping it in-clause lets the leading-
+            # conditional guard ("While Harbor contains …") see it. A follower
+            # that starts with the verb/cue is a coordinated predicate sharing
+            # the same subject ("Harbor provides X and includes Y").
+            starts_verb = bool(follow) and (
+                follow[0] in _CONTAINMENT_VERB_CUES
+                or _looks_like_verb(follow[0], follow, 0, anchors))
+            starts_subj_pronoun = bool(
+                (follow and follow[0] in _SUBJ_PRONOUNS)
+                or starts_subj_i
+            )
+            split = ((has_finite or starts_subj_pronoun)
+                     and bool(clause_toks[-1])
+                     and not starts_verb)
+        if split:
+            clauses.append(following)
+            clause_toks.append(list(follow))
+        else:
+            clauses[-1] = clauses[-1] + " " + delimiter + " " + following
+            clause_toks[-1].extend(delim_toks)
+            clause_toks[-1].extend(follow)
+    return tuple(
+        (c, tuple(t)) for c, t in zip(clauses, clause_toks, strict=True)
+    )
+
+
+def _split_clauses_with_tokens(
+    chunk: str,
+    anchors: frozenset[str] = frozenset(),
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Return cached immutable ``(clause_text, raw_tokens)`` pairs."""
+    if not isinstance(anchors, frozenset):
+        anchors = frozenset(anchors)
+    return _split_clauses_with_tokens_cached(chunk, anchors)
+
+
 def _split_clauses(chunk: str,
                    anchors: frozenset[str] = frozenset()) -> list[str]:
     """Clause-bounded pieces of a sentence.
@@ -4389,56 +4985,7 @@ def _split_clauses(chunk: str,
     * A dash/colon splits only when the follower carries a verb and the left
       side already holds a cue (so "Harbor — a product — contains X" stays).
     """
-    parts = _CLAUSE_BREAK_RE.split(chunk)
-    clauses = [parts[0]]
-    for i in range(1, len(parts), 2):
-        delimiter, following = parts[i], parts[i + 1]
-        follow = _raw_token_seq(following)
-        has_finite = any(_looks_like_verb(t, follow, k, anchors)
-                         for k, t in enumerate(follow))
-        bare = delimiter.strip()
-        if bare == ";":
-            split = True
-        elif bare in {":", "—", "–"}:
-            left_tokens = set(_raw_token_seq(clauses[-1]))
-            split = has_finite and bool(
-                left_tokens & (CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED))
-        elif bare == ",":
-            left = _raw_token_seq(clauses[-1])
-            if not left or (left[0] in {"in", "inside", "within"}
-                            and (len(left) <= 2
-                                 or any(_anchor_matches(t, anchors)
-                                        for t in left))):
-                split = False
-            elif left[0] in _CONDITIONAL_STARTERS:
-                # Only temporal reduced adjuncts ("Once installed", "When
-                # configured") are discarded; conditional prefixes ("If
-                # upgraded", "Unless disabled") stay attached so the
-                # block-before guard rejects unasserted claims (#14910).
-                split = left[0] in {"once", "when"} and len(left[1:]) <= 1
-            else:
-                split = left[0] in _LEADING_PHRASE_STARTERS
-        else:
-            # A bare conjunction at the START of the sentence has no left
-            # clause to split from; keeping it in-clause lets the leading-
-            # conditional guard ("While Harbor contains …") see it. A follower
-            # that starts with the verb/cue is a coordinated predicate sharing
-            # the same subject ("Harbor provides X and includes Y").
-            starts_verb = bool(follow) and (
-                follow[0] in _CONTAINMENT_VERB_CUES
-                or _looks_like_verb(follow[0], follow, 0, anchors))
-            starts_subj_pronoun = bool(
-                (follow and follow[0] in {"we", "they", "he", "she", "you"})
-                or re.match(r"^\s*i\s+[a-z]", following, re.IGNORECASE)
-            )
-            split = ((has_finite or starts_subj_pronoun)
-                     and bool(_raw_token_seq(clauses[-1]))
-                     and not starts_verb)
-        if split:
-            clauses.append(following)
-        else:
-            clauses[-1] = clauses[-1] + " " + delimiter + " " + following
-    return clauses
+    return [c for c, _ in _split_clauses_with_tokens(chunk, anchors)]
 
 
 # ── 2. declared pack relations — domain/range-constrained closed choice ────
@@ -4454,6 +5001,10 @@ def _dispatch_declared(
     stats: dict,
     store_entities: Sequence[Mapping] | None = None,
     source_turns: Sequence[str] | None = None,
+    _source_sentences: frozenset[str] | None = None,
+    _prepared_turns: Sequence[_PreparedTurn] | None = None,
+    _anchor_turn_cache: dict[str, frozenset[int]] | None = None,
+    _bare_turn_idxs: frozenset[int] | None = None,
 ) -> list[Connection]:
     """The generic declared-relation search (``memberOf``, ``performs``,
     ``owns``, ``dependsOn``, ``addresses`` …).
@@ -4535,6 +5086,16 @@ def _dispatch_declared(
                            for tokens in sentence_tokens)):
             continue
         partners.append((stored, True))
+    adm_cache: dict[tuple[object, object], list[dict]] = {}
+
+    def _admissible_cached(k1: object, k2: object) -> list[dict]:
+        key = (k1, k2)
+        cached = adm_cache.get(key)
+        if cached is None:
+            cached = admissible_predicates(k1, k2, declared)
+            adm_cache[key] = cached
+        return cached
+
     for a in entities:
         for b, from_store in partners:
             if a is b:
@@ -4550,8 +5111,7 @@ def _dispatch_declared(
             if not from_store and not (
                     set(a.get("items") or ()) & set(b.get("items") or ())):
                 continue
-            admitted = admissible_predicates(a.get("kind"), b.get("kind"),
-                                             declared)
+            admitted = _admissible_cached(a.get("kind"), b.get("kind"))
             if not admitted:
                 continue
             seen.add(pair_fold)
@@ -4563,26 +5123,53 @@ def _dispatch_declared(
         stats["truncated"] += 1
     out: list[Connection] = []
     source_sentences = (
-        _build_source_sentence_index(source_turns)
+        _source_sentences
+        if _source_sentences is not None
+        else (
+            _build_source_sentence_index(source_turns)
+            if source_turns is not None
+            else None
+        )
+    )
+    prepared_turns = (
+        list(_prepared_turns)
+        if _prepared_turns is not None
+        else _prepare_source_turns(source_turns)
+    )
+    anchor_turn_cache: dict[str, frozenset[int]] = (
+        _anchor_turn_cache if _anchor_turn_cache is not None else {}
+    )
+    bare_turn_idxs: frozenset[int] = (
+        _bare_turn_idxs
+        if _bare_turn_idxs is not None
+        else frozenset(i for i, pt in enumerate(prepared_turns) if pt.has_bare)
+    )
+    prepared_raw_turns: list[tuple[str, str]] | None = (
+        [(pt.raw_turn, pt.raw_norm_turn) for pt in prepared_turns]
         if source_turns is not None
         else None
     )
-    prepared_turns: list[tuple[str, str, bool]] = [
-        (
-            turn,
-            re.sub(r"\s+", " ", _normalize_width_and_fold(turn)),
-            _has_bare_retraction_or_anaphor_sentence(turn),
-        )
-        for raw_turn in source_turns or ()
-        if (turn := str(raw_turn or "").strip())
-    ]
+    norm_turn_by_text: dict[str, str] = {pt.turn: pt.norm_turn for pt in prepared_turns}
     item_texts = {index: item for index, item in _batch_items(embed_list)}
     positive_texts = {
         index: _positive_item_text(item, source_sentences=source_sentences)
         for index, item in item_texts.items()
     }
+    all_items_by_tok: dict[str, set[int]] = {}
+    bare_untagged_items: set[int] = set()
+    for idx, it in item_texts.items():
+        has_tags = bool(it.get("about_entities"))
+        for field_name in ("content", "quote"):
+            val = it.get(field_name)
+            if not val:
+                continue
+            norm_val = _normalize_width_and_fold(val)
+            for tok in _token_set_with_possessives(_raw_token_seq(norm_val)):
+                all_items_by_tok.setdefault(tok, set()).add(idx)
+            if not has_tags and _has_bare_retraction_or_anaphor_sentence(val):
+                bare_untagged_items.add(idx)
     for a, b, from_store in pairs:
-        admitted = admissible_predicates(a.get("kind"), b.get("kind"), declared)
+        admitted = _admissible_cached(a.get("kind"), b.get("kind"))
         if not admitted:
             continue
         src, dst = str(a["name"]), str(b["name"])
@@ -4622,9 +5209,21 @@ def _dispatch_declared(
         both_items = a_items & b_items
         src_items, dst_items = (a_items, b_items) if forward else (b_items, a_items)
         focus_items = a_items if from_store else (a_items | b_items)
+        src_toks = _content_set(src)
+        dst_toks = _content_set(dst)
+        if src_toks and dst_toks:
+            src_mention = set.intersection(
+                *(all_items_by_tok.get(t, set()) for t in src_toks)
+            )
+            dst_mention = set.intersection(
+                *(all_items_by_tok.get(t, set()) for t in dst_toks)
+            )
+            cand_idxs = focus_items | src_mention | dst_mention | bare_untagged_items
+        else:
+            cand_idxs = set(item_texts)
         decl_blocking_items = {
-            idx for idx in item_texts
-            if any(
+            idx for idx in cand_idxs
+            if idx in item_texts and any(
                 _item_blocks_cooccurrence_containment(
                     item_texts[idx].get(field), src, dst,
                     co_tagged=(idx in both_items),
@@ -4639,22 +5238,38 @@ def _dispatch_declared(
         }
         decl_blocking_turns: list[str] = []
         seen_decl_turns: set[str] = set()
-        for turn, norm_turn, has_bare in prepared_turns:
-            if turn in seen_decl_turns:
-                continue
-            endpoint_match = (
-                _contains_anchor_norm(norm_turn, src)
-                or _contains_anchor_norm(norm_turn, dst)
+        seen_decl_raw_turns: set[str] = set()
+        min_decl_blocking_chars = 0
+        decl_passage_over_budget = False
+        if prepared_turns:
+            src_norm_anchor = _norm_anchor_key(src)
+            dst_norm_anchor = _norm_anchor_key(dst)
+            ep_idxs = (
+                _turns_matching_anchor(src_norm_anchor, prepared_turns, anchor_turn_cache)
+                | _turns_matching_anchor(dst_norm_anchor, prepared_turns, anchor_turn_cache)
             )
-            bare_match = (not endpoint_match) and has_bare
-            if not (endpoint_match or bare_match):
-                continue
-            if _item_blocks_cooccurrence_containment(
-                turn, src, dst, item_has_tags=endpoint_match,
-                check_containment_cues=False,
-            ):
-                seen_decl_turns.add(turn)
-                decl_blocking_turns.append(turn)
+            for i in sorted(ep_idxs | bare_turn_idxs):
+                pt = prepared_turns[i]
+                if pt.turn in seen_decl_turns:
+                    continue
+                if _item_blocks_cooccurrence_containment(
+                    pt.turn, src, dst, item_has_tags=(i in ep_idxs),
+                    check_containment_cues=False,
+                    _preparsed=pt,
+                ):
+                    seen_decl_turns.add(pt.turn)
+                    decl_blocking_turns.append(pt.turn)
+                    if not pt.has_word_char:
+                        decl_passage_over_budget = True
+                        break
+                    if pt.matches_self_anchor and pt.raw_turn not in seen_decl_raw_turns:
+                        seen_decl_raw_turns.add(pt.raw_turn)
+                        min_decl_blocking_chars += pt.encoded_len + (
+                            1 if len(seen_decl_raw_turns) > 1 else 0
+                        )
+                        if min_decl_blocking_chars > _MAX_CHOICE_PASSAGE_CHARS:
+                            decl_passage_over_budget = True
+                            break
         evidence_items = focus_items | decl_blocking_items
         decl_anchors = [src, dst]
         decl_required_quotes: list[str] = []
@@ -4696,8 +5311,8 @@ def _dispatch_declared(
             pred_compact = _raw_token_seq(_normalize_width_and_fold(
                 re.sub(r"[\s_-]+", "", str(offered[0] or ""))
             ))
-            pred_variants: list[list[str]] = []
-            for pv in (pred_split, pred_compact):
+            pred_variants: list[tuple[str, ...]] = []
+            for pv in (tuple(pred_split), tuple(pred_compact)):
                 if pv and pv not in pred_variants:
                     pred_variants.append(pv)
             stated_ok = False
@@ -4709,9 +5324,8 @@ def _dispatch_declared(
                     for chunk, delimiter in _split_sentences(pos_text):
                         if "?" in delimiter:
                             continue
-                        for clause in _split_clauses(
+                        for _clause, ctoks in _split_clauses_with_tokens(
                                 chunk, src_tokens | dst_tokens):
-                            ctoks = _raw_token_seq(clause)
                             if (
                                 not ctoks
                                 or _has_contest_word(ctoks)
@@ -4779,7 +5393,9 @@ def _dispatch_declared(
                 passage = _choice_passage(
                     embed_list, evidence_items, source_turns,
                     anchors=decl_anchors,
-                    required_quotes=decl_required_quotes)
+                    required_quotes=decl_required_quotes,
+                    _prepared_raw_turns=prepared_raw_turns,
+                    _precomputed_norms=norm_turn_by_text)
                 if passage is None:
                     declared_single_ok = False
         if declared_single_ok:
@@ -4789,10 +5405,16 @@ def _dispatch_declared(
             # band arm exists for pairs the document stated TOGETHER (both endpoints
             # in this batch); it must not reach a pair whose other end is a graph
             # node the document merely mentioned.
-            passage = _choice_passage(
-                embed_list, evidence_items, source_turns,
-                anchors=decl_anchors,
-                required_quotes=decl_required_quotes)
+            passage = (
+                None
+                if decl_passage_over_budget
+                else _choice_passage(
+                    embed_list, evidence_items, source_turns,
+                    anchors=decl_anchors,
+                    required_quotes=decl_required_quotes,
+                    _prepared_raw_turns=prepared_raw_turns,
+                    _precomputed_norms=norm_turn_by_text)
+            )
             if passage is None:
                 stats["held"] += 1
                 if from_store:
@@ -7086,15 +7708,31 @@ def dispatch_connections(
     per_family: dict[str, int] = {}
     decisions: list[Connection] = []
 
+    prepared_turns = _prepare_source_turns(source_turns)
+    source_sentences = (
+        _build_source_sentence_index(source_turns, _prepared_turns=prepared_turns)
+        if source_turns is not None
+        else None
+    )
+    anchor_turn_cache: dict[str, frozenset[int]] = {}
+    bare_turn_idxs = frozenset(i for i, pt in enumerate(prepared_turns) if pt.has_bare)
     for family, fn in (
         (FAMILY_PART_OF, lambda: _dispatch_part_of(
             embed_list, entities, containment_declarations(declared),
             decider=decider, escalate=bounded_escalate, stats=stats,
-            store_entities=stored, source_turns=source_turns)),
+            store_entities=stored, source_turns=source_turns,
+            _source_sentences=source_sentences,
+            _prepared_turns=prepared_turns,
+            _anchor_turn_cache=anchor_turn_cache,
+            _bare_turn_idxs=bare_turn_idxs)),
         (FAMILY_DECLARED, lambda: _dispatch_declared(
             embed_list, entities, declared, decider=decider,
             escalate=bounded_escalate, stats=stats,
-            store_entities=stored, source_turns=source_turns)),
+            store_entities=stored, source_turns=source_turns,
+            _source_sentences=source_sentences,
+            _prepared_turns=prepared_turns,
+            _anchor_turn_cache=anchor_turn_cache,
+            _bare_turn_idxs=bare_turn_idxs)),
         (FAMILY_IMPL, lambda: _dispatch_impl(
             embed_list, entities, decider=decider, escalate=bounded_escalate,
             stats=stats)),
