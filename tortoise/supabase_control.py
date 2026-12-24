@@ -3919,6 +3919,68 @@ def snapshot_run_complete(cp, *, run_id: str, org_id: str, connector_id: str,
     return result
 
 
+def connector_source_lease_acquire(
+    cp,
+    *,
+    org_id: str,
+    connector_id: str,
+    expected_config_generation: int,
+    logical_source_key: str,
+    lease_token: str,
+    ttl_seconds: int = 120,
+    min_floor: int = 0,
+    allocate_revision: bool = True,
+    renew_only: bool = False,
+) -> dict:
+    """Acquire or renew an exclusive cross-worker lease on ``(org_id, logical_source_key)``."""
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds < 1 or ttl_seconds > 900:
+        raise ValueError("ttl_seconds must be an exact int in 1..900")
+    if isinstance(min_floor, bool) or not isinstance(min_floor, int) or min_floor < 0 or min_floor > 999_999_999_999_999_998:
+        raise ValueError("min_floor must be an exact int in 0..999999999999999998")
+    result = cp.rpc_value(
+        "acquire_connector_source_lease",
+        {
+            "p_org_id": org_id,
+            "p_connector_id": connector_id,
+            "p_expected_config_generation": expected_config_generation,
+            "p_logical_source_key": logical_source_key,
+            "p_lease_token": lease_token,
+            "p_ttl_seconds": ttl_seconds,
+            "p_min_floor": min_floor,
+            "p_allocate_revision": bool(allocate_revision),
+            "p_renew_only": bool(renew_only),
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "acquire_connector_source_lease returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
+def connector_source_lease_release(
+    cp,
+    *,
+    org_id: str,
+    logical_source_key: str,
+    lease_token: str,
+) -> dict:
+    """Release a cross-worker source lease iff ``lease_token`` still owns it."""
+    result = cp.rpc_value(
+        "release_connector_source_lease",
+        {
+            "p_org_id": org_id,
+            "p_logical_source_key": logical_source_key,
+            "p_lease_token": lease_token,
+        },
+    )
+    if not isinstance(result, dict):
+        raise RuntimeError(
+            "release_connector_source_lease returned non-dict result: "
+            f"{result!r}")
+    return result
+
+
 def snapshot_run_fail(cp, *, run_id: str, org_id: str, connector_id: str,
                       expected_config_generation: int,
                       error: str = "") -> dict:

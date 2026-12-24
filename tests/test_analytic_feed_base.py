@@ -3074,36 +3074,301 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
     assert res_tie_back["sync_cursor"]["last_id"] == 5
     assert res_tie_back["sync_cursor"]["source_revision"] == 6
 
-    # Real PGlite verification of all 5 R1 SQL fixes directly against public.complete_connector_snapshot_run!
-    pg_conn, is_psycopg = _open_real_record_conn("org_pg_mr", "g_pg_mr")
-    try:
-        if is_psycopg:
-            return
-        cur = pg_conn.cursor()
+    # R2 P1: Revisionless retry before an unresolved gap must NOT publish a revision
+    # committed beyond that gap.
+    cp_gap = FakeControlPlane()
+    cg = sc.connector_create(
+        cp_gap, org_id="org_gap_iso", source_type="synthetic_feed",
+        config={}, graph_id="g_gap_iso", config_generation=1,
+        logical_source_key="synthetic_feed:org_gap_iso",
+    )
+    assert cg is not None
+    cg_id = str(cg["id"])
+    rg_w1 = sc.snapshot_run_create(
+        cp_gap, org_id="org_gap_iso", graph_id="g_gap_iso", connector_id=cg_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="gw1", observed_at="2026-11-09T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 4},
+    )
+    assert rg_w1 is not None
+    assert sc.snapshot_run_complete(
+        cp_gap, run_id=str(rg_w1["run_id"]), org_id="org_gap_iso",
+        connector_id=cg_id, expected_config_generation=1,
+        new_cursor={"source_revision": 4},
+    )["sync_cursor"]["source_revision"] == 4
+    rg_w2 = sc.snapshot_run_create(
+        cp_gap, org_id="org_gap_iso", graph_id="g_gap_iso", connector_id=cg_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-16T00:00:00Z", period_end="2026-11-23T00:00:00Z",
+        payload_hash="gw2", observed_at="2026-11-23T01:00:00Z",
+        status="failed",
+    )
+    rg_w3 = sc.snapshot_run_create(
+        cp_gap, org_id="org_gap_iso", graph_id="g_gap_iso", connector_id=cg_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-23T00:00:00Z", period_end="2026-11-30T00:00:00Z",
+        payload_hash="gw3", observed_at="2026-11-30T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 9},
+    )
+    assert rg_w2 is not None and rg_w3 is not None
+    res_gw3 = sc.snapshot_run_complete(
+        cp_gap, run_id=str(rg_w3["run_id"]), org_id="org_gap_iso",
+        connector_id=cg_id, expected_config_generation=1,
+        new_cursor={"source_revision": 9},
+    )
+    assert res_gw3["committed"] is True and res_gw3["reason"] == "earlier_incomplete_run"
+    rg_w1_retry = sc.snapshot_run_create(
+        cp_gap, org_id="org_gap_iso", graph_id="g_gap_iso", connector_id=cg_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="gw1r", observed_at="2026-12-01T01:00:00Z",
+    )
+    assert rg_w1_retry is not None
+    res_gw1r = sc.snapshot_run_complete(
+        cp_gap, run_id=str(rg_w1_retry["run_id"]), org_id="org_gap_iso",
+        connector_id=cg_id, expected_config_generation=1,
+        new_cursor={"page": 0},
+    )
+    assert res_gw1r["committed"] is True and res_gw1r["cursor_advanced"] is True
+    assert res_gw1r["sync_cursor"]["source_revision"] == 4
+    rg_w1b = sc.snapshot_run_create(
+        cp_gap, org_id="org_gap_iso", graph_id="g_gap_iso", connector_id=cg_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-09T00:00:00Z", period_end="2026-11-16T00:00:00Z",
+        payload_hash="gw1b", observed_at="2026-12-01T02:00:00Z",
+    )
+    assert rg_w1b is not None
+    res_gw1b = sc.snapshot_run_complete(
+        cp_gap, run_id=str(rg_w1b["run_id"]), org_id="org_gap_iso",
+        connector_id=cg_id, expected_config_generation=1,
+        new_cursor={"page": 1},
+    )
+    assert res_gw1b["committed"] is True and res_gw1b["cursor_advanced"] is True
+    assert res_gw1b["sync_cursor"] == {"page": 1, "source_revision": 4}
+    cg_mid = sc.connector_by_id(cp_gap, "org_gap_iso", cg_id)
+    assert cg_mid is not None and cg_mid["sync_cursor"] == {"page": 1, "source_revision": 4}
+    rg_w2_fill = sc.snapshot_run_create(
+        cp_gap, org_id="org_gap_iso", graph_id="g_gap_iso", connector_id=cg_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-16T00:00:00Z", period_end="2026-11-23T00:00:00Z",
+        payload_hash="gw2f", observed_at="2026-12-01T03:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 10},
+    )
+    assert rg_w2_fill is not None
+    res_gw2f = sc.snapshot_run_complete(
+        cp_gap, run_id=str(rg_w2_fill["run_id"]), org_id="org_gap_iso",
+        connector_id=cg_id, expected_config_generation=1,
+        new_cursor={"source_revision": 10},
+    )
+    assert res_gw2f["committed"] is True and res_gw2f["cursor_advanced"] is True
+    assert res_gw2f["sync_cursor"]["source_revision"] == 10
 
-        def _pg_complete(run_id_sql: str, cid_sql: str, new_cur_sql: str, org_sql: str = "org_pg_mr") -> dict:
-            cur.execute(
-                f"SELECT public.complete_connector_snapshot_run("
-                f"'{run_id_sql}'::uuid, '{org_sql}', '{cid_sql}'::uuid, 1, {new_cur_sql}) AS res"
-            )
+    # R2 P2: Revisionless non-object cursors preserve exact JSON shape in FakeControlPlane.
+    for idx, non_obj in enumerate(([], [1], "bar", 1.5)):
+        cp_no = FakeControlPlane()
+        org_no = f"org_nobj_{idx}"
+        c_no = sc.connector_create(
+            cp_no, org_id=org_no, source_type="synthetic_feed",
+            config={}, graph_id=f"g_nobj_{idx}", config_generation=1,
+            logical_source_key=f"synthetic_feed:{org_no}",
+        )
+        assert c_no is not None
+        r_no = sc.snapshot_run_create(
+            cp_no, org_id=org_no, graph_id=f"g_nobj_{idx}", connector_id=str(c_no["id"]),
+            config_generation=1, provider="synthetic_feed",
+            period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+            payload_hash=f"hno-{idx}", observed_at="2026-11-09T01:00:00Z",
+        )
+        assert r_no is not None
+        res_no = sc.snapshot_run_complete(
+            cp_no, run_id=str(r_no["run_id"]), org_id=org_no,
+            connector_id=str(c_no["id"]), expected_config_generation=1,
+            new_cursor=non_obj,  # type: ignore[arg-type]
+        )
+        assert res_no["committed"] is True and res_no["cursor_advanced"] is True
+        assert res_no["sync_cursor"] == non_obj and type(res_no["sync_cursor"]) is type(non_obj)
+        stored_no = sc.connector_by_id(cp_no, org_no, str(c_no["id"]))
+        assert stored_no is not None
+        assert stored_no["sync_cursor"] == non_obj and type(stored_no["sync_cursor"]) is type(non_obj)
+
+    # Durable cross-worker source lease & disconnect/reconnect high-water mark (FakeControlPlane).
+    cp_ls = FakeControlPlane()
+    org_ls = "org_lease_fake"
+    lsk_a = f"synthetic_feed:{org_ls}:inst_a"
+    lsk_b = f"synthetic_feed:{org_ls}:inst_b"
+    c_ls = sc.connector_create(
+        cp_ls, org_id=org_ls, source_type="synthetic_feed",
+        config={}, graph_id="g_ls", config_generation=1,
+        logical_source_key=lsk_a,
+    )
+    assert c_ls is not None
+    c_ls_id = str(c_ls["id"])
+    with pytest.raises(ValueError, match="exact int"):
+        sc.connector_source_lease_acquire(
+            cp_ls, org_id=org_ls, connector_id=c_ls_id, expected_config_generation=1,
+            logical_source_key=lsk_a, lease_token="tok_bad", min_floor=1.0,  # type: ignore[arg-type]
+        )
+    la1 = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_a", ttl_seconds=60,
+    )
+    assert la1["acquired"] is True and la1["source_revision"] == 1
+    assert sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_b", ttl_seconds=60,
+    )["reason"] == "sync_lease_held"
+    assert sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_a", ttl_seconds=60, renew_only=True,
+    )["renewed"] is True
+    # Expire tok_a, let tok_b take over rev 2; tok_a cannot renew, release, or commit rev 1.
+    cp_ls.tables["connector_logical_source_state"][0]["lease_expires_at"] = "2020-01-01T00:00:00+00:00"
+    assert sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_a", ttl_seconds=60, renew_only=True,
+    )["reason"] == "stale_sync_lease"
+    la2 = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_b", ttl_seconds=60,
+    )
+    assert la2["acquired"] is True and la2["source_revision"] == 2
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="tok_a",
+    )["released"] is False
+    r_ls1 = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ls_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="ls1", observed_at="2026-11-09T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 1},
+    )
+    r_ls2 = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ls_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="ls2", observed_at="2026-11-09T02:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 2},
+    )
+    assert r_ls1 is not None and r_ls2 is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ls1["run_id"]), org_id=org_ls,
+        connector_id=c_ls_id, expected_config_generation=1,
+        new_cursor={"source_revision": 1},
+    )["reason"] == "stale_sync_lease"
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ls2["run_id"]), org_id=org_ls,
+        connector_id=c_ls_id, expected_config_generation=1,
+        new_cursor={"source_revision": 2},
+    )["committed"] is True
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ls1["run_id"]), org_id=org_ls,
+        connector_id=c_ls_id, expected_config_generation=1,
+        new_cursor={"source_revision": 1},
+    )["reason"] == "stale_source_revision"
+    # Disconnect + reconnect same logical_source_key preserves rev 2 -> allocates rev 3; other key starts at 1.
+    assert sc.connector_delete(cp_ls, org_ls, c_ls_id) is True
+    c_ls2 = sc.connector_create(
+        cp_ls, org_id=org_ls, source_type="synthetic_feed",
+        config={}, graph_id="g_ls", config_generation=1,
+        logical_source_key=lsk_a,
+    )
+    assert c_ls2 is not None
+    c_ls2_id = str(c_ls2["id"])
+    la3 = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls2_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_c", ttl_seconds=60,
+    )
+    assert la3["acquired"] is True and la3["source_revision"] == 3
+    r_ls_stale = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ls2_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="lsst", observed_at="2026-11-09T03:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 2},
+    )
+    assert r_ls_stale is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ls_stale["run_id"]), org_id=org_ls,
+        connector_id=c_ls2_id, expected_config_generation=1,
+        new_cursor={"source_revision": 2},
+    )["reason"] == "stale_source_revision"
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="tok_c",
+    )["released"] is True
+    # Standalone lock (allocate_revision=False) does not advance max_allocated_revision.
+    lo = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls2_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_lock", ttl_seconds=60,
+        allocate_revision=False,
+    )
+    assert lo["acquired"] is True and lo["source_revision"] is None and lo["max_allocated_revision"] == 3
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="tok_lock",
+    )["released"] is True
+    c_lsb = sc.connector_create(
+        cp_ls, org_id=org_ls, source_type="synthetic_feed_b",
+        config={}, graph_id="g_ls", config_generation=1,
+        logical_source_key=lsk_b,
+    )
+    assert c_lsb is not None
+    lb1 = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=str(c_lsb["id"]), expected_config_generation=1,
+        logical_source_key=lsk_b, lease_token="tok_inst_b", ttl_seconds=60,
+    )
+    assert lb1["acquired"] is True and lb1["source_revision"] == 1
+    # Rollback safety: incompatible_frontier_cursor_shape must NOT advance max_committed_revision.
+    assert not any(
+        s["logical_source_key"] == "synthetic_feed:org_front" and int(s["max_committed_revision"]) > 0
+        for s in cp_front.tables.get("connector_logical_source_state", [])
+    )
+
+    # Real SQL verification (psycopg or PGlite) directly against public.complete_connector_snapshot_run!
+    pg_suffix = uuid.uuid4().hex[:8]
+    pg_org = f"org_pg_mr_{pg_suffix}"
+    pg_graph = f"g_pg_mr_{pg_suffix}"
+    pg_conn, is_psycopg = _open_real_record_conn(pg_org, pg_graph)
+    try:
+        def _exec(sql_stmt: str) -> None:
+            if is_psycopg:
+                with pg_conn.cursor() as c:
+                    c.execute(sql_stmt)
+                pg_conn.commit()
+            else:
+                pg_conn.exec_raw(sql_stmt)
+
+        def _query_one(sql_stmt: str, col: str):
+            cur = pg_conn.cursor()
+            cur.execute(sql_stmt)
             row = cur.fetchone()
+            if is_psycopg:
+                pg_conn.commit()
             assert row is not None
-            return row["res"]
+            return row[col] if isinstance(row, dict) else row[0]
+
+        def _pg_complete(run_id_sql: str, cid_sql: str, new_cur_sql: str, org_sql: str = pg_org) -> dict:
+            return _query_one(
+                f"SELECT public.complete_connector_snapshot_run("
+                f"'{run_id_sql}'::uuid, '{org_sql}', '{cid_sql}'::uuid, 1, {new_cur_sql}) AS res",
+                "res",
+            )
 
         pg_cid = str(uuid.uuid4())
         pg_empty_cid = str(uuid.uuid4())
         pg_front_cid = str(uuid.uuid4())
-        pg_conn.exec_raw(
+        pg_gap_cid = str(uuid.uuid4())
+        _exec(
             f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
-            f"('{pg_cid}', 'org_pg_mr', 'synthetic_feed', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr'), "
-            f"('{pg_empty_cid}', 'org_pg_mr', 'synthetic_feed_e', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr_e'), "
-            f"('{pg_front_cid}', 'org_pg_mr', 'synthetic_feed_f', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr_f');"
+            f"('{pg_cid}', '{pg_org}', 'synthetic_feed', '{{}}'::jsonb, 1, 'synthetic_feed:{pg_org}'), "
+            f"('{pg_empty_cid}', '{pg_org}', 'synthetic_feed_e', '{{}}'::jsonb, 1, 'synthetic_feed:{pg_org}_e'), "
+            f"('{pg_front_cid}', '{pg_org}', 'synthetic_feed_f', '{{}}'::jsonb, 1, 'synthetic_feed:{pg_org}_f'), "
+            f"('{pg_gap_cid}', '{pg_org}', 'synthetic_feed_g', '{{}}'::jsonb, 1, 'synthetic_feed:{pg_org}_g');"
         )
         # 1) Cursorless completion
         id_empty = str(uuid.uuid4())
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
-            f"VALUES ('{id_empty}', 'org_pg_mr', 'g_pg_mr', '{pg_empty_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pe', 'running');"
+            f"VALUES ('{id_empty}', '{pg_org}', '{pg_graph}', '{pg_empty_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pe', 'running');"
         )
         pg_res_empty = _pg_complete(id_empty, pg_empty_cid, "NULL")
         assert pg_res_empty["committed"] is True and pg_res_empty["cursor_advanced"] is True
@@ -3116,12 +3381,12 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         id_r4 = str(uuid.uuid4())
         id_revless = str(uuid.uuid4())
         id_scalar = str(uuid.uuid4())
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
-            f"('{id_gap}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'pg1', 'failed', NULL), "
-            f"('{id_r2}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'pg2', 'running', '{{\"source_revision\":2}}'::jsonb), "
-            f"('{id_r3}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'pg3', 'running', '{{\"source_revision\":3}}'::jsonb), "
-            f"('{id_r4}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'pg4', 'running', '{{\"source_revision\":4}}'::jsonb);"
+            f"('{id_gap}', '{pg_org}', '{pg_graph}', '{pg_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'pg1', 'failed', NULL), "
+            f"('{id_r2}', '{pg_org}', '{pg_graph}', '{pg_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'pg2', 'running', '{{\"source_revision\":2}}'::jsonb), "
+            f"('{id_r3}', '{pg_org}', '{pg_graph}', '{pg_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'pg3', 'running', '{{\"source_revision\":3}}'::jsonb), "
+            f"('{id_r4}', '{pg_org}', '{pg_graph}', '{pg_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'pg4', 'running', '{{\"source_revision\":4}}'::jsonb);"
         )
         pg_r3 = _pg_complete(id_r3, pg_cid, "'{\"source_revision\":3}'::jsonb")
         assert pg_r3["committed"] is True and pg_r3["reason"] == "earlier_incomplete_run"
@@ -3133,78 +3398,250 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         pg_r4 = _pg_complete(id_r4, pg_cid, "'{\"source_revision\":4}'::jsonb")
         assert pg_r4["committed"] is True and pg_r4["cursor_advanced"] is True
         assert pg_r4["sync_cursor"]["source_revision"] == 4
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
-            f"('{id_revless}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pgr', 'running', NULL);"
+            f"('{id_revless}', '{pg_org}', '{pg_graph}', '{pg_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pgr', 'running', NULL);"
         )
         pg_rl = _pg_complete(id_revless, pg_cid, "'{\"page\":1}'::jsonb")
         assert pg_rl["committed"] is True and pg_rl["cursor_advanced"] is True
         assert pg_rl["sync_cursor"]["source_revision"] == 4
 
         # 4) Scalar incoming cursor refused; scalar frontier rolls back
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
-            f"('{id_scalar}', 'org_pg_mr', 'g_pg_mr', '{pg_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pgs', 'running', NULL);"
+            f"('{id_scalar}', '{pg_org}', '{pg_graph}', '{pg_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'pgs', 'running', NULL);"
         )
         pg_sc = _pg_complete(id_scalar, pg_cid, "'\"bar\"'::jsonb")
         assert pg_sc["committed"] is False and pg_sc["reason"] == "invalid_cursor_shape"
         id_fl = str(uuid.uuid4())
         id_fb = str(uuid.uuid4())
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
-            f"('{id_fl}', 'org_pg_mr', 'g_pg_mr', '{pg_front_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'fl', 'committed', '\"foo\"'::jsonb), "
-            f"('{id_fb}', 'org_pg_mr', 'g_pg_mr', '{pg_front_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'fb', 'running', '{{\"source_revision\":4}}'::jsonb);"
+            f"('{id_fl}', '{pg_org}', '{pg_graph}', '{pg_front_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-12-21T00:00:00Z', 'fl', 'committed', '\"foo\"'::jsonb), "
+            f"('{id_fb}', '{pg_org}', '{pg_graph}', '{pg_front_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-12-14T00:00:00Z', 'fb', 'running', '{{\"source_revision\":4}}'::jsonb);"
         )
         pg_fb = _pg_complete(id_fb, pg_front_cid, "'{\"source_revision\":4}'::jsonb")
         assert pg_fb["committed"] is False and pg_fb["reason"] == "incompatible_frontier_cursor_shape"
-        cur.execute(f"SELECT status FROM public.connector_snapshot_runs WHERE run_id = '{id_fb}'::uuid")
-        fb_row = cur.fetchone()
-        assert fb_row is not None and fb_row["status"] == "running"
+        assert _query_one(
+            f"SELECT status FROM public.connector_snapshot_runs WHERE run_id = '{id_fb}'::uuid",
+            "status",
+        ) == "running"
 
-        # 6) Same-window frontier tie: source_revision DESC beats a later completed_at.
+        # 5) R2 P1: Gap isolation — revisionless retry / prefix completion must NOT leak rev 9 beyond failed w2.
+        ig_w1 = str(uuid.uuid4())
+        ig_w2 = str(uuid.uuid4())
+        ig_w3 = str(uuid.uuid4())
+        ig_w1r = str(uuid.uuid4())
+        ig_w1b = str(uuid.uuid4())
+        ig_w2f = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{ig_w1}', '{pg_org}', '{pg_graph}', '{pg_gap_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'gw1', 'running', '{{\"source_revision\":4}}'::jsonb), "
+            f"('{ig_w2}', '{pg_org}', '{pg_graph}', '{pg_gap_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-11-23T00:00:00Z', 'gw2', 'failed', NULL), "
+            f"('{ig_w3}', '{pg_org}', '{pg_graph}', '{pg_gap_cid}', 1, 'synthetic_feed', '2026-11-23T00:00:00Z', '2026-11-30T00:00:00Z', 'gw3', 'running', '{{\"source_revision\":9}}'::jsonb);"
+        )
+        pg_gw1 = _pg_complete(ig_w1, pg_gap_cid, "'{\"source_revision\":4}'::jsonb")
+        assert pg_gw1["committed"] is True and pg_gw1["sync_cursor"]["source_revision"] == 4
+        pg_gw3 = _pg_complete(ig_w3, pg_gap_cid, "'{\"source_revision\":9}'::jsonb")
+        assert pg_gw3["committed"] is True and pg_gw3["reason"] == "earlier_incomplete_run"
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{ig_w1r}', '{pg_org}', '{pg_graph}', '{pg_gap_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'gw1r', 'running', NULL), "
+            f"('{ig_w1b}', '{pg_org}', '{pg_graph}', '{pg_gap_cid}', 1, 'synthetic_feed', '2026-11-09T00:00:00Z', '2026-11-16T00:00:00Z', 'gw1b', 'running', NULL);"
+        )
+        pg_gw1r = _pg_complete(ig_w1r, pg_gap_cid, "'{\"page\":0}'::jsonb")
+        assert pg_gw1r["committed"] is True and pg_gw1r["sync_cursor"]["source_revision"] == 4
+        pg_gw1b = _pg_complete(ig_w1b, pg_gap_cid, "'{\"page\":1}'::jsonb")
+        assert pg_gw1b["committed"] is True and pg_gw1b["cursor_advanced"] is True
+        assert pg_gw1b["sync_cursor"] == {"page": 1, "source_revision": 4}
+        assert _query_one(
+            f"SELECT sync_cursor FROM public.connectors WHERE id = '{pg_gap_cid}'::uuid",
+            "sync_cursor",
+        ) == {"page": 1, "source_revision": 4}
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{ig_w2f}', '{pg_org}', '{pg_graph}', '{pg_gap_cid}', 1, 'synthetic_feed', '2026-11-16T00:00:00Z', '2026-11-23T00:00:00Z', 'gw2f', 'running', '{{\"source_revision\":10}}'::jsonb);"
+        )
+        pg_gw2f = _pg_complete(ig_w2f, pg_gap_cid, "'{\"source_revision\":10}'::jsonb")
+        assert pg_gw2f["committed"] is True and pg_gw2f["cursor_advanced"] is True
+        assert pg_gw2f["sync_cursor"]["source_revision"] == 10
+
+        # 6) R2 P2: Revisionless non-object cursors preserve exact JSON shape in SQL too.
+        for idx, (non_obj, cur_sql) in enumerate((
+            ([], "'[]'::jsonb"),
+            ([1], "'[1]'::jsonb"),
+            ("bar", "'\"bar\"'::jsonb"),
+            (1.5, "'1.5'::jsonb"),
+        )):
+            pg_no_cid = str(uuid.uuid4())
+            pg_no_rid = str(uuid.uuid4())
+            _exec(
+                f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
+                f"('{pg_no_cid}', '{pg_org}', 'synthetic_feed_n{idx}', '{{}}'::jsonb, 1, 'synthetic_feed:{pg_org}_n{idx}');\n"
+                f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) VALUES "
+                f"('{pg_no_rid}', '{pg_org}', '{pg_graph}', '{pg_no_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'pgno-{idx}', 'running');"
+            )
+            pg_no = _pg_complete(pg_no_rid, pg_no_cid, cur_sql)
+            assert pg_no["committed"] is True and pg_no["cursor_advanced"] is True
+            assert pg_no["sync_cursor"] == non_obj and type(pg_no["sync_cursor"]) is type(non_obj)
+            stored_pg_no = _query_one(
+                f"SELECT sync_cursor FROM public.connectors WHERE id = '{pg_no_cid}'::uuid",
+                "sync_cursor",
+            )
+            assert stored_pg_no == non_obj and type(stored_pg_no) is type(non_obj)
+
+        # 6b) Same-window frontier tie: source_revision DESC beats a later completed_at.
         pg_tie_cid = str(uuid.uuid4())
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
-            f"('{pg_tie_cid}', 'org_pg_mr', 'synthetic_feed_t', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr_t');"
+            f"('{pg_tie_cid}', '{pg_org}', 'synthetic_feed_t', '{{}}'::jsonb, 1, 'synthetic_feed:{pg_org}_t');"
         )
         id_tie_hi = str(uuid.uuid4())
         id_tie_lo = str(uuid.uuid4())
         id_tie_back = str(uuid.uuid4())
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
-            f"('{id_tie_hi}', 'org_pg_mr', 'g_pg_mr', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'th', 'running', '{{\"source_revision\":5}}'::jsonb), "
-            f"('{id_tie_lo}', 'org_pg_mr', 'g_pg_mr', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'tl', 'running', NULL);"
+            f"('{id_tie_hi}', '{pg_org}', '{pg_graph}', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'th', 'running', '{{\"source_revision\":5}}'::jsonb), "
+            f"('{id_tie_lo}', '{pg_org}', '{pg_graph}', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'tl', 'running', NULL);"
         )
         pg_tie_hi = _pg_complete(id_tie_hi, pg_tie_cid, "'{\"source_revision\":5,\"last_id\":5}'::jsonb")
         assert pg_tie_hi["committed"] is True and pg_tie_hi["cursor_advanced"] is True
         pg_tie_lo = _pg_complete(id_tie_lo, pg_tie_cid, "'{\"last_id\":99}'::jsonb")
         assert pg_tie_lo["committed"] is True and pg_tie_lo["cursor_advanced"] is True
-        # Pin completed_at so the lower-revision run is unambiguously the newer commit.
-        pg_conn.exec_raw(
-            f"UPDATE public.connector_snapshot_runs SET completed_at = '2026-12-21T01:00:00Z' WHERE run_id = '{id_tie_hi}'::uuid;"
+        _exec(
+            f"UPDATE public.connector_snapshot_runs SET completed_at = '2026-12-21T01:00:00Z' WHERE run_id = '{id_tie_hi}'::uuid;\n"
             f"UPDATE public.connector_snapshot_runs SET completed_at = '2026-12-21T02:00:00Z' WHERE run_id = '{id_tie_lo}'::uuid;"
         )
         assert pg_tie_lo["sync_cursor"]["last_id"] == 5
         assert pg_tie_lo["sync_cursor"]["source_revision"] == 5
-        pg_conn.exec_raw(
+        _exec(
             f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
-            f"('{id_tie_back}', 'org_pg_mr', 'g_pg_mr', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-10-05T00:00:00Z', '2026-11-02T00:00:00Z', 'tb', 'running', '{{\"source_revision\":6}}'::jsonb);"
+            f"('{id_tie_back}', '{pg_org}', '{pg_graph}', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-10-05T00:00:00Z', '2026-11-02T00:00:00Z', 'tb', 'running', '{{\"source_revision\":6}}'::jsonb);"
         )
         pg_tie_back = _pg_complete(id_tie_back, pg_tie_cid, "'{\"source_revision\":6}'::jsonb")
         assert pg_tie_back["committed"] is True and pg_tie_back["cursor_advanced"] is True
         assert pg_tie_back["sync_cursor"]["last_id"] == 5
         assert pg_tie_back["sync_cursor"]["source_revision"] == 6
 
-        # Behavioral ACL guard: only service_role may execute the RPC.
-        cur.execute(
-            "SELECT "
-            "has_function_privilege('public', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS pub, "
-            "has_function_privilege('anon', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS anon, "
-            "has_function_privilege('authenticated', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS auth, "
-            "has_function_privilege('service_role', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS svc"
+        # 7) Rollback safety: incompatible_frontier_cursor_shape must NOT advance durable source state.
+        assert _query_one(
+            f"SELECT COUNT(*)::int AS cnt FROM public.connector_logical_source_state "
+            f"WHERE org_id = '{pg_org}' AND logical_source_key = 'synthetic_feed:{pg_org}_f' AND max_committed_revision > 0",
+            "cnt",
+        ) == 0
+
+        # 8) Exclusive cross-worker lease, expiry takeover, disconnect/reconnect high-water mark, standalone lock.
+        pg_ls_cid = str(uuid.uuid4())
+        pg_ls_cid2 = str(uuid.uuid4())
+        pg_ls_b_cid = str(uuid.uuid4())
+        pg_lsk_a = f"synthetic_feed:{pg_org}:inst_a"
+        pg_lsk_b = f"synthetic_feed:{pg_org}:inst_b"
+        _exec(
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
+            f"('{pg_ls_cid}', '{pg_org}', 'synthetic_feed_lsa', '{{}}'::jsonb, 1, '{pg_lsk_a}'), "
+            f"('{pg_ls_b_cid}', '{pg_org}', 'synthetic_feed_lsb', '{{}}'::jsonb, 1, '{pg_lsk_b}');"
         )
-        priv = cur.fetchone()
-        assert priv is not None
-        assert (priv["pub"], priv["anon"], priv["auth"], priv["svc"]) == (False, False, False, True)
+        pga1 = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_a', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pga1["acquired"] is True and pga1["source_revision"] == 1
+        assert _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_b', 60, 0, true, false) AS res",
+            "res",
+        )["reason"] == "sync_lease_held"
+        assert _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_a', 60, 0, true, true) AS res",
+            "res",
+        )["renewed"] is True
+        _exec(
+            f"UPDATE public.connector_logical_source_state SET lease_expires_at = '2020-01-01T00:00:00Z' "
+            f"WHERE org_id = '{pg_org}' AND logical_source_key = '{pg_lsk_a}';"
+        )
+        assert _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_a', 60, 0, true, true) AS res",
+            "res",
+        )["reason"] == "stale_sync_lease"
+        pga2 = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_b', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pga2["acquired"] is True and pga2["source_revision"] == 2
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'pg_tok_a') AS res",
+            "res",
+        )["released"] is False
+        ipg1 = str(uuid.uuid4())
+        ipg2 = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{ipg1}', '{pg_org}', '{pg_graph}', '{pg_ls_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'pgls1', 'running', '{{\"source_revision\":1}}'::jsonb), "
+            f"('{ipg2}', '{pg_org}', '{pg_graph}', '{pg_ls_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'pgls2', 'running', '{{\"source_revision\":2}}'::jsonb);"
+        )
+        assert _pg_complete(ipg1, pg_ls_cid, "'{\"source_revision\":1}'::jsonb")["reason"] == "stale_sync_lease"
+        assert _pg_complete(ipg2, pg_ls_cid, "'{\"source_revision\":2}'::jsonb")["committed"] is True
+        assert _pg_complete(ipg1, pg_ls_cid, "'{\"source_revision\":1}'::jsonb")["reason"] == "stale_source_revision"
+        # Disconnect cascades connector_snapshot_runs; reconnect same key gets rev 3 & rejects rev 2.
+        _exec(
+            f"DELETE FROM public.connectors WHERE id = '{pg_ls_cid}'::uuid AND org_id = '{pg_org}';\n"
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) "
+            f"VALUES ('{pg_ls_cid2}', '{pg_org}', 'synthetic_feed_lsa', '{{}}'::jsonb, 1, '{pg_lsk_a}');"
+        )
+        pga3 = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_c', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pga3["acquired"] is True and pga3["source_revision"] == 3
+        ipg_st = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) "
+            f"VALUES ('{ipg_st}', '{pg_org}', '{pg_graph}', '{pg_ls_cid2}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'pglsst', 'running', '{{\"source_revision\":2}}'::jsonb);"
+        )
+        assert _pg_complete(ipg_st, pg_ls_cid2, "'{\"source_revision\":2}'::jsonb")["reason"] == "stale_source_revision"
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'pg_tok_c') AS res",
+            "res",
+        )["released"] is True
+        pg_lock = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_lock', 60, 0, false, false) AS res",
+            "res",
+        )
+        assert pg_lock["acquired"] is True and pg_lock["source_revision"] is None and pg_lock["max_allocated_revision"] == 3
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'pg_tok_lock') AS res",
+            "res",
+        )["released"] is True
+        pg_b1 = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_b_cid}'::uuid, 1, '{pg_lsk_b}', 'pg_tok_inst_b', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pg_b1["acquired"] is True and pg_b1["source_revision"] == 1
+
+        # Behavioral ACL guard: only service_role may execute the RPCs or touch connector_logical_source_state.
+        for fn_sig in (
+            "public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)",
+            "public.acquire_connector_source_lease(text,uuid,integer,text,text,integer,bigint,boolean,boolean)",
+            "public.release_connector_source_lease(text,text,text)",
+        ):
+            acl = _query_one(
+                f"SELECT jsonb_build_object("
+                f"'pub', has_function_privilege('public', '{fn_sig}', 'EXECUTE'), "
+                f"'anon', has_function_privilege('anon', '{fn_sig}', 'EXECUTE'), "
+                f"'auth', has_function_privilege('authenticated', '{fn_sig}', 'EXECUTE'), "
+                f"'svc', has_function_privilege('service_role', '{fn_sig}', 'EXECUTE')"
+                f") AS acl",
+                "acl",
+            )
+            assert (acl["pub"], acl["anon"], acl["auth"], acl["svc"]) == (False, False, False, True), fn_sig
+        tbl_acl = _query_one(
+            "SELECT jsonb_build_object("
+            "'pub', has_table_privilege('public', 'public.connector_logical_source_state', 'SELECT'), "
+            "'anon', has_table_privilege('anon', 'public.connector_logical_source_state', 'SELECT'), "
+            "'auth', has_table_privilege('authenticated', 'public.connector_logical_source_state', 'SELECT'), "
+            "'svc', has_table_privilege('service_role', 'public.connector_logical_source_state', 'SELECT')"
+            ") AS acl",
+            "acl",
+        )
+        assert (tbl_acl["pub"], tbl_acl["anon"], tbl_acl["auth"], tbl_acl["svc"]) == (False, False, False, True)
     finally:
         pg_conn.close()

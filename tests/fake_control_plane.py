@@ -24,6 +24,7 @@ mirroring the SQL semantics the real functions execute
 """
 from __future__ import annotations
 
+import copy
 import itertools
 import json
 import re
@@ -821,7 +822,63 @@ class FakeControlPlane:
                         return parsed if parsed is not None else 0
                     return 0
 
-                max_committed_rev = _cursor_rev_or_zero(conn.get("sync_cursor"))
+                def _get_or_init_source_state(org_key: str, lsk_key: str) -> dict[str, Any]:
+                    rows = self.tables.setdefault("connector_logical_source_state", [])
+                    found = next(
+                        (
+                            s for s in rows
+                            if s.get("org_id") == org_key and s.get("logical_source_key") == lsk_key
+                        ),
+                        None,
+                    )
+                    if found is None:
+                        found = {
+                            "org_id": org_key,
+                            "logical_source_key": lsk_key,
+                            "max_committed_revision": 0,
+                            "max_allocated_revision": 0,
+                            "active_lease_token": None,
+                            "active_lease_rev": None,
+                            "active_lease_connector_id": None,
+                            "active_lease_generation": None,
+                            "lease_expires_at": None,
+                            "updated_at": _utcnow().isoformat(),
+                        }
+                        rows.append(found)
+                    return found
+
+                def _record_source_state_commit(
+                    org_key: str, lsk_key: str, cid_key: str, rev_val: int,
+                ) -> None:
+                    st = _get_or_init_source_state(org_key, lsk_key)
+                    st["max_committed_revision"] = max(int(st.get("max_committed_revision") or 0), rev_val)
+                    st["max_allocated_revision"] = max(int(st.get("max_allocated_revision") or 0), rev_val)
+                    if (
+                        str(st.get("active_lease_connector_id") or "") == str(cid_key)
+                        and (st.get("active_lease_rev") is None or int(st["active_lease_rev"]) == rev_val)
+                    ):
+                        st["active_lease_token"] = None
+                        st["active_lease_rev"] = None
+                        st["active_lease_connector_id"] = None
+                        st["active_lease_generation"] = None
+                        st["lease_expires_at"] = None
+                    st["updated_at"] = _utcnow().isoformat()
+
+                logical_key = conn.get("logical_source_key") or (
+                    f"{conn.get('source_type') or 'connector'}:{conn.get('id')}"
+                )
+                source_state = next(
+                    (
+                        s for s in self.tables.get("connector_logical_source_state", [])
+                        if s.get("org_id") == org_id and s.get("logical_source_key") == logical_key
+                    ),
+                    None,
+                )
+
+                max_committed_rev = max(
+                    int((source_state or {}).get("max_committed_revision") or 0),
+                    _cursor_rev_or_zero(conn.get("sync_cursor")),
+                )
                 for r in self.tables.get("connector_snapshot_runs", []):
                     if (
                         r.get("org_id") == org_id
@@ -886,11 +943,33 @@ class FakeControlPlane:
                             "config_generation": actual_gen,
                         }
 
-                high_rev = max(incoming_rev or 0, max_committed_rev)
+                if (
+                    source_state is not None
+                    and source_state.get("active_lease_token")
+                    and source_state.get("lease_expires_at")
+                    and _ts(source_state.get("lease_expires_at")) > _utcnow()
+                    and source_state.get("active_lease_connector_id") is not None
+                ):
+                    if str(source_state.get("active_lease_connector_id")) != str(connector_id):
+                        return {
+                            "committed": False,
+                            "cursor_advanced": False,
+                            "reason": "stale_sync_lease",
+                            "config_generation": actual_gen,
+                        }
+                    if (
+                        source_state.get("active_lease_rev") is not None
+                        and incoming_rev is not None
+                        and incoming_rev != int(source_state["active_lease_rev"])
+                    ):
+                        return {
+                            "committed": False,
+                            "cursor_advanced": False,
+                            "reason": "stale_sync_lease",
+                            "actual_source_revision": int(source_state["active_lease_rev"]),
+                            "config_generation": actual_gen,
+                        }
 
-                logical_key = conn.get("logical_source_key") or (
-                    f"{conn.get('source_type') or 'connector'}:{conn.get('id')}"
-                )
                 tombstoned_coords = {
                     t.get("external_coordinate")
                     for t in self.tables.get("connector_erasure_tombstones", [])
@@ -927,11 +1006,7 @@ class FakeControlPlane:
                 run["status"] = "committed"
                 run["completed_at"] = now_iso
                 if effective_cursor is not None:
-                    run["watermark_cursor_snapshot"] = (
-                        dict(effective_cursor)
-                        if isinstance(effective_cursor, dict)
-                        else effective_cursor
-                    )
+                    run["watermark_cursor_snapshot"] = copy.deepcopy(effective_cursor)
 
                 gen_runs = [
                     r for r in self.tables.get("connector_snapshot_runs", [])
@@ -954,6 +1029,8 @@ class FakeControlPlane:
 
                 earliest_incomplete = min(incomplete, key=lambda pair: pair[0]) if incomplete else None
                 if earliest_incomplete is not None and _ts(run.get("period_start")) >= earliest_incomplete[0]:
+                    if incoming_rev is not None:
+                        _record_source_state_commit(org_id, logical_key, str(connector_id), incoming_rev)
                     return {
                         "committed": True,
                         "cursor_advanced": False,
@@ -969,6 +1046,13 @@ class FakeControlPlane:
                         or _ts(r.get("period_start")) < earliest_incomplete[0]
                     )
                 ]
+                prefix_max_rev = _cursor_rev_or_zero(conn.get("sync_cursor"))
+                for r in prefix_committed:
+                    prefix_max_rev = max(
+                        prefix_max_rev,
+                        _cursor_rev_or_zero(r.get("watermark_cursor_snapshot")),
+                    )
+                high_rev = max(incoming_rev or 0, prefix_max_rev)
                 prefix_committed.sort(
                     key=lambda r: (
                         _ts(r.get("period_end")),
@@ -986,10 +1070,7 @@ class FakeControlPlane:
                     None,
                 )
                 frontier_cursor = (
-                    dict(cursor_carrier.get("watermark_cursor_snapshot"))
-                    if cursor_carrier is not None
-                    and isinstance(cursor_carrier.get("watermark_cursor_snapshot"), dict)
-                    else cursor_carrier.get("watermark_cursor_snapshot")
+                    copy.deepcopy(cursor_carrier.get("watermark_cursor_snapshot"))
                     if cursor_carrier is not None
                     else None
                 )
@@ -1016,8 +1097,10 @@ class FakeControlPlane:
                         "reason": "erased_cursor_tombstoned",
                         "config_generation": actual_gen,
                     }
+                if incoming_rev is not None:
+                    _record_source_state_commit(org_id, logical_key, str(connector_id), incoming_rev)
                 if frontier_cursor is not None:
-                    conn["sync_cursor"] = dict(frontier_cursor)
+                    conn["sync_cursor"] = copy.deepcopy(frontier_cursor)
                 if earliest_incomplete is None:
                     conn["sync_status"] = "completed"
                     conn["last_error"] = None
@@ -1027,8 +1110,188 @@ class FakeControlPlane:
                     "committed": True,
                     "cursor_advanced": True,
                     "frontier_run_id": frontier.get("run_id"),
-                    "sync_cursor": frontier_cursor,
+                    "sync_cursor": copy.deepcopy(frontier_cursor),
                 }
+        if fn == "acquire_connector_source_lease":
+            with self._patch_lock:
+                p = body or {}
+                org_id = p.get("p_org_id")
+                connector_id = p.get("p_connector_id")
+                expected_gen = p.get("p_expected_config_generation")
+                raw_lsk = str(p.get("p_logical_source_key") or "").strip()
+                lease_token = str(p.get("p_lease_token") or "").strip()
+                ttl_s = p.get("p_ttl_seconds", 120)
+                min_floor = p.get("p_min_floor", 0)
+                allocate_rev = bool(p.get("p_allocate_revision", True))
+                renew_only = bool(p.get("p_renew_only", False))
+                if expected_gen is None:
+                    return {"acquired": False, "reason": "missing_config_generation"}
+                if not lease_token:
+                    return {"acquired": False, "reason": "missing_lease_token"}
+                if isinstance(ttl_s, bool) or not isinstance(ttl_s, int) or ttl_s < 1 or ttl_s > 900:
+                    return {"acquired": False, "reason": "invalid_ttl_seconds"}
+                if isinstance(min_floor, bool) or not isinstance(min_floor, int) or min_floor < 0 or min_floor > 999_999_999_999_999_998:
+                    return {"acquired": False, "reason": "invalid_min_floor"}
+                conn = next(
+                    (
+                        r for r in self.tables.get("connectors", [])
+                        if str(r.get("id")) == str(connector_id)
+                        and r.get("org_id") == org_id
+                    ),
+                    None,
+                )
+                if conn is None:
+                    return {"acquired": False, "reason": "connector_not_found"}
+                actual_gen = conn.get("config_generation")
+                if actual_gen is None or int(actual_gen) != int(expected_gen):
+                    return {
+                        "acquired": False,
+                        "reason": "stale_config_generation",
+                        "actual_config_generation": actual_gen,
+                    }
+                lsk = raw_lsk or conn.get("logical_source_key") or (
+                    f"{conn.get('source_type') or 'connector'}:{conn.get('id')}"
+                )
+                states = self.tables.setdefault("connector_logical_source_state", [])
+                st = next(
+                    (s for s in states if s.get("org_id") == org_id and s.get("logical_source_key") == lsk),
+                    None,
+                )
+                if st is None:
+                    st = {
+                        "org_id": org_id,
+                        "logical_source_key": lsk,
+                        "max_committed_revision": 0,
+                        "max_allocated_revision": 0,
+                        "active_lease_token": None,
+                        "active_lease_rev": None,
+                        "active_lease_connector_id": None,
+                        "active_lease_generation": None,
+                        "lease_expires_at": None,
+                        "updated_at": _utcnow().isoformat(),
+                    }
+                    states.append(st)
+
+                def _rev_of(cur_obj: Any) -> int:
+                    if isinstance(cur_obj, dict) and "source_revision" in cur_obj:
+                        v = cur_obj.get("source_revision")
+                        if not isinstance(v, bool) and isinstance(v, int) and 1 <= v <= 999_999_999_999_999_999:
+                            return v
+                    return 0
+
+                committed_floor = max(int(st.get("max_committed_revision") or 0), _rev_of(conn.get("sync_cursor")))
+                for r in self.tables.get("connector_snapshot_runs", []):
+                    if (
+                        r.get("org_id") == org_id
+                        and str(r.get("connector_id")) == str(connector_id)
+                        and int(r.get("config_generation") or 0) == int(expected_gen)
+                        and r.get("status") == "committed"
+                    ):
+                        committed_floor = max(committed_floor, _rev_of(r.get("watermark_cursor_snapshot")))
+                alloc_floor = max(int(st.get("max_allocated_revision") or 0), committed_floor, min_floor)
+                from datetime import timedelta
+                now_dt = _utcnow()
+                new_expires = (now_dt + timedelta(seconds=ttl_s)).isoformat()
+                lease_live = bool(
+                    st.get("active_lease_token")
+                    and st.get("lease_expires_at")
+                    and _ts(st.get("lease_expires_at")) > now_dt
+                    and st.get("active_lease_connector_id") is not None
+                )
+                if lease_live and st.get("active_lease_token") != lease_token:
+                    return {
+                        "acquired": False,
+                        "reason": "sync_lease_held",
+                        "max_committed_revision": committed_floor,
+                        "max_allocated_revision": int(st.get("max_allocated_revision") or 0),
+                        "lease_expires_at": st.get("lease_expires_at"),
+                        "config_generation": actual_gen,
+                    }
+                if lease_live and st.get("active_lease_token") == lease_token:
+                    if (
+                        str(st.get("active_lease_connector_id")) != str(connector_id)
+                        or int(expected_gen) < int(st.get("active_lease_generation") or 1)
+                        or (st.get("active_lease_rev") is not None and int(st["active_lease_rev"]) <= committed_floor)
+                    ):
+                        return {
+                            "acquired": False,
+                            "reason": "stale_sync_lease",
+                            "max_committed_revision": committed_floor,
+                            "config_generation": actual_gen,
+                        }
+                    st["lease_expires_at"] = new_expires
+                    st["active_lease_generation"] = int(expected_gen)
+                    st["max_committed_revision"] = max(int(st.get("max_committed_revision") or 0), committed_floor)
+                    st["updated_at"] = now_dt.isoformat()
+                    return {
+                        "acquired": True,
+                        "renewed": True,
+                        "logical_source_key": lsk,
+                        "source_revision": st.get("active_lease_rev"),
+                        "max_committed_revision": committed_floor,
+                        "max_allocated_revision": int(st.get("max_allocated_revision") or 0),
+                        "lease_expires_at": new_expires,
+                        "config_generation": actual_gen,
+                    }
+                if renew_only:
+                    return {
+                        "acquired": False,
+                        "reason": "stale_sync_lease",
+                        "max_committed_revision": committed_floor,
+                        "max_allocated_revision": int(st.get("max_allocated_revision") or 0),
+                        "config_generation": actual_gen,
+                    }
+                if allocate_rev:
+                    if alloc_floor >= 999_999_999_999_999_999:
+                        return {
+                            "acquired": False,
+                            "reason": "source_revision_exhausted",
+                            "config_generation": actual_gen,
+                        }
+                    next_rev: int | None = alloc_floor + 1
+                    st["max_allocated_revision"] = next_rev
+                    st["active_lease_rev"] = next_rev
+                else:
+                    next_rev = None
+                    st["active_lease_rev"] = None
+                st["max_committed_revision"] = max(int(st.get("max_committed_revision") or 0), committed_floor)
+                st["active_lease_token"] = lease_token
+                st["active_lease_connector_id"] = str(connector_id)
+                st["active_lease_generation"] = int(expected_gen)
+                st["lease_expires_at"] = new_expires
+                st["updated_at"] = now_dt.isoformat()
+                return {
+                    "acquired": True,
+                    "renewed": False,
+                    "logical_source_key": lsk,
+                    "source_revision": next_rev,
+                    "max_committed_revision": int(st["max_committed_revision"]),
+                    "max_allocated_revision": int(st["max_allocated_revision"]),
+                    "lease_expires_at": new_expires,
+                    "config_generation": actual_gen,
+                }
+        if fn == "release_connector_source_lease":
+            with self._patch_lock:
+                p = body or {}
+                org_id = p.get("p_org_id")
+                lsk = str(p.get("p_logical_source_key") or "")
+                lease_token = str(p.get("p_lease_token") or "").strip()
+                if not lease_token:
+                    return {"released": False, "reason": "missing_lease_token"}
+                for st in self.tables.get("connector_logical_source_state", []):
+                    if (
+                        st.get("org_id") == org_id
+                        and st.get("logical_source_key") == lsk
+                        and st.get("active_lease_token") == lease_token
+                    ):
+                        st["active_lease_token"] = None
+                        st["active_lease_rev"] = None
+                        st["active_lease_connector_id"] = None
+                        st["active_lease_generation"] = None
+                        st["lease_expires_at"] = None
+                        st["updated_at"] = _utcnow().isoformat()
+                        return {"released": True}
+                return {"released": False, "reason": "lease_not_held"}
         if fn == "fail_connector_snapshot_run":
             with self._patch_lock:
                 p = body or {}
@@ -2892,6 +3155,9 @@ class FakeControlPlane:
                 for tb in self.tables.get("connector_erasure_tombstones", []):
                     if tb.get("connector_id") is not None and str(tb["connector_id"]) in removed_ids:
                         tb["connector_id"] = None
+                for st in self.tables.get("connector_logical_source_state", []):
+                    if st.get("active_lease_connector_id") is not None and str(st["active_lease_connector_id"]) in removed_ids:
+                        st["active_lease_connector_id"] = None
                 for child in ("connector_snapshot_runs", "connector_snapshot_rows"):
                     if child in self.tables:
                         self.tables[child] = [
