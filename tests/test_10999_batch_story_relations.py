@@ -39,7 +39,7 @@ from tortoise.pack_registry import RELATION_QUALIFIER_REQUIRED
 
 #: A two-entity emission plus ONE relation the narrative states. Deliberately
 #: minimal: the relation's endpoints are the two entities the same emission
-#: produced, which is the channel's whole contract.
+#: produced. Participation uses a separate Event endpoint below.
 EMISSION = {
     "entities": [
         {"name": "Retry Storm", "kind": "core:event"},
@@ -95,6 +95,12 @@ def test_every_verb_the_contract_advertises_actually_survives_the_gate():
         stated = {"src": "Retry Storm",
                   "dst": "Deadline Rule",
                   "predicate": predicate}
+        if predicate == "participatesIn":
+            # ONTOLOGY §3.6 requires a Subject and an Event. Exercise the
+            # advertised path with the meeting emitted only in events[].
+            emission["entities"] = [{"name": "Priya", "kind": "core:naturalPerson"}]
+            emission["events"] = [{"content": "Launch Review", "eventKind": "core:meeting"}]
+            stated.update(src="Priya", dst="Launch Review")
         # #15642 — `access` REQUIRES a qualifier (its absence refuses the
         # relation on purpose, so a bare spelling is not a valid statement of
         # it). Supply the qualifier the contract asks for, so this case still
@@ -130,6 +136,17 @@ def test_every_verb_the_contract_advertises_actually_survives_the_gate():
         emission["relations"] = [stated_sem]
         result = _run(emission)
         assert result["relations"][0].get("semantics") == meaning, meaning
+
+
+def test_attendance_cannot_use_the_generic_pair_without_an_emitted_event():
+    emission = copy.deepcopy(EMISSION)
+    emission["relations"] = [{"src": "Retry Storm", "dst": "Deadline Rule",
+                              "predicate": "participatesIn"}]
+    result = _run(emission)
+    assert result["relations"] == []
+    assert result["stats"]["relations_dropped"] == 1
+    assert any("participatesIn" in warning and "Deadline Rule" in warning
+               for warning in result["warnings"])
 
 
 def test_the_shape_gate_defers_the_relations_section_to_s5():

@@ -29792,6 +29792,12 @@ class TortoiseSDK:
         # edge, and the two consumers below (the claim attachment and the merge
         # union) must ask the graph's answer, not the payload's guess.
         _landed_layers: dict[str, set[str]] = {}
+        _event_content_names = {
+            str(_ev.get("content") or "").strip()
+            for _ev in (payload.get("events") or [])
+            if isinstance(_ev, dict)
+        }
+        _event_content_names.discard("")
         for e in payload.get("entities", []) or []:
             name = str(e.get("name", "")).strip()
             if not name:
@@ -29801,6 +29807,14 @@ class TortoiseSDK:
             # family-fallback sentinel is dropped.
             _ekind = _payload_entity_kind(e)
             _is_subject = is_subject_kind(_ekind or "")
+            if name in _event_content_names and _ekind and not _is_subject:
+                from tortoise.kind_layers import section_of
+
+                if section_of(_ekind) == "events" or section_of(f"core:{_ekind}") == "events":
+                    warnings.append(
+                        f"entity '{name[:60]}' also emitted in events[] — "
+                        "not duplicated as an Object")
+                    continue
             if _is_subject:
                 # ⛔ The FOLDED set is NOT maintained here (review round 23): it is
                 # derived once, AFTER the `#12060` landed-layer correction below,
@@ -30826,6 +30840,7 @@ class TortoiseSDK:
         # hole vs the hosted §7 path (commit_ops #1532 D3) and vs the points
         # loop below it, which passes the payload id (``id=pid``).
         event_failures: list[str] = []
+        event_endpoint_index: dict[str, list[tuple[str, str | None]]] = {}
         for ev in payload.get("events", []) or []:
             content = str(ev.get("content", "")).strip()
             if not content:
@@ -30860,9 +30875,10 @@ class TortoiseSDK:
                 }
                 if not is_document:
                     event_props["sessionId"] = session_id
+                _ev_kind_written = str(ev.get("eventKind", "core:occurrence")).rsplit(":", 1)[-1]
                 _ev_res = self._create_event(
                     content[:80],
-                    str(ev.get("eventKind", "core:occurrence")).rsplit(":", 1)[-1],
+                    _ev_kind_written,
                     is_episodic=(None if is_document else True),
                     _server_id=ev_id or None,
                     _provenance_source_url=source_key,
@@ -30875,6 +30891,9 @@ class TortoiseSDK:
                     (_ev_res.get("id") or _ev_res.get("eventId"))
                     if isinstance(_ev_res, dict) else None
                 ) or ev_id
+                if _written_ev_id:
+                    event_endpoint_index.setdefault(content, []).append(
+                        (str(_written_ev_id), _ev_kind_written))
                 if source_key and _written_ev_id:
                     _record_write_link(source_key, _written_ev_id, "references")
                 if event_props["about_entities"] and _written_ev_id:
@@ -31043,6 +31062,8 @@ class TortoiseSDK:
                 # carries more than one entry, so appending would turn this capture's
                 # own entity into a refusal. ⛔ And NO `create_entity` call — the node
                 # exists, so re-creating it is a duplicate, not a link.
+                # Store lookups are not new entities in the capture receipt.
+                relation_endpoint_index = entity_index.copy()
                 store_ids = out.get("resolved_store_entities") or {}
                 if isinstance(store_ids, dict):
                     for _name, _info in store_ids.items():
@@ -31050,12 +31071,13 @@ class TortoiseSDK:
                             continue
                         _sid = str(_info.get("id") or "")
                         _sname = str(_info.get("name") or _name).strip()
-                        if not (_sid and _sname) or _sname in entity_index:
+                        if not (_sid and _sname) or _sname in relation_endpoint_index:
                             continue
-                        entity_index[_sname] = [(_sid, _info.get("kind") or None)]
+                        relation_endpoint_index[_sname] = [
+                            (_sid, _info.get("kind") or None)]
                 relation_write = apply_relation_edges(
-                    self, out.get("relations") or [], entity_index,
-                    warn=warnings.append)
+                    self, out.get("relations") or [], relation_endpoint_index,
+                    event_index=event_endpoint_index, warn=warnings.append)
                 for _rw_edge in (relation_write.get("edges") or []):
                     if (
                         isinstance(_rw_edge, dict)

@@ -2866,7 +2866,7 @@ OUTPUT_CONTRACT = """{
     {"src": str, "dst": str, "op_type": "IMPL|NAND|coherence"},
     {"src": str, "dst": str, "op_type": "MITIGATES", "target_edge": {"src": str, "dst": str, "op_type": "IMPL"}, "strength": 0.1|0.3|0.5}
   ],
-  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|authoredBy|participatesIn|realises|serves|access", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|authoredBy|participatesIn|realises|serves|access|null", "qualifier": "read|write|read-write|null"}],  # S5 Job 1 (#10999): an ENTITY↔ENTITY relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are entity NAMES that must ALSO appear in entities[] above — spell one exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). `qualifier` is REQUIRED for `access` (say HOW the doer uses the thing) and takes no other value; an `access` without one is DROPPED (#15642). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
+  "relations": [{"src": str, "dst": str, "predicate": "IMPL|NAND|addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|authoredBy|participatesIn|realises|serves|access", "semantics": "addresses|supports|refutes|causes|produces|mutuallySupportive|mutuallyExclusive|hasPart|dependsOn|transacts|related|ownedBy|managedBy|authoredBy|participatesIn|realises|serves|access|null", "qualifier": "read|write|read-write|null"}],  # S5 Job 1 (#10999): a relation the NARRATIVE itself states (e.g. "the retry storm causes the deadline slip"). src/dst are NAMES of nodes this emission produced: both in entities[] above, EXCEPT a participatesIn Event endpoint, which names an event in events[] above (never duplicate the meeting into entities[]) — spell each exactly as emitted (a case/whitespace/Unicode-fold-only variant resolves to the emitted spelling); an endpoint is never invented here, and one this emission does not produce is DROPPED. `predicate` is an ALLOWLIST spelled out in full above: those verbs are accepted verbatim, plus any verb a loaded pack declares as a relation. An invented verb is DROPPED. `semantics` is the optional Layer-2 meaning (ONTOLOGY §8) — same vocabulary; a token outside it is dropped from the RECORD (the relation survives). `qualifier` is REQUIRED for `access` (say HOW the doer uses the thing) and takes no other value; an `access` without one is DROPPED (#15642). Emit only what the story asserts: a per-item aggregate of coincidences is not a relation.
   "chain_notes": [{"chain": str, "finding": str, "action": "repaired|warned", "note": str}],
   "link_before_create": [{"searched_for": str, "found": bool, "note": str}],
   "retractions": [{"content": str}|"id": str]  # E7: explicit withdrawals — emit when the conversation RETRACTS a previously-stated fact (additive; omit when nothing is withdrawn)
@@ -3093,6 +3093,10 @@ TYPED BUCKET ROUTING (CRITICAL — MATCH EACH ITEM TO ITS DECLARED BUCKET IN THE
      plus any pack-declared verb in the OUTPUT CONTRACT below) — each verb's
      meaning, and any `qualifier` it requires, are declared there too (a bare
      `access` is refused without one; `dependsOn` means PREREQUISITE only).
+     `participatesIn` connects a Subject in `entities[]` to an Event in
+     `events[]` (its content) ONLY when the excerpt asserts actual
+     participation. Never infer attendance from an invitation, absence, disputed
+     account, slot, subject field, or mention.
   2. Whenever a rationale/evidence `Point` justifies, implies, contradicts, or
      qualifies a `core:decision` (or other `Event`) or another `Point`, ALWAYS emit
      the corresponding `IMPL`, `NAND`, or `MITIGATES` entry in `operators[]` (using
@@ -7242,6 +7246,27 @@ def _merge_piece_embeds(
     return merged
 
 
+def _ambiguous_event_names(*batches: dict) -> set[str]:
+    """Keep evidence of distinct occurrences through content-based dedup."""
+    ambiguous = set()
+    seen = {}
+    for batch in batches:
+        carried = batch.get("_ambiguous_event_names")
+        if isinstance(carried, list):
+            ambiguous.update(n for n in carried if isinstance(n, str))
+        rows = batch.get("events")
+        if not isinstance(rows, (list, tuple)):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or not (name := _norm(row.get("content"))):
+                continue
+            for field in ("id", "startedAt"):
+                value = str(row.get(field) or "").strip()
+                if value and seen.setdefault((name, field), value) != value:
+                    ambiguous.add(name)
+    return ambiguous
+
+
 def merge_embed_lists(s2: dict, s4: dict) -> dict:
     """Programmatic union of the S2 and S4 embed lists (E4 — merges-not-replaces).
 
@@ -7367,6 +7392,10 @@ def merge_embed_lists(s2: dict, s4: dict) -> dict:
     if "_multi_source" in s2 or "_multi_source" in s4:
         out["_multi_source"] = bool(s2.get("_multi_source")) or bool(
             s4.get("_multi_source"))
+    # A correction may replace a same-title event. A bare reference can
+    # no longer distinguish occurrences if the inputs disagree on ID/date.
+    if ambiguous := _ambiguous_event_names(s2, s4):
+        out["_ambiguous_event_names"] = sorted(ambiguous)
     return out
 
 
@@ -16234,13 +16263,17 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                         warnings: list[str], *,
                         store_entities: Mapping | None = None,
                         resolved_store: dict | None = None,
+                        payload_events: list[dict] | None = None,
                         ) -> tuple[list[dict], int]:
-    """Validate the emission's entity↔entity relations. Returns
+    """Validate the emission's relations. Returns
     ``(kept, dropped_count)``.
 
     ``payload_entities`` is the FINAL entity list this emission produced (post
     frequency gate, post dedup) — resolving against the raw embed list would
     admit an endpoint whose own entity never commits, i.e. an edge to nothing.
+    ``payload_events`` is the FINAL event list, read only so a ``participatesIn``
+    relation may resolve its Event endpoint against an emitted Event node
+    (Subject -> Event) without duplicating the meeting into ``entities[]``.
 
     ``#15701`` — **``store_entities`` is the READ-ONLY half of a cross-document
     edge.** A relation whose endpoint is an entity minted by an EARLIER document
@@ -16402,6 +16435,16 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
         _participates_in_orientation = None
         _subject_or_unresolved_ownership_abstain = None
 
+    # Events use content as their reference. Preserve multiplicity so two
+    # attempts with the same name cannot be mistaken for one meeting.
+    event_kinds: dict[str, list[str]] = {}
+    for event in payload_events or ():
+        if isinstance(event, dict) and (name := str(event.get("content") or "").strip()):
+            event_kinds.setdefault(name, []).append(str(event.get("eventKind") or "").strip())
+    event_names = set(event_kinds)
+    event_folds = _endpoint_fold_index(event_names)
+    ambiguous_events = _ambiguous_event_names(embed_list)
+
     kept: list[dict] = []
     seen: dict[tuple[str, str, str, str], int] = {}
     dropped = 0
@@ -16477,6 +16520,52 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             _src_store = _resolve_store_endpoint(src, stored_by_fold)
             if _src_store is not None:
                 r_src = str(_src_store["name"])
+        r_dst = _resolve_relation_endpoint(dst, exact, folded)
+        _dst_store = None
+        if r_dst is None:
+            _dst_store = _resolve_store_endpoint(dst, stored_by_fold)
+            if _dst_store is not None:
+                r_dst = str(_dst_store["name"])
+        _src_kind = (str(_src_store.get("kind") or "").strip()
+                     if _src_store is not None else kind_by_name.get(r_src, ""))
+        _dst_kind = (str(_dst_store.get("kind") or "").strip()
+                     if _dst_store is not None else kind_by_name.get(r_dst, ""))
+        if predicate.casefold() == "participatesin" and payload_events is not None:
+            from .relation_write import _event_kind_folded, _subject_kind_folded
+
+            subjects = _subject_kind_folded() or ()
+            events = _event_kind_folded() or ()
+            # Try both directions. Each candidate requires a unique Subject
+            # on one side and a unique declared Event on the other.
+            matches = []
+            ambiguous = False
+            for reverse, person_kind, ref in (
+                (False, _src_kind, dst), (True, _dst_kind, src),
+            ):
+                if person_kind.casefold() not in subjects:
+                    continue
+                meeting = _resolve_relation_endpoint(ref, event_names, event_folds)
+                if meeting is None:
+                    ambiguous |= len(_endpoint_fold_hits(ref, event_folds)) > 1
+                    continue
+                kinds = event_kinds[meeting]
+                if len(kinds) != 1 or _norm(meeting) in ambiguous_events:
+                    ambiguous = True
+                elif kinds[0].casefold() in events:
+                    matches.append((reverse, meeting, kinds[0]))
+            if ambiguous or len(matches) != 1:
+                reason = ("ambiguous — NOT guessed" if ambiguous or matches else
+                          "requires one Subject and one emitted Event")
+                warnings.append(
+                    f"relations[{i}] participatesIn endpoint pair "
+                    f"'{_clip(src, 40)}' / '{_clip(dst, 40)}' {reason} — dropped")
+                dropped += 1
+                continue
+            reverse, meeting, kind = matches[0]
+            if reverse:
+                r_src, _src_kind, _src_store = meeting, kind, None
+            else:
+                r_dst, _dst_kind, _dst_store = meeting, kind, None
         if r_src is None:
             warnings.append(
                 f"relations[{i}] endpoint '{_clip(src, 40)}' does not resolve "
@@ -16484,12 +16573,6 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
                 "(#10999: an endpoint is never invented)")
             dropped += 1
             continue
-        r_dst = _resolve_relation_endpoint(dst, exact, folded)
-        _dst_store = None
-        if r_dst is None:
-            _dst_store = _resolve_store_endpoint(dst, stored_by_fold)
-            if _dst_store is not None:
-                r_dst = str(_dst_store["name"])
         if r_dst is None:
             warnings.append(
                 f"relations[{i}] endpoint '{_clip(dst, 40)}' does not resolve "
@@ -16611,10 +16694,6 @@ def _assemble_relations(embed_list: dict, payload_entities: list[dict],
             warnings.append(
                 f"relations[{i}] {_qual_refusal} — ignored, the relation is "
                 "kept")
-        _src_kind = (str(_src_store.get("kind") or "").strip()
-                     if _src_store is not None else kind_by_name.get(r_src, ""))
-        _dst_kind = (str(_dst_store.get("kind") or "").strip()
-                     if _dst_store is not None else kind_by_name.get(r_dst, ""))
         # #15674: remember the STORY's endpoint order before orientation — the
         # inverse-spelling guard at the write leg needs the stated order, not
         # the re-oriented names this door emits.
@@ -19293,8 +19372,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 "unsupported claim Point")
 
     # ── S5 Job 1 (#10999): the batch's own story ──────────────────────────
-    # The narrative's entity↔entity relations, validated against the entities
-    # THIS emission produced. RESULT-level, not payload-level — the Layer-1
+    # Validate relations against emitted entities and participation Events.
+    # RESULT-level, not payload-level — the Layer-1
     # commit payload does not grow here (the D8 record-level convention the
     # retractions/merges/noops records already follow). The CHANNEL IS
     # consumed: `relation_write.apply_relation_edges` runs on it, fed
@@ -19317,7 +19396,8 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # being dropped as "not produced by this emission" — and every resolved
         # name/id pair is reported so the capture's write leg can link it.
         store_entities=store_entities,
-        resolved_store=resolved_store_entities)
+        resolved_store=resolved_store_entities,
+        payload_events=payload_events)
     # ── #10997 SETTLE the drained claims (review P0) ───────────────────────
     # ⛔ A drained item is confirmed ONLY if its Point survived the prune above,
     # and every other claim is RELEASED back to `pending` — otherwise the store
