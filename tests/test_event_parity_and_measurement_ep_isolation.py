@@ -736,6 +736,17 @@ def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
             sdk, make_transition_id(stale_old, stale_other), actor_id="u1"
         )
 
+    # An already-superseded predecessor must also refuse a mismatched successor.
+    approve_and_lock_in_supersession(
+        sdk, stale_old, new_id=stale_cand, actor_id="u1"
+    )
+    with pytest.raises(ValueError, match="does not match the current candidate"):
+        approve_and_lock_in_supersession(
+            sdk, stale_old, new_id=stale_other, actor_id="u1"
+        )
+    assert _node_row(sdk, stale_old)["props"]["supersessionCandidateId"] == stale_cand
+    assert _node_row(sdk, stale_other)["props"].get("supersessionTargetId") is None
+
 
 def test_batch_grounding_keeps_neighbour_sharing_a_lookup_key(sdk):
     from tortoise.sense_making import _batch_compute_spine_grounding
