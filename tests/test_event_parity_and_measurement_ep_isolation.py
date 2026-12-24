@@ -712,6 +712,63 @@ def test_restore_admits_only_a_superseded_predecessor_under_any_key(sdk):
     assert g_a["distinct_sources"] == g_b["distinct_sources"] == 1
 
 
+    # A stale transition id cannot direct an approve at a different successor.
+    stale_old = sdk.create_entity(
+        "object", "Stale approve old", objectKind="core:goal"
+    )["node"]["id"]
+    stale_cand = sdk.create_entity(
+        "object", "Stale approve candidate", objectKind="core:goal"
+    )["node"]["id"]
+    stale_other = sdk.create_entity(
+        "object", "Stale approve other", objectKind="core:goal"
+    )["node"]["id"]
+    for idx in range(1, 4):
+        _attach_source_to_node(
+            sdk, stale_old, f"https://docs.example.test/stale-{idx}", tier="T1"
+        )
+    should_settle, _ = evaluate_and_record_supersession(
+        sdk, stale_old, stale_cand, label="Object",
+        extra_sources=[{"id": "stale-chal-1", "sourceKind": "agentSession"}],
+    )
+    assert should_settle is False
+    with pytest.raises(ValueError, match="does not match the current candidate"):
+        approve_and_lock_in_supersession(
+            sdk, make_transition_id(stale_old, stale_other), actor_id="u1"
+        )
+
+
+def test_batch_grounding_keeps_neighbour_sharing_a_lookup_key(sdk):
+    from tortoise.sense_making import _batch_compute_spine_grounding
+
+    proj = sdk._get_proj()
+    anchor = sdk.create_entity(
+        "object", "Anchor goal", objectKind="core:goal", status="live"
+    )["node"]["id"]
+    _graph_query(
+        proj.g,
+        "MATCH (o:Object {id:$a}) "
+        "CREATE (p:Point {eventId: $a, content: 'neighbour', status: 'live'}) "
+        "CREATE (o)-[:related]->(p)",
+        {"a": anchor},
+    )
+    grounding, _ = fetch_node_grounding(proj, anchor)
+    batch = _batch_compute_spine_grounding(
+        proj.g,
+        [{
+            "id": anchor,
+            "layer": "Object",
+            "raw_props": {
+                "id": anchor,
+                "status": "live",
+                "createdAt": "2026-01-01T00:00:00Z",
+                "updatedAt": "2026-01-02T00:00:00Z",
+            },
+        }],
+    )
+    kinds = batch[anchor][0]["distinct_neighbor_kinds"]
+    assert kinds == grounding["distinct_neighbor_kinds"] == 1
+
+
 def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
     source = sdk.create_entity("point", "Ordinary source")["node"]["id"]
     target = sdk.create_entity("point", "Ordinary target")["node"]["id"]

@@ -3010,14 +3010,22 @@ async def post_approve_supersession(
             if not _admit_node(visibility, target_new):
                 raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
-        res = approve_and_lock_in_supersession(
-            sdk,
-            canonical_old,
-            new_id=target_new,
-            actor_id=scoped_org.get("actor_user_id"),
-            reason=req.reason if req else None,
-            visibility=visibility,
-        )
+        try:
+            res = approve_and_lock_in_supersession(
+                sdk,
+                canonical_old,
+                new_id=target_new,
+                actor_id=scoped_org.get("actor_user_id"),
+                reason=req.reason if req else None,
+                visibility=visibility,
+            )
+        except ValueError as exc:
+            if "does not match the current candidate" in str(exc).lower():
+                raise HTTPException(
+                    status_code=409,
+                    detail="The requested successor is not the current supersession candidate",
+                ) from exc
+            raise
         ws_url = build_workspace_url(
             "entity",
             canonical_old,

@@ -1244,6 +1244,16 @@ def approve_and_lock_in_supersession(
         or bool(old_props.get("outdated"))
     )
 
+    current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
+    current_cand = (
+        _canonical_node_id(proj, current_cand_raw) if current_cand_raw else None
+    )
+    if not already_superseded and current_cand and target_new_id != current_cand:
+        raise ValueError(
+            f"Transition successor {target_new_id!r} does not match the current "
+            f"candidate {current_cand!r} for {old_id!r}"
+        )
+
     _, meta = evaluate_and_record_supersession(
         sdk,
         old_id,
