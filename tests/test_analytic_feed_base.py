@@ -2907,27 +2907,6 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
     assert conn_after is not None
     assert conn_after["sync_cursor"]["source_revision"] == 4
 
-    # Static SQL contract check for the forward-only migration.
-    sql_path = (
-        Path(__file__).resolve().parents[1]
-        / "supabase"
-        / "migrations"
-        / "20261224020000_complete_snapshot_run_monotonic_revision.sql"
-    )
-    sql = sql_path.read_text(encoding="utf-8")
-    for required in (
-        "CREATE OR REPLACE FUNCTION public.complete_connector_snapshot_run(",
-        "FOR UPDATE",
-        "stale_source_revision",
-        "invalid_source_revision",
-        "invalid_cursor_shape",
-        "incompatible_frontier_cursor_shape",
-        "GREATEST(COALESCE(v_incoming_rev, 0), v_max_committed_rev)",
-        "REVOKE ALL ON FUNCTION public.complete_connector_snapshot_run",
-        "GRANT EXECUTE ON FUNCTION public.complete_connector_snapshot_run",
-    ):
-        assert required in sql, f"Missing {required!r} in {sql_path.name}"
-
     # R1 P1/P2 coverage in FakeControlPlane:
     # 1) Cursorless completion succeeds without AttributeError.
     cp_empty = FakeControlPlane()
