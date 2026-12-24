@@ -28987,7 +28987,8 @@ class TortoiseSDK:
         api = EventAPI(log, initiated_by="extractor", agent_id=extractor.version,
                        projection=self._get_proj())
         applied_m2_ids: dict[str, int] = {}
-        guarded = _GuardedExtraction(api, applied_m2_ids) if _ep.get_ep_write_hook() is not None else None
+        hook_active = _ep.get_ep_write_hook() is not None
+        guarded = _GuardedExtraction(api, applied_m2_ids, hook_active=hook_active)
         source_id = f"session:{session_id}"
         # P1 #1529 (D4): no extraction-stage exception escapes the seam — a
         # run() failure is recorded with its class name preserved (P2's fatal-

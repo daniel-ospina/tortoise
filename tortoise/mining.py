@@ -248,6 +248,7 @@ class _GuardedExtraction:
         self._applied = applied
         self._hook_active = hook_active
         self._committed: dict[str, tuple[str, str | None]] = {}
+        self._durable_counts: dict[str, int] = {}
         self._committed_indices: set[int] = set()
         self._declined_indices: set[int] = set()
         self._scratch = not getattr(api.log, "durable", True) and api.projection is not None
@@ -272,9 +273,11 @@ class _GuardedExtraction:
         pid = fields.setdefault("id", ulid())
         before = self.point_state(pid) if self._scratch and explicit_id else {}
         before_folds = self._applied.get(pid, 0)
-        # Bound each call's journal slice so declined/failed retries are tracked
-        # per attempt and cannot overwrite an earlier commit or inflate batches.
-        call_start = len(self._api.log.read_all())
+        # In scratch mode (in-memory log), bound each call's journal slice so
+        # declined/failed retries are tracked per attempt. In durable mode, avoid
+        # re-reading the full JSONL on the happy path; track per-id append counts
+        # and reserve suffix reads strictly for exception recovery.
+        call_start = len(self._api.log.read_all()) if self._scratch else 0
 
         # Keep the attempt local. A failed or declined retry must not replace
         # the scope of an earlier commit, even when both writes use the same id.
@@ -292,22 +295,28 @@ class _GuardedExtraction:
                     self._applied[pid] = before_folds + 1
                     committed = True
             else:
-                committed = any(
-                    ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
-                    for ev in self._api.log.read_all()[call_start:]
+                observed = sum(
+                    1
+                    for ev in self._api.log.read_all()[self._journal_start:]
+                    if ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
                 )
+                committed = observed > self._durable_counts.get(pid, 0)
             raise
         finally:
-            call_indices = [
-                idx
-                for idx, ev in enumerate(self._api.log.read_all()[call_start:], start=call_start)
-                if ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
-            ]
-            if committed:
+            if self._scratch:
+                call_indices = [
+                    idx
+                    for idx, ev in enumerate(self._api.log.read_all()[call_start:], start=call_start)
+                    if ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
+                ]
+                if committed:
+                    self._committed[pid] = (text, scope)
+                    self._committed_indices.update(call_indices)
+                else:
+                    self._declined_indices.update(call_indices)
+            elif committed:
+                self._durable_counts[pid] = self._durable_counts.get(pid, 0) + 1
                 self._committed[pid] = (text, scope)
-                self._committed_indices.update(call_indices)
-            else:
-                self._declined_indices.update(call_indices)
 
     def point_state(self, pid: str) -> dict | None:
         """Detached node snapshot, {} for absent, None for an unreadable state."""
@@ -327,7 +336,9 @@ class _GuardedExtraction:
         return bool(self.point_state(pid))
 
     def owns_point(self, index: int, pid: str) -> bool:
-        return index >= self._journal_start and index in self._committed_indices and pid in self._committed
+        if self._scratch:
+            return index >= self._journal_start and index in self._committed_indices and pid in self._committed
+        return index >= self._journal_start and pid in self._committed
 
     def declined_point(self, index: int) -> bool:
         return index in self._declined_indices
@@ -343,6 +354,8 @@ class _GuardedExtraction:
         return True
 
     def report_survivors(self):
+        if not self._hook_active:
+            return
         # A later wiring failure can strand other applied ids, but a completed
         # duplicate fold may already have deleted one of them.
         for pid in self._applied:
@@ -505,7 +518,11 @@ class ConversationMiner:
                         target_scope_id=transcript_scope,
                     )
 
-            if _on_transcript_item is not None and events:
+            event_cb = _on_transcript_item
+            if event_cb is None and not hook_active and on_point_written is not None:
+                event_cb = on_point_written
+
+            if event_cb is not None and events:
                 candidate_ids = [ev["eventId"] for ev in events if ev.get("eventId")]
                 try:
                     with _MINED_EVENT_LOCK:
@@ -547,7 +564,7 @@ class ConversationMiner:
                                 new_event_ids.append(eid)
                 finally:
                     for eid in new_event_ids:
-                        _on_transcript_item(eid)
+                        event_cb(eid)
             else:
                 for ev in events:
                     event_ids.append(ev["eventId"])

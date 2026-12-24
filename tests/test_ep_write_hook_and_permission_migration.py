@@ -3531,6 +3531,68 @@ def test_r5_m2_declined_first_then_retried_same_id_reports_accepted_content(hook
     assert _reports(events) == [(pid, "Friday", "point")]
 
 
+def test_r6_unhooked_mining_keeps_event_callbacks_and_silent_retry(tmp_path):
+    from tortoise.api import EventAPI
+    from tortoise.log import EventLog
+    from tortoise.mining import ConversationMiner
+
+    ep.set_ep_write_hook(None)
+    api = EventAPI(EventLog(str(tmp_path / "journal.jsonl")), initiated_by="extractor")
+    seen = []
+    result = ConversationMiner().mine("", "sample", api, extract_entities=False, on_point_written=seen.append)
+    assert seen == result["event_ids"] == ["meeting-sample"]
+
+    retry_seen = []
+    retry_result = ConversationMiner().mine("", "sample", api, extract_entities=False, on_point_written=retry_seen.append)
+    assert retry_result["event_ids"] == ["meeting-sample"]
+    assert retry_seen == []
+
+
+def test_r6_durable_guarded_extraction_avoids_per_point_full_journal_reads(tmp_path, monkeypatch):
+    from tortoise.api import EventAPI, provenance
+    from tortoise.log import EventLog
+    from tortoise.mining import _GuardedExtraction
+
+    ep.set_ep_write_hook(lambda event: {"action": "allow", "scope_id": "s1"})
+    try:
+        log = EventLog(str(tmp_path / "durable.jsonl"))
+        spy = Mock(wraps=log.read_all)
+        monkeypatch.setattr(log, "read_all", spy)
+        api = EventAPI(log, initiated_by="extractor")
+        guarded = _GuardedExtraction(api, {}, hook_active=True)
+        for i in range(10):
+            guarded.add_point(f"Point {i}", provenance("src", [0, 7], f"Point {i}"))
+        # Only the initial boundary check runs during normal durable extraction (never 2x per point).
+        assert spy.call_count == 1
+    finally:
+        ep.set_ep_write_hook(None)
+
+
+def test_r6_m2_declined_scratch_overwrite_preserves_node_unhooked(hook_store, monkeypatch):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.api import provenance
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            pid = api.add_point("Friday", provenance(source_id, [0, 6], "Friday"))
+            with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+                api.add_point("Monday", provenance(source_id, [0, 6], "Monday"), id=pid)
+
+    sdk, _events = hook_store
+    ep.set_ep_write_hook(None)
+    extracted, meta = _run_m2(sdk, monkeypatch, Extractor())
+    assert meta["errors"] == []
+    graph_rows = dict(sdk._get_proj().g.query("MATCH (p:Point) RETURN p.content, p.id").result_set)
+    assert set(graph_rows) == {"Monday", "Friday"}
+    assert [(r["id"], r["text"], r["dedup"]) for r in extracted] == [
+        (graph_rows["Monday"], "Monday", "new"),
+        (graph_rows["Friday"], "Friday", "new"),
+    ]
+
+
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):
     from tortoise.api import EventAPI, provenance
     from tortoise.mining import ConversationMiner
