@@ -371,6 +371,15 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             if open_role == "user":
                 text = _strip_grok_context_wrappers(text)
             text = text.strip()
+            if (
+                open_role == "user"
+                and text
+                and not _strip_grok_system_tags(text)
+            ):
+                # A turn consisting only of runtime metadata tag blocks
+                # (session prefix, system reminder) is synthetic, even when
+                # the blocks were split across streaming chunks.
+                text = ""
             if text:
                 turns.append({"role": open_role, "content": text})
                 turn_indices.append(open_prompt_index)
@@ -455,7 +464,10 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     # A mid-turn interjection is its own user item.
                     flush()
                     open_role = "user"
-                    open_chunks = [display_text or content["text"]]
+                    open_chunks = [
+                        display_text
+                        or _extract_grok_user_query(content["text"])
+                    ]
                     open_prompt_index = last_prompt_index
                     open_prompt_marked = False
                     continue
@@ -463,12 +475,9 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     isinstance(u_meta, dict)
                     and u_meta.get("hideFromScrollback") is True
                 )
-                system_reminder = is_text and not _strip_grok_system_tags(
-                    content["text"]
-                )
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
-                ) or host_turn or hidden or system_reminder
+                ) or host_turn or hidden
                 if not is_text or skipped:
                     # Skipped prompts still consume a prompt_index: advance it so
                     # a reply after them is attributed to their index, not the

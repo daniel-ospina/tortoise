@@ -1474,7 +1474,8 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
-        # A runtime-injected system-reminder (/goal) is not a user turn.
+        # A runtime-injected system-reminder (/goal) is not a user turn, even
+        # when its tag pair is split across streaming chunks.
         {
             "method": "session/update",
             "params": {
@@ -1483,7 +1484,20 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                     "_meta": {"promptIndex": 8},
                     "content": {
                         "type": "text",
-                        "text": "<system-reminder>\nGoal mode rules\n</system-reminder>\n\n",
+                        "text": "<system-reminder>\nGoal",
+                    },
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 8},
+                    "content": {
+                        "type": "text",
+                        "text": " mode rules\n</system-reminder>\n\n",
                     },
                 }
             },
@@ -1630,11 +1644,17 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
         "<user_query>\nstop now\n</user_query>\n"
         "If the user is asking for a response, address the user first."
     )
+    wrapped2 = (
+        "The user sent a message while you were working:\n"
+        "<user_query>\nsteer right\n</user_query>\n"
+        "If the user is asking for a response, address the user first."
+    )
     updates = tmp_path / "updates.jsonl"
     records = [
+        # An UNMARKED open user turn: only the interjection branch separates
+        # the interjection instead of fusing it into the open turn.
         envelope({
             "sessionUpdate": "user_message_chunk",
-            "_meta": {"promptIndex": 0},
             "content": {"type": "text", "text": "P0"},
         }),
         envelope({
@@ -1645,6 +1665,12 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
                 "text": wrapped,
                 "_meta": {"displayText": "stop now"},
             },
+        }),
+        # No displayText: the model-facing envelope still yields the query.
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"modelId": "m", "interjection": True},
+            "content": {"type": "text", "text": wrapped2},
         }),
         envelope({
             "sessionUpdate": "agent_message_chunk",
@@ -1658,6 +1684,7 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
     assert parse_cursor(updates) == [
         {"role": "user", "content": "P0"},
         {"role": "user", "content": "stop now"},
+        {"role": "user", "content": "steer right"},
         {"role": "assistant", "content": "A0"},
     ]
 
@@ -1848,6 +1875,23 @@ def test_parse_cursor_grok_build_rewind_legacy_index_resets_and_marks(tmp_path):
         {"role": "user", "content": "q0"},
         {"role": "assistant", "content": "A0"},
         {"role": "user", "content": "split"},
+    ]
+
+    # A rewind truncates the tail: None-indexed turns after a dropped index
+    # must not be resurrected by filtering instead of breaking.
+    tail_path = tmp_path / "tail.jsonl"
+    tail_records = (
+        exchange("t0", "T0", prompt_index=0)
+        + exchange("t1", "T1", prompt_index=1)
+        + exchange("phantom-tail", "TP")
+        + [rewind(1)]
+    )
+    tail_path.write_text(
+        "\n".join(json.dumps(r) for r in tail_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(tail_path) == [
+        {"role": "user", "content": "t0"},
+        {"role": "assistant", "content": "T0"},
     ]
 
 
