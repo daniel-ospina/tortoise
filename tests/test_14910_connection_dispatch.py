@@ -1452,6 +1452,7 @@ class TestCoMentionIsNotContainment:
             "Within Harbor, Quickstart is included.",
             "Harbor 2.0 contains Quickstart.",
             "Harbor contains Quickstart, which lowers weight when unused.",
+            "Harbor ships Quickstart as part of its offering.",
         ):
             found = dispatch_connections(_batch(part_text))
             assert _edges(found) == {("Harbor", "Quickstart")}, (
@@ -1461,7 +1462,6 @@ class TestCoMentionIsNotContainment:
             "Harbor, which contains Quickstart, ships today.",
             "Harbor's features include Quickstart.",
             "Harbor contains Quickstart, not Acme.",
-            "Harbor ships Quickstart as part of its offering.",
         ):
             offline = dispatch_connections(_batch(part_text))
             assert _edges(offline) == set(), (part_text, offline["relations"])
@@ -6395,10 +6395,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         ), u_out["decisions"]
 
         # Finding 11: `band_reuse` must not admit reserved `None` outside the first 5 candidates.
-        six_text = "Both A and None include SSO."
+        six_text = "Both Alpha and None include SSO."
         six_ents = [
             {"name": name, "kind": "product-strategy:product"}
-            for name in ("A", "B", "C", "D", "E", "None")
+            for name in ("Alpha", "Bravo", "Charlie", "Delta", "Echo", "None")
         ] + [{"name": "SSO", "kind": "product-strategy:feature"}]
         six_out = dispatch_connections(
             {
@@ -6410,3 +6410,454 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             source_turns=[six_text],
         )
         assert ("None", "SSO") not in _edges(six_out), six_out["decisions"]
+
+    def test_r3_codex_privacy_clauses_unicode_budget_and_grounding(self) -> None:
+        import json as _json
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            MAX_ESCALATE_CALLS_PER_CAPTURE,
+            containment_proposal_grounding,
+        )
+        from tortoise.extractor_v2 import _ground_model_containment_proposals
+
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+
+        # Finding 1: unrelated private follow-ups must not leak on either family.
+        for bad_follow in (
+            "They may disclose Alice's salary.",
+            "It was a mistake to reveal her salary of \u20b9190000.",
+        ):
+            p_calls: list[str] = []
+            p_out = dispatch_connections(
+                {
+                    "entities": [
+                        {"name": "Basic", "kind": "product-strategy:product"},
+                        {"name": "SSO", "kind": "product-strategy:feature"},
+                    ],
+                    "points": [{"content": "Basic includes SSO.", "quote": "Basic includes SSO.",
+                                "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                source_turns=["Basic includes SSO.", bad_follow],
+                escalate=lambda _i, p, _o, _c=p_calls: (_c.append(p) or NONE),
+            )
+            assert not p_calls and _edges(p_out) == {("Basic", "SSO")}, (bad_follow, p_calls)
+            d_calls: list[str] = []
+            d_out = dispatch_connections(
+                {
+                    "entities": [
+                        {"name": "SSO", "kind": "product-strategy:feature"},
+                        {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                    ],
+                    "points": [{"content": "SSO addresses Banks.", "quote": "SSO addresses Banks.",
+                                "about_entities": ["SSO", "Banks"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                declared=declared,
+                source_turns=["SSO addresses Banks.", bad_follow],
+                escalate=lambda _i, p, _o, _c=d_calls: (_c.append(p) or NONE),
+            )
+            assert not d_calls and _edges(d_out) == {("SSO", "Banks")}, (bad_follow, d_calls)
+
+        # Finding 2: numeric/currency denials veto offline writes without leaking currency.
+        for fam_label, batch_obj, intro, kw in (
+            (
+                "part_of",
+                {
+                    "entities": [
+                        {"name": "Basic", "kind": "product-strategy:product"},
+                        {"name": "SSO", "kind": "product-strategy:feature"},
+                    ],
+                    "points": [{"content": "Basic includes SSO.", "quote": "Basic includes SSO.",
+                                "about_entities": ["Basic", "SSO"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                "Basic includes SSO.",
+                {},
+            ),
+            (
+                "declared",
+                {
+                    "entities": [
+                        {"name": "SSO", "kind": "product-strategy:feature"},
+                        {"name": "Banks", "kind": "product-strategy:customerSegment"},
+                    ],
+                    "points": [{"content": "SSO addresses Banks.", "quote": "SSO addresses Banks.",
+                                "about_entities": ["SSO", "Banks"]}],
+                    "events": [], "operators": [], "relations": [],
+                },
+                "SSO addresses Banks.",
+                {"declared": declared},
+            ),
+        ):
+            t_num = "It is not included. It was removed in 2025."
+            assert _edges(dispatch_connections(batch_obj, source_turns=[intro, t_num], **kw)) == set()
+            n_calls: list[str] = []
+            n_out = dispatch_connections(
+                batch_obj, source_turns=[intro, t_num],
+                escalate=lambda _i, p, _o, _c=n_calls: (_c.append(p) or NONE), **kw,
+            )
+            assert _edges(n_out) == set() and len(n_calls) == 1, (fam_label, n_calls)
+            assert _json.dumps(t_num, ensure_ascii=False) in n_calls[0]
+            for cur_turn in (
+                "It is not included unless you pay $10.",
+                "Only if they pay \u20ac20.",
+            ):
+                assert _edges(dispatch_connections(
+                    batch_obj, source_turns=[intro, cur_turn], **kw)) == set()
+                c_calls: list[str] = []
+                c_out = dispatch_connections(
+                    batch_obj, source_turns=[intro, cur_turn],
+                    escalate=lambda _i, p, _o, _c=c_calls: (_c.append(p) or NONE), **kw,
+                )
+                assert _edges(c_out) == set() and not c_calls, (fam_label, cur_turn, c_calls)
+
+        # Finding 3: candidate-only unrelated private turns must not leak into part_of:SSO.
+        f3_calls: list[str] = []
+        dispatch_connections(
+            {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "Pro", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [
+                    {"content": "Basic includes SSO.", "quote": "Basic includes SSO.",
+                     "about_entities": ["Basic", "SSO"]},
+                    {"content": "Pro payroll was canceled. Alice earns $190k.",
+                     "quote": "Pro payroll was canceled. Alice earns $190k.",
+                     "about_entities": ["Pro"]},
+                ],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[
+                "Basic includes SSO.",
+                "New topic.",
+                "Pro payroll was canceled. Alice earns $190k.",
+                "Basic submitted its payroll. Alice earns $190k.",
+            ],
+            escalate=lambda iid, p, _o: (
+                f3_calls.append(p) or NONE if iid == "part_of:SSO" else NONE
+            ),
+        )
+        assert all("Alice earns" not in p and "$190k" not in p for p in f3_calls), f3_calls
+
+        # Finding 4: indirect prepositional phrase in batch entities must not bypass coord check.
+        f4_text = "Basic includes a guide to OAuth and SSO."
+        f4_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "guide to OAuth", "kind": "product-strategy:feature"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": f4_text, "quote": f4_text,
+                        "about_entities": ["Basic", "guide to OAuth", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        f4_out = dispatch_connections(f4_batch, source_turns=[f4_text])
+        assert _edges(f4_out) == {("Basic", "guide to OAuth")}, f4_out["decisions"]
+        assert containment_proposal_grounding(
+            f4_batch, src="Basic", dst="SSO", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+        )["grounded"] is False
+
+        # Finding 5: unresolved modifiers and relative denials hold offline.
+        for bad_text, ents, is_decl in (
+            ("Basic includes SSO module when licensed.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], False),
+            ("Enterprise Suite includes Mail and Docs when licensed.", [
+                {"name": "Enterprise Suite", "kind": "product-strategy:product"},
+                {"name": "Mail", "kind": "product-strategy:product"},
+                {"name": "Docs", "kind": "product-strategy:product"},
+            ], False),
+            ("Basic includes SSO, which we deny.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], False),
+            ("SSO is part of Basic, which we deny.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], False),
+            ("SSO addresses Banks, which we deny.", [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ], True),
+        ):
+            b = {
+                "entities": ents,
+                "points": [{"content": bad_text, "quote": bad_text,
+                            "about_entities": [e["name"] for e in ents]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            out = dispatch_connections(
+                b, source_turns=[bad_text], **({"declared": declared} if is_decl else {}),
+            )
+            assert _edges(out) == set(), (bad_text, out["decisions"])
+            if "when licensed" in bad_text:
+                assert containment_proposal_grounding(
+                    b, src=ents[0]["name"], dst=ents[1]["name"], predicate="hasPart",
+                    src_kind=ents[0]["kind"], dst_kind=ents[1]["kind"],
+                )["grounded"] is False
+
+        # Finding 6: inverted negation and indirect/qualified anaphoric forms hold offline.
+        for bad_text in (
+            "We deny that within Basic, SSO is included.",
+            "A guide to SSO is part of it.",
+            "SSO is part of it when licensed.",
+        ):
+            b = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": bad_text, "quote": bad_text,
+                            "about_entities": ["Basic", "SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(b, source_turns=[bad_text])) == set(), bad_text
+            if "within Basic" in bad_text:
+                assert containment_proposal_grounding(
+                    b, src="Basic", dst="SSO", predicate="hasPart",
+                    src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+                )["grounded"] is False
+
+        # Finding 7: possessive guards + T-same-name-different-parent WITH source_turns.
+        for bad_poss in (
+            "Basic's SSO is passwordless when licensed.",
+            "Basic's SSO is scrapped.",
+            "Basic's SSO was scrapped.",
+            "Basic's SSO is nonexistent.",
+        ):
+            pb = {
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "Basic's SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": bad_poss, "quote": bad_poss,
+                            "about_entities": ["Basic", "Basic's SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(pb, source_turns=[bad_poss])) == set(), bad_poss
+        tsame = _tier("T-same-name-different-parent")
+        tsame_turns = [p["content"] for p in tsame["points"]]
+        assert _edges(dispatch_connections(tsame, source_turns=tsame_turns)) == {
+            ("Alpha", "Alpha's login"), ("Beta", "Beta's login"),
+        }
+
+        # Finding 8: full-width question marks hold offline on all 4 shapes.
+        for fw_text, ents, kw in (
+            ("SSO is part of Basic\uff1f", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], {}),
+            ("SSO addresses Banks\uff1f", [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ], {"declared": declared}),
+            ("Both Alpha and Beta include SSO\uff1f", [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], {}),
+            ("Basic's SSO is passwordless\uff1f", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Basic's SSO", "kind": "product-strategy:feature"},
+            ], {}),
+        ):
+            fb = {
+                "entities": ents,
+                "points": [{"content": fw_text, "quote": fw_text,
+                            "about_entities": [e["name"] for e in ents]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            assert _edges(dispatch_connections(fb, source_turns=[fw_text], **kw)) == set(), fw_text
+
+        # Finding 9 & Finding 13 trailing-turn controls: anchored past/qualifying tails hold offline.
+        for full_turn, quote_only, ents, kw in (
+            ("Basic includes SSO. SSO used to be included.", "Basic includes SSO.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], {}),
+            ("Both Alpha and Beta include SSO. SSO used to be included.",
+             "Both Alpha and Beta include SSO.", [
+                 {"name": "Alpha", "kind": "product-strategy:product"},
+                 {"name": "Beta", "kind": "product-strategy:product"},
+                 {"name": "SSO", "kind": "product-strategy:feature"},
+             ], {}),
+            ("Basic includes SSO. Subject to approval.", "Basic includes SSO.", [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], {}),
+            ("SSO addresses Banks. Subject to approval.", "SSO addresses Banks.", [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ], {"declared": declared}),
+        ):
+            for q in (full_turn, quote_only):
+                tb = {
+                    "entities": ents,
+                    "points": [{"content": q, "quote": q,
+                                "about_entities": [e["name"] for e in ents]}],
+                    "events": [], "operators": [], "relations": [],
+                }
+                assert _edges(dispatch_connections(tb, source_turns=[full_turn], **kw)) == set(), (
+                    full_turn, q,
+                )
+
+        # Finding 11: NLI vocabulary product names still run grounded Stage-2 confirmation.
+        class _SeqModel:
+            model = "fake"
+            last_cost_usd = None
+            last_prompt_tokens = 1
+            last_completion_tokens = 1
+            last_route = "fake"
+
+            def __init__(self, replies: list[str]):
+                self._replies = list(replies)
+                self.calls: list[dict] = []
+
+            def complete(self, **kw: Any) -> str:
+                self.calls.append(kw)
+                return self._replies.pop(0) if self._replies else ""
+
+        nli_names = ("contradiction", "replacement", "entailment", "neutral")
+        nli_batch = {
+            "entities": [
+                {"name": n, "kind": "product-strategy:product"} for n in nli_names
+            ] + [{"name": "SSO", "kind": "product-strategy:feature"}],
+            "points": [{"content": "All mention SSO.", "quote": "All mention SSO.",
+                        "about_entities": [*nli_names, "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        m_unconf = _SeqModel(["neutral"])
+        out_unconf = dispatch_connections(
+            nli_batch, source_turns=["All mention SSO."],
+            escalate=llm_choice.as_escalate(model=m_unconf, confirm_on_write=False),
+        )
+        assert _edges(out_unconf) == set(), out_unconf["decisions"]
+        m_dec = _SeqModel(["neutral"] * 3)
+        out_dec = dispatch_connections(
+            nli_batch, source_turns=["All mention SSO."],
+            decider=llm_choice.as_decider(model=m_dec, confirm_on_write=False),
+        )
+        assert _edges(out_dec) == set(), out_dec["decisions"]
+
+        # Finding 12: internally confirmed escalate calls charge against shared budget.
+        feats = [f"Feat{i}" for i in range(16)]
+        b_text = "Basic mentions " + ", ".join(feats) + "."
+        m_budget = _SeqModel(
+            ["Basic", "REASON: explicitly stated.\nLABEL: Basic"] * 20
+        )
+        b_out = dispatch_connections(
+            {
+                "entities": [{"name": "Basic", "kind": "product-strategy:product"}]
+                + [{"name": f, "kind": "product-strategy:feature"} for f in feats],
+                "points": [{"content": b_text, "quote": b_text,
+                            "about_entities": ["Basic", *feats]}],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[b_text],
+            escalate=llm_choice.as_escalate(model=m_budget),
+        )
+        assert len(m_budget.calls) <= MAX_ESCALATE_CALLS_PER_CAPTURE, len(m_budget.calls)
+        assert b_out["stats"]["escalate_budget_exhausted"] is True
+
+        # Finding 13: tagged non-endpoint exact-match isolation, duplicate Correction, source-only Gamma.
+        comp_quote = "Compliance review note."
+        hr_turn = "HR: Compliance review note. Salary is $190k."
+        for kw, ents, intro in (
+            ({}, [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ], "Basic includes SSO."),
+            ({"declared": declared}, [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ], "SSO addresses Banks."),
+        ):
+            t_calls: list[str] = []
+            dispatch_connections(
+                {
+                    "entities": ents,
+                    "points": [
+                        {"content": intro, "quote": intro,
+                         "about_entities": [e["name"] for e in ents]},
+                        {"content": comp_quote, "quote": comp_quote,
+                         "about_entities": [ents[0]["name"]]},
+                    ],
+                    "events": [], "operators": [], "relations": [],
+                },
+                source_turns=[intro, comp_quote, "New topic.", hr_turn],
+                escalate=lambda _i, p, _o, _c=t_calls: (_c.append(p) or NONE),
+                **kw,
+            )
+            assert all("Salary is $190k" not in p for p in t_calls), t_calls
+
+        dup_corr = "Correction: that was withdrawn."
+        assert _edges(dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Basic includes SSO.", "quote": "Basic includes SSO.",
+                 "about_entities": ["Basic", "SSO"]},
+                {"content": dup_corr, "quote": dup_corr, "about_entities": []},
+            ],
+            "events": [], "operators": [], "relations": [],
+        })) == set()
+
+        sg_calls: list[str] = []
+        dispatch_connections(
+            {
+                "entities": [
+                    {"name": "Alpha", "kind": "product-strategy:product"},
+                    {"name": "Beta", "kind": "product-strategy:product"},
+                    {"name": "Gamma", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [
+                    {"content": "Alpha mentions SSO.", "quote": "Alpha mentions SSO.",
+                     "about_entities": ["Alpha", "SSO"]},
+                    {"content": "Beta mentions SSO.", "quote": "Beta mentions SSO.",
+                     "about_entities": ["Beta", "SSO"]},
+                ],
+                "events": [], "operators": [], "relations": [],
+            },
+            source_turns=[
+                "Alpha mentions SSO.", "Beta mentions SSO.",
+                "Gamma includes SSO.", "Gamma excludes it.",
+            ],
+            escalate=lambda iid, p, _o: (
+                sg_calls.append(p) or NONE if iid == "part_of:SSO" else NONE
+            ),
+        )
+        assert sg_calls and all("Gamma excludes it." in p for p in sg_calls), sg_calls
+
+        # Pre-existing grounding gap: separate contradicting EDUs fail grounding.
+        contra_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Basic includes SSO.", "quote": "Basic includes SSO.",
+                 "about_entities": ["Basic", "SSO"]},
+                {"content": "Basic excludes SSO.", "quote": "Basic excludes SSO.",
+                 "about_entities": ["Basic", "SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [
+                {"src": "Basic", "dst": "SSO", "predicate": "hasPart"},
+            ],
+        }
+        assert containment_proposal_grounding(
+            contra_batch, src="Basic", dst="SSO", predicate="hasPart",
+            src_kind="product-strategy:product", dst_kind="product-strategy:feature",
+        )["grounded"] is False
+        _grounded_batch, g_receipt = _ground_model_containment_proposals(contra_batch)
+        assert g_receipt.get("containment_kept", 0) == 0, g_receipt

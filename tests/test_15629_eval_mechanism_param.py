@@ -582,11 +582,14 @@ class TestGroundedChoiceStage2Confirm14910:
         assert s_bad["confirm_overrides"] == 1
         assert s_bad["confirm_held"] == 1
 
-        # Finding 10 / R2 Finding 7: duplicate LABEL, bare LABEL, or trailing extra lines fail closed.
+        # Finding 10 / R2 Finding 7 / R3 Finding 10: duplicate LABEL, bare LABEL,
+        # trailing extra lines, empty bold reason, and blank-line splits fail closed.
         for bad_reply in (
             f"REASON: it is excluded.\nLABEL: none\nLABEL: {proposed}",
             f"LABEL: {proposed}",
             f"REASON: excluded.\nLABEL: {proposed}\nFINAL LABEL: none",
+            f"**REASON:**\n**LABEL:** {proposed}",
+            f"REASON: ok.\n\nLABEL: {proposed}",
         ):
             m_mal = self._model([proposed, bad_reply])
             s_mal: dict = {}
@@ -596,9 +599,25 @@ class TestGroundedChoiceStage2Confirm14910:
             assert s_mal["confirm_overrides"] == 1
             assert s_mal["confirm_held"] == 1
 
-        assert llm_choice._parse_choice_confirm(
-            f"REASON: excluded.\nLABEL: {proposed}\nFINAL LABEL: none", offered
-        ) is None
+        for bad_reply in (
+            f"REASON: excluded.\nLABEL: {proposed}\nFINAL LABEL: none",
+            f"**REASON:**\n**LABEL:** {proposed}",
+            f"REASON: ok.\n\nLABEL: {proposed}",
+        ):
+            assert llm_choice._parse_choice_confirm(bad_reply, offered) is None
+
+    def test_choice_shape_precedes_nli_vocabulary_in_ask_and_confirm(self):
+        from tortoise import llm_choice
+
+        nli_labels = ["contradiction", "entailment", "neutral", "replacement", "none"]
+        m = self._model(["neutral", "REASON: clearly stated.\nLABEL: neutral"])
+        s: dict = {}
+        ans = llm_choice.ask("passage", nli_labels, model=m, stats=s, item_id="part_of:SSO")
+        assert ans == "neutral"
+        assert len(m.calls) == 2
+        assert m.calls[0]["system"] is llm_choice._SYSTEM_PART_OF
+        assert m.calls[1]["system"] is llm_choice._SYSTEM_PART_OF_CONFIRM
+        assert s["confirm_calls"] == 1
 
     def test_dispatch_ask_confirms_unconfirmed_decider_choice_only_when_wired(self):
         from tortoise.connection_dispatch import _ask

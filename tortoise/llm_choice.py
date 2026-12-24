@@ -61,9 +61,11 @@ seam's text is not in force on this path.
 """
 from __future__ import annotations
 
+import contextvars
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 from .model_adapters import _PROVIDER_KEY_ENV, build_reader_model, plain_text_response
@@ -496,6 +498,29 @@ def is_nli_choice(offered: Sequence[str]) -> bool:
     return folded == triage or folded == triage | {_canonical_label(_ESCAPE_LABEL)}
 
 
+def _is_nli_question(offered: Sequence[str], item_id: object = None) -> bool:
+    """Give explicit dispatch choice shapes precedence over NLI vocabulary."""
+    shape = str(item_id or "").split(":", 1)[0]
+    if shape in _CHOICE_SHAPES:
+        return False
+    return is_nli_choice(offered)
+
+
+_confirm_budget_gate: contextvars.ContextVar[Callable[[], bool] | None] = (
+    contextvars.ContextVar("_confirm_budget_gate", default=None)
+)
+
+
+@contextmanager
+def confirm_budget_gate(reserve: Callable[[], bool] | None):
+    """Charge Stage-2 confirmations inside ``ask`` against a caller's budget."""
+    token = _confirm_budget_gate.set(reserve)
+    try:
+        yield
+    finally:
+        _confirm_budget_gate.reset(token)
+
+
 def model_id() -> str | None:
     """The escalate rung's model override, or ``None`` for the lane's default.
 
@@ -807,12 +832,20 @@ def _choice_confirm_user(text: str, labels: Sequence[str], proposed: str) -> str
 
 
 def _parse_choice_confirm(reply: object, offered: Sequence[str]) -> str | None:
-    """Read the strict two-line ``REASON:`` / ``LABEL:`` confirmation (fail-closed)."""
-    text = str(reply or "")
-    lines = [ln for ln in text.splitlines() if ln.strip()]
+    """Read the strict physical two-line ``REASON:`` / ``LABEL:`` confirmation (fail-closed)."""
+    text = str(reply or "").strip("\r\n")
+    if not text:
+        return None
+    lines = text.splitlines()
     if len(lines) != 2:
         return None
-    if not _REASON_LINE_RE.fullmatch(lines[0]):
+    reason_match = _REASON_LINE_RE.fullmatch(lines[0])
+    if reason_match is None:
+        return None
+    visible_reason = re.sub(
+        r"[*_`~>#\-\[\]().:,;!?\"'\s]+", "", reason_match.group("reason")
+    )
+    if not any(ch.isalnum() for ch in visible_reason):
         return None
     label_match = _LABEL_LINE_RE.fullmatch(lines[1])
     if label_match is None:
@@ -848,10 +881,16 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     matched = _offered_in(str(proposed), labels)
     if matched is None:
         return None
-    if not is_nli_choice(labels):
+    if not _is_nli_question(labels, item_id):
         shape = str(item_id or "").split(":", 1)[0]
         if shape not in _CHOICE_SHAPES or _normalise(matched) == _ESCAPE_LABEL:
             return matched
+        gate = _confirm_budget_gate.get()
+        if gate is not None and not gate():
+            if stats is not None:
+                stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+                stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
+            return None
         sys_prompt = (_SYSTEM_PART_OF_CONFIRM if shape == "part_of"
                       else _SYSTEM_DECLARED_CONFIRM)
         reply = _call(model, sys_prompt,
@@ -870,6 +909,12 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     # maps the seam's spellings, so the gate is closed whichever spelling armed it.
     if _canonical_label(matched) not in NLI_MUTATING_LABELS:
         return matched
+    gate = _confirm_budget_gate.get()
+    if gate is not None and not gate():
+        if stats is not None:
+            stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
+            stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
+        return None
     reply = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
                   _confirm_user(text, labels, matched),
                   max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
@@ -963,7 +1008,7 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
         return None
     user = ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
             + "\n\nAnswer with exactly one label from the list, and nothing else.")
-    nli = is_nli_choice(labels)
+    nli = _is_nli_question(labels, item_id)
     shape = str(item_id or "").split(":", 1)[0]
     grounded_choice = not nli and shape in _CHOICE_SHAPES
     reply = _call(model, (_SYSTEM_NLI_FAST if nli else system_for(item_id)), user,
