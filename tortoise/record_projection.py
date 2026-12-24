@@ -8597,6 +8597,20 @@ def _is_non_operator_snapshot(snapshot: Mapping[str, Any]) -> bool:
     return snapshot.get("is_operator") is False
 
 
+def _project_operator_identity(snapshot: Mapping[str, Any], props: dict) -> None:
+    """Keep the graph fold's operator identity when dropping a nested descriptor."""
+    op = snapshot.get("operator")
+    if not isinstance(op, dict) or not op:
+        return
+    if _is_non_operator_snapshot(snapshot):
+        # A mitigation carries a descriptor for its target.
+        props.pop("op_type", None)
+        return
+    props["is_operator"] = True
+    if op.get("op_type") is not None:
+        props["op_type"] = op["op_type"]
+
+
 def _has_usable_mitigation_strength(snapshot: Mapping[str, Any]) -> bool:
     """`projection/entities.py::has_usable_mitigation_strength`, restated.
 
@@ -10298,6 +10312,8 @@ def _declared_mutations(
             else:
                 props = {k: v for k, v in snapshot.items() if k not in _keys}
                 props[effect.key_from] = key
+        if node.label == "Point" and isinstance(snapshot, Mapping):
+            _project_operator_identity(snapshot, props)
         # ── #15708: the alias MIRROR on the SNAPSHOT arm too ──
         # `ObjectRegistered`/`SubjectAdded`/`PointAdded` carry a node's `aliases`
         # array and no `_aliasText` (the graph derives it on write). Without this

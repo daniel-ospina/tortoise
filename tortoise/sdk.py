@@ -20667,6 +20667,8 @@ class TortoiseSDK:
             "projection_version", "actor_user_id", "recorded_by",
             "_skos_inferred",
         }
+        from .record_projection import _project_operator_identity
+
         replayed: dict[tuple[str, str], dict] = {}
         label_set = set(labels)
         # #16297 review 9: slot-keyed Source replay. One slot per logical Source
@@ -20716,6 +20718,7 @@ class TortoiseSDK:
                         _key = ("Point", pid)
                         _props = {k: v for k, v in pt.items()
                                   if k != "operator" and v is not None}
+                        _project_operator_identity(pt, _props)
                         # #16297 review 7: a creation re-emit MERGEs non-null
                         # props onto the prior entry (matching `MERGE` /
                         # `_apply_one`), never overwriting unconditionally.
@@ -88604,7 +88607,7 @@ class TortoiseSDK:
                 f"pack declares is written there through its declared mechanism, "
                 f"with the verb as the Layer-3 label (#7852, #15144)."
             )
-        if relation == "tests":
+        if relation == "tests" and (self._event_log_path or self._pg_record_scope() is not None):
             # A cache hit can predate a record-only revision of the kind.
             # Resolve both IDs together and validate every matching label.
             current = self._lookup_nodes_by_label_in_record([from_id, to_id])

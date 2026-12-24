@@ -953,3 +953,55 @@ def test_flat_promotion_agrees_with_rebuilt_target_identity(tmp_path, flat, iden
         assert (expected["is_operator"], expected["op_type"]) == identity
     finally:
         sdk.close()
+
+
+def test_nested_snapshot_preserves_operator_identity_under_denial(tmp_path, monkeypatch):
+    sdk = _sdk(tmp_path, journal=True)
+    try:
+        work, *_ = _nodes(sdk)
+        with (tmp_path / "journal.jsonl").open("a") as journal:
+            for kind, key, flags in (("OperatorAdded", "nested", {}),
+                                     ("PointAdded", "mitigation", {"is_operator": False})):
+                point = {"id": key, "pointKind": "statement", "content": key,
+                         "operator": {"op_type": "IMPL", "inputs": []}, **flags}
+                print(json.dumps({"type": kind, "id": key, "point": point}), file=journal)
+        proj = sdk._get_proj()
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert proj.g.ro_query(
+            "MATCH (p:Point) WHERE p.id IN ['nested','mitigation'] "
+            "RETURN p.id, p.is_operator, p.op_type ORDER BY p.id"
+        ).result_set == [["mitigation", False, None], ["nested", True, "IMPL"]]
+        denial = CacheFoldDenial(
+            dimension="graph_storage", used=200, limit=100, allowance=100,
+            estimated=False, detail="storage cap reached",
+        )
+        monkeypatch.setattr(sdk_mod, "_published_cache_fold_denial", lambda: denial)
+        assert sdk.link_entities("tests", work, "mitigation")["created"]
+        with pytest.raises(KindPairViolationError):
+            sdk.link_entities("tests", work, "nested")
+        with pytest.raises(ValueError, match="structural"):
+            sdk.update_knowledge("nested", label="tests")
+        monkeypatch.undo()
+        proj.rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert _tests_edges(sdk) == {(work, "mitigation")}
+    finally:
+        sdk.close()
+
+
+def test_no_record_backend_reports_cache_quota_failure(tmp_path, monkeypatch):
+    from tortoise.quota import QuotaExceededError
+
+    sdk = _sdk(tmp_path)
+    try:
+        assert sdk._get_event_log() is None
+        work, _, _, claim, _ = _nodes(sdk)
+        denial = CacheFoldDenial(
+            dimension="graph_storage", used=200, limit=100, allowance=100,
+            estimated=False, detail="storage cap reached",
+        )
+        monkeypatch.setattr(sdk_mod, "_published_cache_fold_denial", lambda: denial)
+        with pytest.raises(QuotaExceededError):
+            sdk.link_entities("tests", work, claim)
+        assert not _tests_edges(sdk)
+    finally:
+        sdk.close()

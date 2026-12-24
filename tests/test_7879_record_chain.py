@@ -1134,14 +1134,22 @@ def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, om
         {"type": "PointAdded", "id": "legacy", "point": {
             "id": "legacy", "content": "Old operator", "pointKind": "statement",
             "op_type": "IMPL"}},
+        {"type": "OperatorAdded", "id": "nested", "point": {
+            "id": "nested", "content": "Nested operator", "pointKind": "statement",
+            "operator": {"op_type": "IMPL", "inputs": []}}},
+        {"type": "PointAdded", "id": "mitigation", "point": {
+            "id": "mitigation", "content": "Mitigation", "pointKind": "statement",
+            "is_operator": False, "operator": {"op_type": "IMPL", "inputs": []}}},
         {"type": "OperatorAdded", "id": "op", "point": {
             "id": "op", "content": "Inference", "pointKind": "statement",
             "is_operator": True, "op_type": "IMPL"}},
     ]
     labels = {"work": "Object", "old": "Object", "run": "Event",
               "claim": "Point", "other": "Point", "op": "Point", "legacy": "Point"}
-    expected = {("work", "claim"), ("run", "claim"), ("old", "claim")}
-    malformed = [("work", "op"), ("work", "legacy"), ("other", "claim"), ("work", "old")] if invalid else []
+    labels.update(nested="Point", mitigation="Point")
+    expected = {("work", "claim"), ("run", "claim"), ("old", "claim"), ("work", "mitigation")}
+    malformed = [("work", "op"), ("work", "legacy"), ("work", "nested"),
+                 ("other", "claim"), ("work", "old")] if invalid else []
     if invalid:
         events.append({"type": "DirectEdgeRepoint", "edge_type": "tests",
                        "src": "work", "tgt": "other", "attrs": {}})
@@ -1176,4 +1184,8 @@ def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, om
             assert proj.g.ro_query(
                 "MATCH (n:Point {id:'op'}) RETURN n.is_operator, n.pointKind"
             ).result_set == [[True, "statement"]]
+            assert proj.g.ro_query(
+                "MATCH (p:Point) WHERE p.id IN ['nested','mitigation'] "
+                "RETURN p.id, p.is_operator, p.op_type ORDER BY p.id"
+            ).result_set == [["mitigation", False, None], ["nested", True, "IMPL"]]
             assert (stored, [tuple(row) for row in restored]) == (sorted(expected), sorted(expected))
