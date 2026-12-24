@@ -278,12 +278,11 @@ export function WorkCascadeView({
             const nextAncestors = new Set(ancestors)
             nextAncestors.add(node.id)
             for (const child of branch.items) {
-              const nested = []
               const collect = (c, d, anc) => {
-                if (!c?.id || anc.has(c.id)) return
-                const nestedBefore = nested.length
+                if (!c?.id || anc.has(c.id)) return []
                 const cBranch = branchMap.get(c.id)
                 const cOpen = expandedIds.has(c.id)
+                const descendants = []
                 const sub = []
                 if (cOpen) {
                   if (cBranch?.loading && (!cBranch.items || cBranch.items.length === 0)) {
@@ -294,7 +293,7 @@ export function WorkCascadeView({
                     const nextAnc = new Set(anc)
                     nextAnc.add(c.id)
                     for (const gc of cBranch.items) {
-                      collect(gc, d + 1, nextAnc)
+                      descendants.push(...collect(gc, d + 1, nextAnc))
                     }
                     if (cBranch.has_more && !cBranch.error) {
                       sub.push({
@@ -312,13 +311,16 @@ export function WorkCascadeView({
                     }
                   }
                 }
-                if (!qLower || matchesQuickFilter(c, qLower) || nested.length > nestedBefore) {
-                  nested.push({ type: 'node', key: `node:${c.id}`, node: c, depth: d, isExpanded: cOpen })
-                  nested.push(...sub)
+                if (!qLower || matchesQuickFilter(c, qLower) || descendants.length > 0) {
+                  return [
+                    { type: 'node', key: `node:${c.id}`, node: c, depth: d, isExpanded: cOpen },
+                    ...descendants,
+                    ...sub,
+                  ]
                 }
+                return []
               }
-              collect(child, depth + 1, nextAncestors)
-              childRows.push(...nested)
+              childRows.push(...collect(child, depth + 1, nextAncestors))
             }
             if (branch.has_more && !branch.error) {
               childRows.push({

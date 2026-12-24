@@ -691,7 +691,10 @@ export function MapView({
           ? api.getFocusOptions({ includeDrafts: includeFocusDrafts }).catch(() => null)
           : Promise.resolve(null),
         shouldFetchDriftQueue
-          ? api.getCanonicalDriftQueue({ limit: 50 }).catch(() => ({ items: [], total: 0 }))
+          ? api.getCanonicalDriftQueue({ limit: 50 }).then(
+              (res) => ({ ok: true, data: res || { items: [], total: 0 } }),
+              () => ({ ok: false, data: null }),
+            )
           : Promise.resolve(null),
         api.getClarifyQueue({ limit: 5, includeSnoozed: false }).catch(() => ({
           items: [],
@@ -701,8 +704,12 @@ export function MapView({
       ])
       if (loadSeqRef.current !== seq) return
       if (driftRes !== null) {
-        setDriftQueue(driftRes)
-        driftQueueFetchKeyRef.current = driftQueueKey
+        if (driftRes.ok) {
+          setDriftQueue(driftRes.data)
+          driftQueueFetchKeyRef.current = driftQueueKey
+        } else {
+          setDriftQueue((prev) => prev || { items: [], total: 0 })
+        }
       }
       setClarifyQueue(clarifyRes || { items: [], count: 0, total_open: 0 })
       const gList = Array.isArray(gRes?.goals) ? gRes.goals : []
