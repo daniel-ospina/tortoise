@@ -3123,12 +3123,18 @@ async def post_restore_supersession(
         if cand_id and not _admit_node(visibility, cand_id):
             raise SenseMakingNotFoundError(f"Entity not found: {entity_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
-        res = restore_superseded_node(
-            sdk,
-            canonical_old,
-            actor_id=scoped_org.get("actor_user_id"),
-            reason=req.reason if req else None,
-        )
+        try:
+            res = restore_superseded_node(
+                sdk,
+                canonical_old,
+                actor_id=scoped_org.get("actor_user_id"),
+                reason=req.reason if req else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Only a superseded item can be restored as active",
+            ) from exc
         ws_url = build_workspace_url(
             "entity",
             canonical_old,

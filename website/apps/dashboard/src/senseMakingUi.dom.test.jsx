@@ -996,6 +996,26 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     }
   }
 
+  test('keeps the trace slot mounted through hover and selection', () => {
+    const spineData = makeSpineFixture({ canPromote: true })
+    const onSelectCard = vi.fn()
+    const { container, rerender } = render(
+      <BusinessSpineView spineData={spineData} onSelectCard={onSelectCard} />,
+    )
+    const slot = container.querySelector('.sm-spine-trace-bar')
+    const segment = container.querySelector('[data-spine-id="seg-1"]')
+    expect(slot.textContent).toBe('')
+    fireEvent.mouseEnter(segment)
+    expect(slot.textContent).toContain('Highlighting')
+    fireEvent.click(segment)
+    expect(onSelectCard).toHaveBeenCalled()
+    rerender(<BusinessSpineView spineData={spineData} selectedId="seg-1" onSelectCard={onSelectCard} />)
+    fireEvent.mouseLeave(segment)
+    expect(container.querySelector('.sm-spine-trace-bar')).toBe(slot)
+    expect(slot.textContent).toContain('Highlighting')
+    expect(screen.getByRole('button', { name: 'Clear selection' })).toBeTruthy()
+  })
+
   test('renders 4-column matrix, collapsible strips, no binary stage cues, hover trace, and Lock-In / read-only gating', () => {
     const onSelectCard = vi.fn()
     const onApprove = vi.fn()
@@ -1119,6 +1139,25 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(restoreBtn.disabled).toBe(false)
     fireEvent.click(restoreBtn)
     expect(onRestore).toHaveBeenCalledWith('prod-1', expect.objectContaining({ id: 'prod-1' }))
+  })
+
+  test('HistoryDrawer does not offer Update review / Restore for terminal items with no supersession', () => {
+    render(
+      <HistoryDrawer
+        history={{
+          entity: { id: 'goal-1', title: 'Retired Goal', status: 'deprecated', is_terminal: true },
+          capabilities: { can_write: true, can_promote: true, can_writeback: false },
+          supersession: null,
+          sources: [],
+          revisions: [],
+          readings: [],
+          confidence_history: [],
+        }}
+        onRestoreSupersession={vi.fn()}
+      />,
+    )
+    expect(screen.queryByLabelText('Update review')).toBeNull()
+    expect(screen.queryByRole('button', { name: /Restore as active/i })).toBeNull()
   })
 
   test('renders column and strip pagination totals (col.total / strip.total) when total > items.length', () => {

@@ -63,7 +63,7 @@ def _attach_source_to_node(
     sid = src.get("id") or (src.get("node") or {}).get("id") or url
     _graph_query(
         sdk._get_proj().g,
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "MATCH (s:Source) WHERE s.id = $sid OR s.url = $url "
         "MERGE (n)-[:references]->(s)",
         {"nid": node_id, "sid": sid, "url": url},
@@ -73,7 +73,7 @@ def _attach_source_to_node(
 
 def _node_row(sdk: TortoiseSDK, node_id: str) -> dict:
     rows = sdk._get_proj().g.ro_query(
-        "MATCH (n) WHERE coalesce(n.id, n.eventId, n.url) = $nid "
+        "MATCH (n) WHERE (n.id = $nid OR n.eventId = $nid OR n.url = $nid) "
         "RETURN labels(n), properties(n) LIMIT 1",
         params={"nid": node_id},
     ).result_set
@@ -298,6 +298,22 @@ def test_decision_event_keyed_by_event_id_has_real_groundedness(sdk):
     )
     assert importance > bare_importance
 
+    # Secondary-key resolution: a node carrying both id and a DIFFERENT eventId
+    # resolves by either key (writer parity), not only coalesce's first value.
+    dual_event_id = "legacy-event-secondary-1"
+    _graph_query(
+        proj.g,
+        "CREATE (e:Event {id: 'event-canonical-dual-1', eventId: $eid, "
+        "  eventKind: 'decision', status: 'live', name: 'Dual-key decision', "
+        "  altitude: 'spine'})",
+        {"eid": dual_event_id},
+    )
+    _attach_source_to_node(
+        sdk, dual_event_id, "https://docs.example.test/dual-1", tier="T1"
+    )
+    dual_grounding, _ = fetch_node_grounding(proj, dual_event_id)
+    assert float(dual_grounding.get("score") or 0.0) > 0.0, dual_grounding
+
 
 # ── 3. Decision Event supersession / Lock-In / Restore ───────────────────────
 
@@ -506,6 +522,26 @@ def test_terminal_event_supersession_guards_and_visibility_filtering(sdk):
     assert restored["status"] == "live"
     assert restored.get("supersededBy") is None
 
+    # Restore refuses a record with no supersession state: a called-off or draft
+    # decision keeps its lifecycle word instead of becoming concluded/live.
+    called_off_id = sdk.create_entity(
+        "event", "Called off", eventKind="decision", status="live"
+    )["node"]["id"]
+    sdk.update_knowledge(
+        called_off_id, status="deprecated", endedAt="2025-01-01T00:00:00Z"
+    )
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, called_off_id, actor_id="owner")
+    called_off_props = _node_row(sdk, called_off_id)["props"]
+    assert called_off_props["status"] == "deprecated"
+    assert called_off_props["endedAt"] == "2025-01-01T00:00:00Z"
+    draft_id = sdk.create_entity(
+        "event", "Draft decision", eventKind="decision", status="draft"
+    )["node"]["id"]
+    with pytest.raises(ValueError, match="no supersession state"):
+        restore_superseded_node(sdk, draft_id, actor_id="owner")
+    assert _node_row(sdk, draft_id)["props"]["status"] == "draft"
+
     # Downstream neighbours outside the caller's visibility scope are not named.
     work_item_id = sdk.create_entity(
         "object", "Hidden migration", objectKind="core:WorkItem", status="live",
@@ -528,3 +564,20 @@ def test_event_settle_refuses_unlanded_write(sdk, monkeypatch):
         approve_and_lock_in_supersession(
             sdk, old_id, new_id=new_id, actor_id="owner"
         )
+
+
+def test_cache_keeps_direct_messages_from_points_with_measurement_display_labels(sdk):
+    source = sdk.create_entity("point", "Ordinary source")["node"]["id"]
+    target = sdk.create_entity("point", "Ordinary target")["node"]["id"]
+    _graph_query(
+        sdk._get_proj().g,
+        "MATCH (a:Point {id:$a}), (b:Point {id:$b}) "
+        "SET a.label = 'measuredBy' "
+        "CREATE (a)-[:IMPL {msg_alpha: 2.0, msg_beta: 3.0, "
+        "                   back_msg_alpha: 4.0, back_msg_beta: 5.0}]->(b)",
+        {"a": source, "b": target},
+    )
+    ep = sdk._get_ep()
+    ep._load_cache({source, target})
+    assert ep._msg_cache[(source, target, "IMPL")] == (2.0, 3.0)
+    assert ep._back_cache[(source, target, "IMPL")] == (4.0, 5.0)

@@ -62,8 +62,7 @@ export function HistoryDrawer({
   const isSettledOrSuperseded = Boolean(
     supersession?.band === 'settled' ||
       supersession?.locked_in ||
-      entity?.status === 'superseded' ||
-      entity?.is_terminal,
+      entity?.status === 'superseded',
   )
 
   return (

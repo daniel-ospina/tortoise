@@ -1372,6 +1372,10 @@
 }
 
 .sm-spine-trace-bar {
+  box-sizing: border-box;
+  height: 43px;
+  min-height: 43px;
+  overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1382,6 +1386,23 @@
   background: rgba(56, 189, 248, 0.08);
   font-size: 12px;
   color: var(--sm-text);
+}
+
+.sm-spine-trace-bar[data-active="false"] {
+  border-color: transparent;
+  background: transparent;
+}
+
+.sm-spine-trace-bar > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sm-spine-trace-bar > button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .sm-spine-grid {

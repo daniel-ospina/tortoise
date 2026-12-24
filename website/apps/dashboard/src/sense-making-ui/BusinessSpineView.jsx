@@ -290,25 +290,27 @@ export function BusinessSpineView({
           </div>
         </div>
 
-        {traceSourceCard && (
-          <div className="sm-spine-trace-bar" role="status" aria-live="polite">
-            <span>
-              Highlighting <strong>{traceSourceCard.name || traceSourceCard.title}</strong>
-              {tracedSpineNeighborCount > 0
-                ? ` and ${tracedSpineNeighborCount} connected ${tracedSpineNeighborCount === 1 ? 'item' : 'items'}`
-                : ' (no direct cross-column links yet)'}
-            </span>
-            {selectedId && (
-              <button
-                type="button"
-                className="sm-chip-btn sm-btn-xs"
-                onClick={() => onSelectCard?.(null)}
-              >
-                Clear selection
-              </button>
+        <div className="sm-spine-trace-bar" data-active={Boolean(traceSourceCard)}>
+          <span role="status">
+            {traceSourceCard && (
+              <>
+                Highlighting <strong>{traceSourceCard.name || traceSourceCard.title}</strong>
+                {tracedSpineNeighborCount > 0
+                  ? ` and ${tracedSpineNeighborCount} connected ${tracedSpineNeighborCount === 1 ? 'item' : 'items'}`
+                  : ' (no direct cross-column links yet)'}
+              </>
             )}
-          </div>
-        )}
+          </span>
+          {traceSourceCard && selectedId && (
+            <button
+              type="button"
+              className="sm-chip-btn sm-btn-xs"
+              onClick={() => onSelectCard?.(null)}
+            >
+              Clear selection
+            </button>
+          )}
+        </div>
 
         {websiteStatus === 'loading' && (
           <div className="sm-card sm-loading-card" role="status">

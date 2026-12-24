@@ -684,7 +684,11 @@ def test_w3a_business_spine_matrix_hover_trace_and_contested_lock_in_undo(
         assert page.get_by_label("Filter by establishment stage").count() == 0
 
         # Hover-to-trace highlights linked pain card and dims unrelated journey card
+        seg_card.scroll_into_view_if_needed()
+        grid = page.locator(".sm-spine-grid")
+        grid_top = grid.evaluate("(grid) => grid.getBoundingClientRect().top")
         seg_card.hover()
+        assert grid.evaluate("(grid) => grid.getBoundingClientRect().top") == grid_top
         pain_card = page.locator(f'[data-spine-id="{pain_id}"]')
         journey_card = page.locator(f'[data-spine-id="{journey_id}"]')
         expect(pain_card).to_have_class(re.compile(r"sm-spine-card-traced"), timeout=5_000)

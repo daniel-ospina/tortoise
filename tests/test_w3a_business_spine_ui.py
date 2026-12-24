@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -12,6 +13,7 @@ from tortoise import sense_making_routes as smr
 from tortoise.probabilistic_supersession import (
     approve_and_lock_in_supersession,
     evaluate_and_record_supersession,
+    restore_superseded_node,
 )
 from tortoise.sdk import TortoiseSDK
 from tortoise.sense_making import (
@@ -431,5 +433,28 @@ def test_focus_bar_includes_marketing_audience_and_spine_places_it_in_markets(
         res = business_spine_projection(sdk)
         markets = next(c for c in res["columns"] if c["id"] == "markets_segments")
         assert {i["id"] for i in markets["items"]} >= {seg, aud}
+    finally:
+        sdk.close()
+
+@pytest.mark.parametrize("layer,status", [
+    ("point", "retracted"),
+    ("object", "archived"),
+    ("subject", "deprecated"),
+    ("event", "draft"),
+])
+def test_restore_requires_supersession_state(tmp_path: Path, layer: str, status: str) -> None:
+    sdk = TortoiseSDK(db_path=str(tmp_path / "restore.db"), namespace="restore_guard")
+    try:
+        attrs = {"eventKind": "decision"} if layer == "event" else {}
+        node_id = sdk.create_entity(layer, "Restore guard fixture", **attrs)["node"]["id"]
+        graph = sdk._get_proj().g
+        params = {"nid": node_id, "status": status}
+        graph.query("MATCH (n {id:$nid}) SET n.status = $status", params=params)
+        with pytest.raises(ValueError, match="no supersession state"):
+            restore_superseded_node(sdk, node_id)
+        rows = graph.ro_query(
+            "MATCH (n {id:$nid}) RETURN n.status", params={"nid": node_id}
+        ).result_set
+        assert rows == [[status]]
     finally:
         sdk.close()
