@@ -211,6 +211,10 @@ class _CircuitBreaker:
     State machine: CLOSED → (fail_threshold failures) → OPEN →
     (cooldown_seconds elapsed) → HALF_OPEN → (probe success) → CLOSED
     or (probe failure) → OPEN. At most one HALF_OPEN probe is in flight.
+
+    An outcome from a leg its read already abandoned is not a backend health
+    verdict (#15148): the read deadline bounds that leg and reports it as a
+    timeout, rather than tripping the shared breaker off a discarded result.
     """
 
     __slots__ = ("fail_threshold", "cooldown_seconds", "_fails", "_open_until",  # noqa: RUF023
