@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { render, screen, fireEvent, waitFor, cleanup, within } from '@testing-library/react'
 import {
   BusinessSpineView,
   ClarifyDrawer,
@@ -1022,7 +1022,7 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
     expect(screen.getByRole('button', { name: /Governance & Constraints/i })).toBeTruthy()
 
     // Header omits binary Established / Emerging counts and stage filter dropdown
-    expect(screen.getByText('4 items · 1 awaiting review')).toBeTruthy()
+    expect(screen.queryByText('4 items · 1 awaiting review')).not.toBeNull()
     expect(screen.queryByText(/Established/i)).toBeNull()
     expect(screen.queryByText(/Emerging/i)).toBeNull()
     expect(screen.queryByLabelText('Filter by establishment stage')).toBeNull()
@@ -1044,7 +1044,7 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
 
     // Inspector shows Supporting context + Likely outdated + Approve & Lock In (no stage badge)
     const contextSection = screen.getByLabelText('Supporting context')
-    expect(contextSection).toBeTruthy()
+    expect(within(contextSection).queryByText('Supporting context')).not.toBeNull()
     expect(contextSection.textContent).not.toMatch(/Established|Emerging/i)
     expect(screen.getByText(/Backed by 3 independent sources, 2 decisions, and 1 goal/i)).toBeTruthy()
     expect(screen.getAllByText('Likely outdated').length).toBeGreaterThan(0)
@@ -1113,7 +1113,7 @@ describe('Wave 3A BusinessSpineView & HistoryDrawer Contested/Lock-In UI', () =>
       />,
     )
     const contextSection = screen.getByLabelText('Supporting context')
-    expect(contextSection).toBeTruthy()
+    expect(within(contextSection).queryByText('Supporting context')).not.toBeNull()
     expect(contextSection.textContent).not.toMatch(/Established|Emerging/i)
     const restoreBtn = screen.getByRole('button', { name: /Restore as active/i })
     expect(restoreBtn.disabled).toBe(false)
