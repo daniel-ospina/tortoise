@@ -7,7 +7,7 @@
 # Grok this hook forwards the session id for the install probe.
 # NOTE: Grok's Cursor-compat reader expects matcher-group hooks while Tortoise
 # installs Cursor's flat hooks.json entries, so Grok users need a Grok-native
-# registration (see the tracker issue) for this script to be invoked.
+# registration (#17287) for this script to be invoked.
 #
 # The `tortoise-hook-version` marker above is the install-contract generation
 # for this hook (see tortoise/hook_install.py): column-0, one per file, bumped

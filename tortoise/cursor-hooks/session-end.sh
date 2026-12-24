@@ -54,7 +54,7 @@
 # falls back to `$GROK_HOME/sessions/` after checking `~/.cursor/projects/`.
 # NOTE: Grok's Cursor-compat reader expects matcher-group hooks while Tortoise
 # installs Cursor's flat hooks.json entries, so Grok users need a Grok-native
-# registration (see the tracker issue) for this script to be invoked.
+# registration (#17287) for this script to be invoked.
 #
 # ── WHY THIS HOOK DETACHES ─────────────────────────────────────────────────
 # Cursor's `onWillShutdown` JOINS the sessionEnd hook promise, so a hook that
