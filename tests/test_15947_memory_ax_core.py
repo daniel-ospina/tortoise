@@ -350,3 +350,113 @@ def test_skip_embed_warmup_does_not_start_background_load(monkeypatch):
     sdk = _fresh_sdk(skip_warmup=True)
     sdk._get_proj()
     assert called == []
+
+
+def test_17306_session_digest_surfaced_ids_never_overclaim_truncated_items(monkeypatch):
+    """#17306 breadth test: surfaced_ids MUST contain ONLY refs actually emitted in
+    digest_block across varying budgets and saturated worlds so truncated active
+    disputes/decisions/points remain eligible on Turn 1 per-turn recall."""
+    monkeypatch.setattr(EmbeddingModel, "get", classmethod(lambda cls, *a, **kw: None))
+
+    # 1. Pure renderer invariant across tight, default, and generous max_tokens budgets.
+    saturated = {
+        "no_prior_sessions": False,
+        "active_goals": [
+            {"id": f"goal_{i}", "objectKind": "core:goal", "name": f"Long strategic commitment number {i} for operating latency and reliability targets"}
+            for i in range(5)
+        ],
+        "recent_decisions": [
+            {"id": f"dec_{i}", "eventKind": "decision", "name": f"Recorded architecture decision {i} governing storage and permission boundaries"}
+            for i in range(5)
+        ],
+        "active_disputes": [
+            {"id": f"disp_{i}", "content": f"Active contested claim {i} comparing sidecar latency against serverless cost ceiling"}
+            for i in range(3)
+        ],
+        "diary_entries": [
+            {"id": f"diary_{i}", "createdAt": "2026-12-24", "content": f"Session summary note {i} capturing rollout lessons"}
+            for i in range(3)
+        ],
+        "recent_points": [
+            {"id": f"pt_{i}", "pointKind": "statement", "content": f"Recent operational statement {i} about backend worker behavior"}
+            for i in range(6)
+        ],
+        "confidence_changes": [
+            {"id": f"conf_{i}", "confidence": 0.72, "content": f"Updated belief {i} after benchmark verification"}
+            for i in range(4)
+        ],
+    }
+    for budget in (160, 260, 450, 900, 4000):
+        digest, refs = rn.render_session_digest_with_refs(saturated, max_tokens=budget)
+        assert rn.render_session_digest(saturated, max_tokens=budget) == digest
+        # Every claimed ref MUST actually appear inside the rendered digest.
+        for ref in refs:
+            assert ref in digest, f"budget={budget}: ref {ref!r} claimed in surfaced_ids but absent from digest"
+        # No duplicate refs.
+        assert len(refs) == len(set(refs))
+        # At tight/default budgets, tail disputes/points are truncated and MUST NOT be claimed.
+        if budget <= 450:
+            assert "point/disp_0" not in digest
+            assert "point/disp_0" not in refs
+        else:
+            assert "point/disp_0" in digest
+            assert "point/disp_0" in refs
+
+    # 2. End-to-end SessionStart -> Turn 1 continuity: saturated goals + decisions truncate
+    # an active two-sided NAND dispute out of digest_block; Turn 1 MUST still surface it
+    # when passed delivered_ids=ss["surfaced_ids"], while rendered goals remain deduped.
+    sdk = _fresh_sdk()
+    for i in range(5):
+        sdk._create_object(
+            f"Company strategic commitment {i} keeping unit economics, latency, and security standards strict across deployments",
+            "goal",
+            status="live",
+        )
+    for i in range(5):
+        sdk._create_event(
+            f"Recorded architectural decision {i} unifying tenant isolation, privacy routing, and zero-trust boundaries",
+            "decision",
+            status="live",
+            endedAt=f"2026-12-2{i % 4}T12:00:00Z",
+        )
+    sidecar = sdk._create_point(
+        "statement",
+        "Dedicated Fly CPU sidecar running FastEmbed eliminates embedding latency spikes",
+    )
+    serverless = sdk._create_point(
+        "statement",
+        "External serverless embedding API avoids idle Fly CPU spend and keeps COGS low",
+    )
+    bench = sdk._create_point(
+        "statement",
+        "Production p95 query embedding latency dropped from 900ms to 190ms on dedicated Fly CPU",
+    )
+    sdk._create_operator("NAND", serverless["id"], [sidecar["id"]], label="mutuallyExclusive")
+    sdk._create_operator("IMPL", bench["id"], [sidecar["id"]], label="supports")
+    _set_posterior(sdk, sidecar["id"], 15.0, 15.0)
+    _set_posterior(sdk, serverless["id"], 15.0, 15.0)
+    _set_posterior(sdk, bench["id"], 10.0, 1.0)
+
+    ss = sdk._session_context()
+    digest = ss["digest_block"]
+    surfaced_ids = ss["surfaced_ids"]
+    # Exact truth invariant on real SDK output:
+    for ref in surfaced_ids:
+        assert ref in digest, f"SDK surfaced_ids over-claimed unrendered ref {ref!r}"
+    # The active dispute was truncated from the 450-token digest...
+    assert f"point/{sidecar['id']}" not in digest
+    assert f"point/{sidecar['id']}" not in surfaced_ids
+    # ...so Turn 1 volunteer_context MUST NOT blackhole it via continuity dedupe!
+    vc = sdk._volunteer_context(
+        [{"role": "user", "content": "Should we provision a dedicated Fly CPU sidecar for FastEmbed embeddings right away?"}],
+        delivered_ids=surfaced_ids,
+        turn_index=1,
+        session_start_injected=True,
+        max_pointers=4,
+        why=True,
+    )
+    ptr_ids = {p["id"] for p in (vc.get("pointers") or [])}
+    assert sidecar["id"] in ptr_ids or serverless["id"] in ptr_ids, (
+        f"Truncated active dispute was blackholed on Turn 1; surfaced pointers={ptr_ids}"
+    )
+

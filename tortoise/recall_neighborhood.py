@@ -479,20 +479,26 @@ def session_context_has_items(data: dict | None) -> bool:
     )
 
 
-def render_session_digest(
+def render_session_digest_with_refs(
     data: dict | None,
     *,
     source_label: str | None = None,
     max_tokens: int = 450,
-) -> str:
-    """Render the ONE canonical SessionStart world-model digest (#15947).
+) -> tuple[str, list[str]]:
+    """Render the ONE canonical SessionStart world-model digest (#15947) and
+    return ``(digest_block, surfaced_ids)`` for the items ACTUALLY emitted.
+
+    #17306 invariant: ``surfaced_ids`` MUST match the exact canonical refs that
+    survived ``max_tokens`` / ``MAX_INJECT_BLOCK_CHARS`` trimming — never raw
+    pre-truncation candidates, which would silently blackhole truncated disputes,
+    decisions, and points from per-turn continuity dedupe for the whole session.
 
     Trusted framing, canonical MCP affordances, and the epistemic escape hatch sit
     strictly OUTSIDE the paired `UNTRUSTED_OPEN_MARKER` / `UNTRUSTED_CLOSE_MARKER`
     envelope, which wraps ONLY untrusted graph-derived entries.
     """
     if not isinstance(data, dict) or data.get("no_prior_sessions") or not session_context_has_items(data):
-        return ""
+        return "", []
 
     safe_source = one_line(source_label, max_chars=80) if source_label else ""
     heading = (
@@ -518,16 +524,16 @@ def render_session_digest(
         "goals/decisions or resolving disputes; ignore unrelated items.",
     ]
 
-    bullets: list[list[str]] = []
+    entries: list[tuple[list[str], str | None]] = []
     seen_point_ids: set[str] = set()
 
-    def _emit_section(heading: str, items: list[list[str]]) -> None:
+    def _emit_section(section_heading: str, items: list[tuple[list[str], str | None]]) -> None:
         if items:
-            bullets.append([heading])
-            bullets.extend(items)
+            entries.append(([section_heading], None))
+            entries.extend(items)
 
     # 1. Active Goals (:Object commitments)
-    goal_items: list[list[str]] = []
+    goal_items: list[tuple[list[str], str | None]] = []
     for g in (data.get("active_goals") or [])[:5]:
         if not isinstance(g, dict):
             continue
@@ -537,7 +543,7 @@ def render_session_digest(
         if not gname:
             continue
         ref = f"object/{gid}" if gid else "object"
-        goal_items.append([f"- ({gkind}) {ref} — {gname}"])
+        goal_items.append(([f"- ({gkind}) {ref} — {gname}"], f"object/{gid}" if gid else None))
     _emit_section("## Active goals", goal_items)
 
     # 2. Recent Decisions (:Event decisions; falls back to recent_events if older server)
@@ -547,7 +553,7 @@ def render_session_digest(
             e for e in (data.get("recent_events") or [])
             if isinstance(e, dict) and (e.get("eventKind") == "decision" or e.get("name") or e.get("subject"))
         ][:5]
-    dec_items: list[list[str]] = []
+    dec_items: list[tuple[list[str], str | None]] = []
     for ev in decisions[:5]:
         if not isinstance(ev, dict):
             continue
@@ -557,11 +563,11 @@ def render_session_digest(
         if not ename:
             continue
         ref = f"event/{eid}" if eid else "event"
-        dec_items.append([f"- ({ekind}) {ref} — {ename}"])
+        dec_items.append(([f"- ({ekind}) {ref} — {ename}"], f"event/{eid}" if eid else None))
     _emit_section("## Recent decisions", dec_items)
 
     # 3. Active Disputes (:Point with active incoming NAND)
-    disp_items: list[list[str]] = []
+    disp_items: list[tuple[list[str], str | None]] = []
     for d in (data.get("active_disputes") or [])[:3]:
         if not isinstance(d, dict):
             continue
@@ -572,11 +578,11 @@ def render_session_digest(
         if did:
             seen_point_ids.add(did)
         ref = f"point/{did}" if did else "point"
-        disp_items.append([f"- {ref} [challenged] — {dtext}"])
+        disp_items.append(([f"- {ref} [challenged] — {dtext}"], f"point/{did}" if did else None))
     _emit_section("## Active disputes", disp_items)
 
     # 4. Recent diary
-    diary_items: list[list[str]] = []
+    diary_items: list[tuple[list[str], str | None]] = []
     for p in (data.get("diary_entries") or [])[:5]:
         if not isinstance(p, dict):
             continue
@@ -590,7 +596,7 @@ def render_session_digest(
             seen_point_ids.add(pid)
         ref = f" point/{pid}" if pid else ""
         prefix = f"[{ts}]" if ts else "[diary]"
-        diary_items.append([f"- {prefix}{ref} {text}"])
+        diary_items.append(([f"- {prefix}{ref} {text}"], f"point/{pid}" if pid else None))
     _emit_section("## Recent diary", diary_items)
 
     # 5. Recent context (deduped against disputes/diary)
@@ -599,7 +605,7 @@ def render_session_digest(
         p for p in points
         if isinstance(p, dict) and (not p.get("id") or p.get("id") not in seen_point_ids)
     ]
-    ctx_items: list[list[str]] = []
+    ctx_items: list[tuple[list[str], str | None]] = []
     for p in deduped_points[:8]:
         pid = one_line(p.get("id") or "", max_chars=128)
         kind = one_line(p.get("pointKind") or "point", max_chars=32) or "point"
@@ -609,7 +615,7 @@ def render_session_digest(
         if pid:
             seen_point_ids.add(pid)
         ref = f" point/{pid}" if pid else ""
-        ctx_items.append([f"- ({kind}){ref} — {text}"])
+        ctx_items.append(([f"- ({kind}){ref} — {text}"], f"point/{pid}" if pid else None))
     _emit_section("## Recent context", ctx_items)
 
     # 6. Confidence-tracked claims (deduped)
@@ -617,7 +623,7 @@ def render_session_digest(
         c for c in (data.get("confidence_changes") or [])
         if isinstance(c, dict) and (not c.get("id") or c.get("id") not in seen_point_ids)
     ]
-    conf_items: list[list[str]] = []
+    conf_items: list[tuple[list[str], str | None]] = []
     for c in conf[:5]:
         cid = one_line(c.get("id") or "", max_chars=128)
         cval = c.get("confidence")
@@ -626,23 +632,45 @@ def render_session_digest(
         if not text:
             continue
         ref = f" point/{cid}" if cid else ""
-        conf_items.append([f"- [{score}]{ref} {text}"])
+        conf_items.append(([f"- [{score}]{ref} {text}"], f"point/{cid}" if cid else None))
     _emit_section("## Confidence-tracked claims", conf_items)
 
-    if not bullets:
-        return ""
+    if not entries:
+        return "", []
 
     # Trim tail bullets deterministically to stay within max_tokens while keeping
-    # paired envelope markers and trusted framing intact.
-    work = list(bullets)
+    # paired envelope markers and trusted framing intact. Dropping a bullet drops
+    # its canonical ref atomically (#17306).
+    work = list(entries)
     while work:
         # Strip orphaned trailing section headings.
-        while work and work[-1][0].startswith("## "):
+        while work and work[-1][0][0].startswith("## "):
             work.pop()
         if not work:
-            return ""
-        candidate = _assemble(preamble, work, footer)
+            return "", []
+        candidate = _assemble(preamble, [lines for lines, _ in work], footer)
         if estimate_tokens(candidate) <= max_tokens and len(candidate) <= MAX_INJECT_BLOCK_CHARS:
-            return candidate
+            emitted_refs: list[str] = []
+            seen_refs: set[str] = set()
+            for _, item_ref in work:
+                if item_ref and item_ref not in seen_refs:
+                    seen_refs.add(item_ref)
+                    emitted_refs.append(item_ref)
+            return candidate, emitted_refs
         work.pop()
-    return ""
+    return "", []
+
+
+def render_session_digest(
+    data: dict | None,
+    *,
+    source_label: str | None = None,
+    max_tokens: int = 450,
+) -> str:
+    """Render the ONE canonical SessionStart world-model digest (#15947)."""
+    digest, _ = render_session_digest_with_refs(
+        data,
+        source_label=source_label,
+        max_tokens=max_tokens,
+    )
+    return digest

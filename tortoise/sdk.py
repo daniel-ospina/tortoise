@@ -63138,7 +63138,7 @@ class TortoiseSDK:
             resolve_visible_ids as _resolve_visible_ids,
         )
         from .recall_neighborhood import (
-            render_session_digest as _render_session_digest,
+            render_session_digest_with_refs as _render_session_digest_with_refs,
         )
         from .recall_neighborhood import (
             session_context_has_items as _session_context_has_items,
@@ -63598,33 +63598,6 @@ class TortoiseSDK:
         confidence_changes = [c for c in confidence_changes
                               if not _is_digest_noise(c.get("content"))]
 
-        surfaced_ids: list[str] = []
-        _seen_refs: set[str] = set()
-
-        def _add_ref(ref: str) -> None:
-            if ref and ref not in _seen_refs:
-                _seen_refs.add(ref)
-                surfaced_ids.append(ref)
-
-        for g in active_goals[:5]:
-            if g.get("id"):
-                _add_ref(f"object/{g['id']}")
-        for ev in recent_decisions[:5]:
-            if ev.get("id"):
-                _add_ref(f"event/{ev['id']}")
-        for d in active_disputes[:3]:
-            if d.get("id"):
-                _add_ref(f"point/{d['id']}")
-        for p in diary_entries[:5]:
-            if isinstance(p, dict) and p.get("id"):
-                _add_ref(f"point/{p['id']}")
-        for p in recent_points[:8]:
-            if isinstance(p, dict) and p.get("id"):
-                _add_ref(f"point/{p['id']}")
-        for c in confidence_changes[:5]:
-            if isinstance(c, dict) and c.get("id"):
-                _add_ref(f"point/{c['id']}")
-
         payload = {
             "no_prior_sessions": False,
             "diary_entries": diary_entries,
@@ -63634,10 +63607,15 @@ class TortoiseSDK:
             "active_goals": active_goals,
             "recent_decisions": recent_decisions,
             "active_disputes": active_disputes,
-            "surfaced_ids": surfaced_ids,
+            "surfaced_ids": [],
         }
         payload["no_prior_sessions"] = not _session_context_has_items(payload)
-        payload["digest_block"] = _render_session_digest(payload)
+        # #17306: derive `surfaced_ids` from the exact items rendered into
+        # `digest_block` AFTER token-budget trimming so truncated disputes,
+        # decisions, and points are never silently blackholed by per-turn dedupe.
+        digest_block, surfaced_ids = _render_session_digest_with_refs(payload)
+        payload["digest_block"] = digest_block
+        payload["surfaced_ids"] = surfaced_ids
         return payload
 
     # ── Issue Insight (#1196) ────────────────────────────────────
