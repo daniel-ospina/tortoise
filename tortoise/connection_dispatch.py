@@ -1659,6 +1659,10 @@ _COOCCUR_BETWEEN_NEGATORS: frozenset[str] = frozenset({
     "missing", "absent", "unavailable",
 })
 
+_COOCCUR_LEADING_NEGATORS: frozenset[str] = frozenset({
+    "no", "not", "without", "never", "neither", "nor", "zero",
+})
+
 
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
@@ -1835,45 +1839,105 @@ def _item_blocks_cooccurrence_containment(
     if not part_tokens or not container_tokens:
         return False
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+    container_seen = False
     for chunk, delimiter in _split_sentences(item_text):
-        tokens = _raw_token_seq(chunk)
-        if not tokens:
-            continue
-        tset = _token_set_with_possessives(tokens)
-        if not (part_tokens <= tset and container_tokens <= tset):
-            continue
-        if "?" in delimiter:
-            return True
-        if any(t in _COOCCUR_BLOCK_WORDS for t in tokens):
-            return True
-        # Evaluate confirmation PER SENTENCE so an earlier affirmative sentence
-        # cannot suppress a later denial/correction in the same item (#14910).
-        sent_confirmed = (
-            _states_containment(
-                {"points": [{"content": chunk + delimiter}]},
-                {"items": [0]}, part_name, container_name)
-            is not None
-        )
-        if not sent_confirmed:
-            has_strong_cue = any(
-                t in strong_cues
-                and (t != "part" or (i + 1 < len(tokens) and tokens[i + 1] == "of"))
-                for i, t in enumerate(tokens)
+        sent_tokens = _raw_token_seq(chunk)
+        if sent_tokens:
+            sent_tset = _token_set_with_possessives(sent_tokens)
+            sent_confirmed = (
+                _states_containment(
+                    {"points": [{"content": chunk + delimiter}]},
+                    {"items": [0]}, part_name, container_name)
+                is not None
             )
-            if has_strong_cue:
+            # Leading negation can sit in a fronted adjunct clause split off by
+            # `_split_clauses` (e.g. "Without SSO, Basic runs locally.").
+            if (not sent_confirmed
+                    and part_tokens <= sent_tset
+                    and container_tokens <= sent_tset):
+                s_part_at = _anchors_at(sent_tokens, part_tokens)
+                s_cont_at = _anchors_at(sent_tokens, container_tokens)
+                if s_part_at and s_cont_at:
+                    s_lo = min(min(s_cont_at), min(s_part_at))
+                    if any(t in _COOCCUR_LEADING_NEGATORS
+                           for t in sent_tokens[max(0, s_lo - 2):s_lo]):
+                        return True
+        else:
+            sent_confirmed = False
+        for clause in _split_clauses(chunk, part_tokens | container_tokens):
+            tokens = _raw_token_seq(clause)
+            if not tokens:
+                continue
+            tset = _token_set_with_possessives(tokens)
+            has_container = container_tokens <= tset
+            if has_container:
+                container_seen = True
+            has_part = part_tokens <= tset
+            anaphor_positions = [
+                i for i, t in enumerate(tokens) if t in CONTAINMENT_ANAPHORA
+            ]
+            has_anaphor_container = (
+                (not has_container) and container_seen and bool(anaphor_positions)
+            )
+            if not (has_part and (has_container or has_anaphor_container)):
+                continue
+            if "?" in delimiter:
                 return True
-            part_at = _anchors_at(tokens, part_tokens)
-            container_at = _anchors_at(tokens, container_tokens)
-            if part_at and container_at:
-                lo = min(min(container_at), min(part_at))
-                hi = max(max(container_at), max(part_at))
-                if any(t in _COOCCUR_BETWEEN_NEGATORS for t in tokens[lo + 1:hi]):
+            if any(t in _COOCCUR_BLOCK_WORDS for t in tokens):
+                return True
+            # Evaluate confirmation PER CLAUSE so an affirmative clause cannot
+            # suppress a subsequent denial or anaphoric correction (#14910).
+            # When the container is referenced anaphorically from an earlier
+            # clause of the SAME sentence ("Harbor is a product, and it contains
+            # Quickstart."), accept sentence-level confirmation only if this
+            # clause itself carries no negator or block token.
+            if has_container:
+                clause_confirmed = (
+                    _states_containment(
+                        {"points": [{"content": clause + delimiter}]},
+                        {"items": [0]}, part_name, container_name)
+                    is not None
+                )
+            else:
+                clause_negated = any(
+                    t in _COOCCUR_BETWEEN_NEGATORS or t in _CONTAINMENT_BLOCK_BEFORE
+                    for t in tokens
+                )
+                clause_confirmed = sent_confirmed and not clause_negated
+            # Even when `_states_containment` confirms the leading clause, check
+            # contrastive tails kept inside the same clause (e.g. "Basic includes
+            # SSO, but does not include SSO.").
+            for tail in re.split(r"\b(?:but|however|yet)\b", clause, flags=re.IGNORECASE)[1:]:
+                tail_tokens = _raw_token_seq(tail)
+                if (part_tokens <= _token_set_with_possessives(tail_tokens)
+                        and any(t in _COOCCUR_BETWEEN_NEGATORS for t in tail_tokens)):
                     return True
-            for i, tok in enumerate(tokens):
-                if (tok in CONTAINMENT_POSSESSIVE_CUES
-                        and any(j < i for j in container_at)
-                        and any(p > i for p in part_at)):
+            if not clause_confirmed:
+                has_strong_cue = any(
+                    t in strong_cues
+                    and (t != "part" or (i + 1 < len(tokens) and tokens[i + 1] == "of"))
+                    for i, t in enumerate(tokens)
+                )
+                if has_strong_cue:
                     return True
+                part_at = _anchors_at(tokens, part_tokens)
+                container_at = (
+                    _anchors_at(tokens, container_tokens)
+                    if has_container
+                    else anaphor_positions
+                )
+                if part_at and container_at:
+                    lo = min(min(container_at), min(part_at))
+                    hi = max(max(container_at), max(part_at))
+                    if any(t in _COOCCUR_BETWEEN_NEGATORS for t in tokens[lo + 1:hi]):
+                        return True
+                    if any(t in _COOCCUR_LEADING_NEGATORS for t in tokens[max(0, lo - 2):lo]):
+                        return True
+                for i, tok in enumerate(tokens):
+                    if (tok in CONTAINMENT_POSSESSIVE_CUES
+                            and any(j < i for j in container_at)
+                            and any(p > i for p in part_at)):
+                        return True
     return False
 
 

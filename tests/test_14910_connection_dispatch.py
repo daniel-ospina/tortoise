@@ -2755,7 +2755,14 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         out_same = dispatch_connections(same_batch, declared=declared)
         assert _edges(out_same) == set(), out_same["decisions"]
 
-    def test_band_reuse_blocked_by_exclusion_in_separate_item(self) -> None:
+    @pytest.mark.parametrize("exclusion_about", [
+        ["Alpha", "SSO"],
+        ["Alpha"],
+        ["SSO"],
+    ])
+    def test_band_reuse_blocked_by_exclusion_in_separate_item(
+        self, exclusion_about: list[str],
+    ) -> None:
         batch = {
             "entities": [
                 {"name": "Alpha", "kind": "product-strategy:product"},
@@ -2765,13 +2772,55 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "points": [
                 {"content": "Both Alpha and Beta use the same SSO module.",
                  "about_entities": ["Alpha", "Beta", "SSO"]},
-                {"content": "Alpha excludes SSO.", "about_entities": ["Alpha", "SSO"]},
+                {"content": "Alpha excludes SSO.", "about_entities": exclusion_about},
             ],
             "events": [], "operators": [], "relations": [],
         }
         out = dispatch_connections(batch)
         assert _edges(out) == set(), out["decisions"]
         assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO, but Basic does not include SSO.",
+        "Basic includes SSO, but Basic ships without SSO.",
+        "Basic includes SSO, but does not include SSO.",
+        "Basic includes SSO. Correction: it does not include SSO.",
+        "Basic includes SSO. Correction: it ships without SSO.",
+    ])
+    def test_affirmative_clause_does_not_override_subsequent_denial_or_anaphor(
+        self, text: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), (text, out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "No SSO for Basic.",
+        "Without SSO, Basic runs locally.",
+    ])
+    def test_leading_negation_before_first_endpoint_blocks_auto_bind(
+        self, text: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Enterprise", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        single = {**batch, "entities": [batch["entities"][0], batch["entities"][2]]}
+        for candidate_batch in (single, batch):
+            out = dispatch_connections(candidate_batch)
+            assert _edges(out) == set(), (text, out["decisions"])
 
     def test_decider_exception_is_redacted_for_part_of_and_declared(self) -> None:
         secret = "PRIVATE123"
