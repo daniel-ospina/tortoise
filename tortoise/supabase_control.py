@@ -3933,6 +3933,8 @@ def connector_source_lease_acquire(
     renew_only: bool = False,
 ) -> dict:
     """Acquire or renew an exclusive cross-worker lease on ``(org_id, logical_source_key)``."""
+    if isinstance(expected_config_generation, bool) or not isinstance(expected_config_generation, int):
+        raise ValueError("expected_config_generation must be an exact int")
     if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds < 1 or ttl_seconds > 900:
         raise ValueError("ttl_seconds must be an exact int in 1..900")
     if isinstance(min_floor, bool) or not isinstance(min_floor, int) or min_floor < 0 or min_floor > 999_999_999_999_999_998:

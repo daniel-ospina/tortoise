@@ -3358,6 +3358,75 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         logical_source_key=lsk_b, lease_token="tok_inst_b", ttl_seconds=60,
     )
     assert lb1["acquired"] is True and lb1["source_revision"] == 1
+    # R3 regressions in FakeControlPlane:
+    # - Mismatched logical_source_key refused.
+    assert sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls2_id, expected_config_generation=1,
+        logical_source_key=lsk_b, lease_token="tok_wrong_lsk", ttl_seconds=60,
+    )["reason"] == "logical_source_key_mismatch"
+    # - Float expected_config_generation refused by helper and FakeControlPlane.
+    with pytest.raises(ValueError, match="exact int"):
+        sc.connector_source_lease_acquire(
+            cp_ls, org_id=org_ls, connector_id=c_ls2_id, expected_config_generation=1.9,  # type: ignore[arg-type]
+            logical_source_key=lsk_a, lease_token="tok_bad_gen", ttl_seconds=60,
+        )
+    with pytest.raises(ValueError, match="exact int"):
+        cp_ls.rpc("acquire_connector_source_lease", {
+            "p_org_id": org_ls, "p_connector_id": c_ls2_id, "p_expected_config_generation": 1.9,
+            "p_logical_source_key": lsk_a, "p_lease_token": "tok_bad_gen",
+        })
+    # - Untrimmed token identity preserved on release.
+    lo_ws = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls2_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token=" a ", ttl_seconds=60, allocate_revision=False,
+    )
+    assert lo_ws["acquired"] is True
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="a",
+    )["released"] is False
+    # - Numbered completion refused while standalone lock is held, and lock remains held!
+    r_num_under_lock = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ls2_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="nul", observed_at="2026-11-09T04:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 5},
+    )
+    assert r_num_under_lock is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_num_under_lock["run_id"]), org_id=org_ls,
+        connector_id=c_ls2_id, expected_config_generation=1,
+        new_cursor={"source_revision": 5},
+    )["reason"] == "stale_sync_lease"
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token=" a ",
+    )["released"] is True
+    # - Revisionless completion refused while numbered lease is held; relabeling rev 5 -> 6 refused!
+    la5 = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ls2_id, expected_config_generation=1,
+        logical_source_key=lsk_a, lease_token="tok_5", ttl_seconds=60,
+    )
+    assert la5["acquired"] is True and la5["source_revision"] == 5
+    r_revless_under_lease = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ls2_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-09T00:00:00Z", period_end="2026-11-16T00:00:00Z",
+        payload_hash="rul", observed_at="2026-11-16T01:00:00Z",
+    )
+    assert r_revless_under_lease is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_revless_under_lease["run_id"]), org_id=org_ls,
+        connector_id=c_ls2_id, expected_config_generation=1,
+        new_cursor={"page": 1},
+    )["reason"] == "stale_sync_lease"
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_num_under_lock["run_id"]), org_id=org_ls,
+        connector_id=c_ls2_id, expected_config_generation=1,
+        new_cursor={"source_revision": 6},
+    )["reason"] == "source_revision_mismatch"
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="tok_5",
+    )["released"] is True
     # Rollback safety: incompatible_frontier_cursor_shape must NOT advance max_committed_revision.
     assert not any(
         s["logical_source_key"] == "synthetic_feed:org_front" and int(s["max_committed_revision"]) > 0
@@ -3706,5 +3775,68 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
             "acl",
         )
         assert (tbl_acl["pub"], tbl_acl["anon"], tbl_acl["auth"], tbl_acl["svc"]) == (False, False, False, True)
+
+        # 9) R3 lease-fencing, canonical LSK, relabel refusal, untrimmed token, and clock_timestamp() expiry.
+        assert _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_b}', 'pg_bad_lsk', 60, 0, true, false) AS res",
+            "res",
+        )["reason"] == "logical_source_key_mismatch"
+        pg_ws = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_a}', ' a ', 60, 0, false, false) AS res",
+            "res",
+        )
+        assert pg_ws["acquired"] is True
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'a') AS res",
+            "res",
+        )["released"] is False
+        ipg_lock_num = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) "
+            f"VALUES ('{ipg_lock_num}', '{pg_org}', '{pg_graph}', '{pg_ls_cid2}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'pgln', 'running', '{{\"source_revision\":5}}'::jsonb);"
+        )
+        assert _pg_complete(ipg_lock_num, pg_ls_cid2, "'{\"source_revision\":5}'::jsonb")["reason"] == "stale_sync_lease"
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', ' a ') AS res",
+            "res",
+        )["released"] is True
+        pg_n5 = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_5', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pg_n5["acquired"] is True and pg_n5["source_revision"] == 5
+        ipg_revless = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+            f"VALUES ('{ipg_revless}', '{pg_org}', '{pg_graph}', '{pg_ls_cid2}', 1, 'synthetic_feed', '2026-11-09T00:00:00Z', '2026-11-16T00:00:00Z', 'pgrul', 'running');"
+        )
+        assert _pg_complete(ipg_revless, pg_ls_cid2, "'{\"page\":1}'::jsonb")["reason"] == "stale_sync_lease"
+        assert _pg_complete(ipg_lock_num, pg_ls_cid2, "'{\"source_revision\":6}'::jsonb")["reason"] == "source_revision_mismatch"
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'pg_tok_5') AS res",
+            "res",
+        )["released"] is True
+        # Same-transaction 1s lease expiry must see clock_timestamp(), not frozen now().
+        tx_cur = pg_conn.cursor()
+        tx_cur.execute("BEGIN")
+        try:
+            tx_cur.execute(
+                f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_ttl', 1, 0, false, false) AS res"
+            )
+            r_tx1 = tx_cur.fetchone()
+            assert r_tx1 is not None and (r_tx1["res"] if isinstance(r_tx1, dict) else r_tx1[0])["acquired"] is True
+            tx_cur.execute("SELECT pg_sleep(1.1) AS s")
+            tx_cur.fetchone()
+            tx_cur.execute(
+                f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ls_cid2}'::uuid, 1, '{pg_lsk_a}', 'pg_tok_ttl', 60, 0, false, true) AS res"
+            )
+            r_tx2 = tx_cur.fetchone()
+            res_tx2 = r_tx2["res"] if isinstance(r_tx2, dict) else r_tx2[0]
+            assert res_tx2["acquired"] is False and res_tx2["reason"] == "stale_sync_lease"
+        finally:
+            if is_psycopg:
+                pg_conn.commit()
+            else:
+                pg_conn.exec_raw("COMMIT;")
     finally:
         pg_conn.close()

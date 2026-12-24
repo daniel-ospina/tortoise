@@ -757,6 +757,8 @@ class FakeControlPlane:
                         "cursor_advanced": False,
                         "reason": "missing_config_generation",
                     }
+                if isinstance(expected_gen, bool) or not isinstance(expected_gen, int):
+                    raise ValueError("p_expected_config_generation must be an exact int")
                 conn = next(
                     (
                         r for r in self.tables.get("connectors", [])
@@ -868,13 +870,7 @@ class FakeControlPlane:
                 logical_key = conn.get("logical_source_key") or (
                     f"{conn.get('source_type') or 'connector'}:{conn.get('id')}"
                 )
-                source_state = next(
-                    (
-                        s for s in self.tables.get("connector_logical_source_state", [])
-                        if s.get("org_id") == org_id and s.get("logical_source_key") == logical_key
-                    ),
-                    None,
-                )
+                source_state = _get_or_init_source_state(org_id, logical_key)
 
                 max_committed_rev = max(
                     int((source_state or {}).get("max_committed_revision") or 0),
@@ -894,6 +890,32 @@ class FakeControlPlane:
 
                 run_wm = run.get("watermark_cursor_snapshot")
                 run_has_rev = isinstance(run_wm, dict) and "source_revision" in run_wm
+                if run_has_rev:
+                    run_rev = _valid_pos_rev(run_wm.get("source_revision"))
+                    if run_rev is None:
+                        return {
+                            "committed": False,
+                            "cursor_advanced": False,
+                            "reason": "invalid_source_revision",
+                            "config_generation": actual_gen,
+                        }
+                    if isinstance(new_cursor, dict) and "source_revision" in new_cursor:
+                        param_rev = _valid_pos_rev(new_cursor.get("source_revision"))
+                        if param_rev is None:
+                            return {
+                                "committed": False,
+                                "cursor_advanced": False,
+                                "reason": "invalid_source_revision",
+                                "config_generation": actual_gen,
+                            }
+                        if param_rev != run_rev:
+                            return {
+                                "committed": False,
+                                "cursor_advanced": False,
+                                "reason": "source_revision_mismatch",
+                                "expected_source_revision": run_rev,
+                                "config_generation": actual_gen,
+                            }
                 effective_cursor = new_cursor if new_cursor is not None else run_wm
                 if new_cursor is not None and not isinstance(new_cursor, dict):
                     if run_has_rev or max_committed_rev > 0:
@@ -945,21 +967,15 @@ class FakeControlPlane:
                         }
 
                 if (
-                    source_state is not None
-                    and source_state.get("active_lease_token")
-                    and source_state.get("lease_expires_at")
+                    source_state.get("active_lease_token") is not None
+                    and source_state.get("lease_expires_at") is not None
                     and _ts(source_state.get("lease_expires_at")) > _utcnow()
                     and source_state.get("active_lease_connector_id") is not None
                 ):
-                    if str(source_state.get("active_lease_connector_id")) != str(connector_id):
-                        return {
-                            "committed": False,
-                            "cursor_advanced": False,
-                            "reason": "stale_sync_lease",
-                            "config_generation": actual_gen,
-                        }
                     if (
                         source_state.get("active_lease_rev") is None
+                        or str(source_state.get("active_lease_connector_id")) != str(connector_id)
+                        or source_state.get("active_lease_generation") != expected_gen
                         or incoming_rev is None
                         or incoming_rev != int(source_state["active_lease_rev"])
                     ):
@@ -1122,16 +1138,20 @@ class FakeControlPlane:
                 org_id = p.get("p_org_id")
                 connector_id = p.get("p_connector_id")
                 expected_gen = p.get("p_expected_config_generation")
-                raw_lsk = str(p.get("p_logical_source_key") or "").strip()
-                lease_token = str(p.get("p_lease_token") or "").strip()
+                raw_lsk_val = p.get("p_logical_source_key")
+                raw_lsk = raw_lsk_val.strip() if isinstance(raw_lsk_val, str) else ""
+                raw_tok = p.get("p_lease_token")
                 ttl_s = p.get("p_ttl_seconds", 120)
                 min_floor = p.get("p_min_floor", 0)
                 allocate_rev = bool(p.get("p_allocate_revision", True))
                 renew_only = bool(p.get("p_renew_only", False))
                 if expected_gen is None:
                     return {"acquired": False, "reason": "missing_config_generation"}
-                if not lease_token:
+                if isinstance(expected_gen, bool) or not isinstance(expected_gen, int):
+                    raise ValueError("p_expected_config_generation must be an exact int")
+                if not isinstance(raw_tok, str) or not raw_tok.strip():
                     return {"acquired": False, "reason": "missing_lease_token"}
+                lease_token = raw_tok
                 if isinstance(ttl_s, bool) or not isinstance(ttl_s, int) or ttl_s < 1 or ttl_s > 900:
                     return {"acquired": False, "reason": "invalid_ttl_seconds"}
                 if isinstance(min_floor, bool) or not isinstance(min_floor, int) or min_floor < 0 or min_floor > 999_999_999_999_999_998:
@@ -1147,15 +1167,23 @@ class FakeControlPlane:
                 if conn is None:
                     return {"acquired": False, "reason": "connector_not_found"}
                 actual_gen = conn.get("config_generation")
-                if actual_gen is None or int(actual_gen) != int(expected_gen):
+                if actual_gen is None or int(actual_gen) != expected_gen:
                     return {
                         "acquired": False,
                         "reason": "stale_config_generation",
                         "actual_config_generation": actual_gen,
                     }
-                lsk = raw_lsk or conn.get("logical_source_key") or (
+                conn_lsk = conn.get("logical_source_key") or (
                     f"{conn.get('source_type') or 'connector'}:{conn.get('id')}"
                 )
+                if raw_lsk and raw_lsk != conn_lsk:
+                    return {
+                        "acquired": False,
+                        "reason": "logical_source_key_mismatch",
+                        "expected_logical_source_key": conn_lsk,
+                        "config_generation": actual_gen,
+                    }
+                lsk = conn_lsk
                 states = self.tables.setdefault("connector_logical_source_state", [])
                 st = next(
                     (s for s in states if s.get("org_id") == org_id and s.get("logical_source_key") == lsk),
@@ -1279,9 +1307,10 @@ class FakeControlPlane:
                 p = body or {}
                 org_id = p.get("p_org_id")
                 lsk = str(p.get("p_logical_source_key") or "")
-                lease_token = str(p.get("p_lease_token") or "").strip()
-                if not lease_token:
+                raw_tok = p.get("p_lease_token")
+                if not isinstance(raw_tok, str) or not raw_tok.strip():
                     return {"released": False, "reason": "missing_lease_token"}
+                lease_token = raw_tok
                 for st in self.tables.get("connector_logical_source_state", []):
                     if (
                         st.get("org_id") == org_id
@@ -1306,6 +1335,8 @@ class FakeControlPlane:
                 error_msg = p.get("p_error")
                 if expected_gen is None:
                     return {"failed": False, "reason": "missing_config_generation"}
+                if isinstance(expected_gen, bool) or not isinstance(expected_gen, int):
+                    raise ValueError("p_expected_config_generation must be an exact int")
                 conn = next(
                     (
                         r for r in self.tables.get("connectors", [])

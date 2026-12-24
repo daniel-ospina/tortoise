@@ -79,6 +79,7 @@ DECLARE
     v_committed_floor BIGINT := 0;
     v_alloc_floor BIGINT := 0;
     v_lease_live BOOLEAN := false;
+    v_now timestamptz;
     v_new_expires timestamptz;
     v_next_rev BIGINT;
 BEGIN
@@ -135,7 +136,20 @@ BEGIN
         );
     END IF;
 
-    v_logical_key := COALESCE(NULLIF(btrim(p_logical_source_key), ''), v_conn_logical_key);
+    IF p_logical_source_key IS NOT NULL
+       AND btrim(p_logical_source_key) <> ''
+       AND btrim(p_logical_source_key) IS DISTINCT FROM v_conn_logical_key THEN
+        RETURN jsonb_build_object(
+            'acquired', false,
+            'reason', 'logical_source_key_mismatch',
+            'expected_logical_source_key', v_conn_logical_key,
+            'config_generation', v_actual_gen
+        );
+    END IF;
+
+    v_logical_key := v_conn_logical_key;
+
+    PERFORM pg_advisory_xact_lock(hashtext(p_org_id), hashtext(v_logical_key));
 
     INSERT INTO public.connector_logical_source_state (org_id, logical_source_key)
     VALUES (p_org_id, v_logical_key)
@@ -147,6 +161,8 @@ BEGIN
      WHERE org_id = p_org_id
        AND logical_source_key = v_logical_key
        FOR UPDATE;
+
+    v_now := clock_timestamp();
 
     SELECT COALESCE(MAX(rev), 0)
       INTO v_committed_floor
@@ -178,10 +194,10 @@ BEGIN
     v_lease_live := (
         v_state.active_lease_token IS NOT NULL
         AND v_state.lease_expires_at IS NOT NULL
-        AND v_state.lease_expires_at > now()
+        AND v_state.lease_expires_at > v_now
         AND v_state.active_lease_connector_id IS NOT NULL
     );
-    v_new_expires := now() + make_interval(secs => p_ttl_seconds);
+    v_new_expires := v_now + make_interval(secs => p_ttl_seconds);
 
     IF v_lease_live AND v_state.active_lease_token <> p_lease_token THEN
         RETURN jsonb_build_object(
@@ -210,7 +226,7 @@ BEGIN
            SET lease_expires_at = v_new_expires,
                active_lease_generation = p_expected_config_generation,
                max_committed_revision = GREATEST(max_committed_revision, v_committed_floor),
-               updated_at = now()
+               updated_at = v_now
          WHERE org_id = p_org_id
            AND logical_source_key = v_logical_key;
 
@@ -253,7 +269,7 @@ BEGIN
                active_lease_connector_id = p_connector_id,
                active_lease_generation = p_expected_config_generation,
                lease_expires_at = v_new_expires,
-               updated_at = now()
+               updated_at = v_now
          WHERE org_id = p_org_id
            AND logical_source_key = v_logical_key;
     ELSE
@@ -265,7 +281,7 @@ BEGIN
                active_lease_connector_id = p_connector_id,
                active_lease_generation = p_expected_config_generation,
                lease_expires_at = v_new_expires,
-               updated_at = now()
+               updated_at = v_now
          WHERE org_id = p_org_id
            AND logical_source_key = v_logical_key;
     END IF;
@@ -314,7 +330,7 @@ BEGIN
            active_lease_connector_id = NULL,
            active_lease_generation = NULL,
            lease_expires_at = NULL,
-           updated_at = now()
+           updated_at = clock_timestamp()
      WHERE org_id = p_org_id
        AND logical_source_key = p_logical_source_key
        AND active_lease_token = p_lease_token;
@@ -353,6 +369,8 @@ DECLARE
     v_current_cursor JSONB;
     v_effective_cursor JSONB;
     v_run_has_rev BOOLEAN := false;
+    v_run_rev BIGINT;
+    v_param_rev BIGINT;
     v_incoming_rev BIGINT;
     v_max_committed_rev BIGINT := 0;
     v_prefix_max_rev BIGINT := 0;
@@ -361,6 +379,7 @@ DECLARE
     v_run RECORD;
     v_state public.connector_logical_source_state%ROWTYPE;
     v_has_state BOOLEAN := false;
+    v_now timestamptz;
     v_cursor_text TEXT;
     v_earliest_incomplete timestamptz;
     v_frontier_run_id UUID;
@@ -436,6 +455,12 @@ BEGIN
         );
     END IF;
 
+    PERFORM pg_advisory_xact_lock(hashtext(p_org_id), hashtext(v_logical_key));
+
+    INSERT INTO public.connector_logical_source_state (org_id, logical_source_key)
+    VALUES (p_org_id, v_logical_key)
+    ON CONFLICT (org_id, logical_source_key) DO NOTHING;
+
     SELECT *
       INTO v_state
       FROM public.connector_logical_source_state
@@ -443,6 +468,7 @@ BEGIN
        AND logical_source_key = v_logical_key
        FOR UPDATE;
     v_has_state := FOUND;
+    v_now := clock_timestamp();
 
     SELECT COALESCE(MAX(rev), 0)
       INTO v_max_committed_rev
@@ -475,6 +501,42 @@ BEGIN
         AND jsonb_typeof(v_run.watermark_cursor_snapshot) = 'object'
         AND v_run.watermark_cursor_snapshot ? 'source_revision'
     );
+
+    IF v_run_has_rev THEN
+        IF jsonb_typeof(v_run.watermark_cursor_snapshot->'source_revision') <> 'number'
+           OR NOT ((v_run.watermark_cursor_snapshot->>'source_revision') ~ '^[1-9][0-9]{0,17}$') THEN
+            RETURN jsonb_build_object(
+                'committed', false,
+                'cursor_advanced', false,
+                'reason', 'invalid_source_revision',
+                'config_generation', v_actual_gen
+            );
+        END IF;
+        v_run_rev := (v_run.watermark_cursor_snapshot->>'source_revision')::BIGINT;
+        IF p_new_cursor IS NOT NULL
+           AND jsonb_typeof(p_new_cursor) = 'object'
+           AND p_new_cursor ? 'source_revision' THEN
+            IF jsonb_typeof(p_new_cursor->'source_revision') <> 'number'
+               OR NOT ((p_new_cursor->>'source_revision') ~ '^[1-9][0-9]{0,17}$') THEN
+                RETURN jsonb_build_object(
+                    'committed', false,
+                    'cursor_advanced', false,
+                    'reason', 'invalid_source_revision',
+                    'config_generation', v_actual_gen
+                );
+            END IF;
+            v_param_rev := (p_new_cursor->>'source_revision')::BIGINT;
+            IF v_param_rev IS DISTINCT FROM v_run_rev THEN
+                RETURN jsonb_build_object(
+                    'committed', false,
+                    'cursor_advanced', false,
+                    'reason', 'source_revision_mismatch',
+                    'expected_source_revision', v_run_rev,
+                    'config_generation', v_actual_gen
+                );
+            END IF;
+        END IF;
+    END IF;
 
     v_effective_cursor := COALESCE(p_new_cursor, v_run.watermark_cursor_snapshot);
     IF p_new_cursor IS NOT NULL AND jsonb_typeof(p_new_cursor) <> 'object' THEN
@@ -536,17 +598,11 @@ BEGIN
     IF v_has_state
        AND v_state.active_lease_token IS NOT NULL
        AND v_state.lease_expires_at IS NOT NULL
-       AND v_state.lease_expires_at > now()
+       AND v_state.lease_expires_at > v_now
        AND v_state.active_lease_connector_id IS NOT NULL THEN
-        IF v_state.active_lease_connector_id IS DISTINCT FROM p_connector_id THEN
-            RETURN jsonb_build_object(
-                'committed', false,
-                'cursor_advanced', false,
-                'reason', 'stale_sync_lease',
-                'config_generation', v_actual_gen
-            );
-        END IF;
         IF v_state.active_lease_rev IS NULL
+           OR v_state.active_lease_connector_id IS DISTINCT FROM p_connector_id
+           OR v_state.active_lease_generation IS DISTINCT FROM p_expected_config_generation
            OR v_incoming_rev IS NULL
            OR v_incoming_rev <> v_state.active_lease_rev THEN
             RETURN jsonb_build_object(
@@ -646,7 +702,7 @@ BEGIN
             INSERT INTO public.connector_logical_source_state (
                 org_id, logical_source_key, max_committed_revision, max_allocated_revision, updated_at
             ) VALUES (
-                p_org_id, v_logical_key, v_incoming_rev, v_incoming_rev, now()
+                p_org_id, v_logical_key, v_incoming_rev, v_incoming_rev, v_now
             )
             ON CONFLICT (org_id, logical_source_key) DO UPDATE SET
                 max_committed_revision = GREATEST(public.connector_logical_source_state.max_committed_revision, EXCLUDED.max_committed_revision),
@@ -686,7 +742,7 @@ BEGIN
                     THEN NULL
                     ELSE public.connector_logical_source_state.lease_expires_at
                 END,
-                updated_at = now();
+                updated_at = v_now;
         END IF;
         -- An earlier window is still running/failed: commit this run's status
         -- without advancing connectors.sync_cursor or sync_status past the gap.
@@ -855,7 +911,7 @@ BEGIN
         INSERT INTO public.connector_logical_source_state (
             org_id, logical_source_key, max_committed_revision, max_allocated_revision, updated_at
         ) VALUES (
-            p_org_id, v_logical_key, v_incoming_rev, v_incoming_rev, now()
+            p_org_id, v_logical_key, v_incoming_rev, v_incoming_rev, v_now
         )
         ON CONFLICT (org_id, logical_source_key) DO UPDATE SET
             max_committed_revision = GREATEST(public.connector_logical_source_state.max_committed_revision, EXCLUDED.max_committed_revision),
@@ -895,7 +951,7 @@ BEGIN
                 THEN NULL
                 ELSE public.connector_logical_source_state.lease_expires_at
             END,
-            updated_at = now();
+            updated_at = v_now;
     END IF;
 
     UPDATE public.connectors
