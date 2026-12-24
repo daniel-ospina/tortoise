@@ -356,7 +356,12 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 content = update.get("content")
                 c_meta = content.get("_meta") if isinstance(content, dict) else None
                 u_meta = update.get("_meta")
-                p_idx = u_meta.get("prompt_index") if isinstance(u_meta, dict) else None
+                if isinstance(u_meta, dict):
+                    p_idx = u_meta.get("promptIndex")
+                    if p_idx is None:
+                        p_idx = u_meta.get("prompt_index")
+                else:
+                    p_idx = None
                 if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
                     p_idx = None
                 is_text = (
@@ -364,9 +369,13 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     and content.get("type") == "text"
                     and isinstance(content.get("text"), str)
                 )
+                host_turn = isinstance(u_meta, dict) and (
+                    u_meta.get("hostTurn") is True
+                    or u_meta.get("host_turn") is True
+                )
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
-                ) or (isinstance(u_meta, dict) and u_meta.get("host_turn") is True)
+                ) or host_turn
                 if not is_text or skipped:
                     # Skipped prompts still consume a prompt_index: advance it so
                     # a reply after them is attributed to their index, not the
@@ -395,6 +404,13 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
             if tag == "agent_message_chunk":
                 if open_role == "user":
                     flush()
+                u_meta = update.get("_meta")
+                if isinstance(u_meta, dict) and (
+                    u_meta.get("hostTurn") is True
+                    or u_meta.get("host_turn") is True
+                ):
+                    flush()
+                    continue
                 content = update.get("content")
                 if (
                     isinstance(content, dict)

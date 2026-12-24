@@ -1206,7 +1206,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"prompt_index": 0},
+                    "_meta": {"promptIndex": 0},
                     "content": {
                         "type": "text",
                         "text": "<fork-context>hid",
@@ -1219,7 +1219,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"prompt_index": 0},
+                    "_meta": {"promptIndex": 0},
                     "content": {
                         "type": "text",
                         "text": "den</fork-context>How do we ship?",
@@ -1267,7 +1267,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"prompt_index": 1, "host_turn": True},
+                    "_meta": {"promptIndex": 1, "hostTurn": True},
                     "content": {"type": "text", "text": "host wake"},
                 }
             },
@@ -1295,7 +1295,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"prompt_index": 2},
+                    "_meta": {"promptIndex": 2},
                     "content": {"type": "text", "text": "bad branch"},
                 }
             },
@@ -1323,7 +1323,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"prompt_index": 2},
+                    "_meta": {"promptIndex": 2},
                     "content": {
                         "type": "text",
                         "text": "<resume-context>prev</resume-context>Use canary.",
@@ -1337,6 +1337,27 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 "update": {
                     "sessionUpdate": "agent_message_chunk",
                     "content": {"type": "text", "text": "Canary set."},
+                }
+            },
+        },
+        # A full host-turn exchange is skipped on both user and agent chunks.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 3, "hostTurn": True},
+                    "content": {"type": "text", "text": "/status"},
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "_meta": {"hostTurn": True},
+                    "content": {"type": "text", "text": "host-only output"},
                 }
             },
         },
