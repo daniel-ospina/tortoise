@@ -293,19 +293,23 @@ _OFFSET_RE = re.compile(
     r"^(?P<sign>[+-])(?P<hours>\d{2})"
     r"(?::?(?P<minutes>\d{2})(?::?(?P<seconds>\d{2})(?:[.,]\d+)?)?)?$")
 
-#: A whole ISO-shaped value with its offset token captured, for callers that
-#: parse outside ``_INSTANT_RE`` / ``_BASIC_TIME_INSTANT_RE`` (dashed date-only +
-#: offset, compact date-time, compact/ISO-week date-only + offset). This is
-#: shape recognition only: the offset itself is validated by ``_match_offset``
-#: so there is ONE bounds check (``_OFFSET_RE`` + hours/minutes/seconds limits).
-_OFFSET_VALUE_RE = re.compile(
+#: The trailing offset token of an ISO-shaped value, and the date/time head
+#: that must precede it. Split in two so the DATE-ONLY separator ambiguity
+#: (``2023-05-20`` ending in ``-20``) is resolved by checking the head is a
+#: real date/time shape. Shape recognition only: the offset itself is validated
+#: by ``_match_offset`` so there is ONE bounds check (``_OFFSET_RE`` + limits).
+#: The time separator is '.' because ``datetime.fromisoformat`` (Python 3.11+)
+#: accepts ANY single character between date and time, not only ``T``/space.
+_OFFSET_TAIL_RE = re.compile(
+    r"(?P<offset>[Zz]|[+-]\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?)\Z"
+)
+_DATE_TIME_HEAD_RE = re.compile(
     r"^(?:"
     r"\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s*\([A-Za-z]{2,9}\))?"
     r"|\d{8}"
     r"|\d{4}-?W\d{2}(?:-?\d)?"
     r")"
-    r"(?:[T\s]+\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?)?"
-    r"\s*(?P<offset>[Zz]|[+-]\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?)?\s*\Z"
+    r"(?:.\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?)?\s*\Z"
 )
 
 #: A pure-number string in the SECONDS-epoch range (9-10 digits, optional
@@ -700,10 +704,14 @@ def _offset_is_impossible(value: object) -> bool:
     """
     if not isinstance(value, str):
         return False
-    match = _OFFSET_VALUE_RE.match(value.strip())
-    if match is None or not match.group("offset"):
+    s = value.strip()
+    tail = _OFFSET_TAIL_RE.search(s)
+    if tail is None:
         return False
-    return _match_offset(match) is None
+    head = s[:tail.start()]
+    if _DATE_TIME_HEAD_RE.match(head) is None:
+        return False
+    return _match_offset(tail) is None
 
 
 def _match_offset(match: re.Match[str]) -> timezone | None:
