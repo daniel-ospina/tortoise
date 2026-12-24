@@ -211,12 +211,12 @@ function ConnectorModal({
     setPreviewSig('')
   }, [])
 
-  const resetSetupState = useCallback(() => {
+  const resetSetupState = useCallback(({ clearBusy = true } = {}) => {
     setupReqIdRef.current += 1
     previewReqIdRef.current += 1
     setupInFlightRef.current = 0
     previewInFlightRef.current = 0
-    setBusy(false)
+    if (clearBusy) setBusy(false)
     setSetupData(null)
     setDependentOptions({})
     lastParentValRef.current = {}
@@ -474,7 +474,7 @@ function ConnectorModal({
       setFormValues({})
       setJustConnected(true)
       setOauthPending(false)
-      resetSetupState()
+      resetSetupState({ clearBusy: false })
       try {
         await onChangedRef.current?.()
         if (!mountedRef.current) return
@@ -553,7 +553,7 @@ function ConnectorModal({
       })
       if (!mountedRef.current) return
       setJustConnected(true)
-      resetSetupState()
+      resetSetupState({ clearBusy: false })
       try {
         await onChangedRef.current?.()
         if (!mountedRef.current) return
@@ -807,6 +807,7 @@ function ConnectorModal({
                       className={`integration-tile${active ? ' active' : ''}`}
                       style={{ textAlign: 'left', flexDirection: 'column', alignItems: 'flex-start', padding: '0.85rem' }}
                       aria-pressed={active}
+                      disabled={busy}
                       onClick={() => { setSelectedMethodId(m.id); setError('') }}
                     >
                       <span style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', width: '100%' }}>

@@ -881,4 +881,115 @@ describe('HostedConnectorsPanel', () => {
     expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
     expect(screen.getByText(/did not match this browser tab/i)).toBeTruthy()
   })
+
+  it('keeps connection actions disabled until catalog refresh settles after OAuth or form reconnect', async () => {
+    const preConnectedCatalog = {
+      connectors: [{ ...CATALOG_FIXTURE.connectors[0], connected: true, configured: false }],
+    }
+
+    // (a) OAuth reconnect with deferred post-complete catalog refresh
+    const oauthRefresh = deferred()
+    saveHostedOAuthTx(window.sessionStorage, {
+      sourceType: 'alpha_feed',
+      tx: 'tx_slow_refresh_oauth',
+      orgId: 'org_1',
+      surface: 'settings',
+    })
+    let oauthCatalogCalls = 0
+    let oauthStartCalls = 0
+    let oauthDiscoverCalls = 0
+    const oauthApi = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) {
+        oauthCatalogCalls += 1
+        return oauthCatalogCalls === 1 ? preConnectedCatalog : oauthRefresh.promise
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/oauth/complete')) return { ok: true }
+      if (path.startsWith('/v1/connectors/alpha_feed/oauth/start')) {
+        oauthStartCalls += 1
+        return { auth_url: 'https://auth.example.com/authorize', oauth_tx: 'tx_should_not_start' }
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        oauthDiscoverCalls += 1
+        return { projects: [{ id: 'proj_after_oauth_refresh', name: 'After OAuth Refresh' }] }
+      }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    const { unmount } = render(
+      <HostedConnectorsPanel
+        api={oauthApi}
+        orgId="org_1"
+        surface="settings"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="oauth_callback"
+        initialOAuthPayload={{ code: 'code_slow', state: 'state_slow' }}
+      />,
+    )
+
+    await waitFor(() => expect(oauthCatalogCalls).toBe(2))
+    expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
+    const oauthBtn = screen.getByRole('button', { name: /Opening authorization/i })
+    const cloudCard = screen.getByRole('button', { name: /Alpha Cloud/i })
+    const selfHostedCard = screen.getByRole('button', { name: /Self-Hosted Alpha/i })
+    expect(oauthBtn.disabled).toBe(true)
+    expect(cloudCard.disabled).toBe(true)
+    expect(selfHostedCard.disabled).toBe(true)
+    fireEvent.click(oauthBtn)
+    fireEvent.click(selfHostedCard)
+    expect(oauthStartCalls).toBe(0)
+    expect(oauthDiscoverCalls).toBe(0)
+    expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
+
+    oauthRefresh.resolve(preConnectedCatalog)
+    await waitFor(() => expect(oauthDiscoverCalls).toBe(1))
+    expect(await screen.findByRole('option', { name: 'After OAuth Refresh' })).toBeTruthy()
+    unmount()
+
+    // (b) Form reconnect with deferred post-connect catalog refresh
+    const formRefresh = deferred()
+    let formCatalogCalls = 0
+    let formConnectCalls = 0
+    let formDiscoverCalls = 0
+    const formApi = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) {
+        formCatalogCalls += 1
+        return formCatalogCalls === 1 ? CATALOG_FIXTURE : formRefresh.promise
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/connect/self-hosted')) {
+        formConnectCalls += 1
+        return { ok: true }
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        formDiscoverCalls += 1
+        return { projects: [{ id: 'proj_after_form_refresh', name: 'After Form Refresh' }] }
+      }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(<HostedConnectorsPanel api={formApi} orgId="org_1" />)
+    fireEvent.click(await screen.findByRole('button', { name: /Alpha Feed/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Self-Hosted Alpha/i }))
+    fireEvent.change(screen.getByLabelText('HTTPS URL'), { target: { value: 'https://slow.example.com' } })
+    fireEvent.change(screen.getByLabelText('Scoped read-only key'), { target: { value: 'key_slow_1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Verify & connect/i }))
+
+    await waitFor(() => expect(formCatalogCalls).toBe(2))
+    expect(formConnectCalls).toBe(1)
+    expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
+    const submitBtn = screen.getByRole('button', { name: /Verifying/i })
+    const formCloudCard = screen.getByRole('button', { name: /Alpha Cloud/i })
+    const formSelfCard = screen.getByRole('button', { name: /Self-Hosted Alpha/i })
+    expect(submitBtn.disabled).toBe(true)
+    expect(formCloudCard.disabled).toBe(true)
+    expect(formSelfCard.disabled).toBe(true)
+    fireEvent.click(submitBtn)
+    fireEvent.click(formCloudCard)
+    expect(formConnectCalls).toBe(1)
+    expect(formDiscoverCalls).toBe(0)
+    expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
+
+    formRefresh.resolve(preConnectedCatalog)
+    await waitFor(() => expect(formDiscoverCalls).toBe(1))
+    expect(await screen.findByRole('option', { name: 'After Form Refresh' })).toBeTruthy()
+  })
 })
