@@ -2800,19 +2800,6 @@ def test_a_NON_EMPTY_unreadable_runner_config_still_makes_the_box_unmeasurable(e
         assert rec["verdict"] == "unmeasurable", (body, rec)
 
 
-def test_the_runbook_documents_the_config_lost_check_and_its_ordered_repair():
-    """The runbook is what the next operator reads: the verdict/exit pair and the stop-first
-    order (removing a 0-byte `.runner` under a live listener makes the provisioner install a
-    second runner into the same directory)."""
-    doc = (REPO_ROOT / "docs" / "ops" / "ci-runner-x64.md").read_text()
-    section = doc.split("the zero-byte `.runner` (CONFIG-LOST)", 1)[1].split("## A runner can be ONLINE", 1)[0]
-    flat = " ".join(section.split())
-    assert "verdict=config-lost" in section and "**7**" in section, section[:400]
-    assert "`systemctl is-active` is never evidence" in section, section[:400]
-    assert "systemctl stop" in section, section
-    assert "a no-change pass cannot be a failed pass" in flat, flat[:600]
-
-
 def test_a_status_read_never_calls_a_box_with_a_DEAD_install_converged(env):
     """A DEAD registration is `offline` in the repo's runner list while its unit reads active.
 

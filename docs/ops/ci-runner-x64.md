@@ -1386,7 +1386,10 @@ truncated config does not stop a process that is already up).
 
 **Repair (order matters — a human step).** The empty config cannot be restored in place; stop
 that slot's unit FIRST (its config is gone but its listener is not), THEN move the 0-byte
-`.runner` aside, THEN re-register the slot through the sanctioned installer:
+`.runner` aside, THEN re-register the slot through the sanctioned installer. ⛔ **The unit cannot
+be derived from a slot number** — the install's own name lives inside the destroyed `.runner` (the
+measured box has a registration named plain `cmux` at `/opt/gh-runner-x64-4`) — so read `dir` from
+`config_lost[]` and resolve the unit by its `WorkingDirectory=`:
 
 ```bash
 # run ON the box that hosts the install
@@ -1398,30 +1401,41 @@ uv run python tools/runner_autoscale.py --repo daniel-ospina/tortoise --status -
 dir=/opt/gh-runner-x64-5          # ← one of config_lost[]; the lost agentName is not recovered
 SLOT=5                            # ← this dir's instance number
 # 2. Stop THIS slot's unit FIRST (its config is gone, its listener is still up). The unit still
-#    exists and its ExecStart names this slot's directory.
+#    exists and systemd keys it to the directory by WorkingDirectory= (its NAME is the agent's
+#    name, which is not derivable from the slot).
 unit=$(systemctl list-units --all --plain --no-legend --type=service \
          'actions.runner.daniel-ospina-tortoise.*' | awk '{print $1}' \
        | while read -r u; do
-           systemctl show -p ExecStart --value "$u" | grep -q "$dir/" && echo "$u"
+           [ "$(systemctl show -p WorkingDirectory --value "$u")" = "$dir" ] && echo "$u"
          done)
+echo "unit=$unit"                 # ⛔ empty -> STOP: do not move .runner under a live listener
 sudo systemctl stop "$unit"
-# 3. THEN move the 0-byte .runner aside (the installer treats any .runner as an OCCUPIED slot).
-sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
-# 4. Re-register through the installer with --count set to THIS slot's instance number.
+# 3. THEN move the 0-byte .runner aside, and ONLY once that unit is no longer active (the
+#    installer treats any .runner as an OCCUPIED slot).
+[ "$(systemctl show -p ActiveState --value "$unit")" = inactive ] \
+  && sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
+# 4. Re-register through the installer with --count at least THIS slot's instance number.
 tools/install-ci-runner-x64.sh --count "$SLOT"
 ```
 
 ⛔ **`--count N` IS AN INSTANCE CEILING, NOT A SLOT SELECTOR — AND THE HEADROOM GUARD CAPS IT.**
 The installer loops instances `1..N` (slots already configured are reused), so `--count` must be
 at least this slot's instance number: `--count 2` re-registers only slots 1–2 and exits 0 without
-touching a lost slot 4–8. On the 8-vCPU / ~9 GB-available box (the sizing table above) the guards
-allow at most `--count 2` — `--count 3` is refused by the memory leg (3×2+4 = 10 GB) and
+touching a lost slot 4–8. ⛔ It also CREATES every missing slot below N — the measured box has
+4..8 and none of 1..3, so `--count 5` there registers three NEW runners as well as re-adding slot
+5; check that is what you want. On the 8-vCPU / ~9 GB-available box (the sizing table above) the
+guards allow at most `--count 2` — `--count 3` is refused by the memory leg (3×2+4 = 10 GB) and
 `--count 4` by the CPU leg (4×2+2 = 10 cores on 8). So a lost slot numbered **above the box's
 headroom ceiling** (the measured `cmux` cell carried slots 4–8 on an 8-core box) cannot be
 re-registered by the installer while the box is that size: size the box to carry that instance
 number first, or take the over-ceiling slot out of service by hand. `--uninstall --count N` loops
 `1..N` the same way and is not a per-slot delete. ⛔ Do not lower the `CI_RUNNER_*` sizing seams to
 sneak past the guard — the headroom bound is fail-closed on purpose.
+
+The four headroom guards are checked in the harness's own order — fork, then disk
+(`COUNT*8 + 20 GB`, the leg a full-disk box hits first), then `COUNT*2 + 2 <= vCPU` and
+`COUNT*2 + 4 GB` memory — and every leg is sized against COUNT, not against what the box already
+hosts.
 
 ⛔ **Do not remove the `.runner` while the listener is still up.** The installer treats any
 `.runner` file as an OCCUPIED slot; removing it while the process runs makes the slot look FREE
