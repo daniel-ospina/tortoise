@@ -122,7 +122,9 @@ function ConnectorModal({
   )
   const discoverUrl = setup?.discover_url || ''
   const [view, setView] = useState(
-    connector?.connected ? (connector?.configured ? 'manage' : 'configure') : 'choose',
+    initialOAuthPayload || initialReturnStatus === 'error'
+      ? 'choose'
+      : (connector?.connected ? (connector?.configured ? 'manage' : 'configure') : 'choose'),
   )
   const [justConnected, setJustConnected] = useState(false)
   const [oauthPending, setOauthPending] = useState(() => Boolean(initialOAuthPayload))
@@ -471,6 +473,7 @@ function ConnectorModal({
       if (!mountedRef.current) return
       setFormValues({})
       setJustConnected(true)
+      setOauthPending(false)
       resetSetupState()
       try {
         await onChangedRef.current?.()
@@ -522,7 +525,6 @@ function ConnectorModal({
     const oauthMethod = methodsRef.current.find((m) => m?.kind === 'oauth' && m?.complete_url)
     const safeComplete = safeConnectorApiPath(oauthMethod?.complete_url)
     if (!safeComplete) {
-      setOauthPending(false)
       setError('This connector does not support browser-bound OAuth completion.')
       return
     }
@@ -532,7 +534,6 @@ function ConnectorModal({
       expectedSurface: surface,
     })
     if (!consumed.ok) {
-      setOauthPending(false)
       let msg = 'Sign-in session did not match this browser tab. Please start the connection again.'
       if (consumed.reason === 'org_mismatch') {
         msg = 'This sign-in started in a different organization. Switch back or start the connection again.'
@@ -553,7 +554,6 @@ function ConnectorModal({
       if (!mountedRef.current) return
       setJustConnected(true)
       resetSetupState()
-      setView('configure')
       try {
         await onChangedRef.current?.()
         if (!mountedRef.current) return
@@ -562,12 +562,15 @@ function ConnectorModal({
         if (!mountedRef.current) return
         setNotice('Connected. Could not refresh the connector list yet — you can continue configuring below.')
       }
+      if (mountedRef.current) {
+        setOauthPending(false)
+        setView('configure')
+      }
     } catch (err) {
       if (!mountedRef.current) return
       setError(err?.message || 'Could not complete authorization. Please try again.')
     } finally {
       if (mountedRef.current) {
-        setOauthPending(false)
         setBusy(false)
       }
     }

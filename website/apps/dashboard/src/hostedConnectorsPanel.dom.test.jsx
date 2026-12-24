@@ -792,9 +792,93 @@ describe('HostedConnectorsPanel', () => {
 
     // Late resolution of the first account's discovery must be discarded
     slowFirstDiscover.resolve({ projects: [{ id: 'proj_old', name: 'Old Account' }] })
+    await new Promise((r) => setTimeout(r, 20))
     await waitFor(() => expect(screen.getByLabelText('Project').value).toBe(''))
     expect(screen.queryByRole('option', { name: 'Old Account' })).toBeNull()
     expect(screen.getByRole('option', { name: 'New One' })).toBeTruthy()
     expect(screen.getByRole('option', { name: 'New Two' })).toBeTruthy()
+  })
+
+  it('does not fall back to previous account discovery or clear error on failed OAuth reconnect', async () => {
+    const preConnectedCatalog = {
+      connectors: [{ ...CATALOG_FIXTURE.connectors[0], connected: true, configured: false }],
+    }
+
+    // (a) Valid tx, but POST /oauth/complete rejects
+    saveHostedOAuthTx(window.sessionStorage, {
+      sourceType: 'alpha_feed',
+      tx: 'tx_fail_reconnect',
+      orgId: 'org_1',
+      surface: 'settings',
+    })
+    let discoverCalls = 0
+    const rejectApi = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return preConnectedCatalog
+      if (path.startsWith('/v1/connectors/alpha_feed/oauth/complete')) {
+        throw new Error('OAuth exchange rejected by provider')
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        discoverCalls += 1
+        return { projects: [{ id: 'proj_old', name: 'Previous Account' }] }
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/connect/self-hosted')) {
+        return { ok: true }
+      }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    const { unmount } = render(
+      <HostedConnectorsPanel
+        api={rejectApi}
+        orgId="org_1"
+        surface="settings"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="oauth_callback"
+        initialOAuthPayload={{ code: 'code_bad', state: 'state_bad' }}
+      />,
+    )
+
+    expect(await screen.findByText(/OAuth exchange rejected by provider/i)).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(discoverCalls).toBe(0)
+    expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
+    expect(screen.getByText(/OAuth exchange rejected by provider/i)).toBeTruthy()
+
+    // Completing a form reconnect clears oauthPending and discovers the new account
+    fireEvent.click(screen.getByRole('button', { name: /Self-Hosted Alpha/i }))
+    fireEvent.change(screen.getByLabelText('HTTPS URL'), { target: { value: 'https://recovered.example.com' } })
+    fireEvent.change(screen.getByLabelText('Scoped read-only key'), { target: { value: 'key_rec_1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Verify & connect/i }))
+    await waitFor(() => expect(discoverCalls).toBe(1))
+    unmount()
+
+    // (b) Missing / mismatched oauth_tx on a pre-connected unconfigured connector
+    window.sessionStorage.clear()
+    let missingTxDiscoverCalls = 0
+    const missingTxApi = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return preConnectedCatalog
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        missingTxDiscoverCalls += 1
+        return { projects: [{ id: 'proj_old', name: 'Previous Account' }] }
+      }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(
+      <HostedConnectorsPanel
+        api={missingTxApi}
+        orgId="org_1"
+        surface="settings"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="oauth_callback"
+        initialOAuthPayload={{ code: 'code_orphan', state: 'state_orphan' }}
+      />,
+    )
+
+    expect(await screen.findByText(/did not match this browser tab/i)).toBeTruthy()
+    await new Promise((r) => setTimeout(r, 20))
+    expect(missingTxDiscoverCalls).toBe(0)
+    expect(screen.getByText('Where is your Alpha Feed hosted?')).toBeTruthy()
+    expect(screen.getByText(/did not match this browser tab/i)).toBeTruthy()
   })
 })
