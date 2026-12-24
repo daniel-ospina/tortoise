@@ -5673,6 +5673,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Only if you upgrade contact Jane.",
         "Not if you upgrade contact Jane.",
         "Is this invoice included in the payroll run for PIN 1234?",
+        "If the invoice expires.",
+        "If this invoice expires.",
+        "If your invoice is cancelled.",
+        "If the invoice ends.",
+        "If their request is denied.",
     ])
     def test_unrelated_if_clause_and_demonstrative_np_question_do_not_leak(
         self, unrelated: str,
@@ -6354,6 +6359,14 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Both Basic and Pro use the same SSO module and Basic prohibits SSO.",
         "Both Basic and Pro use the same SSO module but Basic prohibits it.",
         "Both Basic and Pro use the same SSO module; Basic prohibits it.",
+        "Both Basic and Pro use SSO, which is prohibited.",
+        "Both Basic and Pro use SSO, which is banned.",
+        "Both Basic and Pro use SSO, which is restricted.",
+        "Both Basic and Pro use SSO, and it is prohibited.",
+        "Both Basic and Pro use SSO that is prohibited.",
+        "Basic includes SSO. Basic refuses to ship it.",
+        "Basic includes SSO but prohibits shipping it.",
+        "Basic includes SSO and fails to ship it.",
     ])
     def test_coordinated_and_but_reuse_denials_blocked(self, text: str) -> None:
         out = dispatch_connections({
@@ -6391,6 +6404,17 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO and restricts it to admins.",
         "Basic includes SSO and restricts customers from using it.",
         "Basic includes SSO and prevents customers from using it.",
+        "Basic includes SSO; sharing it is prohibited.",
+        "Basic includes SSO; it is forbidden to share login links.",
+        "Basic includes SSO, and it is prohibited to share audit logs.",
+        "Basic includes SSO and stops it from being shared.",
+        "Basic includes SSO and blocks it from being shared.",
+        "Basic includes SSO and stops customers from using it.",
+        "Basic includes SSO and blocks customers from using it.",
+        "Basic includes SSO and prohibits sharing it.",
+        "Basic includes SSO and prohibits sharing it with third parties.",
+        "Basic includes SSO; only Basic uses it.",
+        "Basic includes SSO and only Basic uses it.",
         "Basic includes SSO, not the audit log for enterprise customers.",
     ])
     def test_affirmative_noun_compounds_and_long_object_exclusion_bind(
@@ -6501,6 +6525,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Both Alpha and Beta use the same audit-log module while also offering SSO.",
         "Both Alpha and Beta use the same audit-log module, which prevents duplicate reports.",
         "Both Alpha and Beta use the same audit-log module, which restricts access to admins.",
+        "Both Alpha and Beta use the same audit-log module, which is restricted to admins.",
+        "Both Alpha and Beta use the same audit-log module, which is restricted to enterprise.",
         "Both Alpha and Beta use the same audit-log module and it fails over gracefully.",
         "Both Alpha and Beta share a common audit-log module, which prevents tampering.",
     ])
@@ -6696,8 +6722,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out) == {("Basic", "SSO"), ("Pro", "SSO")}, (text, out["decisions"])
         assert any(d["band"] == "band_reuse" for d in out["decisions"])
 
-    def test_semicolon_exclusivity_anaphor_blocks_band_reuse(self) -> None:
-        text = "Both Basic and Pro use SSO; only Basic uses it."
+    @pytest.mark.parametrize("text", [
+        "Both Basic and Pro use SSO; only Basic uses it.",
+        "Both Basic and Pro use SSO; only the enterprise plan uses it.",
+    ])
+    def test_semicolon_exclusivity_anaphor_blocks_band_reuse(
+        self, text: str,
+    ) -> None:
         out = dispatch_connections({
             "entities": [
                 {"name": "Basic", "kind": "product-strategy:product"},
@@ -6708,6 +6739,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
                         "about_entities": ["Basic", "Pro", "SSO"]}],
             "events": [], "operators": [], "relations": [],
         }, source_turns=[text])
+        assert _edges(out) != {("Basic", "SSO"), ("Pro", "SSO")}, out["decisions"]
         assert ("Pro", "SSO") not in _edges(out), out["decisions"]
         assert not any(
             d["band"] == "band_reuse" for d in out["decisions"]

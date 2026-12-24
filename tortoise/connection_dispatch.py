@@ -1779,6 +1779,7 @@ _DENIAL_VERBS: frozenset[str] = _PROHIBITION_VERBS | frozenset({
     "revoke", "revokes", "revoked", "revoking",
     "stop", "stops", "stopped", "stopping",
     "refuse", "refuses", "refused", "refusing",
+    "fail", "fails", "failed", "failing", "unable",
     "omit", "omits", "omitted", "omitting",
     "exclude", "excludes", "excluded", "excluding",
 })
@@ -2049,7 +2050,6 @@ def _is_bare_retraction_or_anaphor(
         })
         cond_pronouns = CONTAINMENT_ANAPHORA | frozenset({
             "it's", "that's", "they're", "they", "you", "we", "i",
-            "your", "their", "our", "my", "his", "her",
             "not", "never", "still", "already",
         })
         cond_pred_words = bare_pred | frozenset({
@@ -2076,9 +2076,8 @@ def _is_bare_retraction_or_anaphor(
             | _NOT_DENIAL_TAILS
             | frozenset({
                 "otherwise", "the", "a", "an",
-                "fee", "fees", "bill", "invoice", "charge", "charges",
-                "money", "contract", "subscription", "agreement", "term",
-                "service",
+                "fee", "fees", "contract", "subscription", "agreement",
+                "term", "service",
             })
         )
 
@@ -2120,6 +2119,23 @@ def _is_bare_retraction_or_anaphor(
             ):
                 return True
             if rest[0] == "otherwise" and len(body) <= 5:
+                return True
+            _possessive_nouns = frozenset({
+                "plan", "plans", "contract", "contracts",
+                "subscription", "subscriptions", "agreement", "agreements",
+                "term", "terms", "account", "accounts", "trial", "trials",
+                "license", "licenses", "tier", "tiers",
+            })
+            if (
+                rest[0] in {"your", "their", "our", "my", "his", "her"}
+                and len(rest) >= 2
+                and rest[1] in _possessive_nouns
+                and len(body) <= 7
+                and all(
+                    _cond_pred_token(t) or t in endpoint_tokens
+                    for t in rest[1:]
+                )
+            ):
                 return True
             if (
                 rest[0] in (cond_pronouns | cond_generic_subjs)
@@ -2194,9 +2210,13 @@ def _governed_prohibition(tokens: Sequence[str], endpoints: frozenset[str]) -> b
     """True when a denial verb governs an endpoint or anaphor object."""
     _bridge = frozenset({
         "the", "a", "an", "of", "from", "to", "use", "using",
-        "include", "includes", "included", "offer", "offers",
-        "provide", "provides", "ship", "ships", "support", "supports",
-        "sell", "sells", "allow", "allows", "permit", "permits",
+        "include", "includes", "included", "contain", "contains",
+        "offer", "offers", "provide", "provides", "ship", "ships",
+        "support", "supports", "sell", "sells", "allow", "allows",
+        "permit", "permits",
+        "shipping", "including", "containing", "offering", "providing",
+        "supporting", "selling", "supplying", "delivering", "bundling",
+        "adding", "introducing", "hosting",
         "its", "their", "customers", "customer", "users", "user",
         "any", "all", "access", "or", "and",
     })
@@ -2204,20 +2224,40 @@ def _governed_prohibition(tokens: Sequence[str], endpoints: frozenset[str]) -> b
         "is", "are", "was", "were", "be", "been", "being",
         "get", "gets", "got",
     })
+    _scope_verbs = frozenset({
+        "stop", "stops", "stopped", "stopping",
+        "block", "blocks", "blocked", "blocking",
+    })
     _anaphors = CONTAINMENT_ANAPHORA | _BARE_REF_WORDS
     for i, tok in enumerate(tokens):
-        if tok not in _DENIAL_VERBS:
-            continue
-        for n in tokens[i + 1:i + 8]:
-            if n in endpoints or n in _anaphors:
-                return True
-            if n not in _bridge and not (len(n) >= 4 and n.endswith("ing")):
-                break
+        if tok in _DENIAL_VERBS:
+            for j in range(i + 1, min(len(tokens), i + 8)):
+                n = tokens[j]
+                if n in endpoints or n in _anaphors:
+                    if tok in _scope_verbs and (
+                        "from" in tokens[i + 1:j]
+                        or (j + 1 < len(tokens) and tokens[j + 1] == "from")
+                    ):
+                        break
+                    return True
+                if n not in _bridge:
+                    break
         # Passive attribution: "which is prohibited", "it is banned" — the
-        # denial governs the endpoint/anaphor that precedes it.
-        if i > 0 and tokens[i - 1] in _aux and any(
-            n in endpoints or n in _anaphors
-            for n in tokens[max(0, i - 5):i]
+        # denial governs the endpoint/anaphor that precedes it, when the
+        # denial is the clause's terminal predicate (a following complement
+        # or gerund subject marks a usage constraint instead).
+        if (
+            tok in _DENIAL_VERBS
+            and i > 0
+            and tokens[i - 1] in _aux
+            and all(n in _STOPWORDS for n in tokens[i + 1:])
+            and not any(
+                len(n) >= 4 and n.endswith("ing") for n in tokens[:i]
+            )
+            and any(
+                n in endpoints or n in _anaphors
+                for n in tokens[max(0, i - 5):i]
+            )
         ):
             return True
     return False
@@ -2571,14 +2611,6 @@ def _item_blocks_cooccurrence_containment(
                     is_question=("?" in delim),
                     endpoint_tokens=part_tokens | container_tokens,
                 )
-            ):
-                return True
-            if not (has_part and has_container) and any(
-                tok in {"only", "limited"}
-                and not (tok == "only" and i > 0 and ctoks[i - 1] == "not")
-                for i, tok in enumerate(ctoks)
-            ) and any(
-                t in (CONTAINMENT_ANAPHORA | _BARE_REF_WORDS) for t in ctoks
             ):
                 return True
             if has_part and has_container and any(
@@ -4242,6 +4274,11 @@ def _dispatch_part_of(
                             t in _words
                             and i > 0
                             and toks[i - 1] in _aux
+                            and all(n in _STOPWORDS for n in toks[i + 1:])
+                            and not any(
+                                len(n) >= 4 and n.endswith("ing")
+                                for n in toks[:i]
+                            )
                             and (
                                 any(
                                     n in _endpoint_labels or n in _BARE_REF_WORDS
@@ -4298,6 +4335,19 @@ def _dispatch_part_of(
                     return True
                 return False
 
+            def _exclusivity_excludes_candidate(
+                rchunk: str, cand_name: object,
+                _excl: frozenset[str] = _reuse_excl,
+            ) -> bool:
+                toks = _raw_token_seq(rchunk)
+                if not any(t in _excl for t in toks):
+                    return False
+                if not any(
+                    t in (CONTAINMENT_ANAPHORA | _BARE_REF_WORDS) for t in toks
+                ):
+                    return False
+                return not _contains_anchor(rchunk, cand_name)
+
             def _blocked_for_reuse(
                 cand: Mapping,
                 _part_name: object = part.get("name"),
@@ -4324,6 +4374,8 @@ def _dispatch_part_of(
                         ):
                             return True
                         for rchunk, rdelim in _split_sentences(str(text)):
+                            if _exclusivity_excludes_candidate(rchunk, cand_name):
+                                return True
                             if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
                                 if _matched_sentence_excludes(rchunk):
                                     return True
@@ -4352,6 +4404,8 @@ def _dispatch_part_of(
                     ):
                         return True
                     for rchunk, rdelim in _split_sentences(turn):
+                        if _exclusivity_excludes_candidate(rchunk, cand_name):
+                            return True
                         if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
                             if _matched_sentence_excludes(rchunk):
                                 return True
