@@ -5738,6 +5738,35 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }, source_turns=[bad])
         assert _edges(out_bad) == set(), out_bad["decisions"]
 
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO (single sign-on).",
+        "Basic includes SSO: single sign-on.",
+        "Basic includes SSO \u2014 the login feature.",
+        "Basic includes SSO/SAML.",
+        "Basic includes SSO such as SAML.",
+        "Basic includes SSO alongside SAML.",
+        "Basic includes SSO itself.",
+    ])
+    def test_appositive_reflexive_and_list_tails_preserve_fast_path(self, text: str) -> None:
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str:
+            if iid.startswith("part_of:"):
+                calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text], escalate=spy)
+        assert not calls, (text, calls)
+        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+
     def test_possessive_prefix_guards_isolate_both_mutants(self) -> None:
         def _run(text: str, part: str) -> set[tuple[str, str]]:
             out = dispatch_connections({

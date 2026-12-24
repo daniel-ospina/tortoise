@@ -4643,6 +4643,7 @@ _PART_OBJECT_TAIL_ALLOWED: frozenset[str] = (
         "too", "here", "there", "exclusively", "solely", "jointly",
         "together", "separately", "only", "just", "well", "etc",
         "worldwide", "globally", "everywhere", "anywhere", "forever",
+        "itself", "themselves", "alongside",
     })
 )
 
@@ -4666,7 +4667,7 @@ def _has_punct_between(clause: str, k: int) -> bool:
     if len(spans) <= k:
         return False
     gap = norm[spans[k - 1][1]:spans[k][0]]
-    return "," in gap or ";" in gap
+    return any(ch in gap for ch in ",;:/([—–-")
 
 
 _PART_SURFACE_HEADS: frozenset[str] = _POSSESSIVE_PART_HEADS | frozenset({
@@ -4755,6 +4756,7 @@ def _part_tail_ok(
         or nxt in _PAST_PARTICIPLE_IRREGULAR
         or (len(nxt) >= 4 and nxt.endswith(("ed", "ing")))
         or _ly_end_ok(k)
+        or (nxt == "such" and k + 1 < len(tokens) and tokens[k + 1] == "as")
     ):
         return True
     return (
