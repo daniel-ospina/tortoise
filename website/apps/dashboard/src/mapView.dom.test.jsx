@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { describe, test, expect, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react'
 import { BusinessModelMap } from './BusinessModelMap.jsx'
 import { MapView } from './MapView.jsx'
+import { WorkCascadeView } from './sense-making-ui/WorkCascadeView.jsx'
+import { clearWorkspaceApiCache } from './workspaceApi.js'
 
 afterEach(() => {
   cleanup()
@@ -372,8 +374,9 @@ describe('MapView', () => {
     const goalCalls = fetchMock.mock.calls
       .map(([u]) => String(u))
       .filter((u) => u.includes('/sense-making/goals'))
-    expect(goalCalls.length).toBeGreaterThan(0)
-    expect(goalCalls.every((u) => u.includes('include_drafts=true'))).toBe(true)
+    const cascadeCalls = goalCalls.filter((u) => u.includes('/sense-making/goals/g-1'))
+    expect(cascadeCalls.length).toBeGreaterThan(0)
+    expect(cascadeCalls.every((u) => u.includes('include_drafts=true'))).toBe(true)
 
     await waitFor(() => expect(screen.getByText('Shadow traffic replay')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: /^Publish$/ }))
@@ -385,6 +388,103 @@ describe('MapView', () => {
       ).toBe(true),
     )
     await waitFor(() => expect(screen.queryByRole('button', { name: /^Publish$/ })).toBeNull())
+  })
+
+  test('keeps the drift queue across card navigation and refreshes it after a write', async () => {
+    const goals = [
+      { id: 'g-1', title: 'First Goal', kind_label: 'Goal' },
+      { id: 'g-2', title: 'Second Goal', kind_label: 'Goal' },
+    ]
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const path = String(url)
+      if (path.includes('/sense-making/drift?')) return jsonResponse({ items: [], total: 0 })
+      if (path.includes('/sense-making/goals?')) return jsonResponse({ goals, edges: [], capabilities: { can_write: true } })
+      if (path.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({ root: goals[0], nodes: [], edges: [], capabilities: { can_write: true } })
+      }
+      if (init.method === 'POST' && path.includes('/sense-making/entities/g-1/retract')) {
+        return jsonResponse({ id: 'g-1' })
+      }
+      return jsonResponse({})
+    })
+    const driftCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).includes('/sense-making/drift?'))
+    render(
+      <MapView orgId="org-drift" graphs={[{ graph_id: 'default', is_default: true }]} fetchImpl={fetchMock} />,
+    )
+
+    fireEvent.click(await screen.findByRole('article', { name: 'First Goal' }))
+    expect(driftCalls()).toHaveLength(1)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Retract' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm retract' }))
+    await waitFor(() => expect(driftCalls()).toHaveLength(2))
+
+    // Clear the lower-level 20s GET cache so only MapView's driftQueueFetchKeyRef
+    // prevents a redundant drift fetch on selection/zoom navigation.
+    clearWorkspaceApiCache({ orgId: 'org-drift' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Zoom into First Goal' }))
+    await screen.findByRole('region', { name: 'Focal goal' })
+    expect(driftCalls()).toHaveLength(2)
+  })
+
+  test('retries the drift queue after a failed fetch instead of caching an empty result', async () => {
+    let driftAttempts = 0
+    const goals = [
+      { id: 'g-1', title: 'First Goal', kind_label: 'Goal' },
+      { id: 'g-2', title: 'Second Goal', kind_label: 'Goal' },
+    ]
+    const fetchMock = vi.fn(async (url) => {
+      const path = String(url)
+      if (path.includes('/sense-making/drift?')) {
+        driftAttempts += 1
+        if (driftAttempts === 1) return jsonResponse({ detail: 'Unavailable' }, 503)
+        return jsonResponse({ items: [{ entity_id: 'e-1', title: 'Stale item', status: 'pending' }], total: 1 })
+      }
+      if (path.includes('/sense-making/goals?')) return jsonResponse({ goals, edges: [], capabilities: { can_write: true } })
+      if (path.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({ root: goals[0], nodes: [], edges: [], capabilities: { can_write: true } })
+      }
+      return jsonResponse({})
+    })
+    render(
+      <MapView orgId="org-drift-retry" graphs={[{ graph_id: 'default', is_default: true }]} fetchImpl={fetchMock} />,
+    )
+
+    fireEvent.click(await screen.findByRole('article', { name: 'First Goal' }))
+    await waitFor(() => expect(driftAttempts).toBe(1))
+
+    clearWorkspaceApiCache({ orgId: 'org-drift-retry' })
+    fireEvent.click(await screen.findByRole('button', { name: 'Zoom into First Goal' }))
+    await screen.findByRole('region', { name: 'Focal goal' })
+    await waitFor(() => expect(driftAttempts).toBe(2))
+  })
+
+  test('closes a deep-linked history drawer when opening Business Map', async () => {
+    const navigated = []
+    const goal = { id: 'g-1', title: 'Visible Goal', kind_label: 'Goal' }
+    const fetchMock = vi.fn(async (url) => {
+      const path = String(url)
+      if (path.includes('/sense-making/goals?')) return jsonResponse({ goals: [goal] })
+      if (path.includes('/sense-making/goals/g-1')) return jsonResponse({ root: goal, nodes: [], edges: [] })
+      if (path.includes('/sense-making/entities/g-1/history')) return jsonResponse({ entity: { ...goal, title: 'Goal history' } })
+      if (path.includes('/sense-making/spine?')) return jsonResponse({ columns: [], items: [], total_count: 0 })
+      return jsonResponse({})
+    })
+    render(
+      <MapView
+        orgId="org-drawer"
+        graphs={[{ graph_id: 'default', is_default: true }]}
+        initialRoute={{ kind: 'goals', id: 'g-1', graphId: 'default', drawer: 'supersession' }}
+        fetchImpl={fetchMock}
+        onNavigateHash={(hash) => navigated.push(hash)}
+      />,
+    )
+
+    await screen.findByRole('heading', { name: 'Goal history' })
+    fireEvent.click(screen.getByRole('button', { name: 'Business Map' }))
+    await screen.findByRole('heading', { name: 'Business Map' })
+    expect(screen.queryByRole('complementary', { name: 'Sources and History' })).toBeNull()
+    expect(navigated.at(-1)).toBe('#/map/spine?org=org-drawer')
   })
 
   test('a rejected retract never reports success and keeps the confirmation state', async () => {
@@ -420,19 +520,21 @@ describe('MapView', () => {
       return jsonResponse({}, 404)
     })
 
-    render(
-      <MapView
-        orgId="org-1"
-        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
-        initialRoute={{ kind: 'goal', id: 'g-1', graphId: 'default' }}
-        fetchImpl={fetchMock}
-      />,
-    )
+    // Flush the initial projection and inspector reset before selecting the goal.
+    await act(async () => {
+      render(
+        <MapView
+          orgId="org-1"
+          graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+          initialRoute={{ kind: 'goal', id: 'g-1', graphId: 'default' }}
+          fetchImpl={fetchMock}
+        />,
+      )
+    })
 
-    await waitFor(() => expect(screen.getByRole('heading', { name: 'Visible Goal' })).toBeTruthy())
     fireEvent.click(screen.getByRole('region', { name: 'Focal goal' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Retract' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm retract' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Retract' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Confirm retract' }))
 
     await waitFor(() => expect(screen.getAllByText(/graphs:write/i).length).toBeGreaterThan(0))
     expect(screen.queryByText(/retracted and archived/i)).toBeNull()
@@ -1268,6 +1370,21 @@ describe('MapView', () => {
     expect(navigated.at(-1)).toBe('#/map/goals/g-1')
   })
 
+  test('opens the Decisions empty state on initial load when the graph has only logged notes', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      if (String(url).includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 2 })
+      }
+      return jsonResponse({})
+    })
+    render(
+      <MapView orgId="org-notes-only" graphs={[{ graph_id: 'default', is_default: true }]} fetchImpl={fetchMock} />,
+    )
+
+    await screen.findByRole('heading', { name: 'No decisions with compared options yet' })
+    expect(screen.getByRole('button', { name: 'View 2 logged notes' }).textContent).toBe('View 2 logged notes')
+  })
+
   test('splits structured decisions from 0-option logged notes and preserves Phase-1 URL query params on Copy link', async () => {
     const navigated = []
     const fetchMock = vi.fn(async (url) => {
@@ -1330,6 +1447,11 @@ describe('MapView', () => {
       />,
     )
 
+    const goalsRequest = fetchMock.mock.calls.find(([url]) => String(url).includes('/sense-making/goals?'))
+    const goalsParams = new URL(goalsRequest[0], 'http://localhost').searchParams
+    expect(goalsParams.get('lifecycle')).toBe('active')
+    expect(goalsParams.get('include_drafts')).toBe('false')
+
     // Badge shows 0 structured decisions, NEVER auto-selecting the 0-option logged note
     await waitFor(() => expect(screen.getByText(/No decisions with compared options yet/i)).toBeTruthy())
     expect(screen.getByRole('button', { name: 'Decisions (0)' })).toBeTruthy()
@@ -1349,6 +1471,7 @@ describe('MapView', () => {
 
   test('renders dedicated Work Cascade tree-table with pivot toggle, lazy expansion, quick filter, unlinked tray, and deep-linked inspector', async () => {
     const navigated = []
+    let page2Attempts = 0
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
       if (s.includes('/sense-making/goals?')) {
@@ -1371,6 +1494,33 @@ describe('MapView', () => {
           capabilities: { can_write: true },
         })
       }
+      if (s.includes('/sense-making/work?') && s.includes('parent_id=g-1') && s.includes('offset=1')) {
+        page2Attempts += 1
+        if (page2Attempts === 1) {
+          return jsonResponse({ detail: 'Could not load the next page' }, 500)
+        }
+        return jsonResponse({
+          mode: 'children',
+          group_by: 'goal',
+          parent_id: 'g-1',
+          parent: { id: 'g-1', title: 'Zero-downtime releases', kind_label: 'Goal', status: 'live', work_progress: { done: 4, active: 8, draft: 0, total: 12 }, child_count: 2, has_children: true },
+          items: [
+            {
+              id: 'epic-rollbacks',
+              title: 'Instant rollback checks',
+              kind_label: 'Initiative',
+              status: 'live',
+              owners: [{ id: 'team-plat', title: 'Platform Team' }],
+              work_progress: { done: 1, active: 1, draft: 0, total: 2 },
+              child_count: 0,
+              has_children: false,
+            },
+          ],
+          total_count: 2,
+          has_more: false,
+          capabilities: { can_write: true },
+        })
+      }
       if (s.includes('/sense-making/work?') && s.includes('parent_id=g-1')) {
         return jsonResponse({
           mode: 'children',
@@ -1389,8 +1539,8 @@ describe('MapView', () => {
               has_children: false,
             },
           ],
-          total_count: 1,
-          has_more: false,
+          total_count: 2,
+          has_more: true,
           capabilities: { can_write: true },
         })
       }
@@ -1495,10 +1645,31 @@ describe('MapView', () => {
     await waitFor(() => expect(screen.getByText('Automated canary gates')).toBeTruthy())
     expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/work?') && String(u).includes('parent_id=g-1'))).toBe(true)
 
+    // A failed "Load more" surfaces an error row with Retry instead of failing silently,
+    // and clicking Retry preserves offset=1 and already-loaded children.
+    fireEvent.click(screen.getByRole('button', { name: /Load more \(1 remaining\)/i }))
+    const retryBtn = await waitFor(() => screen.getByRole('button', { name: 'Retry' }))
+    expect(screen.getByText('Could not load the next page')).not.toBeNull()
+    fireEvent.click(retryBtn)
+    await waitFor(() => expect(screen.getByText('Instant rollback checks')).not.toBeNull())
+    expect(screen.getByText('Automated canary gates')).not.toBeNull()
+    const offset1Calls = fetchMock.mock.calls.filter(
+      ([u]) => String(u).includes('/sense-making/work?') && String(u).includes('parent_id=g-1') && String(u).includes('offset=1'),
+    )
+    expect(offset1Calls.length).toBe(2)
+
     // Quick-filter narrows visible rows
     fireEvent.change(screen.getByLabelText('Filter visible work items'), { target: { value: 'canary' } })
-    expect(screen.getByText('Automated canary gates')).toBeTruthy()
+    expect(screen.getByText('Automated canary gates').textContent).toBe('Automated canary gates')
+    expect(screen.getByRole('button', { name: 'Collapse Zero-downtime releases' }).getAttribute('aria-expanded')).toBe('true')
     fireEvent.change(screen.getByLabelText('Filter visible work items'), { target: { value: '' } })
+
+    // Keyboard selection: a row is reachable with Tab + Enter (no mouse required)
+    const canaryRow = screen.getByText('Automated canary gates').closest('tr')
+    expect(canaryRow.tabIndex).toBe(0)
+    fireEvent.keyDown(canaryRow, { key: 'Enter' })
+    await waitFor(() => expect(screen.getByLabelText('Selected work item details')).toBeTruthy())
+    expect(navigated.at(-1)).toBe('#/map/work/epic-canary')
 
     // Expand unlinked tray and select an item -> opens Inspector and updates #/map/work/:id
     fireEvent.click(unlinkedBtn)
@@ -1528,6 +1699,14 @@ describe('MapView', () => {
             { value: 'include_completed', label: 'Include completed' },
             { value: 'all', label: 'All items' },
           ],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          nodes: [],
+          edges: [],
           capabilities: { can_write: true },
         })
       }
@@ -1601,6 +1780,14 @@ describe('MapView', () => {
     // Clear filters resets URL query params
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
     expect(navigated.at(-1)).toBe('#/map/work')
+
+    // Entering a Goal detail view hides the Focus Bar (it takes no focus params)
+    fireEvent.click(screen.getByRole('button', { name: /Goals \(2\)/i }))
+    await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).not.toBeNull())
+    fireEvent.click(await screen.findByRole('article', { name: 'Reliability 2027' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Zoom into Reliability 2027' }))
+    await screen.findByRole('region', { name: 'Focal goal' })
+    expect(screen.queryByLabelText('Filter by product or area')).toBeNull()
   })
 
   test('auto-collapses >10 Standalone Goals tray and supports multi-select bulk placement and Mark top-level', async () => {
@@ -1610,6 +1797,7 @@ describe('MapView', () => {
       kind_label: 'Goal',
       status: 'live',
       ep_state: 'absent',
+      is_draft: idx === 2,
     }))
     const allGoals = [
       { id: 'g-parent', title: 'North Star 2027', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
@@ -1617,16 +1805,11 @@ describe('MapView', () => {
       ...standaloneGoals,
     ]
     const linkedCalls = []
-    const patchedCalls = []
 
     const fetchMock = vi.fn(async (url, init = {}) => {
       const s = String(url)
       if (init.method === 'POST' && s.includes('/relations/link')) {
         linkedCalls.push(JSON.parse(init.body))
-        return jsonResponse({ ok: true }, 200)
-      }
-      if (init.method === 'PATCH' && s.includes('/sense-making/entities/')) {
-        patchedCalls.push({ url: s, body: JSON.parse(init.body) })
         return jsonResponse({ ok: true }, 200)
       }
       if (s.includes('/sense-making/goals?')) {
@@ -1671,12 +1854,317 @@ describe('MapView', () => {
       { from_id: 'g-parent', to_id: 'g-solo-2', predicate: 'hasPart' },
     ])
 
-    // Mark top-level on Standalone Goal 3 -> patches goalState: 'active' and moves it out of standalone tray
+    // Mark top-level on Standalone Goal 3 moves it out of the standalone tray as a
+    // LOCAL view preference: the goal's achievement axis (`goalState`) must NOT be
+    // written — patching it to 'active' would silently rewrite a met/blocked goal.
     fireEvent.click(screen.getByLabelText('Select Standalone Goal 3'))
     fireEvent.click(screen.getByRole('button', { name: 'Mark top-level' }))
-    await waitFor(() => expect(patchedCalls).toHaveLength(1))
-    expect(patchedCalls[0].url).toContain('/sense-making/entities/g-solo-3')
-    expect(patchedCalls[0].body).toEqual({ goalState: 'active' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /Standalone \/ Unplaced Goals \(10\)/i })).toBeTruthy(),
+    )
+    const entityWrites = fetchMock.mock.calls.filter(([url, init]) =>
+      String(url).includes('/sense-making/entities/g-solo-3') &&
+      (init?.method === 'PATCH' || init?.method === 'POST'),
+    )
+    expect(entityWrites).toHaveLength(0)
+  })
+
+  test('reloads goals when a partial bulk placement fails midway', async () => {
+    const goals = [
+      { id: 'g-parent', title: 'North Star 2027', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+      { id: 'g-child', title: 'Sub-goal Alpha', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+      { id: 'g-solo-1', title: 'Solo One', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+      { id: 'g-solo-2', title: 'Solo Two', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+    ]
+    let linkAttempt = 0
+    let goalListCalls = 0
+    const fetchMock = vi.fn(async (url, init = {}) => {
+      const s = String(url)
+      if (init.method === 'POST' && s.includes('/relations/link')) {
+        linkAttempt += 1
+        if (linkAttempt === 1) return jsonResponse({ ok: true }, 200)
+        return jsonResponse({ detail: 'Link rejected' }, 500)
+      }
+      if (s.includes('/sense-making/goals?')) {
+        goalListCalls += 1
+        return jsonResponse({
+          goals,
+          edges: [{ id: 'e-parent', from_id: 'g-parent', to_id: 'g-child', predicate: 'hasPart' }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-partial-bulk"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByLabelText('Select Solo One')).not.toBeNull())
+    const beforePlaceCalls = goalListCalls
+    fireEvent.click(screen.getByLabelText('Select Solo One'))
+    fireEvent.click(screen.getByLabelText('Select Solo Two'))
+    fireEvent.change(screen.getByLabelText('Target parent goal'), { target: { value: 'g-parent' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Place 2 selected under North Star 2027' }))
+
+    await waitFor(() => expect(screen.getAllByText(/Link rejected/i).length).toBeGreaterThan(0))
+    await waitFor(() => expect(goalListCalls).toBeGreaterThan(beforePlaceCalls))
+  })
+
+  test('WorkCascadeView keeps filtered 3-level ancestors in pre-order and ignores stale branch responses', async () => {
+    const workData = {
+      groups: [
+        {
+          id: 'root',
+          title: 'Root Goal',
+          kind_label: 'Goal',
+          status: 'live',
+          work_progress: { done: 0, active: 1, draft: 0, total: 1 },
+          child_count: 1,
+          has_children: true,
+        },
+      ],
+      total_groups: 1,
+      has_more: false,
+      unlinked: { label: 'Not linked', collapsed_by_default: true, items: [], total_count: 0, has_more: false },
+    }
+    const loadChildren = vi.fn(async (parentId) => {
+      if (parentId === 'root') {
+        return {
+          items: [
+            { id: 'mid', title: 'Middle Initiative', kind_label: 'Initiative', status: 'live', child_count: 1, has_children: true },
+          ],
+          total_count: 1,
+          has_more: false,
+        }
+      }
+      return {
+        items: [
+          { id: 'leaf', title: 'Canary Check', kind_label: 'Work item', status: 'live', child_count: 0, has_children: false },
+        ],
+        total_count: 1,
+        has_more: false,
+      }
+    })
+
+    const { container } = render(
+      <WorkCascadeView workData={workData} groupBy="goal" onLoadChildren={loadChildren} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Root Goal' }))
+    await waitFor(() => expect(screen.getByText('Middle Initiative')).not.toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Middle Initiative' }))
+    await waitFor(() => expect(screen.getByText('Canary Check')).not.toBeNull())
+
+    fireEvent.change(screen.getByLabelText('Filter visible work items'), { target: { value: 'Canary' } })
+    const rowOrder = Array.from(container.querySelectorAll('.sm-work-row')).map((r) => r.textContent)
+    expect(rowOrder).toHaveLength(3)
+    expect(rowOrder[0]).toContain('Root Goal')
+    expect(rowOrder[1]).toContain('Middle Initiative')
+    expect(rowOrder[2]).toContain('Canary Check')
+    cleanup()
+
+    // Deferred stale response must not repopulate the cache after projection reset.
+    let resolveStale
+    const staleLoad = vi.fn()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveStale = resolve }))
+      .mockResolvedValueOnce({
+        items: [{ id: 'fresh-leaf', title: 'Fresh Branch Child', kind_label: 'Work item', status: 'live', child_count: 0, has_children: false }],
+        total_count: 1,
+        has_more: false,
+      })
+    const { rerender } = render(
+      <WorkCascadeView workData={workData} groupBy="goal" cacheRevision={1} onLoadChildren={staleLoad} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Root Goal' }))
+    await waitFor(() => expect(staleLoad).toHaveBeenCalledTimes(1))
+
+    rerender(
+      <WorkCascadeView workData={workData} groupBy="feature" cacheRevision={2} onLoadChildren={staleLoad} />,
+    )
+    await act(async () => {
+      resolveStale({
+        items: [{ id: 'stale-leaf', title: 'Stale Branch Child', kind_label: 'Work item', status: 'live', child_count: 0, has_children: false }],
+        total_count: 1,
+        has_more: false,
+      })
+    })
+    expect(screen.queryByText('Stale Branch Child')).toBeNull()
+
+    // Reopening Root Goal must re-fetch rather than serve the stale cached branch.
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Root Goal' }))
+    await waitFor(() => expect(staleLoad).toHaveBeenCalledTimes(2))
+    expect(await screen.findByText('Fresh Branch Child')).not.toBeNull()
+    expect(screen.queryByText('Stale Branch Child')).toBeNull()
+  })
+
+  test('filtering down to a single goal keeps filter-clear controls accessible on overview and detail view', async () => {
+    const navigated = []
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/focus-options')) {
+        return jsonResponse({
+          products: [{ id: 'prod-core', label: 'Checkout Core', source: 'entity' }],
+          segments: [],
+          owners: [],
+          lifecycles: [{ value: 'active', label: 'Active only' }],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          nodes: [],
+          edges: [],
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/goals?')) {
+        const filtered = s.includes('product=prod-core')
+        return jsonResponse({
+          goals: filtered
+            ? [{ id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal' }]
+            : [
+                { id: 'g-1', title: 'Reliability 2027', kind_label: 'Goal' },
+                { id: 'g-2', title: 'Growth 2027', kind_label: 'Goal' },
+              ],
+          edges: filtered ? [] : [{ id: 'e-1', from_id: 'g-1', to_id: 'g-2', predicate: 'hasPart' }],
+          truncated: false,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-single-filter"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+        onNavigateHash={(h) => navigated.push(h)}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
+    await waitFor(() => expect(screen.getByLabelText('Filter by product or area')).toBeTruthy())
+
+    // Filtering down to 1 goal must stay on overview with Focus Bar & Clear filters visible,
+    // and must not falsely classify a connected goal as unplaced when filtering hides its parent.
+    fireEvent.change(screen.getByLabelText('Filter by product or area'), { target: { value: 'prod-core' } })
+    expect(navigated.at(-1)).toBe('#/map?product=prod-core')
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(1\)$/i })).toBeTruthy())
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Focal goal' })).toBeNull()
+    expect(screen.queryByText(/Standalone \/ Unplaced Goals/i)).toBeNull()
+
+    // Clicking Goals (1) while filtered stays on overview rather than trapping in detail view.
+    fireEvent.click(screen.getByRole('button', { name: /^Goals \(1\)$/i }))
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
+
+    // Explicitly zooming into the goal hides irrelevant dropdowns, keeping Clear filters & All goals.
+    fireEvent.click(await screen.findByRole('article', { name: 'Reliability 2027' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Zoom into Reliability 2027' }))
+    await screen.findByRole('region', { name: 'Focal goal' })
+    expect(screen.queryByLabelText('Filter by product or area')).toBeNull()
+    expect(screen.getByRole('button', { name: /All goals/i })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Clear filters' })).toBeTruthy()
+
+    // Clear filters removes the query param and restores all goals.
+    fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: /^Goals \(2\)$/i })).toBeTruthy())
+    expect(navigated.at(-1)).not.toContain('product=prod-core')
+  })
+
+  test('reads write capabilities from the wrapped drift-queue response fallback', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/drift?')) {
+        return jsonResponse({ items: [], total: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/goals/g-1')) {
+        return jsonResponse({
+          root: { id: 'g-1', title: 'Drift Cap Goal', kind_label: 'Goal', status: 'live', ep_state: 'absent' },
+          nodes: [],
+          edges: [],
+        })
+      }
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-1', title: 'Drift Cap Goal', kind_label: 'Goal', status: 'live' },
+            { id: 'g-2', title: 'Second Goal', kind_label: 'Goal', status: 'live' },
+          ],
+          edges: [],
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0 })
+      }
+      if (s.includes('/sense-making/focus-options')) {
+        return jsonResponse({ products: [], segments: [], owners: [], lifecycles: [] })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-drift-caps"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    fireEvent.click(await screen.findByRole('article', { name: 'Drift Cap Goal' }))
+    expect(await screen.findByRole('button', { name: 'Retract' })).toBeTruthy()
+  })
+
+  test('does not claim goals are unplaced when the goal list was truncated', async () => {
+    const fetchMock = vi.fn(async (url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return jsonResponse({
+          goals: [
+            { id: 'g-1', title: 'Alpha goal', kind_label: 'Goal', status: 'live' },
+            { id: 'g-2', title: 'Beta goal', kind_label: 'Goal', status: 'live' },
+          ],
+          edges: [],
+          count: 2,
+          truncated: true,
+          capabilities: { can_write: true },
+        })
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return jsonResponse({ decisions: [], structured_count: 0, logged_notes_count: 0, capabilities: { can_write: true } })
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) return jsonResponse({ connected: [], catalog: [] })
+      return jsonResponse({}, 404)
+    })
+
+    render(
+      <MapView
+        orgId="org-trunc"
+        graphs={[{ graph_id: 'default', name: 'Default', is_default: true }]}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByText('Alpha goal')).toBeTruthy())
+    expect(screen.getByText('Beta goal')).toBeTruthy()
+    // Edges only span the capped slice, so "unplaced" cannot be inferred from them.
+    expect(screen.queryByRole('button', { name: /Standalone \/ Unplaced Goals/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Place .* selected/i })).toBeNull()
   })
 
   test('BusinessModelMap normalizes API/DORA Metric labels, disambiguates duplicate Issue cards, and lays out 51 unpopulated concepts as a compact horizontal grid', () => {
