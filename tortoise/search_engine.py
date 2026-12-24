@@ -224,19 +224,33 @@ class _CircuitBreaker:
         self._probing = False
         self._lock = threading.Lock()
 
-    def allow(self) -> bool:
-        """True if a query may run: CLOSED, or the single HALF_OPEN probe."""
+    def _allow_with_probe(self) -> tuple[bool, bool]:
+        """(allowed, is_half_open_probe) — the one implementation of allow()."""
         with self._lock:
             if self._open_until == 0.0:
-                return True  # CLOSED
+                return True, False  # CLOSED
             now = time.monotonic()
             if now < self._open_until:
-                return False  # OPEN
+                return False, False  # OPEN
             # Cooldown expired → HALF_OPEN; exactly one caller probes.
             if self._probing:
-                return False
+                return False, False
             self._probing = True
-            return True
+            return True, True
+
+    def allow(self) -> bool:
+        """True if a query may run: CLOSED, or the single HALF_OPEN probe."""
+        return self._allow_with_probe()[0]
+
+    def release_probe(self) -> None:
+        """Return a HALF_OPEN probe permit without recording an outcome.
+
+        A read that abandons its probe never records a success or failure; if
+        the permit were not released `_probing` would stay True forever and
+        latch the breaker shut (#15148).
+        """
+        with self._lock:
+            self._probing = False
 
     def is_open(self) -> bool:
         """True if the breaker is currently OPEN (read-only status check)."""
@@ -290,8 +304,14 @@ def reset_circuit_breakers() -> None:
 
 def _breaker_allow(name: str) -> bool:
     """True if the strategy may run (breaker CLOSED or the single HALF_OPEN
-    probe)."""
-    return _breaker(name).allow()
+    probe). A granted HALF_OPEN permit is recorded on the leg's abandonment
+    token so an abandoned probe can return it (#15148)."""
+    allowed, is_probe = _breaker(name)._allow_with_probe()
+    if is_probe:
+        token = _LEG_ABANDONMENT.get()
+        if token is not None:
+            token.note_probe(name)
+    return allowed
 
 
 class _LegAbandonment:
@@ -301,18 +321,36 @@ class _LegAbandonment:
     declines the leg's outcome. A discarded leg is not evidence about the
     backend, so its late outcome must not move the process-global breaker
     (#15148) — caller teardown can fail a still-running worker on its way out.
+    A granted HALF_OPEN probe permit is returned at abandonment so a discarded
+    probe cannot latch the breaker shut.
     """
 
-    __slots__ = ("_abandoned",)
+    __slots__ = ("_abandoned", "_lock", "_probes")
 
     def __init__(self) -> None:
-        self._abandoned = threading.Event()
+        self._lock = threading.Lock()
+        self._abandoned = False
+        self._probes: set[str] = set()
+
+    def note_probe(self, name: str) -> None:
+        with self._lock:
+            self._probes.add(name)
+            abandoned = self._abandoned
+        if abandoned:
+            _breaker(name).release_probe()
 
     def abandon(self) -> None:
-        self._abandoned.set()
+        with self._lock:
+            if self._abandoned:
+                return
+            self._abandoned = True
+            probes = tuple(self._probes)
+        for name in probes:
+            _breaker(name).release_probe()
 
     def is_abandoned(self) -> bool:
-        return self._abandoned.is_set()
+        with self._lock:
+            return self._abandoned
 
 
 _LEG_ABANDONMENT: contextvars.ContextVar[_LegAbandonment | None] = (

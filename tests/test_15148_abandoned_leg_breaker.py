@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -153,8 +154,8 @@ def test_a_backend_failure_before_abandonment_still_trips_the_breaker():
                    for e in trace), trace
 
 
-def test_bm25_uses_the_same_abandonment_gate():
-    """BM25 is the same breaker: ignored when abandoned, trips when not."""
+def test_bm25_goes_through_the_same_abandonment_gate():
+    """BM25 shares the gate: ignored when abandoned, trips when not."""
     abandoned = se._LegAbandonment()
     abandoned.abandon()
     graph = _FakeGraph(exc=BrokenPipeError("broken pipe"))
@@ -191,5 +192,27 @@ def test_three_abandoned_tenants_leave_another_tenants_dense_read_active():
     trace: list[dict] = []
     assert _run_chain("vector", healthy, trace) == {
         "vector": [("tenant-b-point", 0.9)]}
+    assert [e["reason"] for e in trace
+            if e.get("leg") == "vector"] == ["ok"], trace
+
+
+def test_an_abandoned_half_open_probe_returns_its_permit():
+    """A discarded HALF_OPEN probe must not latch the breaker shut forever."""
+    failing = _FakeGraph(exc=RuntimeError("connection refused"))
+    for _ in range(3):
+        _run_chain("vector", failing)
+    breaker = se._breaker("vector")
+    assert breaker.is_open()
+    breaker._open_until = time.monotonic() - 1.0  # cooldown expired → HALF_OPEN
+
+    _abandon_one_leg("vector", BrokenPipeError("broken pipe"))
+
+    assert breaker._fails == 3, "an abandoned probe outcome was counted"
+    assert not breaker._probing, "the abandoned probe permit was never returned"
+
+    healthy = _FakeGraph(rows=[("after-probe", 0.9)])
+    trace: list[dict] = []
+    assert _run_chain("vector", healthy, trace) == {
+        "vector": [("after-probe", 0.9)]}
     assert [e["reason"] for e in trace
             if e.get("leg") == "vector"] == ["ok"], trace
