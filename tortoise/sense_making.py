@@ -467,7 +467,7 @@ def _resolve_indexed_anchor(
     arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
         f"MATCH (n:{label} {{{prop}: $aid}}) "
-        "WHERE coalesce(n.is_operator, false) = false "
+        f"WHERE {_NON_OPERATOR_CLAUSE} "
         "AND NOT n:Concept AND NOT n:ConceptScheme AND NOT n:Tag AND NOT n:GraphEvent "
         f"RETURN '{label}' AS label, '{prop}' AS prop"
         for label, prop in ordered_arms
@@ -2464,7 +2464,7 @@ def _collect_indicator_surface(
                 "WHERE (src.id = $iid OR src.eventId = $iid OR src.url = $iid) "
                 "AND coalesce(r.direction, '->') <> '-' "
                 "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-                "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), "
+                "RETURN coalesce(t.id, t.eventId, t.url) AS tid, labels(t), "
                 f"{tgt_map} AS props, null AS op_id"
             ),
             (
@@ -2473,7 +2473,7 @@ def _collect_indicator_surface(
                 "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
                 "AND coalesce(t.is_operator, false) = false "
                 "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-                "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), "
+                "RETURN coalesce(t.id, t.eventId, t.url) AS tid, labels(t), "
                 f"{tgt_map} AS props, null AS op_id"
             ),
             (
@@ -2484,7 +2484,7 @@ def _collect_indicator_surface(
                 "AND coalesce(op.direction, r.direction, '->') <> '-' "
                 "AND r.idx >= 1 AND src <> t "
                 "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-                "RETURN coalesce(t.id, t.eventId) AS tid, labels(t), "
+                "RETURN coalesce(t.id, t.eventId, t.url) AS tid, labels(t), "
                 f"{tgt_map} AS props, op.id AS op_id"
             ),
         ]
@@ -2602,7 +2602,7 @@ def _collect_indicator_surface(
             "MATCH (g)-[r:hasTarget]->(t) "
             "WHERE (g.id = $gid OR g.eventId = $gid OR g.url = $gid) AND coalesce(r.direction, '->') <> '-' "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            f"RETURN coalesce(t.id, t.eventId), labels(t), {orphan_map} AS props, null AS op_id"
+            f"RETURN coalesce(t.id, t.eventId, t.url), labels(t), {orphan_map} AS props, null AS op_id"
         ),
         (
             "MATCH (g)-[r:IMPL]->(t) "
@@ -2610,7 +2610,7 @@ def _collect_indicator_surface(
             "AND r.label = 'hasTarget' AND coalesce(r.direction, '->') <> '-' "
             "AND coalesce(t.is_operator, false) = false "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            f"RETURN coalesce(t.id, t.eventId), labels(t), {orphan_map} AS props, null AS op_id"
+            f"RETURN coalesce(t.id, t.eventId, t.url), labels(t), {orphan_map} AS props, null AS op_id"
         ),
         (
             "MATCH (g)-[:INPUT {idx:0}]->(op:Point {is_operator:true})-[r]->(t) "
@@ -2621,7 +2621,7 @@ def _collect_indicator_surface(
             "AND r.idx >= 1 AND g <> t "
             "AND coalesce(t.is_operator, false) = false "
             "AND NOT t:Concept AND NOT t:ConceptScheme AND NOT t:Tag "
-            f"RETURN coalesce(t.id, t.eventId), labels(t), {orphan_map} AS props, op.id AS op_id"
+            f"RETURN coalesce(t.id, t.eventId, t.url), labels(t), {orphan_map} AS props, op.id AS op_id"
         ),
     ]
     standalone_rows = (

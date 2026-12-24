@@ -1034,6 +1034,26 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
             "CREATE (p)-[:related]->(r)",
             {"rid": rel_item},
         )
+        # URL-only indicator + 5.0 ms measurement + URL-only attached & standalone targets
+        ind_url = "https://ex.test/ind"
+        tgt_attached_url = "https://ex.test/tgt-attached"
+        tgt_orphan_url = "https://ex.test/tgt-orphan"
+        _write(
+            sdk,
+            "CREATE (ind:Object {url:$iurl, name:'URL Latency', objectKind:'core:indicator', status:'live'}), "
+            "(ta:Object {url:$taurl, name:'Under 10ms', objectKind:'core:target', comparator:'<=', threshold:10.0, status:'live'}), "
+            "(to:Object {url:$tourl, name:'Goal Target', objectKind:'core:target', comparator:'>=', threshold:1.0, status:'live'}), "
+            "(m:Event {id:'meas-url-1', eventKind:'measurement', value:5.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "WITH ind, ta, to, m "
+            "MATCH (p:Object {url:$purl}) "
+            "CREATE (p)-[:measuredBy]->(ind), (ind)-[:hasTarget]->(ta), (p)-[:hasTarget]->(to), (m)-[:aboutObject]->(ind)",
+            {
+                "iurl": ind_url,
+                "taurl": tgt_attached_url,
+                "tourl": tgt_orphan_url,
+                "purl": "https://ex.test/parent",
+            },
+        )
         children = _batch_work_children(
             sdk._get_proj().g,
             ["https://ex.test/parent"],
@@ -1053,6 +1073,13 @@ def test_url_keyed_nodes_survive_indexed_arms(sdk_factory) -> None:
         assert any(node["id"] == epic for node in cascade["nodes"])
         assert any(ctx["id"] == parent_goal for ctx in cascade["parent_contexts"])
         assert any(nbr["id"] == rel_item for nbr in cascade["related_neighbors"])
+        ind_entry = next((ind for ind in cascade["indicators"] if ind["id"] == ind_url), None)
+        assert ind_entry is not None, cascade["indicators"]
+        assert ind_entry["readings_unavailable"] is False
+        assert any(r["value"] == 5.0 for r in ind_entry["readings"]), ind_entry["readings"]
+        assert any(t["id"] == tgt_attached_url for t in ind_entry["targets"]), ind_entry["targets"]
+        assert cascade["measurement_status"] != "no_target", cascade["measurement_status"]
+        assert any(t["id"] == tgt_orphan_url for t in cascade["targets"]), cascade["targets"]
         assert any(item["id"] == epic for item in work_cascade_projection(sdk, parent_id=url)["items"])
 
         # URL-only decisions stay out of decision_argument_graph until participation
@@ -1098,5 +1125,38 @@ def test_id_beats_url_collision_in_goal_cascade(sdk_factory) -> None:
         assert cascade["root"]["layer"] == "Point"
         assert cascade["root"]["id"] == shared_key
         assert cascade["nodes"] == []
+    finally:
+        sdk.close()
+
+
+def test_op_type_only_operator_does_not_shadow_url_object_anchor(sdk_factory) -> None:
+    """A Point carrying op_type (without is_operator) must be excluded from
+    _resolve_indexed_anchor so it cannot shadow a URL-only Object."""
+    sdk = sdk_factory()
+    try:
+        shared_key = "https://ex.test/op-collision"
+        epic = sdk.create_entity(
+            "object", "URL Object Child Via Op Collision", objectKind="dev:epic", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (p:Object {url:$k, name:'URL Object', objectKind:'core:goal', status:'live'})",
+            {"k": shared_key},
+        )
+        _write(
+            sdk,
+            "MATCH (p:Object {url:$k}), (c:Object {id:$cid}) CREATE (c)-[:addresses]->(p)",
+            {"k": shared_key, "cid": epic},
+        )
+        _write(
+            sdk,
+            "CREATE (:Point {id:$k, op_type:'IMPL', status:'live'})",
+            {"k": shared_key},
+        )
+
+        cascade = goal_cascade_projection(sdk, shared_key, depth=1)
+        assert cascade["root"]["layer"] == "Object"
+        assert cascade["root"]["id"] == shared_key
+        assert any(node["id"] == epic for node in cascade["nodes"])
     finally:
         sdk.close()

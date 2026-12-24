@@ -1357,23 +1357,41 @@ _INDICATOR_ANCHOR_PRECEDENCE: tuple[str, ...] = (
 )
 
 
-def _indicator_anchor_label(g: Any, indicator_id: str) -> str | None:
-    """Resolve an indicator node's indexed layer label for anchored queries."""
+def _indicator_anchor(g: Any, indicator_id: str) -> tuple[str, str] | None:
+    """Resolve an indicator node's indexed ``(label, prop)`` anchor.
+
+    Checks ``id`` across ``_INDICATOR_ANCHOR_PRECEDENCE`` first, then
+    ``Event.eventId``, then ``url`` across ``_INDICATOR_ANCHOR_PRECEDENCE``.
+    """
     if not indicator_id:
         return None
+    ordered_arms: tuple[tuple[str, str], ...] = (
+        *((label, "id") for label in _INDICATOR_ANCHOR_PRECEDENCE),
+        ("Event", "eventId"),
+        *((label, "url") for label in _INDICATOR_ANCHOR_PRECEDENCE),
+    )
+    arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
-        f"MATCH (o:{label} {{id: $indicator}}) RETURN labels(o) AS labels LIMIT 1"
-        for label in _INDICATOR_ANCHOR_PRECEDENCE
+        f"MATCH (o:{label} {{{prop}: $indicator}}) "
+        f"RETURN '{label}' AS label, '{prop}' AS prop LIMIT 1"
+        for label, prop in ordered_arms
     ]
     rows = g.ro_query(" UNION ".join(arms), params={"indicator": indicator_id}).result_set
-    found: set[str] = set()
+    best: tuple[int, tuple[str, str]] | None = None
     for row in rows or ():
-        if row and row[0]:
-            found |= {str(x) for x in row[0]}
-    for label in _INDICATOR_ANCHOR_PRECEDENCE:
-        if label in found:
-            return label
-    return None
+        if not row or len(row) < 2:
+            continue
+        cand = (str(row[0]), str(row[1]))
+        rank = arm_rank.get(cand, len(ordered_arms))
+        if best is None or rank < best[0]:
+            best = (rank, cand)
+    return best[1] if best is not None else None
+
+
+def _indicator_anchor_label(g: Any, indicator_id: str) -> str | None:
+    """Resolve an indicator node's indexed layer label for anchored queries."""
+    resolved = _indicator_anchor(g, indicator_id)
+    return resolved[0] if resolved is not None else None
 
 
 def latest_readings(
@@ -1606,14 +1624,17 @@ def latest_readings(
             "page had been truncated"
         )
     g = sdk._get_proj().g
-    anchor_label = _indicator_anchor_label(g, indicator_id)
-    anchor = (
-        f"MATCH (o:{anchor_label} {{id: $indicator}}) WITH o "
-        if anchor_label else ""
-    )
+    resolved_anchor = _indicator_anchor(g, indicator_id)
+    if resolved_anchor is not None:
+        anchor_label, anchor_prop = resolved_anchor
+        anchor = f"MATCH (o:{anchor_label} {{{anchor_prop}: $indicator}}) WITH o "
+        o_pred = f"o.{anchor_prop} = $indicator"
+    else:
+        anchor = ""
+        o_pred = "(o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator)"
     where = (
         f"{anchor}MATCH (e:Event)-[:aboutObject]->(o) "
-        f"WHERE o.id = $indicator{where_clauses}"
+        f"WHERE {o_pred}{where_clauses}"
     )
     cypher = (
         f"{where} AND id(e) >= $cursor "
