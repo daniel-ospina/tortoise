@@ -938,23 +938,24 @@ def _positive_item_text(
     text = quote if quote else str(item.get("content") or "").strip()
     if not text:
         return ""
+    collapsed = re.sub(r"(?<!\n)\n(?!\n)", " ", text)
     if source_sentences is not None or source_turns is not None:
         sent_index = (
             source_sentences
             if source_sentences is not None
             else _build_source_sentence_index(source_turns or ())
         )
-        full_key = _normalize_sentence_key(text)
+        full_key = _normalize_sentence_key(collapsed)
         if full_key and full_key in sent_index:
-            return text
+            return collapsed
         sent_keys = [
             key
-            for chunk, _delim in _split_sentences(text)
+            for chunk, _delim in _split_sentences(collapsed)
             if (key := _normalize_sentence_key(chunk))
         ]
         if not sent_keys or not all(k in sent_index for k in sent_keys):
             return ""
-    return text
+    return collapsed
 
 
 def _reuse_item_text(embed_list: Mapping, reuse_items: set[int]) -> str:
@@ -1866,22 +1867,33 @@ def _is_bare_retraction_or_anaphor(
         body = [t for t in tokens if t not in _COOCCUR_RETRACTION_WORDS]
         if not body:
             return False
-    if is_question and len(body) <= 4 and all(
-        t in (
-            _STOPWORDS | _BARE_REF_WORDS | _COOCCUR_HEDGE_WORDS
-            | _COOCCUR_CONTEST_WORDS | bare_pred | bare_anaphor_preds
-            | bare_subj_next
+    anaphor_refs = CONTAINMENT_ANAPHORA | frozenset({
+        "that", "this", "it's", "that's", "they're", "they",
+    })
+    if is_question and (
+        (
+            len(body) <= 4
+            and all(
+                t in (
+                    _STOPWORDS | _BARE_REF_WORDS | _COOCCUR_HEDGE_WORDS
+                    | _COOCCUR_CONTEST_WORDS | bare_pred | bare_anaphor_preds
+                    | bare_subj_next
+                )
+                for t in body
+            )
         )
-        for t in body
+        or (
+            len(body) >= 3
+            and body[0] in {"is", "are", "was", "were", "does", "do", "did", "can", "will", "would"}
+            and body[1] in anaphor_refs
+            and any(t in (bare_pred | bare_anaphor_preds) for t in body[2:])
+        )
     ):
         return True
     subj_body = list(body)
     while subj_body and subj_body[0] in discourse_prefix:
         subj_body.pop(0)
     body_content = {t for t in subj_body if t not in _STOPWORDS}
-    anaphor_refs = CONTAINMENT_ANAPHORA | frozenset({
-        "that", "this", "it's", "that's", "they're", "they",
-    })
     bare_subject = bool(subj_body) and (
         subj_body[0] in frozenset({"it", "itself", "it's", "that's", "they're", "they"})
         or (
@@ -1896,9 +1908,19 @@ def _is_bare_retraction_or_anaphor(
             and any(t in anaphor_refs for t in subj_body[1:])
         )
     )
-    if (body and body[0] in frozenset({"not", "no", "never"})
-            and (any(t in bare_pred or t in bare_anaphor_preds for t in body[1:])
-                 or _has_contest_word(body))):
+    elliptical_preds = bare_pred | bare_anaphor_preds | _COOCCUR_CONTEST_WORDS
+    if body and (
+        (
+            body[0] in {"not", "never"}
+            and len(body) > 1
+            and body[1] in elliptical_preds
+        )
+        or (
+            body[:2] == ["no", "longer"]
+            and len(body) > 2
+            and body[2] in elliptical_preds
+        )
+    ):
         return True
     if (any(t in anaphor_refs for t in subj_body)
             and (_has_contest_word(body)
@@ -1912,7 +1934,17 @@ def _is_bare_retraction_or_anaphor(
         if (
             bare_subject
             and _has_contest_word(body)
-            and any(t in bare_anaphor_preds for t in subj_body)
+            and (
+                any(t in bare_anaphor_preds for t in subj_body)
+                or (
+                    subj_body[-1] in (anaphor_refs | {"them", "him", "her"})
+                    and len(
+                        body_content - _COOCCUR_CONTEST_WORDS
+                        - _COOCCUR_WEAK_CONTEST_WORDS - _BARE_REF_WORDS
+                        - {"them", "him", "her"}
+                    ) <= 1
+                )
+            )
         ):
             return True
     if not has_comma and body:
@@ -1926,7 +1958,7 @@ def _is_bare_retraction_or_anaphor(
             return True
         if (
             body[0] in {"if", "unless", "provided", "assuming"}
-            and len(body) <= (4 if has_anaph else 2)
+            and len(body) <= (4 if has_anaph else 3)
         ):
             return True
     if content and content <= (
@@ -1949,12 +1981,18 @@ def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
     norm = _normalize_width_and_fold(text)
     if not norm.strip():
         return False
+    seen_nonempty_sentence = False
     for chunk, delim in _split_sentences(norm):
         toks = _raw_token_seq(chunk)
-        if toks and _is_bare_retraction_or_anaphor(
-            toks, has_comma=("," in chunk), is_question=("?" in delim),
+        if not toks:
+            continue
+        if _is_bare_retraction_or_anaphor(
+            toks,
+            has_comma=("," in chunk),
+            is_question=("?" in delim and not seen_nonempty_sentence),
         ):
             return True
+        seen_nonempty_sentence = True
     return False
 
 def _has_contest_word(tokens: Sequence[str]) -> bool:
@@ -2543,9 +2581,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             *(pos_items_by_tok.get(t, set()) for t in all_req)
         )
         own_fallback = (
-            set()
-            if require_named_container
-            else (part_items & anaphor_items if anaphor_items is not None else part_items)
+            part_items & anaphor_items if anaphor_items is not None else part_items
         )
         candidate_indices = shared_both | own_fallback
         items_iter: list[tuple[int, Mapping]] = [
@@ -2648,6 +2684,13 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 # A trailing conditional/hedge governs the whole claim ("Harbor
                 # contains Quickstart if the plan ships" / "whenever …").
                 if _trailing_conditional(tokens, index + 1):
+                    continue
+                if any(
+                    tokens[k] == "that"
+                    and not any(c < k for c in container_at)
+                    and not any(p < k for p in part_at)
+                    for k in range(1, index)
+                ):
                     continue
                 # The guarded possessive branch (`has`/`have` + direct object):
                 # "Product Y has a login feature." states containment; an
@@ -3669,11 +3712,11 @@ def _dispatch_part_of(
                             return True
                 return False
 
-            def _drop_subsumed_spans(
+            def _select_disjoint_spans(
                 rows: list[tuple[str, list[tuple[int, int]]]],
             ) -> list[tuple[str, list[tuple[int, int]]]]:
                 all_spans = [s for _, spans in rows for s in spans]
-                kept: list[tuple[str, list[tuple[int, int]]]] = []
+                non_sub_rows: list[tuple[str, list[tuple[int, int]]]] = []
                 for cfold, spans in rows:
                     non_sub = [
                         (cs, ce) for cs, ce in spans
@@ -3683,7 +3726,19 @@ def _dispatch_part_of(
                         )
                     ]
                     if non_sub:
-                        kept.append((cfold, non_sub))
+                        non_sub_rows.append((cfold, non_sub))
+                kept: list[tuple[str, list[tuple[int, int]]]] = []
+                for cfold, spans in non_sub_rows:
+                    disjoint = [
+                        (cs, ce) for cs, ce in spans
+                        if not any(
+                            oc != cfold and cs < oe and os < ce
+                            for oc, ospans in non_sub_rows
+                            for os, oe in ospans
+                        )
+                    ]
+                    if disjoint:
+                        kept.append((cfold, disjoint))
                 return kept
 
             for idx in sorted(part_reuse_items):
@@ -3715,7 +3770,7 @@ def _dispatch_part_of(
                         for v in range(p_start):
                             if stoks[v] not in _reuse_active_verbs:
                                 continue
-                            before_rows = _drop_subsumed_spans([
+                            before_rows = _select_disjoint_spans([
                                 (cfold, bspans)
                                 for cfold, spans in cand_span_rows
                                 if (bspans := [s for s in spans if s[1] <= v])
@@ -3759,7 +3814,7 @@ def _dispatch_part_of(
                         for v in range(p_end, len(stoks)):
                             if stoks[v] not in _reuse_passive_verbs:
                                 continue
-                            after_rows = _drop_subsumed_spans([
+                            after_rows = _select_disjoint_spans([
                                 (cfold, aspans)
                                 for cfold, spans in cand_span_rows
                                 if (aspans := [s for s in spans if s[0] > v])
@@ -4359,9 +4414,10 @@ def _split_clauses(chunk: str,
             starts_verb = bool(follow) and (
                 follow[0] in _CONTAINMENT_VERB_CUES
                 or _looks_like_verb(follow[0], follow, 0, anchors))
-            starts_subj_pronoun = bool(follow) and follow[0] in {
-                "we", "they", "he", "she", "you",
-            }
+            starts_subj_pronoun = bool(
+                (follow and follow[0] in {"we", "they", "he", "she", "you"})
+                or re.match(r"^\s*i\s+[a-z]", following, re.IGNORECASE)
+            )
             split = ((has_finite or starts_subj_pronoun)
                      and bool(_raw_token_seq(clauses[-1]))
                      and not starts_verb)
