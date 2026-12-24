@@ -751,7 +751,7 @@ export function MapView({
         dRes?.capabilities ||
         bpRes?.capabilities ||
         focusRes?.capabilities ||
-        driftRes?.capabilities ||
+        driftRes?.data?.capabilities ||
         clarifyRes?.capabilities
       if (caps && typeof caps.can_write === 'boolean') {
         setCanWrite(caps.can_write)
