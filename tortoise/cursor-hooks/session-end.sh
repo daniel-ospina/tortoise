@@ -506,7 +506,7 @@ if safe_grok_sid:
         for fname in ("updates.jsonl", "chat_history.jsonl"):
             cands.append(os.path.join(grok_sessions, enc_cwd, sid, fname))
     for fname in ("updates.jsonl", "chat_history.jsonl"):
-        cands.append(os.path.join(grok_sessions, "*", sid, fname))
+        cands.append(os.path.join(glob.escape(grok_sessions), "*", sid, fname))
 for pattern in cands:
     if "*" in pattern:
         hits = sorted(glob.glob(pattern))

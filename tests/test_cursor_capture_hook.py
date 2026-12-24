@@ -1251,29 +1251,6 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"host_turn": True},
-                    "content": {"type": "text", "text": "host wake"},
-                }
-            },
-        },
-        {
-            "method": "session/update",
-            "params": {
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "content": {
-                        "type": "text",
-                        "text": "!ls",
-                        "_meta": {"bash_command": "ls"},
-                    },
-                }
-            },
-        },
-        {
-            "method": "session/update",
-            "params": {
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
                     "_meta": {"prompt_index": 1},
                     "content": {"type": "text", "text": "bad branch"},
                 }
@@ -1316,6 +1293,31 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 "update": {
                     "sessionUpdate": "agent_message_chunk",
                     "content": {"type": "text", "text": "Canary set."},
+                }
+            },
+        },
+        # Place host_turn, bash_command, and non-rewind xAI events AFTER the
+        # rewind_marker so their exclusion is independently attributable.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"host_turn": True},
+                    "content": {"type": "text", "text": "host wake"},
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {
+                        "type": "text",
+                        "text": "!ls",
+                        "_meta": {"bash_command": "ls"},
+                    },
                 }
             },
         },
@@ -1500,6 +1502,30 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     assert proc_d.returncode == 0
     _wait_for_worker(bin_d / "nohup.log")
     assert not log_d.exists(), "traversal session_id must not capture files outside sessions/"
+
+    # (e) Slash-free ".." session_id must NOT escape via sessions/*/../updates.jsonl
+    home_e = tmp_path / "home_e"
+    grok_home_e = tmp_path / "grok_e"
+    bin_e = tmp_path / "bin_e"
+    log_e = tmp_path / "log_e.txt"
+    home_e.mkdir()
+    bin_e.mkdir()
+    _fake_tortoise(bin_e, log_e)
+    (grok_home_e / "sessions" / "enc").mkdir(parents=True)
+    parent_updates = grok_home_e / "sessions" / "updates.jsonl"
+    parent_updates.write_text('{"type":"user","content":"outside"}\n', encoding="utf-8")
+    proc_e, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "..",
+            "cwd": "/repo",
+            "transcript_path": None,
+        }),
+        home=home_e, bindir=bin_e, extra_env={"GROK_HOME": str(grok_home_e)},
+    )
+    assert proc_e.returncode == 0
+    _wait_for_worker(bin_e / "nohup.log")
+    assert not log_e.exists(), "slash-free '..' session_id must not escape sessions/<cwd>/"
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
