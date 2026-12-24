@@ -27,13 +27,18 @@ VEC = [0.1, 0.2, 0.3]
 class _FakeGraph:
     """Minimal graph double: one query call, optionally gated then raising."""
 
-    def __init__(self, *, started=None, release=None, exc=None, rows=()):
+    def __init__(self, *, started=None, release=None, exc=None, rows=(),
+                 torn_down=False):
         self._started = started
         self._release = release
         self._exc = exc
         self._rows = list(rows)
+        self._torn_down = torn_down
         self.query_calls: list[tuple] = []
         self.worker_thread: threading.Thread | None = None
+
+    def transport_closed(self) -> bool:
+        return self._torn_down
 
     def query(self, cypher, params=None, timeout=None):
         self.query_calls.append((cypher, params, timeout))
@@ -71,11 +76,13 @@ def _run_chain(leg: str, graph, trace=None):
         leg_trace=trace)
 
 
-def _abandon_one_leg(leg: str, exc: BaseException) -> list[dict]:
-    """Abandon ``leg`` at the cap, then let its handle teardown raise ``exc``."""
+def _abandon_one_leg(leg: str, exc: BaseException,
+                     torn_down: bool = True) -> list[dict]:
+    """Abandon ``leg`` at the cap, then let its handle tear down and raise ``exc``."""
     release = threading.Event()
     started = threading.Event()
-    graph = _FakeGraph(started=started, release=release, exc=exc)
+    graph = _FakeGraph(started=started, release=release, exc=exc,
+                       torn_down=torn_down)
     trace: list[dict] = []
     outcome: dict = {}
 
@@ -155,10 +162,10 @@ def test_a_backend_failure_before_abandonment_still_trips_the_breaker():
 
 
 def test_bm25_goes_through_the_same_abandonment_gate():
-    """BM25 shares the gate: ignored when abandoned, trips when not."""
-    abandoned = se._LegAbandonment()
+    """BM25 shares the gate: ignored on teardown, trips when not."""
+    graph = _FakeGraph(exc=BrokenPipeError("broken pipe"), torn_down=True)
+    abandoned = se._LegAbandonment(graph)
     abandoned.abandon()
-    graph = _FakeGraph(exc=BrokenPipeError("broken pipe"))
     worker = threading.Thread(
         target=se._bind_leg_abandonment(abandoned, se.run_bm25_query),
         args=(graph, "query"))
@@ -194,6 +201,21 @@ def test_three_abandoned_tenants_leave_another_tenants_dense_read_active():
         "vector": [("tenant-b-point", 0.9)]}
     assert [e["reason"] for e in trace
             if e.get("leg") == "vector"] == ["ok"], trace
+
+
+def test_a_wedged_backend_with_a_live_handle_still_trips_the_breaker():
+    """Post-deadline failures on an open handle still count (wedged-DB guard)."""
+    for _ in range(3):
+        _abandon_one_leg("vector", TimeoutError("backend query timed out"),
+                         torn_down=False)
+    assert se._breaker("vector").is_open()
+
+    healthy = _FakeGraph(rows=[("p1", 0.9)])
+    trace: list[dict] = []
+    assert _run_chain("vector", healthy, trace) == {}
+    assert healthy.query_calls == []
+    assert any(e.get("leg") == "vector" and e.get("reason") == "breaker_open"
+               for e in trace), trace
 
 
 def test_an_abandoned_half_open_probe_returns_its_permit():

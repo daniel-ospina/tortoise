@@ -212,9 +212,9 @@ class _CircuitBreaker:
     (cooldown_seconds elapsed) → HALF_OPEN → (probe success) → CLOSED
     or (probe failure) → OPEN. At most one HALF_OPEN probe is in flight.
 
-    An outcome from a leg its read already abandoned is not a backend health
-    verdict (#15148): the read deadline bounds that leg and reports it as a
-    timeout, rather than tripping the shared breaker off a discarded result.
+    A failure from an abandoned leg whose caller tore its handle transport
+    down is not backend evidence (#15148); a late failure on a live handle
+    still counts, so a wedged backend can still trip the breaker.
     """
 
     __slots__ = ("fail_threshold", "cooldown_seconds", "_fails", "_open_until",  # noqa: RUF023
@@ -318,22 +318,35 @@ def _breaker_allow(name: str) -> bool:
     return allowed
 
 
+def _handle_torn_down(graph) -> bool:
+    """Structured caller-teardown signal from the graph handle (#15148).
+
+    Never exception text: a projection whose ``close()`` removed its transport
+    reports it; a shared host pool outlives the projection and reports false.
+    """
+    for candidate in (graph, getattr(graph, "_proj", None)):
+        if candidate is None:
+            continue
+        probe = getattr(candidate, "transport_closed", None)
+        if callable(probe):
+            return bool(probe())
+    return False
+
+
 class _LegAbandonment:
     """Structured abandonment signal for ONE retrieval leg of ONE read.
 
     Set by the consumer (``degradation_chain`` / ``_leg_executor``) when it
-    declines the leg's outcome. A discarded leg is not evidence about the
-    backend, so its late outcome must not move the process-global breaker
-    (#15148) — caller teardown can fail a still-running worker on its way out.
-    A granted HALF_OPEN probe permit is returned at abandonment so a discarded
-    probe cannot latch the breaker shut.
+    declines the leg's outcome. A granted HALF_OPEN probe permit is returned at
+    abandonment so a discarded probe cannot latch the breaker shut.
     """
 
-    __slots__ = ("_abandoned", "_lock", "_probes")
+    __slots__ = ("_abandoned", "_graph", "_lock", "_probes")
 
-    def __init__(self) -> None:
+    def __init__(self, graph=None) -> None:
         self._lock = threading.Lock()
         self._abandoned = False
+        self._graph = graph
         self._probes: set[str] = set()
 
     def note_probe(self, name: str) -> None:
@@ -355,6 +368,9 @@ class _LegAbandonment:
     def is_abandoned(self) -> bool:
         with self._lock:
             return self._abandoned
+
+    def handle_torn_down(self) -> bool:
+        return _handle_torn_down(self._graph)
 
 
 _LEG_ABANDONMENT: contextvars.ContextVar[_LegAbandonment | None] = (
@@ -378,14 +394,17 @@ def _breaker_record(name: str, success: bool) -> None:
     """Record an outcome. Success closes the breaker; failure counts toward
     tripping (a HALF_OPEN probe that fails re-opens immediately).
 
-    A leg its read already abandoned (#15148) moves neither way: its outcome is
-    discarded, and a caller tearing the handle down must not poison the shared
-    breaker for every tenant. A failure BEFORE abandonment still counts.
+    A failure from an abandoned leg whose caller tore the handle's transport
+    down (#15148) is not backend evidence: it must not poison the shared breaker
+    for every tenant. A failure from a leg whose handle is still live — a
+    genuinely wedged backend timing out after the read deadline — still counts,
+    preserving the wedged-DB protection.
     """
     token = _LEG_ABANDONMENT.get()
-    if token is not None and token.is_abandoned():
+    if (token is not None and not success and token.is_abandoned()
+            and token.handle_torn_down()):
         logger.debug(
-            "ignoring %s breaker outcome from an abandoned retrieval leg", name)
+            "ignoring %s breaker failure from a teardown-abandoned leg", name)
         return
     b = _breaker(name)
     if success:
@@ -6491,7 +6510,7 @@ def degradation_chain(
     abandonment: dict[str, _LegAbandonment] = {}
 
     def _abandonable(name: str, runner):
-        token = _LegAbandonment()
+        token = _LegAbandonment(graph)
         abandonment[name] = token
         return _bind_leg_abandonment(token, runner)
 
