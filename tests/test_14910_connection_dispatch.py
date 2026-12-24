@@ -6374,6 +6374,9 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO with an error banner.",
         "Basic includes SSO with the error recovery flow.",
         "Basic includes SSO and clears the stale cache.",
+        "Basic includes SSO, which prevents account takeover.",
+        "Basic includes SSO and prevents data loss.",
+        "Basic includes SSO and restricts access to admins.",
         "Basic includes SSO, not the audit log for enterprise customers.",
     ])
     def test_affirmative_noun_compounds_and_long_object_exclusion_bind(
@@ -6393,6 +6396,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
     @pytest.mark.parametrize("text", [
         "Basic includes SSO is a lie.",
         "Basic includes SSO is inaccurate.",
+        "Basic includes SSO, the lie we told.",
+        "Basic includes SSO, an error we made.",
+        "Basic includes SSO, a mistake.",
+        "Basic includes SSO, the mistake.",
+        "Basic includes SSO, a lie.",
     ])
     def test_post_position_predicative_falsity_blocks_fast_path(
         self, text: str,
@@ -6482,3 +6490,24 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             ("Alpha", "audit-log"), ("Beta", "audit-log"),
         }, out["decisions"]
         assert any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    @pytest.mark.parametrize("later", [
+        "but only Alpha does.",
+        " but Alpha alone ships it.",
+        ", unlike Alpha.",
+        " with Alpha being an exception.",
+    ])
+    def test_contrastive_reuse_exclusivity_blocks_band_reuse(self, later: str) -> None:
+        text = "Both Alpha and Beta use the same audit-log module" + later
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "audit-log", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Alpha", "Beta", "audit-log"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"]), out["decisions"]

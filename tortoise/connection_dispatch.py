@@ -1746,6 +1746,18 @@ _INDIRECT_TOPIC_PREPS: frozenset[str] = frozenset({
     "about", "regarding", "concerning", "of", "on",
 })
 
+#: Prohibition / rejection verbs: a containment denial, but only when they
+#: govern the containment/anaphor clause (not an unrelated relative clause).
+_PROHIBITION_VERBS: frozenset[str] = frozenset({
+    "prohibit", "prohibits", "prohibited", "prohibiting",
+    "forbid", "forbids", "forbidden", "forbidding",
+    "reject", "rejects", "rejected", "rejecting",
+    "ban", "bans", "banned", "banning",
+    "prevent", "prevents", "prevented", "preventing",
+    "disallow", "disallows", "disallowed", "disallowing",
+    "restrict", "restricts", "restricted", "restricting",
+})
+
 _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "separate", "separately", "exclude", "excludes", "excluded", "excluding",
     "except", "add-on", "addon", "add-ons", "addons", "optional",
@@ -1760,13 +1772,6 @@ _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "disabled", "disable", "withdraw", "withdrew", "replaced", "replace",
     "false", "untrue", "wrong", "incorrect", "denied", "denies", "deny",
     "disputed", "refuted", "nope",
-    "prohibit", "prohibits", "prohibited", "prohibiting",
-    "forbid", "forbids", "forbidden", "forbidding",
-    "reject", "rejects", "rejected", "rejecting",
-    "ban", "bans", "banned", "banning",
-    "prevent", "prevents", "prevented", "preventing",
-    "disallow", "disallows", "disallowed", "disallowing",
-    "restrict", "restricts", "restricted", "restricting",
 })
 
 #: Weaker contest words that only deny containment when both endpoints are in
@@ -2118,6 +2123,19 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
     return False
 
 
+def _governed_prohibition(tokens: Sequence[str], endpoints: frozenset[str]) -> bool:
+    """True when a prohibition verb governs an endpoint or anaphor object."""
+    for i, tok in enumerate(tokens):
+        if tok not in _PROHIBITION_VERBS:
+            continue
+        if any(
+            n in endpoints or n in CONTAINMENT_ANAPHORA
+            for n in tokens[i + 1:i + 4]
+        ):
+            return True
+    return False
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -2376,11 +2394,14 @@ def _item_blocks_cooccurrence_containment(
                 sent_tokens, has_comma=("," in chunk), is_question=("?" in delim),
             ):
                 return True
-            if (any(t in CONTAINMENT_ANAPHORA for t in sent_tokens)
-                    and any(
-                        t in _COOCCUR_CONTEST_WORDS
-                        or t in _COOCCUR_WEAK_CONTEST_WORDS
-                        for t in sent_tokens)):
+            if any(t in CONTAINMENT_ANAPHORA for t in sent_tokens) and (
+                any(
+                    t in _COOCCUR_CONTEST_WORDS
+                    or t in _COOCCUR_WEAK_CONTEST_WORDS
+                    for t in sent_tokens
+                )
+                or _governed_prohibition(sent_tokens, part_tokens | container_tokens)
+            ):
                 return True
             if had_endpoint_before and (
                     "?" in delim
@@ -2418,6 +2439,8 @@ def _item_blocks_cooccurrence_containment(
                              or any(t in _COOCCUR_WEAK_CONTEST_WORDS
                                     for t in ctoks))):
                     return True
+                if _governed_prohibition(ctoks, part_tokens | container_tokens):
+                    return True
                 if (had_endpoint_clause
                         and not any(t in _RELATIVE_MARKERS for t in ctoks)
                         and (any(t in _CONTAINMENT_POST_CONDITIONAL for t in ctoks)
@@ -2425,6 +2448,11 @@ def _item_blocks_cooccurrence_containment(
                                     for k in range(len(ctoks) - 1)))):
                     return True
                 continue
+            if (
+                not (has_part and has_container)
+                and _governed_prohibition(ctoks, part_tokens | container_tokens)
+            ):
+                return True
             if has_part and has_container and any(
                 tok in {"only", "limited"}
                 and not (tok == "only" and i > 0 and ctoks[i - 1] == "not")
@@ -2557,7 +2585,13 @@ def _clause_affirmative_containment(
         if (
             prev_t in _FALSITY_PREDICATE_PREV
             or (prev_t in {"a", "an", "the"} and prev2_t in _FALSITY_COPULA_PREV)
+            or (prev_t in {"a", "an", "the"} and _has_punct_between(clause, i - 1))
             or (i == len(ctoks) - 1 and t in _BARE_FALSITY_ADJS)
+            or (
+                i == len(ctoks) - 1
+                and t in _BARE_FALSITY_NOUNS
+                and _has_punct_between(clause, i)
+            )
         ):
             return False
     if clause_states:
@@ -3996,6 +4030,20 @@ def _dispatch_part_of(
                 parts = [p for p in _cre.split(text) if p.strip()]
                 return parts or ([text] if text.strip() else [])
 
+            _reuse_excl = frozenset({
+                "only", "alone", "solely", "exclusively", "merely",
+                "unlike", "except", "exception", "excluding",
+            })
+
+            def _matched_sentence_excludes(
+                rchunk: str, _excl: frozenset[str] = _reuse_excl,
+            ) -> bool:
+                return any(
+                    t in _excl
+                    for rclause in _reuse_clauses(rchunk)
+                    for t in _raw_token_seq(rclause)
+                )
+
             def _blocked_for_reuse(
                 cand: Mapping,
                 _part_name: object = part.get("name"),
@@ -4023,6 +4071,8 @@ def _dispatch_part_of(
                             return True
                         for rchunk, rdelim in _split_sentences(str(text)):
                             if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
+                                if _matched_sentence_excludes(rchunk):
+                                    return True
                                 continue
                             if _item_blocks_cooccurrence_containment(
                                 rchunk + rdelim, _part_name, cand_name,
@@ -4049,6 +4099,8 @@ def _dispatch_part_of(
                         return True
                     for rchunk, rdelim in _split_sentences(turn):
                         if _normalize_width_and_fold(rchunk).strip() in _matched_chunks:
+                            if _matched_sentence_excludes(rchunk):
+                                return True
                             continue
                         if _item_blocks_cooccurrence_containment(
                             rchunk + rdelim, _part_name, cand_name,
@@ -4118,6 +4170,7 @@ def _dispatch_part_of(
                             _COOCCUR_CONTEST_WORDS
                             | _COOCCUR_WEAK_CONTEST_WORDS
                             | _BARE_FALSITY_WORDS
+                            | _PROHIBITION_VERBS
                             | frozenset({
                                 "fail", "fails", "failed", "failing", "unable",
                                 "refuse", "refuses", "refused", "refusing",
@@ -4575,15 +4628,6 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     # "unable to include", "refuses to include", "lacks".
     "fail", "fails", "failed", "failing", "unable", "refuse", "refuses",
     "refused", "refusing", "lack", "lacks", "lacked", "lacking",
-    # Prohibition / rejection verbs, including base forms that have no -s/-ed
-    # shape a verb detector would catch (coordinated-subject denials).
-    "prohibit", "prohibits", "prohibited", "prohibiting",
-    "forbid", "forbids", "forbidden", "forbidding",
-    "reject", "rejects", "rejected", "rejecting",
-    "ban", "bans", "banned", "banning",
-    "prevent", "prevents", "prevented", "preventing",
-    "disallow", "disallows", "disallowed", "disallowing",
-    "restrict", "restricts", "restricted", "restricting",
     # Modal / reportative hedges: a hedged clause asserts no containment fact.
     "can", "likely", "unlikely", "probably", "possibly", "perhaps", "should",
     "shall", "ought", "must", "seem", "seems", "seemed", "appear", "appears",
@@ -4604,7 +4648,7 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     "false", "untrue", "wrong", "incorrect", "deny", "denies", "denied",
     "denying", "dispute", "disputes", "disputed", "refute", "refutes",
     "refuted",
-})
+}) | _PROHIBITION_VERBS
 
 #: Contrastive / negating markers between a cue and its named end — "Harbor
 #: includes search and export, unlike Quickstart" states Quickstart is NOT
