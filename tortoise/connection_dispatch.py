@@ -1140,11 +1140,8 @@ def _ask(
         else:
             answer, stats = closed_choice(
                 item_id, text, offered, decider, redact_error=_redact)
-        if _redact and isinstance(stats, dict):
-            if stats.get("error"):
-                stats = {**stats, "error": str(stats["error"]).split(":", 1)[0].strip()}
-            if stats.get("unavailable_reason"):
-                stats = {**stats, "unavailable_reason": "Unavailable"}
+        if _redact and isinstance(stats, dict) and stats.get("error"):
+            stats = {**stats, "error": str(stats["error"]).split(":", 1)[0].strip()}
         if answer is not None:
             if (is_nli
                     and _canonical_label(answer) in NLI_MUTATING_LABELS
@@ -1646,21 +1643,18 @@ _CONTAINMENT_INDIRECT_PREPS: frozenset[str] = frozenset({
     "about", "regarding", "concerning",
 })
 
-_COOCCUR_BLOCK_WORDS: frozenset[str] = frozenset({
+_COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "separate", "separately", "exclude", "excludes", "excluded", "excluding",
     "except", "add-on", "addon", "add-ons", "addons", "optional",
     "prerequisite", "prerequisites",
-})
-
-_COOCCUR_BETWEEN_NEGATORS: frozenset[str] = frozenset({
-    "not", "no", "never", "without", "neither", "nor", "cannot",
+    "not", "no", "never", "without", "neither", "nor", "cannot", "zero",
     "lack", "lacks", "lacked", "lacking",
     "omit", "omits", "omitted", "omitting",
     "missing", "absent", "unavailable",
 })
 
-_COOCCUR_LEADING_NEGATORS: frozenset[str] = frozenset({
-    "no", "not", "without", "never", "neither", "nor", "zero",
+_COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
+    "correction", "retracted", "withdrawn", "incorrect",
 })
 
 #: Co-mention/meta-document words: a sentence whose only link is that both
@@ -1671,14 +1665,19 @@ _COOCCUR_MENTION_WORDS: frozenset[str] = frozenset({
     "refer", "refers", "referred", "co-mention", "comention",
 })
 
-_PART_ONLY_DENY_HEADS: frozenset[str] = frozenset({
-    "available", "supported", "offered", "bundled", "provided", "shipped",
-    "included", "contained",
-})
+def _has_contest_word(tokens: Sequence[str]) -> bool:
+    """True when ``tokens`` carries a negation/exclusion/optionality cue.
 
-_PART_ONLY_ABSENCE_WORDS: frozenset[str] = frozenset({
-    "unavailable", "missing", "absent",
-})
+    Ignores additive ``not only`` / ``not just`` (matching ``_contrast_between``).
+    """
+    for i, tok in enumerate(tokens):
+        if tok not in _COOCCUR_CONTEST_WORDS:
+            continue
+        if (tok == "not" and i + 1 < len(tokens)
+                and tokens[i + 1] in {"only", "just"}):
+            continue
+        return True
+    return False
 
 
 def _normalize_width_and_fold(text: object) -> str:
@@ -1843,13 +1842,19 @@ def _item_blocks_cooccurrence_containment(
     item_text: object,
     part_name: object,
     container_name: object,
+    *,
+    co_tagged: bool = False,
 ) -> bool:
-    """True when a shared item denies, questions, hedges, or separates containment.
+    """True when an item touching the candidate pair is contested for fast-path binding.
 
-    Gates cross-kind deterministic co-occurrence binding (`shared_items`,
-    `strictly_leads`, `band_reuse`) so sentences like "Basic does not include
-    SSO" or "SSO is a paid add-on, separate from Basic" escalate to the
-    passage-grounded closed choice instead of fabricating containment.
+    Deterministic co-occurrence binding (`band` / `band_reuse`) is an
+    uncontested fast-path. Whenever an item touching the candidate pair asks a
+    question, carries retraction/correction vocabulary, carries a negation/
+    exclusion/optionality word in a clause touching either endpoint, or uses
+    an unconfirmed containment cue, this gate returns True so the pair routes
+    to the passage-grounded closed choice (`_ask`) — or holds fail-closed when
+    no rung is armed — instead of parsing English clause or anaphor scope in
+    Python (#14910).
     """
     part_tokens = _content_set(part_name)
     container_tokens = _content_set(container_name)
@@ -1858,145 +1863,75 @@ def _item_blocks_cooccurrence_containment(
     if not part_tokens or not container_tokens:
         return True
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
-    prev_sent_had_container = False
-    for chunk, delimiter in _split_sentences(item_text):
-        sent_tokens = _raw_token_seq(chunk)
-        if not sent_tokens:
+    sentences = [
+        (chunk, delim, toks, _token_set_with_possessives(toks))
+        for chunk, delim in _split_sentences(item_text)
+        if (toks := _raw_token_seq(chunk))
+    ]
+    if not sentences:
+        return False
+    item_tset = set().union(*(tset for _, _, _, tset in sentences))
+    mentions_both = part_tokens <= item_tset and container_tokens <= item_tset
+    if not mentions_both and not co_tagged:
+        return False
+    if any(t in _COOCCUR_RETRACTION_WORDS
+           for _, _, toks, _ in sentences for t in toks):
+        return True
+    for chunk, delim, _sent_tokens, sent_tset in sentences:
+        if not (part_tokens <= sent_tset):
             continue
-        sent_tset = _token_set_with_possessives(sent_tokens)
-        sent_has_container = container_tokens <= sent_tset
-        sent_has_part = part_tokens <= sent_tset
+        if "?" in delim:
+            return True
         sent_confirmed = (
             _states_containment(
-                {"points": [{"content": chunk + delimiter}]},
+                {"points": [{"content": chunk + delim}]},
                 {"items": [0]}, part_name, container_name)
             is not None
         )
-        if sent_has_part and sent_has_container:
-            if "?" in delimiter:
-                return True
-            if any(t in _COOCCUR_BLOCK_WORDS for t in sent_tokens):
-                return True
-            # Leading negation can sit in a fronted adjunct clause split off by
-            # `_split_clauses` (e.g. "Without SSO, Basic runs locally.").
-            if not sent_confirmed and any(
-                    t in _COOCCUR_MENTION_WORDS for t in sent_tokens):
-                return True
-            if not sent_confirmed:
-                s_part_at = _anchors_at(sent_tokens, part_tokens)
-                s_cont_at = _anchors_at(sent_tokens, container_tokens)
-                if s_part_at and s_cont_at:
-                    s_lo = min(min(s_cont_at), min(s_part_at))
-                    if any(t in _COOCCUR_LEADING_NEGATORS
-                           for t in sent_tokens[max(0, s_lo - 2):s_lo]):
-                        return True
-        clause_container_seen = False
+        if (not sent_confirmed and container_tokens <= sent_tset
+                and any(t in _COOCCUR_MENTION_WORDS for t in _sent_tokens)):
+            return True
         for clause in _split_clauses(chunk, part_tokens | container_tokens):
-            tokens = _raw_token_seq(clause)
-            if not tokens:
+            ctoks = _raw_token_seq(clause)
+            if not ctoks:
                 continue
-            tset = _token_set_with_possessives(tokens)
-            has_container = container_tokens <= tset
-            if has_container:
-                clause_container_seen = True
-            has_part = part_tokens <= tset
-            anaphor_positions = [
-                i for i, t in enumerate(tokens) if t in CONTAINMENT_ANAPHORA
-            ]
-            has_anaphor_container = (
-                (not has_container)
-                and (clause_container_seen or prev_sent_had_container)
-                and bool(anaphor_positions)
-            )
-            part_only_in_container_sent = (
-                has_part
-                and not has_container
-                and not has_anaphor_container
-                and sent_has_container
-            )
-            if not (has_part and (has_container or has_anaphor_container
-                                  or part_only_in_container_sent)):
+            ctset = _token_set_with_possessives(ctoks)
+            has_part = part_tokens <= ctset
+            has_container = container_tokens <= ctset
+            if not (has_part or has_container):
                 continue
-            if "?" in delimiter:
-                return True
-            if any(t in _COOCCUR_BLOCK_WORDS for t in tokens):
-                return True
-            if part_only_in_container_sent:
-                clause_has_neg = any(
-                    t in _COOCCUR_BETWEEN_NEGATORS for t in tokens
-                )
-                has_strong_cue = any(
-                    t in strong_cues
-                    and (t != "part" or (i + 1 < len(tokens) and tokens[i + 1] == "of"))
-                    for i, t in enumerate(tokens)
-                )
-                part_at = _anchors_at(tokens, part_tokens)
-                if has_strong_cue and (clause_has_neg or not sent_confirmed):
-                    return True
-                if any(t in _PART_ONLY_ABSENCE_WORDS for t in tokens):
-                    return True
-                if clause_has_neg and any(t in _PART_ONLY_DENY_HEADS for t in tokens):
-                    return True
-                if part_at and any(
-                    t in _COOCCUR_LEADING_NEGATORS
-                    for t in tokens[max(0, min(part_at) - 2):min(part_at)]
-                ):
-                    return True
-                continue
-            # Evaluate confirmation PER CLAUSE so an affirmative clause cannot
-            # suppress a subsequent denial or anaphoric correction (#14910).
-            # When the container is referenced anaphorically from an earlier
-            # clause of the SAME sentence ("Harbor is a product, and it contains
-            # Quickstart."), accept sentence-level confirmation only if this
-            # clause itself carries no negator or block token.
-            if has_container:
+            if _has_contest_word(ctoks):
                 clause_confirmed = (
                     _states_containment(
-                        {"points": [{"content": clause + delimiter}]},
+                        {"points": [{"content": clause + delim}]},
                         {"items": [0]}, part_name, container_name)
                     is not None
                 )
-            else:
-                clause_negated = any(
-                    t in _COOCCUR_BETWEEN_NEGATORS or t in _CONTAINMENT_BLOCK_BEFORE
-                    for t in tokens
-                )
-                clause_confirmed = sent_confirmed and not clause_negated
-            # Even when `_states_containment` confirms the leading clause, check
-            # contrastive tails kept inside the same clause (e.g. "Basic includes
-            # SSO, but does not include SSO.").
-            for tail in re.split(r"\b(?:but|however|yet)\b", clause, flags=re.IGNORECASE)[1:]:
-                tail_tokens = _raw_token_seq(tail)
-                if (part_tokens <= _token_set_with_possessives(tail_tokens)
-                        and any(t in _COOCCUR_BETWEEN_NEGATORS for t in tail_tokens)):
+                if not clause_confirmed:
                     return True
-            if not clause_confirmed:
-                has_strong_cue = any(
+                c_at = _anchors_at(ctoks, container_tokens)
+                p_at = _anchors_at(ctoks, part_tokens)
+                hi = max(max(c_at, default=-1), max(p_at, default=-1))
+                for idx, tok in enumerate(ctoks):
+                    if tok not in _COOCCUR_CONTEST_WORDS:
+                        continue
+                    if (tok == "not" and idx + 1 < len(ctoks)
+                            and ctoks[idx + 1] in {"only", "just"}):
+                        continue
+                    if tok != "not" or idx != hi + 1:
+                        return True
+            if not sent_confirmed and (
+                any(
                     t in strong_cues
-                    and (t != "part" or (i + 1 < len(tokens) and tokens[i + 1] == "of"))
-                    for i, t in enumerate(tokens)
+                    and (t != "part" or (i + 1 < len(ctoks) and ctoks[i + 1] == "of"))
+                    for i, t in enumerate(ctoks)
                 )
-                if has_strong_cue:
-                    return True
-                part_at = _anchors_at(tokens, part_tokens)
-                container_at = (
-                    _anchors_at(tokens, container_tokens)
-                    if has_container
-                    else anaphor_positions
+                or (
+                    has_part and has_container
+                    and any(t in CONTAINMENT_POSSESSIVE_CUES for t in ctoks)
                 )
-                if part_at and container_at:
-                    lo = min(min(container_at), min(part_at))
-                    hi = max(max(container_at), max(part_at))
-                    if any(t in _COOCCUR_BETWEEN_NEGATORS for t in tokens[lo + 1:hi]):
-                        return True
-                    if any(t in _COOCCUR_LEADING_NEGATORS for t in tokens[max(0, lo - 2):lo]):
-                        return True
-                for i, tok in enumerate(tokens):
-                    if (tok in CONTAINMENT_POSSESSIVE_CUES
-                            and any(j < i for j in container_at)
-                            and any(p > i for p in part_at)):
-                        return True
-        prev_sent_had_container = sent_has_container
+            ):
+                return True
     return False
 
 
@@ -2731,14 +2666,19 @@ def _dispatch_part_of(
             if ent is None:
                 return False
             # Check ALL batch items mentioning either endpoint so an exclusion
-            # in a separate item (even without a reuse cue or co-tag) blocks
-            # deterministic binding (#14910).
-            to_check = _shared | set(ent.get("items") or ())
+            # or co-tagged retraction quote in a separate item blocks fast-path
+            # binding (#14910).
+            ent_items = set(ent.get("items") or ())
+            to_check = _shared | ent_items
+            both = _shared & ent_items
             return any(
                 _item_blocks_cooccurrence_containment(
-                    item_texts[idx].get("content"), _part_name, cand.get("name"))
+                    item_texts[idx].get(field), _part_name, cand.get("name"),
+                    co_tagged=(idx in both))
                 for idx in to_check
                 if idx in item_texts
+                for field in ("content", "quote")
+                if item_texts[idx].get(field)
             )
 
         fwd_cues: dict[str, str | None] = {}
@@ -2901,6 +2841,14 @@ def _dispatch_part_of(
                     )
                 ]
                 if not choice_candidates:
+                    stats["held"] += 1
+                    out.append(Connection(
+                        family=FAMILY_PART_OF, src=str(part["name"]), dst="",
+                        predicate="", band="held", rung="held",
+                        evidence=(
+                            "all same-kind candidates contradict stated "
+                            "containment direction — held"),
+                        candidates=candidates[:MAX_CHOICE_CANDIDATES]))
                     continue
                 offered = [str(c["name"])
                            for c in choice_candidates[:MAX_CHOICE_CANDIDATES]]
@@ -3484,6 +3432,17 @@ def _dispatch_declared(
             src, dst = dst, src
         offered = sorted({str(r["predicate"]) for r in rows})
         pair_key = (_fold(src), _fold(dst))
+        if any(_fold(name) == _fold(NONE) for name in offered):
+            stats["held"] += 1
+            if from_store:
+                stats["store_partners_held"] = (
+                    int(stats.get("store_partners_held") or 0) + 1)
+            out.append(Connection(
+                family=FAMILY_DECLARED, src=src, dst=dst, predicate="",
+                band="held", rung="held",
+                evidence="conflicting choice label: an offered predicate matches `none`",
+                extra={"declared": offered}))
+            continue
         if len(offered) == 1 and not from_store:
             predicate, band, rung, choice = offered[0], "band", "band", {}
         else:
@@ -3491,17 +3450,6 @@ def _dispatch_declared(
             # band arm exists for pairs the document stated TOGETHER (both endpoints
             # in this batch); it must not reach a pair whose other end is a graph
             # node the document merely mentioned.
-            if any(_fold(name) == _fold(NONE) for name in offered):
-                stats["held"] += 1
-                if from_store:
-                    stats["store_partners_held"] = (
-                        int(stats.get("store_partners_held") or 0) + 1)
-                out.append(Connection(
-                    family=FAMILY_DECLARED, src=src, dst=dst, predicate="",
-                    band="held", rung="held",
-                    evidence="conflicting choice label: an offered predicate matches `none`",
-                    extra={"declared": offered}))
-                continue
             focus_items = (
                 set(a.get("items") or ())
                 if from_store

@@ -2386,21 +2386,30 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
 
     def test_anti_cycle_holds_mutual_containment_and_skips_preexisting_inverse(self) -> None:
         declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
+        mutual_text = "Training includes the report. The report includes the training."
         mutual = {
             "entities": [
                 {"name": "training", "kind": "core:WorkItem"},
                 {"name": "report", "kind": "core:WorkItem"},
             ],
-            "points": [{
-                "content": "Training includes the report. The report includes the training.",
-                "about_entities": ["training", "report"],
-            }],
+            "points": [{"content": mutual_text, "about_entities": ["training", "report"]}],
             "events": [], "operators": [], "relations": [],
         }
-        out_mutual = dispatch_connections(mutual, declared=declared)
+
+        def choose_reciprocal(iid: str, _prompt: str, offered: Any) -> str | None:
+            if iid == "part_of:report" and "training" in offered:
+                return "training"
+            if iid == "part_of:training" and "report" in offered:
+                return "report"
+            return None
+
+        out_mutual = dispatch_connections(
+            mutual, declared=declared,
+            source_turns=[mutual_text], escalate=choose_reciprocal)
         assert _edges(out_mutual) == set(), out_mutual["relations"]
-        assert all(d["band"] == "held" for d in out_mutual["decisions"]
-                   if d["family"] == "part_of")
+        part_decs = [d for d in out_mutual["decisions"] if d["family"] == "part_of"]
+        assert len(part_decs) == 2 and all(d["band"] == "held" for d in part_decs), part_decs
+        assert all("anti-cycle guard" in d["evidence"] for d in part_decs), part_decs
 
         with_existing = {
             "entities": [
@@ -2906,19 +2915,30 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         out = dispatch_connections(batch)
         assert _edges(out) == set(), (text, out["decisions"])
 
-    def test_feature_only_non_denial_clause_preserves_binding(self) -> None:
+    def test_sibling_optionality_preserves_uncontested_binding(self) -> None:
         batch = {
             "entities": [
                 {"name": "Basic", "kind": "product-strategy:product"},
                 {"name": "SSO", "kind": "product-strategy:feature"},
             ],
             "points": [{
-                "content": "Basic includes SSO, and SSO never stores passwords.",
+                "content": "Basic includes SSO, but audit logs are optional.",
                 "about_entities": ["Basic", "SSO"],
             }],
             "events": [], "operators": [], "relations": [],
         }
-        out = dispatch_connections(batch)
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str:
+            calls.append(iid)
+            return NONE
+
+        out = dispatch_connections(
+            batch,
+            source_turns=["Basic includes SSO, but audit logs are optional."],
+            escalate=spy,
+        )
+        assert not calls, calls
         assert _edges(out) == {("Basic", "SSO")}, out["decisions"]
 
     @pytest.mark.parametrize("text,part,container", [
@@ -2941,12 +2961,20 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out) == set(), out["decisions"]
 
     @pytest.mark.parametrize("text", [
+        "Basic includes SSO. It runs locally. Correction: it ships without SSO.",
+        "Basic includes SSO. It runs locally. It ships without SSO.",
         "Basic includes SSO. Enterprise is a product. It ships without SSO.",
-        "Basic includes SSO. The mobile app is sold separately. It ships without SSO.",
+        "Basic includes SSO, and SSO is never available offline.",
+        "Basic includes SSO, and SSO never stores passwords.",
+        "Basic includes SSO, but does not include it.",
+        "Without Basic, SSO runs locally.",
+        "Basic includes SSO. Correction: that was withdrawn.",
     ])
-    def test_anaphoric_denial_does_not_attach_across_intervening_subject(
+    def test_contested_passages_hold_without_rung_and_route_verbatim_to_chooser(
         self, text: str,
     ) -> None:
+        import json as _json
+
         batch = {
             "entities": [
                 {"name": "Basic", "kind": "product-strategy:product"},
@@ -2955,8 +2983,85 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
             "events": [], "operators": [], "relations": [],
         }
-        out = dispatch_connections(batch)
-        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+        # No rung armed -> fail-closed hold.
+        out_held = dispatch_connections(batch)
+        assert _edges(out_held) == set(), (text, out_held["decisions"])
+
+        # Armed chooser receives the verbatim passage and controls the edge.
+        calls: list[str] = []
+
+        def choose_basic(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return "Basic"
+
+        out_bound = dispatch_connections(
+            batch, source_turns=[text], escalate=choose_basic,
+        )
+        assert len(calls) == 1, (text, calls)
+        assert _json.dumps(text, ensure_ascii=False) in calls[0], (text, calls[0])
+        assert _edges(out_bound) == {("Basic", "SSO")}, (text, out_bound["decisions"])
+
+        calls.clear()
+
+        def choose_none(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        out_none = dispatch_connections(
+            batch, source_turns=[text], escalate=choose_none,
+        )
+        assert len(calls) == 1, (text, calls)
+        assert _json.dumps(text, ensure_ascii=False) in calls[0], (text, calls[0])
+        assert _edges(out_none) == set(), (text, out_none["decisions"])
+
+    def test_cotagged_unanchored_retraction_quote_blocks_fast_path_and_requires_quote(
+        self,
+    ) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        correction = "Correction: that was withdrawn."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [{
+                "content": "Update",
+                "quote": correction,
+                "about_entities": ["Basic", "SSO"],
+            }],
+            "operators": [], "relations": [],
+        }
+        # Fail-closed without a rung.
+        assert _edges(dispatch_connections(batch)) == set()
+
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        # Missing quote turn -> holds with 0 chooser calls.
+        out_missing = dispatch_connections(
+            batch, source_turns=[intro], escalate=choose,
+        )
+        assert _edges(out_missing) == set() and not calls
+
+        # Both turns present -> both reach the chooser prompt verbatim.
+        out_present = dispatch_connections(
+            batch, source_turns=[intro, correction], escalate=choose,
+        )
+        assert _edges(out_present) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(correction, ensure_ascii=False) in calls[0]
 
     def test_band_reuse_blocked_by_ship_without_formulation(self) -> None:
         batch = {
@@ -2988,20 +3093,23 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         got_consec = _choice_passage({}, set(), consec, anchors=["AI"])
         assert got_consec == '"AI belongs to Basic."\n"AI belongs to Pro."', got_consec
 
-    def test_possessive_indirect_prep_guard_blocks_discussion_about(self) -> None:
+    def test_indirect_prep_guard_blocks_discussion_about(self) -> None:
         from tortoise.connection_dispatch import _states_containment
 
-        text = "Training has a discussion about the report."
-        assert _states_containment(
-            {"points": [{"content": text}]}, {"items": [0]}, "report", "training"
-        ) is None
         declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
-        out = dispatch_connections({
-            "entities": [
-                {"name": "training", "kind": "core:WorkItem"},
-                {"name": "report", "kind": "core:WorkItem"},
-            ],
-            "points": [{"content": text, "about_entities": ["training", "report"]}],
-            "events": [], "operators": [], "relations": [],
-        }, declared=declared)
-        assert _edges(out) == set(), out["decisions"]
+        for text in (
+            "Training includes a discussion about the report.",
+            "Training has a discussion about the report.",
+        ):
+            assert _states_containment(
+                {"points": [{"content": text}]}, {"items": [0]}, "report", "training"
+            ) is None, text
+            out = dispatch_connections({
+                "entities": [
+                    {"name": "training", "kind": "core:WorkItem"},
+                    {"name": "report", "kind": "core:WorkItem"},
+                ],
+                "points": [{"content": text, "about_entities": ["training", "report"]}],
+                "events": [], "operators": [], "relations": [],
+            }, declared=declared)
+            assert _edges(out) == set(), (text, out["decisions"])
