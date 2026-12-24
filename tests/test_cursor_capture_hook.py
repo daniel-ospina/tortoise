@@ -2070,6 +2070,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "<skill_information>expanded skill body</skill_information>"
         )}],
          "synthetic_reason": "agent_message"},
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>\n<fork-context>old</fork-context>From parent legacy\n</user_query>"
+        )}],
+         "synthetic_reason": "parent_human_message"},
         {"type": "assistant", "content": [{"type": "text", "text": "Done."}]},
     ]
     history.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
@@ -2092,6 +2096,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "assistant", "content": "Initial answer"},
         {"role": "user", "content": "Steer left"},
         {"role": "user", "content": "From parent"},
+        {"role": "user", "content": "From parent legacy"},
         {"role": "assistant", "content": "Done."},
     ]
 
@@ -2456,6 +2461,34 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     _wait_for_done(log_m)
     lines_m = log_m.read_text(encoding="utf-8").splitlines()
     assert str(updates_m) in lines_m, lines_m
+
+    # (n) Literal (non-glob) candidates work under a bracketed $GROK_HOME
+    home_n = tmp_path / "home_n"
+    grok_home_n = tmp_path / "grok_n[1]"
+    bin_n = tmp_path / "bin_n"
+    log_n = tmp_path / "log_n.txt"
+    home_n.mkdir()
+    bin_n.mkdir()
+    _fake_tortoise(bin_n, log_n)
+    cwd_n = "/Users/dev/literal"
+    sdir_n = grok_home_n / "sessions" / quote(cwd_n, safe="") / "gb-literal-1"
+    sdir_n.mkdir(parents=True)
+    updates_n = sdir_n / "updates.jsonl"
+    updates_n.write_text("{}\n", encoding="utf-8")
+    proc_n, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-literal-1",
+            "cwd": cwd_n,
+            "transcript_path": None,
+        }),
+        home=home_n, bindir=bin_n, extra_env={"GROK_HOME": str(grok_home_n)},
+    )
+    assert proc_n.returncode == 0
+    _wait_for_worker(bin_n / "nohup.log")
+    _wait_for_done(log_n)
+    lines_n = log_n.read_text(encoding="utf-8").splitlines()
+    assert str(updates_n) in lines_n, lines_n
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):

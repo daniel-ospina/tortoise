@@ -490,14 +490,12 @@ cands += [
     (os.path.join(base, "*", "agent-transcripts", cid + ".jsonl"), True),
 ]
 # Grok Build CLI fallback: $GROK_HOME/sessions/<encoded-cwd>/<sid>/{updates,chat_history}.jsonl
-# Guard `sid` as a single path segment (no separators, traversal, NUL, or glob chars).
+# Guard `sid` as a single path segment (no separators, traversal, or glob chars).
 safe_grok_sid = (
     bool(sid)
     and sid not in (".", "..")
     and "/" not in sid
     and "\\" not in sid
-    and ".." not in sid
-    and "\x00" not in sid
     and not any(ch in sid for ch in "*?[]")
 )
 if safe_grok_sid:
