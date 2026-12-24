@@ -2136,6 +2136,35 @@ def test_parse_cursor_grok_build_prompt_index_attribution(tmp_path):
     )
     assert parse_cursor(interj_path) == []
 
+    # A legacy whole-prompt skip flushes the open legacy user turn first.
+    legacy_path = tmp_path / "legacy.jsonl"
+    legacy_records = [
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "keep"},
+        }),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "image", "data": "..."},
+        }),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "after"},
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "A1"},
+        }),
+    ]
+    legacy_path.write_text(
+        "\n".join(json.dumps(r) for r in legacy_records) + "\n", encoding="utf-8"
+    )
+    assert parse_cursor(legacy_path) == [
+        {"role": "user", "content": "keep"},
+        {"role": "user", "content": "after"},
+        {"role": "assistant", "content": "A1"},
+    ]
+
 
 def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
@@ -2253,6 +2282,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
             "The user interrupted the previous turn:\n"
             "<user_query>\nresume please\n</user_query>"
         )}], "synthetic_reason": "human"},
+        # No trailing-block close: the outer (last) close is the envelope end.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "<user_query>a </user_query> b </user_query> trailing note"
+        )}], "synthetic_reason": "human"},
         # Each known trailing block bounds the <user_query> envelope even when
         # it contains a literal closing tag.
         {"type": "user", "content": [{"type": "text", "text": (
@@ -2324,6 +2357,7 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"role": "user", "content": "fix the parser"},
         {"role": "user", "content": "why does </user_query> break?"},
         {"role": "user", "content": "resume please"},
+        {"role": "user", "content": "a </user_query> b"},
         {"role": "user", "content": "t1"},
         {"role": "user", "content": "t2"},
         {"role": "user", "content": "t3"},
@@ -2813,6 +2847,43 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     assert proc_q.returncode == 0
     _wait_for_worker(bin_q / "nohup.log")
     assert not log_q.exists(), "bracket session_id must be rejected"
+
+    # (r) Cursor ~/.cursor candidate wins over a Grok store candidate
+    home_r = tmp_path / "home_r"
+    grok_home_r = tmp_path / "grok_r"
+    bin_r = tmp_path / "bin_r"
+    log_r = tmp_path / "log_r.txt"
+    home_r.mkdir()
+    bin_r.mkdir()
+    _fake_tortoise(bin_r, log_r)
+    cwd_r = "/repo/prec"
+    cursor_transcript = (
+        home_r / ".cursor" / "projects" / "-repo-prec" / "agent-transcripts"
+        / "gb-prec-1" / "gb-prec-1.jsonl"
+    )
+    cursor_transcript.parent.mkdir(parents=True)
+    cursor_transcript.write_text("{}\n", encoding="utf-8")
+    grok_prec = (
+        grok_home_r / "sessions" / quote(cwd_r, safe="") / "gb-prec-1"
+        / "updates.jsonl"
+    )
+    grok_prec.parent.mkdir(parents=True)
+    grok_prec.write_text("{}\n", encoding="utf-8")
+    proc_r, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-prec-1",
+            "cwd": cwd_r,
+            "transcript_path": None,
+        }),
+        home=home_r, bindir=bin_r, extra_env={"GROK_HOME": str(grok_home_r)},
+    )
+    assert proc_r.returncode == 0
+    _wait_for_worker(bin_r / "nohup.log")
+    _wait_for_done(log_r)
+    lines_r = log_r.read_text(encoding="utf-8").splitlines()
+    assert str(cursor_transcript) in lines_r, lines_r
+    assert str(grok_prec) not in lines_r, lines_r
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
