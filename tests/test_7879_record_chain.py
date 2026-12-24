@@ -1137,6 +1137,14 @@ def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, om
         {"type": "OperatorAdded", "id": "nested", "point": {
             "id": "nested", "content": "Nested operator", "pointKind": "statement",
             "operator": {"op_type": "IMPL", "inputs": []}}},
+        {"type": "PointAdded", "id": "plain", "point": {
+            "id": "plain", "content": "Earlier", "pointKind": "statement",
+            "operator": {"op_type": "IMPL", "inputs": []}}},
+        {"type": "PointAdded", "id": "plain", "point": {
+            "id": "plain", "content": "Ordinary claim", "pointKind": "statement"}},
+        {"type": "PointAdded", "id": "mitigation", "point": {
+            "id": "mitigation", "content": "Earlier", "pointKind": "statement",
+            "operator": {"op_type": "IMPL", "inputs": []}}},
         {"type": "PointAdded", "id": "mitigation", "point": {
             "id": "mitigation", "content": "Mitigation", "pointKind": "statement",
             "is_operator": False, "operator": {"op_type": "IMPL", "inputs": []}}},
@@ -1146,8 +1154,9 @@ def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, om
     ]
     labels = {"work": "Object", "old": "Object", "run": "Event",
               "claim": "Point", "other": "Point", "op": "Point", "legacy": "Point"}
-    labels.update(nested="Point", mitigation="Point")
-    expected = {("work", "claim"), ("run", "claim"), ("old", "claim"), ("work", "mitigation")}
+    labels.update(nested="Point", mitigation="Point", plain="Point")
+    expected = {("work", "claim"), ("run", "claim"), ("old", "claim"),
+                ("work", "mitigation"), ("work", "plain")}
     malformed = [("work", "op"), ("work", "legacy"), ("work", "nested"),
                  ("other", "claim"), ("work", "old")] if invalid else []
     if invalid:
@@ -1185,7 +1194,7 @@ def test_17200_experiment_targets_record_round_trip(tenant, unarmed, invalid, om
                 "MATCH (n:Point {id:'op'}) RETURN n.is_operator, n.pointKind"
             ).result_set == [[True, "statement"]]
             assert proj.g.ro_query(
-                "MATCH (p:Point) WHERE p.id IN ['nested','mitigation'] "
+                "MATCH (p:Point) WHERE p.id IN ['nested','mitigation','plain'] "
                 "RETURN p.id, p.is_operator, p.op_type ORDER BY p.id"
-            ).result_set == [["mitigation", False, None], ["nested", True, "IMPL"]]
+            ).result_set == [["mitigation", False, None], ["nested", True, "IMPL"], ["plain", False, None]]
             assert (stored, [tuple(row) for row in restored]) == (sorted(expected), sorted(expected))

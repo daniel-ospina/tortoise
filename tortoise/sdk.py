@@ -20718,7 +20718,7 @@ class TortoiseSDK:
                         _key = ("Point", pid)
                         _props = {k: v for k, v in pt.items()
                                   if k != "operator" and v is not None}
-                        _project_operator_identity(pt, _props)
+                        _project_operator_identity(etype, pt, _props)
                         # #16297 review 7: a creation re-emit MERGEs non-null
                         # props onto the prior entry (matching `MERGE` /
                         # `_apply_one`), never overwriting unconditionally.
