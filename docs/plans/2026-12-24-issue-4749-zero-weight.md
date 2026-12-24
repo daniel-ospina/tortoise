@@ -19,7 +19,7 @@ created: 2026-12-24
 
 **Alternatives** · Skipping a disabled factor preserves its old messages. Clearing during the update still lets another factor use stale inputs. Reinitializing every message discards unrelated state. Clear only disabled slots up front, keep affected claims in the posterior pass and reuse the two existing message writers. Standard complexity, backend only. No schema, SDK, deployment or ontology change.
 
-### Integration Surface Map
+## Integration Surface Map
 
 One shared preparation step in the resident and scenario solvers. Verify stored messages and unrounded posteriors on temporary graphs. The scenario must still respect clamped boundaries and cannot persist changes.
 
@@ -43,6 +43,7 @@ One shared preparation step in the resident and scenario solvers. Verify stored 
 3. Run `uv run python tools/test_lane.py run -- tests/test_ep_zero_weight_cleanup.py tests/test_15147_ep_scenario.py tests/test_16461_batched_scenario_overlay.py -q` in the worktree. Require green tests and retain the regression that fails without clearing.
 
 ### Review Scope Contract
+
 **Class:** code
 
 - R1 · Old influence survives → baseline and zero-slot assertions across binary, direct, n-ary, mutual, directed, coherence and both warm settings.
