@@ -1295,3 +1295,106 @@ def test_reverse_order_overlapping_challenges_preserve_outgoing_metadata_on_reje
         ]]
     finally:
         orig_close()
+
+
+def test_post_restore_refuses_stale_transition_and_enforces_current_successor_visibility(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Restore and reject routes must admit the actual current canonical successor
+    and preserve supplied transition identity so stale requests cannot bypass
+    visibility checks or unlock a hidden successor."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "stale_vis.db"), namespace="stale_vis")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        old_id = sdk.create_entity("object", "Stale Old", objectKind="core:goal", status="live")["node"]["id"]
+        new_id = sdk.create_entity("object", "Stale New", objectKind="core:goal", status="live")["node"]["id"]
+        stale_id = sdk.create_entity("object", "Stale Alt", objectKind="core:goal", status="live")["node"]["id"]
+        approve_and_lock_in_supersession(sdk, old_id, new_id=new_id, actor_id="user-1")
+
+        vis_holder = {"ids": frozenset({old_id, stale_id})}
+
+        async def _vis_auth(org, _mode, _op, graph_id=None):
+            scoped = dict(org)
+            scoped.setdefault("namespace", "stale_vis")
+            return (
+                scoped,
+                {"can_write": True, "can_promote": True, "can_writeback": True},
+                _StaticVisibility(vis_holder["ids"]),
+            )
+
+        monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="stale_vis")
+
+        # Hidden actual successor: both /old/restore and /sup__old__stale/restore return 404.
+        for path in (
+            f"/v1/sense-making/supersessions/{old_id}/restore",
+            f"/v1/sense-making/supersessions/{make_transition_id(old_id, stale_id)}/restore",
+        ):
+            resp = client.post(path, json={"reason": "try"})
+            assert resp.status_code == 404, resp.text
+            assert new_id not in resp.text
+            assert graph.ro_query(
+                "MATCH (o:Object {id:$oid}) RETURN o.status", params={"oid": old_id}
+            ).result_set == [["superseded"]]
+            assert graph.ro_query(
+                "MATCH (n:Object {id:$nid}) RETURN n.supersessionLockedIn, n.supersessionTargetId",
+                params={"nid": new_id},
+            ).result_set == [[True, old_id]]
+
+        # Visible actual successor: stale transition ID returns 409 without mutating or leaking.
+        vis_holder["ids"] = frozenset({old_id, new_id, stale_id})
+        r_stale = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(old_id, stale_id)}/restore",
+            json={"reason": "stale"},
+        )
+        assert r_stale.status_code == 409, r_stale.text
+        assert new_id not in r_stale.text
+        assert graph.ro_query(
+            "MATCH (o:Object {id:$oid}) RETURN o.status", params={"oid": old_id}
+        ).result_set == [["superseded"]]
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) RETURN n.supersessionLockedIn, n.supersessionTargetId",
+            params={"nid": new_id},
+        ).result_set == [[True, old_id]]
+
+        # Matching transition ID restores cleanly.
+        r_ok = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(old_id, new_id)}/restore",
+            json={"reason": "undo"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+        assert graph.ro_query(
+            "MATCH (o:Object {id:$oid}) RETURN o.status", params={"oid": old_id}
+        ).result_set == [["live"]]
+        assert graph.ro_query(
+            "MATCH (n:Object {id:$nid}) RETURN n.supersessionLockedIn, n.supersessionTargetId",
+            params={"nid": new_id},
+        ).result_set == [[False, None]]
+
+        # Reject parity: stale transition ID with hidden active successor returns 404.
+        graph.query(
+            "MATCH (o:Object {id:$oid}) SET o.supersessionLockedIn = true",
+            params={"oid": old_id},
+        )
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk,
+            old_id,
+            new_id,
+            label="Object",
+            extra_sources=[{"id": "sr-chal", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        vis_holder["ids"] = frozenset({old_id, stale_id})
+        r_rej = client.post(
+            f"/v1/sense-making/supersessions/{make_transition_id(old_id, stale_id)}/reject",
+            json={"reason": "stale"},
+        )
+        assert r_rej.status_code == 404, r_rej.text
+        assert new_id not in r_rej.text
+        assert graph.ro_query(
+            "MATCH (o:Object {id:$oid}) RETURN o.supersessionChallengeId, o.supersessionCandidateId",
+            params={"oid": old_id},
+        ).result_set == [[chal["transition_id"], new_id]]
+    finally:
+        orig_close()
