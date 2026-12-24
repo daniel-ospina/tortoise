@@ -4,6 +4,8 @@ import './index.css'
 import { parseMapHash, buildMapHash, savePendingMapHash, resolveInitialMapRoute } from './workspaceRoute.js'
 import { MapView } from './MapView.jsx'
 import { PermissionsPanel, withIssuedKey } from './PermissionsPanel.jsx'
+import { HostedConnectorsPanel } from './HostedConnectorsPanel.jsx'
+import { parseHostedConnectorReturn, stripHostedConnectorHash, stripHostedConnectorParams } from './hostedConnectors.js'
 // #1623: plan display data (build-time import of product/pricing.json).
 // #4336: TIER_LABELS is the display-name map; its parity against
 // product.html's `labels` map is pinned by tests/test_website_static.py.
@@ -672,7 +674,7 @@ function SettingsTab(props) {
     // had (every per-graph affordance lived on the Graphs tab); the home needs
     // it for the graph selector. `packs` bundles the summary read + handlers so
     // the home renders ONE state and the App stays the single owner of it.
-    graphs, packs, permissions,
+    graphs, packs, permissions, hostedConnectors,
   } = props
   const settingsReposCount = displayedReposCount({
     reposLoaded: reposCount != null,
@@ -847,6 +849,7 @@ function SettingsTab(props) {
         <h3 id="settings-memory-heading" tabIndex={-1}>Data sources</h3>
         <p className="dim small">Choose what Tortoise should remember for this Organization. Session recording is allowed by default unless you switch it off here, and machines still opt in separately before sending sessions (<code>{CAPTURE_OPT_IN_LINE}</code>; on Pi, installing the extension is the opt-in).</p>
         <MemorySources {...memorySourcesProps} />
+        {hostedConnectors && <HostedConnectorsPanel key={hostedConnectors.orgId || 'org'} graphs={graphs} {...hostedConnectors} />}
       </section>
 
       {/* ── Home 4: Captured sessions (DE2E-11 home). W6 consumer seam:
@@ -3077,7 +3080,22 @@ function claimIntentInFlight() {
   }
 
   const [initialMapRoute] = React.useState(() => resolveInitialMapRoute(initialHash))
+  const [hostedConnectorReturn, setHostedConnectorReturn] = React.useState(() => {
+    if (typeof window === 'undefined') return null
+    return parseHostedConnectorReturn(window.location.search, window.location.hash)
+  })
+  const clearHostedConnectorReturn = React.useCallback(() => {
+    setHostedConnectorReturn(null)
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const cleaned = stripHostedConnectorParams(window.location.search)
+      const cleanedHash = stripHostedConnectorHash(window.location.hash)
+      window.history.replaceState({}, '', `${window.location.pathname}${cleaned}${cleanedHash}`)
+    }
+  }, [])
   const initialTab = (() => {
+    if (typeof window !== 'undefined' && parseHostedConnectorReturn(window.location.search, window.location.hash)) {
+      return 'settings'
+    }
     const h = initialHash
     if (h.startsWith('#/')) {
       const candidate = h.slice(2)
@@ -12081,6 +12099,19 @@ function claimIntentInFlight() {
                         surface={DEMAND_SURFACE_WIZARD}
                         wizardHarness={harnessPickEstablished ? wizardHarness : null}
                       />
+                      {isOwnerAdmin && (
+                        <HostedConnectorsPanel
+                          key={`wiz-${currentOrgId || team?.org_id || team?.id || 'org'}`}
+                          api={api}
+                          orgId={currentOrgId || team?.org_id || team?.id}
+                          graphs={graphs}
+                          initialOpenSource={hostedConnectorReturn?.sourceType || null}
+                          initialReturnStatus={hostedConnectorReturn?.status || null}
+                          initialReturnReason={hostedConnectorReturn?.reason || null}
+                          initialOAuthPayload={hostedConnectorReturn?.status === 'oauth_callback' ? { code: hostedConnectorReturn.code, state: hostedConnectorReturn.state } : null}
+                          onClearReturn={clearHostedConnectorReturn}
+                        />
+                      )}
                       <div className="wizard-nav">
                         <button type="button" className="ghost" onClick={() => setWizardStep(2)}>← Back</button>
                         <div className="wizard-nav-actions">
@@ -13411,6 +13442,15 @@ function claimIntentInFlight() {
               onRetryGraphs: () => loadGraphs(currentOrgId),
               issued: permissionsOrgId ? publicApiKeysByOrg[permissionsOrgId] ?? null : null,
               setIssued: next => setPublicApiKeysByOrg(prev => withIssuedKey(prev, permissionsOrgId, next)),
+            } : null}
+            hostedConnectors={isOwnerAdmin ? {
+              api,
+              orgId: permissionsOrgId,
+              initialOpenSource: hostedConnectorReturn?.sourceType || null,
+              initialReturnStatus: hostedConnectorReturn?.status || null,
+              initialReturnReason: hostedConnectorReturn?.reason || null,
+              initialOAuthPayload: hostedConnectorReturn?.status === 'oauth_callback' ? { code: hostedConnectorReturn.code, state: hostedConnectorReturn.state } : null,
+              onClearReturn: clearHostedConnectorReturn,
             } : null}
             packs={{
               graphId: packsHomeGraphId,
