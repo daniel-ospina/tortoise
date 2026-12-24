@@ -3482,6 +3482,55 @@ def test_r4_declined_scratch_overwrite_preserves_committed_scope_and_batch_count
     assert _reports(events)[0] == (pid, "Friday", "point")
 
 
+def test_r5_m2_declined_scratch_overwrite_preserves_node_receipt_and_scope(hook_store, monkeypatch):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.api import provenance
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            pid = api.add_point("Friday", provenance(source_id, [0, 6], "Friday"))
+            with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+                api.add_point("Monday", provenance(source_id, [0, 6], "Monday"), id=pid)
+
+    sdk, events = hook_store
+    extracted, meta = _run_m2(sdk, monkeypatch, Extractor())
+    assert meta["errors"] == []
+    graph_rows = dict(sdk._get_proj().g.query("MATCH (p:Point) RETURN p.content, p.id").result_set)
+    assert set(graph_rows) == {"Monday", "Friday"}
+    assert [(r["id"], r["text"], r["dedup"]) for r in extracted] == [
+        (graph_rows["Monday"], "Monday", "new"),
+        (graph_rows["Friday"], "Friday", "new"),
+    ]
+    assert _reports(events) == [
+        (graph_rows["Monday"], "Monday", "other"),
+        (graph_rows["Friday"], "Friday", "point"),
+    ]
+
+
+def test_r5_m2_declined_first_then_retried_same_id_reports_accepted_content(hook_store, monkeypatch):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.api import provenance
+
+    class Extractor:
+        version = "sample"
+
+        def run(self, transcript, source_id, api):
+            with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+                pid = api.add_point("Monday", provenance(source_id, [0, 6], "Monday"))
+            api.add_point("Friday", provenance(source_id, [0, 6], "Friday"), id=pid)
+
+    sdk, events = hook_store
+    extracted, meta = _run_m2(sdk, monkeypatch, Extractor())
+    assert meta["errors"] == []
+    [[pid, content]] = sdk._get_proj().g.query("MATCH (p:Point) RETURN p.id, p.content").result_set
+    assert content == "Friday"
+    assert [(r["id"], r["text"], r["dedup"]) for r in extracted] == [(pid, "Friday", "new")]
+    assert _reports(events) == [(pid, "Friday", "point")]
+
+
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):
     from tortoise.api import EventAPI, provenance
     from tortoise.mining import ConversationMiner

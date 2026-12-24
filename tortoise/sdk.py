@@ -29022,7 +29022,13 @@ class TortoiseSDK:
         proj = self._get_proj()
         warnings: list[str] = []
         try:
-            statements, _operators = split(fold(log.read_all()))
+            raw_events = log.read_all()
+            if guarded is not None:
+                raw_events = [
+                    ev for idx, ev in enumerate(raw_events)
+                    if not (isinstance(ev, dict) and ev.get("type") == "PointAdded" and guarded.declined_point(idx))
+                ]
+            statements, _operators = split(fold(raw_events))
             # W5 Phase D (#2104, indicator 4): in-capture dedup — a claim
             # the extractor minted MORE THAN ONCE in this capture (the M2
             # mock echo repeats a sentence verbatim; a real M2 extractor can
