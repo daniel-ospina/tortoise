@@ -945,6 +945,7 @@ def _declared_orientation(predicate: str, src_kind: str | None,
     """
     try:
         from .relation_guards import (
+            ORIENTATION_AS_ASKED,
             ORIENTATION_REVERSED,
             declared_relation_pairs_by_meaning,
             orient_declared_pair,
@@ -954,17 +955,14 @@ def _declared_orientation(predicate: str, src_kind: str | None,
             predicate, src_kind, dst_kind, declared=declared)
         if verdict.outcome == ORIENTATION_REVERSED:
             return verdict.payload
-        # #15674 — the MEANING's declared pairs (mirroring `ownedBy`). A
-        # predicate with no direct pack rows (`produces`, whose pack row is
-        # spelled `producedBy` with `semantics: produces`) still has a declared
-        # endpoint orientation through its meaning; an undeclared meaning has
-        # no pairs and this falls through to the caller's own order.
-        direct_pairs = ()
-        if isinstance(declared, dict):
-            for _k, _v in declared.items():
-                if str(_k).strip().casefold() == str(predicate or "").strip().casefold():
-                    direct_pairs = _v or ()
-                    break
+        # #15674 — the MEANING's declared pairs (mirroring `ownedBy`). The
+        # fallback is keyed on the direct verdict ABSTAINING, not on whether
+        # the predicate has any direct rows at all: packs declare `produces`
+        # directly for other kind pairs (dev:issue -> dev:code), so an
+        # unrelated pair would otherwise skip the meaning leg and store an
+        # active `produces` in the stated order (and let the hierarchy arm
+        # re-predicate it `hasPart`). An undeclared meaning has no pairs and
+        # this falls through to the caller's own order.
         gloss = (semantics.strip()
                  if isinstance(semantics, str) and semantics.strip()
                  else "")
@@ -976,7 +974,8 @@ def _declared_orientation(predicate: str, src_kind: str | None,
             canonical_meaning = next(
                 (known for known in ("realises", "produces")
                  if pred.casefold() == known), None)
-        if canonical_meaning is not None and not direct_pairs:
+        if (canonical_meaning is not None
+                and verdict.outcome != ORIENTATION_AS_ASKED):
             # The MEANING's verdict is computed from the STATED order — the
             # extractor already emits the ORIENTED order plus
             # `stated_src`/`stated_dst`, so re-applying a voice rule to the
