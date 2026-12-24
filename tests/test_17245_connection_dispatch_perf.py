@@ -349,7 +349,7 @@ def test_budget_early_exit_parity():
     part_entities = [{"name": "FeatureX", "kind": "product-strategy:feature", "type": "object", "items": [0]}]
     store_entities = [{"name": "ProductZ", "kind": "product-strategy:product", "type": "object", "id": "p1"}]
 
-    prefix = "  FeatureX is maybe not included. "
+    prefix = "  FeatureX is maybe not included "
     pad_exact = _MAX_CHOICE_PASSAGE_CHARS - len(json.dumps(prefix, ensure_ascii=False))
     exact_turn = prefix + ("a" * pad_exact)
     assert len(json.dumps(exact_turn, ensure_ascii=False)) == _MAX_CHOICE_PASSAGE_CHARS
@@ -399,7 +399,7 @@ def test_budget_early_exit_parity():
         assert multi_conns[0].band == "held"
 
     # Combining-mark / whitespace turn that matches after NFC fold
-    comb_turn = "  Cafe\u0301 FeatureX is not included.  "
+    comb_turn = "  cafe\u0301 FeatureX is not included.  "
     comb_conns, comb_prompts = _run_part([comb_turn])
     assert len(comb_prompts) == 3
     assert comb_conns[0].band == "choice"

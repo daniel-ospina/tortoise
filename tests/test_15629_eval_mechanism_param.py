@@ -848,7 +848,7 @@ class TestGroundedChoiceStage2Confirm14910:
 
     @pytest.mark.parametrize(
         "sep",
-        ["\x1c", "\x1d", "\x1e", "\x1f", "\r", "\x00", "\x01", "\x08", "\u200b", "\ufeff", "\u2066", "\x7f"],
+        ["\x1c", "\x1d", "\x1e", "\x1f", "\r", "\x00", "\x01", "\x08", "\u200b", "\ufeff", "\u2066", "\u2028", "\u2029", "\x7f"],
     )
     def test_parse_choice_confirm_rejects_control_separators(self, sep):
         from tortoise import llm_choice
@@ -857,7 +857,7 @@ class TestGroundedChoiceStage2Confirm14910:
             f"REASON: yes.{sep}LABEL: Basic", ["Basic", "none"]
         ) is None
         assert llm_choice._parse_choice_confirm(
-            "REASON: a\x00b\nLABEL: Basic", ["Basic", "none"]
+            f"REASON: a{sep}b\nLABEL: Basic", ["Basic", "none"]
         ) is None
 
     def test_round5_budget_copy_stale_context_timeout_and_isolation(self):
@@ -1240,3 +1240,202 @@ class TestGroundedChoiceStage2Confirm14910:
         assert out_nest["stats"]["escalate"]["ceiling"]["attempts"] == 1
         assert len(m_nest_outer.calls) == 0
         assert len(m_nest_inner.calls) == 4
+
+    def test_round8_budget_conversions_ambient_override_copy_and_atomicity(self):
+        import contextvars
+        import copy
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from tortoise import llm_choice
+        from tortoise.connection_dispatch import (
+            MAX_ESCALATE_CALLS_PER_CAPTURE,
+            _bounded_confirm,
+            dispatch_connections,
+        )
+
+        feats = [f"Feat{i}" for i in range(16)]
+        outer_text = "Basic mentions " + ", ".join(feats) + "."
+        outer_batch = {
+            "entities": [{"name": "Basic", "kind": "product-strategy:product"}]
+            + [{"name": f, "kind": "product-strategy:feature"} for f in feats],
+            "points": [{"content": outer_text, "quote": outer_text,
+                        "about_entities": ["Basic", *feats]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        inner_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "Basic mentions SSO.", "quote": "Basic mentions SSO.",
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+
+        # P1 #6: ordinary string/sequence conversions retain ownership and enforce 16/8 cap.
+        for mode in ("str_strip_tuple", "fstr_list", "bound_list_only", "tuple_only", "list_only"):
+            m_cv = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 24)
+            raw_cv = llm_choice.as_escalate(model=m_cv)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                def _esc_cv(i, t, o, _m=mode, _raw=raw_cv, _p=pool):
+                    if _m == "str_strip_tuple":
+                        args = (str(i), t.strip(), tuple(o))
+                    elif _m == "fstr_list":
+                        args = (f"{i}", f"{t}", list(o))
+                    elif _m == "bound_list_only":
+                        args = (i.encode().decode(), t.encode().decode(), o)
+                    elif _m == "tuple_only":
+                        args = (i.encode().decode(), t.encode().decode(), tuple(o))
+                    else:
+                        args = (i.encode().decode(), t.encode().decode(), list(o))
+                    return _p.submit(_raw, *args).result()
+
+                out_cv = dispatch_connections(
+                    outer_batch, source_turns=[outer_text], escalate=_esc_cv,
+                )
+            assert len(m_cv.calls) == MAX_ESCALATE_CALLS_PER_CAPTURE, (mode, len(m_cv.calls))
+            assert len(out_cv["relations"]) == MAX_ESCALATE_CALLS_PER_CAPTURE // 2, mode
+            assert out_cv["stats"]["escalate"]["ceiling"]["exhausted"] is True, mode
+
+        # Queued timed-out worker with converted args executes 0 model calls after release.
+        m_qt = self._model(["Basic", "REASON: ok.\nLABEL: Basic"] * 40)
+        raw_qt = llm_choice.as_escalate(model=m_qt)
+        rel_qt = threading.Event()
+        qt_futs = []
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pool.submit(rel_qt.wait, 5.0)
+
+            def _qt_esc(i, t, o, _raw=raw_qt, _p=pool):
+                fut = _p.submit(_raw, str(i), t.strip(), tuple(o))
+                qt_futs.append(fut)
+                try:
+                    return fut.result(timeout=0.01)
+                except TimeoutError:
+                    return None
+
+            out_qt = dispatch_connections(
+                outer_batch, source_turns=[outer_text], escalate=_qt_esc,
+            )
+            rel_qt.set()
+            assert [f.result(timeout=5.0) for f in qt_futs] == [None] * len(qt_futs)
+        assert len(m_qt.calls) == 0, len(m_qt.calls)
+        assert out_qt["relations"] == []
+
+        # copy.copy and copy.deepcopy preserve reservation on _BoundStr and _BoundList.
+        res_cp = llm_choice._InvocationReservation(lambda: True)
+        b_id, b_txt, b_off = llm_choice.bind_confirm_reservation(
+            "part_of:SSO", "Basic mentions SSO.", ["Basic", "none"], res_cp,
+        )
+        assert getattr(copy.copy(b_id), "_confirm_reservation", None) is res_cp
+        assert getattr(copy.deepcopy(b_txt), "_confirm_reservation", None) is res_cp
+        assert getattr(copy.copy(b_off), "_confirm_reservation", None) is res_cp
+        assert getattr(copy.deepcopy(b_off), "_confirm_reservation", None) is res_cp
+        assert getattr(copy.deepcopy(b_off)[0], "_confirm_reservation", None) is res_cp
+
+        # isolate=True killer: active carrier inside ambient reservation is isolated by _bounded_confirm.
+        iso_outer_calls = 0
+
+        def _iso_outer() -> bool:
+            nonlocal iso_outer_calls
+            iso_outer_calls += 1
+            return False
+
+        iso_res = llm_choice._InvocationReservation(_iso_outer)
+        bi_id, bi_txt, bi_off = llm_choice.bind_confirm_reservation(
+            "part_of:SSO", "Basic mentions SSO.", ["Basic", "none"], iso_res,
+        )
+        with llm_choice.confirm_budget_gate(iso_res):
+            wrapped_iso = _bounded_confirm(
+                lambda ii, tt, oo, pp: llm_choice.confirm(
+                    tt, oo, pp, model=self._model(["REASON: ok.\nLABEL: Basic"]), item_id=ii,
+                ),
+                {"calls": 0},
+            )
+            assert wrapped_iso is not None
+            assert wrapped_iso(bi_id, bi_txt, bi_off, "Basic") == "Basic"
+        assert iso_outer_calls == 0
+
+        # P1 #7: cancelled Capture A args run inside Capture B's copied context execute 0 calls on A and 0 charges on B.
+        saved_a: list = []
+        m_ca = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+        m_cb = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+        raw_ca = llm_choice.as_escalate(model=m_ca)
+        raw_cb = llm_choice.as_escalate(model=m_cb)
+
+        def _save_and_cancel(i, t, o):
+            saved_a.append((i, t, o))
+            return None
+
+        dispatch_connections(inner_batch, source_turns=["Basic mentions SSO."], escalate=_save_and_cancel)
+        assert len(saved_a) == 1
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            def _esc_b_with_stale_a(i, t, o):
+                stale_ans = pool.submit(
+                    contextvars.copy_context().run, raw_ca, *saved_a[0],
+                ).result(timeout=5.0)
+                assert stale_ans is None
+                return raw_cb(i, t, o)
+
+            res_cb = dispatch_connections(
+                inner_batch, source_turns=["Basic mentions SSO."], escalate=_esc_b_with_stale_a,
+            )
+        assert len(m_ca.calls) == 0, m_ca.calls
+        assert len(m_cb.calls) == 2, m_cb.calls
+        assert res_cb["stats"]["escalate"]["ceiling"]["attempts"] == 2
+        assert len(res_cb["relations"]) == 1
+
+        # Active Capture A carrier executed inside active Capture B context is rejected (no cross-charge).
+        m_aa = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+        m_ab = self._model(["Basic", "REASON: ok.\nLABEL: Basic"])
+        raw_aa = llm_choice.as_escalate(model=m_aa)
+        raw_ab = llm_choice.as_escalate(model=m_ab)
+
+        def _active_cross(ia, ta, oa):
+            def _inner_b(ib, tb, ob):
+                cross_ans = raw_aa(ia, ta, oa)
+                assert cross_ans is None
+                return raw_ab(ib, tb, ob)
+
+            res_ab = dispatch_connections(
+                inner_batch, source_turns=["Basic mentions SSO."], escalate=_inner_b,
+            )
+            assert res_ab["stats"]["escalate"]["ceiling"]["attempts"] == 2
+            assert len(res_ab["relations"]) == 1
+            return None
+
+        dispatch_connections(inner_batch, source_turns=["Basic mentions SSO."], escalate=_active_cross)
+        assert len(m_aa.calls) == 0, m_aa.calls
+        assert len(m_ab.calls) == 2, m_ab.calls
+
+        # Deterministic lock-contention check: cancel waits for in-flight _reserve and blocks subsequent calls.
+        entered_res = threading.Event()
+        release_res = threading.Event()
+        cancel_done = threading.Event()
+        res_calls = 0
+
+        def _blocking_reserve() -> bool:
+            nonlocal res_calls
+            res_calls += 1
+            entered_res.set()
+            release_res.wait(timeout=5.0)
+            return True
+
+        r_atom = llm_choice._InvocationReservation(_blocking_reserve)
+        t_call = threading.Thread(target=r_atom, daemon=True)
+        t_call.start()
+        assert entered_res.wait(timeout=5.0)
+
+        def _do_cancel() -> None:
+            r_atom.cancel()
+            cancel_done.set()
+
+        t_cancel = threading.Thread(target=_do_cancel, daemon=True)
+        t_cancel.start()
+        assert not cancel_done.wait(timeout=0.05)
+        release_res.set()
+        assert cancel_done.wait(timeout=5.0)
+        t_call.join(timeout=5.0)
+        t_cancel.join(timeout=5.0)
+        assert r_atom() is False
+        assert res_calls == 1

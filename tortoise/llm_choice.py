@@ -535,7 +535,15 @@ class _InvocationReservation:
         with self._lock:
             if self._cancelled:
                 return False
-        return self._reserve()
+            return self._reserve()
+
+
+_DENIED_RESERVATION = _InvocationReservation(lambda: False)
+_DENIED_RESERVATION.cancel()
+
+
+def _unwrap_bound_str(value: object) -> str:
+    return str.__str__(value) if isinstance(value, _BoundStr) else str(value)
 
 
 class _BoundStr(str):
@@ -547,15 +555,67 @@ class _BoundStr(str):
         return obj
 
     def __str__(self) -> str:
-        return str.__str__(self)
+        return self
+
+    def __format__(self, format_spec: str) -> str:
+        if not format_spec:
+            return self
+        return _BoundStr(super().__format__(format_spec), self._confirm_reservation)
+
+    def __getitem__(self, key: Any) -> str:
+        return _BoundStr(super().__getitem__(key), self._confirm_reservation)
+
+    def __add__(self, other: object) -> str:
+        if not isinstance(other, str):
+            return NotImplemented
+        res = (
+            _DENIED_RESERVATION
+            if isinstance(other, _BoundStr) and other._confirm_reservation is not self._confirm_reservation
+            else self._confirm_reservation
+        )
+        return _BoundStr(str.__add__(self, other), res)
+
+    def __radd__(self, other: object) -> str:
+        if not isinstance(other, str):
+            return NotImplemented
+        res = (
+            _DENIED_RESERVATION
+            if isinstance(other, _BoundStr) and other._confirm_reservation is not self._confirm_reservation
+            else self._confirm_reservation
+        )
+        return _BoundStr(str.__add__(other, self), res)
+
+    def strip(self, chars: str | None = None) -> str:
+        return _BoundStr(super().strip(chars), self._confirm_reservation)
+
+    def lstrip(self, chars: str | None = None) -> str:
+        return _BoundStr(super().lstrip(chars), self._confirm_reservation)
+
+    def rstrip(self, chars: str | None = None) -> str:
+        return _BoundStr(super().rstrip(chars), self._confirm_reservation)
+
+    def replace(self, old: str, new: str, count: int = -1) -> str:
+        return _BoundStr(super().replace(old, new, count), self._confirm_reservation)
+
+    def __copy__(self) -> _BoundStr:
+        return self
+
+    def __deepcopy__(self, _memo: Any) -> _BoundStr:
+        return self
 
 
 class _BoundList(list):
     __slots__ = ("_confirm_reservation",)
 
     def __init__(self, items: Iterable[str], reservation: _InvocationReservation) -> None:
-        super().__init__(items)
+        super().__init__(_BoundStr(_unwrap_bound_str(x), reservation) for x in items)
         self._confirm_reservation = reservation
+
+    def __copy__(self) -> _BoundList:
+        return _BoundList(self, self._confirm_reservation)
+
+    def __deepcopy__(self, _memo: Any) -> _BoundList:
+        return _BoundList(self, self._confirm_reservation)
 
 
 def bind_confirm_reservation(
@@ -565,8 +625,8 @@ def bind_confirm_reservation(
     reservation: _InvocationReservation,
 ) -> tuple[str, str, list[str]]:
     return (
-        _BoundStr(str(item_id), reservation),
-        _BoundStr(str(text), reservation),
+        _BoundStr(_unwrap_bound_str(item_id), reservation),
+        _BoundStr(_unwrap_bound_str(text), reservation),
         _BoundList(offered, reservation),
     )
 
@@ -606,16 +666,34 @@ def _resolve_confirm_budget_gate(
     text: object,
     labels: Sequence[str],
 ) -> Callable[[], bool] | None:
+    carriers: list[_InvocationReservation] = []
+
+    def _add(obj: object) -> None:
+        res = getattr(obj, "_confirm_reservation", None)
+        if isinstance(res, _InvocationReservation) and not any(c is res for c in carriers):
+            carriers.append(res)
+
+    _add(item_id)
+    _add(text)
+    _add(labels)
+    if isinstance(labels, Sequence) and not isinstance(labels, (str, bytes)):
+        for item in labels:
+            _add(item)
+    if len(carriers) > 1:
+        return _DENIED_RESERVATION
     ctx = _confirm_budget_gate.get()
-    if ctx is _GATE_ISOLATED:
-        return None
-    if ctx not in (_GATE_UNSET, _GATE_DISPATCH_RESET):
-        return ctx  # type: ignore[return-value]
-    for carrier in (item_id, text, labels):
-        res = getattr(carrier, "_confirm_reservation", None)
-        if res is not None:
+    if len(carriers) == 1:
+        res = carriers[0]
+        if res.is_cancelled:
             return res
-    return None
+        if ctx is _GATE_ISOLATED:
+            return None
+        if ctx not in (_GATE_UNSET, _GATE_DISPATCH_RESET, _GATE_ISOLATED) and ctx is not res:
+            return _DENIED_RESERVATION
+        return res
+    if ctx in (_GATE_UNSET, _GATE_DISPATCH_RESET, _GATE_ISOLATED):
+        return None
+    return ctx  # type: ignore[return-value]
 
 
 def model_id() -> str | None:
@@ -996,22 +1074,28 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     A non-``none`` ``part_of`` or ``declared`` proposal runs the matching
     two-line reasoned confirmation prompt and parses ``LABEL:`` fail-closed.
     """
-    labels = list(offered)
+    raw_offered = offered if isinstance(offered, (list, tuple)) else list(offered)
+    gate = (
+        _resolve_confirm_budget_gate(
+            item_id, text, offered if isinstance(offered, _BoundList) else raw_offered,
+        )
+        if _confirm_budget is _BUDGET_UNSET
+        else _confirm_budget
+    )
+    plain_id = _unwrap_bound_str(item_id) if item_id is not None else None
+    plain_text = _unwrap_bound_str(text)
+    plain_proposed = _unwrap_bound_str(proposed) if proposed is not None else None
+    labels = [_unwrap_bound_str(x) for x in raw_offered]
     if len(labels) < 2 or proposed is None:
         return None
-    matched = _offered_in(str(proposed), labels)
+    matched = _offered_in(plain_proposed, labels)
     if matched is None:
         return None
-    if not _is_nli_question(labels, item_id):
-        shape = str(item_id or "").split(":", 1)[0]
+    if not _is_nli_question(labels, plain_id):
+        shape = str(plain_id or "").split(":", 1)[0]
         if shape not in _CHOICE_SHAPES or _normalise(matched) == _ESCAPE_LABEL:
-            return matched
-        gate = (
-            _resolve_confirm_budget_gate(item_id, text, offered)
-            if _confirm_budget is _BUDGET_UNSET
-            else _confirm_budget
-        )
-        if gate is not None and not gate():
+            return None if getattr(gate, "is_cancelled", False) else matched
+        if gate is not None and (getattr(gate, "is_cancelled", False) or not gate()):
             if stats is not None:
                 stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
                 stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
@@ -1019,7 +1103,7 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
         sys_prompt = (_SYSTEM_PART_OF_CONFIRM if shape == "part_of"
                       else _SYSTEM_DECLARED_CONFIRM)
         reply = _call(model, sys_prompt,
-                      _choice_confirm_user(text, labels, matched),
+                      _choice_confirm_user(plain_text, labels, matched),
                       max_tokens=CHOICE_CONFIRM_MAX_TOKENS, stats=stats,
                       counter="confirm_calls", plain_text=True)
         confirmed = _parse_choice_confirm(reply, labels)
@@ -1033,19 +1117,14 @@ def confirm(text: str, offered: Sequence[str], proposed: object, *, model: Any,
     # a bare `in` and skip the confirmation of a write. `_canonical_label` folds case and
     # maps the seam's spellings, so the gate is closed whichever spelling armed it.
     if _canonical_label(matched) not in NLI_MUTATING_LABELS:
-        return matched
-    gate = (
-        _resolve_confirm_budget_gate(item_id, text, offered)
-        if _confirm_budget is _BUDGET_UNSET
-        else _confirm_budget
-    )
-    if gate is not None and not gate():
+        return None if getattr(gate, "is_cancelled", False) else matched
+    if gate is not None and (getattr(gate, "is_cancelled", False) or not gate()):
         if stats is not None:
             stats["confirm_overrides"] = int(stats.get("confirm_overrides") or 0) + 1
             stats["confirm_held"] = int(stats.get("confirm_held") or 0) + 1
         return None
     reply = _call(model, _SYSTEM_NLI_CONFIRM_REASONED,
-                  _confirm_user(text, labels, matched),
+                  _confirm_user(plain_text, labels, matched),
                   max_tokens=CONFIRM_MAX_TOKENS, stats=stats,
                   counter="confirm_calls")
     # ⛔ `None` PROPAGATES: an unparseable or failed confirmation does NOT fall back to
@@ -1132,37 +1211,42 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     two-stage cost and wants the single-token shape back, and unit tests that pin the
     Stage-1 contract in isolation).
     """
-    labels = list(offered)
-    if len(labels) < 2:
-        # A one-element choice is not a choice; the caller already has the answer.
-        return None
-    user = ("Labels: " + ", ".join(labels) + "\n\n" + str(text)
-            + "\n\nAnswer with exactly one label from the list, and nothing else.")
+    raw_offered = offered if isinstance(offered, (list, tuple)) else list(offered)
     resolved_budget = (
-        _resolve_confirm_budget_gate(item_id, text, offered)
+        _resolve_confirm_budget_gate(
+            item_id, text, offered if isinstance(offered, _BoundList) else raw_offered,
+        )
         if _confirm_budget is _BUDGET_UNSET
         else _confirm_budget
     )
+    plain_id = _unwrap_bound_str(item_id) if item_id is not None else None
+    plain_text = _unwrap_bound_str(text)
+    labels = [_unwrap_bound_str(x) for x in raw_offered]
+    if len(labels) < 2:
+        # A one-element choice is not a choice; the caller already has the answer.
+        return None
     if getattr(resolved_budget, "is_cancelled", False):
         return None
-    nli = _is_nli_question(labels, item_id)
-    shape = str(item_id or "").split(":", 1)[0]
+    user = ("Labels: " + ", ".join(labels) + "\n\n" + plain_text
+            + "\n\nAnswer with exactly one label from the list, and nothing else.")
+    nli = _is_nli_question(labels, plain_id)
+    shape = str(plain_id or "").split(":", 1)[0]
     grounded_choice = not nli and shape in _CHOICE_SHAPES
-    reply = _call(model, (_SYSTEM_NLI_FAST if nli else system_for(item_id)), user,
+    reply = _call(model, (_SYSTEM_NLI_FAST if nli else system_for(plain_id)), user,
                   max_tokens=ANSWER_MAX_TOKENS, stats=stats, counter="calls",
                   plain_text=grounded_choice)
     if reply is None:
         return None
     answer = _offered_in(reply, labels)
     if answer is None or not confirm_on_write:
-        return answer
+        return None if getattr(resolved_budget, "is_cancelled", False) else answer
     if nli:
-        return confirm(text, labels, answer, model=model, stats=stats,
-                       item_id=item_id, _confirm_budget=resolved_budget)
+        return confirm(plain_text, labels, answer, model=model, stats=stats,
+                       item_id=plain_id, _confirm_budget=resolved_budget)
     if grounded_choice:
-        return confirm(text, labels, answer, model=model, stats=stats,
-                       item_id=item_id, _confirm_budget=resolved_budget)
-    return answer
+        return confirm(plain_text, labels, answer, model=model, stats=stats,
+                       item_id=plain_id, _confirm_budget=resolved_budget)
+    return None if getattr(resolved_budget, "is_cancelled", False) else answer
 
 
 def as_escalate(model: Any = None, *, model_id_override: str | None = None,
