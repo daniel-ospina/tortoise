@@ -1748,20 +1748,39 @@ _INDIRECT_TOPIC_PREPS: frozenset[str] = frozenset({
 
 #: Prohibition / rejection verbs: a containment denial, but only when they
 #: govern the containment/anaphor clause (not an unrelated relative clause).
+#: Scope restrictions (``restricts it to enterprise``) and prevention
+#: (``prevents it from being shared``) presuppose the part IS contained, so
+#: they are not containment denials.
 _PROHIBITION_VERBS: frozenset[str] = frozenset({
     "prohibit", "prohibits", "prohibited", "prohibiting",
     "forbid", "forbids", "forbidden", "forbidding",
     "reject", "rejects", "rejected", "rejecting",
     "ban", "bans", "banned", "banning",
-    "prevent", "prevents", "prevented", "preventing",
     "disallow", "disallows", "disallowed", "disallowing",
-    "restrict", "restricts", "restricted", "restricting",
 })
 
 _REUSE_DENIAL_WORDS: frozenset[str] = _PROHIBITION_VERBS | frozenset({
+    "prevent", "prevents", "prevented", "preventing",
+    "restrict", "restricts", "restricted", "restricting",
     "fail", "fails", "failed", "failing", "unable",
     "refuse", "refuses", "refused", "refusing",
     "lack", "lacks", "lacked", "lacking",
+})
+
+#: Denial verbs that, governed by an endpoint or anaphor object, deny
+#: containment in either a coordinated clause or a reuse statement.
+_DENIAL_VERBS: frozenset[str] = _PROHIBITION_VERBS | frozenset({
+    "drop", "drops", "dropped", "dropping",
+    "remove", "removes", "removed", "removing",
+    "disable", "disables", "disabled", "disabling",
+    "deprecate", "deprecates", "deprecated", "deprecating",
+    "retire", "retires", "retired", "retiring",
+    "block", "blocks", "blocked", "blocking",
+    "revoke", "revokes", "revoked", "revoking",
+    "stop", "stops", "stopped", "stopping",
+    "refuse", "refuses", "refused", "refusing",
+    "omit", "omits", "omitted", "omitting",
+    "exclude", "excludes", "excluded", "excluding",
 })
 
 _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
@@ -1938,6 +1957,7 @@ def _is_bare_retraction_or_anaphor(
                     or body[2] in q_pre_pred_mods
                     or body[2].endswith("ly")
                     or body[2] in q_demo_nouns
+                    or len(body) == 4
                 )
             )
         )
@@ -2029,6 +2049,7 @@ def _is_bare_retraction_or_anaphor(
         })
         cond_pronouns = CONTAINMENT_ANAPHORA | frozenset({
             "it's", "that's", "they're", "they", "you", "we", "i",
+            "your", "their", "our", "my", "his", "her",
             "not", "never", "still", "already",
         })
         cond_pred_words = bare_pred | frozenset({
@@ -2040,6 +2061,13 @@ def _is_bare_retraction_or_anaphor(
             "approved", "install", "installed", "enterprise", "pro",
             "plan", "tier", "trial", "renew", "renews", "renewed",
             "renewal", "renewals",
+            "cancel", "cancels", "cancelled", "canceled", "cancelling",
+            "canceling", "expire", "expires", "expired", "expiring",
+            "expiry", "lapse", "lapses", "lapsed", "lapsing",
+            "downgrade", "downgrades", "downgraded", "downgrading",
+            "end", "ends", "ended", "ending",
+            "need", "needs", "needed", "needing",
+            "want", "wants", "wanted", "wanting",
         })
         cond_pred_allow = (
             cond_pred_words
@@ -2049,7 +2077,8 @@ def _is_bare_retraction_or_anaphor(
             | frozenset({
                 "otherwise", "the", "a", "an",
                 "fee", "fees", "bill", "invoice", "charge", "charges",
-                "money",
+                "money", "contract", "subscription", "agreement", "term",
+                "service",
             })
         )
 
@@ -2064,6 +2093,7 @@ def _is_bare_retraction_or_anaphor(
             return (
                 t in cond_pred_allow
                 or t in cond_tail_adverbs
+                or t in (CONTAINMENT_ANAPHORA | _BARE_REF_WORDS)
                 or t.endswith("ly")
                 or (len(t) >= 4 and t.endswith(("ed", "en")))
             )
@@ -2083,7 +2113,7 @@ def _is_bare_retraction_or_anaphor(
                 return True
             if (
                 rest[-1] in (
-                    bare_pred | bare_anaphor_preds
+                    cond_pred_words | bare_anaphor_preds
                     | _COOCCUR_CONTEST_WORDS | _COOCCUR_HEDGE_WORDS
                 )
                 and all(_cond_pred_token(t) for t in rest)
@@ -2161,21 +2191,35 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
 
 
 def _governed_prohibition(tokens: Sequence[str], endpoints: frozenset[str]) -> bool:
-    """True when a prohibition verb governs an endpoint or anaphor object."""
+    """True when a denial verb governs an endpoint or anaphor object."""
     _bridge = frozenset({
         "the", "a", "an", "of", "from", "to", "use", "using",
+        "include", "includes", "included", "offer", "offers",
+        "provide", "provides", "ship", "ships", "support", "supports",
+        "sell", "sells", "allow", "allows", "permit", "permits",
         "its", "their", "customers", "customer", "users", "user",
         "any", "all", "access", "or", "and",
     })
+    _aux = frozenset({
+        "is", "are", "was", "were", "be", "been", "being",
+        "get", "gets", "got",
+    })
     _anaphors = CONTAINMENT_ANAPHORA | _BARE_REF_WORDS
     for i, tok in enumerate(tokens):
-        if tok not in _PROHIBITION_VERBS:
+        if tok not in _DENIAL_VERBS:
             continue
-        for n in tokens[i + 1:i + 7]:
+        for n in tokens[i + 1:i + 8]:
             if n in endpoints or n in _anaphors:
                 return True
-            if n not in _bridge:
+            if n not in _bridge and not (len(n) >= 4 and n.endswith("ing")):
                 break
+        # Passive attribution: "which is prohibited", "it is banned" — the
+        # denial governs the endpoint/anaphor that precedes it.
+        if i > 0 and tokens[i - 1] in _aux and any(
+            n in endpoints or n in _anaphors
+            for n in tokens[max(0, i - 5):i]
+        ):
+            return True
     return False
 
 
@@ -2527,6 +2571,14 @@ def _item_blocks_cooccurrence_containment(
                     is_question=("?" in delim),
                     endpoint_tokens=part_tokens | container_tokens,
                 )
+            ):
+                return True
+            if not (has_part and has_container) and any(
+                tok in {"only", "limited"}
+                and not (tok == "only" and i > 0 and ctoks[i - 1] == "not")
+                for i, tok in enumerate(ctoks)
+            ) and any(
+                t in (CONTAINMENT_ANAPHORA | _BARE_REF_WORDS) for t in ctoks
             ):
                 return True
             if has_part and has_container and any(
@@ -4173,6 +4225,10 @@ def _dispatch_part_of(
                 _endpoint_labels: frozenset[str] = frozenset(_reuse_endpoint_labels),
                 _rel_re: re.Pattern[str] = _reuse_relative_re,
             ) -> bool:
+                _aux = frozenset({
+                    "is", "are", "was", "were", "be", "been", "being",
+                    "get", "gets", "got",
+                })
                 for clause in _split_clauses(text, _endpoint_labels):
                     for segment in _rel_re.split(clause):
                         toks = _raw_token_seq(segment)
@@ -4181,6 +4237,20 @@ def _dispatch_part_of(
                         if any(t in _endpoint_labels for t in toks):
                             return True
                         if toks[0] in _words:
+                            return True
+                        if any(
+                            t in _words
+                            and i > 0
+                            and toks[i - 1] in _aux
+                            and (
+                                any(
+                                    n in _endpoint_labels or n in _BARE_REF_WORDS
+                                    for n in toks[:i]
+                                )
+                                or toks[0] in {"which", "that", "who", "whom", "whose"}
+                            )
+                            for i, t in enumerate(toks)
+                        ):
                             return True
                         if any(
                             t in _words

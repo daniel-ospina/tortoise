@@ -6384,6 +6384,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO, which prevents account takeover.",
         "Basic includes SSO and prevents data loss.",
         "Basic includes SSO and restricts access to admins.",
+        "Basic includes SSO and restricts it to enterprise.",
+        "Basic includes SSO and prevents it from being shared.",
+        "Basic includes SSO and restricts its use to enterprise.",
+        "Basic includes SSO and restricts access to it.",
+        "Basic includes SSO and restricts it to admins.",
+        "Basic includes SSO and restricts customers from using it.",
+        "Basic includes SSO and prevents customers from using it.",
         "Basic includes SSO, not the audit log for enterprise customers.",
     ])
     def test_affirmative_noun_compounds_and_long_object_exclusion_bind(
@@ -6423,9 +6430,20 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }, source_turns=[text])
         assert _edges(out) == set(), (text, out["decisions"])
 
-    def test_demonstrative_np_feature_question_routes_to_chooser(self) -> None:
+    @pytest.mark.parametrize("later", [
+        "Is this feature included?",
+        "Is this service included?",
+        "Is this integration included?",
+        "Is this report included?",
+        "Is this item included?",
+        "Is this license included?",
+        "Is this package included?",
+        "Is this thing included?",
+    ])
+    def test_demonstrative_np_feature_question_routes_to_chooser(
+        self, later: str,
+    ) -> None:
         intro = "Basic includes SSO."
-        later = "Is this feature included?"
         batch = {
             "entities": [
                 {"name": "Basic", "kind": "product-strategy:product"},
@@ -6603,6 +6621,17 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "If you pay the monthly fee.",
         "Unless you pay the annual fee.",
         "If you pay for SSO.",
+        "If you cancel.",
+        "Only if you cancel.",
+        "Not if you cancel.",
+        "If it expires.",
+        "If you need it.",
+        "If you want it.",
+        "If they want it.",
+        "If customers request it.",
+        "If you downgrade.",
+        "If the contract ends.",
+        "If your plan lapses.",
     ])
     def test_conditional_object_clauses_route_to_chooser(self, later: str) -> None:
         intro = "Basic includes SSO."
@@ -6621,6 +6650,15 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Both Basic and Pro use SSO but Basic prohibits the use of SSO.",
         "Both Basic and Pro use SSO but Basic prohibits customers from using SSO.",
         "Both Basic and Pro use SSO but Basic forbids that.",
+        "Both Basic and Pro use SSO, which is prohibited.",
+        "Both Basic and Pro use SSO, which is banned.",
+        "Both Basic and Pro use SSO, which is forbidden.",
+        "Both Basic and Pro use SSO, which is disallowed.",
+        "Both Basic and Pro use SSO, which is restricted.",
+        "Both Basic and Pro use SSO, and it is prohibited.",
+        "Both Basic and Pro use SSO, but it is forbidden.",
+        "Both Basic and Pro use the same SSO module, which is prohibited.",
+        "Both Basic and Pro use SSO that is prohibited.",
     ])
     def test_reuse_prohibition_with_longer_span_or_anaphor_blocked(
         self, text: str,
@@ -6658,6 +6696,23 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out) == {("Basic", "SSO"), ("Pro", "SSO")}, (text, out["decisions"])
         assert any(d["band"] == "band_reuse" for d in out["decisions"])
 
+    def test_semicolon_exclusivity_anaphor_blocks_band_reuse(self) -> None:
+        text = "Both Basic and Pro use SSO; only Basic uses it."
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert ("Pro", "SSO") not in _edges(out), out["decisions"]
+        assert not any(
+            d["band"] == "band_reuse" for d in out["decisions"]
+        ), out["decisions"]
+
     @pytest.mark.parametrize("text", [
         "Basic includes SSO along with audit logs.",
         "Basic includes SSO along with documentation.",
@@ -6680,6 +6735,16 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO, but Basic forbids that.",
         "Basic includes SSO but bans it.",
         "Basic includes SSO but prohibits the use of it.",
+        "Basic includes SSO but Basic drops it.",
+        "Basic includes SSO but Basic removes it.",
+        "Basic includes SSO but Basic disables it.",
+        "Basic includes SSO but Basic deprecates it.",
+        "Basic includes SSO but Basic retires it.",
+        "Basic includes SSO but Basic stops supporting it.",
+        "Basic includes SSO but Basic blocks it.",
+        "Basic includes SSO but Basic revokes it.",
+        "Basic includes SSO but Basic refuses to include it.",
+        "Basic includes SSO and Basic drops it.",
     ])
     def test_band_prohibition_with_anaphor_or_long_span_blocked(
         self, text: str,
