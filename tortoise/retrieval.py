@@ -63,9 +63,9 @@ from .env_truthy import env_flag  # #4097: the declared truthy contract
 from .validity import (  # #2350: the 3-state end
     _EPOCH_SECONDS_SANE_MAX,
     _EPOCH_SECONDS_SANE_MIN,
-    _numeric_bound_names_an_instant,
     END_UNKNOWN,
     PRECISION_UNKNOWN,
+    _numeric_bound_names_an_instant,
 )
 
 _log = logging.getLogger(__name__)
