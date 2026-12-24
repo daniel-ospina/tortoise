@@ -353,10 +353,48 @@ async def _quiesce_dream_drain() -> None:
         while not q.empty():
             q.get_nowait()
     task = ha_mod._DREAM_TASKS.pop(key, None)
-    if task is not None and not task.done():
+    # A task left by an earlier test belongs to that test's (now closed) loop.
+    # Cancelling it here would call_soon on a closed loop and raise
+    # `RuntimeError: Event loop is closed`, so only cancel our own loop's task.
+    if (task is not None and not task.done()
+            and task.get_loop() is asyncio.get_running_loop()):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+
+
+def test_quiesce_dream_drain_ignores_stale_closed_loop_task():
+    """A pending drain left on a closed loop must not crash quiescing.
+
+    The module-global ``_DREAM_TASKS`` outlives every test's event loop, so a
+    task left by an earlier test points at a loop that is already closed.
+    Cancelling it from a new loop raises ``RuntimeError: Event loop is
+    closed``; quiescing must drop it without touching its dead loop.
+    """
+    import tortoise.hosted_api as ha_mod
+
+    key = ha_mod._dream_key(TEST_ORG_ID, None)
+
+    async def _park():
+        async def _never():
+            await asyncio.Event().wait()
+
+        return asyncio.create_task(_never())
+
+    loop = asyncio.new_event_loop()
+    stale = loop.run_until_complete(_park())
+    loop.close()
+    stale._log_destroy_pending = False
+    assert not stale.done()
+    assert stale.get_loop() is loop
+
+    ha_mod._DREAM_TASKS[key] = stale
+    try:
+        asyncio.run(_quiesce_dream_drain())
+    finally:
+        ha_mod._DREAM_QUEUES.pop(key, None)
+        ha_mod._DREAM_TASKS.pop(key, None)
+    assert key not in ha_mod._DREAM_TASKS
 
 
 async def _drive(request_kwargs: dict, state: dict):
@@ -441,8 +479,18 @@ def test_graph_write_does_not_freeze_the_event_loop(
 
     monkeypatch.setattr(ha_mod, "_DREAM_DEBOUNCE_S", 3600.0)
 
-    ticks, health, health_done, response, write_in_flight = asyncio.run(
-        _drive(request_kwargs, state))
+    # Drop any stale entry from an earlier test's closed loop before the write
+    # enqueues a drain on this test's loop, and clean up after it closes.
+    key = ha_mod._dream_key(TEST_ORG_ID, None)
+    ha_mod._DREAM_QUEUES.pop(key, None)
+    ha_mod._DREAM_TASKS.pop(key, None)
+
+    try:
+        ticks, health, health_done, response, write_in_flight = asyncio.run(
+            _drive(request_kwargs, state))
+    finally:
+        ha_mod._DREAM_QUEUES.pop(key, None)
+        ha_mod._DREAM_TASKS.pop(key, None)
 
     assert state.get("ran_on_loop") is False, (
         f"[{label}] {method_name} ran ON the event loop — its synchronous "
@@ -567,7 +615,17 @@ def test_write_preamble_graph_helpers_run_off_the_loop(
     _record_site(monkeypatch, "_data_sdk", data_records)
     _record_site(monkeypatch, "_check_org_limit", limit_records)
 
-    response = _run_request(request_kwargs)
+    # Reset the module-global task/queue dicts around this test's loop, as the
+    # sibling tests do, so a stale entry from another test cannot leak in.
+    key = ha_mod._dream_key(TEST_ORG_ID, None)
+    ha_mod._DREAM_QUEUES.pop(key, None)
+    ha_mod._DREAM_TASKS.pop(key, None)
+
+    try:
+        response = _run_request(request_kwargs)
+    finally:
+        ha_mod._DREAM_QUEUES.pop(key, None)
+        ha_mod._DREAM_TASKS.pop(key, None)
     assert response.status_code == 200, (
         f"[{label}] the request failed before the assertions could run "
         f"({response.status_code}: {response.text[:200]})")
