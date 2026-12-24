@@ -945,6 +945,33 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     # remaining seven bound columns live in `WRITTEN_BY_THE_COVERAGE_CONTRACT`.
     "record_vector_coverage.verified_at",
     "record_vector_coverage.updated_at",
+    # ── memory_injection_events & memory_feedback_judgements (#17224) ──
+    # Written by the direct-SQL feedback seam (`tortoise.memory_feedback`), not
+    # by the journal->record fold, so the replay corpus never binds a value to
+    # any of them (same class as capture_intake above). Ids/created_at use DB
+    # defaults; the rest are bound by memory_feedback's INSERT statements,
+    # which `tests/test_memory_injection_feedback_17224.py` pins.
+    "memory_injection_events.id",
+    "memory_injection_events.org_id",
+    "memory_injection_events.graph_id",
+    "memory_injection_events.session_id",
+    "memory_injection_events.turn_index",
+    "memory_injection_events.surface",
+    "memory_injection_events.surfaced_ids",
+    "memory_injection_events.strategy",
+    "memory_injection_events.latency_ms",
+    "memory_injection_events.degraded_reason",
+    "memory_injection_events.created_at",
+    "memory_feedback_judgements.id",
+    "memory_feedback_judgements.event_id",
+    "memory_feedback_judgements.org_id",
+    "memory_feedback_judgements.graph_id",
+    "memory_feedback_judgements.tier",
+    "memory_feedback_judgements.verdict",
+    "memory_feedback_judgements.miss_cause",
+    "memory_feedback_judgements.entity_id",
+    "memory_feedback_judgements.confidence",
+    "memory_feedback_judgements.created_at",
 })
 
 

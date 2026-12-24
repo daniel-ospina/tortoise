@@ -170,6 +170,33 @@ INSERT INTO public.record_vector_coverage
     ('org_r6_a','g_r6_a','object', 1, 1, false, 'seed a'),
     ('org_r6_b','g_r6_b','object', 1, 1, false, 'seed b')
 ON CONFLICT DO NOTHING;
+-- #17224 — compact memory-injection feedback tables: seed one event + one
+-- judgement per tenant so the cross-tenant and missing-GUC assertions below are
+-- non-vacuous on them too.
+WITH ev AS (
+    INSERT INTO public.memory_injection_events
+        (org_id, graph_id, session_id, turn_index, surface, surfaced_ids,
+         strategy, latency_ms)
+    VALUES ('org_r6_a','g_r6_a','sess_r6_a', 1, 'turn_recall',
+            ARRAY['point/p_r6_a'], 'balanced', 3)
+    RETURNING id, org_id, graph_id
+)
+INSERT INTO public.memory_feedback_judgements
+    (event_id, org_id, graph_id, tier, verdict, entity_id, confidence)
+SELECT id, org_id, graph_id, 'tier1_implicit', 'traversed_positive',
+       'point/p_r6_a', 1.0 FROM ev;
+WITH ev AS (
+    INSERT INTO public.memory_injection_events
+        (org_id, graph_id, session_id, turn_index, surface, surfaced_ids,
+         strategy, latency_ms)
+    VALUES ('org_r6_b','g_r6_b','sess_r6_b', 1, 'turn_recall',
+            ARRAY['point/p_r6_b'], 'balanced', 3)
+    RETURNING id, org_id, graph_id
+)
+INSERT INTO public.memory_feedback_judgements
+    (event_id, org_id, graph_id, tier, verdict, entity_id, confidence)
+SELECT id, org_id, graph_id, 'tier1_implicit', 'traversed_positive',
+       'point/p_r6_b', 1.0 FROM ev;
 
 -- ── 1. The posture: the role ────────────────────────────────────────────────
 SELECT tests.assert(
@@ -191,11 +218,12 @@ SELECT tests.assert(
   (SELECT count(*) FROM pg_policies
    WHERE schemaname = 'public'
      AND tablename IN ('node_identity','journal_event','source','event','session',
-                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage')
+                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage',
+                       'memory_injection_events','memory_feedback_judgements')
      AND roles = ARRAY['tortoise_record_app']::name[]
      AND cmd = 'ALL'
      AND qual       LIKE '%current_setting%'
-     AND with_check LIKE '%current_setting%') = 14,
+     AND with_check LIKE '%current_setting%') = 16,
   'R6: every record table carries the app role''s tenant policy with USING AND WITH CHECK');
 
 -- The posture is uniform, and that is the claim: 3 policies per table (the
@@ -205,32 +233,33 @@ SELECT tests.assert(
   (SELECT count(*) FROM pg_policies
    WHERE schemaname = 'public'
      AND tablename IN ('node_identity','journal_event','source','event','session',
-                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage')) = 42,
+                       'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage',
+                       'memory_injection_events','memory_feedback_judgements')) = 48,
   'R6: every record table has exactly the three policies the decision explains');
 
 -- ── 3. The posture: effective privileges, not the statements that made them ─
--- SELECT + INSERT on all fourteen: every record write reads back what it wrote, and
+-- SELECT + INSERT on all sixteen: every record write reads back what it wrote, and
 -- a refusal is inserted as a `journal_event` row (`record_projection` composes
 -- the plan's statements from the same DSN the replay uses).
 SELECT tests.assert(
   (SELECT count(*) FROM unnest(ARRAY['node_identity','journal_event','source','event',
                                      'session','object','subject','point','relation',
-                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage']) AS t
+                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage','memory_injection_events','memory_feedback_judgements']) AS t
    WHERE has_table_privilege('tortoise_record_app', 'public.' || t, 'SELECT')
-     AND has_table_privilege('tortoise_record_app', 'public.' || t, 'INSERT')) = 14,
-  'R6: the app role can read and write every record table (SELECT + INSERT on all fourteen)');
+     AND has_table_privilege('tortoise_record_app', 'public.' || t, 'INSERT')) = 16,
+  'R6: the app role can read and write every record table (SELECT + INSERT on all sixteen)');
 
--- …and UPDATE + DELETE on the TEN that are not the journal: the plan upserts
+-- …and UPDATE + DELETE on the twelve that are not the journal or coverage-only: the plan upserts
 -- (`ON CONFLICT … DO UPDATE`) the node tables, `node_identity` and
 -- `session_narrative`, the intake queue mutates its rows, and composes `DELETE`
--- for those ten.
+-- for those twelve.
 SELECT tests.assert(
   (SELECT count(*) FROM unnest(ARRAY['node_identity','source','event','session',
                                      'object','subject','point','relation',
-                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake']) AS t
+                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','memory_injection_events','memory_feedback_judgements']) AS t
    WHERE has_table_privilege('tortoise_record_app', 'public.' || t, 'UPDATE')
-     AND has_table_privilege('tortoise_record_app', 'public.' || t, 'DELETE')) = 10,
-  'R6: the ten non-journal record tables also carry UPDATE and DELETE (the plan upserts and deletes there)');
+     AND has_table_privilege('tortoise_record_app', 'public.' || t, 'DELETE')) = 12,
+  'R6: the twelve non-journal record tables also carry UPDATE and DELETE (the plan upserts and deletes there)');
 
 -- `journal_event` is the ONE table where all four is the wrong grant, and the
 -- suite pins the narrow version so a "make it uniform" tidy-up reddens here.
@@ -264,7 +293,7 @@ SELECT tests.assert(
 SELECT tests.assert(
   NOT EXISTS (SELECT 1 FROM unnest(ARRAY['node_identity','journal_event','source','event',
                                          'session','object','subject','point','relation',
-                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage']) AS t
+                                     'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage','memory_injection_events','memory_feedback_judgements']) AS t
               WHERE has_table_privilege('tortoise_record_app', 'public.' || t, 'TRUNCATE')
                  OR has_table_privilege('anon', 'public.' || t, 'SELECT')
                  OR has_table_privilege('anon', 'public.' || t, 'INSERT')
@@ -297,7 +326,8 @@ DECLARE
   n bigint;
 BEGIN
   FOREACH t IN ARRAY ARRAY['node_identity','journal_event','source','event','session',
-                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'] LOOP
+                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage',
+                           'memory_injection_events','memory_feedback_judgements'] LOOP
     EXECUTE format('SELECT count(*) FROM public.%I', t) INTO n;
     IF n < 2 THEN
       RAISE EXCEPTION 'R6 setup: % holds % row(s) — both tenants must be present or every '
@@ -330,7 +360,8 @@ DECLARE
   cross_tenant bigint;
 BEGIN
   FOREACH t IN ARRAY ARRAY['node_identity','journal_event','source','event','session',
-                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'] LOOP
+                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage',
+                           'memory_injection_events','memory_feedback_judgements'] LOOP
     EXECUTE format('SELECT count(*) FROM public.%I', t) INTO visible;
     EXECUTE format('SELECT count(*) FROM public.%I WHERE org_id = %L', t, 'org_r6_b')
       INTO cross_tenant;
@@ -440,7 +471,8 @@ DECLARE
   visible bigint;
 BEGIN
   FOREACH t IN ARRAY ARRAY['node_identity','journal_event','source','event','session',
-                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'] LOOP
+                           'object','subject','point','relation','session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage',
+                           'memory_injection_events','memory_feedback_judgements'] LOOP
     EXECUTE format('SELECT count(*) FROM public.%I', t) INTO visible;
     IF visible <> 0 THEN
       RAISE EXCEPTION 'R6: public.% returned % row(s) with NO tenant GUC set — the policies '
@@ -491,6 +523,12 @@ SELECT tests.assert(
 SELECT tests.assert(
   (SELECT count(*) FROM public.journal_event WHERE org_id IN ('org_r6_a','org_r6_b')) = 0,
   'R6: purge_org_record cascaded both tenants out of the append-only journal');
+SELECT tests.assert(
+  (SELECT count(*) FROM public.memory_injection_events WHERE org_id IN ('org_r6_a','org_r6_b')) = 0,
+  'R6: purge_org_record cascaded both tenants out of memory_injection_events');
+SELECT tests.assert(
+  (SELECT count(*) FROM public.memory_feedback_judgements WHERE org_id IN ('org_r6_a','org_r6_b')) = 0,
+  'R6: purge_org_record cascaded both tenants out of memory_feedback_judgements');
 
 -- ── 11. The RUNTIME gate's statement, EXECUTED (not merely described) ──────
 -- `record_projection.TENANT_SCOPE_SQL` is the statement `replay()` and
@@ -523,7 +561,7 @@ SELECT tests.assert(
                          AND c.relname = ANY(ARRAY['node_identity','journal_event',
                                                    'source','event','session','object',
                                                    'subject','point','relation',
-                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'])
+                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage','memory_injection_events','memory_feedback_judgements'])
                          AND (c.relowner = r.oid
                               OR pg_has_role(r.oid, c.relowner, 'USAGE'))))
      FROM pg_roles r
@@ -547,7 +585,7 @@ SELECT tests.assert(
                          AND c.relname = ANY(ARRAY['node_identity','journal_event',
                                                    'source','event','session','object',
                                                    'subject','point','relation',
-                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage'])
+                                                   'session_narrative','source_edit_binding','session_delivery_binding','capture_intake','record_vector_coverage','memory_injection_events','memory_feedback_judgements'])
                          AND (c.relowner = r.oid
                               OR pg_has_role(r.oid, c.relowner, 'USAGE'))))
      FROM pg_roles r

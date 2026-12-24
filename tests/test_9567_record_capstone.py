@@ -143,6 +143,8 @@ RECORD_TABLES_DECLARED = (
     "source",
     "source_edit_binding",
     "subject",
+    "memory_injection_events",
+    "memory_feedback_judgements",
 )
 
 

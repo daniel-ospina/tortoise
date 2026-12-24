@@ -581,6 +581,13 @@ RECORD_REAPPLY_STEPS: list[tuple[Path, str | None]] = [
     (REPO_ROOT / "supabase" / "migrations"
      / "20261224010000_record_vector_coverage.sql",
      "public.record_vector_coverage"),
+    # #17224 — the two compact memory-injection feedback tables + 180-day TTL
+    # purge helper. Re-apply safe by construction (`CREATE TABLE/INDEX IF NOT
+    # EXISTS`, `DROP POLICY IF EXISTS` before each `CREATE POLICY`, idempotent
+    # grants, `CREATE OR REPLACE FUNCTION`), so `creates=None` (re-applied on
+    # the already-migrated path because the schema readers parse the FILES).
+    (REPO_ROOT / "supabase" / "migrations"
+     / "20261225000000_record_memory_feedback.sql", None),
 ]
 
 #: Record migrations that ship AFTER the base shape yet are deliberately NOT in
