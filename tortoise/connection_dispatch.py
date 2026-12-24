@@ -1760,6 +1760,13 @@ _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "disabled", "disable", "withdraw", "withdrew", "replaced", "replace",
     "false", "untrue", "wrong", "incorrect", "denied", "denies", "deny",
     "disputed", "refuted", "nope",
+    "prohibit", "prohibits", "prohibited", "prohibiting",
+    "forbid", "forbids", "forbidden", "forbidding",
+    "reject", "rejects", "rejected", "rejecting",
+    "ban", "bans", "banned", "banning",
+    "prevent", "prevents", "prevented", "preventing",
+    "disallow", "disallows", "disallowed", "disallowing",
+    "restrict", "restricts", "restricted", "restricting",
 })
 
 #: Weaker contest words that only deny containment when both endpoints are in
@@ -2447,6 +2454,10 @@ def _item_blocks_cooccurrence_containment(
                             and len(tail) >= 1
                             and tail[0] not in _NOT_DENIAL_TAILS
                             and not tail[0].endswith("ly")
+                            and not any(
+                                _looks_like_verb(t, tail, k, part_tokens | container_tokens)
+                                for k, t in enumerate(tail)
+                            )
                             and not any(
                                 t in (
                                     _COOCCUR_CONTEST_WORDS
@@ -4091,11 +4102,20 @@ def _dispatch_part_of(
                         # Active form: two+ disjoint contiguous container subjects
                         # directly before a container-first active verb governing
                         # the part, with every non-entity subject token allowed.
-                        has_coord_verb = any(
+                        _coord_denial_words = (
+                            _COOCCUR_CONTEST_WORDS
+                            | _COOCCUR_WEAK_CONTEST_WORDS
+                            | _BARE_FALSITY_WORDS
+                            | frozenset({
+                                "fail", "fails", "failed", "failing", "unable",
+                                "refuse", "refuses", "refused", "refusing",
+                            })
+                        )
+                        has_coord_denial = any(
                             stoks[k] == "and"
                             and any(
-                                _looks_like_verb(t, stoks, j, part_tok_set)
-                                for j, t in enumerate(stoks[k + 1:], start=k + 1)
+                                t in _coord_denial_words
+                                for t in stoks[k + 1:]
                             )
                             for k in range(p_end, len(stoks))
                         )
@@ -4116,7 +4136,7 @@ def _dispatch_part_of(
                                 for i in range(cs, ce)
                             }
                             if (
-                                not has_coord_verb
+                                not has_coord_denial
                                 and all(
                                     stoks[i] in _reuse_subj_coord
                                     for i in range(v)
@@ -4680,6 +4700,7 @@ _PART_OBJECT_TAIL_ALLOWED: frozenset[str] = (
         "together", "separately", "only", "just", "well", "etc",
         "worldwide", "globally", "everywhere", "anywhere", "forever",
         "itself", "themselves", "alongside",
+        "rather", "instead", "vs", "versus", "end",
     })
 )
 

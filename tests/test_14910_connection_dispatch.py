@@ -5728,6 +5728,23 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }, source_turns=[excl])
         assert _edges(out_excl) == {("Basic", "SSO")}, out_excl["decisions"]
 
+    @pytest.mark.parametrize("text", [
+        "Basic includes SSO, not the audit log or the API.",
+        "Basic includes SSO, not the Pro plan or enterprise tier.",
+        "Basic includes SSO, not the audit log, the API, or admin console.",
+    ])
+    def test_long_post_not_object_exclusions_preserve_fast_path(self, text: str) -> None:
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == {("Basic", "SSO")}, (text, out["decisions"])
+
     @pytest.mark.parametrize("restatement", [
         "SSO is a standard feature of Basic.",
         "SSO comes with Basic.",
@@ -5776,6 +5793,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO such as SAML.",
         "Basic includes SSO alongside SAML.",
         "Basic includes SSO itself.",
+        "Basic includes SSO rather than SAML.",
+        "Basic includes SSO instead of SAML.",
+        "Basic includes SSO vs SAML.",
+        "Basic includes SSO end to end.",
     ])
     def test_appositive_reflexive_and_list_tails_preserve_fast_path(self, text: str) -> None:
         calls: list[str] = []
@@ -6314,6 +6335,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
     @pytest.mark.parametrize("text", [
         "Both Basic and Pro use the same SSO module and Basic prohibits SSO.",
         "Both Basic and Pro use the same SSO module but Basic prohibits it.",
+        "Both Basic and Pro use the same SSO module; Basic prohibits it.",
     ])
     def test_coordinated_and_but_reuse_denials_blocked(self, text: str) -> None:
         out = dispatch_connections({
@@ -6422,3 +6444,20 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }, source_turns=[intro, unrelated], escalate=spy)
         assert not calls, (unrelated, calls)
         assert _edges(out) == {("Basic", "SSO")}, (unrelated, out["decisions"])
+
+    def test_coordinated_continuance_preserves_band_reuse(self) -> None:
+        text = "Both Alpha and Beta use the same audit-log module and it is maintained once."
+        out = dispatch_connections({
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "audit-log", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Alpha", "Beta", "audit-log"]}],
+            "events": [], "operators": [], "relations": [],
+        }, source_turns=[text])
+        assert _edges(out) == {
+            ("Alpha", "audit-log"), ("Beta", "audit-log"),
+        }, out["decisions"]
+        assert any(d["band"] == "band_reuse" for d in out["decisions"])
