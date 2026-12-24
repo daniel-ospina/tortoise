@@ -1776,7 +1776,8 @@ _COOCCUR_HEDGE_WORDS: frozenset[str] = frozenset({
     "usually", "often", "typically", "generally", "commonly", "largely",
     "mostly", "sometimes", "occasionally", "frequently", "normally",
     "ordinarily", "maybe", "perhaps", "probably", "possibly", "likely",
-    "might", "may", "could", "would",
+    "might", "may", "could", "would", "really", "necessarily",
+    "exactly", "entirely", "quite", "fully", "actually", "simply",
 })
 
 _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
@@ -1795,6 +1796,16 @@ _CROSS_KIND_DELIVERY_VERBS: frozenset[str] = frozenset({
     "adds", "add", "added",
     "introduces", "introduce", "introduced",
 })
+
+#: Positive sharing/composition verbs that keep a both-endpoint clause
+#: affirmative for the fast-path allow-list gate (#14910).
+_REUSE_COMPOSITION_VERBS: frozenset[str] = (
+    _CROSS_KIND_DELIVERY_VERBS
+    | frozenset({"use", "uses", "used", "share", "shares", "shared",
+                 "reuse", "reused", "consumed", "include", "includes",
+                 "included", "contain", "contains", "contained",
+                 "comprise", "comprises", "haspart"})
+)
 
 def _has_complementizer_before(tokens: Sequence[str], pos: int) -> bool:
     """True when a ``that`` complementizer sits after a matrix prefix before ``pos``."""
@@ -2183,6 +2194,12 @@ def _item_blocks_cooccurrence_containment(
             )
         return (not item_has_tags) and _has_bare_retraction_or_anaphor_sentence(item_text)
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+    container_norm = _normalize_width_and_fold(container_name)
+    part_name_norm = _normalize_width_and_fold(part_name)
+    possessive_scoped = bool(container_norm) and (
+        f"{container_norm}'s" in part_name_norm
+        or f"{container_norm}\u2019s" in part_name_norm
+    )
     prev_sent_endpoint = False
     sentences = [
         (chunk, delim, toks, _token_set_with_possessives(toks))
@@ -2303,6 +2320,29 @@ def _item_blocks_cooccurrence_containment(
                 )
             ):
                 return True
+            # Allow-list gate (#14910): a clause naming BOTH endpoints must
+            # carry affirmative containment evidence — a confirmed directional
+            # cue, a closed delivery/composition verb, a possessive cue, or a
+            # possessive-scoped name. Any other both-endpoint claim (an
+            # unrecognised denial verb like "prohibits"/"forbids"/"rejects")
+            # blocks the fast path instead of relying on a denial blocklist.
+            if check_containment_cues and has_part and has_container:
+                clause_states = (
+                    _states_containment(
+                        {"points": [{"content": clause + delim}]},
+                        {"items": [0]}, part_name, container_name)
+                    is not None
+                )
+                affirmative = clause_states or possessive_scoped or any(
+                    (t in strong_cues
+                     and (t != "part"
+                          or (i + 1 < len(ctoks) and ctoks[i + 1] == "of")))
+                    or t in _REUSE_COMPOSITION_VERBS
+                    or t in CONTAINMENT_POSSESSIVE_CUES
+                    for i, t in enumerate(ctoks)
+                )
+                if not affirmative:
+                    return True
     return False
 
 

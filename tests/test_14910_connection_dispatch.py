@@ -2289,6 +2289,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic ships SSO, likely.",
         "Basic ships SSO when the plan ships.",
         "Basic ships SSO if the plan ships.",
+        "Basic includes SSO. Basic prohibits SSO.",
+        "Basic includes SSO. Basic forbids SSO.",
+        "Basic includes SSO. Basic rejects SSO.",
+        "Basic includes SSO. Basic is out of scope for SSO.",
+        "Basic includes SSO, not really.",
     ])
     def test_cross_kind_cooccurrence_blocks_fabricating_has_part(
         self, text: str,
@@ -3524,24 +3529,58 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             decl = next(d for d in out["decisions"] if d["family"] == "declared")
             assert decl["band"] == "held", (text, decl)
 
+    def test_declared_singleton_band_holds_when_required_quote_is_absent_from_source(
+            self) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [
+                {"content": "SSO addresses Banks.",
+                 "about_entities": ["SSO", "Banks"]},
+                {"content": "Banks is a segment.",
+                 "quote": "Banks is a segment.",
+                 "about_entities": ["Banks"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(
+            batch, declared=declared, source_turns=["SSO addresses Banks."])
+        assert _edges(out) == set(), out["decisions"]
+        assert any(
+            d["family"] == "declared" and d["band"] == "held"
+            and "no complete source passage" in d.get("evidence", "")
+            for d in out["decisions"]
+        ), out["decisions"]
+
     def test_part_of_band_holds_when_required_quote_is_absent_from_source(self) -> None:
         batch = {
             "entities": [
                 {"name": "Basic", "kind": "product-strategy:product"},
                 {"name": "SSO", "kind": "product-strategy:feature"},
             ],
-            "points": [{
-                "content": "Basic includes SSO.",
-                "quote": "FABRICATED QUOTE NOT IN SOURCE",
-                "about_entities": ["Basic", "SSO"],
-            }],
+            "points": [
+                {"content": "Basic includes SSO.",
+                 "about_entities": ["Basic", "SSO"]},
+                # A shared sibling item whose quote is absent from the source
+                # turns: the band would bind from the first item, but the
+                # bounded passage requires this quote, so it must hold.
+                {"content": "SSO is documented.",
+                 "quote": "SSO is documented.",
+                 "about_entities": ["SSO"]},
+            ],
             "events": [], "operators": [], "relations": [],
         }
         out = dispatch_connections(
-            batch, source_turns=["Totally unrelated source text."])
+            batch, source_turns=["Basic includes SSO."])
         assert _edges(out) == set(), out["decisions"]
         assert any(
             d["family"] == "part_of" and d["band"] == "held"
+            and "no complete source passage" in d.get("evidence", "")
             for d in out["decisions"]
         ), out["decisions"]
 
@@ -4619,6 +4658,18 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "events": [], "operators": [], "relations": [],
         }, source_turns=[cont_text])
         assert _edges(out_cont) == set(), out_cont["decisions"]
+        # The falsity vocabulary also blocks the direct proposal grounding
+        # (not only the dispatch co-occurrence lexicon).
+        from tortoise.connection_dispatch import containment_proposal_grounding
+
+        res_false = containment_proposal_grounding(
+            {"points": [{"content": cont_text, "about_entities": []}],
+             "events": []},
+            src="Basic", dst="SSO", predicate="hasPart",
+            src_kind="product-strategy:product",
+            dst_kind="product-strategy:feature")
+        assert res_false["applicable"] is True, res_false
+        assert res_false["grounded"] is False, res_false
 
     def test_declared_singleton_requires_contiguous_destination_span(self) -> None:
         declared = {
