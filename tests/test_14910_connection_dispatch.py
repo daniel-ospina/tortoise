@@ -275,7 +275,7 @@ class TestTheTiers:
         modules = {rel["dst"] for rel in out["relations"]}
         assert modules == {"audit-log"}, modules
         bands = {d["band"] for d in out["decisions"]
-                 if d["family"] == "part_of"}
+                 if d["family"] == "part_of" and d["dst"] == "audit-log"}
         assert bands == {"band_reuse"}, bands
 
     def test_same_name_different_parent_stays_two_edges(self) -> None:
@@ -776,7 +776,7 @@ class TestTheReuseArmIsNotASingleCue:
         assert _edges(out) == {("Alpha", "audit-log"),
                               ("Beta", "audit-log")}, out["relations"]
         bands = {d["band"] for d in out["decisions"]
-                 if d["family"] == "part_of"}
+                 if d["family"] == "part_of" and d["dst"] == "audit-log"}
         assert bands == {"band_reuse"}, out["decisions"]
 
 
@@ -4143,7 +4143,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }
         out = dispatch_connections(batch, source_turns=[text])
         assert _edges(out) == {("Alpha", "SSO"), ("Beta", "SSO")}, (text, out["decisions"])
-        assert all(d["band"] == "band_reuse" for d in out["decisions"] if d["family"] == "part_of")
+        sso_decisions = [d for d in out["decisions"] if d["family"] == "part_of" and d["dst"] == "SSO"]
+        assert sso_decisions and all(d["band"] == "band_reuse" for d in sso_decisions)
 
     @pytest.mark.parametrize("later", [
         "It is not included.",
@@ -4335,15 +4336,20 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "events": [], "operators": [], "relations": [],
         }
         assert _edges(dispatch_connections(batch, declared=declared, source_turns=[quote])) == set(), case
-        calls: list[str] = []
+        calls: list[tuple[str, str]] = []
 
-        def spy(_iid: str, prompt: str, _offered: Any) -> str:
-            calls.append(prompt)
+        def spy(iid: str, prompt: str, _offered: Any) -> str:
+            calls.append((iid, prompt))
             return NONE
 
         out = dispatch_connections(batch, declared=declared, source_turns=[quote], escalate=spy)
-        assert _edges(out) == set() and len(calls) == 1, (case, calls)
-        assert quote in calls[0], (case, calls[0])
+        target_calls = (
+            [p for iid, p in calls if iid == "part_of:SSO"]
+            if case == "band_reuse"
+            else [p for _iid, p in calls]
+        )
+        assert _edges(out) == set() and len(target_calls) == 1, (case, calls)
+        assert quote in target_calls[0], (case, target_calls[0])
 
     @pytest.mark.parametrize("unrelated", [
         "Correction: payroll closes this Friday.",
@@ -4529,17 +4535,22 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(dispatch_connections(
             batch, declared=declared, source_turns=[source_turn],
         )) == set(), case
-        calls: list[str] = []
+        calls: list[tuple[str, str]] = []
 
-        def spy(_iid: str, prompt: str, _offered: Any) -> str:
-            calls.append(prompt)
+        def spy(iid: str, prompt: str, _offered: Any) -> str:
+            calls.append((iid, prompt))
             return NONE
 
         out = dispatch_connections(
             batch, declared=declared, source_turns=[source_turn], escalate=spy,
         )
-        assert _edges(out) == set() and len(calls) == 1, (case, calls)
-        assert source_turn in calls[0], (case, calls[0])
+        target_calls = (
+            [p for iid, p in calls if iid == "part_of:SSO"]
+            if case == "band_reuse_omitted_quote"
+            else [p for _iid, p in calls]
+        )
+        assert _edges(out) == set() and len(target_calls) == 1, (case, calls)
+        assert source_turn in target_calls[0], (case, target_calls[0])
 
     def test_noncontiguous_possessive_scoped_feature_does_not_bind(self) -> None:
         text = "Basic's roadmap mentions SSO."
@@ -5083,7 +5094,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out_both) == {("Basic", "SSO"), ("Basic Pro", "SSO")}, (
             out_both["decisions"]
         )
-        assert all(d["band"] == "band_reuse" for d in out_both["decisions"] if d["family"] == "part_of")
+        sso_decisions = [d for d in out_both["decisions"] if d["family"] == "part_of" and d["dst"] == "SSO"]
+        assert sso_decisions and all(d["band"] == "band_reuse" for d in sso_decisions)
 
     @pytest.mark.parametrize("text", [
         "A guide to SSO is shared by both Basic and Pro.",
@@ -5415,10 +5427,11 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out_both) == {("Basic Pro", "SSO"), ("Pro Max", "SSO")}, (
             out_both["decisions"]
         )
-        assert all(
-            d["band"] == "band_reuse"
-            for d in out_both["decisions"] if d["family"] == "part_of"
-        )
+        sso_decisions = [
+            d for d in out_both["decisions"]
+            if d["family"] == "part_of" and d["dst"] == "SSO"
+        ]
+        assert sso_decisions and all(d["band"] == "band_reuse" for d in sso_decisions)
 
     @pytest.mark.parametrize("text", [
         "It is a lie that in Basic, SSO is included.",
@@ -5509,3 +5522,102 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "events": [], "operators": [], "relations": [],
         }, source_turns=[text])
         assert _edges(out) == set(), (text, out["decisions"])
+
+    def test_product_bundle_has_part_resolves_member_products(self) -> None:
+        text = "Enterprise Suite includes Mail and Docs."
+        batch = {
+            "entities": [
+                {"name": "Enterprise Suite", "kind": "product-strategy:product"},
+                {"name": "Mail", "kind": "product-strategy:product"},
+                {"name": "Docs", "kind": "product-strategy:product"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Enterprise Suite", "Mail", "Docs"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch, source_turns=[text])
+        assert _edges(out) == {
+            ("Enterprise Suite", "Mail"),
+            ("Enterprise Suite", "Docs"),
+        }, out["decisions"]
+
+    def test_zero_shared_item_peer_products_do_not_escalate(self) -> None:
+        turns = ["Basic includes SSO.", "Pro includes Analytics."]
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "Analytics", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": turns[0], "quote": turns[0], "about_entities": ["Basic", "SSO"]},
+                {"content": turns[1], "quote": turns[1], "about_entities": ["Pro", "Analytics"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        seen_ids: list[str] = []
+
+        def spy(iid: str, _prompt: str, _offered: Any) -> str:
+            seen_ids.append(iid)
+            return NONE
+
+        out = dispatch_connections(batch, source_turns=turns, escalate=spy)
+        assert "part_of:Basic" not in seen_ids, seen_ids
+        assert "part_of:Pro" not in seen_ids, seen_ids
+        assert _edges(out) == {("Basic", "SSO"), ("Pro", "Analytics")}, out["decisions"]
+        # Without the zero-shared-item filter each product is offered as a
+        # product→product candidate and the row is held; with it no bundle
+        # candidate is produced at all.
+        assert not [
+            d for d in out["decisions"]
+            if any(c.get("part_kind") == "product-strategy:product"
+                   for c in (d.get("candidates") or []))
+        ], out["decisions"]
+
+    def test_co_mentioned_peer_products_without_cue_do_not_escalate(self) -> None:
+        text = "Both Basic and Pro include SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        seen_ids: list[str] = []
+
+        def spy(iid: str, _prompt: str, _offered: Any) -> str:
+            seen_ids.append(iid)
+            return NONE
+
+        out = dispatch_connections(batch, source_turns=[text], escalate=spy)
+        assert "part_of:Basic" not in seen_ids, seen_ids
+        assert "part_of:Pro" not in seen_ids, seen_ids
+        assert _edges(out) == {("Basic", "SSO"), ("Pro", "SSO")}, out["decisions"]
+
+    def test_non_bundle_same_kind_hierarchy_still_resolves_across_sentences(self) -> None:
+        from tortoise.connection_dispatch import _store_container_candidates
+
+        entities = [
+            {"name": "Platform Epic", "kind": "dev:epic", "items": [0]},
+            {"name": "Billing Epic", "kind": "dev:epic", "items": [1]},
+        ]
+        part = next(e for e in entities if e["name"] == "Billing Epic")
+        candidates = part_of_candidates(part, entities, containment_declarations())
+        assert [c["name"] for c in candidates] == ["Platform Epic"]
+        assert candidates[0]["shared_items"] == 0
+
+        stored = [{"id": "e1", "name": "Platform Epic", "kind": "dev:epic"}]
+        read = _store_container_candidates(
+            part, containment_declarations(), stored,
+            claim_tokens=frozenset({"billing"}))
+        assert [c["name"] for c in read] == ["Platform Epic"]
+
+        product = {"name": "Mail", "kind": "product-strategy:product", "items": []}
+        stored_products = [{"id": "p1", "name": "Enterprise Suite",
+                            "kind": "product-strategy:product"}]
+        assert _store_container_candidates(
+            product, containment_declarations(), stored_products) == []

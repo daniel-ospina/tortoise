@@ -291,7 +291,7 @@ ontology:
     semantics: hasPart
     fromKind: product-strategy:product
     toKind: product-strategy:feature
-    cardinality: one_to_many
+    cardinality: many_to_many
   - predicate: realises
     semantics: realises
     direction: ->
@@ -362,7 +362,13 @@ ontology:
     semantics: hasPart
     fromKind: product-strategy:product
     toKind: product-strategy:feature
-    cardinality: one_to_many
+    cardinality: many_to_many
+  - predicate: hasPart
+    mechanism: coherence
+    semantics: hasPart
+    fromKind: product-strategy:product
+    toKind: product-strategy:product
+    cardinality: many_to_many
   # Bridge 3 — Product Strategy Spine (#16667)
   - predicate: hasPart
     mechanism: coherence

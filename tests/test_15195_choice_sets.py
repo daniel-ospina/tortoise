@@ -1924,11 +1924,13 @@ class TestAtomicKindPairPreflight:
 
     def test_all_invalid_create_writes_nothing_before_or_after_rebuild(self, lane):
         suite = lane.product("Suite")
-        mail = lane.product("Mail")
-        docs = lane.product("Docs")
+        market_a = lane.sdk.create_entity(
+            "object", "Market A", objectKind="product-strategy:market")["node"]["id"]
+        market_b = lane.sdk.create_entity(
+            "object", "Market B", objectKind="product-strategy:market")["node"]["id"]
 
         result = lane.write(operation="add", word="hasPart", source=suite,
-                            members=[mail, docs])
+                            members=[market_a, market_b])
 
         assert not result["ok"], result
         assert cs.REFUSAL_KIND_PAIR in _receipt(result), result
@@ -1947,8 +1949,9 @@ class TestAtomicKindPairPreflight:
     def test_mixed_valid_and_invalid_create_writes_nothing(self, lane, order):
         suite = lane.product("Suite")
         calendar = lane.feature("Calendar")
-        mail = lane.product("Mail")
-        members = [calendar, mail] if order == "valid_first" else [mail, calendar]
+        market_a = lane.sdk.create_entity(
+            "object", "Market A", objectKind="product-strategy:market")["node"]["id"]
+        members = [calendar, market_a] if order == "valid_first" else [market_a, calendar]
 
         result = lane.write(operation="add", word="hasPart", source=suite,
                             members=members)
@@ -1967,7 +1970,8 @@ class TestAtomicKindPairPreflight:
     def test_existing_live_set_invalid_add_leaves_set_intact(self, lane):
         suite = lane.product("Suite")
         calendar = lane.feature("Calendar")
-        mail = lane.product("Mail")
+        market_a = lane.sdk.create_entity(
+            "object", "Market A", objectKind="product-strategy:market")["node"]["id"]
 
         first = lane.write(operation="add", word="hasPart", source=suite,
                            members=[calendar])
@@ -1976,7 +1980,7 @@ class TestAtomicKindPairPreflight:
         records_before = sorted(lane.set_records())
 
         bad = lane.write(operation="add", word="hasPart", source=suite,
-                         members=[mail])
+                         members=[market_a])
 
         assert not bad["ok"], bad
         assert cs.REFUSAL_KIND_PAIR in _receipt(bad), bad
@@ -1991,12 +1995,14 @@ class TestAtomicKindPairPreflight:
 
     def test_re_add_valid_after_refusal_creates_clean_set(self, lane):
         suite = lane.product("Suite")
-        mail = lane.product("Mail")
-        docs = lane.product("Docs")
+        market_a = lane.sdk.create_entity(
+            "object", "Market A", objectKind="product-strategy:market")["node"]["id"]
+        market_b = lane.sdk.create_entity(
+            "object", "Market B", objectKind="product-strategy:market")["node"]["id"]
         calendar = lane.feature("Calendar")
 
         bad = lane.write(operation="add", word="hasPart", source=suite,
-                         members=[mail, docs])
+                         members=[market_a, market_b])
         assert not bad["ok"], bad
 
         good = lane.write(operation="add", word="hasPart", source=suite,
@@ -2011,7 +2017,8 @@ class TestAtomicKindPairPreflight:
     def test_merge_retire_plus_invalid_add_keeps_retired_member_live(self, lane):
         suite = lane.product("Suite")
         calendar = lane.feature("Calendar")
-        mail = lane.product("Mail")
+        market_a = lane.sdk.create_entity(
+            "object", "Market A", objectKind="product-strategy:market")["node"]["id"]
 
         first = lane.write(operation="add", word="hasPart", source=suite,
                            members=[calendar])
@@ -2020,7 +2027,7 @@ class TestAtomicKindPairPreflight:
         records_before = sorted(lane.set_records())
 
         bad = lane.write(operation="merge", word="hasPart", source=suite,
-                         retire=[calendar], members=[mail])
+                         retire=[calendar], members=[market_a])
 
         assert not bad["ok"], bad
         assert cs.REFUSAL_KIND_PAIR in _receipt(bad), bad
@@ -2037,7 +2044,8 @@ class TestAtomicKindPairPreflight:
     def test_merge_retire_and_readd_plus_invalid_add_keeps_set_intact(self, lane):
         suite = lane.product("Suite")
         calendar = lane.feature("Calendar")
-        mail = lane.product("Mail")
+        market_a = lane.sdk.create_entity(
+            "object", "Market A", objectKind="product-strategy:market")["node"]["id"]
 
         first = lane.write(operation="add", word="hasPart", source=suite,
                            members=[calendar])
@@ -2046,7 +2054,7 @@ class TestAtomicKindPairPreflight:
         records_before = sorted(lane.set_records())
 
         bad = lane.write(operation="merge", word="hasPart", source=suite,
-                         retire=[calendar], members=[calendar, mail])
+                         retire=[calendar], members=[calendar, market_a])
 
         assert not bad["ok"], bad
         assert cs.REFUSAL_KIND_PAIR in _receipt(bad), bad
@@ -2054,6 +2062,82 @@ class TestAtomicKindPairPreflight:
         assert lane.operators() == ops_before
         assert sorted(lane.set_records()) == records_before
         assert lane.set_records(cs.MEMBER_RETIRED) == []
+
+    def test_product_bundles_accept_multiple_suites_and_shared_features(self, lane):
+        suite_a = lane.product("Suite A")
+        suite_b = lane.product("Suite B")
+        mail = lane.product("Mail")
+        docs = lane.product("Docs")
+        sso = lane.feature("SSO")
+
+        res_a = lane.write(operation="add", word="hasPart", source=suite_a,
+                           members=[mail, docs, sso])
+        res_b = lane.write(operation="add", word="hasPart", source=suite_b,
+                           members=[mail, sso])
+        assert res_a["ok"], res_a
+        assert res_b["ok"], res_b
+        assert sorted(lane.members(suite_a)) == sorted([mail, docs, sso])
+        assert sorted(lane.members(suite_b)) == sorted([mail, sso])
+
+    def test_shared_feature_persists_under_multiple_products_without_cardinality_drop(self, lane):
+        from tortoise.relation_write import (
+            RELATION_STRUCTURAL,
+            RelationEdge,
+            _single_valued_violations,
+        )
+
+        edges = [
+            RelationEdge(
+                src_id="p_basic", dst_id="f_sso", predicate="hasPart",
+                write_path=RELATION_STRUCTURAL, declared_by="product-strategy",
+                stated_predicate="hasPart", src_name="Basic", dst_name="SSO",
+            ),
+            RelationEdge(
+                src_id="p_pro", dst_id="f_sso", predicate="hasPart",
+                write_path=RELATION_STRUCTURAL, declared_by="product-strategy",
+                stated_predicate="hasPart", src_name="Pro", dst_name="SSO",
+            ),
+            RelationEdge(
+                src_id="p_basic", dst_id="f_sso", predicate="contains",
+                write_path=RELATION_STRUCTURAL, declared_by="product-strategy",
+                stated_predicate="contains", src_name="Basic", dst_name="SSO",
+            ),
+            RelationEdge(
+                src_id="p_pro", dst_id="f_sso", predicate="contains",
+                write_path=RELATION_STRUCTURAL, declared_by="product-strategy",
+                stated_predicate="contains", src_name="Pro", dst_name="SSO",
+            ),
+        ]
+        entity_index = {
+            "Basic": [("p_basic", "product-strategy:product")],
+            "Pro": [("p_pro", "product-strategy:product")],
+            "SSO": [("f_sso", "product-strategy:feature")],
+        }
+        kept, drops = _single_valued_violations(edges, [], entity_index=entity_index)
+        assert len(kept) == 4 and drops == [], (kept, drops)
+
+        # Negative control: `market -> customerSegment` remains `one_to_many`,
+        # so a second parent market into the same segment is dropped.
+        seg_edges = [
+            RelationEdge(
+                src_id="m_a", dst_id="seg_1", predicate="hasPart",
+                write_path=RELATION_STRUCTURAL, declared_by="product-strategy",
+                stated_predicate="hasPart", src_name="Market A", dst_name="SMB",
+            ),
+            RelationEdge(
+                src_id="m_b", dst_id="seg_1", predicate="hasPart",
+                write_path=RELATION_STRUCTURAL, declared_by="product-strategy",
+                stated_predicate="hasPart", src_name="Market B", dst_name="SMB",
+            ),
+        ]
+        seg_index = {
+            "Market A": [("m_a", "product-strategy:market")],
+            "Market B": [("m_b", "product-strategy:market")],
+            "SMB": [("seg_1", "product-strategy:customerSegment")],
+        }
+        seg_kept, seg_drops = _single_valued_violations(
+            seg_edges, [], entity_index=seg_index)
+        assert len(seg_kept) == 1 and len(seg_drops) == 1, (seg_kept, seg_drops)
 
     def test_merge_readd_checks_readded_pair_in_preflight(self, lane):
         """A NAND set retiring and re-adding member A alongside new member B
@@ -2081,16 +2165,16 @@ class TestAtomicKindPairPreflight:
 
     def test_promoting_draft_invalid_member_skips_instead_of_raising(self, lane):
         suite = lane.product("Suite")
-        draft_mail = lane.sdk.create_entity(
-            "object", "Mail", objectKind="product-strategy:product",
+        draft_market = lane.sdk.create_entity(
+            "object", "SMB Market", objectKind="product-strategy:market",
             status="draft")["node"]["id"]
 
         added = lane.write(operation="add", word="hasPart", source=suite,
-                           members=[draft_mail])
+                           members=[draft_market])
         assert added["ok"], added
         assert lane.operators() == []
 
-        reply = lane.sdk.update_knowledge(draft_mail, status="live")
+        reply = lane.sdk.update_knowledge(draft_market, status="live")
         note = reply.get("choice_sets") or ""
         assert "1 pair skipped" in note, reply
         assert "hasPart not permitted" in note, reply
@@ -2098,10 +2182,11 @@ class TestAtomicKindPairPreflight:
 
     def test_kind_pair_refusal_suppresses_member_unresolved(self, lane):
         suite = lane.product("Suite")
-        mail = lane.product("Mail")
+        market = lane.sdk.create_entity(
+            "object", "SMB Market", objectKind="product-strategy:market")["node"]["id"]
 
         result = lane.write(operation="add", word="hasPart", source=suite,
-                            members=[mail, "nonexistent-member"])
+                            members=[market, "nonexistent-member"])
 
         assert not result["ok"], result
         assert cs.REFUSAL_KIND_PAIR in _receipt(result), result
@@ -2155,7 +2240,7 @@ class TestAtomicKindPairPreflight:
         ops_before = lane.operators()
         records_before = sorted(lane.set_records())
         lane.cypher(
-            "MATCH (o:Object {id: $id}) SET o.objectKind = 'product-strategy:product'",
+            "MATCH (o:Object {id: $id}) SET o.objectKind = 'product-strategy:market'",
             id=cal,
         )
 
@@ -2325,7 +2410,7 @@ class TestAtomicKindPairPreflight:
         - `product-strategy:product -> core:Product` is `unbound` (allowed),
           whereas bare `product -> product` would falsely collide with the
           pack's `product-strategy:product` rule.
-        - `product-strategy:product -> product-strategy:product` is `mismatch`
+        - `product-strategy:product -> product-strategy:market` is `mismatch`
           (refused), matching `KindPairViolationError`."""
         from tortoise.kind_pair_binding import KindPairViolationError
 
@@ -2334,8 +2419,8 @@ class TestAtomicKindPairPreflight:
             "object", "Suite", objectKind="product-strategy:product")["node"]["id"]
         core_prod = lane.sdk.create_entity(
             "object", "Legacy", objectKind="core:Product")["node"]["id"]
-        mail = lane.sdk.create_entity(
-            "object", "Mail", objectKind="product-strategy:product")["node"]["id"]
+        market = lane.sdk.create_entity(
+            "object", "SMB Market", objectKind="product-strategy:market")["node"]["id"]
 
         sets = cs.fold_journal(cs.read_journal(proj))
         r_cross = cs._pair_refusal(
@@ -2347,9 +2432,9 @@ class TestAtomicKindPairPreflight:
         assert ok_add["ok"], ok_add
 
         r_same = cs._pair_refusal(
-            lane.sdk, proj, (suite, mail), "coherence", set(), sets,
+            lane.sdk, proj, (suite, market), "coherence", set(), sets,
             word="hasPart")
         assert r_same is not None and cs.REFUSAL_KIND_PAIR in r_same[0], r_same
         with pytest.raises(KindPairViolationError):
             lane.sdk._create_operator(
-                "coherence", suite, [mail], label="hasPart", direction="<-")
+                "coherence", suite, [market], label="hasPart", direction="<-")

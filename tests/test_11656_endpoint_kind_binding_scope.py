@@ -512,10 +512,11 @@ class TestTheInventoryTheScopeCites:
         # population at this head. #17016's spine bridges move `addresses` (+5),
         # `produces` (+1) and add `partOfSprint` (×2), while moving `dev`'s
         # Core↔Core duplicates back into CORE_RELATIONS drops `hasTarget` and
-        # `measuredBy` out of the pack-declared repeated set.
+        # `measuredBy` out of the pack-declared repeated set. The product bundle
+        # row (`product → product` `hasPart`) moves `hasPart` to 16.
         assert repeated == {
             "addresses": 36, "assignedTo": 2, "contains": 2, "dependsOn": 5,
-            "hasPart": 15, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
+            "hasPart": 16, "ownedBy": 8, "partOfSprint": 2, "produces": 4,
             "realises": 6, "related": 12, "serves": 8, "targets": 2}, repeated
 
         # ⛔ The part the NAME promises, for every repeated predicate: each one's rows name
