@@ -192,6 +192,8 @@ def test_unsafe_header_values_and_reserved_sentinels_rejected(tmp_path, capsys):
         {"org": "acme\u00e9"},
         {"org": "o1\u0085x"},
         {"org": "acme,other"},
+        {"org": "*"},
+        {"org": pr.WRITE_GRAPH_NONE},
         {"write_graph": "g\nx"},
         {"write_graph": "g1,g2"},
         {"write_graph": "*"},

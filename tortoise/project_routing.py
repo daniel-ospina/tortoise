@@ -207,12 +207,12 @@ def _parse_routing(path: Path, data: dict[str, object]) -> ProjectRouting | None
             not isinstance(raw_org, str)
             or not raw_org.strip()
             or not _safe_text(raw_org)
-            or "," in raw_org.strip()
+            or _reserved_header_value(raw_org.strip())
         ):
             _warn_once(
                 path, "org",
                 f"⚠️  {path}: 'org' must be a non-empty plain-ASCII single-line string "
-                "without commas — ignoring project routing.",
+                "without commas or reserved values — ignoring project routing.",
             )
             return None
         org = raw_org.strip()
