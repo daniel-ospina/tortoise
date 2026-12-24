@@ -2011,6 +2011,63 @@ def _has_contest_word(tokens: Sequence[str]) -> bool:
     return False
 
 
+_DENIAL_TOKEN_RE = re.compile(
+    r"^(?:prohibit(?:s|ed|ing)?|forbid(?:s|den|ding)?|ban(?:s|ned|ning)?"
+    r"|reject(?:s|ed|ing)?|den(?:y|ies|ied|ying|ial)?"
+    r"|exclud(?:e|es|ed|ing)|exclusion|exclusions"
+    r"|disallow(?:s|ed|ing)?|discontinu(?:e|es|ed|ing)"
+    r"|deprecat(?:e|es|ed|ing|ion)|remov(?:e|es|ed|ing|al|als)"
+    r"|omit(?:s|ted|ting)?|absent|unavailable|without"
+    r"|lack(?:s|ed|ing)?|miss(?:es|ed|ing)?|never|cannot|no|not|none"
+    r"|refus(?:e|es|ed|ing|al)|prevent(?:s|ed|ing)?"
+    r"|drop(?:s|ped|ping)?|eliminat(?:e|es|ed|ing)"
+    r"|disabl(?:e|es|ed|ing)|retir(?:e|es|ed|ing)"
+    r"|cancel(?:s|led|ed|ing)?|revok(?:e|es|ed|ing)"
+    r"|outlaw(?:s|ed|ing)?|proscrib(?:e|es|ed|ing)"
+    r"|suppress(?:es|ed|ing)?|declin(?:e|es|ed|ing)"
+    r"|rebut(?:s|ted|tal)?|disclaim(?:s|ed|ing)?"
+    r"|negat(?:e|es|ed|ing|ion)|unrelat(?:ed)?|unsupported"
+    r"|noninclud(?:ed|ing)?|exclus(?:ive|ively)?)$"
+)
+
+
+def _has_denial_word(tokens: Sequence[str]) -> bool:
+    """True when ``tokens`` carries an inflected denial/negation word."""
+    for i, tok in enumerate(tokens):
+        raw = str(tok or "").casefold()
+        if raw.endswith("'s"):
+            raw = raw[:-2]
+        if _DENIAL_TOKEN_RE.match(raw):
+            return True
+        if (raw == "scope" and i >= 2
+                and tokens[i - 2] == "out" and tokens[i - 1] == "of"):
+            return True
+        if (raw in {"ruled", "rule", "rules", "ruling"}
+                and i + 1 < len(tokens) and tokens[i + 1] == "out"):
+            return True
+    return False
+
+
+def _part_predicate_denied(tokens: Sequence[str],
+                           part_tokens: frozenset[str]) -> bool:
+    """True when a denial word directly predicates the part (before a
+    coordinating conjunction), e.g. \"Alpha's login is prohibited.\" — a
+    description of the part (`is passwordless and refuses a magic link`) is
+    not a denial of its containment (#14910)."""
+    positions = [i for i, t in enumerate(tokens)
+                 if _anchor_matches(t, part_tokens)]
+    if not positions:
+        return False
+    tail = tokens[max(positions) + 1:]
+    cut = len(tail)
+    for k, tok in enumerate(tail):
+        if tok in {"and", "but", "or", "yet", "however", "while",
+                   "whereas", "although", "though"}:
+            cut = k
+            break
+    return _has_denial_word(tail[:cut])
+
+
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
 
@@ -2270,13 +2327,15 @@ def _item_blocks_cooccurrence_containment(
             ):
                 return True
             if (any(t in CONTAINMENT_ANAPHORA for t in sent_tokens)
-                    and any(
-                        t in _COOCCUR_CONTEST_WORDS
-                        or t in _COOCCUR_WEAK_CONTEST_WORDS
-                        for t in sent_tokens)):
+                    and (_has_denial_word(sent_tokens)
+                         or any(
+                             t in _COOCCUR_CONTEST_WORDS
+                             or t in _COOCCUR_WEAK_CONTEST_WORDS
+                             for t in sent_tokens))):
                 return True
             if had_endpoint_before and (
                     "?" in delim
+                    or _has_denial_word(sent_tokens)
                     or any(
                         t in _COOCCUR_CONTEST_WORDS
                         or t in _COOCCUR_WEAK_CONTEST_WORDS
@@ -2308,6 +2367,7 @@ def _item_blocks_cooccurrence_containment(
             if not (has_part or has_container):
                 if (any(t in CONTAINMENT_ANAPHORA for t in ctoks)
                         and (_has_contest_word(ctoks)
+                             or _has_denial_word(ctoks)
                              or any(t in _COOCCUR_WEAK_CONTEST_WORDS
                                     for t in ctoks))):
                     return True
@@ -2325,6 +2385,9 @@ def _item_blocks_cooccurrence_containment(
             ):
                 return True
             if _has_contest_word(ctoks) or (
+                _part_predicate_denied(ctoks, part_tokens)
+                if possessive_scoped else _has_denial_word(ctoks)
+            ) or (
                 any(tok in _COOCCUR_HEDGE_WORDS for tok in ctoks)
             ) or (
                 has_part and has_container
@@ -2343,7 +2406,8 @@ def _item_blocks_cooccurrence_containment(
                 hi = max(max(c_at, default=-1), max(p_at, default=-1))
                 for idx, tok in enumerate(ctoks):
                     if (tok not in _COOCCUR_CONTEST_WORDS
-                            and tok not in _COOCCUR_WEAK_CONTEST_WORDS):
+                            and tok not in _COOCCUR_WEAK_CONTEST_WORDS
+                            and not _has_denial_word([tok])):
                         continue
                     if (tok == "not" and idx + 1 < len(ctoks)
                             and ctoks[idx + 1] in {"only", "just"}):
@@ -2482,6 +2546,8 @@ def _cross_kind_pair_supported(
                 tokens = _raw_token_seq(clause)
                 if (not tokens
                         or _has_contest_word(tokens)
+                        or (_part_predicate_denied(tokens, part_tokens)
+                            if scoped else _has_denial_word(tokens))
                         or any(t in _COOCCUR_WEAK_CONTEST_WORDS
                                for t in tokens)):
                     continue

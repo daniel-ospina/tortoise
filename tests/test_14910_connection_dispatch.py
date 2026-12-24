@@ -3018,12 +3018,59 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             [{"content": "Basic includes SSO.",
               "about_entities": ["Basic", "SSO"]},
              {"content": "It is excluded.", "about_entities": ["SSO"]}],
+            [{"content": "Basic includes SSO. It is prohibited.",
+              "about_entities": ["Basic", "SSO"]}],
+            [{"content": "Basic includes SSO. SSO is prohibited.",
+              "about_entities": ["Basic", "SSO"]}],
+            [{"content": "Basic includes SSO, and Basic forbids it.",
+              "about_entities": ["Basic", "SSO"]}],
+            [{"content": "Basic includes SSO. It is out of scope.",
+              "about_entities": ["Basic", "SSO"]}],
         ):
             out = dispatch_connections({
                 "entities": entities, "points": points,
                 "events": [], "operators": [], "relations": [],
             })
             assert _edges(out) == set(), (points, out["decisions"])
+
+    def test_follow_up_denial_blocks_band_reuse_and_same_kind(self) -> None:
+        reuse_batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Both Alpha and Beta use the same SSO module.",
+                 "quote": "Both Alpha and Beta use the same SSO module.",
+                 "about_entities": ["Alpha", "Beta", "SSO"]},
+                {"content": "It is prohibited.", "quote": "It is prohibited.",
+                 "about_entities": ["Alpha", "Beta", "SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(reuse_batch, source_turns=[
+            "Both Alpha and Beta use the same SSO module.",
+            "It is prohibited.",
+        ])
+        assert _edges(out) == set(), out["decisions"]
+        same_kind_text = (
+            "The training includes the report, and the training prohibits it.")
+        sk_batch = {
+            "entities": [
+                {"name": "The training", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{"content": same_kind_text,
+                        "quote": same_kind_text,
+                        "about_entities": ["The training", "report"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_sk = dispatch_connections(
+            sk_batch,
+            declared={"hasPart": (("core:WorkItem", "core:WorkItem"),)},
+            source_turns=[same_kind_text])
+        assert _edges(out_sk) == set(), out_sk["decisions"]
 
     @pytest.mark.parametrize("text", [
         "Basic runs locally, but SSO is optional.",
@@ -4067,6 +4114,26 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }
         out_ok = dispatch_connections(ok_batch, source_turns=[ok_text])
         assert _edges(out_ok) == {("Harbor", "Harbor SSO")}, out_ok["decisions"]
+
+    @pytest.mark.parametrize("text", [
+        "Alpha's login is prohibited.",
+        "Alpha's login is forbidden.",
+        "Alpha's login is out of scope.",
+        "Alpha's login is ruled out.",
+        "Alpha's login is banned.",
+    ])
+    def test_possessive_scoped_part_denials_do_not_bind(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Alpha's login", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Alpha", "Alpha's login"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])
 
     @pytest.mark.parametrize("text", [
         "Both Basic and Pro ship everything but SSO.",
