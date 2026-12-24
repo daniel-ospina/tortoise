@@ -1867,23 +1867,21 @@ def test_parse_cursor_grok_build_rewind_legacy_unmarked_turns(tmp_path):
     # In a legacy unmarked stream a whole-prompt skip (non-text attachment)
     # still consumes the next synthetic index, so a rewind target counts it.
     skip_path = tmp_path / "skip.jsonl"
-    skip_records = (
-        exchange("keep", "K0")
-        + [
-            envelope({
-                "sessionUpdate": "user_message_chunk",
-                "content": {"type": "image", "data": "..."},
-            }),
-            envelope({
-                "sessionUpdate": "agent_message_chunk",
-                "content": {"type": "text", "text": "attachment reply"},
-            }),
-        ]
-        + exchange("after", "A2")
-        + [{"method": "_x.ai/session/update", "params": {"update": {
+    skip_records = [
+        *exchange("keep", "K0"),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "image", "data": "..."},
+        }),
+        envelope({
+            "sessionUpdate": "agent_message_chunk",
+            "content": {"type": "text", "text": "attachment reply"},
+        }),
+        *exchange("after", "A2"),
+        {"method": "_x.ai/session/update", "params": {"update": {
             "sessionUpdate": "rewind_marker", "target_prompt_index": 2,
-        }}}]
-    )
+        }}},
+    ]
     skip_path.write_text(
         "\n".join(json.dumps(r) for r in skip_records) + "\n", encoding="utf-8"
     )
