@@ -618,6 +618,22 @@ def _pair_matches(container: str, part: str,
             and _kind_matches(part, decl.part_kind))
 
 
+#: Same-kind containment pairs whose members are peers by default. A product
+#: bundle (`product hasPart product`, declared `many_to_many`) is the only one:
+#: any two products may be unrelated peers, so a bare co-mention or a stored
+#: peer is not evidence of containment. Other same-kind hierarchies
+#: (`dev:epic`, `core:WorkItem`, ...) keep cross-sentence and stored-parent
+#: resolution.
+_PEER_DEFAULT_CONTAINMENT_PAIRS: frozenset[tuple[str, str]] = frozenset({
+    ("product-strategy:product", "product-strategy:product"),
+})
+
+
+def _is_peer_default_pair(container_kind: object, part_kind: object) -> bool:
+    return (_kind_key(container_kind), _kind_key(part_kind)) in (
+        _PEER_DEFAULT_CONTAINMENT_PAIRS)
+
+
 def admissible_predicates(
     from_kind: object,
     to_kind: object,
@@ -1365,7 +1381,8 @@ def part_of_candidates(
     for decl in declarations:
         if not _pair_matches(decl.container_kind, part.get("kind"), decl):
             continue
-        same_kind = _kind_matches(decl.container_kind, decl.part_kind)
+        peer_default = _is_peer_default_pair(
+            decl.container_kind, decl.part_kind)
         for other in entities:
             if other is part or not other.get("kind"):
                 continue
@@ -1375,9 +1392,9 @@ def part_of_candidates(
             if fold == _fold(part.get("name")) or fold in seen_parents:
                 continue
             shared = len(part_items & set(other.get("items") or ()))
-            # Same-kind entities (product/component/WorkItem) are peers by default
-            # unless co-mentioned in a batch item; cross-kind parts still resolve across sentences.
-            if same_kind and shared == 0:
+            # Peer-default same-kind pairs (product bundles) require a stated
+            # co-mention; other same-kind hierarchies still resolve across sentences.
+            if peer_default and shared == 0:
                 continue
             seen_parents.add(fold)
             out.append({
@@ -1431,9 +1448,9 @@ def _store_container_candidates(
     for decl in declarations:
         if not _pair_matches(decl.container_kind, part.get("kind"), decl):
             continue
-        # Same-kind entities are peers by default, so a standalone entity never
-        # pulls unrelated stored same-kind nodes from the graph as candidate parents.
-        if _kind_matches(decl.container_kind, decl.part_kind):
+        # Peer-default same-kind pairs (product bundles) are peers by default,
+        # so a standalone entity never pulls unrelated stored products as parents.
+        if _is_peer_default_pair(decl.container_kind, decl.part_kind):
             continue
         for other in stored:
             if not isinstance(other, Mapping) or not other.get("kind"):
@@ -3949,23 +3966,34 @@ def _dispatch_part_of(
                         )
                     )
 
-                choice_candidates = [
-                    c for c in candidates
-                    if not (
-                        _kind_matches(c.get("container_kind"), c.get("part_kind"))
-                        and rev_cues.get(_fold(c.get("name"))) is not None
-                        and fwd_cues.get(_fold(c.get("name"))) is None
-                        and not _inverse_contested(c)
-                    )
-                ]
+                choice_candidates: list[dict] = []
+                peer_only_without_cue = True
+                for c in candidates:
+                    cfold = _fold(c.get("name"))
+                    same = _kind_matches(
+                        c.get("container_kind"), c.get("part_kind"))
+                    fwd = fwd_cues.get(cfold)
+                    rev = rev_cues.get(cfold)
+                    if (same and _is_peer_default_pair(
+                            c.get("container_kind"), c.get("part_kind"))
+                            and fwd is None and rev is None):
+                        continue
+                    if same and rev is not None and fwd is None and not _inverse_contested(c):
+                        peer_only_without_cue = False
+                        continue
+                    peer_only_without_cue = False
+                    choice_candidates.append(c)
                 if not choice_candidates:
                     stats["held"] += 1
+                    evidence = (
+                        "same-kind peers with no stated containment cue — held"
+                        if peer_only_without_cue
+                        else "all same-kind candidates contradict stated "
+                             "containment direction — held")
                     out.append(Connection(
                         family=FAMILY_PART_OF, src=str(part["name"]), dst="",
                         predicate="", band="held", rung="held",
-                        evidence=(
-                            "all same-kind candidates contradict stated "
-                            "containment direction — held"),
+                        evidence=evidence,
                         candidates=candidates[:MAX_CHOICE_CANDIDATES]))
                     continue
                 offered = [str(c["name"])

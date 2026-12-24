@@ -5566,3 +5566,50 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert "part_of:Basic" not in seen_ids, seen_ids
         assert "part_of:Pro" not in seen_ids, seen_ids
         assert _edges(out) == {("Basic", "SSO"), ("Pro", "Analytics")}, out["decisions"]
+
+    def test_co_mentioned_peer_products_without_cue_do_not_escalate(self) -> None:
+        text = "Both Basic and Pro include SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        seen_ids: list[str] = []
+
+        def spy(iid: str, _prompt: str, _offered: Any) -> str:
+            seen_ids.append(iid)
+            return NONE
+
+        out = dispatch_connections(batch, source_turns=[text], escalate=spy)
+        assert "part_of:Basic" not in seen_ids, seen_ids
+        assert "part_of:Pro" not in seen_ids, seen_ids
+        assert _edges(out) == {("Basic", "SSO"), ("Pro", "SSO")}, out["decisions"]
+
+    def test_non_bundle_same_kind_hierarchy_still_resolves_across_sentences(self) -> None:
+        from tortoise.connection_dispatch import _store_container_candidates
+
+        entities = [
+            {"name": "Platform Epic", "kind": "dev:epic", "items": [0]},
+            {"name": "Billing Epic", "kind": "dev:epic", "items": [1]},
+        ]
+        part = next(e for e in entities if e["name"] == "Billing Epic")
+        candidates = part_of_candidates(part, entities, containment_declarations())
+        assert [c["name"] for c in candidates] == ["Platform Epic"]
+        assert candidates[0]["shared_items"] == 0
+
+        stored = [{"id": "e1", "name": "Platform Epic", "kind": "dev:epic"}]
+        read = _store_container_candidates(
+            part, containment_declarations(), stored,
+            claim_tokens=frozenset({"billing"}))
+        assert [c["name"] for c in read] == ["Platform Epic"]
+
+        product = {"name": "Mail", "kind": "product-strategy:product", "items": []}
+        stored_products = [{"id": "p1", "name": "Enterprise Suite",
+                            "kind": "product-strategy:product"}]
+        assert _store_container_candidates(
+            product, containment_declarations(), stored_products) == []
