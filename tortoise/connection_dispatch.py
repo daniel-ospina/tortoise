@@ -1640,6 +1640,15 @@ _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "missing", "absent", "unavailable",
 })
 
+#: Weaker contest words that only deny containment when both endpoints are in
+#: the same clause ("Basic is unrelated to SSO"), so an unrelated subordinate
+#: clause ("... when nothing references it") does not block a confirmed cue.
+_COOCCUR_WEAK_CONTEST_WORDS: frozenset[str] = frozenset({
+    "unrelated", "independent", "independently", "nothing", "disjoint",
+    "distinct", "different", "apart", "decoupled", "disconnected",
+    "incompatible", "unconnected",
+})
+
 _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
     "correction", "retracted", "withdrawn", "incorrect",
 })
@@ -1716,17 +1725,28 @@ def _script_family(ch: str) -> str:
     return "other_word"
 
 
+#: Script families that do not delimit words with spaces (CJK and Hangul),
+#: so same-script adjacency is part of the surrounding word, not a boundary.
+_NO_DELIM_FAMILIES: frozenset[str] = frozenset({
+    "han", "hangul", "hiragana", "katakana",
+})
+
+
 def _anchor_boundary(text: str, start: int, end: int) -> bool:
     """True when ``text[start:end]`` sits on word or script boundaries."""
     if start > 0:
         lf = _script_family(text[start - 1])
         ff = _script_family(text[start])
-        if lf == "mark" or ff == "mark" or (lf != "other" and lf == ff):
+        if lf == "mark" or ff == "mark":
+            return False
+        if lf != "other" and lf == ff and lf not in _NO_DELIM_FAMILIES:
             return False
     if end < len(text):
         rf = _script_family(text[end])
         ef = _script_family(text[end - 1])
-        if rf == "mark" or ef == "mark" or (rf != "other" and rf == ef):
+        if rf == "mark" or ef == "mark":
+            return False
+        if rf != "other" and rf == ef and rf not in _NO_DELIM_FAMILIES:
             return False
     return True
 
@@ -1915,7 +1935,10 @@ def _item_blocks_cooccurrence_containment(
             has_container = container_tokens <= ctset
             if not (has_part or has_container):
                 continue
-            if _has_contest_word(ctoks):
+            if _has_contest_word(ctoks) or (
+                has_part and has_container
+                and any(tok in _COOCCUR_WEAK_CONTEST_WORDS for tok in ctoks)
+            ):
                 clause_confirmed = (
                     _states_containment(
                         {"points": [{"content": clause + delim}]},
@@ -1928,7 +1951,8 @@ def _item_blocks_cooccurrence_containment(
                 p_at = _anchors_at(ctoks, part_tokens)
                 hi = max(max(c_at, default=-1), max(p_at, default=-1))
                 for idx, tok in enumerate(ctoks):
-                    if tok not in _COOCCUR_CONTEST_WORDS:
+                    if (tok not in _COOCCUR_CONTEST_WORDS
+                            and tok not in _COOCCUR_WEAK_CONTEST_WORDS):
                         continue
                     if (tok == "not" and idx + 1 < len(ctoks)
                             and ctoks[idx + 1] in {"only", "just"}):

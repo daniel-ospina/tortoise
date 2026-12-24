@@ -2325,6 +2325,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         ("Lumen Core includes AIｶ.", "AI", True),
         ("ＡＩはLumen Fieldに含まれます。", "AI", True),
         ("AI中存在限制。", "AI", True),
+        ("제품은 팀을 포함합니다.", "팀", True),
+        ("训练包含报告", "训练", True),
         ("café is included.", "cafe\u0301", True),
         ("cafe\u0301 is included.", "café", True),
         ("Lumen\nCore includes SSO.", "Lumen Core", True),
@@ -2899,6 +2901,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic and SSO appear in the notes.",
         "Both Basic and SSO were listed.",
         "Basic was mentioned in the same note as SSO.",
+        "Basic is unrelated to SSO.",
+        "Basic is independent of SSO.",
+        "Basic shares nothing with SSO.",
+        "Basic is disjoint from SSO.",
     ])
     def test_negative_formulations_without_containment_verb_block_auto_bind(
         self, text: str,
