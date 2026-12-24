@@ -250,3 +250,175 @@ def test_backfill_point_search_tsv_script_is_importable_and_batched() -> None:
     assert "where search_tsv is null limit %s" in norm_sql
     assert "update public.point as p set search_tsv = pg_catalog.to_tsvector" in norm_sql
     assert "coalesce(p.props->>'_aliastext', '')" in norm_sql
+
+
+def test_record_lexical_object_uses_candidate_postfold_never_whole_table_prefetch(monkeypatch) -> None:
+    """`record_lexical.text_search('object', ...)` must NEVER call whole-table
+    `_folded_terminal_keys` (which overflows on live-v4's 43k+ objects); instead
+    it runs `record_lexical_search_object` first, folds ONLY returned candidate
+    IDs via `_folded_candidate_terminal_keys`, drops terminal objects, paginates
+    round 2 excluding `seen_keys`, and populates `hit_props`."""
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+
+    def _forbid_whole_table(*_a, **_kw):
+        raise AssertionError("object lexical search must NEVER call whole-table _folded_terminal_keys")
+
+    monkeypatch.setattr(record_vector, "_folded_terminal_keys", _forbid_whole_table)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_MIN_WINDOW", 2)
+    monkeypatch.setattr(record_vector, "_FOLDED_CANDIDATE_OVERFETCH", 1)
+
+    rpc_calls: list[tuple] = []
+    fold_batches: list[list[str]] = []
+
+    def _fake_candidate_fold(_conn, _cur, _scope, _et, candidate_ids, _excl, *, folded_props=None, **_kw):
+        fold_batches.append(list(candidate_ids))
+        if folded_props is not None:
+            for cid in candidate_ids:
+                folded_props[cid] = {"id": cid, "status": "archived" if cid.startswith("dead") else "live"}
+        return {cid for cid in candidate_ids if cid.startswith("dead")}
+
+    monkeypatch.setattr(record_vector, "_folded_candidate_terminal_keys", _fake_candidate_fold)
+
+    class _FakeCur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            assert "record_lexical_search_object" in sql
+            rpc_calls.append(tuple(params))
+            ex = set(params[4] or ())
+            if not ex:
+                # Round 1 fills window=2 with 1 dead + 1 live -> triggers round 2
+                self._rows = [("dead-1", 0.9, "2026-12-23"), ("live-1", 0.8, "2026-12-23")]
+            else:
+                assert ex == {"dead-1", "live-1"}
+                self._rows = [("live-2", 0.7, "2026-12-23")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def __init__(self):
+            self.cur = _FakeCur()
+
+        def cursor(self):
+            return self.cur
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _FakeConn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    hit_props: dict[str, dict] = {}
+    out = rl.text_search(
+        scope, "object", "permissions architecture", 2,
+        record_dsn="postgresql://test", hit_props=hit_props,
+    )
+    assert out == [("live-1", 0.8), ("live-2", 0.7)]
+    assert len(rpc_calls) == 2
+    assert fold_batches == [["dead-1", "live-1"], ["live-2"]]
+    assert hit_props["live-1"]["status"] == "live"
+    assert hit_props["live-2"]["status"] == "live"
+
+
+def test_record_lexical_event_uses_candidate_pk_postfilter_never_whole_table_scan(monkeypatch) -> None:
+    """`record_lexical.text_search('event', ...)` must NEVER call whole-table
+    `_props_terminal_keys` (498ms Seq Scan on live-v4); it runs
+    `record_lexical_search_event` first with `r.node_key` and checks ONLY
+    candidate PKs via `_props_candidate_terminal_keys`."""
+    from tortoise import record_projection, record_serve, record_vector
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+
+    def _forbid_full_scan(*_a, **_kw):
+        raise AssertionError("event lexical search must NEVER call whole-table _props_terminal_keys")
+
+    monkeypatch.setattr(record_vector, "_props_terminal_keys", _forbid_full_scan)
+
+    seen_sql: list[tuple[str, tuple]] = []
+
+    class _FakeCur:
+        def __init__(self):
+            self._rows = []
+
+        def execute(self, sql, params=()):
+            seen_sql.append((sql, tuple(params)))
+            if "record_lexical_search_event" in sql:
+                assert "r.node_key AS _node_key" in sql
+                self._rows = [
+                    ("ev-term-alias", 0.95, "nk-term"),
+                    ("ev-live-alias", 0.85, "nk-live"),
+                ]
+            elif "FROM public.event AS t" in sql:
+                assert "t.node_key = ANY(%s)" in sql
+                assert list(params[2]) == ["nk-term", "nk-live"]
+                self._rows = [("ev-term-alias", "nk-term")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(record_serve, "open_record", lambda *a, **k: _FakeConn())
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    out = rl.text_search(
+        scope, "event", "permissions decision", 5,
+        record_dsn="postgresql://test",
+    )
+    assert out == [("ev-live-alias", 0.85)]
+    assert len(seen_sql) == 2
+
+
+def test_record_vector_count_gives_single_aggregate_half_budget_reserve(monkeypatch) -> None:
+    """`_record_vector_count` runs ONE aggregate statement, so it uses
+    `record_statement_ms(timeout_ms, statements=2)` (250ms on a 500ms read)
+    instead of dividing by 3 (167ms), preserving a full 50% graph reserve."""
+    from tortoise import record_projection, record_serve, record_vector
+
+    captured_timeout: list[int | None] = []
+
+    class _FakeCur:
+        def execute(self, _sql, _params=()):
+            pass
+
+        def fetchone(self):
+            return (2150,)
+
+        def close(self):
+            pass
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def close(self):
+            pass
+
+    def _fake_open(_dsn=None, *, statement_timeout_ms=None, **_kw):
+        captured_timeout.append(statement_timeout_ms)
+        return _FakeConn()
+
+    monkeypatch.setattr(record_serve, "open_record", _fake_open)
+    monkeypatch.setattr(record_projection, "scope_connection", lambda conn, _org: conn.cursor())
+
+    scope = record_vector._Scope(org_id="org-1", graph_id="g-1")
+    cnt = record_vector._record_vector_count(
+        "point", scope, record_dsn="postgresql://test", timeout_ms=500, at_least=2150,
+    )
+    assert cnt == 2150
+    assert captured_timeout == [250]

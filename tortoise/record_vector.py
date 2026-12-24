@@ -1091,7 +1091,10 @@ def _record_vector_count(label: str, scope: _Scope, *,
         conn = (open_record(record_dsn) if timeout_ms is None
                 else open_record(
                     record_dsn,
-                    statement_timeout_ms=record_statement_ms(timeout_ms)))
+                    # One aggregate statement + one graph reserve share (#11691):
+                    # avoids needlessly clipping a one-shot startup coverage check
+                    # to 1/3 (167ms) while still leaving half the budget for fallback.
+                    statement_timeout_ms=record_statement_ms(timeout_ms, statements=2)))
     except Exception:  # noqa: BLE001, RUF100 — unmeasurable, not zero
         return None
     try:
@@ -2096,6 +2099,7 @@ def _folded_candidate_terminal_keys(
     excluded_statuses: tuple | None,
     *,
     arm: _FoldedArmBudget | None = None,
+    folded_props: dict[str, dict] | None = None,
 ) -> set[str] | None:
     """Which of ``candidate_ids`` this label's RECORD fold calls TERMINAL (`#13629`).
 
@@ -2111,13 +2115,18 @@ def _folded_candidate_terminal_keys(
     `record_serve.carrier_population_nodes`, so the fold agrees with the other
     doors; only the candidates' own terminal status is reported.
 
-    Returns ``set()`` with zero queries when ``excluded_statuses == ()`` (the
-    audit opt-in) or ``candidate_ids`` is empty. Returns ``None`` if the
-    candidate lifecycle-event read hits ``LifecycleEventStreamTruncated``.
-    Fail-closed: any candidate id that disappears or fails to fold is included
-    in the returned terminal set so it cannot leak through unverified.
+    When ``folded_props`` is supplied, records each folded candidate's property
+    dict keyed by ``node.key`` so lexical hydration reuses the fold without a
+    whole-table prefetch.
+
+    Returns ``set()`` with zero queries when ``excluded_statuses == ()`` (and
+    ``folded_props is None``) or ``candidate_ids`` is empty. Returns ``None`` if
+    the candidate lifecycle-event read hits ``LifecycleEventStreamTruncated``.
+    Fail-closed: when ``excluded_statuses != ()``, any candidate id that
+    disappears or fails to fold is included in the returned terminal set so it
+    cannot leak through unverified.
     """
-    if excluded_statuses == () or not candidate_ids:
+    if not candidate_ids or (excluded_statuses == () and folded_props is None):
         return set()
     from .cache_projection import (
         LifecycleEventStreamTruncated,
@@ -2185,12 +2194,19 @@ def _folded_candidate_terminal_keys(
                 f"the {_FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
         folded = apply_event_stream_folds(fold_nodes, events)
         vocabulary, _include_outdated = _status_vocab_for(label)
-        excluded = frozenset(excluded_statuses or vocabulary)
+        excluded = (
+            frozenset() if excluded_statuses == ()
+            else frozenset(excluded_statuses or vocabulary)
+        )
         candidate_set = set(candidate_ids)
         for node in folded:
             if node.key not in candidate_set:
                 continue
             folded_keys.add(node.key)
+            if folded_props is not None:
+                folded_props[node.key] = node.props
+            if not excluded:
+                continue
             status = node.props.get("status")
             if isinstance(status, str) and status in excluded:
                 terminal.add(node.key)
@@ -2200,9 +2216,10 @@ def _folded_candidate_terminal_keys(
                     stage_slot=node.props.get("pipelineSlot")):
                 terminal.add(node.key)
                 continue
-    for cid in candidate_ids:
-        if cid not in folded_keys:
-            terminal.add(cid)
+    if excluded_statuses != ():
+        for cid in candidate_ids:
+            if cid not in folded_keys:
+                terminal.add(cid)
     return terminal
 
 
@@ -2426,6 +2443,54 @@ def _props_terminal_keys(
     if len(rows) > _FOLDED_TERMINAL_KEY_BUDGET:
         return None
     return [row[0] for row in rows if isinstance(row[0], str) and row[0]]
+
+
+def _props_candidate_terminal_keys(
+    cur: Any,
+    scope: _Scope,
+    entity_type: str,
+    candidate_node_keys: Sequence[str],
+    excluded_statuses: tuple | None,
+) -> set[str]:
+    """Candidate-scoped terminal-key check for ``_PROPS_STATUS`` labels (e.g. ``event``).
+
+    Primary-key counterpart to :func:`_props_terminal_keys`: checks ONLY the
+    bounded candidate window returned by GIN lexical search via
+    ``t.node_key = ANY(%s)`` (the PK `(org_id, graph_id, node_key)`) instead of
+    sequentially scanning every row's JSONB ``props`` in ``public.event``
+    (measured on live-v4: 498 ms full-table scan -> <2 ms PK lookup).
+
+    Returns the set of terminal keys (both ``hit_key`` and ``node_key``) so the
+    caller can filter survivors reliably even if a legacy row's ``event_id``
+    differs from ``node_key``. Returns ``set()`` with zero queries when
+    ``excluded_statuses == ()`` or ``candidate_node_keys`` is empty.
+    """
+    if excluded_statuses == () or not candidate_node_keys:
+        return set()
+    from .record_projection import _terminal_position_sql
+    from .search_engine import _status_vocab_for
+
+    table, id_column = LABEL_SERVED[entity_type][0], LABEL_SERVED[entity_type][1]
+    vocabulary, _include_outdated = _status_vocab_for(entity_type.capitalize())
+    literal = ", ".join(_sql_literal(value) for value in sorted(
+        excluded_statuses or vocabulary))
+    cur.execute(
+        f"SELECT coalesce(t.{id_column}, t.node_key), t.node_key "
+        f"FROM public.{table} AS t "
+        f"WHERE t.org_id = %s AND t.graph_id = %s "
+        f"  AND t.node_key = ANY(%s) "
+        f"  AND (coalesce(t.props->>'status', '') IN ({literal}) "
+        f"       OR ({_terminal_position_sql('t')}))",
+        (scope.org_id, scope.graph_id, list(candidate_node_keys)),
+    )
+    terminal: set[str] = set()
+    for row in cur.fetchall():
+        if not row:
+            continue
+        for val in row[:2]:
+            if isinstance(val, str) and val:
+                terminal.add(val)
+    return terminal
 
 
 def _recency_sql(columns: tuple[str | None, str | None], alias: str = "t") -> str:

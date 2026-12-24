@@ -708,6 +708,7 @@ def rpc_text_statement(
     excluded_kinds: Sequence[str] | None = None,
     excluded_kind_concept_ids: Sequence[str] | None = None,
     include_hit_props: bool = False,
+    include_node_key: bool = False,
     keep_numeric: bool = False,
     expansion_terms: Sequence[str] | None = None,
 ) -> tuple[str, tuple[Any, ...]] | None:
@@ -775,13 +776,14 @@ def rpc_text_statement(
             entity_type == "document", kinds_arg, kcids_arg,
         )
 
+    node_key_col = ", r.node_key AS _node_key" if include_node_key else ""
     if include_hit_props:
         fields = _HIT_FIELDS.get(entity_type)
         detail = f", {', '.join(fields.values())}" if fields else ""
         if entity_type in ("object", "subject"):
             detail = ", t.created_at"
         sql = (
-            f"SELECT r.hit_key AS key, r.score AS score{detail} "
+            f"SELECT r.hit_key AS key, r.score AS score{detail}{node_key_col} "
             f"FROM {call_sql} WITH ORDINALITY AS r(node_key, hit_key, score, ord) "
             f"JOIN public.{table} AS t "
             f"ON t.org_id = %s AND t.graph_id = %s AND t.node_key = r.node_key "
@@ -790,7 +792,7 @@ def rpc_text_statement(
         return sql, (*call_params, scope.org_id, scope.graph_id)
 
     sql = (
-        f"SELECT r.hit_key AS key, r.score AS score "
+        f"SELECT r.hit_key AS key, r.score AS score{node_key_col} "
         f"FROM {call_sql} WITH ORDINALITY AS r(node_key, hit_key, score, ord) "
         f"ORDER BY r.ord"
     )
@@ -1253,8 +1255,6 @@ def text_search(
         open_record,
     )
 
-    where: list[str] | None = None
-    key_params: Sequence[Any] = ()
     status_source = _rv._STATUS_COLUMN.get(entity_type)
     # Event also folds lifecycle status, but uses its own projection and
     # recency keys. Only Object and Subject need named-row hydration.
@@ -1307,14 +1307,18 @@ def text_search(
 
     def _build_rpc_stmt(
         terminal_keys: list[str] | None,
+        *,
+        batch_limit: int = limit,
+        include_node_key: bool = False,
     ) -> tuple[str, tuple[Any, ...]] | None:
         stmt = rpc_text_statement(
-            entity_type, scope, query, limit,
+            entity_type, scope, query, batch_limit,
             excluded_keys=terminal_keys,
             excluded_statuses=excluded_statuses,
             kinds=kinds,
             kind_concept_ids=kind_concept_ids,
             include_hit_props=hit_props is not None,
+            include_node_key=include_node_key,
             keep_numeric=keep_numeric,
             expansion_terms=expansion_terms,
         )
@@ -1326,11 +1330,12 @@ def text_search(
             tie = ""
             if named:
                 secondary = rpc_text_statement(
-                    entity_type, scope, query, limit,
+                    entity_type, scope, query, batch_limit,
                     excluded_keys=terminal_keys,
                     excluded_kinds=kinds,
                     excluded_kind_concept_ids=kind_concept_ids,
                     include_hit_props=True,
+                    include_node_key=include_node_key,
                     keep_numeric=keep_numeric,
                     expansion_terms=expansion_terms,
                 )
@@ -1341,10 +1346,11 @@ def text_search(
                 others = TIER_PRIORS.keys() - set(kinds)
                 if others and len(others) < len(TIER_PRIORS):
                     secondary = rpc_text_statement(
-                        entity_type, scope, query, limit,
+                        entity_type, scope, query, batch_limit,
                         kinds=sorted(others),
                         excluded_statuses=excluded_statuses,
                         include_hit_props=True,
+                        include_node_key=include_node_key,
                         keep_numeric=keep_numeric,
                         expansion_terms=expansion_terms,
                     )
@@ -1356,9 +1362,11 @@ def text_search(
         cur_where: list[str] | None,
         cur_key_params: Sequence[Any],
         engine: str = ENGINE_TSVECTOR,
+        *,
+        batch_limit: int = limit,
     ) -> tuple[str, tuple[Any, ...]] | None:
         stmt = text_statement(
-            entity_type, scope, query, limit,
+            entity_type, scope, query, batch_limit,
             where=cur_where, key_params=cur_key_params,
             excluded_statuses=excluded_statuses,
             kinds=kinds,
@@ -1390,7 +1398,7 @@ def text_search(
                     neg_params.append(list(kind_concept_ids))
                 if neg_preds:
                     secondary = text_statement(
-                        entity_type, scope, query, limit,
+                        entity_type, scope, query, batch_limit,
                         where=[*(cur_where or []), *neg_preds],
                         key_params=(*cur_key_params, *neg_params), include_hit_props=True,
                         keep_numeric=keep_numeric, expansion_terms=expansion_terms,
@@ -1402,7 +1410,7 @@ def text_search(
                 others = TIER_PRIORS.keys() - set(kinds)
                 if others and len(others) < len(TIER_PRIORS):
                     secondary = text_statement(
-                        entity_type, scope, query, limit, kinds=sorted(others),
+                        entity_type, scope, query, batch_limit, kinds=sorted(others),
                         excluded_statuses=excluded_statuses, include_hit_props=True,
                         keep_numeric=keep_numeric, expansion_terms=expansion_terms,
                         engine=engine)
@@ -1411,15 +1419,17 @@ def text_search(
         return stmt
 
     engine = lexical_engine()
+    use_direct_tsvector = False
+    use_pg_search = engine == ENGINE_PG_SEARCH
 
     def _reopen_after(cause: BaseException) -> None:
         """Rollback/reopen through the ONE door after a fallback error.
 
         The transaction-local statement_timeout and (when folded) the
         REPEATABLE READ snapshot belong to the old transaction, so the fallback
-        must re-enter through `open_record` and re-read the fold.
+        must re-enter through `open_record`.
         """
-        nonlocal conn, cur, terminal_keys, where, key_params
+        nonlocal conn, cur
         if hasattr(conn, "rollback"):
             conn.rollback()
         with contextlib.suppress(Exception):
@@ -1434,84 +1444,26 @@ def text_search(
         cur = scope_connection(conn, scope.org_id)
         if folded:
             folded_props.clear()
-            fold = _rv._folded_terminal_keys(
-                conn, cur, scope, entity_type,
-                excluded_statuses,
-                folded_props=folded_props if named and hit_props is not None else None)
-            if fold is None:
-                raise RecordTextDeclined(
-                    f"the `{entity_type}` fold prefetch is over its row/event "
-                    "budget") from cause
-            terminal_keys, _available = fold
-            where = [f"{key_column} <> ALL(%s)"] if terminal_keys else None
-            key_params = (terminal_keys,) if terminal_keys else ()
 
-    def _run_tsvector() -> list:
-        """The shipped tsvector path: hardened RPC, then direct SQL on 42883."""
-        rpc_stmt = _build_rpc_stmt(terminal_keys)
-        if rpc_stmt is None:  # unreachable — LABEL_SERVED was checked above
-            return []
-        try:
-            return _search_rows(cur, *rpc_stmt)
-        except RecordTextError as rpc_err:
-            if not _is_rpc_missing_error(rpc_err):
-                raise
-            # Invariant 5 (#16614): graceful migration-skew fallback ONLY on
-            # UndefinedFunction (42883) for our lexical RPCs (older DB before
-            # `20261217010000_record_lexical_rls_search_rpc.sql` is applied).
-            # Never falls back on 42501 (missing GUC / privilege refusal).
-            _RPC_LOG.warning(
-                "record_lexical RPC unavailable for %s (migration "
-                "20261217010000_record_lexical_rls_search_rpc.sql not applied); "
-                "falling back to direct RLS table query",
-                entity_type,
-            )
-            _reopen_after(rpc_err)
-            direct_stmt = _build_direct_stmt(where, key_params)
-            if direct_stmt is None:
-                return []
-            return _search_rows(cur, *direct_stmt)
-
-    try:
-        cur = scope_connection(conn, scope.org_id)
-        terminal_keys: list[str] | None = None
-        if folded:
-            # ⛔ `object`/`subject` cannot answer a status COLUMN predicate (§2.6
-            # refuses `status` as a column); the cage comes from the record's own
-            # journal fold, through the ONE home `record_vector` already uses. A
-            # leg that skipped this would return exactly the rows `#689` exists
-            # to hide — on the leg that answers FIRST, where the leak would reach
-            # every read rather than a repair.
-            fold = _rv._folded_terminal_keys(
-                conn, cur, scope, entity_type,
-                excluded_statuses, folded_props=folded_props if named and hit_props is not None else None)
-            if fold is None:
-                raise RecordTextDeclined(
-                    f"the `{entity_type}` fold prefetch is over its row/event "
-                    "budget")
-            terminal_keys, _available = fold
-            if terminal_keys:
-                where = [f"{key_column} <> ALL(%s)"]
-                key_params = (terminal_keys,)
-        elif props_status:
-            # Event stores status/isClosed/pipelineSlot directly in `props`
-            # (not in EVENT_STREAM_FOLDS): fetch only terminal keys from
-            # `public.event` without scanning `public.journal_event` (#16675).
-            terminal_keys = _rv._props_terminal_keys(
-                cur, scope, entity_type, excluded_statuses)
-            if terminal_keys is None:
-                raise RecordTextDeclined(
-                    f"the `{entity_type}` terminal-key set is over its bind "
-                    "budget")
-            if terminal_keys:
-                where = [f"{key_column} <> ALL(%s)"]
-                key_params = (terminal_keys,)
-        if engine == ENGINE_PG_SEARCH:
+    def _run_batch(
+        *,
+        batch_limit: int,
+        excluded_keys: list[str] | None,
+        include_node_key: bool = False,
+    ) -> tuple[list, bool]:
+        """Run one lexical search batch; returns ``(rows, used_rpc_with_node_key)``."""
+        nonlocal use_direct_tsvector, use_pg_search
+        cur_where = [f"{key_column} <> ALL(%s)"] if excluded_keys else None
+        cur_key_params: Sequence[Any] = (excluded_keys,) if excluded_keys else ()
+        if use_pg_search:
             try:
-                pg_stmt = _build_direct_stmt(where, key_params, engine=ENGINE_PG_SEARCH)
+                pg_stmt = _build_direct_stmt(
+                    cur_where, cur_key_params,
+                    engine=ENGINE_PG_SEARCH, batch_limit=batch_limit,
+                )
                 if pg_stmt is None:
-                    return []
-                rows = _search_rows(cur, *pg_stmt)
+                    return [], False
+                return _search_rows(cur, *pg_stmt), False
             except RecordTextError as pg_err:
                 if not _is_pg_search_unavailable_error(pg_err):
                     raise
@@ -1525,10 +1477,177 @@ def text_search(
                 )
                 if status_trace is not None:
                     status_trace.append(_pg_search_fallback_entry())
+                use_pg_search = False
                 _reopen_after(pg_err)
-                rows = _run_tsvector()
+        if not use_direct_tsvector:
+            rpc_stmt = _build_rpc_stmt(
+                excluded_keys,
+                batch_limit=batch_limit,
+                include_node_key=include_node_key,
+            )
+            if rpc_stmt is None:
+                return [], False
+            try:
+                return _search_rows(cur, *rpc_stmt), include_node_key
+            except RecordTextError as rpc_err:
+                if not _is_rpc_missing_error(rpc_err):
+                    raise
+                # Invariant 5 (#16614): graceful migration-skew fallback ONLY on
+                # UndefinedFunction (42883) for our lexical RPCs (older DB before
+                # `20261217010000_record_lexical_rls_search_rpc.sql` is applied).
+                # Never falls back on 42501 (missing GUC / privilege refusal).
+                _RPC_LOG.warning(
+                    "record_lexical RPC unavailable for %s (migration "
+                    "20261217010000_record_lexical_rls_search_rpc.sql not applied); "
+                    "falling back to direct RLS table query",
+                    entity_type,
+                )
+                use_direct_tsvector = True
+                _reopen_after(rpc_err)
+        direct_stmt = _build_direct_stmt(
+            cur_where, cur_key_params,
+            engine=ENGINE_TSVECTOR, batch_limit=batch_limit,
+        )
+        if direct_stmt is None:
+            return [], False
+        return _search_rows(cur, *direct_stmt), False
+
+    # Base column count per row BEFORE any trailing `_node_key` column:
+    # `(key, score)` + optional hit_props columns.
+    if hit_props is not None:
+        if entity_type in ("object", "subject"):
+            _base_row_cols = 3
+        elif entity_type in _HIT_FIELDS:
+            _base_row_cols = 2 + len(_HIT_FIELDS[entity_type])
         else:
-            rows = _run_tsvector()
+            _base_row_cols = 2
+    else:
+        _base_row_cols = 2
+
+    def _run_candidate_postfilter() -> list:
+        """Candidate-scoped post-filtering for `folded` (`object`/`subject`) and
+        `props_status` (`event`) labels (#13629 parity).
+
+        Runs the indexed GIN lexical search FIRST over a bounded candidate window
+        and folds/checks terminal status ONLY for those returned candidates via
+        primary-key lookups (`t.node_key = ANY(%s)`), avoiding whole-table
+        prefetches that always overflow on large tenants (live-v4: 43k+ objects,
+        498 ms full-table `public.event` scan).
+        """
+        needs_status_check = excluded_statuses != ()
+        needs_folded_props = folded and named and hit_props is not None
+        if not needs_status_check and not needs_folded_props:
+            batch, _ = _run_batch(batch_limit=limit, excluded_keys=None)
+            return batch
+
+        target_limit = int(limit)
+        want_nominate = bool(
+            nominate_resident_tiers and (kinds or kind_concept_ids)
+            and hit_props is not None and entity_type in _KIND_COLUMNS
+            and (named or entity_type == "source")
+        )
+        survivors: list = []
+        seen_keys: list[str] = []
+        seen_set: set[str] = set()
+        round_idx = 0
+        want_node_key = props_status and needs_status_check
+
+        while len(survivors) < target_limit:
+            remaining = target_limit - len(survivors)
+            if not needs_status_check:
+                window = target_limit
+            else:
+                mult = _rv._FOLDED_CANDIDATE_OVERFETCH * (2 ** round_idx)
+                min_w = 16 if want_nominate else _rv._FOLDED_CANDIDATE_MIN_WINDOW
+                max_w = 64 if want_nominate else _rv._FOLDED_CANDIDATE_MAX_WINDOW
+                window = min(
+                    max(remaining, min(max(remaining * mult, min_w), max_w)),
+                    _rv._FOLDED_TERMINAL_KEY_BUDGET,
+                )
+            if len(seen_keys) > _rv._FOLDED_TERMINAL_KEY_BUDGET:
+                raise RecordTextDeclined(
+                    f"the `{entity_type}` candidate post-filter exceeded its "
+                    f"{_rv._FOLDED_TERMINAL_KEY_BUDGET}-key bind budget")
+
+            batch, has_node_key = _run_batch(
+                batch_limit=window,
+                excluded_keys=seen_keys or None,
+                include_node_key=want_node_key,
+            )
+            if not batch:
+                break
+
+            seen_before = len(seen_set)
+            new_keys: list[str] = []
+            new_node_keys: list[str] = []
+            cleaned_batch: list[tuple[str, Any]] = []
+            for raw_row in batch:
+                try:
+                    raw_key = raw_row[0]
+                except (TypeError, IndexError):
+                    continue
+                if raw_key is None:
+                    continue
+                skey = str(raw_key)
+                if has_node_key and len(raw_row) > _base_row_cols:
+                    nkey = str(raw_row[-1]) if raw_row[-1] is not None else skey
+                    row_clean = raw_row[:-1]
+                else:
+                    nkey = skey
+                    row_clean = raw_row
+                if skey in seen_set:
+                    continue
+                seen_set.add(skey)
+                seen_keys.append(skey)
+                new_keys.append(skey)
+                new_node_keys.append(nkey)
+                cleaned_batch.append((skey, row_clean))
+
+            if new_keys:
+                if folded:
+                    try:
+                        terminal = _rv._folded_candidate_terminal_keys(
+                            conn, cur, scope, entity_type, new_keys,
+                            excluded_statuses,
+                            folded_props=folded_props if needs_folded_props else None,
+                        )
+                    except _rv.RecordVectorDeclined as decl:
+                        raise RecordTextDeclined(str(decl)) from decl
+                    if terminal is None:
+                        raise RecordTextDeclined(
+                            f"the `{entity_type}` fold prefetch is over its "
+                            "event budget")
+                else:
+                    terminal = _rv._props_candidate_terminal_keys(
+                        cur, scope, entity_type, new_node_keys, excluded_statuses)
+
+                for skey, row_clean in cleaned_batch:
+                    if skey in terminal:
+                        continue
+                    survivors.append(row_clean)
+                    if not want_nominate and len(survivors) >= target_limit:
+                        break
+
+            if not needs_status_check:
+                break
+            if len(survivors) >= target_limit:
+                break
+            if len(batch) < window:
+                break
+            if len(seen_set) == seen_before:
+                break
+            round_idx += 1
+            if want_nominate and round_idx >= 2:
+                break
+
+        return survivors if want_nominate else survivors[:target_limit]
+
+    try:
+        cur = scope_connection(conn, scope.org_id)
+        if folded or props_status:
+            rows = _run_candidate_postfilter()
+        else:
+            rows, _ = _run_batch(batch_limit=limit, excluded_keys=None)
     finally:
         # a failed close is not a read failure
         with contextlib.suppress(Exception):
