@@ -2425,6 +2425,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         }
         out_existing = dispatch_connections(with_existing, declared=declared)
         assert _edges(out_existing) == set(), out_existing["relations"]
+        existing_decs = [d for d in out_existing["decisions"]
+                         if d["family"] == "part_of"]
+        assert any("inverse containment already exists" in d["evidence"]
+                   for d in existing_decs), existing_decs
 
     def test_declared_choice_requires_bounded_passage_and_holds_on_reserved_label(self) -> None:
         declared = {
@@ -2553,6 +2557,13 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         part_dec = next(d for d in out["decisions"] if d["family"] == "part_of")
         assert part_dec["choice"]["escalation_error"] == "RuntimeError"
         assert "secret-token-999" not in str(part_dec)
+
+        nli_stats: dict = {}
+        assert llm_choice.ask(
+            secret_turn, ["entailment", "contradiction", "neutral"],
+            model=fail_spy, stats=nli_stats, item_id="nli:A") is None
+        assert nli_stats["error"] == "RuntimeError"
+        assert "secret-token-999" not in str(nli_stats)
 
         # s2_decision_seam preserves unclipped passage text and uses trusted
         # PART_OF_QUESTION / DECLARED_RELATION_QUESTION.

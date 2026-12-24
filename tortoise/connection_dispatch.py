@@ -1131,16 +1131,14 @@ def _ask(
     from .llm_choice import NLI_MUTATING_LABELS, _canonical_label, is_nli_choice
 
     is_nli = is_nli_choice(offered)
-    _redact = str(item_id or "").startswith(("part_of:", "declared:"))
     if decider is not None:
         if is_nli and getattr(decider, "nli_single_round", False):
             answer, stats = closed_choice(
-                item_id, text, offered, decider, rounds=1, agree=1,
-                redact_error=_redact)
+                item_id, text, offered, decider, rounds=1, agree=1)
         else:
             answer, stats = closed_choice(
-                item_id, text, offered, decider, redact_error=_redact)
-        if _redact and isinstance(stats, dict) and stats.get("error"):
+                item_id, text, offered, decider)
+        if isinstance(stats, dict) and stats.get("error"):
             stats = {**stats, "error": str(stats["error"]).split(":", 1)[0].strip()}
         if answer is not None:
             if (is_nli
@@ -1171,16 +1169,12 @@ def _ask(
                 try:
                     confirmed = confirm_fn(item_id, text, offered, answer)
                 except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
-                    _redact = str(item_id or "").startswith(("part_of:", "declared:"))
                     return None, "held", {
                         **stats,
                         "stage2_confirmed": False,
                         "stage1_proposed": answer,
                         "confirm_held": True,
-                        "confirm_error": (
-                            type(exc).__name__ if _redact
-                            else f"{type(exc).__name__}: {exc}"
-                        ),
+                        "confirm_error": type(exc).__name__,
                     }
                 if confirmed in offered:
                     return confirmed, "jev", {
@@ -1202,14 +1196,7 @@ def _ask(
         try:
             answer = escalate(item_id, text, offered)
         except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
-            _redact = str(item_id or "").startswith(("part_of:", "declared:"))
-            stats = {
-                **stats,
-                "escalation_error": (
-                    type(exc).__name__ if _redact
-                    else f"{type(exc).__name__}: {exc}"
-                ),
-            }
+            stats = {**stats, "escalation_error": type(exc).__name__}
             answer = None
         if answer in offered:
             # ⛔ A slot that EXPLICITLY declares it does not confirm
@@ -2981,7 +2968,14 @@ def _dispatch_part_of(
                     f"directions ({conn.src} <-> {conn.dst}) — held"),
                 candidates=conn.candidates, choice=conn.choice))
         elif inverse in preexisting_containment:
-            continue
+            stats["held"] += 1
+            final_out.append(Connection(
+                family=FAMILY_PART_OF, src=str(conn.src), dst="",
+                predicate="", band="held", rung="held",
+                evidence=(
+                    "inverse containment already exists in the input batch — "
+                    f"not proposed ({conn.dst} <-> {conn.src})"),
+                candidates=conn.candidates, choice=conn.choice))
         else:
             final_out.append(conn)
     return final_out

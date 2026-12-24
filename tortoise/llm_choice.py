@@ -514,8 +514,7 @@ def _record_call(stats: dict | None, model: Any, counter: str) -> None:
 
 def _call(model: Any, system: str, user: str, *, max_tokens: int,
           stats: dict | None, counter: str,
-          plain_text: bool = False,
-          redact_error: bool = False) -> str | None:
+          plain_text: bool = False) -> str | None:
     """One completion, metered; ``None`` on any failure (never a verdict)."""
     _count_attempt(stats)
     try:
@@ -527,9 +526,7 @@ def _call(model: Any, system: str, user: str, *, max_tokens: int,
     except Exception as exc:  # noqa: BLE001, RUF100 — never block a capture
         if stats is not None:
             stats["failed"] = int(stats.get("failed") or 0) + 1
-            stats["error"] = (
-                type(exc).__name__ if redact_error else f"{type(exc).__name__}: {exc}"
-            )
+            stats["error"] = type(exc).__name__
         return None
     _record_call(stats, model, counter)
     return reply
@@ -867,7 +864,7 @@ def ask(text: str, offered: Sequence[str], *, model: Any,
     grounded_choice = not nli and shape in _CHOICE_SHAPES
     reply = _call(model, (_SYSTEM_NLI_FAST if nli else system_for(item_id)), user,
                   max_tokens=ANSWER_MAX_TOKENS, stats=stats, counter="calls",
-                  plain_text=grounded_choice, redact_error=grounded_choice)
+                  plain_text=grounded_choice)
     if reply is None:
         return None
     answer = _offered_in(reply, labels)

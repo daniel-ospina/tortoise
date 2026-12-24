@@ -720,7 +720,7 @@ def test_store_only_hierarchy_endpoint_is_gated_when_in_batch_container_is_demot
     assert res.get("errors") == [], res.get("errors")
     demoted = {e["name"] for e in res["admission"]["demoted"]
                if e.get("section") == "entities"}
-    assert "Harbor" in demoted, res["admission"]["demoted"]
+    assert "The Harbor" in demoted, res["admission"]["demoted"]
     assert _containment_edges(sdk) == set()
     rg = res["relation_grounding"]
     assert rg["applied"] is True, rg
