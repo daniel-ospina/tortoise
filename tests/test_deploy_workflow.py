@@ -13489,3 +13489,12 @@ def test_deploy_build_only_publishes_core_image_without_releasing(tmp_path) -> N
     assert "--wait-timeout" in def_args
     assert "420" in def_args
     assert "--build-only" not in def_args
+
+    # Post-deploy machine-env comparison must be deferred in build-only mode so
+    # fly.toml changes do not fail against the still-running previous release.
+    verify_steps = wf["jobs"]["post-deploy-verify"]["steps"]
+    machine_env_step = next(s for s in verify_steps if s.get("id") == "machine-env")
+    assert machine_env_step.get("if") == "${{ vars.DEPLOY_BUILD_ONLY != 'true' }}"
+    # Health probes remain active in post-deploy-verify regardless of build-only mode.
+    health_step = next(s for s in verify_steps if s.get("id") == "health-gate")
+    assert "DEPLOY_BUILD_ONLY" not in str(health_step.get("if") or "")

@@ -1758,6 +1758,10 @@ jobs:
             --effect "the release health check does not run, so a live release with a dead graph DB plane is not detected here"
       - name: Assert the RUNNING machine env honours every fly-toml-env declaration (#5656)
         id: machine-env
+        # In DEPLOY_BUILD_ONLY=true mode (#17253), deploy-api publishes the core
+        # image without releasing live machines, so live machines intentionally
+        # still run the previous release until the release step promotes it.
+        if: ${{ vars.DEPLOY_BUILD_ONLY != 'true' }}
         # The second half of #4568. `check-fly-secret-drift.py` proves every name
         # has a declared managing source, and that no Fly SECRET shadows a
         # declared `[env]` name — all BUILD-TIME surfaces. Nothing read the
