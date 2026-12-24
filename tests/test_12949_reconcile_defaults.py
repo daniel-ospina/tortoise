@@ -271,7 +271,10 @@ def test_session_indexer_cli_preserves_stated_fields_on_reindex(
                          "critical_decisions": []})
     session = tmp_path / "sess.md"
     session.write_text("---\ntitle: T\n---\nuser: hi\n", encoding="utf-8")
-    monkeypatch.setenv("TORTOISE_DB_URI", os.environ.get("TORTOISE_DB_URI", ""))
+    # main() writes TORTOISE_DB_URI directly from --db; seed monkeypatch with the
+    # ambient value so pytest's undo restores it (absent is recorded as NOTSET
+    # and deleted on teardown).
+    monkeypatch.setenv("TORTOISE_DB_URI", os.environ.get("TORTOISE_DB_URI") or "")
     monkeypatch.setattr(sys, "argv", [
         "session_indexer", str(session), "--db",
         "docker://:x@localhost:1/g", "--no-llm",

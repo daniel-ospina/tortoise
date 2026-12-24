@@ -316,6 +316,12 @@ DELIBERATE_URI_MUTATIONS: dict[str, list[str]] = {
         # to prove the exemption does not over-count
         r'monkeypatch\.setenv\(\s*"TORTOISE_DB_URI"',
     ],
+    # #12949: main() writes TORTOISE_DB_URI directly from `--db
+    # docker://:x@localhost:1/g`; this line seeds monkeypatch so pytest's undo
+    # restores the ambient value (absent stays absent). The SDK is faked, no dial.
+    "test_12949_reconcile_defaults.py": [
+        r'^monkeypatch\.setenv\("TORTOISE_DB_URI",\s*os\.environ\.get\("TORTOISE_DB_URI"\)\s*or\s*""\)$',
+    ],
     # #9664 capstone connector (the ChatGPT onboarding journey): the test drives
     # the REAL HTTP app + tenancy resolver + record seam against a local SQLite
     # db (`TORTOISE_DB_PATH` to a tmp_path), so it forces the EMBEDDED lane — the
