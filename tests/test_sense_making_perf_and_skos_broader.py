@@ -1209,11 +1209,42 @@ def test_latest_readings_excludes_superseded_readings_for_all_indicator_identiti
             "CREATE (m1:Event {id:$m1, eventKind:'measurement', value:5.0, unit:'ms', "
             "  startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
             "(m2:Event {id:$m2, eventKind:'measurement', value:9.0, unit:'ms', "
-            "  startedAt:'2026-12-21T00:00:00Z', status:'retracted', supersedesEventId:$m1}) "
-            "CREATE (m1)-[:aboutObject]->(o), (m2)-[:aboutObject]->(o)",
-            {"k": ind_key, "m1": f"m1-{kind}", "m2": f"m2-{kind}"},
+            "  startedAt:'2026-12-21T00:00:00Z', status:'retracted', supersedesEventId:$m1}), "
+            "(m3:Event {id:$m3, eventKind:'measurement', value:7.0, unit:'ms', "
+            "  startedAt:'2026-12-22T00:00:00Z', status:'live'}) "
+            "CREATE (m1)-[:aboutObject]->(o), (m2)-[:aboutObject]->(o), (m3)-[:aboutObject]->(o)",
+            {
+                "k": ind_key,
+                "m1": f"m1-{kind}",
+                "m2": f"m2-{kind}",
+                "m3": f"m3-{kind}",
+            },
         )
-        assert latest_readings(sdk, ind_key) == []
+        # The superseded m1 is dropped and the live m3 survives, so a door that
+        # fails to anchor the indicator cannot pass by returning an empty list.
+        assert [r.value for r in latest_readings(sdk, ind_key)] == [7.0]
+    finally:
+        sdk.close()
+
+
+def test_indicator_anchor_precedence_matches_entity_resolution(sdk_factory) -> None:
+    """An id shared by a Point and an Object resolves to the same layer through
+    both the root resolver and the indicator anchor."""
+    from tortoise.goal_judgement import _indicator_anchor
+    from tortoise.sense_making import _resolve_indexed_anchor
+
+    sdk = sdk_factory()
+    try:
+        shared = "shared-id-collision"
+        _write(
+            sdk,
+            "CREATE (:Point {id:$k, content:'Colliding Point', status:'live'}), "
+            "(:Object {id:$k, name:'Colliding Object', status:'live'})",
+            {"k": shared},
+        )
+        g = sdk._get_proj().g
+        assert _resolve_indexed_anchor(g, shared) == ("Point", "id")
+        assert _indicator_anchor(g, shared) == ("Point", "id")
     finally:
         sdk.close()
 

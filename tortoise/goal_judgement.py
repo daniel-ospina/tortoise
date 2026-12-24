@@ -1352,7 +1352,23 @@ def _decode_reading_row(row: Sequence[Any]) -> tuple[float | Decimal | None, str
     return None, unit
 
 
-_INDICATOR_ANCHOR_PRECEDENCE: tuple[str, ...] = (
+#: Canonical entity anchor arms — the ONE lookup order shared by
+#: ``sense_making._entity_resolution_arms`` and ``_indicator_anchor``: historical
+#: id/eventId/Source-url precedence first, then the remaining url arms.
+ENTITY_ANCHOR_ARMS: tuple[tuple[str, str], ...] = (
+    ("Point", "id"),
+    ("Object", "id"),
+    ("Subject", "id"),
+    ("Event", "id"),
+    ("Event", "eventId"),
+    ("Source", "id"),
+    ("Source", "url"),
+    ("Object", "url"),
+    ("Point", "url"),
+    ("Subject", "url"),
+    ("Event", "url"),
+)
+_INDICATOR_ANCHOR_LABELS: tuple[str, ...] = (
     "Object", "Point", "Subject", "Event", "Source",
 )
 _INDICATOR_ELIGIBLE_CLAUSE = (
@@ -1369,22 +1385,18 @@ def _indicator_anchor(
 ) -> tuple[str, str] | None:
     """Resolve an indicator node's indexed ``(label, prop)`` anchor.
 
-    Checks ``id`` across ``precedence`` first, then ``Event.eventId``, then
-    ``url`` across ``precedence``. When ``indicator_label`` is given (e.g. from
+    Arms follow ``ENTITY_ANCHOR_ARMS`` (id/eventId/Source-url precedence first,
+    then the remaining url arms). When ``indicator_label`` is given (e.g. from
     ``measuredBy``), resolution stays restricted to that layer so an unrelated
     node sharing the same URL cannot hijack readings or targets.
     """
     if not indicator_id:
         return None
-    precedence: tuple[str, ...] = (
-        (indicator_label,)
-        if indicator_label and indicator_label in _INDICATOR_ANCHOR_PRECEDENCE
-        else _INDICATOR_ANCHOR_PRECEDENCE
-    )
-    ordered_arms: tuple[tuple[str, str], ...] = (
-        *((label, "id") for label in precedence),
-        *((("Event", "eventId"),) if "Event" in precedence else ()),
-        *((label, "url") for label in precedence),
+    restricted = bool(indicator_label) and indicator_label in _INDICATOR_ANCHOR_LABELS
+    ordered_arms = tuple(
+        arm
+        for arm in ENTITY_ANCHOR_ARMS
+        if not restricted or arm[0] == indicator_label
     )
     arm_rank = {arm: idx for idx, arm in enumerate(ordered_arms)}
     arms = [
@@ -1653,7 +1665,7 @@ def latest_readings(
         anchor = ""
         label_clause = (
             f"o:{indicator_label} AND "
-            if indicator_label and indicator_label in _INDICATOR_ANCHOR_PRECEDENCE
+            if indicator_label and indicator_label in _INDICATOR_ANCHOR_LABELS
             else ""
         )
         o_pred = (

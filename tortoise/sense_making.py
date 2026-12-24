@@ -50,6 +50,9 @@ from .goal_judgement import (
     definition_boundary,
     latest_readings,
 )
+from .goal_judgement import (
+    ENTITY_ANCHOR_ARMS as _GOAL_JUDGEMENT_ANCHOR_ARMS,
+)
 from .live import (
     EPISTEMIC_LABELS,
     _terminal_excluded,
@@ -421,35 +424,17 @@ def _group_ids_by_layer(
     return groups
 
 
-_RO_FIRST_PASS_ARMS: tuple[tuple[str, str], ...] = (
-    ("Point", "id"),
-    ("Object", "id"),
-    ("Subject", "id"),
-    ("Event", "id"),
-    ("Event", "eventId"),
-    ("Source", "id"),
-    ("Source", "url"),
-)
-
-
 def _entity_resolution_arms(
     labels: Sequence[str] = _INDEXED_ENTITY_LAYER_LABELS,
 ) -> tuple[tuple[str, str], ...]:
-    """Canonical entity lookup order shared by ``_ro_resolve_entity`` and ``_resolve_indexed_anchor``.
+    """Canonical entity lookup order shared by ``_ro_resolve_entity``,
+    ``_resolve_indexed_anchor`` and ``goal_judgement._indicator_anchor``.
 
     Historical ID/eventId/Source-url precedence comes first, followed by the
     remaining indexed ``(label, prop)`` arms (such as non-Source ``url``).
     """
     allowed = set(labels)
-    first_pass = tuple(arm for arm in _RO_FIRST_PASS_ARMS if arm[0] in allowed)
-    seen = set(first_pass)
-    tail = tuple(
-        (label, prop)
-        for label in labels
-        for prop in _layer_prop_arms(label)
-        if (label, prop) not in seen
-    )
-    return first_pass + tail
+    return tuple(arm for arm in _GOAL_JUDGEMENT_ANCHOR_ARMS if arm[0] in allowed)
 
 
 def _resolve_indexed_anchor(
@@ -2968,7 +2953,7 @@ def _fetch_parent_contexts(
                             "AND coalesce(op.direction, r.direction, '->') <> '-' "
                             "AND r.idx >= 1 AND c <> p "
                             "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
                             "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id"
                         )
@@ -2997,7 +2982,7 @@ def _fetch_parent_contexts(
                             "AND coalesce(op.direction, r.direction, '->') <> '-' "
                             "AND r.idx >= 1 AND p <> c "
                             "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
                             "       coalesce(op.label, r.label, op.op_type, type(r)) AS pred, op.id AS op_id"
                         )
@@ -3026,7 +3011,7 @@ def _fetch_parent_contexts(
                             f"AND NOT type(r) IN [{_SKOS_REL_CYPHER}] "
                             "AND coalesce(r.direction, '->') <> '-' "
                             "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
                             "       coalesce(r.label, type(r)) AS pred"
                         )
@@ -3052,7 +3037,7 @@ def _fetch_parent_contexts(
                             "AND coalesce(p.is_operator, false) = false "
                             "AND NOT p:Concept AND NOT p:ConceptScheme AND NOT p:Tag "
                             "AND coalesce(r.direction, '->') <> '-' "
-                            "RETURN coalesce(p.id, p.eventId), labels(p), "
+                            "RETURN coalesce(p.id, p.eventId, p.url), labels(p), "
                             f"{parent_map} AS props, "
                             "       type(r) AS rtype, coalesce(r.label, type(r)) AS pred"
                         )
