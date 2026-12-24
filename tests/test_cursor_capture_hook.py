@@ -1688,7 +1688,10 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
     allow-list for human ``synthetic_reason`` values and skipping non-dialogue
     ``ConversationItem`` types."""
-    from tortoise.session_import.parsers import parse_cursor
+    from tortoise.session_import.parsers import (
+        _GROK_AUTO_CONTINUE_PROMPT,
+        parse_cursor,
+    )
 
     history = tmp_path / "chat_history.jsonl"
     records = [
@@ -1711,6 +1714,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
          "synthetic_reason": "compaction_meta"},
         {"type": "user", "content": [{"type": "text", "text": "auto"}],
          "synthetic_reason": "auto_continue"},
+        {"type": "user", "content": [{"type": "text", "text": "__auto_continue__"}],
+         "synthetic_reason": "human"},
+        {"type": "user", "content": [{
+            "type": "text", "text": _GROK_AUTO_CONTINUE_PROMPT}],
+         "synthetic_reason": "human"},
         {"type": "user", "content": [{"type": "text", "text": "future"}],
          "synthetic_reason": "some_future_synthetic_reason"},
         {"type": "user", "content": [{"type": "text", "text": "Human typed"}],
@@ -1999,6 +2007,87 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     lines_i = log_i.read_text(encoding="utf-8").splitlines()
     assert str(updates_i) in lines_i, lines_i
     assert str(chat_i) not in lines_i, lines_i
+
+    # (j) An absolute session_id must not discard the $GROK_HOME prefix
+    home_j = tmp_path / "home_j"
+    grok_home_j = tmp_path / "grok_j"
+    bin_j = tmp_path / "bin_j"
+    log_j = tmp_path / "log_j.txt"
+    home_j.mkdir()
+    bin_j.mkdir()
+    _fake_tortoise(bin_j, log_j)
+    (grok_home_j / "sessions").mkdir(parents=True)
+    abs_outside = tmp_path / "abs-outside"
+    abs_outside.mkdir()
+    (abs_outside / "updates.jsonl").write_text("{}\n", encoding="utf-8")
+    proc_j, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": str(abs_outside),
+            "cwd": "/repo",
+            "transcript_path": None,
+        }),
+        home=home_j, bindir=bin_j, extra_env={"GROK_HOME": str(grok_home_j)},
+    )
+    assert proc_j.returncode == 0
+    _wait_for_worker(bin_j / "nohup.log")
+    assert not log_j.exists(), "absolute session_id must be rejected"
+
+    # (k) A single-dot session_id must be rejected
+    home_k = tmp_path / "home_k"
+    grok_home_k = tmp_path / "grok_k"
+    bin_k = tmp_path / "bin_k"
+    log_k = tmp_path / "log_k.txt"
+    home_k.mkdir()
+    bin_k.mkdir()
+    _fake_tortoise(bin_k, log_k)
+    sdir_k = grok_home_k / "sessions" / "enc"
+    sdir_k.mkdir(parents=True)
+    (sdir_k / "updates.jsonl").write_text("{}\n", encoding="utf-8")
+    proc_k, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": ".",
+            "cwd": "/missing-cwd",
+            "transcript_path": None,
+        }),
+        home=home_k, bindir=bin_k, extra_env={"GROK_HOME": str(grok_home_k)},
+    )
+    assert proc_k.returncode == 0
+    _wait_for_worker(bin_k / "nohup.log")
+    assert not log_k.exists(), "single-dot session_id must be rejected"
+
+    # (l) workspace_root alone drives the encoded-cwd candidate (not just cwd)
+    home_l = tmp_path / "home_l"
+    grok_home_l = tmp_path / "grok_l"
+    bin_l = tmp_path / "bin_l"
+    log_l = tmp_path / "log_l.txt"
+    home_l.mkdir()
+    bin_l.mkdir()
+    _fake_tortoise(bin_l, log_l)
+    workspace_l = "/Users/dev/ws"
+    sdir_l = grok_home_l / "sessions" / quote(workspace_l, safe="") / "gb-ws-1"
+    sdir_l.mkdir(parents=True)
+    updates_l = sdir_l / "updates.jsonl"
+    updates_l.write_text("{}\n", encoding="utf-8")
+    decoy_l = grok_home_l / "sessions" / "!other" / "gb-ws-1" / "updates.jsonl"
+    decoy_l.parent.mkdir(parents=True)
+    decoy_l.write_text("{}\n", encoding="utf-8")
+    proc_l, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-ws-1",
+            "workspace_root": workspace_l,
+            "transcript_path": None,
+        }),
+        home=home_l, bindir=bin_l, extra_env={"GROK_HOME": str(grok_home_l)},
+    )
+    assert proc_l.returncode == 0
+    _wait_for_worker(bin_l / "nohup.log")
+    _wait_for_done(log_l)
+    lines_l = log_l.read_text(encoding="utf-8").splitlines()
+    assert str(updates_l) in lines_l, lines_l
+    assert str(decoy_l) not in lines_l, lines_l
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):
