@@ -363,7 +363,9 @@ def test_confirmed_attendance_persists_and_replays_in_both_v2_modes(
 
 
 @pytest.mark.parametrize("mode", ["session", "document"])
-def test_ambiguous_meeting_endpoints_are_refused_not_guessed(tmp_path, mode):
+@pytest.mark.parametrize("duplicate_entity", [False, True])
+def test_ambiguous_meeting_endpoints_are_refused_not_guessed(
+        tmp_path, mode, duplicate_entity):
     """Two emitted meetings whose names fold to the same reference are ambiguous.
 
     ``Straße Review`` and ``STRASSE Review`` are distinct under the extractor's
@@ -387,8 +389,14 @@ def test_ambiguous_meeting_endpoints_are_refused_not_guessed(tmp_path, mode):
                        "predicate": "participatesIn"}],
         "operators": [], "chain_notes": [], "link_before_create": [],
     }
-    case = {"id": "AMB-1", "text": "Priya attended one of the reviews.",
-            "s2": s2}
+    text = "Priya attended one of the reviews."
+    if duplicate_entity:
+        s2["entities"].append({
+            "name": "strasse review", "kind": "core:meeting", "lifecycle": "created",
+            "supersedes": None, "note": None,
+        })
+        text += " The calendar also calls it strasse review."
+    case = {"id": "AMB-1", "text": text, "s2": s2}
     sdk = TortoiseSDK(db, namespace=namespace, event_log_path=journal)
     try:
         sdk._test_guard()
@@ -405,6 +413,11 @@ def test_ambiguous_meeting_endpoints_are_refused_not_guessed(tmp_path, mode):
             "participatesIn endpoint" in w and "ambiguous" in w
             and "NOT guessed" in w
             for w in meta.get("warnings") or []), meta.get("warnings")
+        if duplicate_entity:
+            assert any("not duplicated as an Object" in w
+                       for w in meta["warnings"]), meta["warnings"]
+        sdk._get_proj().rebuild_all(str(tmp_path), confirm_destructive=True)
+        assert _snapshot(sdk._get_proj()) == snap
     finally:
         sdk.close()
 
