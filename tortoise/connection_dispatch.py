@@ -1786,6 +1786,11 @@ _COOCCUR_RETRACTION_WORDS: frozenset[str] = frozenset({
     "scratch", "disregard", "nevermind",
 })
 
+_BARE_FALSITY_WORDS: frozenset[str] = frozenset({
+    "false", "untrue", "wrong", "incorrect", "inaccurate",
+    "lie", "mistake", "error", "outdated", "stale",
+})
+
 #: Closed positive delivery/composition verbs allowed for cross-kind
 #: fast-path binding when a shared item names both the full container and
 #: part with no indirect preposition or modal/hedge marker (#14910).
@@ -1833,8 +1838,9 @@ def _is_bare_retraction_or_anaphor(
     bare_pred = (
         CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
         | _CROSS_KIND_DELIVERY_VERBS
+        | _BARE_FALSITY_WORDS
         | frozenset({"longer", "anymore", "either", "really", "actually",
-                     "true", "false", "support", "supported", "available",
+                     "true", "support", "supported", "available",
                      "unavailable", "offered", "shipped", "provided",
                      "bundled", "added", "introduced"})
     )
@@ -1884,8 +1890,24 @@ def _is_bare_retraction_or_anaphor(
         or (
             len(body) >= 3
             and body[0] in {"is", "are", "was", "were", "does", "do", "did", "can", "will", "would"}
-            and body[1] in anaphor_refs
-            and any(t in (bare_pred | bare_anaphor_preds) for t in body[2:])
+            and (
+                body[1] in {"it", "they"}
+                or (
+                    body[1] in {"that", "this"}
+                    and body[2] in (bare_pred | bare_anaphor_preds | bare_subj_next)
+                )
+            )
+            and (
+                body[2] in (bare_pred | bare_anaphor_preds)
+                or (
+                    len(body) >= 4
+                    and body[2] in {
+                        "not", "no", "never", "still", "also", "already",
+                        "really", "actually", "even", "only", "be", "been", "being",
+                    }
+                    and body[3] in (bare_pred | bare_anaphor_preds)
+                )
+            )
         )
     ):
         return True
@@ -1923,8 +1945,9 @@ def _is_bare_retraction_or_anaphor(
         return True
     if (any(t in anaphor_refs for t in subj_body)
             and (_has_contest_word(body)
-                 or any(t == "false" for t in body)
-                 or any(t in _COOCCUR_WEAK_CONTEST_WORDS for t in body))):
+                 or any(t in _BARE_FALSITY_WORDS for t in body)
+                 or any(t in _COOCCUR_WEAK_CONTEST_WORDS for t in body)
+                 or any(t in _CONTAINMENT_POST_CONDITIONAL for t in subj_body))):
         if bare_subject and not (
             body_content - _COOCCUR_CONTEST_WORDS - _COOCCUR_WEAK_CONTEST_WORDS
             - _BARE_REF_WORDS - bare_pred
@@ -1932,11 +1955,15 @@ def _is_bare_retraction_or_anaphor(
             return True
         if (
             bare_subject
-            and _has_contest_word(body)
+            and (
+                _has_contest_word(body)
+                or any(t in _CONTAINMENT_POST_CONDITIONAL for t in subj_body)
+            )
             and (
                 any(t in bare_anaphor_preds for t in subj_body)
                 or (
-                    subj_body[-1] in (anaphor_refs | {"them", "him", "her"})
+                    _has_contest_word(body)
+                    and subj_body[-1] in (anaphor_refs | {"them", "him", "her"})
                     and len(
                         body_content - _COOCCUR_CONTEST_WORDS
                         - _COOCCUR_WEAK_CONTEST_WORDS - _BARE_REF_WORDS
@@ -1947,17 +1974,20 @@ def _is_bare_retraction_or_anaphor(
         ):
             return True
     if not has_comma and body:
-        has_anaph = any(t in CONTAINMENT_ANAPHORA for t in body)
         if (
-            body[0] == "only"
+            body[0] in {"only", "not"}
             and len(body) > 1
             and body[1] in {"if", "unless", "when", "provided", "assuming"}
-            and len(body) <= (5 if has_anaph else 4)
+            and len(body) <= 6
         ):
             return True
         if (
             body[0] in {"if", "unless", "provided", "assuming"}
-            and len(body) <= (4 if has_anaph else 3)
+            and 2 <= len(body) <= 6
+            and (
+                body[1] in (anaphor_refs | {"you", "we", "they", "not", "never", "still", "already"})
+                or body[1].endswith("ed")
+            )
         ):
             return True
     if content and content <= (
@@ -2349,10 +2379,34 @@ def _item_blocks_cooccurrence_containment(
                             and ctoks[idx + 1] in {"only", "just"}):
                         continue
                     if tok == "not":
-                        if (idx == hi + 1 and idx + 1 < len(ctoks)
-                                and ctoks[idx + 1] not in _NOT_DENIAL_TAILS
-                                and ctoks[idx + 1]
-                                not in _CONTAINMENT_INDIRECT_PREPS):
+                        tail = ctoks[idx + 1:]
+                        dets = {"the", "a", "an", "its", "our", "their", "other"}
+                        if (
+                            idx == hi + 1
+                            and 1 <= len(tail) <= 4
+                            and tail[0] not in _NOT_DENIAL_TAILS
+                            and not tail[0].endswith("ly")
+                            and not any(
+                                t in (
+                                    _COOCCUR_CONTEST_WORDS
+                                    | _COOCCUR_WEAK_CONTEST_WORDS
+                                    | _COOCCUR_HEDGE_WORDS
+                                    | _CONTAINMENT_POST_CONDITIONAL
+                                    | _BARE_FALSITY_WORDS
+                                    | part_tokens
+                                    | container_tokens
+                                )
+                                for t in tail
+                            )
+                            and (
+                                tail[0] not in dets
+                                or (
+                                    len(tail) >= 2
+                                    and tail[1] not in _NOT_DENIAL_TAILS
+                                    and not tail[1].endswith("ly")
+                                )
+                            )
+                        ):
                             continue
                         return True
                     return True
@@ -2369,12 +2423,13 @@ def _item_blocks_cooccurrence_containment(
             ):
                 return True
             # Allow-list gate (#14910): a clause naming BOTH endpoints must
-            # carry affirmative containment evidence — a confirmed directional
-            # cue, a closed delivery/reuse verb, or a prefix-anchored
-            # possessive-scoped name. Any other both-endpoint claim (an
-            # unrecognised denial verb like "prohibits"/"forbids"/"rejects",
-            # an inverted cue, or a non-containment "has") blocks the fast
-            # path instead of relying on a denial blocklist.
+            # carry grammatical affirmative containment evidence — a confirmed
+            # directional cue, a prefix-anchored possessive-scoped name, a
+            # governed active/passive delivery/reuse verb, "comes with", or a
+            # copula part-head restatement ("SSO is a standard feature of
+            # Basic"). Unrecognised denial verbs, refused infinitives, noun
+            # uses ("prohibits the use of"), inverted cues, and modifier tails
+            # ("SSO documentation") all block the fast path.
             if check_containment_cues and has_part and has_container:
                 if clause_confirmed is not None:
                     clause_states = clause_confirmed
@@ -2387,13 +2442,152 @@ def _item_blocks_cooccurrence_containment(
                             {"items": [0]}, part_name, container_name)
                         is not None
                     )
-                affirmative = (
-                    clause_states
-                    or possessive_scoped
-                    or any(t in _REUSE_COMPOSITION_VERBS for t in ctoks)
-                )
-                if not affirmative:
+                if not _clause_affirmative_containment(
+                    clause,
+                    ctoks,
+                    part_name,
+                    container_name,
+                    part_tokens,
+                    container_tokens,
+                    possessive_scoped=possessive_scoped,
+                    clause_states=clause_states,
+                ):
                     return True
+    return False
+
+
+def _clause_affirmative_containment(
+    clause: str,
+    ctoks: Sequence[str],
+    part_name: object,
+    container_name: object,
+    part_tokens: frozenset[str],
+    container_tokens: frozenset[str],
+    *,
+    possessive_scoped: bool,
+    clause_states: bool,
+) -> bool:
+    """True when a both-endpoint clause grammatically affirms containment."""
+    if clause_states:
+        return True
+    p_spans = _contiguous_entity_spans(ctoks, part_name)
+    c_spans = _contiguous_entity_spans(
+        ctoks, container_name, allow_possessive_head=True,
+    )
+    if possessive_scoped and p_spans and all(
+        any(ps <= cs and ce <= pe for ps, pe in p_spans)
+        for cs, ce in c_spans
+    ):
+        return True
+    if not (p_spans and c_spans):
+        return False
+    _clause_obj_allowed = (
+        (CONTAINMENT_POSSESSIVE_FILLERS - frozenset({"that"}))
+        | REUSE_CUES
+        | _POSSESSIVE_PART_HEADS
+        | frozenset({"called", "named"})
+    )
+    _pre_verb_blocked = frozenset({
+        "the", "a", "an", "to", "of", "for", "in", "on", "by", "with",
+        "their", "its", "our", "his", "her", "this", "that",
+    })
+    _copula_mods = (
+        CONTAINMENT_POSSESSIVE_FILLERS
+        | _POSSESSIVE_PART_HEADS
+        | frozenset({"included", "built-in", "builtin", "native",
+                     "default", "core", "standard"})
+    )
+    for ps, pe in p_spans:
+        for cs, ce in c_spans:
+            if ce <= ps and _part_tail_ok(ctoks, pe, part_tokens, clause):
+                for v in range(ce, ps):
+                    if ctoks[v] in _REUSE_COMPOSITION_VERBS:
+                        if (
+                            not any(t in _CONTAINMENT_BLOCK_BEFORE for t in ctoks[:v])
+                            and not _contrast_before(ctoks, v)
+                            and not _trailing_conditional(ctoks, pe)
+                            and v > 0
+                            and ctoks[v - 1] not in _pre_verb_blocked
+                            and all(t in _clause_obj_allowed for t in ctoks[v + 1:ps])
+                            and (
+                                _subject_span_ok(ctoks, v, ce - 1, container_tokens)
+                                or (
+                                    any(t == "and" for t in ctoks[ce:v])
+                                    and not any(
+                                        t in _PREP_BEFORE_CONTAINER
+                                        or _looks_like_verb(t, ctoks, k, container_tokens)
+                                        for k, t in enumerate(ctoks[ce:v], start=ce)
+                                    )
+                                )
+                            )
+                        ):
+                            return True
+                    elif (
+                        ctoks[v] in {"come", "comes", "came"}
+                        and v + 1 < ps
+                        and ctoks[v + 1] == "with"
+                        and not any(t in _CONTAINMENT_BLOCK_BEFORE for t in ctoks[:v])
+                        and not _contrast_before(ctoks, v)
+                        and not _trailing_conditional(ctoks, pe)
+                        and _subject_span_ok(ctoks, v, ce - 1, container_tokens)
+                        and all(t in _clause_obj_allowed for t in ctoks[v + 2:ps])
+                    ):
+                        return True
+            if (
+                pe <= cs
+                and all(
+                    t in (
+                        _LEADING_SUBJECT_ALLOWED | _POSSESSIVE_MODIFIERS
+                        | _POSSESSIVE_PART_HEADS | REUSE_CUES
+                    )
+                    for t in ctoks[:ps]
+                )
+                and not any(t in _CONTAINMENT_BLOCK_BEFORE for t in ctoks[:cs])
+                and not _trailing_conditional(ctoks, ce)
+            ):
+                for v in range(pe, cs):
+                    if (
+                        ctoks[v] in {"shared", "reused", "used", "consumed"}
+                        and not _contrast_before(ctoks, cs)
+                        and any(
+                            t in {"is", "are", "was", "were", "be", "been", "being"}
+                            for t in ctoks[pe:v]
+                        )
+                        and all(
+                            t in (_SUBJECT_FILLER | _POSSESSIVE_PART_HEADS
+                                  | _POSSESSIVE_MODIFIERS)
+                            for t in ctoks[pe:v]
+                        )
+                        and any(
+                            t in {"by", "in", "within", "across"}
+                            for t in ctoks[v + 1:cs]
+                        )
+                    ):
+                        return True
+                    if (
+                        ctoks[v] in {"come", "comes", "came"}
+                        and v + 1 < cs
+                        and ctoks[v + 1] == "with"
+                        and not _contrast_before(ctoks, v)
+                        and _subject_span_ok(ctoks, v, pe - 1, part_tokens)
+                        and all(
+                            t in (_PREP_OBJECT_ALLOWED | _POSSESSIVE_MODIFIERS)
+                            for t in ctoks[v + 2:cs]
+                        )
+                    ):
+                        return True
+                if pe < cs and ctoks[pe] in {"is", "are", "was", "were"} and not _contrast_before(ctoks, cs):
+                    for of_idx in range(pe + 1, cs):
+                        if (
+                            ctoks[of_idx] == "of"
+                            and any(t in _POSSESSIVE_PART_HEADS for t in ctoks[pe + 1:of_idx])
+                            and all(t in _copula_mods for t in ctoks[pe + 1:of_idx])
+                            and all(
+                                t in (_PREP_OBJECT_ALLOWED | _POSSESSIVE_MODIFIERS)
+                                for t in ctoks[of_idx + 1:cs]
+                            )
+                        ):
+                            return True
     return False
 
 
@@ -2515,6 +2709,7 @@ def _cross_kind_pair_supported(
                         if (
                             _subject_span_ok(tokens, v, c_end, container_tokens)
                             and all(t in delivery_obj_allowed for t in tokens[v + 1:p_start])
+                            and _part_tail_ok(tokens, p_end, part_tokens, clause)
                             and not any(
                                 t in _CONTAINMENT_BLOCK_BEFORE
                                 for t in tokens[:v])
@@ -2666,10 +2861,10 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                 else:
                     pat = []
                     pat_end = []
-                clause_spans.append((ctoks, cat, cat_end, pat, pat_end))
-            for tokens, container_at, container_end_at, part_at, part_end_at, index, token in (
-                    (ctoks, cat, cat_end, pat, pat_end, i, tok)
-                    for ctoks, cat, cat_end, pat, pat_end in clause_spans
+                clause_spans.append((clause, ctoks, cat, cat_end, pat, pat_end))
+            for clause, tokens, container_at, container_end_at, part_at, part_end_at, index, token in (
+                    (clause, ctoks, cat, cat_end, pat, pat_end, i, tok)
+                    for clause, ctoks, cat, cat_end, pat, pat_end in clause_spans
                     for i, tok in enumerate(ctoks)):
                 if (token not in CONTAINMENT_CUES
                         and token not in CONTAINMENT_CUES_ANCHORED
@@ -2828,8 +3023,9 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                         "comprised", "consists", "consisting", "comprising",
                         "part", "partofsprint",
                     }
-                    part_after_at = [j for j in part_at
+                    part_after_at = [j for j, j_end in zip(part_at, part_end_at, strict=True)
                                      if 0 < j - index <= 8
+                                     and _part_tail_ok(tokens, j_end + 1, part_tokens, clause)
                                      and not _contrast_between(tokens, index, j)
                                      and not any(
                                          t in _CONTAINMENT_INDIRECT_PREPS
@@ -2882,6 +3078,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                             for t in tokens[:j_start])
                                         for j_start, j in zip(part_at, part_end_at, strict=True))
                                     or any(0 < j - index <= 8
+                                           and _part_tail_ok(tokens, j_end + 1, part_tokens, clause)
                                            and not _contrast_between(
                                                tokens, index, j)
                                            and not _crosses_relative(
@@ -2889,7 +3086,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                            and not any(
                                                t in _INDIRECT_TOPIC_PREPS
                                                for t in tokens[index + 1:j])
-                                           for j in part_at)))
+                                           for j, j_end in zip(part_at, part_end_at, strict=True))))
                     if container_after and part_ok:
                         return token
                     # An anaphor cannot override a named container explicitly on
@@ -3644,7 +3841,9 @@ def _dispatch_part_of(
                 "already", "currently",
             })
             _reuse_obj_allowed = (
-                CONTAINMENT_POSSESSIVE_FILLERS | REUSE_CUES | _POSSESSIVE_PART_HEADS
+                (CONTAINMENT_POSSESSIVE_FILLERS - frozenset({"that"}))
+                | REUSE_CUES
+                | _POSSESSIVE_PART_HEADS
             )
             _reuse_all_cues = (
                 CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
@@ -3803,6 +4002,9 @@ def _dispatch_part_of(
                                     if i not in covered_subj
                                 )
                                 and all(t in _reuse_obj_allowed for t in stoks[v + 1:p_start])
+                                and _part_tail_ok(
+                                    stoks, p_end, _content_set(part.get("name")), chunk
+                                )
                                 and not any(
                                     t in _reuse_all_cues
                                     for k, t in enumerate(stoks) if k != v
@@ -4287,11 +4489,23 @@ _BARE_REF_WORDS: frozenset[str] = CONTAINMENT_ANAPHORA | frozenset({
 
 #: Words after a post-part `not` that turn it into a denial rather than an
 #: exclusion of some other object ("Basic includes SSO, not the audit log").
-_NOT_DENIAL_TAILS: frozenset[str] = frozenset({
-    "really", "true", "false", "at", "all", "by", "default", "anymore",
-    "now", "actually", "quite", "included", "supported", "available",
-    "unavailable", "either", "so", "very", "ever", "yet",
-})
+_NOT_DENIAL_TAILS: frozenset[str] = (
+    frozenset({
+        "really", "true", "false", "at", "all", "by", "default", "anymore",
+        "now", "actually", "quite", "included", "supported", "available",
+        "unavailable", "either", "so", "very", "ever",
+        "yet", "still", "always", "often", "here", "today", "just", "only",
+        "even", "for", "in", "on", "to", "with", "without", "if", "unless",
+        "when", "while", "until", "before", "after", "as", "because",
+        "though", "although", "much", "enough", "sure", "certain", "clear",
+        "confirmed", "verified", "correct", "right", "case", "fact", "truth",
+        "same",
+    })
+    | _BARE_FALSITY_WORDS
+    | _COOCCUR_HEDGE_WORDS
+    | _CONTAINMENT_POST_CONDITIONAL
+    | _CONTAINMENT_INDIRECT_PREPS
+)
 
 
 #: Clause boundary inside a sentence: a comma/semicolon introducing a
@@ -4317,6 +4531,96 @@ _CLAUSE_VERB_HINTS: frozenset[str] = frozenset({
     "has", "have", "had", "do", "does", "did", "will", "would",
     "can", "could", "may", "might", "must", "shall", "should",
 })
+
+_PART_OBJECT_TAIL_ALLOWED: frozenset[str] = (
+    _POSSESSIVE_TAIL_ALLOWED
+    | _CLAUSE_VERB_HINTS
+    | _RELATIVE_MARKERS
+    | _CONTAINMENT_POST_CONDITIONAL
+    | frozenset({
+        "but", "yet", "nor", "plus", "as", "than", "like", "unlike",
+        "except", "excluding", "without", "not", "no", "never",
+        "where", "while", "whereas", "although", "though", "because",
+        "since", "so", "through", "across", "within", "inside",
+        "under", "over", "after", "before", "during", "per", "via",
+        "about", "around", "between", "among", "against", "out",
+        "fully", "directly", "natively", "automatically", "built",
+        "today", "now", "already", "currently", "still", "also",
+        "too", "here", "there", "exclusively", "solely", "jointly",
+        "together", "separately", "only", "just", "well", "etc",
+    })
+)
+
+
+_PART_SURFACE_HEADS: frozenset[str] = _POSSESSIVE_PART_HEADS | frozenset({
+    "support", "workspace", "workspaces", "view", "views",
+    "workflow", "workflows", "dashboard", "dashboards",
+    "control", "controls", "setting", "settings",
+    "endpoint", "endpoints", "api", "apis",
+    "integration", "integrations", "service", "services",
+    "engine", "engines",
+})
+
+_NON_PART_MODIFIER_HEADS: frozenset[str] = frozenset({
+    "documentation", "docs", "doc", "guide", "guides", "manual", "manuals",
+    "tutorial", "tutorials", "notes", "changelog", "spec", "specs",
+    "alternative", "alternatives", "replacement", "replacements",
+    "competitor", "competitors", "rival", "rivals", "substitute", "substitutes",
+    "pricing", "price", "prices", "cost", "costs", "fee", "fees",
+    "migration", "migrations", "roadmap", "comparison", "comparisons",
+    "brochure", "brochures", "faq", "faqs", "review", "reviews",
+    "report", "reports", "audit", "audits", "invoice", "invoices",
+})
+
+
+def _part_tail_ok(
+    tokens: Sequence[str],
+    p_end: int,
+    part_tokens: frozenset[str],
+    clause: str = "",
+) -> bool:
+    """Reject bare noun-modifier tails like ``SSO documentation`` or ``SSO alternatives``."""
+    k = p_end
+    while k < len(tokens) and tokens[k] in _PART_SURFACE_HEADS:
+        k += 1
+    if k >= len(tokens):
+        return True
+    nxt = tokens[k]
+    if (
+        nxt in _PART_OBJECT_TAIL_ALLOWED
+        or nxt in part_tokens
+        or nxt in _PAST_PARTICIPLE_IRREGULAR
+        or (len(nxt) >= 4 and nxt.endswith(("ed", "ing")))
+    ):
+        return True
+    if (
+        k > p_end
+        and len(tokens) - k >= 2
+        and nxt not in (
+            _NON_PART_MODIFIER_HEADS
+            | _COOCCUR_CONTEST_WORDS
+            | _COOCCUR_WEAK_CONTEST_WORDS
+            | _BARE_FALSITY_WORDS
+        )
+        and tokens[k + 1] not in (
+            _PREP_BEFORE_CONTAINER
+            | {"the", "a", "an", "and", "or", "of", "for", "in", "on", "to", "with", "by", "from", "at"}
+        )
+    ):
+        return True
+    if clause and k == p_end and p_end > 0:
+        norm_clause = _normalize_width_and_fold(clause)
+        if re.search(
+            rf"{re.escape(tokens[p_end - 1])}\s*[,;]\s*{re.escape(nxt)}",
+            norm_clause,
+        ) and nxt not in (
+            _NON_PART_MODIFIER_HEADS
+            | _COOCCUR_CONTEST_WORDS
+            | _COOCCUR_WEAK_CONTEST_WORDS
+            | _BARE_FALSITY_WORDS
+        ):
+            return True
+    return False
 
 
 #: Determiners/prepositions before a plural noun (`for teams`, `in all
