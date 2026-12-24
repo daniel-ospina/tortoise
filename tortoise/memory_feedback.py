@@ -498,12 +498,12 @@ _TURN_FRAME_RE = re.compile(r"^\[([A-Za-z_]+)\]\s*")
 
 
 def _turn_role(text: str) -> str | None:
-    """The stored ``[user]``/``[assistant]`` frame's role, or None."""
+    """The stored frame's role: user/assistant, "other", or None unframed."""
     match = _TURN_FRAME_RE.match(text or "")
     if match is None:
         return None
     role = match.group(1).strip().lower()
-    return role if role in ("user", "assistant") else None
+    return role if role in ("user", "assistant") else "other"
 
 
 def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
@@ -544,7 +544,7 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
         # roles can only be sliced by message position).
         user_positions = [
             pos for pos, (_idx, text, _created) in enumerate(indexed)
-            if _turn_role(text) != "assistant"
+            if _turn_role(text) in (None, "user")
         ]
         if user_positions:
             if turn_index < 1 or turn_index > len(user_positions):

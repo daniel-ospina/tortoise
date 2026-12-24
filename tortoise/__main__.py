@@ -6739,6 +6739,11 @@ def _cmd_context(args) -> int:
         ctx_url = f"{api_url.rstrip('/')}/v1/context?intent={intent}"
         _ctx_sid_param = getattr(args, "session_id", None)
         if _ctx_sid_param:
+            from tortoise.inject_continuity import (
+                validate_session_id as _validate_ctx_sid,
+            )
+            _ctx_sid_param = _validate_ctx_sid(_ctx_sid_param)
+        if _ctx_sid_param:
             from urllib.parse import quote as _quote
             ctx_url += f"&session_id={_quote(str(_ctx_sid_param), safe='')}"
         try:

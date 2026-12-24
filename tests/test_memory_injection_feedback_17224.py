@@ -179,6 +179,16 @@ def test_later_texts_maps_user_turn_index_over_mixed_transcript():
     assert mf._later_texts(turns, 2, 2, surface="turn_recall") == [
         "[user] u2", "[assistant] a2"]
     assert mf._later_texts(turns, 99, 3, surface="turn_recall") == []
+    # A framed non-user role (e.g. [system]) is not a user prompt.
+    with_system = [
+        (0, "[system] You are a helper.", None),
+        (1, "[user] q1", None),
+        (2, "[assistant] a1", None),
+        (3, "[user] q2", None),
+        (4, "[assistant] a2", None),
+    ]
+    assert mf._later_texts(with_system, 2, 3, surface="turn_recall") == [
+        "[user] q2", "[assistant] a2"]
 
 
 def test_normalize_ref_keeps_typed_ref_within_db_bound():
