@@ -2975,6 +2975,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
               "about_entities": ["Basic", "SSO"]}],
             [{"content": "Basic includes SSO. It was deprecated.",
               "about_entities": ["Basic", "SSO"]}],
+            [{"content": "Basic includes SSO, but it is excluded.",
+              "about_entities": ["Basic", "SSO"]}],
             [{"content": "Basic includes SSO.",
               "about_entities": ["Basic", "SSO"]},
              {"content": "It is excluded.", "about_entities": ["SSO"]}],
@@ -3373,6 +3375,24 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _json.dumps(correction, ensure_ascii=False) in calls["part_of:Training"]
         assert _edges(out) == {("Report", "Training")}, out["decisions"]
 
+        # Source-turns-only direction correction also keeps Report selectable.
+        batch_src_only = {
+            "entities": batch["entities"],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Training", "Report"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls.clear()
+        out_src = dispatch_connections(
+            batch_src_only, declared=declared,
+            source_turns=[intro, correction], escalate=choose,
+        )
+        assert "part_of:Training" in calls, calls
+        assert _json.dumps(intro, ensure_ascii=False) in calls["part_of:Training"]
+        assert _json.dumps(correction, ensure_ascii=False) in calls["part_of:Training"]
+        assert _edges(out_src) == {("Report", "Training")}, out_src["decisions"]
+
     def test_untokenizable_container_only_unrelated_turn_not_required(self) -> None:
         intro = "제품은 팀을 포함합니다."
         batch = {
@@ -3547,6 +3567,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "A memo concerning the report is part of the training.",
             "A summary of the report is part of the training.",
             "A section on the report is part of the training.",
+            "The summary of the quarterly sales report is part of the training.",
         ):
             assert _states_containment(
                 {"points": [{"content": text}]}, {"items": [0]}, "report", "training"
@@ -3561,24 +3582,31 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             }, declared=declared)
             assert _edges(out) == set(), (text, out["decisions"])
 
-    @pytest.mark.parametrize("text,about,candidate,other_candidate", [
-        ("Basic prohibits SSO.", ["SSO"], "Basic", None),
-        ("Basic removed SSO.", ["SSO"], "Basic", None),
-        ("Basic may require SSO.", ["SSO"], "Basic", None),
-        ("Basic prohibits SSO.", ["Basic", "SSO"], "Basic", None),
-        ("Basic removed SSO.", ["Basic", "SSO"], "Basic", None),
-        ("Basic may require SSO.", ["Basic", "SSO"], "Basic", None),
-        ("Lumen Field ships SSO.", ["SSO"], "Lumen Core", None),
+    @pytest.mark.parametrize("text,about,candidate,part_name", [
+        ("Basic prohibits SSO.", ["SSO"], "Basic", "SSO"),
+        ("Basic removed SSO.", ["SSO"], "Basic", "SSO"),
+        ("Basic may require SSO.", ["SSO"], "Basic", "SSO"),
+        ("Basic prohibits SSO.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic removed SSO.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic may require SSO.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic ships everything but SSO.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic stopped shipping SSO.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic ships SSO only if upgraded.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic ships a patch disabling SSO.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic may ship SSO.", ["Basic", "SSO"], "Basic", "SSO"),
+        ("Basic may ship Basic SSO.", ["Basic", "Basic SSO"], "Basic", "Basic SSO"),
+        ("Basic ships SSO.", ["SSO"], "Basic", "SSO"),
+        ("Lumen Field ships SSO.", ["SSO"], "Lumen Core", "SSO"),
+        ("Lumen Field ships SSO.", ["Lumen Core", "SSO"], "Lumen Core", "SSO"),
+        ("Basic ships Secure SSO.", ["Basic", "Corporate SSO"], "Basic", "Corporate SSO"),
     ])
     def test_cross_kind_requires_full_container_and_delivery_or_containment_verb(
-        self, text: str, about: list[str], candidate: str, other_candidate: str | None,
+        self, text: str, about: list[str], candidate: str, part_name: str,
     ) -> None:
         entities = [
             {"name": candidate, "kind": "product-strategy:product"},
-            {"name": "SSO", "kind": "product-strategy:feature"},
+            {"name": part_name, "kind": "product-strategy:feature"},
         ]
-        if other_candidate:
-            entities.append({"name": other_candidate, "kind": "product-strategy:product"})
         batch = {
             "entities": entities,
             "points": [{"content": text, "quote": text, "about_entities": about}],
@@ -3596,7 +3624,10 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         out = dispatch_connections(batch, source_turns=[text], escalate=spy)
         assert _edges(out) == set() and len(calls) == 1
 
-    def test_unrelated_entity_correction_does_not_block_or_leak_into_prompt(self) -> None:
+    @pytest.mark.parametrize("unrelated_tags", [["Payroll"], []])
+    def test_unrelated_entity_correction_does_not_block_or_leak_into_prompt(
+        self, unrelated_tags: list[str],
+    ) -> None:
         intro = "Basic includes SSO."
         unrelated = "Correction: payroll closes Friday."
         batch = {
@@ -3607,7 +3638,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             ],
             "points": [
                 {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
-                {"content": unrelated, "quote": unrelated, "about_entities": ["Payroll"]},
+                {"content": unrelated, "quote": unrelated, "about_entities": unrelated_tags},
             ],
             "events": [], "operators": [], "relations": [],
         }
@@ -3641,7 +3672,7 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
                 {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
                 {"content": "Pro mentions SSO.", "quote": "Pro mentions SSO.",
                  "about_entities": ["Pro", "SSO"]},
-                {"content": unrelated, "quote": unrelated, "about_entities": ["Payroll"]},
+                {"content": unrelated, "quote": unrelated, "about_entities": unrelated_tags},
             ],
         }
         calls.clear()
@@ -3656,6 +3687,9 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         ("Correction: that was withdrawn.", [], True),
         ("Basic is unrelated to SSO.", [], True),
         ("Correction: Basic excludes SSO.", [], False),
+        ("Correction: that was withdrawn.", [], False),
+        ("It is excluded.", [], False),
+        ("ＳＳＯ is excluded.", [], False),
     ])
     def test_untagged_denials_and_source_turn_corrections_route_to_chooser(
         self, later: str, tags: list[str], in_points: bool,
@@ -3725,6 +3759,37 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _json.dumps(intro, ensure_ascii=False) in calls[0]
         assert _json.dumps(correction, ensure_ascii=False) in calls[0]
 
+    def test_untokenizable_bare_retraction_reaches_chooser(self) -> None:
+        import json as _json
+
+        intro = "Basic includes 团队."
+        correction = "Correction: that was withdrawn."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "团队", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "团队"]},
+                {"content": correction, "quote": correction, "about_entities": []},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if correction in prompt else "Basic"
+
+        out = dispatch_connections(
+            batch, source_turns=[intro, correction], escalate=choose,
+        )
+        assert _edges(out) == set() and len(calls) == 1
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(correction, ensure_ascii=False) in calls[0]
+
     def test_store_backed_choice_includes_and_requires_untagged_correction(self) -> None:
         import json as _json
 
@@ -3763,6 +3828,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
     @pytest.mark.parametrize("text", [
         "Both Basic and Pro support SSO.",
         "Both Basic and Pro removed SSO.",
+        "Both Basic and Pro removed the shared SSO module.",
+        "Both Basic and Pro support the shared SSO module.",
     ])
     def test_band_reuse_requires_positive_composition_evidence(self, text: str) -> None:
         batch = {
@@ -3779,6 +3846,25 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert _edges(out) == set(), (text, out["decisions"])
         assert not any(d["band"] == "band_reuse" for d in out["decisions"])
 
+    def test_reuse_does_not_pool_composition_verb_from_unrelated_item(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Slack", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Both Basic and Pro removed SSO.",
+                 "about_entities": ["Basic", "Pro", "SSO"]},
+                {"content": "Both teams use Slack.", "about_entities": ["Slack"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"]), out["decisions"]
+        assert not any(e[1] == "SSO" for e in _edges(out)), out["relations"]
+
     def test_three_parent_band_reuse_blocked_when_any_container_excludes(self) -> None:
         batch = {
             "entities": [
@@ -3790,10 +3876,43 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             "points": [
                 {"content": "Alpha, Beta, and Gamma use the same SSO module.",
                  "about_entities": ["Alpha", "Beta", "Gamma", "SSO"]},
-                {"content": "Alpha excludes SSO.", "about_entities": ["Alpha"]},
+                {"content": "Alpha excludes it.", "about_entities": ["Alpha"]},
             ],
             "events": [], "operators": [], "relations": [],
         }
         out = dispatch_connections(batch)
         assert _edges(out) == set(), out["decisions"]
         assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    def test_batch_normalise_closed_choice_and_decide_existing_id_redact_errors(
+        self,
+    ) -> None:
+        from tortoise import batch_normalise
+
+        secret_cc = "secret-closed-666"
+
+        def raising_decider(_rows: Any) -> Any:
+            raise RuntimeError(secret_cc)
+
+        ans, cc_stats = batch_normalise.closed_choice(
+            "part_of:SSO", "passage", ["Basic", "Pro", NONE], raising_decider,
+        )
+        assert ans is None
+        assert cc_stats["error"] == "RuntimeError"
+        assert secret_cc not in str(cc_stats)
+
+        secret_di = "secret-decide-555"
+
+        def raising_escalate(*_args: Any) -> Any:
+            raise RuntimeError(secret_di)
+
+        rec = batch_normalise.decide_existing_id(
+            {"canonical": "SSO Login", "names": ["SSO Login"],
+             "kind": "product-strategy:feature"},
+            [{"id": "e1", "name": "SSO Login Feature",
+              "kind": "product-strategy:feature"}],
+            decider=None,
+            escalate=raising_escalate,
+        )
+        assert rec["escalation_error"] == "RuntimeError"
+        assert secret_di not in str(rec)
