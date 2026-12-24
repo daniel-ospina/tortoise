@@ -3017,6 +3017,63 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
     )
     assert res_flt["committed"] is False and res_flt["reason"] == "invalid_source_revision"
 
+    # 6) Same-window frontier tie: source_revision DESC beats a later completed_at.
+    cp_tie = FakeControlPlane()
+    tie_conn = sc.connector_create(
+        cp_tie, org_id="org_tie", source_type="synthetic_feed",
+        config={}, graph_id="g_tie", config_generation=1,
+        logical_source_key="synthetic_feed:org_tie",
+    )
+    assert tie_conn is not None
+    tie_cid = str(tie_conn["id"])
+    r_tie_hi = sc.snapshot_run_create(
+        cp_tie, org_id="org_tie", graph_id="g_tie", connector_id=tie_cid,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-30T00:00:00Z",
+        payload_hash="thi", observed_at="2026-11-30T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 5, "last_id": 5},
+    )
+    assert r_tie_hi is not None
+    res_tie_hi = sc.snapshot_run_complete(
+        cp_tie, run_id=str(r_tie_hi["run_id"]), org_id="org_tie",
+        connector_id=tie_cid, expected_config_generation=1,
+        new_cursor={"source_revision": 5, "last_id": 5},
+    )
+    assert res_tie_hi["committed"] is True and res_tie_hi["cursor_advanced"] is True
+    # Revisionless same-window run commits later: completed_at alone would pick it.
+    r_tie_lo = sc.snapshot_run_create(
+        cp_tie, org_id="org_tie", graph_id="g_tie", connector_id=tie_cid,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-30T00:00:00Z",
+        payload_hash="tlo", observed_at="2026-11-30T02:00:00Z",
+    )
+    assert r_tie_lo is not None
+    res_tie_lo = sc.snapshot_run_complete(
+        cp_tie, run_id=str(r_tie_lo["run_id"]), org_id="org_tie",
+        connector_id=tie_cid, expected_config_generation=1,
+        new_cursor={"last_id": 99},
+    )
+    assert res_tie_lo["committed"] is True and res_tie_lo["cursor_advanced"] is True
+    assert res_tie_lo["sync_cursor"]["last_id"] == 5
+    assert res_tie_lo["sync_cursor"]["source_revision"] == 5
+    # Earlier-window backfill at rev 6 keeps the rev-5 frontier cursor's last_id.
+    r_tie_back = sc.snapshot_run_create(
+        cp_tie, org_id="org_tie", graph_id="g_tie", connector_id=tie_cid,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-10-05T00:00:00Z", period_end="2026-11-02T00:00:00Z",
+        payload_hash="tback", observed_at="2026-11-02T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 6},
+    )
+    assert r_tie_back is not None
+    res_tie_back = sc.snapshot_run_complete(
+        cp_tie, run_id=str(r_tie_back["run_id"]), org_id="org_tie",
+        connector_id=tie_cid, expected_config_generation=1,
+        new_cursor={"source_revision": 6},
+    )
+    assert res_tie_back["committed"] is True and res_tie_back["cursor_advanced"] is True
+    assert res_tie_back["sync_cursor"]["last_id"] == 5
+    assert res_tie_back["sync_cursor"]["source_revision"] == 6
+
     # Real PGlite verification of all 5 R1 SQL fixes directly against public.complete_connector_snapshot_run!
     pg_conn, is_psycopg = _open_real_record_conn("org_pg_mr", "g_pg_mr")
     try:
@@ -3103,5 +3160,51 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         cur.execute(f"SELECT status FROM public.connector_snapshot_runs WHERE run_id = '{id_fb}'::uuid")
         fb_row = cur.fetchone()
         assert fb_row is not None and fb_row["status"] == "running"
+
+        # 6) Same-window frontier tie: source_revision DESC beats a later completed_at.
+        pg_tie_cid = str(uuid.uuid4())
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
+            f"('{pg_tie_cid}', 'org_pg_mr', 'synthetic_feed_t', '{{}}'::jsonb, 1, 'synthetic_feed:org_pg_mr_t');"
+        )
+        id_tie_hi = str(uuid.uuid4())
+        id_tie_lo = str(uuid.uuid4())
+        id_tie_back = str(uuid.uuid4())
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{id_tie_hi}', 'org_pg_mr', 'g_pg_mr', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'th', 'running', '{{\"source_revision\":5}}'::jsonb), "
+            f"('{id_tie_lo}', 'org_pg_mr', 'g_pg_mr', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-30T00:00:00Z', 'tl', 'running', NULL);"
+        )
+        pg_tie_hi = _pg_complete(id_tie_hi, pg_tie_cid, "'{\"source_revision\":5,\"last_id\":5}'::jsonb")
+        assert pg_tie_hi["committed"] is True and pg_tie_hi["cursor_advanced"] is True
+        pg_tie_lo = _pg_complete(id_tie_lo, pg_tie_cid, "'{\"last_id\":99}'::jsonb")
+        assert pg_tie_lo["committed"] is True and pg_tie_lo["cursor_advanced"] is True
+        # Pin completed_at so the lower-revision run is unambiguously the newer commit.
+        pg_conn.exec_raw(
+            f"UPDATE public.connector_snapshot_runs SET completed_at = '2026-12-21T01:00:00Z' WHERE run_id = '{id_tie_hi}'::uuid;"
+            f"UPDATE public.connector_snapshot_runs SET completed_at = '2026-12-21T02:00:00Z' WHERE run_id = '{id_tie_lo}'::uuid;"
+        )
+        assert pg_tie_lo["sync_cursor"]["last_id"] == 5
+        assert pg_tie_lo["sync_cursor"]["source_revision"] == 5
+        pg_conn.exec_raw(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) VALUES "
+            f"('{id_tie_back}', 'org_pg_mr', 'g_pg_mr', '{pg_tie_cid}', 1, 'synthetic_feed', '2026-10-05T00:00:00Z', '2026-11-02T00:00:00Z', 'tb', 'running', '{{\"source_revision\":6}}'::jsonb);"
+        )
+        pg_tie_back = _pg_complete(id_tie_back, pg_tie_cid, "'{\"source_revision\":6}'::jsonb")
+        assert pg_tie_back["committed"] is True and pg_tie_back["cursor_advanced"] is True
+        assert pg_tie_back["sync_cursor"]["last_id"] == 5
+        assert pg_tie_back["sync_cursor"]["source_revision"] == 6
+
+        # Behavioral ACL guard: only service_role may execute the RPC.
+        cur.execute(
+            "SELECT "
+            "has_function_privilege('public', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS pub, "
+            "has_function_privilege('anon', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS anon, "
+            "has_function_privilege('authenticated', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS auth, "
+            "has_function_privilege('service_role', 'public.complete_connector_snapshot_run(uuid,text,uuid,integer,jsonb)', 'EXECUTE') AS svc"
+        )
+        priv = cur.fetchone()
+        assert priv is not None
+        assert (priv["pub"], priv["anon"], priv["auth"], priv["svc"]) == (False, False, False, True)
     finally:
         pg_conn.close()
