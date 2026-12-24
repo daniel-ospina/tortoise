@@ -3455,6 +3455,33 @@ def test_r3_failed_overwrite_preserves_committed_scope(hook_store, monkeypatch):
     assert _reports(events) == [(pid, "Friday", "point")]
 
 
+def test_r4_declined_scratch_overwrite_preserves_committed_scope_and_batch_count(hook_store, monkeypatch):
+    from tortoise.allowance_gate import CacheFoldDenial, cache_fold_denial_scope
+    from tortoise.api import EventAPI, provenance
+    from tortoise.mining import ConversationMiner
+    from tortoise.sdk import _InMemoryEventLog
+
+    sdk, events = hook_store
+    proj = sdk._get_proj()
+    api = EventAPI(_InMemoryEventLog(), initiated_by="extractor", projection=proj)
+
+    class Extractor:
+        def run(self, transcript, source_id, api):
+            pid = api.add_point("Friday", provenance(source_id, [0, 6], "Friday"))
+            with cache_fold_denial_scope(CacheFoldDenial("graph_storage", 200, 150, 100, False, "test")):
+                api.add_point("Monday", provenance(source_id, [0, 6], "Monday"), id=pid)
+
+    miner = ConversationMiner()
+    monkeypatch.setattr(miner, "_make_extractor", Extractor)
+    seen = []
+    result = miner.mine("Friday", "sample", api, extract_entities=False, on_point_written=seen.append)
+    [[pid, content]] = proj.g.query("MATCH (p:Point) RETURN p.id, p.content").result_set
+    assert content == "Friday"
+    assert seen == [pid]
+    assert result["points"] == 1
+    assert _reports(events)[0] == (pid, "Friday", "point")
+
+
 def test_r3_scratch_overwrite_reports_persisted_status_change(hook_store, monkeypatch):
     from tortoise.api import EventAPI, provenance
     from tortoise.mining import ConversationMiner

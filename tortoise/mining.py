@@ -243,11 +243,13 @@ _MILESTONE_WORDS = (
 class _GuardedExtraction:
     """Keep each proposal's scope through EventAPI emission and partial folds."""
 
-    def __init__(self, api: EventAPI, applied: dict[str, None], *, hook_active: bool = True):
+    def __init__(self, api: EventAPI, applied: dict[str, int], *, hook_active: bool = True):
         self._api = api
         self._applied = applied
         self._hook_active = hook_active
         self._committed: dict[str, tuple[str, str | None]] = {}
+        self._committed_indices: set[int] = set()
+        self._declined_indices: set[int] = set()
         self._scratch = not getattr(api.log, "durable", True) and api.projection is not None
         self._journal_start = len(api.log.read_all())
 
@@ -269,17 +271,17 @@ class _GuardedExtraction:
         explicit_id = "id" in fields
         pid = fields.setdefault("id", ulid())
         before = self.point_state(pid) if self._scratch and explicit_id else {}
-        # A repeated id needs its own append boundary for error recovery.
-        start = self._journal_start
-        if not self._scratch and pid in self._committed:
-            start = len(self._api.log.read_all())
+        before_folds = self._applied.get(pid, 0)
+        # Bound each call's journal slice so declined/failed retries are tracked
+        # per attempt and cannot overwrite an earlier commit or inflate batches.
+        call_start = len(self._api.log.read_all())
 
-        # Keep the attempt local. A failed retry must not replace the scope
-        # of an earlier commit, even when both writes use the same id.
+        # Keep the attempt local. A failed or declined retry must not replace
+        # the scope of an earlier commit, even when both writes use the same id.
         committed = False
         try:
             result = self._api.add_point(content, provenance, **fields)
-            committed = not self._scratch or pid in self._applied
+            committed = not self._scratch or self._applied.get(pid, 0) > before_folds
             return result
         except Exception:
             if self._scratch:
@@ -287,17 +289,25 @@ class _GuardedExtraction:
                 # A scratch append alone isn't a commit. Check the node itself.
                 after = self.point_state(pid)
                 if after and after.get("content") == content and before is not None and after != before:
-                    self._applied[pid] = None
+                    self._applied[pid] = before_folds + 1
                     committed = True
             else:
                 committed = any(
                     ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
-                    for ev in self._api.log.read_all()[start:]
+                    for ev in self._api.log.read_all()[call_start:]
                 )
             raise
         finally:
+            call_indices = [
+                idx
+                for idx, ev in enumerate(self._api.log.read_all()[call_start:], start=call_start)
+                if ev.get("type") == "PointAdded" and ev.get("point", {}).get("id") == pid
+            ]
             if committed:
                 self._committed[pid] = (text, scope)
+                self._committed_indices.update(call_indices)
+            else:
+                self._declined_indices.update(call_indices)
 
     def point_state(self, pid: str) -> dict | None:
         """Detached node snapshot, {} for absent, None for an unreadable state."""
@@ -317,7 +327,10 @@ class _GuardedExtraction:
         return bool(self.point_state(pid))
 
     def owns_point(self, index: int, pid: str) -> bool:
-        return index >= self._journal_start and pid in self._committed
+        return index >= self._journal_start and index in self._committed_indices and pid in self._committed
+
+    def declined_point(self, index: int) -> bool:
+        return index in self._declined_indices
 
     def report(self, pid: str) -> bool:
         from . import ep_visibility as ep
@@ -414,7 +427,7 @@ class ConversationMiner:
         log = getattr(api, "log", None)
         log_durable = log is not None and bool(getattr(log, "durable", True))
         proj = getattr(api, "projection", None)
-        applied_point_ids: dict[str, None] = {}
+        applied_point_ids: dict[str, int] = {}
         applied_event_ids: set[str] = set()
         track_writes = on_point_written is not None or hook_active or _on_transcript_item is not None
         guarded = _GuardedExtraction(api, applied_point_ids, hook_active=hook_active) if track_writes else None
@@ -433,7 +446,7 @@ class ConversationMiner:
                             pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
                             pid = pt.get("id") or ev.get("id")
                             if isinstance(pid, str) and pid:
-                                applied_point_ids[pid] = None
+                                applied_point_ids[pid] = applied_point_ids.get(pid, 0) + 1
                         elif et == "EventRecorded":
                             ev_obj = ev.get("event") if isinstance(ev.get("event"), dict) else {}
                             eid = ev_obj.get("eventId") or ev_obj.get("id") or ev.get("eventId") or ev.get("id")
@@ -454,7 +467,7 @@ class ConversationMiner:
                         for point in points:
                             pid = point.get("id")
                             if isinstance(pid, str) and pid:
-                                applied_point_ids[pid] = None
+                                applied_point_ids[pid] = applied_point_ids.get(pid, 0) + 1
                     for pid in applied_point_ids:
                         reported = guarded.report(pid)
                         if not reported and _on_transcript_item is not None:
@@ -1065,6 +1078,8 @@ class ConversationMiner:
             if kind not in ("PointAdded", "OperatorAdded"):
                 continue
             point = ev.get("point", {})
+            if kind == "PointAdded" and guarded is not None and guarded.declined_point(index):
+                continue
             if kind == "PointAdded" and guarded is not None and guarded.owns_point(index, point.get("id")):
                 points.append(point)
             else:

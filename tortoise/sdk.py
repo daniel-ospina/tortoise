@@ -28986,7 +28986,7 @@ class TortoiseSDK:
         log = _InMemoryEventLog()
         api = EventAPI(log, initiated_by="extractor", agent_id=extractor.version,
                        projection=self._get_proj())
-        applied_m2_ids: dict[str, None] = {}
+        applied_m2_ids: dict[str, int] = {}
         guarded = _GuardedExtraction(api, applied_m2_ids) if _ep.get_ep_write_hook() is not None else None
         source_id = f"session:{session_id}"
         # P1 #1529 (D4): no extraction-stage exception escapes the seam — a
@@ -29002,7 +29002,7 @@ class TortoiseSDK:
                     pt = ev.get("point") if isinstance(ev.get("point"), dict) else {}
                     pid = pt.get("id") or ev.get("id")
                     if isinstance(pid, str) and pid:
-                        applied_m2_ids[pid] = None
+                        applied_m2_ids[pid] = applied_m2_ids.get(pid, 0) + 1
 
             _m2_obs_tok = _live_write._CACHE_FOLD_OBSERVER.set(_observe_m2_fold)
         try:
