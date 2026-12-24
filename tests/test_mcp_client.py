@@ -90,6 +90,112 @@ def _git(repo: Path, *args: str) -> None:
     assert completed.returncode == 0, completed.stderr
 
 
+@pytest.fixture
+def credential_checkout(monkeypatch, tmp_path):
+    for name in tuple(os.environ):
+        if name.startswith("GIT_") or name in ("TORTOISE_API_KEY", "TORTOISE_MCP_API_KEY"):
+            monkeypatch.delenv(name)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    return _git_repo_with_store(tmp_path, {"api_key": "tt_checkout"})
+
+
+@pytest.fixture
+def credential_worktree(credential_checkout, tmp_path):
+    repo = credential_checkout
+    _git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+         "commit", "--allow-empty", "-qm", "Initial commit")
+    worktree = tmp_path / "linked"
+    _git(repo, "worktree", "add", "-q", "--detach", str(worktree))
+    return worktree
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_checkout_credentials(credential_checkout, monkeypatch, nested):
+    from tortoise import mcp_client
+
+    cwd = credential_checkout
+    if nested:
+        cwd /= "subdir"
+        cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    assert mcp_client.resolve_connection().source == str(credential_checkout / ".tortoise")
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_linked_checkout_credentials(credential_checkout, credential_worktree, monkeypatch, nested):
+    from tortoise import mcp_client
+
+    cwd = credential_worktree
+    if nested:
+        cwd /= "subdir"
+        cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    assert mcp_client.resolve_connection().source == str(credential_checkout / ".tortoise")
+    local = credential_worktree / ".tortoise"
+    local.write_text(json.dumps({"api_key": "tt_worktree"}))
+    assert mcp_client.resolve_connection().source == str(local)
+    if nested:
+        (cwd / ".tortoise").write_text(json.dumps({"api_key": "tt_cwd"}))
+        assert mcp_client.resolve_connection().key == "tt_cwd"
+
+
+def test_linked_checkout_refuses_tracked_main_store(
+    credential_checkout, credential_worktree, monkeypatch, tmp_path,
+):
+    from tortoise import mcp_client
+
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    _git(credential_checkout, "add", "-f", ".tortoise")
+    monkeypatch.chdir(credential_worktree)
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    main_store = credential_checkout / ".tortoise"
+    assert (main_store, True) in mcp_client._credential_paths()
+    assert mcp_client._git_tracks(main_store)
+    assert mcp_client.resolve_connection().key is None
+
+
+def test_checkout_metadata_cannot_borrow_another_worktree(
+    credential_checkout, credential_worktree, monkeypatch, tmp_path,
+):
+    from tortoise import mcp_client
+
+    unrelated = tmp_path / "unrelated"
+    unrelated.mkdir()
+    (unrelated / ".git").write_bytes((credential_worktree / ".git").read_bytes())
+    monkeypatch.chdir(unrelated)
+    assert (credential_checkout / ".tortoise", True) not in mcp_client._credential_paths()
+
+
+@pytest.mark.parametrize("metadata", ["submodule", "malformed", "unreadable", "missing", "oversize"])
+def test_checkout_metadata_failure(credential_checkout, monkeypatch, metadata):
+    from tortoise import mcp_client
+
+    root = credential_checkout / "sub"
+    root.mkdir()
+    marker = root / ".git"
+    if metadata == "submodule":
+        (credential_checkout / ".git" / "modules" / "sub").mkdir(parents=True)
+        marker.write_text("gitdir: ../.git/modules/sub\r\n")
+    elif metadata in ("malformed", "oversize", "unreadable"):
+        marker.write_text("garbage" if metadata == "malformed" else "gitdir: " + "x" * 8192)
+    if metadata == "unreadable":
+        original_open = Path.open
+
+        def deny_marker(path, *args, **kwargs):
+            if path == marker:
+                raise PermissionError(path)
+            return original_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", deny_marker)
+    monkeypatch.chdir(root)
+    main_candidate = (credential_checkout / ".tortoise", True)
+    assert (main_candidate in mcp_client._credential_paths()) == (metadata == "missing")
+
+
 def _fake_git(monkeypatch, tmp_path, exit_code: int) -> None:
     """Put a `git` on PATH that exits with `exit_code` and prints nothing.
 

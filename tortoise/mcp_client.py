@@ -46,8 +46,10 @@ import json
 import logging
 import os
 import re
+import stat
 import subprocess
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -315,6 +317,45 @@ class Connection:
         return self.declared or self.key_source == "store"
 
 
+def _read_git_path(file: Path, prefix: bytes = b"") -> Path | None:
+    """Read a single path from a regular Git metadata file."""
+    if not stat.S_ISREG(file.lstat().st_mode):
+        return None
+    with file.open("rb") as stream:
+        raw = stream.read(8193)
+    if len(raw) > 8192 or not raw.startswith(prefix):
+        return None
+    value = raw[len(prefix):].rstrip(b"\r\n")
+    if not value or any(char in value for char in (b"\0", b"\r", b"\n")):
+        return None
+    return Path(os.fsdecode(value))
+
+
+def _checkout_roots(cwd: Path) -> Iterator[Path]:
+    """Yield the nearest checkout and, for a linked worktree, its main checkout."""
+    for root in (cwd, *cwd.parents):
+        marker = root / ".git"
+        try:
+            mode = marker.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if stat.S_ISDIR(mode) or stat.S_ISREG(mode):
+            yield root
+        if stat.S_ISREG(mode):
+            git_path = _read_git_path(marker, b"gitdir: ")
+            if git_path is not None:
+                git_dir = (root / git_path).resolve(strict=True)
+                if git_dir.is_dir():
+                    common_path = _read_git_path(git_dir / "commondir")
+                    if common_path is not None:
+                        common_dir = (git_dir / common_path).resolve(strict=True)
+                        if common_dir.name == ".git" and git_dir.parent == common_dir / "worktrees":
+                            backlink = _read_git_path(git_dir / "gitdir")
+                            if backlink is not None and (git_dir / backlink).resolve(strict=True) == marker:
+                                yield common_dir.parent
+        break
+
+
 def _credential_paths() -> tuple[tuple[Path, bool], ...]:
     """The credential stores, in the recorded precedence (#1708 D4/D5).
 
@@ -348,11 +389,13 @@ def _credential_paths() -> tuple[tuple[Path, bool], ...]:
     never-raise contract, and every `list_tools`/`call_tool`, on every call.
     """
     candidates: list[tuple[Path, bool]] = []
-    with contextlib.suppress(OSError):
-        candidates.append((Path.cwd() / ".tortoise", True))
+    with contextlib.suppress(OSError, RuntimeError, ValueError):
+        cwd = Path.cwd()
+        candidates.append((cwd / ".tortoise", True))
+        candidates.extend((root / ".tortoise", True) for root in _checkout_roots(cwd))
     with contextlib.suppress(RuntimeError, OSError):
         candidates.append((Path.home() / ".tortoise" / "credentials.json", False))
-    return tuple(candidates)
+    return tuple(dict.fromkeys(candidates))
 
 
 #: How long git may take to answer whether it tracks a store. Bounded because
@@ -594,8 +637,8 @@ def resolve_connection() -> Connection:
     """Resolve the endpoint + credential NOW.
 
     Precedence: env (`TORTOISE_API_KEY`, then the `TORTOISE_MCP_API_KEY` alias)
-    then the two STORES in #1708 D5 order — the project-local `./.tortoise`
-    `tortoise init --api-key` writes, then `~/.tortoise/credentials.json` — the
+    then project-local `.tortoise` stores (cwd, checkout root, main checkout),
+    followed by `~/.tortoise/credentials.json` in #1708 D5 order — the
     same env-and-store shape `tortoise/__main__.py::_resolve_config_path` uses
     (#1708 D1/D4/D5), reproduced here rather than imported because this module
     ships in the client-only wheel (it cannot depend on the engine's `__main__`).
