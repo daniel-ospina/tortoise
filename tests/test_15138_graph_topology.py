@@ -429,6 +429,86 @@ def test_the_pack_endpoints_refuse_an_id_shaped_namespace(monkeypatch):
         "a graph id and must not be claimed as one")
 
 
+def test_a_stable_id_names_the_promoted_default_across_the_sense_making_and_pack_callers(
+        monkeypatch):
+    """#17260: an MCP ``workspace_url`` deep link carries ``?graph=<stable_id>``.
+
+    On the Supabase lane the promoted default row keeps ``graph_id="default"`` and
+    publishes its real id as ``stable_id``, so an id-match arm that reads only
+    ``graph_id`` answered 404 for the org's primary graph on every sense-making and
+    pack route while the sentinel ``default`` opened it. Measured in production
+    (`live-v4`, org `3326a01ea34ae595d84de5d8f9`).
+
+    FAIL-ON: drop the ``stable_id`` arm and every 200 below becomes 404; drop the
+    deleted/namespace guards and the negatives open a tombstoned or foreign graph.
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    import tortoise.hosted_api as ha
+    from tortoise import sense_making_routes as smr
+
+    promoted = f"org_{ORG}_{GID}"
+    row = {"graph_id": "default", "stable_id": GID, "kind": "default",
+           "name": "live-v4", "namespace": promoted, "status": "active"}
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda org_id: [row], raising=False)
+
+    # 1. the resolver, by the stable id instead of the sentinel
+    assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) == promoted
+
+    # 2. the sense-making auth seam scopes the request to the promoted namespace and
+    #    the data path opens that same physical name
+    org = {"org_id": ORG, "key_id": None, "legacy_full_access": True,
+           "membership_role": "owner", "graph_id": None}
+    scoped, _caps, _vis = asyncio.run(smr._authorize_workspace_access(
+        dict(org), "read", "sense_making.goals", graph_id=GID))
+    assert scoped["graph_id"] == GID
+    assert scoped["graph_namespace"] == promoted
+    assert ha._data_graph_name(scoped) == promoted
+
+    # 3. the pack read route (same resolver) serves the graph instead of 404ing
+    async def _org_node(_org_id):
+        return {"org_id": ORG, "status": "active"}
+
+    async def _membership(_uid, _org_id):
+        return {"role": "owner"}
+
+    monkeypatch.setattr(ha, "_org_node", _org_node, raising=False)
+    monkeypatch.setattr(ha, "_membership_org", _membership, raising=False)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None, raising=False)
+    opened: list[str] = []
+
+    def _packs_view(ns):
+        opened.append(ns)
+        return {"revision": 0, "configured": False, "namespaces": None}, []
+
+    monkeypatch.setattr(ha, "_graph_packs_view_for", _packs_view, raising=False)
+    payload = asyncio.run(ha._graph_packs_read(
+        GID, ORG, {"org_id": ORG, "key_id": "k", "session_user_id": "u1"}))
+    assert payload["graph_id"] == GID
+    assert opened == [promoted]
+
+    # 4. fail closed: a tombstoned row, a namespace embedding another graph's id, and
+    #    an id belonging to no row in this org all answer 404/None
+    for bad_rows in (
+        [{**row, "status": "deleted"}],
+        [{**row, "namespace": f"org_othertenant_{'g_' + 'f' * 16}"}],
+        [],
+    ):
+        monkeypatch.setattr(ha, "_registry_graph_list",
+                            lambda org_id, _r=bad_rows: _r, raising=False)
+        assert asyncio.run(ha._resolve_graph_data_namespace(ORG, GID)) is None
+        with pytest.raises(HTTPException) as excinfo:
+            asyncio.run(smr._authorize_workspace_access(
+                dict(org), "read", "sense_making.goals", graph_id=GID))
+        assert excinfo.value.status_code == 404
+        with pytest.raises(HTTPException) as pack_exc:
+            asyncio.run(ha._graph_packs_read(
+                GID, ORG, {"org_id": ORG, "key_id": "k", "session_user_id": "u1"}))
+        assert pack_exc.value.status_code == 404
+
+
 def test_the_export_path_refuses_an_id_shaped_graph_name():
     """The EXPORT opener too — the seam this PR's own contract had missed (#15138 review F2).
 

@@ -41587,6 +41587,11 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
     default node carries a real gid as its id, while in Supabase mode the
     derived default row's id IS the literal — reading the ``list_memory_graphs`` seam
     makes both lanes agree without a second resolution path.
+
+    A graph id is matched by EITHER id spelling a row carries (#10025): its
+    ``graph_id`` (storage/registry id) or its ``stable_id`` — on the Supabase
+    lane the default row's ``graph_id`` is the ``"default"`` sentinel, so its
+    ``stable_id`` is the only id a ``?graph=g_…`` deep link (#17260) can name it by.
     """
     try:
         rows = await asyncio.to_thread(_registry_graph_list, org_id)
@@ -41628,7 +41633,8 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
                 return _openable_data_namespace(
                     row.get("namespace") or f"org_{org_id}",
                     org_id=org_id, graph_id=_claimed_id)
-        elif row.get("graph_id") == graph_id:
+        elif (row.get("graph_id") == graph_id
+              or (row.get("stable_id") and row.get("stable_id") == graph_id)):
             return _openable_data_namespace(
                 row.get("namespace"), org_id=org_id, graph_id=graph_id)
     return None
@@ -43885,6 +43891,10 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
             key_count = sdk._graph_active_key_count(org_id, g["graph_id"])
         out.append({
             "graph_id": g["graph_id"], "name": g["name"],
+            # #17260: the second id spelling — a Supabase default row keeps
+            # `graph_id="default"` and carries its real id here, so a Map deep
+            # link (`?graph=g_…`) can be matched back to this row.
+            "stable_id": g.get("stable_id"),
             "kind": g["kind"], "status": g.get("status", "active"),
             # C6 #2115 (round-1 P2): recording read-back — the seam carries
             # it in both lanes (registry node prop / supabase row); closes

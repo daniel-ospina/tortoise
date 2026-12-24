@@ -265,14 +265,18 @@ export function MapView({
   // the literal 'default'. Resolve it BEFORE any workspace read so a mount does
   // not fetch once with 'default' and then again after the reconcile sets the
   // state — the effective id is what the api/reload deps key on.
+  // #17260: a deep link's `?graph=` may also name a row by its `stable_id` —
+  // the only id a Supabase default row has (its `graph_id` is the sentinel).
+  // Normalizing to the row's `graph_id` keeps the selector, its options and
+  // the API scope on the one id the rest of the dashboard keys on.
   const resolvedGraphId = useMemo(() => {
-    if (
-      graphId === 'default' &&
-      orderedGraphs.length > 0 &&
-      !orderedGraphs.some((g) => g.graph_id === 'default')
-    ) {
-      const defaultRow = orderedGraphs.find(isDefaultGraphRow) || orderedGraphs[0]
-      if (defaultRow?.graph_id) return defaultRow.graph_id
+    if (orderedGraphs.length > 0 && !orderedGraphs.some((g) => g.graph_id === graphId)) {
+      const byStableId = orderedGraphs.find((g) => g.stable_id && g.stable_id === graphId)
+      if (byStableId?.graph_id) return byStableId.graph_id
+      if (graphId === 'default') {
+        const defaultRow = orderedGraphs.find(isDefaultGraphRow) || orderedGraphs[0]
+        if (defaultRow?.graph_id) return defaultRow.graph_id
+      }
     }
     return graphId
   }, [orderedGraphs, graphId])

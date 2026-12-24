@@ -760,6 +760,60 @@ describe('MapView', () => {
     )
   })
 
+  test('reconciles a ?graph=<stable_id> deep link to the promoted default row (#17260)', async () => {
+    const fetchMock = vi.fn((url) => {
+      const s = String(url)
+      if (s.includes('/sense-making/goals?')) {
+        return Promise.resolve(jsonResponse({ goals: [], capabilities: { can_write: true } }))
+      }
+      if (s.includes('/sense-making/decisions?')) {
+        return Promise.resolve(jsonResponse({ decisions: [], capabilities: { can_write: true } }))
+      }
+      if (s.includes('/sense-making/indicators/feeds?')) {
+        return Promise.resolve(jsonResponse({ connected: [], catalog: [] }))
+      }
+      return Promise.resolve(jsonResponse({}, 404))
+    })
+
+    const { rerender } = render(
+      <MapView
+        orgId="org-stable"
+        graphs={[
+          { graph_id: 'default', stable_id: 'g_live_v4', name: 'live-v4', kind: 'default' },
+          { graph_id: 'g_eng', stable_id: 'g_eng', name: 'Engineering', kind: 'custom' },
+        ]}
+        graphsStatus="ok"
+        initialRoute={{ kind: 'decisions', id: 'd-1', graphId: 'g_live_v4' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+
+    // The Supabase default row keeps `graph_id="default"` and carries its real
+    // id in `stable_id`, so the deep link must resolve to THAT row: the selector
+    // shows its name and selects it instead of a raw-id unknown-graph option.
+    await waitFor(() => {
+      expect(screen.getByLabelText('Active graph').value).toBe('default')
+      expect(screen.getByRole('option', { name: /live-v4/ })).toBeTruthy()
+    })
+    expect(screen.queryByRole('option', { name: /g_live_v4/ })).toBeNull()
+    await waitFor(() =>
+      expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/sense-making/decisions?'))).toBe(true),
+    )
+    expect(fetchMock.mock.calls.some(([u]) => String(u).includes('graph_id=g_live_v4'))).toBe(false)
+
+    // Fail closed: an id matching no row is left untouched for the server to refuse.
+    rerender(
+      <MapView
+        orgId="org-stable"
+        graphs={[{ graph_id: 'default', stable_id: 'g_live_v4', name: 'live-v4', kind: 'default' }]}
+        graphsStatus="ok"
+        initialRoute={{ kind: 'decisions', id: 'd-1', graphId: 'g_unknown_row' }}
+        fetchImpl={fetchMock}
+      />,
+    )
+    await waitFor(() => expect(screen.getByLabelText('Active graph').value).toBe('g_unknown_row'))
+  })
+
   test('reconciles a registry-mode default graph id before the first workspace read (no double-fetch)', async () => {
     const fetchMock = vi.fn(async (url) => {
       const s = String(url)
