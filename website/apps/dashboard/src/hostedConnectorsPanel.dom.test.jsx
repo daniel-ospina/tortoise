@@ -704,4 +704,97 @@ describe('HostedConnectorsPanel', () => {
     expect(window.sessionStorage.getItem(key)).toBeNull()
     expect(api).not.toHaveBeenCalledWith(expect.stringContaining('/oauth/complete'), expect.anything())
   })
+
+  it('defers discovery until OAuth reconnect completes', async () => {
+    const completeDeferred = deferred()
+    const preConnectedCatalog = {
+      connectors: [{ ...CATALOG_FIXTURE.connectors[0], connected: true, configured: false }],
+    }
+    saveHostedOAuthTx(window.sessionStorage, {
+      sourceType: 'alpha_feed',
+      tx: 'tx_defer_disc',
+      orgId: 'org_1',
+      surface: 'settings',
+    })
+    let discoverCalls = 0
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return preConnectedCatalog
+      if (path.startsWith('/v1/connectors/alpha_feed/oauth/complete')) return completeDeferred.promise
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        discoverCalls += 1
+        return { projects: [{ id: 'proj_new_oauth', name: 'New OAuth Account' }] }
+      }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        surface="settings"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="oauth_callback"
+        initialOAuthPayload={{ code: 'code_new', state: 'state_new' }}
+      />,
+    )
+
+    await waitFor(() => expect(api).toHaveBeenCalledWith(
+      expect.stringContaining('/v1/connectors/alpha_feed/oauth/complete'),
+      expect.anything(),
+    ))
+    expect(discoverCalls).toBe(0)
+
+    completeDeferred.resolve({ ok: true })
+    await waitFor(() => expect(discoverCalls).toBe(1))
+    expect(await screen.findByRole('option', { name: 'New OAuth Account' })).toBeTruthy()
+  })
+
+  it('discards a delayed stale discovery response after reconnect reset', async () => {
+    const slowFirstDiscover = deferred()
+    let discoverCalls = 0
+    const api = vi.fn(async (path) => {
+      if (path.startsWith('/v1/connectors/hosted/catalog')) return DEPENDENT_CATALOG_FIXTURE
+      if (path.startsWith('/v1/connectors/alpha_feed/projects')) {
+        discoverCalls += 1
+        if (discoverCalls === 1) return slowFirstDiscover.promise
+        return {
+          projects: [
+            { id: 'proj_new_1', name: 'New One' },
+            { id: 'proj_new_2', name: 'New Two' },
+          ],
+        }
+      }
+      if (path.startsWith('/v1/connectors/alpha_feed/connect/self-hosted')) return { ok: true }
+      throw new Error(`Unexpected call: ${path}`)
+    })
+
+    render(
+      <HostedConnectorsPanel
+        api={api}
+        orgId="org_1"
+        initialOpenSource="alpha_feed"
+        initialReturnStatus="connected"
+      />,
+    )
+
+    await waitFor(() => expect(discoverCalls).toBe(1))
+
+    // Reconnect while the first discovery request is still pending
+    fireEvent.click(screen.getByRole('button', { name: /Change connection method/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Self-Hosted Alpha/i }))
+    fireEvent.change(screen.getByLabelText('HTTPS URL'), { target: { value: 'https://fresh.example.com' } })
+    fireEvent.change(screen.getByLabelText('Scoped read-only key'), { target: { value: 'key_fresh_1' } })
+    fireEvent.click(screen.getByRole('button', { name: /Verify & connect/i }))
+
+    await waitFor(() => expect(discoverCalls).toBe(2))
+    expect(await screen.findByRole('option', { name: 'New One' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'New Two' })).toBeTruthy()
+
+    // Late resolution of the first account's discovery must be discarded
+    slowFirstDiscover.resolve({ projects: [{ id: 'proj_old', name: 'Old Account' }] })
+    await waitFor(() => expect(screen.getByLabelText('Project').value).toBe(''))
+    expect(screen.queryByRole('option', { name: 'Old Account' })).toBeNull()
+    expect(screen.getByRole('option', { name: 'New One' })).toBeTruthy()
+    expect(screen.getByRole('option', { name: 'New Two' })).toBeTruthy()
+  })
 })

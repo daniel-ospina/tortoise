@@ -125,6 +125,8 @@ function ConnectorModal({
     connector?.connected ? (connector?.configured ? 'manage' : 'configure') : 'choose',
   )
   const [justConnected, setJustConnected] = useState(false)
+  const [oauthPending, setOauthPending] = useState(() => Boolean(initialOAuthPayload))
+  const [setupEpoch, setSetupEpoch] = useState(0)
   const [selectedMethodId, setSelectedMethodId] = useState(() => initialMethodId(connector))
   const [regionValues, setRegionValues] = useState(() => {
     const init = {}
@@ -179,6 +181,9 @@ function ConnectorModal({
   const depReqIdRef = useRef({})
   const previewReqIdRef = useRef(0)
   const previewInFlightRef = useRef(0)
+  const setupReqIdRef = useRef(0)
+  const setupInFlightRef = useRef(0)
+  const setupRequestedEpochRef = useRef(-1)
   const oauthCompletedRef = useRef(false)
 
   const selectedMethod = methods.find((m) => m.id === selectedMethodId) || methods[0] || null
@@ -205,7 +210,11 @@ function ConnectorModal({
   }, [])
 
   const resetSetupState = useCallback(() => {
+    setupReqIdRef.current += 1
     previewReqIdRef.current += 1
+    setupInFlightRef.current = 0
+    previewInFlightRef.current = 0
+    setBusy(false)
     setSetupData(null)
     setDependentOptions({})
     lastParentValRef.current = {}
@@ -217,6 +226,7 @@ function ConnectorModal({
     setConfigValues(buildCleanConfigValues(setupFieldsRef.current, graphsRef.current, graphIdRef.current))
     setPreview(null)
     setPreviewSig('')
+    setSetupEpoch((n) => n + 1)
   }, [])
 
   const closeModal = useCallback(() => {
@@ -253,11 +263,13 @@ function ConnectorModal({
   const loadSetupMetadata = useCallback(async () => {
     const safeUrl = safeConnectorApiPath(discoverUrl)
     if (!safeUrl || !apiRef.current) return
+    const reqId = ++setupReqIdRef.current
+    setupInFlightRef.current = reqId
     setBusy(true)
     setError('')
     try {
       const data = await apiRef.current(withOrgQuery(safeUrl, orgId), { useSession: true })
-      if (!mountedRef.current) return
+      if (!mountedRef.current || setupReqIdRef.current !== reqId) return
       setSetupData(data)
       if (data && typeof data === 'object') {
         const fields = setupFieldsRef.current
@@ -280,18 +292,29 @@ function ConnectorModal({
         })
       }
     } catch (err) {
-      if (!mountedRef.current) return
+      if (!mountedRef.current || setupReqIdRef.current !== reqId) return
       setError(err?.message || 'Could not load connector options.')
     } finally {
-      if (mountedRef.current) setBusy(false)
+      if (mountedRef.current && setupInFlightRef.current === reqId) {
+        setupInFlightRef.current = 0
+        setBusy(false)
+      }
     }
   }, [discoverUrl, orgId])
 
   useEffect(() => {
-    if (view === 'configure' && isConnected && discoverUrl && !setupData) {
+    if (
+      view === 'configure'
+      && isConnected
+      && !oauthPending
+      && discoverUrl
+      && !setupData
+      && setupRequestedEpochRef.current !== setupEpoch
+    ) {
+      setupRequestedEpochRef.current = setupEpoch
       loadSetupMetadata()
     }
-  }, [view, isConnected, discoverUrl, setupData, loadSetupMetadata])
+  }, [view, isConnected, oauthPending, discoverUrl, setupData, setupEpoch, loadSetupMetadata])
 
   const loadDependentOptions = useCallback(async (field, parentVal, groupKey, reqId) => {
     if (!field?.options_url_template || !parentVal || !apiRef.current) return
@@ -449,7 +472,6 @@ function ConnectorModal({
       setFormValues({})
       setJustConnected(true)
       resetSetupState()
-      setView('configure')
       try {
         await onChangedRef.current?.()
         if (!mountedRef.current) return
@@ -458,6 +480,7 @@ function ConnectorModal({
         if (!mountedRef.current) return
         setNotice('Connected. Could not refresh the connector list yet — you can continue configuring below.')
       }
+      if (mountedRef.current) setView('configure')
     } catch (err) {
       if (!mountedRef.current) return
       setError(err?.message || 'Connection failed. Check your URL and read-only permissions.')
@@ -499,6 +522,7 @@ function ConnectorModal({
     const oauthMethod = methodsRef.current.find((m) => m?.kind === 'oauth' && m?.complete_url)
     const safeComplete = safeConnectorApiPath(oauthMethod?.complete_url)
     if (!safeComplete) {
+      setOauthPending(false)
       setError('This connector does not support browser-bound OAuth completion.')
       return
     }
@@ -508,6 +532,7 @@ function ConnectorModal({
       expectedSurface: surface,
     })
     if (!consumed.ok) {
+      setOauthPending(false)
       let msg = 'Sign-in session did not match this browser tab. Please start the connection again.'
       if (consumed.reason === 'org_mismatch') {
         msg = 'This sign-in started in a different organization. Switch back or start the connection again.'
@@ -541,7 +566,10 @@ function ConnectorModal({
       if (!mountedRef.current) return
       setError(err?.message || 'Could not complete authorization. Please try again.')
     } finally {
-      if (mountedRef.current) setBusy(false)
+      if (mountedRef.current) {
+        setOauthPending(false)
+        setBusy(false)
+      }
     }
   }, [connector.source_type, orgId, surface, resetSetupState])
 
