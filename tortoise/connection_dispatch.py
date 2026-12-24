@@ -893,10 +893,30 @@ def _batch_items(embed_list: Mapping) -> list[tuple[int, Mapping]]:
     return rows
 
 
-def _positive_item_text(item: Mapping) -> str:
-    """Verbatim positive evidence text: ``quote`` when recorded, else ``content``."""
+def _positive_item_text(
+    item: Mapping,
+    source_turns: Sequence[str] | None = None,
+) -> str:
+    """Verbatim positive evidence text for deterministic fast-path bands.
+
+    Prefers ``quote`` when recorded. When ``source_turns`` is supplied, a
+    positive text (quote or unquoted content) counts for deterministic binding
+    only when it appears verbatim (modulo width/NFC/case/whitespace) in
+    ``source_turns``; an unverified LLM paraphrase routes to the
+    passage-grounded chooser instead (#14910).
+    """
     quote = str(item.get("quote") or "").strip()
-    return quote if quote else str(item.get("content") or "")
+    text = quote if quote else str(item.get("content") or "").strip()
+    if not text:
+        return ""
+    if source_turns is not None:
+        norm_text = " ".join(_normalize_width_and_fold(text).split())
+        if not any(
+            norm_text in " ".join(_normalize_width_and_fold(turn).split())
+            for turn in source_turns
+        ):
+            return ""
+    return text
 
 
 def _reuse_item_text(embed_list: Mapping, reuse_items: set[int]) -> str:
@@ -1558,6 +1578,31 @@ def _anchors_at(tokens: Sequence[str],
     return out
 
 
+def _contiguous_entity_spans(
+    tokens: Sequence[str],
+    entity_name: object,
+) -> list[tuple[int, int]]:
+    """Return ``(start, end)`` token slices where ``entity_name`` appears as
+    a contiguous phrase (allowing possessive ``'s`` on matching tokens).
+    """
+    raw_seq = [t[:-2] if t.endswith("'s") else t for t in _raw_token_seq(entity_name)]
+    if not raw_seq:
+        return []
+    seqs = [raw_seq]
+    if len(raw_seq) > 1 and raw_seq[0] == "the":
+        seqs.append(raw_seq[1:])
+    norm_toks = [t[:-2] if t.endswith("'s") else t for t in tokens]
+    spans: list[tuple[int, int]] = []
+    for seq in seqs:
+        n = len(seq)
+        for i in range(len(norm_toks) - n + 1):
+            if norm_toks[i:i + n] == seq:
+                spans.append((i, i + n))
+        if spans:
+            break
+    return spans
+
+
 def _token_set_with_possessives(tokens: Sequence[str]) -> set[str]:
     return set(tokens) | {t[:-2] for t in tokens if t.endswith("'s")}
 
@@ -1655,6 +1700,8 @@ _COOCCUR_CONTEST_WORDS: frozenset[str] = frozenset({
     "deprecated", "deprecate", "discontinued", "discontinue", "dropped",
     "drop", "eliminated", "eliminate", "cancelled", "canceled",
     "disabled", "disable", "withdraw", "withdrew", "replaced", "replace",
+    "false", "untrue", "wrong", "incorrect", "denied", "denies", "deny",
+    "disputed", "refuted",
 })
 
 #: Weaker contest words that only deny containment when both endpoints are in
@@ -1692,11 +1739,17 @@ _CROSS_KIND_DELIVERY_VERBS: frozenset[str] = frozenset({
     "introduces", "introduce", "introduced",
 })
 
-def _is_bare_retraction_or_anaphor(tokens: Sequence[str]) -> bool:
+def _is_bare_retraction_or_anaphor(
+    tokens: Sequence[str],
+    *,
+    has_comma: bool = False,
+) -> bool:
     """True for genuinely bare retractions ("Correction: that was withdrawn."),
-    bare anaphoric denials ("It is not included." / "It is no longer included."),
-    or standalone hedge turns ("Maybe." / "Usually.") carrying no separate
-    explicit subject (unlike "Correction: payroll closes this Friday.") (#14910).
+    bare anaphoric denials ("It is not included." / "It is not included by
+    default."), short standalone conditional fragments ("Only if upgraded."),
+    or standalone hedge/contest turns ("Maybe." / "Usually." / "That is false.")
+    carrying no separate explicit subject (unlike "Correction: payroll closes
+    this Friday.") (#14910).
     """
     if not tokens:
         return False
@@ -1706,6 +1759,16 @@ def _is_bare_retraction_or_anaphor(tokens: Sequence[str]) -> bool:
         | _CROSS_KIND_DELIVERY_VERBS
         | frozenset({"longer", "anymore", "either", "really", "actually", "true", "false"})
     )
+    bare_anaphor_preds = (
+        CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+        | _CROSS_KIND_DELIVERY_VERBS
+        | frozenset({
+            "exclude", "excludes", "excluded", "excluding",
+            "remove", "removed", "omit", "omitted", "drop", "dropped",
+            "disable", "disabled", "deprecated", "retired", "optional",
+            "separate", "separately",
+        })
+    )
     if any(t in _COOCCUR_RETRACTION_WORDS for t in tokens):
         return not (
             content - _COOCCUR_RETRACTION_WORDS - _COOCCUR_CONTEST_WORDS
@@ -1714,10 +1777,30 @@ def _is_bare_retraction_or_anaphor(tokens: Sequence[str]) -> bool:
     if (any(t in (CONTAINMENT_ANAPHORA | frozenset({"that", "this"})) for t in tokens)
             and (_has_contest_word(tokens)
                  or any(t in _COOCCUR_WEAK_CONTEST_WORDS for t in tokens))):
-        return not (
+        if not (
             content - _COOCCUR_CONTEST_WORDS - _COOCCUR_WEAK_CONTEST_WORDS
             - _BARE_REF_WORDS - bare_pred
+        ):
+            return True
+        if (
+            tokens[0] in (CONTAINMENT_ANAPHORA | frozenset({"that", "this"}))
+            and _has_contest_word(tokens)
+            and any(t in bare_anaphor_preds for t in tokens)
+        ):
+            return True
+    if (
+        not has_comma
+        and len(tokens) <= 5
+        and (
+            tokens[0] in {"if", "unless", "provided", "assuming"}
+            or (
+                tokens[0] == "only"
+                and len(tokens) > 1
+                and tokens[1] in {"if", "unless", "when", "provided", "assuming"}
+            )
         )
+    ):
+        return True
     if content and content <= (
         _COOCCUR_HEDGE_WORDS | _COOCCUR_CONTEST_WORDS
         | frozenset({"really", "anymore", "longer"})
@@ -1726,6 +1809,18 @@ def _is_bare_retraction_or_anaphor(tokens: Sequence[str]) -> bool:
             any(t in _COOCCUR_HEDGE_WORDS for t in content)
             or _has_contest_word(tokens)
         )
+    return False
+
+
+def _has_bare_retraction_or_anaphor_sentence(text: object) -> bool:
+    """True when any sentence in ``text`` is a bare retraction/anaphor/hedge/fragment."""
+    norm = _normalize_width_and_fold(text)
+    if not norm.strip():
+        return False
+    for chunk, _delim in _split_sentences(norm):
+        toks = _raw_token_seq(chunk)
+        if toks and _is_bare_retraction_or_anaphor(toks, has_comma=("," in chunk)):
+            return True
     return False
 
 def _has_contest_word(tokens: Sequence[str]) -> bool:
@@ -1955,7 +2050,7 @@ def _item_blocks_cooccurrence_containment(
                 any(t in _COOCCUR_RETRACTION_WORDS for t in raw_toks)
                 or _has_contest_word(raw_toks)
             )
-        return (not item_has_tags) and _is_bare_retraction_or_anaphor(raw_toks)
+        return (not item_has_tags) and _has_bare_retraction_or_anaphor_sentence(item_text)
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
     prev_sent_endpoint = False
     sentences = [
@@ -1974,14 +2069,8 @@ def _item_blocks_cooccurrence_containment(
         t in _COOCCUR_RETRACTION_WORDS
         for _, _, toks, _ in sentences for t in toks
     )
-    all_tokens = [tok for _, _, toks, _ in sentences for tok in toks]
-    # Relevance gate: an item tagged to an unrelated entity ("Payroll") or an
-    # untagged correction with an explicit unrelated subject never contaminates
-    # this pair, while genuinely bare untagged retractions/anaphors and
-    # endpoint-mentioning items ("SSO is excluded.", "Basic excludes it.") are
-    # evaluated (#14910).
     if not (tagged_relevant or text_relevant):
-        return (not item_has_tags) and _is_bare_retraction_or_anaphor(all_tokens)
+        return (not item_has_tags) and _has_bare_retraction_or_anaphor_sentence(item_text)
     if has_retraction:
         return True
     for chunk, delim, sent_tokens, sent_tset in sentences:
@@ -2080,22 +2169,25 @@ def _cross_kind_pair_supported(
     pair_shared: set[int],
     candidate: Mapping,
     item_texts: Mapping[int, Mapping],
+    *,
+    source_turns: Sequence[str] | None = None,
 ) -> bool:
     """Per-pair positive containment evidence for a cross-kind product/feature.
 
     A shared mention alone is not evidence (#14910 "Stop exclusions from
     creating inclusion links"): a pair is supported only by a directional
     containment statement, or — on an item shared by both endpoints — an
-    affirmative scoped feature name or an affirmative full-container-subject
-    clause carrying a closed delivery/composition verb before the part (no
-    contest word, hedge/modal, weak contest word, or indirect preposition).
+    affirmative possessive-scoped feature name in leading subject position or
+    an affirmative full-container-subject clause carrying a closed
+    delivery/composition verb before the contiguous part phrase (no contest
+    word, hedge/modal, weak contest word, or indirect preposition).
     """
     part_name = part.get("name")
     cand_name = candidate.get("name")
     fwd = _states_containment(
-        embed_list, part, part_name, cand_name)
+        embed_list, part, part_name, cand_name, source_turns=source_turns)
     rev = _states_containment(
-        embed_list, part, cand_name, part_name)
+        embed_list, part, cand_name, part_name, source_turns=source_turns)
     if fwd is not None and rev is None:
         return True
     if rev is not None and fwd is None:
@@ -2116,7 +2208,7 @@ def _cross_kind_pair_supported(
     )
     for idx in sorted(pair_shared):
         item = item_texts.get(idx) or {}
-        text = _positive_item_text(item)
+        text = _positive_item_text(item, source_turns)
         if not text.strip():
             continue
         for chunk, delimiter in _split_sentences(text):
@@ -2130,56 +2222,42 @@ def _cross_kind_pair_supported(
                         or any(t in _COOCCUR_WEAK_CONTEST_WORDS
                                for t in tokens)):
                     continue
-                tset = _token_set_with_possessives(tokens)
-                if not (part_tokens <= tset and container_tokens <= tset):
+                p_spans = _contiguous_entity_spans(tokens, part_name)
+                if not p_spans:
                     continue
-                p_span = [i for i, t in enumerate(tokens)
-                          if _anchor_matches(t, part_tokens)]
-                c_span = [i for i, t in enumerate(tokens)
-                          if _anchor_matches(t, container_tokens)]
-                if not p_span or not c_span:
-                    continue
-                p_start = min(p_span)
-                part_seq = [t[:-2] if t.endswith("'s") else t
-                            for t in _raw_token_seq(part_name)]
-                if part_seq:
-                    for start_idx in range(len(tokens) - len(part_seq) + 1):
-                        window = [
-                            t[:-2] if t.endswith("'s") else t
-                            for t in tokens[start_idx:start_idx + len(part_seq)]
-                        ]
-                        if window == part_seq:
-                            p_start = start_idx
-                            break
-                if any(t in _CONTAINMENT_BLOCK_BEFORE
-                       for t in tokens[:p_start]):
-                    continue
-                if _trailing_conditional(tokens, p_start + max(1, len(part_seq))):
-                    continue
-                if (scoped
-                        and all(t in {"the", "a", "an"} for t in tokens[:p_start])
-                        and not _contrast_between(
-                            tokens, p_start + max(1, len(part_seq)) - 1, len(tokens))):
-                    return True
-                prefix_tset = _token_set_with_possessives(tokens[:p_start])
-                if not (container_tokens <= prefix_tset):
-                    continue
-                c_end = max(i for i in c_span if i < p_start)
-                for v in range(c_end + 1, p_start):
-                    if tokens[v] not in _CROSS_KIND_DELIVERY_VERBS:
+                for p_start, p_end in p_spans:
+                    if any(t in _CONTAINMENT_BLOCK_BEFORE
+                           for t in tokens[:p_start]):
                         continue
-                    if (
-                        _subject_span_ok(tokens, v, c_end, container_tokens)
-                        and not _contrast_between(tokens, v, p_start)
-                        and not _crosses_relative(tokens, v, p_start, part_tokens)
-                        and not any(
-                            t in _CONTAINMENT_INDIRECT_PREPS
-                            for t in tokens[v + 1:p_start])
-                        and not any(
-                            t in _CONTAINMENT_BLOCK_BEFORE
-                            for t in tokens[:v])
-                    ):
+                    if _trailing_conditional(tokens, p_end):
+                        continue
+                    if (scoped
+                            and all(t in {"the", "a", "an"} for t in tokens[:p_start])
+                            and not _contrast_between(
+                                tokens, p_end - 1, len(tokens))):
                         return True
+                    c_spans = [
+                        s for s in _contiguous_entity_spans(tokens, cand_name)
+                        if s[1] <= p_start
+                    ]
+                    if not c_spans:
+                        continue
+                    c_end = max(end - 1 for _s, end in c_spans)
+                    for v in range(c_end + 1, p_start):
+                        if tokens[v] not in _CROSS_KIND_DELIVERY_VERBS:
+                            continue
+                        if (
+                            _subject_span_ok(tokens, v, c_end, container_tokens)
+                            and not _contrast_between(tokens, v, p_start)
+                            and not _crosses_relative(tokens, v, p_start, part_tokens)
+                            and not any(
+                                t in _CONTAINMENT_INDIRECT_PREPS
+                                for t in tokens[v + 1:p_start])
+                            and not any(
+                                t in _CONTAINMENT_BLOCK_BEFORE
+                                for t in tokens[:v])
+                        ):
+                            return True
     return False
 
 
@@ -2196,7 +2274,8 @@ def _containment_orientation(predicate: object) -> str | None:
 def _states_containment(embed_list: Mapping, part: Mapping,
                         part_name: object,
                         container_name: object, *,
-                        require_named_container: bool = False) -> str | None:
+                        require_named_container: bool = False,
+                        source_turns: Sequence[str] | None = None) -> str | None:
     """The ANCHORED, DIRECTIONAL containment cue the document states.
 
     ``require_named_container`` makes the anaphor arm require the container to
@@ -2234,7 +2313,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         return None
     for item_index, item in _batch_items(embed_list):
         own_item = item_index in part_items
-        for chunk, delimiter in _split_sentences(_positive_item_text(item)):
+        for chunk, delimiter in _split_sentences(_positive_item_text(item, source_turns)):
             # An interrogative or negated/hedged/conditional clause states no fact.
             if "?" in delimiter:
                 continue
@@ -2870,7 +2949,7 @@ def _dispatch_part_of(
     # word read as "event 0 shares it too" and the arm bound every candidate.
     reuse_items = {
         index for index, item in _batch_items(embed_list)
-        if set(_raw_tokens(_positive_item_text(item))) & REUSE_CUES
+        if set(_raw_tokens(_positive_item_text(item, source_turns))) & REUSE_CUES
     }
     out: list[Connection] = []
     emitted = _existing_edges(embed_list)
@@ -2966,8 +3045,7 @@ def _dispatch_part_of(
                 )
                 bare_match = (
                     not endpoint_match
-                    and _is_bare_retraction_or_anaphor(
-                        _raw_token_seq(_normalize_width_and_fold(turn)))
+                    and _has_bare_retraction_or_anaphor_sentence(turn)
                 )
                 if not (endpoint_match or bare_match):
                     continue
@@ -3023,13 +3101,16 @@ def _dispatch_part_of(
             for cand in candidates:
                 cfold = _fold(cand.get("name"))
                 fwd_cues[cfold] = _states_containment(
-                    embed_list, part, part.get("name"), cand.get("name"))
+                    embed_list, part, part.get("name"), cand.get("name"),
+                    source_turns=source_turns)
                 rev_cues[cfold] = _states_containment(
-                    embed_list, part, cand.get("name"), part.get("name"))
+                    embed_list, part, cand.get("name"), part.get("name"),
+                    source_turns=source_turns)
                 if not _kind_matches(cand.get("container_kind"), cand.get("part_kind")):
                     cand_items = set((by_name.get(cfold) or {}).get("items") or ())
                     cross_supported[cfold] = _cross_kind_pair_supported(
-                        embed_list, part, shared_items & cand_items, cand, item_texts)
+                        embed_list, part, shared_items & cand_items, cand, item_texts,
+                        source_turns=source_turns)
         top_blocked = _blocked_for(top) if not store_backed else False
         top_cross_supported = (
             cross_supported.get(_fold(top.get("name")), False)
@@ -3144,20 +3225,21 @@ def _dispatch_part_of(
                 "shared", "reused", "used", "consumed", "included", "contained",
             })
             _reuse_block_before = _CONTAINMENT_BLOCK_BEFORE - frozenset({"both", "same"})
-            _reuse_conjunctions = frozenset({
-                "and", "or", "but", "while", "whereas", "although", "though",
-                "yet", "however",
+            _reuse_subj_fillers = _SUBJECT_FILLER | frozenset({
+                "both", "all", "each", "equally", "jointly", "mutually", "together",
             })
-            _reuse_passive_preps = _CONTAINMENT_INDIRECT_PREPS - frozenset({
-                "by", "in", "within",
+            _reuse_obj_allowed = (
+                CONTAINMENT_POSSESSIVE_FILLERS | REUSE_CUES | _POSSESSIVE_PART_HEADS
+            )
+            _reuse_all_cues = (
+                CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
+                | CONTAINMENT_POSSESSIVE_CUES
+            )
+            _reuse_passive_preps = frozenset({
+                "by", "in", "within", "the", "both", "all", "across",
             })
-            part_toks_reuse = _content_set(part.get("name"))
-            part_seq_reuse = [
-                t[:-2] if t.endswith("'s") else t
-                for t in _raw_token_seq(part.get("name"))
-            ]
-            cand_token_rows = [
-                (c, _fold(c["name"]), _content_set(c["name"]))
+            cand_rows = [
+                (c, _fold(c["name"]))
                 for c in candidates
                 if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
             ]
@@ -3209,8 +3291,7 @@ def _dispatch_part_of(
                     )
                     bare_match = (
                         not endpoint_match
-                        and _is_bare_retraction_or_anaphor(
-                            _raw_token_seq(_normalize_width_and_fold(turn)))
+                        and _has_bare_retraction_or_anaphor_sentence(turn)
                     )
                     if not (endpoint_match or bare_match):
                         continue
@@ -3231,106 +3312,101 @@ def _dispatch_part_of(
                             return True
                 return False
 
-            if part_toks_reuse:
-                for idx in sorted(part_reuse_items):
-                    if idx not in item_texts:
+            for idx in sorted(part_reuse_items):
+                if idx not in item_texts:
+                    continue
+                pos_text = _positive_item_text(item_texts[idx], source_turns)
+                if not pos_text:
+                    continue
+                for chunk, delim in _split_sentences(pos_text):
+                    if "?" in delim:
                         continue
-                    pos_text = _positive_item_text(item_texts[idx])
-                    for chunk, delim in _split_sentences(pos_text):
-                        if "?" in delim:
-                            continue
-                        stoks = _raw_token_seq(chunk)
-                        if (not stoks
-                                or _has_contest_word(stoks)
-                                or any(t in _COOCCUR_WEAK_CONTEST_WORDS
-                                       for t in stoks)):
-                            continue
-                        stset = _token_set_with_possessives(stoks)
-                        if not (part_toks_reuse <= stset):
-                            continue
-                        p_span = [i for i, t in enumerate(stoks)
-                                  if _anchor_matches(t, part_toks_reuse)]
-                        if not p_span:
-                            continue
-                        p_start = min(p_span)
-                        p_end = max(p_span) + 1
-                        if part_seq_reuse:
-                            for start_idx in range(len(stoks) - len(part_seq_reuse) + 1):
-                                window = [
-                                    t[:-2] if t.endswith("'s") else t
-                                    for t in stoks[start_idx:start_idx + len(part_seq_reuse)]
-                                ]
-                                if window == part_seq_reuse:
-                                    p_start = start_idx
-                                    p_end = start_idx + len(part_seq_reuse)
-                                    break
-                        chunk_norm = _normalize_width_and_fold(chunk).strip()
-                        # Active form: two+ containers before a composition verb
-                        # directly governing the part in one sentence.
+                    stoks = _raw_token_seq(chunk)
+                    if (not stoks
+                            or _has_contest_word(stoks)
+                            or any(t in _COOCCUR_WEAK_CONTEST_WORDS
+                                   for t in stoks)):
+                        continue
+                    p_spans = _contiguous_entity_spans(stoks, part.get("name"))
+                    if not p_spans:
+                        continue
+                    chunk_norm = _normalize_width_and_fold(chunk).strip()
+                    cand_span_rows = [
+                        (cfold, spans)
+                        for c, cfold in cand_rows
+                        if (spans := _contiguous_entity_spans(stoks, c["name"]))
+                    ]
+                    for p_start, p_end in p_spans:
+                        # Active form: two+ contiguous container subjects directly
+                        # before a composition verb and directly governing the part
+                        # with no other containment cue or intervening clause.
                         for v in range(p_start):
                             if stoks[v] not in _REUSE_COMPOSITION_WORDS:
                                 continue
-                            before_tset = _token_set_with_possessives(stoks[:v])
-                            before_cands = [
-                                cfold for _c, cfold, ctoks in cand_token_rows
-                                if ctoks and ctoks <= before_tset
+                            before_rows = [
+                                (cfold, bspans)
+                                for cfold, spans in cand_span_rows
+                                if (bspans := [s for s in spans if s[1] <= v])
                             ]
+                            if len(before_rows) <= 1:
+                                continue
+                            last_c_end = max(
+                                ce for _, bspans in before_rows for _cs, ce in bspans
+                            )
                             if (
-                                len(before_cands) > 1
+                                all(t in _reuse_subj_fillers for t in stoks[last_c_end:v])
+                                and all(t in _reuse_obj_allowed for t in stoks[v + 1:p_start])
+                                and not any(
+                                    t in _reuse_all_cues
+                                    for k, t in enumerate(stoks) if k != v
+                                )
                                 and not _contrast_before(stoks, v)
                                 and not any(t in _reuse_block_before for t in stoks[:v])
-                                and not _contrast_between(stoks, v, p_start)
-                                and not _crosses_relative(
-                                    stoks, v, p_start, part_toks_reuse)
-                                and not any(
-                                    t in _CONTAINMENT_INDIRECT_PREPS
-                                    for t in stoks[v + 1:p_start])
-                                and not any(
-                                    stoks[j] in _reuse_conjunctions
-                                    and any(
-                                        _looks_like_verb(stoks[k], stoks, k)
-                                        for k in range(j + 1, p_start))
-                                    for j in range(v + 1, p_start))
                                 and not _trailing_conditional(stoks, p_end)
                             ):
                                 matched_reuse_chunks.add(chunk_norm)
-                                reused_names.update(before_cands)
+                                reused_names.update(
+                                    cfold for cfold, _ in before_rows)
                         # Passive form: part before a passive reuse verb followed
                         # by two+ containers ("SSO is shared by both Alpha and Beta.").
                         for v in range(p_end, len(stoks)):
                             if stoks[v] not in _reuse_passive_verbs:
                                 continue
-                            after_tset = _token_set_with_possessives(stoks[v + 1:])
                             after_rows = [
-                                (cfold, ctoks) for _c, cfold, ctoks in cand_token_rows
-                                if ctoks and ctoks <= after_tset
+                                (cfold, aspans)
+                                for cfold, spans in cand_span_rows
+                                if (aspans := [s for s in spans if s[0] > v])
                             ]
                             if len(after_rows) <= 1:
                                 continue
-                            all_c_tokens = frozenset().union(
-                                *(ctoks for _cfold, ctoks in after_rows))
-                            c_positions = [
-                                i for i in range(v + 1, len(stoks))
-                                if _anchor_matches(stoks[i], all_c_tokens)
-                            ]
-                            if not c_positions:
-                                continue
-                            first_c = min(c_positions)
-                            last_c = max(c_positions)
+                            first_c = min(
+                                cs for _, aspans in after_rows for cs, _ce in aspans
+                            )
+                            last_c_end = max(
+                                ce for _, aspans in after_rows for _cs, ce in aspans
+                            )
                             if (
-                                not _contrast_before(stoks, v)
-                                and not any(t in _reuse_block_before for t in stoks[:v])
-                                and not _contrast_between(stoks, v, last_c)
-                                and not _crosses_relative(
-                                    stoks, v, last_c, all_c_tokens)
-                                and not any(
+                                all(
+                                    t in (_SUBJECT_FILLER | _POSSESSIVE_PART_HEADS
+                                          | _POSSESSIVE_MODIFIERS)
+                                    for t in stoks[p_end:v]
+                                )
+                                and all(
                                     t in _reuse_passive_preps
-                                    for t in stoks[v + 1:first_c])
-                                and not _trailing_conditional(stoks, last_c + 1)
+                                    for t in stoks[v + 1:first_c]
+                                )
+                                and not any(
+                                    t in _reuse_all_cues
+                                    for k, t in enumerate(stoks) if k != v
+                                )
+                                and not _contrast_before(stoks, v)
+                                and not any(t in _reuse_block_before for t in stoks[:v])
+                                and not _contrast_between(stoks, v, last_c_end)
+                                and not _trailing_conditional(stoks, last_c_end)
                             ):
                                 matched_reuse_chunks.add(chunk_norm)
                                 reused_names.update(
-                                    cfold for cfold, _ctoks in after_rows)
+                                    cfold for cfold, _ in after_rows)
             reuse_blocked = any(
                 _blocked_for_reuse(c) for c in candidates
                 if any(
@@ -3342,7 +3418,7 @@ def _dispatch_part_of(
                 reused_names.clear()
             else:
                 reused_names = {
-                    cfold for c, cfold, _ctoks in cand_token_rows
+                    cfold for c, cfold in cand_rows
                     if cfold in reused_names and not _blocked_for_reuse(c)
                 }
             if reuse and len(reused_names) > 1:
@@ -3698,6 +3774,10 @@ _CONTAINMENT_BLOCK_BEFORE: frozenset[str] = frozenset({
     # "While Harbor contains …" — a conditional premise states no fact.
     "when", "whenever", "until", "provided", "assuming", "wherever",
     "while", "whereas", "although", "though", "once",
+    # Explicit falsity / denial markers ("It is false that …").
+    "false", "untrue", "wrong", "incorrect", "deny", "denies", "denied",
+    "denying", "dispute", "disputes", "disputed", "refute", "refutes",
+    "refuted",
 })
 
 #: Contrastive / negating markers between a cue and its named end — "Harbor
@@ -4073,8 +4153,7 @@ def _dispatch_declared(
             endpoint_match = _contains_anchor(turn, src) or _contains_anchor(turn, dst)
             bare_match = (
                 not endpoint_match
-                and _is_bare_retraction_or_anaphor(
-                    _raw_token_seq(_normalize_width_and_fold(turn)))
+                and _has_bare_retraction_or_anaphor_sentence(turn)
             )
             if not (endpoint_match or bare_match):
                 continue
@@ -4134,7 +4213,7 @@ def _dispatch_declared(
                 for idx in sorted(both_items):
                     if idx not in item_texts:
                         continue
-                    pos_text = _positive_item_text(item_texts[idx])
+                    pos_text = _positive_item_text(item_texts[idx], source_turns)
                     if not pos_text.strip():
                         continue
                     for chunk, delimiter in _split_sentences(pos_text):
@@ -4161,19 +4240,18 @@ def _dispatch_declared(
                                     if ctoks[p0:p0 + pv_len] != pv:
                                         continue
                                     p1 = p0 + pv_len
-                                    if not (
-                                        src_tokens <= _token_set_with_possessives(ctoks[:p0])
-                                        and dst_tokens <= _token_set_with_possessives(ctoks[p1:])
-                                    ):
+                                    src_spans = [
+                                        s for s in _contiguous_entity_spans(ctoks, src)
+                                        if s[1] <= p0
+                                    ]
+                                    dst_spans = [
+                                        s for s in _contiguous_entity_spans(ctoks, dst)
+                                        if s[0] >= p1
+                                    ]
+                                    if not (src_spans and dst_spans):
                                         continue
-                                    src_end = max(
-                                        i for i in range(p0)
-                                        if _anchor_matches(ctoks[i], src_tokens)
-                                    )
-                                    dst_start = min(
-                                        i for i in range(p1, len(ctoks))
-                                        if _anchor_matches(ctoks[i], dst_tokens)
-                                    )
+                                    src_end = max(end - 1 for _s, end in src_spans)
+                                    dst_start, dst_end = min(dst_spans)
                                     if (
                                         _subject_span_ok(ctoks, p0, src_end, src_tokens)
                                         and not _contrast_before(ctoks, p0)
@@ -4187,8 +4265,7 @@ def _dispatch_declared(
                                             t in _CONTAINMENT_INDIRECT_PREPS
                                             or t not in _STOPWORDS
                                             for t in ctoks[p1:dst_start])
-                                        and not _trailing_conditional(
-                                            ctoks, dst_start + 1)
+                                        and not _trailing_conditional(ctoks, dst_end)
                                     ):
                                         stated_ok = True
                                         break
