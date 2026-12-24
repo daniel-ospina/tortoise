@@ -21,6 +21,7 @@ from tortoise.connection_dispatch import (
     _split_clauses,
     _split_clauses_with_tokens,
     _split_sentences,
+    _states_containment,
     admissible_predicates,
     containment_declarations,
     declared_relation_pairs,
@@ -348,6 +349,8 @@ def test_build_source_sentence_index_prepared_parity():
         "Version 1.2.3 shipped via Acme Inc. and Dr. Smith, e.g. fast, i.e. ready.",
         "Ｆｕｌｌｗｉｄｔｈ　ｓｅｎｔｅｎｃｅ． Ａｎｏｔｈｅｒ！",
         "Long s te\u017ft vs\u017f. More text.",
+        "Greek q Alpha\u037e Beta. Ligatures \ufb05. Paul and \ufb06. Paul.",
+        "Other folds: \u00df \u0149 \u1e97 \u1e9e \ufb01 \ufb02 \ufb03 \ufb04.",
         "A. B. C!",
         "‘Smart’ “quoted” note. Repeat filler. Repeat filler.",
         "   ",
@@ -570,3 +573,156 @@ def test_budget_early_exit_parity():
     assert res_band
     assert res_band[0].band == "band"
     assert res_band[0].predicate == "addresses"
+
+
+def test_review_regressions_apostrophe_has_bare_unhashable_and_concurrency():
+    from concurrent.futures import ThreadPoolExecutor
+
+    # 1. Typographic apostrophe and hyphen conjunction-split cue fallback
+    for sep in ("\u2019", "\u2018", "\u02bc", "-"):
+        text = f"Harbor{sep}and{sep}within Harbor works Quickstart."
+        embed = {"points": [{"content": text}]}
+        assert _states_containment(embed, {"items": [0]}, "Quickstart", "Harbor") == "within"
+        pt = _prepare_source_turns([text])[0]
+        assert (
+            _item_blocks_cooccurrence_containment(
+                pt.turn, "Quickstart", "Harbor", _preparsed=pt
+            )
+            is False
+        )
+        assert (
+            _item_blocks_cooccurrence_containment(
+                pt.turn, "Quickstart", "Harbor", _preparsed=None
+            )
+            is False
+        )
+
+    # 2. Multi-sentence has_bare parity when s_idx > 0 and "?" in delim, plus non-ASCII/1-char names
+    bare_turns = [
+        "Harbor ships Quickstart. Is it included?",
+        "Harbor ships Quickstart. Correction: that was withdrawn.",
+        "Plain filler. Really?",
+    ]
+    for pt in _prepare_source_turns(bare_turns):
+        for part, container in (("Beta", "Alpha"), ("X", "Harbor"), ("日本語", "Harbor")):
+            for item_has_tags in (False, True):
+                assert (
+                    _item_blocks_cooccurrence_containment(
+                        pt.turn, part, container, item_has_tags=item_has_tags, _preparsed=pt
+                    )
+                    == _item_blocks_cooccurrence_containment(
+                        pt.turn, part, container, item_has_tags=item_has_tags, _preparsed=None
+                    )
+                )
+
+    # 3. Unhashable kind in store_entities must not raise TypeError in _admissible_cached
+    declared = declared_relation_pairs()
+    assert declared
+    decl_stats: dict = {"held": 0, "no_candidate": 0, "truncated": 0}
+    res_unhash = _dispatch_declared(
+        {"points": [{"content": "StratA addresses GoalA."}]},
+        [{"name": "StratA", "kind": "core:strategy", "type": "object", "items": [0]}],
+        declared,
+        decider=None,
+        escalate=None,
+        stats=decl_stats,
+        store_entities=[{"name": "GoalA", "kind": ["bad"], "type": "object", "id": "bad1"}],
+        source_turns=["StratA addresses GoalA."],
+    )
+    assert res_unhash == []
+
+    # 4. Out-of-range synthetic item indices never raise KeyError in part_of or declared
+    decls = containment_declarations(declared)
+    p_stats: dict = {"held": 0, "no_candidate": 0, "truncated": 0}
+    assert isinstance(
+        _dispatch_part_of(
+            {"points": []},
+            [
+                {"name": "ProductA", "kind": "product-strategy:product", "type": "object", "items": [0]},
+                {"name": "FeatureA", "kind": "product-strategy:feature", "type": "object", "items": [0]},
+            ],
+            decls,
+            decider=None,
+            escalate=None,
+            stats=p_stats,
+            source_turns=[],
+        ),
+        list,
+    )
+    d_stats: dict = {"held": 0, "no_candidate": 0, "truncated": 0}
+    assert isinstance(
+        _dispatch_declared(
+            {"points": []},
+            [
+                {"name": "StratA", "kind": "core:strategy", "type": "object", "items": [0]},
+                {"name": "GoalA", "kind": "core:goal", "type": "object", "items": [0]},
+            ],
+            declared,
+            decider=None,
+            escalate=None,
+            stats=d_stats,
+            source_turns=[],
+        ),
+        list,
+    )
+
+    # 5. Non-consecutive duplicate turns stay counted twice in _choice_passage budget check
+    dup_a = "Alpha note " + ("x" * 1020)
+    mid = "Intervening note unrelated."
+    assert len(json.dumps(dup_a, ensure_ascii=False)) * 2 + 1 > _MAX_CHOICE_PASSAGE_CHARS
+    dup_turns = [dup_a, mid, dup_a]
+    dup_prep = [(pt.raw_turn, pt.raw_norm_turn) for pt in _prepare_source_turns(dup_turns)]
+    assert (
+        _choice_passage(
+            {},
+            set(),
+            dup_turns,
+            anchors=["Alpha", "Intervening"],
+            _prepared_raw_turns=dup_prep,
+        )
+        is None
+    )
+    # Single consecutive duplicate collapses and fits
+    consec_turns = [dup_a, dup_a]
+    consec_prep = [(pt.raw_turn, pt.raw_norm_turn) for pt in _prepare_source_turns(consec_turns)]
+    assert (
+        _choice_passage(
+            {},
+            set(),
+            consec_turns,
+            anchors=["Alpha"],
+            _prepared_raw_turns=consec_prep,
+        )
+        == json.dumps(dup_a, ensure_ascii=False)
+    )
+
+    # 6. 4-thread concurrent dispatch_connections (Fly _CAPTURE_EXECUTOR parity)
+    conc_embed = {
+        "entities": [
+            {"name": "Product0", "kind": "product-strategy:product", "type": "object"},
+            {"name": "Feature0", "kind": "product-strategy:feature", "type": "object"},
+        ],
+        "points": [
+            {
+                "content": "Product0 includes Feature0.",
+                "quote": "Product0 includes Feature0.",
+                "about_entities": ["Product0", "Feature0"],
+            }
+        ],
+        "events": [],
+        "relations": [],
+        "operators": [],
+    }
+    conc_turns = [f"Turn {i}: Product0 includes Feature0." for i in range(40)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(
+            pool.map(
+                lambda _i: dispatch_connections(conc_embed, source_turns=conc_turns),
+                range(8),
+            )
+        )
+    assert len(results) == 8
+    first_decisions = results[0]["decisions"]
+    for res in results:
+        assert res["warnings"] == []
+        assert res["decisions"] == first_decisions

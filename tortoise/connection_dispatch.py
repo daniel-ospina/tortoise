@@ -475,6 +475,7 @@ CONTRACTIONS: dict[str, tuple[str, ...]] = {
 #: ``hasn’t`` is the SAME token as ``hasn't`` instead of ``hasn`` + a lost ``t``.
 _APOSTROPHES = str.maketrans({"\u2019": "'", "\u2018": "'", "\u02bc": "'"})
 _APOSTROPHE_RE = re.compile("[" + "".join(chr(k) for k in _APOSTROPHES) + "]")
+_CUE_SPLIT_RE = re.compile(r"[-'\u2019\u2018\u02bc]")
 _SINGLE_NEWLINE_RE = re.compile(r"(?<!\n)\n(?!\n)")
 
 
@@ -2013,6 +2014,7 @@ _WIDTH_TRANSLATE_TABLE: dict[int, str] = {
 
 
 _WIDTH_CHAR_RE = re.compile(r"[\u3000\uff01-\uffee]")
+_SLOW_SENT_KEY_RE = re.compile(r"[\n\u00df\u0149\u017f\u037e\u1e97\u1e9e\ufb01-\ufb06\u3000\uff01-\uffee]")
 
 
 def _normalize_width_and_fold(text: object) -> str:
@@ -2095,11 +2097,7 @@ def _prepare_source_turns(
             raw_turn == turn
             or _contains_anchor_precomputed(raw_norm_turn, norm_anchor)
         )
-        fast_sent_keys = (
-            "\n" not in turn
-            and "\u017f" not in turn
-            and not _WIDTH_CHAR_RE.search(turn)
-        )
+        fast_sent_keys = not _SLOW_SENT_KEY_RE.search(turn)
         turn_sent_keys: set[str] = set()
         if fast_sent_keys:
             full_key = norm_turn.strip(" .!?;:\"'")
@@ -2149,7 +2147,7 @@ def _prepare_source_turns(
                 has_cue = (
                     (not raw_set.isdisjoint(_ALL_CONTAINMENT_CUES))
                     or (
-                        ("-" in chunk or "'" in chunk)
+                        bool(_CUE_SPLIT_RE.search(chunk))
                         and any(c in chunk for c in _ALL_CONTAINMENT_CUES)
                     )
                 )
@@ -2589,7 +2587,7 @@ def _item_blocks_cooccurrence_containment(
             sent_has_cue = (
                 any(t in _ALL_CONTAINMENT_CUES for t in sent_tokens)
                 or (
-                    ("-" in chunk or "'" in chunk)
+                    bool(_CUE_SPLIT_RE.search(chunk))
                     and any(c in chunk for c in _ALL_CONTAINMENT_CUES)
                 )
             )
@@ -2931,7 +2929,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
             if (
                 _ALL_CONTAINMENT_CUES.isdisjoint(sentence_tokens)
                 and not (
-                    ("-" in chunk or "'" in chunk)
+                    bool(_CUE_SPLIT_RE.search(chunk))
                     and any(c in chunk.casefold() for c in _ALL_CONTAINMENT_CUES)
                 )
             ):
@@ -5089,7 +5087,7 @@ def _dispatch_declared(
     adm_cache: dict[tuple[object, object], list[dict]] = {}
 
     def _admissible_cached(k1: object, k2: object) -> list[dict]:
-        key = (k1, k2)
+        key = (k1 if isinstance(k1, str) else None, k2 if isinstance(k2, str) else None)
         cached = adm_cache.get(key)
         if cached is None:
             cached = admissible_predicates(k1, k2, declared)
