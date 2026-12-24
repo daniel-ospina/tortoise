@@ -6539,7 +6539,7 @@ assert_not_match "$(cat "$LOG")" "GH PATCH .*/issues/91" "160. it never resolves
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
-export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_STALE")"
 export STUB_SWEEP_FAIL_FIRST=1
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
 export STUB_RIDE_ALONG_STATE='{"version":1,"consecutive_skips":1,"first_skipped_at":"2026-12-20T00:00:00Z","last_skipped_at":"2026-12-20T01:00:00Z","last_skip_status":"already_running","last_confirmed_at":null,"last_confirmed_purge_at":null,"last_confirmed_reconcile_at":null}'
@@ -6655,12 +6655,13 @@ assert_not_contains "$OUT" "sweep status: empty_response" "164. soft shape does 
 assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. the preserved transport failure files SWEEP_NO_COVERAGE"
 
 # Leading-zero budget values are normalized before arithmetic (bash octal trap).
+# 0900 is not valid octal, so an unstripped value aborts the driver.
 reset_case
 export R2_TEAMS=$'backups/teamA/'
 export R2_DEFAULT_LIST="$TS_RECENT"
 export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
 export STUB_SWEEP_BODY='{"status":"backed_up","teams_backed_up":1}'
-export SWEEP_TIMEOUT_S=0060
+export SWEEP_TIMEOUT_S=0900
 run_driver
 assert_eq "$RC" 0 "165. a leading-zero SWEEP_TIMEOUT_S still runs cleanly"
 assert_contains "$OUT" "sweep status: backed_up" "165. leading-zero budget reaches a normal sweep report"
