@@ -534,6 +534,7 @@ def _majority_choice(
     *,
     rounds: int = CHOICE_ROUNDS,
     agree: int = CHOICE_AGREE,
+    redact_error: bool = False,
 ) -> tuple[str | None, dict]:
     """Ask a closed ``choice`` ``rounds`` times and take ``agree`` of them, or nothing.
 
@@ -623,7 +624,10 @@ def _majority_choice(
         except Exception as exc:
             stats["attempted"] += 1
             stats["failed"] += 1
-            stats["error"] = f"{type(exc).__name__}: {exc}"
+            stats["error"] = (
+                type(exc).__name__ if redact_error
+                else f"{type(exc).__name__}: {exc}"
+            )
             break
         sub = sub or {}
         round_calls = max(0, int(sub.get("calls") or 0))
@@ -672,6 +676,7 @@ def closed_choice(
     *,
     rounds: int = CHOICE_ROUNDS,
     agree: int = CHOICE_AGREE,
+    redact_error: bool = False,
 ) -> tuple[str | None, dict]:
     """The PUBLIC name of the ladder's closed-choice rung — ``(answer, stats)``.
 
@@ -694,7 +699,8 @@ def closed_choice(
     tripling Stage-1 calls where 2-of-3 was measured strictly worse than 1-shot.
     """
     return _majority_choice(item_id, text, offered, decider,
-                            rounds=rounds, agree=agree)
+                            rounds=rounds, agree=agree,
+                            redact_error=redact_error)
 
 
 def decide_existing_id(

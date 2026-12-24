@@ -1131,12 +1131,20 @@ def _ask(
     from .llm_choice import NLI_MUTATING_LABELS, _canonical_label, is_nli_choice
 
     is_nli = is_nli_choice(offered)
+    _redact = str(item_id or "").startswith(("part_of:", "declared:"))
     if decider is not None:
         if is_nli and getattr(decider, "nli_single_round", False):
             answer, stats = closed_choice(
-                item_id, text, offered, decider, rounds=1, agree=1)
+                item_id, text, offered, decider, rounds=1, agree=1,
+                redact_error=_redact)
         else:
-            answer, stats = closed_choice(item_id, text, offered, decider)
+            answer, stats = closed_choice(
+                item_id, text, offered, decider, redact_error=_redact)
+        if _redact and isinstance(stats, dict):
+            if stats.get("error"):
+                stats = {**stats, "error": str(stats["error"]).split(":", 1)[0].strip()}
+            if stats.get("unavailable_reason"):
+                stats = {**stats, "unavailable_reason": "Unavailable"}
         if answer is not None:
             if (is_nli
                     and _canonical_label(answer) in NLI_MUTATING_LABELS
@@ -1644,6 +1652,13 @@ _COOCCUR_BLOCK_WORDS: frozenset[str] = frozenset({
     "prerequisite", "prerequisites",
 })
 
+_COOCCUR_BETWEEN_NEGATORS: frozenset[str] = frozenset({
+    "not", "no", "never", "without", "neither", "nor", "cannot",
+    "lack", "lacks", "lacked", "lacking",
+    "omit", "omits", "omitted", "omitting",
+    "missing", "absent", "unavailable",
+})
+
 
 def _normalize_width_and_fold(text: object) -> str:
     """Map only ``<wide>``/``<narrow>`` forms, compose NFC, and casefold.
@@ -1750,14 +1765,15 @@ def _choice_passage(
     if not valid_anchors:
         return None
     selected: list[str] = []
-    seen_turns: set[str] = set()
     if source_turns is not None:
         for raw_turn in source_turns:
             turn = str(raw_turn or "")
-            if not turn.strip() or turn in seen_turns:
+            if not turn.strip():
                 continue
-            if any(_contains_anchor(turn, anchor) for anchor in valid_anchors):
-                seen_turns.add(turn)
+            # Collapse only consecutive duplicates so a later repeated
+            # statement after an intervening correction stays intact (#14910).
+            if (any(_contains_anchor(turn, anchor) for anchor in valid_anchors)
+                    and (not selected or selected[-1] != turn)):
                 selected.append(turn)
         for raw_quote in required_quotes:
             quote = str(raw_quote or "").strip()
@@ -1774,8 +1790,7 @@ def _choice_passage(
                 continue
             for field_name in ("content", "quote"):
                 text = str(item.get(field_name) or "")
-                if text.strip() and text not in seen_turns:
-                    seen_turns.add(text)
+                if text.strip() and (not selected or selected[-1] != text):
                     selected.append(text)
     if not selected:
         return None
@@ -1819,11 +1834,6 @@ def _item_blocks_cooccurrence_containment(
     container_tokens = _content_set(container_name)
     if not part_tokens or not container_tokens:
         return False
-    single_item = {"points": [{"content": str(item_text or "")}]}
-    confirmed = (
-        _states_containment(single_item, {"items": [0]}, part_name, container_name)
-        is not None
-    )
     strong_cues = CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED
     for chunk, delimiter in _split_sentences(item_text):
         tokens = _raw_token_seq(chunk)
@@ -1836,7 +1846,15 @@ def _item_blocks_cooccurrence_containment(
             return True
         if any(t in _COOCCUR_BLOCK_WORDS for t in tokens):
             return True
-        if not confirmed:
+        # Evaluate confirmation PER SENTENCE so an earlier affirmative sentence
+        # cannot suppress a later denial/correction in the same item (#14910).
+        sent_confirmed = (
+            _states_containment(
+                {"points": [{"content": chunk + delimiter}]},
+                {"items": [0]}, part_name, container_name)
+            is not None
+        )
+        if not sent_confirmed:
             has_strong_cue = any(
                 t in strong_cues
                 and (t != "part" or (i + 1 < len(tokens) and tokens[i + 1] == "of"))
@@ -1846,6 +1864,11 @@ def _item_blocks_cooccurrence_containment(
                 return True
             part_at = _anchors_at(tokens, part_tokens)
             container_at = _anchors_at(tokens, container_tokens)
+            if part_at and container_at:
+                lo = min(min(container_at), min(part_at))
+                hi = max(max(container_at), max(part_at))
+                if any(t in _COOCCUR_BETWEEN_NEGATORS for t in tokens[lo + 1:hi]):
+                    return True
             for i, tok in enumerate(tokens):
                 if (tok in CONTAINMENT_POSSESSIVE_CUES
                         and any(j < i for j in container_at)
@@ -1980,9 +2003,6 @@ def _states_containment(embed_list: Mapping, part: Mapping,
                                for t in tokens[index + 1:j]):
                             continue
                         if _contrast_between(tokens, index, j):
-                            continue
-                        if any(t in _CONTAINMENT_INDIRECT_PREPS
-                               for t in tokens[index + 1:j]):
                             continue
                         if _crosses_relative(tokens, index, j, part_tokens):
                             continue
@@ -2587,11 +2607,14 @@ def _dispatch_part_of(
             ent = by_name.get(_fold(cand.get("name")))
             if ent is None:
                 return False
-            overlap = _shared & set(ent.get("items") or ())
+            # Check ALL batch items mentioning either endpoint so an exclusion
+            # in a separate item (even without a reuse cue or co-tag) blocks
+            # deterministic binding (#14910).
+            to_check = _shared | set(ent.get("items") or ())
             return any(
                 _item_blocks_cooccurrence_containment(
                     item_texts[idx].get("content"), _part_name, cand.get("name"))
-                for idx in overlap
+                for idx in to_check
                 if idx in item_texts
             )
 
@@ -2607,10 +2630,12 @@ def _dispatch_part_of(
                         embed_list, part, part.get("name"), cand.get("name"))
                     rev_cues[cfold] = _states_containment(
                         embed_list, part, cand.get("name"), part.get("name"))
+        top_blocked = _blocked_for(top) if not store_backed else False
         containment_cue = (
             fwd_cues.get(_fold(top.get("name")))
             if single_candidate
             and rev_cues.get(_fold(top.get("name"))) is None
+            and not top_blocked
             else None
         )
         same_kind_supported = [
@@ -2618,18 +2643,20 @@ def _dispatch_part_of(
             if _kind_matches(cand.get("container_kind"), cand.get("part_kind"))
             and fwd_cues.get(_fold(cand.get("name"))) is not None
             and rev_cues.get(_fold(cand.get("name"))) is None
+            and not _blocked_for(cand)
         ]
         strictly_leads = (
             not single_candidate
             and not top_same_kind
             and int(top["shared_items"]) > int(candidates[1]["shared_items"])
-            and not _blocked_for(top)
+            and not top_blocked
         )
         has_document_evidence = (
-            (not top_same_kind
-             and int(top["shared_items"]) > 0
-             and not _blocked_for(top))
-            or containment_cue is not None
+            not top_blocked
+            and (
+                (not top_same_kind and int(top["shared_items"]) > 0)
+                or containment_cue is not None
+            )
         )
         choice: dict = {}
         if store_backed:
@@ -2710,19 +2737,18 @@ def _dispatch_part_of(
             # `band_reuse`.
             reuse_text = _reuse_item_text(embed_list, reuse_items)
             reuse_tokens = _raw_tokens(reuse_text)
-            part_reuse_idxs = shared_items & reuse_items
-            reused_names = {
-                _fold(c["name"]) for c in candidates
-                if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
-                and _fold(c["name"]) in reuse_tokens
-                and not any(
-                    _item_blocks_cooccurrence_containment(
-                        item_texts[idx].get("content"),
-                        part.get("name"), c.get("name"))
-                    for idx in part_reuse_idxs
-                    if idx in item_texts
-                )
-            }
+            reuse_blocked = any(
+                _blocked_for(c) for c in candidates
+                if _fold(c["name"]) in reuse_tokens
+            )
+            reused_names = (
+                set() if reuse_blocked else {
+                    _fold(c["name"]) for c in candidates
+                    if not _kind_matches(c.get("container_kind"), c.get("part_kind"))
+                    and _fold(c["name"]) in reuse_tokens
+                    and not _blocked_for(c)
+                }
+            )
             if reuse and len(reused_names) > 1:
                 chosen, band, rung = (
                     [c for c in candidates
@@ -3309,6 +3335,7 @@ def _dispatch_declared(
         pairs = pairs[:MAX_PAIRS_PER_FAMILY]
         stats["truncated"] += 1
     out: list[Connection] = []
+    item_texts = {index: item for index, item in _batch_items(embed_list)}
     for a, b, from_store in pairs:
         admitted = admissible_predicates(a.get("kind"), b.get("kind"), declared)
         if not admitted:
@@ -3357,9 +3384,15 @@ def _dispatch_declared(
                 if from_store
                 else (set(a.get("items") or ()) | set(b.get("items") or ()))
             )
+            focus_quotes = [
+                str(item_texts[idx].get("quote") or "")
+                for idx in sorted(focus_items)
+                if idx in item_texts and str(item_texts[idx].get("quote") or "").strip()
+            ]
             passage = _choice_passage(
                 embed_list, focus_items, source_turns,
-                anchors=[str(a.get("name") or ""), str(b.get("name") or "")])
+                anchors=[str(a.get("name") or ""), str(b.get("name") or ""), *focus_quotes],
+                required_quotes=focus_quotes)
             if passage is None:
                 stats["held"] += 1
                 if from_store:

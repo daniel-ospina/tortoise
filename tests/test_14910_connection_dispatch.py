@@ -2669,3 +2669,217 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         )
         assert not calls, calls
         assert _edges(out) == {("training", "report")}, out["decisions"]
+
+    def test_declared_choice_includes_and_requires_unanchored_quoted_correction(self) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+            "targets": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        correction = "Correction: that was withdrawn."
+        batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": "SSO targets Banks.", "about_entities": ["SSO", "Banks"]}],
+            "events": [{"content": "Correction", "about_entities": ["SSO", "Banks"], "quote": correction}],
+            "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("declared:"):
+                return None
+            calls.append(prompt)
+            return NONE if correction in prompt else "targets"
+
+        # In-batch: correction missing from source_turns holds with 0 calls.
+        out_missing = dispatch_connections(
+            batch, declared=declared, source_turns=["SSO targets Banks."], escalate=choose)
+        assert _edges(out_missing) == set() and not calls
+
+        # In-batch: correction present reaches the chooser even without endpoint names.
+        out_present = dispatch_connections(
+            batch, declared=declared,
+            source_turns=["SSO targets Banks.", correction], escalate=choose)
+        assert _edges(out_present) == set() and len(calls) == 1
+        assert correction in calls[0]
+
+        # Store-backed partner: quoted correction is also included and required.
+        calls.clear()
+        store_batch = {
+            "entities": [{"name": "SSO", "kind": "product-strategy:feature"}],
+            "points": [{"content": "SSO targets Banks.", "about_entities": ["SSO"]}],
+            "events": [{"content": "Correction", "about_entities": ["SSO"], "quote": correction}],
+            "operators": [], "relations": [],
+        }
+        stored = [{"name": "Banks", "id": "b1", "kind": "product-strategy:customerSegment"}]
+        out_store_missing = dispatch_connections(
+            store_batch, declared=declared, store_entities=stored,
+            source_turns=["SSO targets Banks."], escalate=choose)
+        assert _edges(out_store_missing) == set() and not calls
+
+        out_store = dispatch_connections(
+            store_batch, declared=declared, store_entities=stored,
+            source_turns=["SSO targets Banks.", correction], escalate=choose)
+        assert _edges(out_store) == set() and len(calls) == 1
+        assert correction in calls[0]
+
+    def test_affirmative_sentence_does_not_defeat_later_denial_in_same_item(self) -> None:
+        cross_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{
+                "content": "Basic includes SSO. Correction: Basic does not include SSO.",
+                "about_entities": ["Basic", "SSO"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_cross = dispatch_connections(cross_batch)
+        assert _edges(out_cross) == set(), out_cross["decisions"]
+
+        declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
+        same_batch = {
+            "entities": [
+                {"name": "training", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{
+                "content": "Training includes the report. Correction: training does not include the report.",
+                "about_entities": ["training", "report"],
+            }],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_same = dispatch_connections(same_batch, declared=declared)
+        assert _edges(out_same) == set(), out_same["decisions"]
+
+    def test_band_reuse_blocked_by_exclusion_in_separate_item(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Both Alpha and Beta use the same SSO module.",
+                 "about_entities": ["Alpha", "Beta", "SSO"]},
+                {"content": "Alpha excludes SSO.", "about_entities": ["Alpha", "SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), out["decisions"]
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    def test_decider_exception_is_redacted_for_part_of_and_declared(self) -> None:
+        secret = "PRIVATE123"
+
+        def raising_decider(rows: Any) -> Any:
+            raise RuntimeError(rows[0][1])
+
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+            "targets": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        decl_batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": f"SSO targets Banks. {secret}",
+                        "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_decl = dispatch_connections(
+            decl_batch, declared=declared,
+            source_turns=[f"SSO targets Banks. {secret}"], decider=raising_decider)
+        decl_dec = next(d for d in out_decl["decisions"] if d["family"] == "declared")
+        assert decl_dec["choice"]["error"] == "RuntimeError"
+        assert secret not in str(decl_dec)
+
+        part_batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": f"SSO note {secret}", "about_entities": ["SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_part = dispatch_connections(
+            part_batch, source_turns=[f"SSO note {secret}"], decider=raising_decider)
+        part_dec = next(d for d in out_part["decisions"] if d["family"] == "part_of")
+        assert part_dec["choice"]["error"] == "RuntimeError"
+        assert secret not in str(part_dec)
+
+    @pytest.mark.parametrize("text", [
+        "Basic ships without SSO.",
+        "Basic lacks SSO.",
+        "Basic does not support SSO.",
+    ])
+    def test_negative_formulations_without_containment_verb_block_auto_bind(
+        self, text: str,
+    ) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Enterprise", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        single = {**batch, "entities": [batch["entities"][0], batch["entities"][2]]}
+        for candidate_batch in (single, batch):
+            out = dispatch_connections(candidate_batch)
+            assert _edges(out) == set(), (text, out["decisions"])
+
+    def test_band_reuse_blocked_by_ship_without_formulation(self) -> None:
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "Both Alpha and Beta ship without SSO.",
+                        "about_entities": ["Alpha", "Beta", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch)
+        assert _edges(out) == set(), out["decisions"]
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    def test_choice_passage_preserves_chronological_repeats_and_collapses_consecutive(
+        self,
+    ) -> None:
+        from tortoise.connection_dispatch import _choice_passage
+
+        turns = ["AI belongs to Basic.", "AI belongs to Pro.", "AI belongs to Basic."]
+        got = _choice_passage({}, set(), turns, anchors=["AI"])
+        assert got == (
+            '"AI belongs to Basic."\n"AI belongs to Pro."\n"AI belongs to Basic."'
+        ), got
+
+        consec = ["AI belongs to Basic.", "AI belongs to Pro.", "AI belongs to Pro."]
+        got_consec = _choice_passage({}, set(), consec, anchors=["AI"])
+        assert got_consec == '"AI belongs to Basic."\n"AI belongs to Pro."', got_consec
+
+    def test_possessive_indirect_prep_guard_blocks_discussion_about(self) -> None:
+        from tortoise.connection_dispatch import _states_containment
+
+        text = "Training has a discussion about the report."
+        assert _states_containment(
+            {"points": [{"content": text}]}, {"items": [0]}, "report", "training"
+        ) is None
+        declared = {"hasPart": (("core:WorkItem", "core:WorkItem"),)}
+        out = dispatch_connections({
+            "entities": [
+                {"name": "training", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{"content": text, "about_entities": ["training", "report"]}],
+            "events": [], "operators": [], "relations": [],
+        }, declared=declared)
+        assert _edges(out) == set(), out["decisions"]
