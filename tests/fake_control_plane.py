@@ -971,24 +971,24 @@ class FakeControlPlane:
                     and source_state.get("lease_expires_at") is not None
                     and _ts(source_state.get("lease_expires_at")) > _utcnow()
                     and source_state.get("active_lease_connector_id") is not None
-                ):
-                    if (
+                    and (
                         source_state.get("active_lease_rev") is None
                         or str(source_state.get("active_lease_connector_id")) != str(connector_id)
                         or source_state.get("active_lease_generation") != expected_gen
                         or incoming_rev is None
                         or incoming_rev != int(source_state["active_lease_rev"])
-                    ):
-                        actual_lease_rev = source_state.get("active_lease_rev")
-                        return {
-                            "committed": False,
-                            "cursor_advanced": False,
-                            "reason": "stale_sync_lease",
-                            "actual_source_revision": (
-                                int(actual_lease_rev) if actual_lease_rev is not None else None
-                            ),
-                            "config_generation": actual_gen,
-                        }
+                    )
+                ):
+                    actual_lease_rev = source_state.get("active_lease_rev")
+                    return {
+                        "committed": False,
+                        "cursor_advanced": False,
+                        "reason": "stale_sync_lease",
+                        "actual_source_revision": (
+                            int(actual_lease_rev) if actual_lease_rev is not None else None
+                        ),
+                        "config_generation": actual_gen,
+                    }
 
                 tombstoned_coords = {
                     t.get("external_coordinate")
