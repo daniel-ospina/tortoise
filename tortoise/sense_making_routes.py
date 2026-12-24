@@ -3012,7 +3012,7 @@ async def post_approve_supersession(
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
         res = approve_and_lock_in_supersession(
             sdk,
-            transition_id,
+            canonical_old,
             new_id=target_new,
             actor_id=scoped_org.get("actor_user_id"),
             reason=req.reason if req else None,
