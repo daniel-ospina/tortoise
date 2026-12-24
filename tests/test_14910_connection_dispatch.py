@@ -3482,39 +3482,6 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         assert len(decl_decs) == 1 and decl_decs[0]["band"] == "held", decl_decs
         assert "conflicting choice label" in decl_decs[0]["evidence"], decl_decs
 
-    def test_scoped_part_name_is_not_evidence_alone(self) -> None:
-        for text in (
-            "Harbor mentions Harbor SSO.",
-            "Harbor and Harbor SSO are documented.",
-        ):
-            batch = {
-                "entities": [
-                    {"name": "Harbor", "kind": "product-strategy:product"},
-                    {"name": "Harbor SSO", "kind": "product-strategy:feature"},
-                ],
-                "points": [{"content": text, "quote": text,
-                             "about_entities": ["Harbor", "Harbor SSO"]}],
-                "events": [], "operators": [], "relations": [],
-            }
-            out = dispatch_connections(batch, source_turns=[text])
-            assert _edges(out) == set(), (text, out["decisions"])
-            assert any(
-                d["family"] == "part_of" and d["band"] == "held"
-                for d in out["decisions"]
-            ), (text, out["decisions"])
-        ok_text = "Harbor ships Harbor SSO."
-        ok_batch = {
-            "entities": [
-                {"name": "Harbor", "kind": "product-strategy:product"},
-                {"name": "Harbor SSO", "kind": "product-strategy:feature"},
-            ],
-            "points": [{"content": ok_text, "quote": ok_text,
-                         "about_entities": ["Harbor", "Harbor SSO"]}],
-            "events": [], "operators": [], "relations": [],
-        }
-        out_ok = dispatch_connections(ok_batch, source_turns=[ok_text])
-        assert _edges(out_ok) == {("Harbor", "Harbor SSO")}, out_ok["decisions"]
-
     def test_declared_singleton_requires_a_stated_relation(self) -> None:
         declared = {
             "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
@@ -3539,18 +3506,6 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
             assert _edges(out) == set(), (text, out["decisions"])
             decl = next(d for d in out["decisions"] if d["family"] == "declared")
             assert decl["band"] == "held", (text, decl)
-        ok_text = "SSO addresses Banks."
-        ok_batch = {
-            "entities": [
-                {"name": "SSO", "kind": "product-strategy:feature"},
-                {"name": "Banks", "kind": "product-strategy:customerSegment"},
-            ],
-            "points": [{"content": ok_text, "about_entities": ["SSO", "Banks"]}],
-            "events": [], "operators": [], "relations": [],
-        }
-        out_ok = dispatch_connections(
-            ok_batch, declared=declared, source_turns=[ok_text])
-        assert _edges(out_ok) == {("SSO", "Banks")}, out_ok["decisions"]
 
     def test_part_of_band_holds_when_required_quote_is_absent_from_source(self) -> None:
         batch = {
@@ -3967,3 +3922,451 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         )
         assert rec["escalation_error"] == "RuntimeError"
         assert secret_di not in str(rec)
+
+    @pytest.mark.parametrize("text", [
+        "Basic ships everything but Basic SSO.",
+        "Basic stopped shipping Basic SSO.",
+        "Basic prohibits Basic SSO.",
+        "Basic ships a patch disabling Basic SSO.",
+    ])
+    def test_scoped_feature_does_not_bypass_delivery_exclusions(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Basic SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text, "about_entities": ["Basic", "Basic SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch)) == set(), text
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(batch, source_turns=[text], escalate=spy)
+        assert _edges(out) == set() and len(calls) == 1, (text, calls)
+
+    @pytest.mark.parametrize("text", [
+        "Basic ships Basic SSO.",
+        "Basic's SSO is passwordless.",
+    ])
+    def test_scoped_feature_positive_controls_still_bind(self, text: str) -> None:
+        part_name = "Basic's SSO" if "Basic's" in text else "Basic SSO"
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": part_name, "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text, "about_entities": ["Basic", part_name]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch, source_turns=[text])
+        assert _edges(out) == {("Basic", part_name)}, (text, out["decisions"])
+
+    def test_scoped_part_name_is_not_evidence_alone(self) -> None:
+        for text in (
+            "Harbor mentions Harbor SSO.",
+            "Harbor and Harbor SSO are documented.",
+        ):
+            batch = {
+                "entities": [
+                    {"name": "Harbor", "kind": "product-strategy:product"},
+                    {"name": "Harbor SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": text, "quote": text,
+                             "about_entities": ["Harbor", "Harbor SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            }
+            out = dispatch_connections(batch, source_turns=[text])
+            assert _edges(out) == set(), (text, out["decisions"])
+            assert any(
+                d["family"] == "part_of" and d["band"] == "held"
+                for d in out["decisions"]
+            ), (text, out["decisions"])
+        ok_text = "Harbor ships Harbor SSO."
+        ok_batch = {
+            "entities": [
+                {"name": "Harbor", "kind": "product-strategy:product"},
+                {"name": "Harbor SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": ok_text, "quote": ok_text,
+                         "about_entities": ["Harbor", "Harbor SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_ok = dispatch_connections(ok_batch, source_turns=[ok_text])
+        assert _edges(out_ok) == {("Harbor", "Harbor SSO")}, out_ok["decisions"]
+
+    @pytest.mark.parametrize("text", [
+        "Both Basic and Pro ship everything but SSO.",
+        "Both Basic and Pro use Slack. They discussed SSO.",
+        "Both Basic and Pro use alternatives to SSO.",
+        "Both Basic and Pro use Slack, and they discussed SSO.",
+    ])
+    def test_band_reuse_rejects_unrelated_within_item_composition(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Basic", "Pro", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch, source_turns=[text])
+        assert _edges(out) == set(), (text, out["decisions"])
+        assert not any(d["band"] == "band_reuse" for d in out["decisions"])
+
+    @pytest.mark.parametrize("text", [
+        "Both Alpha and Beta include the same SSO module.",
+        "SSO is shared by both Alpha and Beta.",
+    ])
+    def test_band_reuse_positive_active_and_passive_controls(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Alpha", "kind": "product-strategy:product"},
+                {"name": "Beta", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text,
+                        "about_entities": ["Alpha", "Beta", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out = dispatch_connections(batch, source_turns=[text])
+        assert _edges(out) == {("Alpha", "SSO"), ("Beta", "SSO")}, (text, out["decisions"])
+        assert all(d["band"] == "band_reuse" for d in out["decisions"] if d["family"] == "part_of")
+
+    @pytest.mark.parametrize("later", [
+        "It is not included.",
+        "It is no longer included.",
+        "Maybe.",
+        "Usually.",
+    ])
+    def test_source_only_anaphoric_denial_and_hedge_turns_route_to_chooser(
+        self, later: str,
+    ) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch, source_turns=[intro, later])) == set(), later
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if later in prompt else "Basic"
+
+        out = dispatch_connections(batch, source_turns=[intro, later], escalate=choose)
+        assert _edges(out) == set() and len(calls) == 1, (later, calls)
+        assert _json.dumps(intro, ensure_ascii=False) in calls[0]
+        assert _json.dumps(later, ensure_ascii=False) in calls[0]
+
+    @pytest.mark.parametrize("text", [
+        "Basic ships SSO, but only if upgraded.",
+        "Basic includes SSO, but only if upgraded.",
+        "Basic includes SSO, unless disabled.",
+    ])
+    def test_conditional_continuation_clauses_block_auto_bind(self, text: str) -> None:
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": text, "quote": text, "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch, source_turns=[text])) == set(), text
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(batch, source_turns=[text], escalate=spy)
+        assert _edges(out) == set() and len(calls) == 1, (text, calls)
+
+    def test_declared_singleton_rejects_noun_match_missing_source_and_source_correction(
+        self,
+    ) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        noun_text = "SSO and Banks compare IP addresses."
+        noun_batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": noun_text, "quote": noun_text,
+                        "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_noun = dispatch_connections(noun_batch, declared=declared, source_turns=[noun_text])
+        assert _edges(out_noun) == set(), out_noun["decisions"]
+        assert next(d for d in out_noun["decisions"] if d["family"] == "declared")["band"] == "held"
+
+        stated = "SSO addresses Banks."
+        stated_batch = {
+            "entities": noun_batch["entities"],
+            "points": [{"content": stated, "quote": stated,
+                        "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        # Missing/unrelated source_turns must hold (kills declared-source-full).
+        out_missing = dispatch_connections(
+            stated_batch, declared=declared, source_turns=["A different source."])
+        assert _edges(out_missing) == set(), out_missing["decisions"]
+        assert next(d for d in out_missing["decisions"] if d["family"] == "declared")["band"] == "held"
+
+        # Source-only correction routes to chooser with both turns.
+        corr = "Correction: SSO does not address Banks."
+        assert _edges(dispatch_connections(
+            stated_batch, declared=declared, source_turns=[stated, corr])) == set()
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("declared:"):
+                return None
+            calls.append(prompt)
+            return NONE if corr in prompt else "addresses"
+
+        out_corr = dispatch_connections(
+            stated_batch, declared=declared, source_turns=[stated, corr], escalate=choose)
+        assert _edges(out_corr) == set() and len(calls) == 1
+        assert stated in calls[0] and corr in calls[0]
+
+        # Positive control with unrelated product/feature point still binds.
+        pos_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                *noun_batch["entities"],
+            ],
+            "points": [
+                {"content": stated, "quote": stated, "about_entities": ["SSO", "Banks"]},
+                {"content": "Basic includes SSO.", "quote": "Basic includes SSO.",
+                 "about_entities": ["Basic", "SSO"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        out_pos = dispatch_connections(
+            pos_batch, declared=declared,
+            source_turns=[stated, "Basic includes SSO."])
+        assert {"src": "SSO", "dst": "Banks", "predicate": "addresses"} in out_pos["relations"]
+
+    @pytest.mark.parametrize("case,content,quote,entities,about,declared", [
+        (
+            "part_of_includes",
+            "Basic includes SSO.",
+            "Basic and SSO were mentioned.",
+            [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            ["Basic", "SSO"],
+            None,
+        ),
+        (
+            "part_of_ships",
+            "Basic ships SSO.",
+            "Basic and SSO were mentioned.",
+            [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            ["Basic", "SSO"],
+            None,
+        ),
+        (
+            "band_reuse",
+            "Both Basic and Pro use the same SSO module.",
+            "Basic, Pro, and SSO were mentioned.",
+            [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            ["Basic", "Pro", "SSO"],
+            None,
+        ),
+        (
+            "declared",
+            "SSO addresses Banks.",
+            "SSO and Banks were mentioned.",
+            [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            ["SSO", "Banks"],
+            {"addresses": (("product-strategy:feature", "product-strategy:customerSegment"),)},
+        ),
+    ])
+    def test_neutral_quote_blocks_paraphrased_affirmative_content(
+        self,
+        case: str,
+        content: str,
+        quote: str,
+        entities: list[dict[str, str]],
+        about: list[str],
+        declared: dict[str, tuple[tuple[str, str], ...]] | None,
+    ) -> None:
+        batch = {
+            "entities": entities,
+            "points": [{"content": content, "quote": quote, "about_entities": about}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(batch, declared=declared, source_turns=[quote])) == set(), case
+        calls: list[str] = []
+
+        def spy(_iid: str, prompt: str, _offered: Any) -> str:
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(batch, declared=declared, source_turns=[quote], escalate=spy)
+        assert _edges(out) == set() and len(calls) == 1, (case, calls)
+        assert quote in calls[0], (case, calls[0])
+
+    @pytest.mark.parametrize("unrelated", [
+        "Correction: payroll closes this Friday.",
+        "Correction: payroll changed its deadline.",
+    ])
+    @pytest.mark.parametrize("unrelated_tags", [["Payroll"], []])
+    def test_unrelated_demonstrative_correction_does_not_leak(
+        self, unrelated: str, unrelated_tags: list[str],
+    ) -> None:
+        intro = "Basic includes SSO."
+        single_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": unrelated, "quote": unrelated, "about_entities": unrelated_tags},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str:
+            if iid.startswith("part_of:"):
+                calls.append(prompt)
+            return NONE
+
+        out_single = dispatch_connections(
+            single_batch, source_turns=[intro, unrelated], escalate=spy,
+        )
+        assert not calls, calls
+        assert _edges(out_single) == {("Basic", "SSO")}, out_single["decisions"]
+
+        tied_batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": intro, "quote": intro, "about_entities": ["Basic", "SSO"]},
+                {"content": "Pro mentions SSO.", "quote": "Pro mentions SSO.",
+                 "about_entities": ["Pro", "SSO"]},
+                {"content": unrelated, "quote": unrelated, "about_entities": unrelated_tags},
+            ],
+            "events": [], "operators": [], "relations": [],
+        }
+        calls.clear()
+        dispatch_connections(
+            tied_batch, source_turns=[intro, "Pro mentions SSO.", unrelated], escalate=spy,
+        )
+        assert len(calls) == 1 and unrelated not in calls[0], calls
+
+    def test_surviving_mutant_controls_are_blocked(self) -> None:
+        from tortoise.connection_dispatch import _states_containment
+
+        # partial-full
+        out_partial = dispatch_connections({
+            "entities": [
+                {"name": "Lumen Core", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": "Lumen ships SSO.", "quote": "Lumen ships SSO.",
+                        "about_entities": ["Lumen Core", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        })
+        assert _edges(out_partial) == set(), out_partial["decisions"]
+
+        # pool-full
+        out_pool = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Slack", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Both Basic and Pro support SSO.",
+                 "about_entities": ["Basic", "Pro", "SSO"]},
+                {"content": "Both teams use Slack.", "about_entities": ["Slack"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        })
+        assert not any(e[1] == "SSO" for e in _edges(out_pool)), out_pool["relations"]
+
+        # shared-item-full
+        out_shared = dispatch_connections({
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "Pro", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Slack", "kind": "product-strategy:feature"},
+            ],
+            "points": [
+                {"content": "Both teams discuss SSO.", "about_entities": ["SSO"]},
+                {"content": "Both Basic and Pro use Slack.",
+                 "about_entities": ["Basic", "Pro", "Slack"]},
+            ],
+            "events": [], "operators": [], "relations": [],
+        })
+        assert not any(e[1] == "SSO" for e in _edges(out_shared)), out_shared["relations"]
+
+        # shipping-full & contrast-full
+        for text in ("Basic shipping SSO.", "Basic ships products unlike SSO."):
+            out = dispatch_connections({
+                "entities": [
+                    {"name": "Basic", "kind": "product-strategy:product"},
+                    {"name": "SSO", "kind": "product-strategy:feature"},
+                ],
+                "points": [{"content": text, "quote": text,
+                            "about_entities": ["Basic", "SSO"]}],
+                "events": [], "operators": [], "relations": [],
+            })
+            assert _edges(out) == set(), (text, out["decisions"])
+
+        # post-topic-full
+        post_text = "Inside class is a summary of the annual sales report."
+        assert _states_containment(
+            {"points": [{"content": post_text}]}, {"items": [0]}, "report", "class"
+        ) is None
+        out_post = dispatch_connections({
+            "entities": [
+                {"name": "class", "kind": "core:WorkItem"},
+                {"name": "report", "kind": "core:WorkItem"},
+            ],
+            "points": [{"content": post_text, "quote": post_text,
+                        "about_entities": ["class", "report"]}],
+            "events": [], "operators": [], "relations": [],
+        }, declared={"hasPart": (("core:WorkItem", "core:WorkItem"),)})
+        assert _edges(out_post) == set(), out_post["decisions"]
