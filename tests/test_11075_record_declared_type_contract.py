@@ -941,15 +941,8 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "capture_intake.next_attempt_at",
     "capture_intake.last_rearmed_at",
     # ── record_vector_coverage (#13632) ─────────────────────────────
-    # Persisted dense-leg coverage verdicts written by `tortoise.record_vector`
-    # (`COVERAGE_UPSERT_SQL`) rather than by the journal->record fold.
-    "record_vector_coverage.org_id",
-    "record_vector_coverage.graph_id",
-    "record_vector_coverage.label",
-    "record_vector_coverage.record_vectors",
-    "record_vector_coverage.graph_vectors",
-    "record_vector_coverage.trivial",
-    "record_vector_coverage.reason",
+    # Timestamps written by database `now()` in `COVERAGE_UPSERT_SQL`; the
+    # remaining seven bound columns live in `WRITTEN_BY_THE_COVERAGE_CONTRACT`.
     "record_vector_coverage.verified_at",
     "record_vector_coverage.updated_at",
 })
@@ -998,6 +991,50 @@ WRITTEN_BY_THE_RECORD_MIRROR: frozenset[str] = frozenset({
     "graph_event.event_id",   # the node's identity + the PK's third column
     "graph_event.payload",    # the node's `payload` property, JSON-encoded
 })
+
+
+#: Columns written by a FOURTH writer of record columns: the persisted dense-leg
+#: coverage contract (#13632). Bound by `record_vector.COVERAGE_UPSERT_SQL`;
+#: `verified_at`/`updated_at` use SQL `now()` and live in `NOT_BOUND_BY_A_PYTHON_VALUE`.
+WRITTEN_BY_THE_COVERAGE_CONTRACT: frozenset[str] = frozenset({
+    "record_vector_coverage.org_id",
+    "record_vector_coverage.graph_id",
+    "record_vector_coverage.label",
+    "record_vector_coverage.record_vectors",
+    "record_vector_coverage.graph_vectors",
+    "record_vector_coverage.trivial",
+    "record_vector_coverage.reason",
+})
+
+
+def test_the_coverage_contract_columns_are_in_its_statement():
+    """Every bound column in `WRITTEN_BY_THE_COVERAGE_CONTRACT` must match the
+    exact non-`now()` column list of `record_vector.COVERAGE_UPSERT_SQL`."""
+    from tortoise import record_vector as rv
+
+    for entry in WRITTEN_BY_THE_COVERAGE_CONTRACT:
+        table, _column = entry.split(".", 1)
+        assert table == rv.COVERAGE_CONTRACT_TABLE, (
+            f"{entry} is enumerated as the coverage contract's, but it writes "
+            f"`{rv.COVERAGE_CONTRACT_TABLE}`")
+    cols_match = re.search(
+        r"INSERT INTO public\.record_vector_coverage\s*\(([^)]+)\)",
+        rv.COVERAGE_UPSERT_SQL,
+    )
+    vals_match = re.search(
+        r"VALUES\s*\((.*?)\)\s*ON CONFLICT",
+        rv.COVERAGE_UPSERT_SQL,
+        re.DOTALL,
+    )
+    assert cols_match is not None and vals_match is not None
+    cols = [c.strip() for c in cols_match.group(1).split(",")]
+    vals = [v.strip() for v in vals_match.group(1).split(",")]
+    assert len(cols) == len(vals)
+    bound = {col for col, val in zip(cols, vals, strict=True) if val == "%s"}
+    named = {entry.split(".", 1)[1] for entry in WRITTEN_BY_THE_COVERAGE_CONTRACT}
+    assert bound == named, (
+        f"`record_vector.COVERAGE_UPSERT_SQL` binds {sorted(bound)} while the "
+        f"enumeration names {sorted(named)}")
 
 
 def test_the_mirror_columns_are_in_its_statement():
@@ -1065,7 +1102,8 @@ def test_the_enumeration_accounts_for_every_declared_column():
     accounted = (judged_keys | expression_keys
                  | set(NOT_BOUND_BY_A_PYTHON_VALUE)
                  | set(WRITTEN_BY_THE_ALLOCATOR)
-                 | set(WRITTEN_BY_THE_RECORD_MIRROR))
+                 | set(WRITTEN_BY_THE_RECORD_MIRROR)
+                 | set(WRITTEN_BY_THE_COVERAGE_CONTRACT))
     every = {f"{table}.{column}"
              for table, columns in declared.items() for column in columns}
 
@@ -1079,7 +1117,8 @@ def test_the_enumeration_accounts_for_every_declared_column():
     )
     stale = sorted((set(NOT_BOUND_BY_A_PYTHON_VALUE)
                     | set(WRITTEN_BY_THE_ALLOCATOR)
-                    | set(WRITTEN_BY_THE_RECORD_MIRROR)) - every)
+                    | set(WRITTEN_BY_THE_RECORD_MIRROR)
+                    | set(WRITTEN_BY_THE_COVERAGE_CONTRACT)) - every)
     assert stale == [], f"named as not-bound but declared nowhere: {stale}"
     overlapping = sorted(set(NOT_BOUND_BY_A_PYTHON_VALUE)
                          & (judged_keys | expression_keys))

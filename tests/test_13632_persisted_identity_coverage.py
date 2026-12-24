@@ -234,6 +234,13 @@ def test_unkeyed_graph_vector_node_fails_closed_and_zero_graph_skips_sample(monk
     assert "unkeyed" in unkeyed.reason
     assert db == {}
 
+    # Aggregate-only verification (no graph_vector_ids) with graph_vectors > 0
+    # must NOT persist a contract row that could mask a cardinality mismatch.
+    record_vector.reset_coverage_cache()
+    agg_only = record_vector.coverage("object", scope, graph_vectors=2)
+    assert agg_only.verified is True and agg_only.trivial is False
+    assert db == {}
+
     record_vector.reset_coverage_cache()
     sampled: list[str] = []
     post_strip = record_vector.coverage(

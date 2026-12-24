@@ -243,6 +243,11 @@ MIGRATIONS = [
     "20261218000100_record_capture_intake.sql",
     "20261219000000_record_journal_session_lifecycle_index.sql",
     "20261219010000_record_skos_legacy_kind_map_16871.sql",
+    "20261223010000_record_vector_coverage_indexes.sql",
+    "20261223020000_record_lexical_twophase_point_rpc.sql",
+    "20261223030000_record_point_search_tsv_and_autovacuum.sql",
+    "20261224000000_record_lexical_point_bounded_phase1.sql",
+    "20261224010000_record_vector_coverage.sql",
 ]
 
 #: §17.4.1's published rates, restated so the arithmetic below is auditable and

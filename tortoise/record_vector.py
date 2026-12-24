@@ -877,11 +877,18 @@ def reset_coverage_cache() -> None:
 
 def _open_coverage_connection(record_dsn: str | None, *,
                               timeout_ms: int | None = None) -> Any:
-    """Open a tightly bounded connection for persisted coverage I/O (#13632)."""
+    """Open a tightly bounded connection for persisted coverage I/O (#13632).
+
+    Note: ``statement_timeout_ms`` bounds the SQL statement; if Postgres is
+    unreachable on a cold-cache write miss, the pooled connect still pays
+    ``record_writer.CONNECT_TIMEOUT_SECONDS`` (10 s) once per
+    ``COVERAGE_TTL_SECONDS`` before ``_PERSISTED_CHECKED`` suppresses retries.
+    """
     from .record_serve import open_record
 
-    bound = (1000 if timeout_ms is None
-             else min(1000, record_statement_ms(timeout_ms, statements=2)))
+    stmt_ms = (None if timeout_ms is None
+               else record_statement_ms(timeout_ms, statements=2))
+    bound = 1000 if stmt_ms is None else min(1000, stmt_ms)
     try:
         return open_record(record_dsn, statement_timeout_ms=bound)
     except TypeError:
@@ -1189,6 +1196,7 @@ def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
         cached = _cached_coverage(label, scope, record_dsn)
         if cached is not None:
             return cached
+    identity_checked = False
     if graph_population is not None:
         graph_vectors = _safe_population(graph_population, label)
     if graph_vectors is None:
@@ -1290,27 +1298,28 @@ def coverage(label: str, scope: _Scope, *, graph_vectors: int | None = None,
                             f" — identity check failed: {len(missing)} of "
                             f"{len(sample)} sampled graph vector id(s) missing "
                             f"from record (e.g. {missing[0]!r})")
+                    else:
+                        identity_checked = True
+            elif verified and not trivial and graph_vectors == 0:
+                # No graph vector-bearing nodes exist to mismatch by id.
+                identity_checked = True
             verdict = Coverage(
                 label=label, verified=verified, record_vectors=record_vectors,
                 graph_vectors=graph_vectors, reason=reason, trivial=trivial)
     key = _coverage_key(label, scope, record_dsn)
     if key is not None:
-        # ⛔ A VERIFIED VERDICT IS STICKY, AND THAT IS A STATED RESIDUAL, not an
-        # oversight: `_cached_coverage` returns it and this function never
-        # re-measures, so a graph that GAINS vector-bearing nodes after the
-        # contract (a backup restore, a `record-restore` fill, a peer process
-        # rolling back) is not detected in this process, and the contract stands.
-        # That direction is deliberately the harmless one — the record holds the
-        # vectors and only grows — whereas expiring the verdict would let one
-        # transient read error hand the next read a FROZEN graph copy as if it were
-        # whole (`#5090` Q2). An earlier cut of this change carried a `warning()`
-        # for the gain case; it was UNREACHABLE (the `verified` early return above
-        # already returned), so it was removed rather than left as an alarm an
-        # operator could trust. A deployment that has restored its graph re-verifies
-        # by restarting, or by `reset_coverage_cache()` in-process.
+        # ⛔ A VERIFIED VERDICT IS STICKY — both in memory and (when persisted
+        # below) in `public.record_vector_coverage` (#13632). Restarting or
+        # calling `reset_coverage_cache()` re-hydrates a persisted substantive
+        # row rather than re-measuring it; invalidating a persisted contract
+        # row requires a privileged DELETE from `public.record_vector_coverage`
+        # (the app role holds SELECT/INSERT/UPDATE only).
         with _COVERAGE_LOCK:
             _COVERAGE[key] = (time.monotonic() if now is None else now, verdict)
-    if verdict.verified and not verdict.trivial:
+    # Persist only when identity was actually proved (or graph_vectors == 0 so
+    # no graph id exists to mismatch): aggregate-only callers must never persist
+    # a verified row that could hide a cardinality-preserving mismatch.
+    if verdict.verified and not verdict.trivial and identity_checked:
         _persist_coverage(scope, verdict, record_dsn, timeout_ms=timeout_ms)
     return verdict
 
