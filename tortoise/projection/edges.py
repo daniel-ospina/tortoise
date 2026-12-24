@@ -1004,6 +1004,10 @@ _VALID_EDGE_PREDICATES = frozenset({
     # `pack_registry.RELATION_QUALIFIER_REQUIRED`, and
     # `pack_registry.bare_edge_refusal` is the refusal every generic door calls.
     'realises', 'serves', 'access',
+    # #17200: neutral structural test-target relation (WorkItem/plan Object or
+    # experiment Event -> non-operator statement Point). Structural only: no
+    # operator mechanism and no Layer-2 semantics.
+    'tests',
 })
 
 
@@ -1580,6 +1584,9 @@ RECORD_CARRIED_STRUCTURAL_RELS = frozenset({
     # the ordinary epistemic labels the pass-2b sweep addresses, so the emission
     # is never declined (unlike the `:Source`-targeted rows below).
     "realises", "serves", "access",
+    # #17200: `tests` is structural and record-carried like the rows above; an
+    # unlisted predicate is live-only and a rebuild would delete it.
+    "tests",
     # #15195: the decision SELECTION — `(entity)-[:selectedIn]->(:Event)`, one edge
     # per chosen option, so several (or none) are expressible. It is here for the
     # same reason as `consideredIn` above: an unlisted predicate is live-only, and
@@ -3817,7 +3824,8 @@ class _EdgeHandlers:
                         raise ValueError(
                             f"Circular ownership: {target_id} already owned by {source_id}")
         # #11656: endpoint-kind binding gate on create_edge (uses resolved props).
-        from tortoise.kind_pair_binding import enforce_kind_pair, extract_kind_from_props
+        from tortoise.kind_pair_binding import enforce_kind_pair, structural_endpoint_kind
+        from tortoise.navigation import is_operator_node
 
         _ns_fn = getattr(self, "get_installed_pack_namespaces", None)
         _bound_ns = _ns_fn() if callable(_ns_fn) else None
@@ -3825,10 +3833,12 @@ class _EdgeHandlers:
             for t in targets:
                 enforce_kind_pair(
                     predicate=predicate,
-                    from_kind=extract_kind_from_props(s.get("properties")),
-                    to_kind=extract_kind_from_props(t.get("properties")),
+                    from_kind=structural_endpoint_kind(predicate, s),
+                    to_kind=structural_endpoint_kind(predicate, t),
                     from_label=s.get("label"),
                     to_label=t.get("label"),
+                    from_is_operator=is_operator_node(s.get("properties") or {}),
+                    to_is_operator=is_operator_node(t.get("properties") or {}),
                     bound_ns=_bound_ns,
                     surface="create_edge",
                 )

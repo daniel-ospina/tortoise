@@ -129,6 +129,7 @@ Per-type edges (chosen over a single polymorphic edge — matrix-per-type archit
 | `aboutObject` | Point/Event/**Session** → Object | unidirectional | many→many | `schema:about` (typed) | What Object this describes. |
 | `aboutEvent` | Point → Event | unidirectional | many→many | `schema:about` (typed) | What Event this describes. Event is a target only. |
 | `aboutPoint` | Event → Point | unidirectional | many→many | `schema:about` (typed) | What Point this Event describes. |
+| `tests` | Object (`core:WorkItem` or `core:plan`) or Event (`core:experiment`) → non-operator Point (`core:statement`) | unidirectional (`->`) | many→many | analogous to `lsc:tests` | A work item or plan names the statement it intends to test. An experiment Event names the statement that attempt actually tested, even if the result was inconclusive. |
 | `aboutDocument` | Event → **Source** | unidirectional | many→many | `schema:about` (typed) | What document this Event is about. **A distinct predicate from `aboutSource`** — `aboutDocument` is snapshot-derivable and is rebuilt at the old point on replay; `aboutSource` is deliberately excluded and never resurrects. |
 | `aboutSource` | Point/Event → Source | unidirectional | many→many | `schema:about` (typed) | What Source this describes (e.g. an evaluation of a source). May coexist with `extractedFrom`. **Not snapshot-derivable by design.** |
 | `aboutAction` | Point → Point (legacy) | unidirectional | many→many | `schema:about` (typed) | Legacy predicate retained for historical Action edges (Action is no longer an entity type). No automatic producer. |
@@ -227,11 +228,13 @@ All structural edges must use one of (enforced in `_create_edge`):
 ```text
 performs, produces, access, authoredBy, ownedBy, managedBy,
 hasMember, holdsRole, memberOf, reportsTo,
-participatesIn, hasPart, related, dependsOn, references,
+participatesIn, hasPart, related, tests, dependsOn, references,
 wasDerivedFrom, consideredIn, selectedIn
 ```
 
 **Vocabulary-only edges** (valid predicates with zero producers): `reportsTo` (org hierarchy), `dependsOn` (pack-declared, used for kind expansion), and `related`. All remain valid for `create_edge()`. `uses` is accepted as an alias of `access(read)` and normalised to `access` on write (#15674).
+
+**`tests`** records one directed link per pair, readable from either end. A run does not inherit its plan’s targets. The link is non-transitive and stays with the statement version tested. Core declares the three pairs in §3.2. Packs inherit them through `BROADER`. Initially only explicit writes are allowed.
 
 **`consideredIn` and `selectedIn` are the two decision predicates, and they are a PAIR.** `(entity)-[:consideredIn]->(:Event)` is the decision's MENU — one edge per option it weighed. `(entity)-[:selectedIn]->(:Event)` is its SELECTION — one edge per option it chose, so zero (concluded without choosing) and several (a pool that ratified more than one) are both ordinary. Both point AT the decision, both are plain edges with no properties, and neither carries a role: the role (`considered` / `selected` / `rejected`) is DERIVED from the two edges plus `endedAt`, never stored. A selection writes the menu edge when it is missing, and recording a selection CONCLUDES the decision, stamping `endedAt` when unset.
 
@@ -842,6 +845,7 @@ Every epistemic relation between two beliefs uses one of three closed mechanisms
 | Any edge carrying a relevance modifier (+/− bearing) | **Yes** — relevance modifiers attach to the operator | EP over the operator edge |
 | Structural edge without relevance modifier (about\*, performs/produces/access, memberOf/ownedBy, provenance) | **No** — plain edge | confidence edge attribute |
 | `related` — the neutral association edge (§3.9) | **No** — plain edge | **none** — evidence-free by construction; no belief path may read it |
+| `tests` (§3.2) | **No** — plain edge | **none** — no effect on belief or source trust. Record any support or refutation separately, from the finding to the statement. |
 | SKOS taxonomy edges (`HAS_KIND`, `HAS_GENRE`, `TAGGED`, `BROADER`, `RELATED`, `EXACT_MATCH`) | **No** — taxonomy edge | **none** — strictly EP-inert; classification and topic topology never emit or absorb belief confidence |
 
 **Neutral vs structural:** the plain-structural row permits a `confidence` attribute; for `related` that attribute is **not a weight** — the property may exist, and no confidence path reads it — because its neutrality is the point. `extractedFrom` is structural and **does** carry weight, via the Beta prior set on source inheritance. A predicate is neutral only when no read path traverses it.

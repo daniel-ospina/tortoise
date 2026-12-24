@@ -127,6 +127,9 @@ KNOWN_REL_TYPES: frozenset[str] = frozenset({
     # write would succeed and `rebuild_all` would RAISE on the journal it is
     # supposed to restore (the shape this list's comment above records).
     "selectedIn",
+    # #17200: the neutral structural test-target relation. Writable by the
+    # structural mint and carried by DirectEdgeCreated, so replay validates it.
+    "tests",
     # Organisational / registry / session
     "BELONGS_TO", "FOR_TEAM", "CONTAINS", "SUPPORTS",
     "INFORMED_BY", "PRODUCES",

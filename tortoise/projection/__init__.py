@@ -19529,6 +19529,9 @@ class FalkorProjection(
                 # ``DirectEdgeCreated`` that FOLLOWS its own transfer is the
                 # later writer, so this leg and the created-fold are replayed
                 # as ONE seq-ordered stream (``direct_edge_replay``).
+                if ev.get("edge_type") == "tests":
+                    logger.warning("rebuild: ignored tests repoint at %s. Targets stay on their version", seq)
+                    continue
                 direct_repoint_events.append((seq, ev))
             elif t == "DocumentCreated":
                 self._upsert_document(ev)
@@ -22037,14 +22040,19 @@ class FalkorProjection(
                     # the journal route while live still moved it.
                     return
                 from tortoise.kind_pair_binding import (
+                    TEST_ENDPOINT_FIELDS,
                     enforce_kind_pair,
                     kind_coalesce_cypher,
                 )
 
                 labels: dict[str, str] = {}
                 kinds: dict[str, str | None] = {}
+                operators: dict[str, bool] = {}
                 _kind_expr = kind_coalesce_cypher("p")
                 for _label in (*EPISTEMIC_LABELS, "Source"):
+                    if etype == "tests":
+                        field = TEST_ENDPOINT_FIELDS.get(_label)
+                        _kind_expr = (f"p.{field}" if field else "NULL") + ", p.is_operator, p.op_type"
                     rows = self.g.query(
                         f"MATCH (p:{_label}) WHERE p.id IN $ids "
                         f"RETURN p.id, {_kind_expr}",
@@ -22053,6 +22061,8 @@ class FalkorProjection(
                     for r in rows:
                         if r[0] not in labels:
                             labels[r[0]] = _label
+                            if etype == "tests":
+                                operators[r[0]] = bool(r[2]) or r[3] is not None
                             raw_k = r[1] if len(r) > 1 else None
                             kinds[r[0]] = (
                                 raw_k.strip()
@@ -22069,21 +22079,34 @@ class FalkorProjection(
                 # #11656 Pin 15b: classify & count on DirectEdgeCreated replay.
                 # Predicate lives in ev["label"] for create_direct_edge records
                 # and in edge_type for structural-edge lane records.
-                # NEVER raise and NEVER skip the MERGE below.
-                _kp_pred = ev.get("label") or etype
+                # A kind mismatch alone never vetoes replay. Only the physical
+                # carrier determines shape, even if a legacy label says "tests".
+                from tortoise.relation_guards import _fold as fold_predicate
+                _kp_pred = etype if etype == "tests" else ev.get("label") or etype
+                legacy_test_label = etype != "tests" and fold_predicate(_kp_pred) == "tests"
                 enforce_kind_pair(
                     predicate=_kp_pred,
                     from_kind=kinds.get(src),
                     to_kind=kinds.get(tgt),
                     from_label=labels.get(src),
                     to_label=labels.get(tgt),
+                    from_is_operator=operators.get(src),
+                    to_is_operator=operators.get(tgt),
                     bound_ns=self.get_installed_pack_namespaces(),
                     direction=ev.get("direction"),
                     replay=True,
                     stats=self._kind_pair_replay_stats,
                     mismatch_sink=self._kind_pair_replay_mismatches,
-                    surface="DirectEdgeCreated.replay",
+                    surface=("DirectEdgeCreated.replay.label" if legacy_test_label
+                             else "DirectEdgeCreated.replay"),
                 )
+                if etype == "tests":
+                    from tortoise.kind_pair_binding import valid_test_target_shape
+
+                    if not valid_test_target_shape(labels[src], labels[tgt], operators.get(tgt)):
+                        logger.warning("rebuild: malformed tests edge omitted (record=%s)",
+                                       ev.get("event_id") or ev.get("id") or ev_seq)
+                        return
                 # Two-step MERGE (never duplicate nodes), mirroring
                 # create_direct_edge byte-for-byte on the edge shape.
                 self.g.query(
@@ -23557,6 +23580,9 @@ class FalkorProjection(
         # is intact and pass only the prepared values to the writer.
         skos_rels = []
         for row in getattr(view, "skos_relations", ()) or ():
+            if row.get("rel_type") == "tests":
+                logger.warning("record restore: omitted tests edge with a Concept endpoint")
+                continue
             attributes, _ = relation_properties_from_row(row)
             validate_rel_type(row["rel_type"])
             skos_rels.append({**row, "idx": int(row.get("idx") or 0), "props": attributes})
@@ -23766,7 +23792,7 @@ class FalkorProjection(
             # The plan's own size, stated as such: it is what the projection
             # SELECTED from the record, and it is NOT a write count.
             "nodes_selected": len(nodes),
-            "relations_selected": len(relations) + skos_relations_selected,
+            "relations_selected": len(plan.relations) + skos_relations_selected,
             # #9604 review P2: the rows this projection DECLINED to project, so
             # the `nodes_selected` denominator is auditable instead of merely
             # asserted. This is the set behind the "a refused row is not a

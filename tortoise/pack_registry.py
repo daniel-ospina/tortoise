@@ -359,6 +359,12 @@ CORE_ALIASED_KINDS: frozenset[str] = frozenset(CORE_KINDS).union(
 )
 
 
+def _reserved_test_relation(name: object) -> bool:
+    from tortoise.relation_guards import _fold
+
+    return _fold(name) in {"tests", "testedby"}
+
+
 #: Core-to-core declared relations (#16667 Bridge 1 & Bridge 5).
 #: Always active in ``PackRegistry.list_relations()`` regardless of which
 #: expansion packs are installed, removing the residual dependency on
@@ -558,6 +564,34 @@ CORE_RELATIONS: tuple[dict[str, Any], ...] = (
         "toKind": "core:goal",
         "cardinality": "many_to_many",
         "extractable": True,
+    },
+    # #17200 — `tests`: one directed neutral structural fact from intended work
+    # (WorkItem/plan Object) or an actual experiment attempt (experiment Event)
+    # to a non-operator statement Point. No mechanism/semantics: it never
+    # propagates belief or trust and has no operator or inverse spelling.
+    {
+        "predicate": "tests",
+        "direction": "->",
+        "fromKind": "core:WorkItem",
+        "toKind": "core:statement",
+        "cardinality": "many_to_many",
+        "extractable": False,
+    },
+    {
+        "predicate": "tests",
+        "direction": "->",
+        "fromKind": "core:plan",
+        "toKind": "core:statement",
+        "cardinality": "many_to_many",
+        "extractable": False,
+    },
+    {
+        "predicate": "tests",
+        "direction": "->",
+        "fromKind": "core:experiment",
+        "toKind": "core:statement",
+        "cardinality": "many_to_many",
+        "extractable": False,
     },
 )
 
@@ -3326,6 +3360,8 @@ class PackRegistry:
             # Validate relations (new format: fromKind/toKind/mechanism)
             for rel in ont.get("relations", []):
                 pred = rel.get("predicate", "")
+                if _reserved_test_relation(pred):
+                    errors.append(f"ontology.relations: '{pred}' is reserved for core test targets")
                 if not pred or not pred[0].islower():
                     errors.append(f"relation predicate '{pred}' must be camelCase")
 
@@ -3567,6 +3603,9 @@ class PackRegistry:
                             f"relation '{pred}': 'semantics' must be a non-empty "
                             f"string"
                         )
+                    elif _reserved_test_relation(semantics):
+                        errors.append(
+                            f"ontology.relations: '{semantics}' is reserved and cannot be an inference meaning")
                     elif semantics in SEMANTICS_TRANSITION:
                         _warn_packs_once(
                             ("relation-semantics-transition", ns, semantics),
@@ -3656,6 +3695,9 @@ class PackRegistry:
                         continue
                     if not h.get("path"):
                         errors.append("hierarchies: entry missing 'path' field")
+                    if _reserved_test_relation(h.get("type")):
+                        errors.append(
+                            f"ontology.hierarchies: '{h['type']}' is reserved for core test targets")
                     if not h.get("type"):
                         errors.append("hierarchies: entry missing 'type' field")
 
@@ -3897,6 +3939,9 @@ class PackRegistry:
                         )
                         continue
                     for key, level in mapping.items():
+                        if section == "relations" and _reserved_test_relation(key):
+                            errors.append(
+                                f"extraction.enforcement.relations: '{key}' is reserved for core test targets")
                         if (not isinstance(level, str)
                                 or level not in VALID_ENFORCEMENT_LEVELS):
                             errors.append(

@@ -114,12 +114,14 @@ def _world(sdk, *, source: bool = False):
     p2 = sdk._create_point("claim", "class 4 two", pointKind="statement")
     subj = sdk._create_subject("class4-owner")
     obj = sdk._create_object("class4-object")
+    work = sdk._create_object("class4-work", "core:WorkItem")
     ev = sdk._create_event("class4-event", eventKind="decision")
     if source:
         sdk.register_source("https://class4.test/src", sourceKind="document")
     return {
         "p1": p1["id"], "p2": p2["id"],
         "subject": subj["id"], "object": obj["id"],
+        "work": work["id"],
         "event": ev.get("eventId") or ev.get("id"),
     }
 
@@ -395,7 +397,8 @@ def test_every_carried_predicate_actually_journals(edge_sdk):
     generic = sorted(RECORD_CARRIED_STRUCTURAL_RELS - ABOUT_RELS)
     for rel in generic:
         tgt = ids["subject"] if rel in ("authoredBy", "ownedBy", "managedBy") else ids["p2"]
-        assert proj.create_edge(ids["p1"], tgt, rel) is True, rel
+        src = ids["work"] if rel == "tests" else ids["p1"]
+        assert proj.create_edge(src, tgt, rel) is True, rel
 
     # `create_about_edge` is the about mint; each rel needs its own target label
     # (the ONTOLOGY §3.2 triples, not a guess).

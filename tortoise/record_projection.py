@@ -6588,6 +6588,8 @@ def _relation_upsert_statement(
     not a recorded read version).
     """
     rel_type, src_label, src, tgt_label, tgt, idx = _relation_coordinates(rel, payload)
+    if rel_type == "tests":
+        idx = 0  # No operator slots. One row per pair.
     col_values, tail = _split_properties(
         "relation", {k: payload[k] for k in rel.attrs if k in payload},
         columns=columns, refused=refused,
@@ -6699,9 +6701,23 @@ def _relation_upsert_statement(
         # edge already existed keeps whatever it was created with.
         if column != "source_version"
     )
+    guard = ""
+    if rel_type == "tests":
+        # Resolve ambiguous legacy IDs before checking their layers. Never
+        # select a different endpoint merely because it fits the new shape.
+        source_layer = "src.node_label" if src_label is None else "%s"
+        target_layer = "tgt.node_label" if tgt_label is None else "%s"
+        guard = (
+            f"WHERE {source_layer} IN ('Object', 'Event') AND {target_layer} = 'Point' "
+            "AND EXISTS (SELECT 1 FROM public.point p WHERE p.org_id = %s "
+            "AND p.graph_id = %s AND p.node_key = tgt.node_key "
+            "AND p.is_operator IS NOT TRUE AND p.op_type IS NULL) "
+        )
+        params.extend(label for label in (src_label, tgt_label) if label is not None)
+        params.extend((org_id, graph_id))
     return [_RelationUpsertStatement(
         f"INSERT INTO public.relation ({', '.join(columns_)}) "
-        f"SELECT {select_list} FROM {src_select}, {tgt_select} "
+        f"SELECT {select_list} FROM {src_select}, {tgt_select} {guard}"
         "ON CONFLICT (org_id, graph_id, rel_type, src_label, src_key, "
         f"tgt_label, tgt_key, idx) DO UPDATE SET {updates}",
         tuple(params),
@@ -8581,6 +8597,18 @@ def _is_non_operator_snapshot(snapshot: Mapping[str, Any]) -> bool:
     return snapshot.get("is_operator") is False
 
 
+def _project_operator_identity(record_type: str, snapshot: Mapping[str, Any], props: dict) -> None:
+    """Match the two absolute SETs in the graph's Point snapshot fold.
+
+    A corrected snapshot must clear a prior operator type, even on an upsert.
+    A mitigation carries a descriptor for its target and remains a statement.
+    """
+    op = _operator_descriptor(record_type, snapshot)
+    mitigation = bool(op) and _is_non_operator_snapshot(snapshot)
+    props["is_operator"] = not mitigation and (bool(op) or snapshot.get("is_operator") is True)
+    props["op_type"] = None if mitigation else (op or snapshot).get("op_type")
+
+
 def _has_usable_mitigation_strength(snapshot: Mapping[str, Any]) -> bool:
     """`projection/entities.py::has_usable_mitigation_strength`, restated.
 
@@ -10192,6 +10220,9 @@ def _declared_mutations(
     if isinstance(effect, SkosMutation):
         return _skos_mutation_statements(org_id, graph_id, effect.action, record, columns, source_position)
     if isinstance(effect, RelationUpsert):
+        if (record_type != "DirectEdgeCreated"
+                and (record.get("edge_type") or record.get("type_of_edge")) == "tests"):
+            return []  # Only an explicit structural creation can name a test target.
         if record_type == "EntityLinked":
             if (record.get("edge_type") or record.get("type_of_edge")) == "CONTAINS":
                 # No fallback labels or endpoint aliases for session membership.
@@ -10279,6 +10310,8 @@ def _declared_mutations(
             else:
                 props = {k: v for k, v in snapshot.items() if k not in _keys}
                 props[effect.key_from] = key
+        if record_type in dict(_OPERATOR_RELATION_RECORDS) and isinstance(snapshot, Mapping):
+            _project_operator_identity(record_type, snapshot, props)
         # ── #15708: the alias MIRROR on the SNAPSHOT arm too ──
         # `ObjectRegistered`/`SubjectAdded`/`PointAdded` carry a node's `aliases`
         # array and no `_aliasText` (the graph derives it on write). Without this
@@ -12901,6 +12934,8 @@ def replay(records: Sequence[Mapping[str, Any]], conn: Any, *, org_id: str,
                         why = (
                             "an endpoint is absent from the record under its "
                             "declared label")
+                    if statement.rel_type == "tests":
+                        why += " or the resolved pair violates the tests layer or operator constraint"
                     _LOGGER.warning(
                         "record relation %s %s(%s)->%s(%s) produced NO row: %s "
                         "— the edge was not attached",
