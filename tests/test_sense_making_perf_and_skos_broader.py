@@ -1306,25 +1306,29 @@ def test_source_sharing_url_with_indicator_does_not_hijack_targets_or_readings(
         real_tgt_url = "https://ex.test/real-target"
         wrong_tgt_url = "https://ex.test/wrong-target"
         real_feed_url = "https://feed.example.test/shared-real-feed"
+        wrong_feed_url = "https://feed.example.test/shared-wrong-feed"
         _write(
             sdk,
             "CREATE (ind:Object {url:$u, name:'URL Indicator', objectKind:'core:indicator', status:'live'}), "
             "(src:Source {url:$u, name:'Colliding Source'}), "
             "(feed:Source {url:$furl, name:'Real Feed', sourceKind:'dashboard'}), "
+            "(wrong_feed:Source {url:$wfurl, name:'Wrong Feed', sourceKind:'dashboard'}), "
             "(rt:Object {url:$rturl, name:'Real Target', objectKind:'core:target', comparator:'<=', threshold:10.0, status:'live'}), "
             "(wt:Object {url:$wturl, name:'Wrong Target', objectKind:'core:target', comparator:'<=', threshold:1.0, status:'live'}), "
             "(m:Event {id:'m-shared-src', eventKind:'measurement', value:5.0, unit:'ms', amountMinor:500, currency:'USD', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
             "(mw:Event {id:'m-shared-src-wrong', eventKind:'measurement', value:99.0, unit:'ms', amountMinor:9900, currency:'EUR', startedAt:'2026-12-21T00:00:00Z', status:'live'}) "
-            "WITH ind, src, feed, rt, wt, m, mw "
+            "WITH ind, src, feed, wrong_feed, rt, wt, m, mw "
             "MATCH (g:Object {id:$gid}) "
             "CREATE (g)-[:measuredBy]->(ind), (ind)-[:hasTarget]->(rt), (src)-[:hasTarget]->(wt), "
-            "       (ind)-[:references]->(feed), (m)-[:aboutObject]->(ind), (mw)-[:aboutObject]->(src)",
+            "       (ind)-[:references]->(feed), (src)-[:references]->(wrong_feed), "
+            "       (m)-[:aboutObject]->(ind), (mw)-[:aboutObject]->(src)",
             {
                 "gid": goal_id,
                 "u": shared_url,
                 "rturl": real_tgt_url,
                 "wturl": wrong_tgt_url,
                 "furl": real_feed_url,
+                "wfurl": wrong_feed_url,
             },
         )
         cascade = goal_cascade_projection(sdk, goal_id, depth=1)
@@ -1334,9 +1338,9 @@ def test_source_sharing_url_with_indicator_does_not_hijack_targets_or_readings(
         assert [r["value"] for r in ind_entry["readings"]] == [5.0]
         assert ind_entry["readings"][0]["amount_minor"] == 500
         assert ind_entry["readings"][0]["currency"] == "USD"
-        assert any(s["id"] == real_feed_url for s in ind_entry["feed"]["sources"]), (
-            ind_entry["feed"]["sources"]
-        )
+        feed_ids = {s["id"] for s in ind_entry["feed"]["sources"]}
+        assert real_feed_url in feed_ids, ind_entry["feed"]["sources"]
+        assert wrong_feed_url not in feed_ids, ind_entry["feed"]["sources"]
         from tortoise.sense_making import _supplement_reading_fallbacks
 
         fb = _supplement_reading_fallbacks(
@@ -1371,9 +1375,11 @@ def test_latest_readings_enforces_operator_exclusion_on_fallback_and_shared_url(
             "(p:Point {url:$su, content:'Valid indicator', status:'live'}), "
             "(op2:Point {url:$su, op_type:'IMPL', status:'live'}), "
             "(mp:Event {id:'m-valid-pt', eventKind:'measurement', value:10.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(mvold:Event {id:'m-valid-old', eventKind:'measurement', value:3.0, unit:'ms', startedAt:'2026-12-19T00:00:00Z', status:'live'}), "
+            "(mvsup:Event {id:'m-valid-sup', eventKind:'measurement', value:4.0, unit:'ms', startedAt:'2026-12-19T12:00:00Z', status:'retracted', supersedesEventId:'m-valid-old'}), "
             "(mop:Event {id:'m-op-pt', eventKind:'measurement', value:51.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
             "(sop:Event {id:'op-sup-event', eventKind:'measurement', value:99.0, unit:'ms', startedAt:'2026-12-21T00:00:00Z', status:'retracted', supersedesEventId:'m-valid-pt'}) "
-            "CREATE (m1)-[:aboutObject]->(op1), (mp)-[:aboutObject]->(p), (mop)-[:aboutObject]->(op2), (sop)-[:aboutObject]->(op2)",
+            "CREATE (m1)-[:aboutObject]->(op1), (mp)-[:aboutObject]->(p), (mvold)-[:aboutObject]->(p), (mvsup)-[:aboutObject]->(p), (mop)-[:aboutObject]->(op2), (sop)-[:aboutObject]->(op2)",
             {"opu": op_url, "su": shared_url},
         )
         assert _indicator_anchor(sdk._get_proj().g, op_url) is None
@@ -1396,9 +1402,15 @@ def test_latest_readings_enforces_operator_exclusion_on_fallback_and_shared_url(
         sdk.close()
 
 
-def test_url_only_indicator_history_reads_boundary_and_readings(sdk_factory) -> None:
+def test_url_only_indicator_history_reads_boundary_and_readings(
+    sdk_factory,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """entity_history_and_sources must resolve definition_boundary and readings
-    for URL-only non-Source indicators and honor definitionChangedAt."""
+    for URL-only non-Source indicators and honor definitionChangedAt, even when
+    a colliding operator Point carries that URL as its id."""
+    from tortoise import sense_making
+    from tortoise.goal_judgement import Target, definition_boundary, judge
     from tortoise.sense_making import entity_history_and_sources
 
     sdk = sdk_factory()
@@ -1412,7 +1424,16 @@ def test_url_only_indicator_history_reads_boundary_and_readings(sdk_factory) -> 
             "CREATE (m)-[:aboutObject]->(ind)",
             {"u": ind_url},
         )
+        orig_latest_readings = sense_making.latest_readings
+        captured_anchors: list[tuple[str, str] | None] = []
+
+        def _spy_latest_readings(*args: Any, **kwargs: Any) -> Any:
+            captured_anchors.append(kwargs.get("indicator_anchor"))
+            return orig_latest_readings(*args, **kwargs)
+
+        monkeypatch.setattr(sense_making, "latest_readings", _spy_latest_readings)
         hist = entity_history_and_sources(sdk, ind_url)
+        assert captured_anchors == [("Object", "url")]
         assert hist["boundary_unreadable"] is False
         assert hist["readings_unavailable"] is False
         assert [r["value"] for r in hist["readings"]] == [5.0]
@@ -1426,6 +1447,27 @@ def test_url_only_indicator_history_reads_boundary_and_readings(sdk_factory) -> 
         assert hist_after["boundary_unreadable"] is False
         assert hist_after["readings_unavailable"] is False
         assert hist_after["readings"] == []
+
+        goal_id = sdk.create_entity(
+            "object", "Boundary Collision Goal", objectKind="core:goal", status="live"
+        )["node"]["id"]
+        _write(
+            sdk,
+            "CREATE (:Point {id:$u, op_type:'IMPL', status:'live'})",
+            {"u": ind_url},
+        )
+        assert definition_boundary(sdk, ind_url) == "2026-12-15T00:00:00Z"
+        hist_col = entity_history_and_sources(sdk, ind_url)
+        assert hist_col["boundary_unreadable"] is False
+        assert hist_col["readings_unavailable"] is False
+        assert hist_col["readings"] == []
+        judgement = judge(
+            sdk,
+            goal_id=goal_id,
+            indicator_id=ind_url,
+            target=Target(comparator="<=", threshold=10.0, dwell=1),
+        )
+        assert judgement.state == "unknown"
     finally:
         sdk.close()
 
@@ -1454,23 +1496,28 @@ def test_same_layer_object_id_does_not_hijack_url_indicator_measurements(
             "(wf:Source {url:$wf, name:'Wrong Feed', sourceKind:'dashboard'}), "
             "(rt:Object {id:'right-target', name:'Right Target', objectKind:'core:target', comparator:'<=', threshold:10.0, status:'live'}), "
             "(wt:Object {id:'wrong-target', name:'Wrong Target', objectKind:'core:target', comparator:'<=', threshold:1.0, status:'live'}), "
-            "(mr:Event {id:'m-same-right', eventKind:'measurement', value:5.0, unit:'ms', amountMinor:500, currency:'USD', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(mr:Event {id:'m-same-right', eventKind:'measurement', value:5.0, unit:'ms', startedAt:'2026-12-20T00:00:00Z', status:'live'}), "
+            "(mpoll:Event {id:'m-same-right', eventKind:'note', amountMinor:9900, currency:'EUR', status:'live'}), "
+            "(mr2:Event {id:'m-same-right-amt', eventKind:'measurement', value:6.0, unit:'ms', amountMinor:500, currency:'USD', startedAt:'2026-12-19T00:00:00Z', status:'live'}), "
             "(mw:Event {id:'m-same-wrong', eventKind:'measurement', value:99.0, unit:'ms', amountMinor:9900, currency:'EUR', startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
-            "WITH ind, other, rf, wf, rt, wt, mr, mw "
+            "WITH ind, other, rf, wf, rt, wt, mr, mpoll, mr2, mw "
             "MATCH (g:Object {id:$gid}) "
             "CREATE (g)-[:measuredBy]->(ind), "
             "       (ind)-[:hasTarget]->(rt), (other)-[:hasTarget]->(wt), "
             "       (ind)-[:references]->(rf), (other)-[:references]->(wf), "
-            "       (mr)-[:aboutObject]->(ind), (mw)-[:aboutObject]->(other)",
+            "       (mr)-[:aboutObject]->(ind), (mr2)-[:aboutObject]->(ind), "
+            "       (mpoll)-[:aboutObject]->(other), (mw)-[:aboutObject]->(other)",
             {"gid": goal_id, "u": shared_u, "rf": real_feed, "wf": wrong_feed},
         )
         cascade = goal_cascade_projection(sdk, goal_id, depth=1)
         ind_entry = next((ind for ind in cascade["indicators"] if ind["id"] == shared_u), None)
         assert ind_entry is not None, cascade["indicators"]
         assert [t["id"] for t in ind_entry["targets"]] == ["right-target"]
-        assert [r["value"] for r in ind_entry["readings"]] == [5.0]
-        assert ind_entry["readings"][0]["amount_minor"] == 500
-        assert ind_entry["readings"][0]["currency"] == "USD"
+        assert [r["value"] for r in ind_entry["readings"]] == [5.0, 6.0]
+        assert ind_entry["readings"][0]["amount_minor"] is None
+        assert ind_entry["readings"][0]["currency"] is None
+        assert ind_entry["readings"][1]["amount_minor"] == 500
+        assert ind_entry["readings"][1]["currency"] == "USD"
         feed_ids = {s["id"] for s in ind_entry["feed"]["sources"]}
         assert real_feed in feed_ids
         assert wrong_feed not in feed_ids
@@ -1479,11 +1526,11 @@ def test_same_layer_object_id_does_not_hijack_url_indicator_measurements(
         fb = _supplement_reading_fallbacks(
             sdk._get_proj().g,
             shared_u,
-            ["m-same-right", "m-same-wrong"],
+            ["m-same-right-amt", "m-same-wrong"],
             indicator_label="Object",
             indicator_anchor=("Object", "url"),
         )
-        assert "m-same-right" in fb
+        assert "m-same-right-amt" in fb
         assert "m-same-wrong" not in fb
 
         # Unresolved input retains global id-first precedence.

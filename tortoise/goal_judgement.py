@@ -1127,6 +1127,29 @@ def compare(
 # ── graph reads ──────────────────────────────────────────────────────────────
 
 
+_INELIGIBLE_BOUNDARY_LABELS: tuple[str, ...] = (
+    "Concept", "ConceptScheme", "Tag", "GraphEvent",
+)
+
+
+def _is_ineligible_boundary_node(node: Mapping[str, Any]) -> bool:
+    """Return True when a node returned by ``sdk.get_entity`` cannot be an indicator."""
+    from .navigation import is_operator_node
+
+    if is_operator_node(dict(node)):
+        return True
+    for key in ("_labels", "labels"):
+        raw = node.get(key)
+        if isinstance(raw, str):
+            if raw in _INELIGIBLE_BOUNDARY_LABELS:
+                return True
+        elif isinstance(raw, (list, tuple, set, frozenset)) and any(
+            lbl in _INELIGIBLE_BOUNDARY_LABELS for lbl in raw
+        ):
+            return True
+    return False
+
+
 def definition_boundary(sdk: Any, indicator_id: str) -> Any:
     """The indicator's declared definition boundary — THREE-WAY, never two.
 
@@ -1157,14 +1180,18 @@ def definition_boundary(sdk: Any, indicator_id: str) -> Any:
         node = sdk.get_entity(indicator_id, cache_only=True)
     except Exception:
         return BOUNDARY_UNREADABLE
-    if not node:
-        # A missing node is a read we cannot make, not a boundary that is absent.
-        # The SDK entity resolver only supports URL lookup for :Source, so fall
-        # back to the indexed URL anchor for URL-only non-:Source indicators.
+    ineligible = isinstance(node, Mapping) and _is_ineligible_boundary_node(node)
+    if not node or ineligible:
+        # A missing or ineligible node (e.g. a colliding operator Point) is a
+        # read we cannot trust, not a boundary that is absent. Fall back to the
+        # indexed anchor (URL-only non-:Source when missing, any eligible anchor
+        # when the SDK resolver returned an ineligible collision).
         try:
             g = sdk._get_proj().g
             resolved = _indicator_anchor(g, indicator_id)
-            if resolved is None or resolved[1] != "url" or resolved[0] == "Source":
+            if resolved is None or (
+                not ineligible and (resolved[1] != "url" or resolved[0] == "Source")
+            ):
                 return BOUNDARY_UNREADABLE
             lbl, prop = resolved
             rows = g.ro_query(
