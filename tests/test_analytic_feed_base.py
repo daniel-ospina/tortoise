@@ -3427,6 +3427,55 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
     assert sc.connector_source_lease_release(
         cp_ls, org_id=org_ls, logical_source_key=lsk_a, lease_token="tok_5",
     )["released"] is True
+    # Lease identity bindings: another connector sharing the logical_source_key, and a bumped
+    # config_generation, cannot consume the live lease holder's allocated revision.
+    lsk_c = f"synthetic_feed:{org_ls}:inst_c"
+    c_ident_a = sc.connector_create(
+        cp_ls, org_id=org_ls, source_type="synthetic_feed_ca", config={},
+        graph_id="g_ls", config_generation=1, logical_source_key=lsk_c,
+    )
+    c_ident_b = sc.connector_create(
+        cp_ls, org_id=org_ls, source_type="synthetic_feed_cb", config={},
+        graph_id="g_ls", config_generation=1, logical_source_key=lsk_c,
+    )
+    assert c_ident_a is not None and c_ident_b is not None
+    c_ident_a_id, c_ident_b_id = str(c_ident_a["id"]), str(c_ident_b["id"])
+    la_ident = sc.connector_source_lease_acquire(
+        cp_ls, org_id=org_ls, connector_id=c_ident_a_id, expected_config_generation=1,
+        logical_source_key=lsk_c, lease_token="tok_ident", ttl_seconds=60,
+    )
+    assert la_ident["acquired"] is True and la_ident["source_revision"] == 1
+    r_ident_b = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ident_b_id,
+        config_generation=1, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="identb", observed_at="2026-11-09T01:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 1},
+    )
+    assert r_ident_b is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ident_b["run_id"]), org_id=org_ls,
+        connector_id=c_ident_b_id, expected_config_generation=1,
+        new_cursor={"source_revision": 1},
+    )["reason"] == "stale_sync_lease"
+    ident_conn_row = next(c for c in cp_ls.tables["connectors"] if str(c["id"]) == c_ident_a_id)
+    ident_conn_row["config_generation"] = 2
+    r_ident_gen2 = sc.snapshot_run_create(
+        cp_ls, org_id=org_ls, graph_id="g_ls", connector_id=c_ident_a_id,
+        config_generation=2, provider="synthetic_feed",
+        period_start="2026-11-02T00:00:00Z", period_end="2026-11-09T00:00:00Z",
+        payload_hash="identg", observed_at="2026-11-09T02:00:00Z",
+        watermark_cursor_snapshot={"source_revision": 1},
+    )
+    assert r_ident_gen2 is not None
+    assert sc.snapshot_run_complete(
+        cp_ls, run_id=str(r_ident_gen2["run_id"]), org_id=org_ls,
+        connector_id=c_ident_a_id, expected_config_generation=2,
+        new_cursor={"source_revision": 1},
+    )["reason"] == "stale_sync_lease"
+    assert sc.connector_source_lease_release(
+        cp_ls, org_id=org_ls, logical_source_key=lsk_c, lease_token="tok_ident",
+    )["released"] is True
     # Rollback safety: incompatible_frontier_cursor_shape must NOT advance max_committed_revision.
     assert not any(
         s["logical_source_key"] == "synthetic_feed:org_front" and int(s["max_committed_revision"]) > 0
@@ -3814,6 +3863,74 @@ def test_complete_snapshot_run_enforces_monotonic_source_revision() -> None:
         assert _pg_complete(ipg_lock_num, pg_ls_cid2, "'{\"source_revision\":6}'::jsonb")["reason"] == "source_revision_mismatch"
         assert _query_one(
             f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_lsk_a}', 'pg_tok_5') AS res",
+            "res",
+        )["released"] is True
+        # 10) Real-SQL malformed source_revision (cursor and run snapshot) + lease identity bindings.
+        pg_bad_cid = str(uuid.uuid4())
+        pg_bad_lsk = f"synthetic_feed:{pg_org}:badrev"
+        _exec(
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
+            f"('{pg_bad_cid}', '{pg_org}', 'synthetic_feed_bad', '{{}}'::jsonb, 1, '{pg_bad_lsk}');"
+        )
+        for bad_rev_sql, bad_hash in (
+            ("'{\"source_revision\":0}'::jsonb", "pgr0"),
+            ("'{\"source_revision\":-1}'::jsonb", "pgrn"),
+            ("'{\"source_revision\":\"bad\"}'::jsonb", "pgrbad"),
+            ("'{\"source_revision\":1.5}'::jsonb", "pgrfloat"),
+            ("'{\"source_revision\":true}'::jsonb", "pgrbool"),
+        ):
+            bad_id = str(uuid.uuid4())
+            _exec(
+                f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status) "
+                f"VALUES ('{bad_id}', '{pg_org}', '{pg_graph}', '{pg_bad_cid}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', '{bad_hash}', 'running');"
+            )
+            bad_res = _pg_complete(bad_id, pg_bad_cid, bad_rev_sql)
+            assert bad_res["committed"] is False and bad_res["reason"] == "invalid_source_revision"
+            assert _query_one(
+                f"SELECT status FROM public.connector_snapshot_runs WHERE run_id = '{bad_id}'::uuid",
+                "status",
+            ) == "running"
+        bad_wm_id = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) "
+            f"VALUES ('{bad_wm_id}', '{pg_org}', '{pg_graph}', '{pg_bad_cid}', 1, 'synthetic_feed', '2026-11-09T00:00:00Z', '2026-11-16T00:00:00Z', 'pgrwm', 'running', '{{\"source_revision\":0}}'::jsonb);"
+        )
+        bad_wm_res = _pg_complete(bad_wm_id, pg_bad_cid, "NULL")
+        assert bad_wm_res["committed"] is False and bad_wm_res["reason"] == "invalid_source_revision"
+        # Lease identity bindings: another connector sharing the logical_source_key and a bumped
+        # config_generation cannot consume the live lease holder's allocated revision.
+        pg_ident_lsk = f"synthetic_feed:{pg_org}:ident"
+        pg_ident_a = str(uuid.uuid4())
+        pg_ident_b = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connectors (id, org_id, source_type, config, config_generation, logical_source_key) VALUES "
+            f"('{pg_ident_a}', '{pg_org}', 'synthetic_feed_ia', '{{}}'::jsonb, 1, '{pg_ident_lsk}'), "
+            f"('{pg_ident_b}', '{pg_org}', 'synthetic_feed_ib', '{{}}'::jsonb, 1, '{pg_ident_lsk}');"
+        )
+        pg_ident_lease = _query_one(
+            f"SELECT public.acquire_connector_source_lease('{pg_org}', '{pg_ident_a}'::uuid, 1, '{pg_ident_lsk}', 'pg_tok_ident', 60, 0, true, false) AS res",
+            "res",
+        )
+        assert pg_ident_lease["acquired"] is True and pg_ident_lease["source_revision"] == 1
+        ipg_ident_b = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) "
+            f"VALUES ('{ipg_ident_b}', '{pg_org}', '{pg_graph}', '{pg_ident_b}', 1, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'pgidentb', 'running', '{{\"source_revision\":1}}'::jsonb);"
+        )
+        assert _pg_complete(ipg_ident_b, pg_ident_b, "'{\"source_revision\":1}'::jsonb")["reason"] == "stale_sync_lease"
+        _exec(f"UPDATE public.connectors SET config_generation = 2 WHERE id = '{pg_ident_a}'::uuid;")
+        ipg_ident_gen2 = str(uuid.uuid4())
+        _exec(
+            f"INSERT INTO public.connector_snapshot_runs (run_id, org_id, graph_id, connector_id, config_generation, provider, period_start, period_end, payload_hash, status, watermark_cursor_snapshot) "
+            f"VALUES ('{ipg_ident_gen2}', '{pg_org}', '{pg_graph}', '{pg_ident_a}', 2, 'synthetic_feed', '2026-11-02T00:00:00Z', '2026-11-09T00:00:00Z', 'pgidentg', 'running', '{{\"source_revision\":1}}'::jsonb);"
+        )
+        pg_ident_gen2_res = _query_one(
+            f"SELECT public.complete_connector_snapshot_run('{ipg_ident_gen2}'::uuid, '{pg_org}', '{pg_ident_a}'::uuid, 2, '{{\"source_revision\":1}}'::jsonb) AS res",
+            "res",
+        )
+        assert pg_ident_gen2_res["committed"] is False and pg_ident_gen2_res["reason"] == "stale_sync_lease"
+        assert _query_one(
+            f"SELECT public.release_connector_source_lease('{pg_org}', '{pg_ident_lsk}', 'pg_tok_ident') AS res",
             "res",
         )["released"] is True
         # Same-transaction 1s lease expiry must see clock_timestamp(), not frozen now().
