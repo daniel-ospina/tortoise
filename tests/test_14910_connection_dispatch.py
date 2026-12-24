@@ -4583,6 +4583,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
     @pytest.mark.parametrize("unrelated", [
         "It does not close Friday.",
         "It is confidential salary data.",
+        "It includes confidential salary data.",
+        "It offers confidential salary data.",
         "If payroll closes Friday, notify finance.",
     ])
     def test_unrelated_anaphor_and_full_conditional_do_not_block_or_leak(
@@ -4735,6 +4737,70 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         )
         assert calls and all(i.startswith("declared:") for i in calls), calls
         assert _edges(out_decl) == set(), out_decl["relations"]
+
+    @pytest.mark.parametrize("later", [
+        "No, it is not.",
+        "That is not the case.",
+        "That was a mistake.",
+        "Correction: it does not apply.",
+    ])
+    def test_elliptical_restatements_route_to_chooser(self, later: str) -> None:
+        import json as _json
+
+        intro = "Basic includes SSO."
+        batch = {
+            "entities": [
+                {"name": "Basic", "kind": "product-strategy:product"},
+                {"name": "SSO", "kind": "product-strategy:feature"},
+            ],
+            "points": [{"content": intro, "quote": intro,
+                        "about_entities": ["Basic", "SSO"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        assert _edges(dispatch_connections(
+            batch, source_turns=[intro, later])) == set(), later
+        calls: list[str] = []
+
+        def choose(iid: str, prompt: str, _offered: Any) -> str | None:
+            if not iid.startswith("part_of:"):
+                return None
+            calls.append(prompt)
+            return NONE if later in prompt else "Basic"
+
+        out = dispatch_connections(
+            batch, source_turns=[intro, later], escalate=choose,
+        )
+        assert _edges(out) == set() and len(calls) == 1, (later, calls)
+        assert _json.dumps(later, ensure_ascii=False) in calls[0]
+
+    def test_declared_private_anaphor_turn_does_not_leak_or_block(self) -> None:
+        declared = {
+            "addresses": (("product-strategy:feature", "product-strategy:customerSegment"),),
+            "related": (("product-strategy:feature", "product-strategy:customerSegment"),),
+        }
+        batch = {
+            "entities": [
+                {"name": "SSO", "kind": "product-strategy:feature"},
+                {"name": "Banks", "kind": "product-strategy:customerSegment"},
+            ],
+            "points": [{"content": "SSO addresses Banks.",
+                        "quote": "SSO addresses Banks.",
+                        "about_entities": ["SSO", "Banks"]}],
+            "events": [], "operators": [], "relations": [],
+        }
+        private = "It relates to confidential salary data."
+        calls: list[str] = []
+
+        def spy(iid: str, prompt: str, _offered: Any) -> str:
+            calls.append(prompt)
+            return NONE
+
+        out = dispatch_connections(
+            batch, declared=declared,
+            source_turns=["SSO addresses Banks.", private], escalate=spy,
+        )
+        assert _edges(out) == set(), out["decisions"]
+        assert calls and all(private not in p for p in calls), calls
 
     def test_declared_singleton_requires_contiguous_destination_span(self) -> None:
         declared = {

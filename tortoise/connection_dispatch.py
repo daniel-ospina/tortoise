@@ -1112,8 +1112,11 @@ def _ask(
          ``#16103``, not a silent inversion here.
 
        Non-mutating answers (``neutral`` / ``entailment``), self-confirming
-       deciders (``llm_choice.as_decider(confirm_on_write=True)``), and non-NLI
-       questions (``part_of``, ``declared``, ``impl``) pay zero Stage-2 calls;
+       deciders (``llm_choice.as_decider(confirm_on_write=True)``), and ``impl``
+       questions pay zero Stage-2 calls; a non-``none`` ``part_of`` / ``declared``
+       answer is confirmed when a confirm callable is wired (explicit
+       ``confirm=`` or ``escalate.confirm_write``), and held when the escalate
+       slot explicitly declines confirmation.
     3. **``escalated``** — the caller's LLM rung (when ``decider`` is absent or
        declined to answer);
     4. **``held``** — nothing answered, or a proposed write could not be
@@ -1467,7 +1470,11 @@ _MAX_CHOICE_PASSAGE_CHARS = 2048
 _FAST_STOP_WORDS: frozenset[str] = frozenset({
     "not", "no", "never", "cannot", "without", "neither", "nor",
     "if", "unless", "only", "may", "might", "could", "would", "should",
-    "maybe", "perhaps", "probably", "usually",
+    "maybe", "perhaps", "probably", "usually", "possibly", "likely",
+    "often", "typically", "generally", "commonly", "sometimes", "rarely",
+    "mostly", "largely", "normally", "ordinarily", "occasionally",
+    "frequently", "sort", "sorta", "kinda", "guess", "think", "theory",
+    "suppose",
     "except", "unlike", "instead", "rather",
     "separate", "separately", "optional",
     "error", "wrong", "false", "untrue", "incorrect", "denied", "denies",
@@ -1592,7 +1599,7 @@ _CONTINUATION_CONTAINMENT_CUES: frozenset[str] = frozenset({
     "exclude", "excludes", "excluded", "excluding", "exclusion",
 })
 _CONTINUATION_RETRACTION_CUES: frozenset[str] = frozenset({
-    "false", "untrue", "wrong", "incorrect", "error",
+    "false", "untrue", "wrong", "incorrect", "error", "mistake",
     "refute", "refutes", "refuted", "deny", "denies", "denied",
     "withdraw", "withdraws", "withdrawn", "retract", "retracts", "retracted",
     "disputed", "nope", "cancelled", "canceled", "discontinued",
@@ -1601,6 +1608,17 @@ _CONTINUATION_RETRACTION_CUES: frozenset[str] = frozenset({
     "prerequisite", "prerequisites", "absent", "unavailable", "missing",
     "nevermind", "scratch", "disregard",
 })
+_CONTINUATION_NEGATIONS: frozenset[str] = frozenset({
+    "not", "no", "never", "cannot", "without", "neither", "nor",
+})
+#: Tokens that carry no new content of their own — function/anaphor forms and
+#: elliptical fillers a genuine follow-up uses to refer back to the prior turn.
+_CONTINUATION_IGNORED_TOKENS: frozenset[str] = frozenset({
+    "it's", "that's", "they're", "there", "so", "just",
+    "correction", "update", "note", "scratch", "disregard", "nevermind",
+    "default", "case", "plan", "apply", "mistake", "longer", "available",
+    "supported", "true", "right", "correct",
+}) | _CONTINUATION_NEGATIONS
 _CONTINUATION_NEGATED_CUES: frozenset[tuple[str, str]] = frozenset({
     ("not", "true"), ("not", "right"), ("not", "correct"),
     ("no", "longer"), ("not", "available"), ("not", "supported"),
@@ -1618,18 +1636,47 @@ def _cue_prefix_match(tok: str, cue: str) -> bool:
 def _continuation_has_signal(
     text: str, extra_cues: Sequence[str] | frozenset[str] = (),
 ) -> bool:
-    """True when a turn carries a containment or retraction/contest signal."""
+    """True for an elliptical containment/retraction continuation.
+
+    Requires a relation/negation signal AND no content token beyond that
+    vocabulary (or the small ignored filler set), so an unrelated turn that
+    merely happens to start with an anaphor or contain a common verb
+    ("It includes confidential salary data.") is neither attached nor leaked.
+    """
     toks = _raw_token_seq(text)
     if not toks:
         return False
-    if any(t in _CONTINUATION_CONTAINMENT_CUES for t in toks):
-        return True
-    if any(t in _CONTINUATION_RETRACTION_CUES for t in toks):
-        return True
-    if any(_cue_prefix_match(t, c) for t in toks for c in extra_cues):
-        return True
-    return any((toks[i], toks[i + 1]) in _CONTINUATION_NEGATED_CUES
-               for i in range(len(toks) - 1))
+    cue_hit = any(
+        t in _CONTINUATION_CONTAINMENT_CUES
+        or t in _CONTINUATION_RETRACTION_CUES
+        or any(_cue_prefix_match(t, c) for c in extra_cues)
+        for t in toks)
+    neg_hit = any(t in _CONTINUATION_NEGATIONS for t in toks) or any(
+        (toks[i], toks[i + 1]) in _CONTINUATION_NEGATED_CUES
+        for i in range(len(toks) - 1))
+    if not (cue_hit or neg_hit):
+        return False
+    for t in _content_tokens(text):
+        if t in _CONTINUATION_IGNORED_TOKENS:
+            continue
+        if (t in _CONTINUATION_CONTAINMENT_CUES
+                or t in _CONTINUATION_RETRACTION_CUES
+                or any(_cue_prefix_match(t, c) for c in extra_cues)):
+            continue
+        return False
+    return True
+
+
+def _later_sentence_contests(
+    sentences: Sequence[tuple[str, str]], idx: int,
+) -> bool:
+    """True when a sentence AFTER ``idx`` retracts, negates, or questions."""
+    for chunk, delim in sentences[idx + 1:]:
+        if "?" in delim or _has_framed_quote(chunk):
+            return True
+        if any(t in _FAST_STOP_WORDS for t in _raw_token_seq(chunk)):
+            return True
+    return False
 
 
 _MULTICLAUSE_COORD_RE = re.compile(
@@ -2042,7 +2089,7 @@ def _states_containment(embed_list: Mapping, part: Mapping,
         for s_idx, (chunk, delim) in enumerate(non_empty_sents):
             # A following sentence in the same item may retract, qualify, or
             # negate the cue ("Basic includes SSO. Scratch that."); abstain.
-            if s_idx < len(non_empty_sents) - 1:
+            if _later_sentence_contests(non_empty_sents, s_idx):
                 continue
             if "?" in delim or _has_framed_quote(chunk) or _MULTICLAUSE_COORD_RE.search(chunk):
                 continue
@@ -3288,9 +3335,8 @@ def _dispatch_declared(
             sentences = [(sc, sd) for sc, sd in _split_sentences(val) if sc.strip()]
             for s_idx, (chunk, delim) in enumerate(sentences):
                 # A following sentence in the same item may retract, qualify,
-                # or negate the cue; only the last sentence can be the direct
-                # statement (mirrors _states_containment).
-                if s_idx < len(sentences) - 1:
+                # or negate the cue; abstain (mirrors _states_containment).
+                if _later_sentence_contests(sentences, s_idx):
                     continue
                 if "?" in delim or _has_framed_quote(chunk):
                     continue
