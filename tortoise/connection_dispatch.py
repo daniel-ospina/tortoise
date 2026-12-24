@@ -4253,7 +4253,7 @@ def _dispatch_part_of(
 
             def _reuse_denial_governs(
                 text: str,
-                _words: frozenset[str] = _REUSE_DENIAL_WORDS,
+                _words: frozenset[str] = _REUSE_DENIAL_WORDS | _DENIAL_VERBS,
                 _endpoint_labels: frozenset[str] = frozenset(_reuse_endpoint_labels),
                 _rel_re: re.Pattern[str] = _reuse_relative_re,
             ) -> bool:
@@ -4486,7 +4486,12 @@ def _dispatch_part_of(
                             })
                         )
                         has_coord_denial = _reuse_denial_governs(
-                            chunk, _words=_coord_denial_words | _REUSE_DENIAL_WORDS)
+                            chunk,
+                            _words=(
+                                _coord_denial_words | _REUSE_DENIAL_WORDS
+                                | _DENIAL_VERBS
+                            ),
+                        )
                         for v in range(p_start):
                             if stoks[v] not in _reuse_active_verbs:
                                 continue

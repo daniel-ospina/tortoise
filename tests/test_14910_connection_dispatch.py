@@ -6367,6 +6367,9 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         "Basic includes SSO. Basic refuses to ship it.",
         "Basic includes SSO but prohibits shipping it.",
         "Basic includes SSO and fails to ship it.",
+        "Both Basic and Pro use SSO but Basic drops SSO.",
+        "Both Basic and Pro use SSO but Basic removes SSO.",
+        "Both Basic and Pro use SSO but Basic blocks SSO.",
     ])
     def test_coordinated_and_but_reuse_denials_blocked(self, text: str) -> None:
         out = dispatch_connections({
