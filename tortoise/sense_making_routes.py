@@ -2993,6 +2993,7 @@ async def post_approve_supersession(
 
     def _do(sdk):
         from .probabilistic_supersession import (
+            _canonical_node_id,
             approve_and_lock_in_supersession,
             resolve_transition_endpoints,
         )
@@ -3004,8 +3005,10 @@ async def post_approve_supersession(
             raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}") from None
         canonical_old, _ = _resolve_admitted_entity(proj.g, visibility, old_id, label="Entity")
         target_new = (req.new_id if req else None) or cand_id
-        if target_new and not _admit_node(visibility, target_new):
-            raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
+        if target_new:
+            target_new = _canonical_node_id(proj, target_new)
+            if not _admit_node(visibility, target_new):
+                raise SenseMakingNotFoundError(f"Entity not found: {transition_id!r}")
         item_caps = _require_promote_capability(scoped_org, capabilities, canonical_old)
         res = approve_and_lock_in_supersession(
             sdk,

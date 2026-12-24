@@ -1176,12 +1176,21 @@ def reject_supersession_challenge(
     band_norm = str(old_props.get("supersessionBand") or "").strip().lower()
     current_cand_raw = str(old_props.get("supersessionCandidateId") or "").strip()
     current_cand = _canonical_node_id(proj, current_cand_raw) if current_cand_raw else ""
+    chal_raw = old_props.get("supersessionChallengeId")
+    parsed_chal = parse_transition_id(str(chal_raw)) if chal_raw else None
+    chal_matches_outgoing = True
+    if parsed_chal is not None:
+        chal_matches_outgoing = (
+            _canonical_node_id(proj, parsed_chal[0]) == old_id
+            and _canonical_node_id(proj, parsed_chal[1]) == current_cand
+        )
     is_pending = (
         status_norm != "superseded"
         and not bool(old_props.get("supersededBy"))
         and not (label == "Point" and bool(old_props.get("outdated")))
         and band_norm in (BAND_UNVERIFIED_CHALLENGE, BAND_LIKELY_SUPERSEDED)
         and bool(current_cand)
+        and chal_matches_outgoing
     )
     if not is_pending or (cand_id and cand_id != current_cand):
         raise ValueError(f"No pending supersession challenge for {old_id!r}")
@@ -1194,8 +1203,7 @@ def reject_supersession_challenge(
         "REMOVE old.supersessionBand, old.supersessionCandidateId, old.supersessionChallengeId, "
         "       old.supersessionLLR, old.supersessionConfidence, old.supersessionRatio, "
         "       old.supersessionSources, old.supersessionVerifications, "
-        "       old.supersessionPriorStatus, old.supersessionLockedIn, "
-        "       old.supersessionStampedEndedAt "
+        "       old.supersessionPriorStatus "
         "SET old.supersessionUpdatedAt = $now",
         params={"old_id": old_id, "now": now},
     )
@@ -1205,8 +1213,7 @@ def reject_supersession_challenge(
             "AND (nw:Point OR nw:Object OR nw:Subject OR nw:Event) "
             "AND (nw.supersessionTargetId IS NULL OR nw.supersessionTargetId IN $old_keys) "
             "REMOVE nw.supersessionTargetId, nw.supersessionBand, "
-            "       nw.supersessionChallengeId, nw.supersessionSources, "
-            "       nw.supersessionLockedIn "
+            "       nw.supersessionChallengeId, nw.supersessionSources "
             "SET nw.supersessionUpdatedAt = $now, "
             "    nw.reviewDecision = CASE WHEN nw:Point THEN 'decided' ELSE nw.reviewDecision END, "
             "    nw.reviewVerdict = CASE WHEN nw:Point THEN 'reject' ELSE nw.reviewVerdict END, "

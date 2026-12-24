@@ -16,6 +16,7 @@ from tortoise.probabilistic_supersession import (
     make_transition_id,
     reject_supersession_challenge,
     restore_superseded_node,
+    stamp_settled_supersession,
 )
 from tortoise.sdk import TortoiseSDK
 from tortoise.sense_making import (
@@ -839,3 +840,229 @@ def test_post_approve_via_legacy_event_id_and_restore_unlocks_successor(
         ).result_set == [[False, None, None]]
     finally:
         orig_close()
+
+
+def test_post_reject_preserves_existing_approved_lock_on_predecessor(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Rejecting a weak challenge B->C must preserve an approved lock on B from A->B."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "keep_lock.db"), namespace="keep_lock")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="keep_lock")
+        a_id = sdk.create_entity("object", "Goal A", objectKind="core:goal", status="live")["node"]["id"]
+        b_id = sdk.create_entity("object", "Goal B", objectKind="core:goal", status="live")["node"]["id"]
+        c_id = sdk.create_entity("object", "Goal C", objectKind="core:goal", status="live")["node"]["id"]
+        r_app = client.post(
+            f"/v1/sense-making/supersessions/{a_id}/approve", json={"new_id": b_id}
+        )
+        assert r_app.status_code == 200, r_app.text
+
+        should_settle, chal = evaluate_and_record_supersession(
+            sdk, b_id, c_id, label="Object",
+            extra_sources=[{"id": "kl-chal-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        assert chal["band"] == "unverified_challenge"
+
+        r_rej = client.post(f"/v1/sense-making/supersessions/{b_id}/reject", json={})
+        assert r_rej.status_code == 200, r_rej.text
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$nid}) RETURN b.supersessionLockedIn, b.status",
+            params={"nid": b_id},
+        ).result_set == [[True, "live"]]
+
+        should_settle_again, chal_again = evaluate_and_record_supersession(
+            sdk, b_id, c_id, label="Object",
+            extra_sources=[{"id": "kl-chal-1", "sourceKind": "agentSession"}],
+        )
+        assert should_settle_again is False
+        assert chal_again["band"] == "unverified_challenge"
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$nid}) RETURN b.status", params={"nid": b_id}
+        ).result_set == [["live"]]
+    finally:
+        orig_close()
+
+
+def test_post_reject_refuses_overlapping_pending_challenge_mismatch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When pending B->C is overwritten by pending A->B metadata on B, rejecting B->C
+    must return HTTP 409 without erasing A->B challenge metadata on B."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "ov_pend.db"), namespace="ov_pend")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="ov_pend")
+        a_id = sdk.create_entity("object", "Goal A", objectKind="core:goal", status="live")["node"]["id"]
+        b_id = sdk.create_entity("object", "Goal B", objectKind="core:goal", status="live")["node"]["id"]
+        c_id = sdk.create_entity("object", "Goal C", objectKind="core:goal", status="live")["node"]["id"]
+        # Lock both A and B (with no sources on B) so both B->C and A->B remain pending.
+        graph.query(
+            "MATCH (n:Object) WHERE n.id IN $ids SET n.supersessionLockedIn = true",
+            params={"ids": [a_id, b_id]},
+        )
+        s1, _ = evaluate_and_record_supersession(
+            sdk, b_id, c_id, label="Object",
+            extra_sources=[{"id": "ovp-bc", "sourceKind": "agentSession"}],
+        )
+        assert s1 is False
+        s2, chal_ab = evaluate_and_record_supersession(
+            sdk, a_id, b_id, label="Object",
+            extra_sources=[{"id": "ovp-ab", "sourceKind": "agentSession"}],
+        )
+        assert s2 is False
+
+        tid_bc = make_transition_id(b_id, c_id)
+        r_rej = client.post(f"/v1/sense-making/supersessions/{tid_bc}/reject", json={})
+        assert r_rej.status_code == 409, r_rej.text
+        assert graph.ro_query(
+            "MATCH (b:Object {id:$nid}) RETURN b.supersessionChallengeId, b.supersessionCandidateId",
+            params={"nid": b_id},
+        ).result_set == [[chal_ab["transition_id"], c_id]]
+    finally:
+        orig_close()
+
+
+def test_post_approve_legacy_successor_under_canonical_visibility_policy(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Approving with secondary eventId successor succeeds when canonical IDs are
+    admitted and fails with non-leaking 404 when the canonical successor is hidden."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "vis_legacy.db"), namespace="vis_legacy")
+    orig_close = sdk.close
+    try:
+        graph = sdk._get_proj().g
+        graph.query(
+            "CREATE (:Event {id: 'ev-canon-old', eventId: 'ev-legacy-old', "
+            "eventKind: 'decision', status: 'live', name: 'Old Decision'})"
+        )
+        graph.query(
+            "CREATE (:Event {id: 'ev-canon-new', eventId: 'ev-legacy-new', "
+            "eventKind: 'decision', status: 'live', name: 'New Decision'})"
+        )
+        vis_holder = {"ids": frozenset({"ev-canon-old"})}
+
+        async def _vis_auth(org, _mode, _op, graph_id=None):
+            scoped = dict(org)
+            scoped.setdefault("namespace", "vis_legacy")
+            return scoped, {"can_write": True, "can_promote": True, "can_writeback": True}, _StaticVisibility(vis_holder["ids"])
+
+        monkeypatch.setattr(smr, "_authorize_workspace_access", _vis_auth)
+        client = _make_supersession_test_client(sdk, monkeypatch, namespace="vis_legacy")
+
+        r_hidden = client.post(
+            "/v1/sense-making/supersessions/ev-legacy-old/approve",
+            json={"new_id": "ev-legacy-new"},
+        )
+        assert r_hidden.status_code == 404, r_hidden.text
+        assert "ev-canon-new" not in r_hidden.text
+        assert "ev-legacy-new" not in r_hidden.text
+
+        vis_holder["ids"] = frozenset({"ev-canon-old", "ev-canon-new"})
+        r_ok = client.post(
+            "/v1/sense-making/supersessions/ev-legacy-old/approve",
+            json={"new_id": "ev-legacy-new"},
+        )
+        assert r_ok.status_code == 200, r_ok.text
+    finally:
+        orig_close()
+
+
+def test_direct_evaluate_and_stamp_canonicalize_dual_key_endpoints(tmp_path: Path) -> None:
+    """Direct evaluate_and_record_supersession and stamp_settled_supersession must
+    persist canonical IDs even when called with secondary eventId aliases (kills M3)."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "m3_canon.db"), namespace="m3_canon")
+    try:
+        proj = sdk._get_proj()
+        proj.g.query(
+            "CREATE (:Event {id: 'c-old', eventId: 'l-old', eventKind: 'decision', "
+            "status: 'live', name: 'Old'})"
+        )
+        proj.g.query(
+            "CREATE (:Event {id: 'c-new', eventId: 'l-new', eventKind: 'decision', "
+            "status: 'live', name: 'New'})"
+        )
+        for idx in range(1, 4):
+            proj.g.query(
+                "MERGE (s:Source {id: $sid}) "
+                "SET s.url = $url, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                "WITH s MATCH (n:Event {id:'c-old'}) MERGE (n)-[:references]->(s)",
+                params={"sid": f"m3-src-{idx}", "url": f"https://ex.test/m3-{idx}"},
+            )
+        should_settle, eval_meta = evaluate_and_record_supersession(
+            sdk, "l-old", "l-new", label="Event",
+            extra_sources=[{"id": "m3-chal", "sourceKind": "agentSession"}],
+        )
+        assert should_settle is False
+        canon_tid = make_transition_id("c-old", "c-new")
+        assert eval_meta["transition_id"] == canon_tid
+        assert proj.g.ro_query(
+            "MATCH (e:Event {id:'c-old'}) RETURN e.supersessionCandidateId, e.supersessionChallengeId"
+        ).result_set == [["c-new", canon_tid]]
+        assert proj.g.ro_query(
+            "MATCH (e:Event {id:'c-new'}) RETURN e.supersessionTargetId, e.supersessionChallengeId"
+        ).result_set == [["c-old", canon_tid]]
+
+        stamp_settled_supersession(
+            proj, "l-old", "l-new",
+            {"transition_id": make_transition_id("l-old", "l-new")},
+            locked_in=True, actor_id="user-1",
+        )
+        assert proj.g.ro_query(
+            "MATCH (e:Event {id:'c-old'}) RETURN e.supersessionCandidateId, e.supersessionChallengeId"
+        ).result_set == [["c-new", canon_tid]]
+        assert proj.g.ro_query(
+            "MATCH (e:Event {id:'c-new'}) RETURN e.supersessionTargetId, e.supersessionChallengeId"
+        ).result_set == [["c-old", canon_tid]]
+    finally:
+        sdk.close()
+
+
+def test_restore_and_reject_preserve_unrelated_successor_target(tmp_path: Path) -> None:
+    """Restore and reject must never clear nw.supersessionTargetId when nw points at
+    a different target X (kills M5)."""
+    sdk = TortoiseSDK(db_path=str(tmp_path / "m5_target.db"), namespace="m5_target")
+    try:
+        proj = sdk._get_proj()
+        x_id = sdk.create_entity("object", "Target X", objectKind="core:goal", status="live")["node"]["id"]
+        old_r = sdk.create_entity("object", "Old Restore", objectKind="core:goal", status="live")["node"]["id"]
+        nw_r = sdk.create_entity("object", "Nw Restore", objectKind="core:goal", status="live")["node"]["id"]
+        approve_and_lock_in_supersession(sdk, old_r, new_id=nw_r, actor_id="user-1")
+        proj.g.query(
+            "MATCH (nw:Object {id:$nid}) SET nw.supersessionTargetId = $xid",
+            params={"nid": nw_r, "xid": x_id},
+        )
+        restore_superseded_node(sdk, old_r, actor_id="user-1")
+        assert proj.g.ro_query(
+            "MATCH (nw:Object {id:$nid}) RETURN nw.supersessionTargetId",
+            params={"nid": nw_r},
+        ).result_set == [[x_id]]
+
+        old_j = sdk.create_entity("object", "Old Reject", objectKind="core:goal", status="live")["node"]["id"]
+        nw_j = sdk.create_entity("object", "Nw Reject", objectKind="core:goal", status="live")["node"]["id"]
+        for idx in range(1, 4):
+            proj.g.query(
+                "MERGE (s:Source {id: $sid}) "
+                "SET s.url = $url, s.credibilityTier = 'T1', s.sourceKind = 'document' "
+                "WITH s MATCH (n:Object {id:$nid}) MERGE (n)-[:references]->(s)",
+                params={"sid": f"m5j-{idx}", "url": f"https://ex.test/m5j-{idx}", "nid": old_j},
+            )
+        s_j, _ = evaluate_and_record_supersession(
+            sdk, old_j, nw_j, label="Object",
+            extra_sources=[{"id": "m5j-chal", "sourceKind": "agentSession"}],
+        )
+        assert s_j is False
+        proj.g.query(
+            "MATCH (nw:Object {id:$nid}) SET nw.supersessionTargetId = $xid",
+            params={"nid": nw_j, "xid": x_id},
+        )
+        reject_supersession_challenge(sdk, old_j, actor_id="user-1")
+        assert proj.g.ro_query(
+            "MATCH (nw:Object {id:$nid}) RETURN nw.supersessionTargetId",
+            params={"nid": nw_j},
+        ).result_set == [[x_id]]
+    finally:
+        sdk.close()
