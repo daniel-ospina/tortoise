@@ -18317,7 +18317,6 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                         str(row.get("content") or ""), _ct)
                 )
             ]
-            _seen_adj_norms.add(_nk)
             if not _gray:
                 continue
             _ranked = _rank_adjudicator_priors(_gray, _ct, point=_cand_row)[:5]
@@ -18331,6 +18330,7 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
                 ],
             })
             _req_norm_by_idx[_req_idx] = _nk
+            _seen_adj_norms.add(_nk)
         if _batch_requests:
             _raw_verdicts = _batch_adjudicate_claims(
                 adjudicate_model, _batch_requests, stats=adjudicate_stats)
@@ -18562,6 +18562,11 @@ def execute_embed(embed_list: dict, search: dict, *, session_id: str,
         # consolidation decision, so `_same_origin_source` can compare it with
         # the prior's instead of reading "unstated" on this side too.
         _cand_source = _extract_source_identity(p)
+        # #17252: reuse Pass 1's deterministic NEW decision when no adjudicator
+        # verdict applies — this intentionally avoids running
+        # `classify_consolidation` twice, keeping #5329/#10626 vocabulary-gap
+        # census counts at 1x (matching `adjudicate_model=None`) instead of
+        # inflating them 2x.
         if _pi in _det_by_idx and (
             _det_by_idx[_pi].outcome is not DedupOutcome.NEW
             or not (

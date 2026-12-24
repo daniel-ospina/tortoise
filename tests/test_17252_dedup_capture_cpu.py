@@ -337,3 +337,83 @@ def test_execute_embed_scale_under_two_seconds(monkeypatch):
     dt = time.perf_counter() - t0
     assert len(res["payload"]["points"]) == 30
     assert dt < 2.0, f"execute_embed 30x500 took {dt:.3f}s (expected < 2.0s)"
+
+
+def test_execute_embed_duplicate_text_richer_entities_not_suppressed(monkeypatch):
+    priors = [
+        _make_prior("p", "The team has finished planning", about_entities=["Gamma"]),
+    ]
+    embed = {
+        "entities": [],
+        "events": [],
+        "points": [
+            _make_point("Planning is complete", about_entities=[], quote=""),
+            _make_point("Planning is complete", about_entities=["Gamma"], quote=""),
+        ],
+        "operators": [],
+    }
+    captured: list[dict] = []
+
+    def fake_batch(_model, reqs, stats=None):
+        captured.extend(reqs)
+        return {
+            r["index"]: {"same_claim": True, "prior_id": "p", "updates_prior": False}
+            for r in reqs
+        }
+
+    monkeypatch.setattr(ex, "_batch_adjudicate_claims", fake_batch)
+    res = ex.execute_embed(
+        embed,
+        {"entities": [], "events": [], "points": priors},
+        session_id="s-dup-ent",
+        adjudicate_model=_DummyModel(),
+    )
+    assert len(captured) == 1
+    assert [n["point_id"] for n in res["noops"]] == ["p"]
+    assert res["payload"]["points"] == []
+
+
+def test_execute_embed_pass2_reuse_avoids_census_double_count(monkeypatch):
+    priors = [_make_prior("p", "team meets weekly")]
+    embed = {
+        "entities": [],
+        "events": [],
+        "points": [
+            _make_point(
+                "team meets weekly in main office every morning after lunch",
+                quote="",
+            )
+        ],
+        "operators": [],
+    }
+    expected_tokens = {
+        "after": 1,
+        "every": 1,
+        "lunch": 1,
+        "main": 1,
+        "morning": 1,
+        "office": 1,
+    }
+    ex.reset_vocabulary_gap_census()
+    ex.execute_embed(
+        embed,
+        {"entities": [], "events": [], "points": priors},
+        session_id="s-census-none",
+        adjudicate_model=None,
+    )
+    snap_none = ex.vocabulary_gap_snapshot()
+    assert snap_none["fold_decisions"] == 1
+    assert snap_none["tokens"] == expected_tokens
+
+    monkeypatch.setattr(ex, "_batch_adjudicate_claims", lambda *_a, **_k: {})
+    ex.reset_vocabulary_gap_census()
+    ex.execute_embed(
+        embed,
+        {"entities": [], "events": [], "points": priors},
+        session_id="s-census-empty",
+        adjudicate_model=_DummyModel(),
+    )
+    snap_empty = ex.vocabulary_gap_snapshot()
+    assert snap_empty["fold_decisions"] == 1
+    assert snap_empty["tokens"] == expected_tokens
+
