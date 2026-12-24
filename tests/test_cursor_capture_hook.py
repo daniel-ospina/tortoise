@@ -1821,20 +1821,20 @@ def test_parse_cursor_grok_build_rewind_legacy_index_resets_and_marks(tmp_path):
         {"role": "assistant", "content": "P0"},
     ]
 
-    # A prompt opened without a marker but continued by a marked chunk adopts
-    # the index, so the rewind drops the whole prompt.
+    # A marked-to-unmarked transition is a separate run: the unmarked chunk
+    # survives the rewind while the marked prompt is dropped.
     split_path = tmp_path / "split.jsonl"
     split_records = [
         *exchange("q0", "A0", prompt_index=0),
         envelope({
-                "sessionUpdate": "user_message_chunk",
-                "content": {"type": "text", "text": "split "},
-            }),
-            envelope({
-                "sessionUpdate": "user_message_chunk",
-                "_meta": {"promptIndex": 1},
-                "content": {"type": "text", "text": "prompt"},
-            }),
+            "sessionUpdate": "user_message_chunk",
+            "content": {"type": "text", "text": "split "},
+        }),
+        envelope({
+            "sessionUpdate": "user_message_chunk",
+            "_meta": {"promptIndex": 1},
+            "content": {"type": "text", "text": "prompt"},
+        }),
         envelope({
             "sessionUpdate": "agent_message_chunk",
             "content": {"type": "text", "text": "A1"},
@@ -1847,6 +1847,7 @@ def test_parse_cursor_grok_build_rewind_legacy_index_resets_and_marks(tmp_path):
     assert parse_cursor(split_path) == [
         {"role": "user", "content": "q0"},
         {"role": "assistant", "content": "A0"},
+        {"role": "user", "content": "split"},
     ]
 
 
