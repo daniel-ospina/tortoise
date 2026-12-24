@@ -1200,6 +1200,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
 
     updates = tmp_path / "updates.jsonl"
     records = [
+        # A wrapper split across chunks is stripped after concatenation.
         {
             "method": "session/update",
             "params": {
@@ -1208,7 +1209,20 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                     "_meta": {"prompt_index": 0},
                     "content": {
                         "type": "text",
-                        "text": "<fork-context>hidden</fork-context>How do we ship?",
+                        "text": "<fork-context>hid",
+                    },
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"prompt_index": 0},
+                    "content": {
+                        "type": "text",
+                        "text": "den</fork-context>How do we ship?",
                     },
                 }
             },
@@ -1246,12 +1260,24 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # host_turn consumes prompt_index 1 without producing a turn; rewind
+        # targets prompt_index 2 and must truncate by index, not turn ordinal.
         {
             "method": "session/update",
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"prompt_index": 1},
+                    "_meta": {"prompt_index": 1, "host_turn": True},
+                    "content": {"type": "text", "text": "host wake"},
+                }
+            },
+        },
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"prompt_index": 2},
                     "content": {"type": "text", "text": "bad branch"},
                 }
             },
@@ -1270,7 +1296,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "rewind_marker",
-                    "target_prompt_index": 1,
+                    "target_prompt_index": 2,
                 }
             },
         },
@@ -1279,7 +1305,7 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
             "params": {
                 "update": {
                     "sessionUpdate": "user_message_chunk",
-                    "_meta": {"prompt_index": 1},
+                    "_meta": {"prompt_index": 2},
                     "content": {
                         "type": "text",
                         "text": "<resume-context>prev</resume-context>Use canary.",
@@ -1296,18 +1322,8 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
-        # Place host_turn, bash_command, and non-rewind xAI events AFTER the
-        # rewind_marker so their exclusion is independently attributable.
-        {
-            "method": "session/update",
-            "params": {
-                "update": {
-                    "sessionUpdate": "user_message_chunk",
-                    "_meta": {"host_turn": True},
-                    "content": {"type": "text", "text": "host wake"},
-                }
-            },
-        },
+        # Place bash_command and non-rewind xAI events AFTER the rewind_marker
+        # so their exclusion is independently attributable.
         {
             "method": "session/update",
             "params": {
@@ -1410,7 +1426,7 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
             "sessionId": "gb-explicit-1",
             "cwd": "/repo/app",
             "workspace_root": "/repo/app",
-            "transcript_path": str(explicit),
+            "transcriptPath": str(explicit),
         }),
         home=home_a, bindir=bin_a,
     )
@@ -1454,7 +1470,7 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
 
     # (c) Only chat_history.jsonl present in $GROK_HOME/sessions/
     home_c = tmp_path / "home_c"
-    grok_home_c = tmp_path / "grok_c"
+    grok_home_c = tmp_path / "grok_c[1]"
     bin_c = tmp_path / "bin_c"
     log_c = tmp_path / "log_c.txt"
     home_c.mkdir()
@@ -1526,6 +1542,30 @@ def test_cursor_hook_captures_grok_build_cli_session_end_and_store_fallback(tmp_
     assert proc_e.returncode == 0
     _wait_for_worker(bin_e / "nohup.log")
     assert not log_e.exists(), "slash-free '..' session_id must not escape sessions/<cwd>/"
+
+    # (f) A relative '..' cwd must NOT escape $GROK_HOME/sessions/
+    home_f = tmp_path / "home_f"
+    grok_home_f = tmp_path / "grok_f"
+    bin_f = tmp_path / "bin_f"
+    log_f = tmp_path / "log_f.txt"
+    home_f.mkdir()
+    bin_f.mkdir()
+    _fake_tortoise(bin_f, log_f)
+    (grok_home_f / "gb-rel-1").mkdir(parents=True)
+    outside = grok_home_f / "gb-rel-1" / "updates.jsonl"
+    outside.write_text('{"type":"user","content":"outside"}\n', encoding="utf-8")
+    proc_f, _ = _run_hook(
+        json.dumps({
+            "hook_event_name": "SessionEnd",
+            "session_id": "gb-rel-1",
+            "cwd": "..",
+            "transcript_path": None,
+        }),
+        home=home_f, bindir=bin_f, extra_env={"GROK_HOME": str(grok_home_f)},
+    )
+    assert proc_f.returncode == 0
+    _wait_for_worker(bin_f / "nohup.log")
+    assert not log_f.exists(), "relative '..' cwd must not escape sessions/"
 
 
 def test_session_start_accepts_grok_build_cli_camelcase_payload(tmp_path):

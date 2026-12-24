@@ -480,12 +480,12 @@ cands = []
 if cwd:
     ws = mangle(os.path.expanduser(cwd))
     cands += [
-        os.path.join(base, ws, "agent-transcripts", cid, cid + ".jsonl"),
-        os.path.join(base, ws, "agent-transcripts", cid + ".jsonl"),
+        (os.path.join(base, ws, "agent-transcripts", cid, cid + ".jsonl"), False),
+        (os.path.join(base, ws, "agent-transcripts", cid + ".jsonl"), False),
     ]
 cands += [
-    os.path.join(base, "*", "agent-transcripts", cid, cid + ".jsonl"),
-    os.path.join(base, "*", "agent-transcripts", cid + ".jsonl"),
+    (os.path.join(base, "*", "agent-transcripts", cid, cid + ".jsonl"), True),
+    (os.path.join(base, "*", "agent-transcripts", cid + ".jsonl"), True),
 ]
 # Grok Build CLI fallback: $GROK_HOME/sessions/<encoded-cwd>/<sid>/{updates,chat_history}.jsonl
 # Guard `sid` as a single path segment (no separators, traversal, NUL, or glob chars).
@@ -502,13 +502,15 @@ if safe_grok_sid:
     grok_home = os.path.expanduser(os.environ.get("GROK_HOME") or os.path.join("~", ".grok"))
     grok_sessions = os.path.join(grok_home, "sessions")
     if cwd:
-        enc_cwd = urllib.parse.quote(os.path.expanduser(cwd), safe="")
-        for fname in ("updates.jsonl", "chat_history.jsonl"):
-            cands.append(os.path.join(grok_sessions, enc_cwd, sid, fname))
+        cwd_expanded = os.path.expanduser(cwd)
+        if os.path.isabs(cwd_expanded):
+            enc_cwd = urllib.parse.quote(cwd_expanded, safe="")
+            for fname in ("updates.jsonl", "chat_history.jsonl"):
+                cands.append((os.path.join(grok_sessions, enc_cwd, sid, fname), False))
     for fname in ("updates.jsonl", "chat_history.jsonl"):
-        cands.append(os.path.join(glob.escape(grok_sessions), "*", sid, fname))
-for pattern in cands:
-    if "*" in pattern:
+        cands.append((os.path.join(glob.escape(grok_sessions), "*", sid, fname), True))
+for pattern, is_glob in cands:
+    if is_glob:
         hits = sorted(glob.glob(pattern))
     else:
         hits = [pattern] if os.path.isfile(pattern) else []

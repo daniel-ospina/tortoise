@@ -29,7 +29,10 @@ Supported stores:
     the same shape session-end.sh converts, ported to a shared parser.
   - ``cursor``: Cursor agent transcript JSONL
     (``~/.cursor/projects/<mangled-workspace>/agent-transcripts/<id>/<id>.jsonl``
-    or the legacy ``agent-transcripts/<id>.jsonl``).  Records are
+    or the legacy ``agent-transcripts/<id>.jsonl``), plus Grok Build CLI
+    ``updates.jsonl`` (ACP ``session/update`` stream) and ``chat_history.jsonl``
+    (``ConversationItem`` records), which share this harness seam.  Cursor
+    records are
     ``{"role": ..., "message": {"content": [{"type": "text", "text": …}]}}``
     — the shape Cursor's ``Tgd``/``ECf`` emit (verified against the installed
     bundle, Cursor 3.20.21).  The optional ``metadata`` header and the
@@ -259,17 +262,18 @@ def _strip_grok_context_wrappers(text: str) -> str:
         text = stripped
 
 
-def _grok_rewind_turns(turns: list[dict], target_prompt_index: int) -> list[dict]:
-    """Keep turns strictly before 0-based user turn ``target_prompt_index``."""
-    kept: list[dict] = []
-    seen_user = 0
-    for turn in turns:
-        if turn["role"] == "user":
-            if seen_user >= target_prompt_index:
-                break
-            seen_user += 1
-        kept.append(turn)
-    return kept
+def _grok_rewind_turns(
+    turns: list[dict], turn_indices: list[int | None], target_prompt_index: int
+) -> tuple[list[dict], list[int | None]]:
+    """Keep turns belonging to prompt indices strictly before the rewind target."""
+    kept_turns: list[dict] = []
+    kept_indices: list[int | None] = []
+    for turn, idx in zip(turns, turn_indices, strict=True):
+        if idx is not None and idx >= target_prompt_index:
+            break
+        kept_turns.append(turn)
+        kept_indices.append(idx)
+    return kept_turns, kept_indices
 
 
 def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
@@ -289,16 +293,24 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
         raise ValueError(f"cannot read session file {path}: {e}") from e
 
     turns: list[dict] = []
+    turn_indices: list[int | None] = []
     open_role: str | None = None
     open_chunks: list[str] = []
     open_prompt_index: int | None = None
+    last_prompt_index: int | None = None
 
     def flush() -> None:
-        nonlocal open_role, open_chunks, open_prompt_index
+        nonlocal open_role, open_chunks, open_prompt_index, last_prompt_index
         if open_role is not None:
-            text = "".join(open_chunks).strip()
+            text = "".join(open_chunks)
+            if open_role == "user":
+                text = _strip_grok_context_wrappers(text)
+            text = text.strip()
             if text:
                 turns.append({"role": open_role, "content": text})
+                turn_indices.append(open_prompt_index)
+                if open_role == "user" and open_prompt_index is not None:
+                    last_prompt_index = open_prompt_index
             open_role = None
             open_chunks = []
             open_prompt_index = None
@@ -333,7 +345,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 if idx is None:
                     idx = update.get("targetPromptIndex")
                 if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
-                    turns = _grok_rewind_turns(turns, idx)
+                    turns, turn_indices = _grok_rewind_turns(turns, turn_indices, idx)
+                    last_prompt_index = turn_indices[-1] if turn_indices else None
                 continue
             if is_xai:
                 continue
@@ -362,14 +375,13 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                         and p_idx != open_prompt_index
                     ):
                         flush()
-                    cleaned = _strip_grok_context_wrappers(content["text"])
                     if open_role != "user":
                         open_role = "user"
                         open_chunks = []
                         open_prompt_index = p_idx
                     elif open_prompt_index is None and p_idx is not None:
                         open_prompt_index = p_idx
-                    open_chunks.append(cleaned)
+                    open_chunks.append(content["text"])
                 continue
             if tag == "agent_message_chunk":
                 if open_role == "user":
@@ -383,7 +395,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     if open_role != "assistant":
                         open_role = "assistant"
                         open_chunks = []
-                        open_prompt_index = None
+                        open_prompt_index = last_prompt_index
                     open_chunks.append(content["text"])
                 continue
             if tag == "agent_thought_chunk":
@@ -401,10 +413,12 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     text = _text_from_parts(rec.get("content"))
                     if text:
                         turns.append({"role": "user", "content": text})
+                        turn_indices.append(None)
             elif rtype == "assistant":
                 text = _text_from_parts(rec.get("content"))
                 if text:
                     turns.append({"role": "assistant", "content": text})
+                    turn_indices.append(None)
             continue
 
         # ── Cursor desktop agent transcript ───────────────────────────────────
@@ -416,6 +430,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
         if not text:
             continue
         turns.append({"role": role, "content": text})
+        turn_indices.append(None)
 
     flush()
     return turns
