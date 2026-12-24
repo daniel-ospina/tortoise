@@ -658,7 +658,13 @@ esac
 exit 0
 CURL_EOF
 
-chmod +x "$BIN/aws" "$BIN/date" "$BIN/curl"
+# Sweep retry backoff sleeps only in production; the test harness is synchronous.
+cat > "$BIN/sleep" <<'SLEEP_EOF'
+#!/usr/bin/env bash
+exit 0
+SLEEP_EOF
+
+chmod +x "$BIN/aws" "$BIN/date" "$BIN/curl" "$BIN/sleep"
 # The REAL PATH, captured before the stub dir is prepended: case 118 has to run
 # the driver on a PATH where `aws` genuinely does not exist.
 BASE_PATH="$PATH"
@@ -6574,6 +6580,62 @@ assert_eq "$RC" 0 "163. a valid skip-state reads cleanly despite CLI stdout meta
 assert_not_contains "$OUT" "UNREADABLE/CORRUPT" "163. the state is not misreported as corrupt"
 assert_contains "$OUT" "consecutive skipped runs: 2" "163. the counter increments from the read state"
 assert_match "$(cat "$LOG")" 'AWS put-object body=.*"consecutive_skips":2' "163. the incremented counter is persisted"
+
+# ── 164. #17259 review: retry does not hide/convert fail-closed shapes ─────
+# rc=28 (our own ceiling) is terminal: never retried.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_RC=28
+run_driver
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 1 "164. rc=28 is never retried"
+assert_not_contains "$OUT" "retrying in" "164. no retry was attempted for rc=28"
+assert_contains "$OUT" "sweep status: driver_timeout" "164. rc=28 keeps its driver_timeout shape"
+
+# A readable app report is terminal (even status=error): never retried.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='{"status":"error"}'
+run_driver
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 1 "164. a readable error report is never retried"
+assert_not_contains "$OUT" "retrying in" "164. no retry was attempted for a readable report"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. a readable error still files SWEEP_NO_COVERAGE"
+
+# A retry that ends in rc=28 preserves the earlier transport failure rather
+# than letting driver_timeout soften the classification.
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_FAIL_FIRST=1
+export STUB_SWEEP_FAIL_FIRST_RC=56
+export STUB_SWEEP_RC=28
+run_driver
+assert_eq "$RC" 1 "164. transport failure then retry-timeout stays RED"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 2 "164. one retry ran before the budget timeout"
+assert_contains "$OUT" "preserving the earlier no-readable-report failure" "164. the earlier failure is preserved"
+assert_contains "$OUT" "sweep status: transport_error" "164. the final shape is the earlier transport_error, not driver_timeout"
+assert_not_contains "$OUT" "sweep status: driver_timeout" "164. retry timeout does not downgrade the shape"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. the preserved failure still files SWEEP_NO_COVERAGE"
+
+# Malformed/overflowing retry knobs fall back safely (no bash test overflow).
+reset_case
+export R2_TEAMS=$'backups/teamA/'
+export R2_DEFAULT_LIST="$TS_RECENT"
+export STUB_STATUS_BODY="$(status_body true null null true 1 "$TS_RECENT")"
+export STUB_SWEEP_BODY='Internal Server Error'
+export SWEEP_MAX_ATTEMPTS=99999999999999999999
+export SWEEP_RETRY_DELAY_S=99999999999999999999
+export SWEEP_RETRY_MIN_REMAINING_S=bogus
+run_driver
+assert_eq "$RC" 1 "164. malformed retry knobs still fail closed"
+assert_eq "$(wc -l < "${LOG}.sweep_calls" | tr -d ' ')" 4 "164. an overflowing attempts knob falls back to 4"
+assert_contains "$OUT" "retrying in 15s" "164. an overflowing delay knob falls back to 15s"
+assert_filed "$(cat "$LOG")" SWEEP_NO_COVERAGE "164. malformed retry knobs still file SWEEP_NO_COVERAGE"
+unset SWEEP_MAX_ATTEMPTS SWEEP_RETRY_DELAY_S SWEEP_RETRY_MIN_REMAINING_S
 
 echo ""
 echo "registry-cron.test.sh: $PASS passed, $FAIL failed"
