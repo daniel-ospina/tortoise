@@ -921,7 +921,7 @@ belongs to). It drives the script as a subprocess in a hermetic env — a temp b
    ⛔ **WHAT THE UNION DOES AND DOES NOT BUY, stated plainly so the next stall is not read as
    closed.** The repair hardening fixed the *manual* and *provisioner-adjacent* path only: a repair
    can no longer strip `ubuntu-latest`, and nothing else in this repo calls `--repair-labels`
-   (`tools/runner_autoscale.py:1299` invokes the installer as `--count … --fallback auto`, never
+   (`tools/runner_autoscale.py:1351` invokes the installer as `--count … --fallback auto`, never
    `--repair-labels`, and its own `_preserve_labels` already kept the label). It does NOT stop the
    remover above: the gate's `fallback_off` still strips `ubuntu-latest` from this pool on its next
    tick, from `scripts/ci_runner_gate.sh` in **agent-infra**, which is not in this checkout. So the
@@ -1347,6 +1347,142 @@ job of every workflow, by effective check name), and `gate_digest` is a hash ove
 workflow re-cuts the digest — the shape `91ff165f43` took for its two `prune` jobs. The guard job
 appears in `emitters` and is absent from `required_contexts`; those two facts are the record working
 as designed, which is why the re-cut belongs in the same commit as the pin.
+
+## A runner can be `active (running)` and OFFLINE — the zero-byte `.runner` (CONFIG-LOST)
+
+⛔ **`systemctl is-active` is never evidence a runner is serving.** A unit can read
+`active (running)` for days while the listener inside it crash-loops every 5 s and GitHub's
+runner list says **`offline`**. Measured on cell `cmux` 2026-12-05: five units
+(`/opt/gh-runner-x64-{4..8}`) reported `active (running)` with 3 h 44 m of CPU each, while
+every one of their `.runner` files was **0 bytes** and the listener threw:
+
+```text
+runsvc.sh: Unhandled exception. System.ArgumentNullException: Value cannot be null.
+  (Parameter 'File /opt/gh-runner-x64-5/.runner is empty')
+```
+
+`runsvc.sh` is the **supervisor** (its `ExecStart`), not the listener: it never exits, so
+systemd has no exit code to observe at any layer. The only authoritative reading is
+`gh api repos/daniel-ospina/tortoise/actions/runners` — `status` and `busy`.
+
+A 0-byte `.runner` (with `.credentials`/`.credentials_rsaparams` emptied in the same breath) is
+what a disk that fills mid-write leaves behind — the repair path itself produced the first
+instance when its `config.sh --replace` put-back failed with `ENOSPC`. That install has **lost
+its identity**: the file holds no `agentName` and no URL, so nothing can re-register it under
+its old name, and nothing may guess one.
+
+**How the converger reports it.** `tools/runner_autoscale.py` classifies the slot
+`CONFIG-LOST` — named per install in `runners[]`, in the class-level `config_lost[]`, and in
+`notes` — and **never repairs it**. A REAL pass (`runner-autoscale.timer`) reports
+`verdict=config-lost` and exits **7** when nothing else about the pass has already decided the
+code; a `--status`/`--dry-run` plan reports the same verdict and exits **0** (a no-change pass
+cannot be a failed pass — the installer probes `--json --status`).
+
+⛔ **A single 0-byte `.runner` used to abort the whole pass (`UNMEASURABLE`, exit 2)**, so the
+box was never measured and no other slot was repaired — measured 2026-11-03 on `cmux`: 42
+consecutive failed passes over ~6 h while 111 jobs sat queued, and `--status` printed nothing.
+The slot is now reported instead, and its listener is still counted in `running`/`live` (a
+truncated config does not stop a process that is already up).
+
+**Repair (order matters — a human step).** The empty config cannot be restored in place. FIRST
+prove the installer will accept this slot, THEN stop that slot's unit (its config is gone but its
+listener is not), THEN move the 0-byte `.runner` aside, THEN re-register. ⛔ **The unit cannot be
+derived from a slot number** — the install's own name lives inside the destroyed `.runner` (the
+measured box has a registration named plain `cmux` at `/opt/gh-runner-x64-4`) — so read `dir` from
+`config_lost[]` and resolve the unit by its `WorkingDirectory=`:
+
+```bash
+# run ON the box that hosts the install
+# 1. `dir` comes from the tool's own report — never from a guessed slot or name. `SLOT` is the
+#    instance number of that directory: instance 1 is /opt/gh-runner-x64, instance N is
+#    /opt/gh-runner-x64-N (the incident above was SLOT=4..8).
+uv run python tools/runner_autoscale.py --repo daniel-ospina/tortoise --status --json \
+  | jq -r '.config_lost[]'
+dir=/opt/gh-runner-x64-5          # ← one of config_lost[]; the lost agentName is not recovered
+SLOT=5                            # ← this dir's instance number
+# 2. ⛔ PROVE THE INSTALLER ACCEPTS THIS SLOT BEFORE STOPPING OR MOVING ANYTHING. `--dry-run`
+#    runs the same headroom guards and exits 2 on a refusal. A box whose ceiling is below $SLOT
+#    cannot be repaired by the installer at all — and stopping + moving first would leave the
+#    slot unregistered AND stop `config_lost[]` reporting it (discover() skips a dir with no
+#    .runner), so the outage would go silent.
+if ! tools/install-ci-runner-x64.sh --count "$SLOT" --dry-run; then
+  echo "installer refuses --count $SLOT — STOP: nothing was stopped or moved" >&2
+else
+  # 3. Stop THIS slot's unit FIRST (its config is gone, its listener is still up). The unit
+  #    still exists and systemd keys it to the directory by WorkingDirectory= (its NAME is the
+  #    agent's name, which is not derivable from the slot).
+  unit=$(systemctl list-units --all --plain --no-legend --type=service \
+           'actions.runner.daniel-ospina-tortoise.*' | awk '{print $1}' \
+         | while read -r u; do
+             [ "$(systemctl show -p WorkingDirectory --value "$u")" = "$dir" ] && echo "$u"
+           done)
+  echo "unit=$unit"               # ⛔ empty -> STOP: do not move .runner under a live listener
+  if [ -z "$unit" ]; then
+    echo "no unit runs in $dir — STOP, nothing done" >&2
+  else
+    sudo systemctl stop "$unit"
+    # ⛔ DISABLE AN OLD-NAMED UNIT (e.g. `cmux`): the installer installs the slot-named unit
+    #    ENABLED, so an old unit left enabled starts a SECOND listener in this directory on the
+    #    next reboot. (When the name already IS the slot's, leave it enabled — the installer does
+    #    not re-enable, so disabling it would cost the unit its reboot survival.)
+    [ "$unit" = "actions.runner.daniel-ospina-tortoise.pi-runner-x64-$SLOT.service" ] \
+      || sudo systemctl disable "$unit"
+    # 4. THEN move the 0-byte .runner aside and re-register — GATED on the stop: with the file
+    #    still there the installer prints `already configured ... reusing` and exits 0, a repair
+    #    that reports success and changes nothing.
+    if [ "$(systemctl show -p ActiveState --value "$unit")" != inactive ]; then
+      echo "$unit is not inactive — STOP, nothing done" >&2
+    else
+      sudo mv "$dir/.runner" "$dir/.runner_dead-$(date +%Y%m%d)-empty"
+      # ⛔ THE INSTALL TREE IS OWNED BY THE SERVICE ACCOUNT, and the installer's missing-.runner
+      #    branch chowns only the TOP dir back to you and then untars into the rest
+      #    (tools/install-ci-runner-x64.sh — chown at :1878, `tar xzf` at :1884), which fails and
+      #    leaves the slot stopped with NO .runner: `discover()` then skips the dir, config_lost[]
+      #    empties and the outage goes silent. Hand it the whole tree; the installer re-chowns to
+      #    the service user after config.sh. If the old unit runs as some OTHER account, uninstall
+      #    it first (`( cd "$dir" && sudo ./svc.sh uninstall )`) so the installer installs a fresh
+      #    slot unit as its own service user.
+      sudo chown -R "$(id -un):$(id -gn)" "$dir"
+      tools/install-ci-runner-x64.sh --count "$SLOT"
+    fi
+  fi
+fi
+```
+
+⛔ **Only EXACTLY 0 bytes is CONFIG-LOST.** A `.runner` truncated mid-write to a NON-empty
+invalid document (a lone `{`, a partial JSON line) still raises `UNMEASURABLE` and aborts the
+whole pass with exit 2 — it may still describe a live registration, so it is not exempt.
+
+⛔ **The lost install's OLD REGISTRATION survives in the pool.** The new registration is
+`--replace`d under `pi-runner-x64-<SLOT>`, which only adopts a registration of the SAME name; when
+the old one was named differently (e.g. `cmux`) it stays in
+`repos/daniel-ospina/tortoise/actions/runners` as an `offline` phantom. Delete it by id:
+`gh api -X DELETE repos/daniel-ospina/tortoise/actions/runners/<id>`.
+
+⛔ **`--count N` IS AN INSTANCE CEILING, NOT A SLOT SELECTOR — AND THE HEADROOM GUARD CAPS IT.**
+The installer loops instances `1..N` (slots already configured are reused), so `--count` must be
+at least this slot's instance number: `--count 2` reaches only slots 1–2 (creating them if they
+are absent) and exits 0 without touching a lost slot 4–8. ⛔ It also CREATES every missing slot
+below N — where the headroom guard allows the count at all, a box with 4..8 and none of 1..3
+registers three NEW runners as well as re-adding slot 5; check that is what you want. On the
+8-vCPU / ~9 GB-available box (the sizing table above) the guards allow at most `--count 2` —
+`--count 3` is refused by the memory leg (3×2+4 = 10 GB) and `--count 4` by the CPU leg
+(4×2+2 = 10 cores on 8). So a lost slot numbered **above the box's headroom ceiling** (the
+measured `cmux` cell carried slots 4–8 on an 8-core box) cannot be re-registered by the installer
+while the box is that size: size the box to carry that instance number first, or take the
+over-ceiling slot out of service by hand. `--uninstall --count N` loops `1..N` the same way and is
+not a per-slot delete. ⛔ Do not lower the `CI_RUNNER_*` sizing seams to sneak past the guard — the
+headroom bound is fail-closed on purpose.
+
+The four headroom guards are checked in the harness's own order — fork, then disk
+(`COUNT*8 + 20 GB`, the leg a full-disk box hits first), then `COUNT*2 + 2 <= vCPU` and
+`COUNT*2 + 4 GB` memory — and every leg is sized against COUNT, not against what the box already
+hosts.
+
+⛔ **Do not remove the `.runner` while the listener is still up.** The installer treats any
+`.runner` file as an OCCUPIED slot; removing it while the process runs makes the slot look FREE
+to the provisioner, which then installs a SECOND runner into the directory that live listener
+is running from.
 
 ## A runner can be ONLINE, IDLE and serve NOTHING — the wedged work dir
 

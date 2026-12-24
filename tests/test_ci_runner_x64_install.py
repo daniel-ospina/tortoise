@@ -1795,7 +1795,7 @@ def test_label_coverage_does_not_verdict_a_custom_label_that_starts_ubuntu_digit
     `ubuntu-[0-9]*`, which matches anything after the digits. A zero-carrier custom label therefore
     exited `5` and was told *"python-ci-gate is never dispatched and every PR stays BLOCKED"* — a
     false red, and a false all-PRs-blocked claim, from the one instrument whose own comment says it
-    must never produce one. `tools/runner_autoscale.py:330-333` states the boundary the verdict arm
+    must never produce one. `tools/runner_autoscale.py:344-347` states the boundary the verdict arm
     was missing ("a custom label that merely starts `ubuntu-<digits>` … is NOT in the class"), so
     the two files disagreed about it.
 
@@ -1843,7 +1843,7 @@ def test_label_coverage_verdicts_only_the_label_this_script_can_register(tmp_pat
     `5`, and printed the remedy `CI_RUNNER_OS_LABEL=on --repair-labels` — a command that CANNOT
     apply `ubuntu-22.04`, because the installer only ever emits `$OS_LABEL`. That is a permanent red
     with an unactionable remedy: the false-red class this block refuses to create, and the mirror of
-    `tools/runner_autoscale.py:330-333` ("a custom label that merely starts `ubuntu-<digits>` … is
+    `tools/runner_autoscale.py:344-347` ("a custom label that merely starts `ubuntu-<digits>` … is
     NOT in the class") in the other direction.
 
     Mutation: `if [ "$shell_asks_os_label" = 1 ]` without the `$label = $OS_LABEL` conjunct -> this
