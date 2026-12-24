@@ -904,7 +904,6 @@ NOT_BOUND_BY_A_PYTHON_VALUE: frozenset[str] = frozenset({
     "source.topics",
     "source.updated_at",
     "source.url_aliases",
-    "source.version",
     # ── subject ─────────────────────────────────────────────────────
     "subject.created_at",
     "subject.superseded_at",
