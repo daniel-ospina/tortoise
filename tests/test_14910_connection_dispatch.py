@@ -2358,7 +2358,8 @@ class TestGroundedContainmentAndDeclaredDispatch14910:
         ("Circled ⒶⒾ is unrelated.", "AI", False),
         ("Combining AI\u0301 is distinct.", "AI", False),
         ("Superscript ² note.", "2", False),
-        ("Punctuation only.", "...", False),
+        ("Punctuation ... only.", "...", False),
+        ("Lumen Core includes ｶ.", "カ", True),
         ("제품은 SSO를 포함합니다.", "제품", True),
         ("训练包含报告", "训练", True),
     ])

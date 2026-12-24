@@ -4036,15 +4036,6 @@ CONTAINMENT_CUES_ANCHORED: frozenset[str] = frozenset({
     "partofsprint",
 })
 
-#: Positive composition/shared-usage words required for `band_reuse` so
-#: "Both Basic and Pro support/removed SSO" escalates instead of fabricating
-#: two `hasPart` edges (#14910).
-_REUSE_COMPOSITION_WORDS: frozenset[str] = (
-    CONTAINMENT_CUES | CONTAINMENT_CUES_ANCHORED | _CROSS_KIND_DELIVERY_VERBS
-    | frozenset({"use", "uses", "used", "share", "shares",
-                 "reuse", "reused", "consumed"})
-)
-
 #: Possessive `has`/`have` direct-object cues — tightly guarded so a clear
 #: containment statement ("Product Y has a login feature.") passes while an
 #: auxiliary/perfect, negated, role/comparison or non-object use stays held.
