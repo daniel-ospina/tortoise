@@ -277,9 +277,9 @@ EXIT  0 converged / at-ceiling / over-ceiling / nothing to do / a REFUSAL (an an
       7 `config-lost` — one or more local installs carry a ZERO-BYTE `.runner`. The install has
         lost its identity (no agentName, no URL), so this tool cannot re-register it and the box
         cannot converge until a human does; the slot is named in `record["config_lost"]` and in
-        `notes`. It overrides the BENIGN verdicts only (the same rule as exit 6 — a pass that
-        already reports its own failure keeps that code) and it is a REAL-pass code: a
-        `--status`/`--dry-run` pass reports the verdict and stays exit 0, for the reason the
+        `notes`. It keeps a pass's own failure code (exit 1/3/4/5, or a real `unmeasurable` 2),
+        overrides only BENIGN verdicts, and runs BEFORE `wedged`/`uncertified` (a CONFIG-LOST box
+        with either reports 7); `--status`/`--dry-run` stay exit 0, for the reason the
         probe contract states above. Measured on cell `cmux` 2026-11-03: one 0-byte `.runner`
         made every pass exit 2 UNMEASURABLE for 6 hours while 111 jobs queued; the box's unit
         read `active (running)` the whole time, so only GitHub's runner list showed it offline.
@@ -1898,9 +1898,9 @@ def converge(
     # NOT a `problem` (that branch sits above and would already fail the pass with
     # `action-failed`), so without this override a box with a 0-byte `.runner` and nothing else
     # wrong falls through to `at-ceiling` and exits 0 — byte-identical to a fully converged box,
-    # for an install no pass can repair and only a human can re-register. It overrides the BENIGN
-    # verdicts only, for the same reason `wedged` does: a pass that already reports a failure of
-    # its own (exit 1/2/3/4/5) keeps that cause, and `record["config_lost"]` still names the slot.
+    # for an install no pass can repair and only a human can re-register. It keeps a pass's own
+    # failure code (exit 1/3/4/5, or a real `unmeasurable` 2) and overrides the BENIGN verdicts
+    # only; it runs BEFORE `wedged`/`uncertified`, so a box with either also reports 7.
     if (
         record.get("config_lost")
         and record["verdict"]
@@ -2195,7 +2195,7 @@ def _slot_index(root: str, directory: str) -> int | None:
     Instance 1 is the base dir and instance N is `<base>-N` (`runner_dir()` in
     tools/install-ci-runner-x64.sh). A dir outside that numbering has no index.
     """
-    base = os.environ.get("RUNNER_AUTOSCALE_BASE") or str(Path(root) / "gh-runner-x64")
+    base = str(Path(os.environ.get("RUNNER_AUTOSCALE_BASE") or (Path(root) / "gh-runner-x64")))
     directory = str(Path(directory))
     if directory == base:
         return 1

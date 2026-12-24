@@ -2822,6 +2822,39 @@ def test_the_FILL_leg_never_drives_the_installer_over_a_CONFIG_LOST_slot(env):
     assert any("fill STOPPED" in n and "CONFIG-LOST" in n for n in rec["notes"]), rec["notes"]
 
 
+def test_the_FILL_leg_still_fills_below_a_CONFIG_LOST_slot(env):
+    """The guard is a COLLISION check, not "never fill while any config-lost slot exists": the
+    installer's `--count N` walks slots 1..N, so a lost slot numbered ABOVE N is not reached and
+    the fill must still run (an unconditional block would note that `--count 1` walks slot 5)."""
+    e = env(
+        ncpu=8,
+        mem_mb=32000,
+        pool=[("r5", "online", False, "")],
+        installs=[("gh-runner-x64-5", "r5")],
+        empty_configs=["gh-runner-x64-5"],
+    )
+    rec = e.record()
+    assert e.provisioned(), "the fill was blocked by a CONFIG-LOST slot it never reaches"
+    assert rec["verdict"] == "config-lost", rec
+    assert rec["_rc"] == 7, rec
+
+
+def test_a_trailing_slash_on_the_base_dir_still_blocks_the_fill_over_CONFIG_LOST(env, monkeypatch):
+    """`_slot_index` must normalize the base the same way `_next_free_slot` does: a trailing
+    slash on `RUNNER_AUTOSCALE_BASE` made it return None for every dir, so the FILL guard
+    fail-opened onto the exact slot it exists to protect."""
+    e = env(
+        ncpu=8,
+        pool=[("r1", "online", False, "")],
+        installs=[("gh-runner-x64", "r1")],
+        empty_configs=["gh-runner-x64"],
+    )
+    monkeypatch.setenv("RUNNER_AUTOSCALE_BASE", str(e.root / "gh-runner-x64") + "/")
+    rec = e.record()
+    assert e.provisioned() == [], f"the installer was called over a CONFIG-LOST slot: {e.provisioned()}"
+    assert rec["verdict"] == "config-lost", rec
+
+
 def test_a_status_read_never_calls_a_box_with_a_DEAD_install_converged(env):
     """A DEAD registration is `offline` in the repo's runner list while its unit reads active.
 
