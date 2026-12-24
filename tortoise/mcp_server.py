@@ -14674,6 +14674,49 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
     pre_op_out_any = {(a, b) for (a, b, _idx) in pre_op_out}
     pre_op_in_any = {a for (a, _idx) in pre_op_in}
 
+    # #14894: operators the writer will NOT re-point because moving old→new
+    # would leave new_id occupying more than one slot (a collapsed two-sided
+    # relation). Their edges stay on the superseded prior as provenance.
+    _cand_rows = proj.g.query(
+        "MATCH (op:Point)-[r]-(old:Point {id:$old_id}) "
+        "WHERE (op.is_operator = true OR op.op_type IS NOT NULL) "
+        "RETURN DISTINCT op.id",
+        params={"old_id": old_id},
+    ).result_set
+    _cand_ops = {row[0] for row in _cand_rows if isinstance(row[0], str)}
+    _slot_rows = proj.g.query(
+        "MATCH (op:Point) WHERE op.id IN $op_ids "
+        "AND (op.is_operator = true OR op.op_type IS NOT NULL) "
+        "WITH op "
+        "MATCH (op)-[r]-(p) "
+        "WHERE (p.id = $old_id OR p.id = $new_id) "
+        "AND type(r) IN ['IMPL','NAND','hasPart','coherence','INPUT'] "
+        "RETURN op.id, p.id, r.idx, type(r)",
+        params={"op_ids": sorted(_cand_ops), "old_id": old_id,
+                "new_id": new_id},
+    ).result_set if _cand_ops else []
+    _slots: dict = {}
+    _typed_pairs: set[tuple[str, str]] = set()
+    for _op_id, _pid, _idx, _rtype in _slot_rows:
+        _slots.setdefault(_op_id, {}).setdefault(_pid, set()).add(_idx)
+        if _rtype != "INPUT":
+            _typed_pairs.add((_op_id, _pid))
+
+    def _would_collapse(_op_id: str, _by_node: dict) -> bool:
+        _new_idxs = _by_node.get(new_id, set())
+        if not _new_idxs:
+            return False
+        if ((_op_id, old_id) not in _typed_pairs
+                and (_op_id, new_id) not in _typed_pairs):
+            return False
+        _union = _by_node.get(old_id, set()) | _new_idxs
+        return (0 in _union
+                and any(_i is not None and _i != 0 for _i in _union))
+    collapsed_ops = {
+        _op_id for _op_id, _by_node in _slots.items()
+        if _would_collapse(_op_id, _by_node)
+    }
+
     # 2a — operator edges. The writer validates every relationship type BEFORE
     # any mutation (a raw/imported undeclared type is an injection primitive),
     # so the preview validates too. The writer MERGEs (idx-keyed), so an edge
@@ -14687,6 +14730,11 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
         if op_label == "alreadyDecided":
             kept.append({"type": rtype, "from": op_id, "to": old_id,
                          "reason": "alreadyDecided stays on the superseded prior"})
+        elif op_id in collapsed_ops:
+            kept.append({"type": rtype, "from": op_id, "to": old_id,
+                         "reason": "re-pointing would collapse a two-sided "
+                                   "relation onto one endpoint — stays on the "
+                                   "superseded prior as provenance"})
         else:
             edge = {"type": rtype, "from": op_id, "to": new_id}
             present = ((op_id, rtype) in pre_op_out_any if idx is None
@@ -14712,6 +14760,12 @@ def _preview_supersede(sdk, old_id: str, new_id: str,
             kept.append({"type": "INPUT", "from": old_id, "to": op_id,
                          "reason": "alreadyDecided keeps its INPUT on the "
                                    "superseded prior"})
+            continue
+        if op_id in collapsed_ops:
+            kept.append({"type": "INPUT", "from": old_id, "to": op_id,
+                         "reason": "re-pointing would collapse a two-sided "
+                                   "relation onto one endpoint — stays on the "
+                                   "superseded prior as provenance"})
             continue
         edge = {"type": "INPUT", "from": new_id, "to": op_id}
         present = (op_id in pre_op_in_any if idx is None
