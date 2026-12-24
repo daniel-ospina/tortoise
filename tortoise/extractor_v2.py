@@ -23769,9 +23769,18 @@ def extract_session_v2(model, conversation: list[dict], *, sdk=None,
                     "or unavailable) — non-mutating NLI pairs still resolve on Jev, "
                     "and every proposed contradiction/replacement is held rather "
                     "than written unconfirmed (#14198/#15834)")
+            _source_turns = (
+                [
+                    str(edu.get("text") or "")
+                    for edu in edus
+                    if isinstance(edu, Mapping) and str(edu.get("text") or "").strip()
+                ]
+                if edus is not None else None
+            )
             _cd = dispatch_connections(
                 complete_list, decider=_s3_decider, escalate=_s3_escalate,
-                store_entities=_store_parents or None)
+                store_entities=_store_parents or None,
+                source_turns=_source_turns)
             if _s3_escalate_stats:
                 _cd_stats = _cd.setdefault("stats", {})
                 _cd_stats["cost_usd"] = (

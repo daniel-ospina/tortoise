@@ -40,6 +40,7 @@ Taxonomy contract (M2/M3 import these — do not fork):
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import enum
 import errno
 import functools
@@ -1885,20 +1886,40 @@ def _prompt_requests_json(system: str | None, user: str | None) -> bool:
     return "json" in hay
 
 
+_plain_text_response: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "tortoise_plain_text_response", default=False)
+
+
+@contextlib.contextmanager
+def plain_text_response():
+    """Suppress ``response_format: json_object`` for the enclosed call scope.
+
+    Used by grounded closed-choice calls whose quoted source passage may contain
+    the substring ``"json"`` while the prompt demands a bare label or name.
+    Restores the prior ContextVar value on exit or exception.
+    """
+    token = _plain_text_response.set(True)
+    try:
+        yield
+    finally:
+        _plain_text_response.reset(token)
+
+
 def _should_send_json_mode(system: str | None, user: str | None) -> bool:
     """Single-source gate for ``response_format: {"type": "json_object"}``
     (#1782) — shared by OpenRouterModel.complete and
     DeepSeekDirectModel.complete so the two bodies can never drift.
 
-    True only when TORTOISE_JSON_MODE is enabled (default "1", read per
-    call — the toggle can flip mid-run) AND the prompt requests JSON
-    (delegated to ``_prompt_requests_json``).
+    True only when ``plain_text_response()`` is inactive, TORTOISE_JSON_MODE is
+    enabled (default "1", read per call — the toggle can flip mid-run) AND the
+    prompt requests JSON (delegated to ``_prompt_requests_json``).
 
     #4097: the env read goes through the declared truthy contract, so
     ``TORTOISE_JSON_MODE=true``/``yes``/``on`` now enables it — previously the
     exact ``== "1"`` match made those spellings silently DISABLE a default-ON
     mode."""
-    return (is_truthy(os.environ.get("TORTOISE_JSON_MODE", "1"))
+    return (not _plain_text_response.get()
+            and is_truthy(os.environ.get("TORTOISE_JSON_MODE", "1"))
             and _prompt_requests_json(system, user))
 
 

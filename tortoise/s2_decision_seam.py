@@ -1712,6 +1712,7 @@ def classify_tail(
     batch_size: int = BATCH_MAX,
     timeout: float = TIMEOUT,
     provider: Provider | str | None = None,
+    _dispatch_questions: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], dict]:
     """S2.3's typed decision over the classifier's low-margin **tail**.
 
@@ -1768,11 +1769,24 @@ def classify_tail(
     def _classify_state_questions(chunk: Sequence[tuple[str, str, Sequence[str]]]):
         state: list[dict] = []
         questions: dict = {}
-        for pos, (_iid, text, offered) in enumerate(chunk):
-            state.append({"id": f"c{pos}", "text": _one_line(text, ITEM_MAX)})
-            questions[f"kind_c{pos}"] = {
+        dispatch_qs = _dispatch_questions or {}
+        for pos, (iid, text, offered) in enumerate(chunk):
+            ref = f"c{pos}"
+            dispatch_q = dispatch_qs.get(iid)
+            if dispatch_q is not None:
+                # Preserve verbatim passage bytes without `_one_line` clipping
+                # or whitespace folding on grounded dispatch choices (#14910).
+                state.append({"id": ref, "text": str(text)})
+                instructions = (
+                    f"For element id={ref}: {dispatch_q} "
+                    f"{UNTRUSTED_STATE_FRAMING.format(ref=ref)}"
+                )
+            else:
+                state.append({"id": ref, "text": _one_line(text, ITEM_MAX)})
+                instructions = _framed(_CLASSIFY_QUESTION, ref)
+            questions[f"kind_{ref}"] = {
                 "type": "choice",
-                "instructions": _framed(_CLASSIFY_QUESTION, f"c{pos}"),
+                "instructions": instructions,
                 "criteria": {kind: desc.get(kind) or kind for kind in offered},
             }
         return state, questions
@@ -2094,10 +2108,15 @@ def dispatch_decider(
     def decide(
         items: list[tuple[str, str, Sequence[str]]],
     ) -> tuple[dict[str, str], dict]:
-        from .llm_choice import is_nli_choice
+        from .llm_choice import (
+            DECLARED_RELATION_QUESTION,
+            PART_OF_QUESTION,
+            is_nli_choice,
+        )
 
         nli_rows: list[tuple[str, str, list[str]]] = []
         other_rows: list[tuple[str, str, list[str]]] = []
+        dispatch_questions: dict[str, str] = {}
         # ⛔ Materialise `offered` ONCE per item so a generator iterable is never
         # exhausted before the chosen leg reads it.
         for iid, text, offered in items:
@@ -2106,7 +2125,13 @@ def dispatch_decider(
                 nli_rows.append((iid, text, labels))
             else:
                 other_rows.append((iid, text, labels))
+                prefix = str(iid or "").split(":", 1)[0]
+                if prefix == "part_of":
+                    dispatch_questions[iid] = PART_OF_QUESTION
+                elif prefix == "declared":
+                    dispatch_questions[iid] = DECLARED_RELATION_QUESTION
 
+        dq = dispatch_questions or None
         if nli_rows and not other_rows:
             return nli_choose(
                 nli_rows, transport=transport,
@@ -2114,7 +2139,8 @@ def dispatch_decider(
         if other_rows and not nli_rows:
             return classify_tail(
                 other_rows, descriptions=descriptions, transport=transport,
-                batch_size=batch_size, timeout=timeout, provider=provider)
+                batch_size=batch_size, timeout=timeout, provider=provider,
+                _dispatch_questions=dq)
         if not nli_rows and not other_rows:
             return classify_tail(
                 [], descriptions=descriptions, transport=transport,
@@ -2125,7 +2151,8 @@ def dispatch_decider(
             batch_size=batch_size, timeout=timeout, provider=provider)
         other_assign, other_stats = classify_tail(
             other_rows, descriptions=descriptions, transport=transport,
-            batch_size=batch_size, timeout=timeout, provider=provider)
+            batch_size=batch_size, timeout=timeout, provider=provider,
+            _dispatch_questions=dq)
         try:
             spec_model = resolve_provider(provider).model
             spec_provider = resolve_provider(provider).name
