@@ -350,6 +350,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
     open_chunks: list[str] = []
     open_prompt_index: int | None = None
     last_prompt_index: int | None = None
+    seen_marker = False
+    legacy_index = 0
 
     def flush() -> None:
         nonlocal open_role, open_chunks, open_prompt_index, last_prompt_index
@@ -398,6 +400,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     idx = update.get("targetPromptIndex")
                 if isinstance(idx, int) and not isinstance(idx, bool) and idx >= 0:
                     turns, turn_indices = _grok_rewind_turns(turns, turn_indices, idx)
+                    if not seen_marker:
+                        legacy_index = idx
                 continue
             if is_xai:
                 continue
@@ -415,6 +419,8 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     p_idx = None
                 if not (isinstance(p_idx, int) and not isinstance(p_idx, bool)):
                     p_idx = None
+                if p_idx is not None:
+                    seen_marker = True
                 is_text = (
                     isinstance(content, dict)
                     and content.get("type") == "text"
@@ -444,9 +450,12 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                     isinstance(u_meta, dict)
                     and u_meta.get("hideFromScrollback") is True
                 )
+                system_reminder = is_text and (
+                    content["text"].lstrip().startswith("<system-reminder>")
+                )
                 skipped = (
                     isinstance(c_meta, dict) and bool(c_meta.get("bash_command"))
-                ) or host_turn or hidden
+                ) or host_turn or hidden or system_reminder
                 if not is_text or skipped:
                     # Skipped prompts still consume a prompt_index: advance it so
                     # a reply after them is attributed to their index, not the
@@ -467,7 +476,11 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                 if open_role != "user":
                     open_role = "user"
                     open_chunks = []
-                    open_prompt_index = p_idx
+                    if p_idx is None and not seen_marker:
+                        open_prompt_index = legacy_index
+                        legacy_index += 1
+                    else:
+                        open_prompt_index = p_idx
                 elif open_prompt_index is None and p_idx is not None:
                     open_prompt_index = p_idx
                 open_chunks.append(display_text or content["text"])
@@ -516,6 +529,7 @@ def _parse_cursor_and_grok_build(path: Path) -> list[dict]:
                         not text
                         or text == "__auto_continue__"
                         or text == _GROK_AUTO_CONTINUE_PROMPT
+                        or text.startswith("I executed a terminal command: `")
                     )
                     if not synthetic:
                         turns.append({"role": "user", "content": text})

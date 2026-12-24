@@ -48,11 +48,13 @@
 # contract the Claude/Codex seams use, with the real session_id as the
 # idempotency key.
 #
-# Grok Build CLI (`grok`) loads `~/.cursor/hooks.json` natively via vendor
-# compatibility, passing both camelCase and snake_case keys on stdin with
+# Grok Build CLI (`grok`) passes camelCase and snake_case keys on stdin with
 # `transcript_path` pointing at `$GROK_HOME/sessions/<encoded-cwd>/<session-id>/updates.jsonl`
 # (alongside `chat_history.jsonl`). When `transcript_path` is null, this hook
 # falls back to `$GROK_HOME/sessions/` after checking `~/.cursor/projects/`.
+# NOTE: Grok's Cursor-compat reader expects matcher-group hooks while Tortoise
+# installs Cursor's flat hooks.json entries, so Grok users need a Grok-native
+# registration (see the tracker issue) for this script to be invoked.
 #
 # ── WHY THIS HOOK DETACHES ─────────────────────────────────────────────────
 # Cursor's `onWillShutdown` JOINS the sessionEnd hook promise, so a hook that

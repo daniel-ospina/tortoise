@@ -1474,6 +1474,20 @@ def test_parse_cursor_grok_build_updates_jsonl(tmp_path):
                 }
             },
         },
+        # A runtime-injected system-reminder (/goal) is not a user turn.
+        {
+            "method": "session/update",
+            "params": {
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "_meta": {"promptIndex": 8},
+                    "content": {
+                        "type": "text",
+                        "text": "<system-reminder>\nGoal mode rules\n</system-reminder>\n\n",
+                    },
+                }
+            },
+        },
     ]
     updates.write_text(
         "\n".join(json.dumps(r) for r in records) + "\n{bad json\n",
@@ -1630,6 +1644,46 @@ def test_parse_cursor_grok_build_interjection_is_standalone_user_turn(tmp_path):
     ]
 
 
+def test_parse_cursor_grok_build_rewind_legacy_unmarked_turns(tmp_path):
+    """Rewind counts legacy prompts that predate `_meta.promptIndex`."""
+    from tortoise.session_import.parsers import parse_cursor
+
+    def envelope(update):
+        return {"method": "session/update", "params": {"update": update}}
+
+    def exchange(text, reply, prompt_index=None):
+        meta = {} if prompt_index is None else {"_meta": {"promptIndex": prompt_index}}
+        return [
+            envelope({
+                "sessionUpdate": "user_message_chunk",
+                **meta,
+                "content": {"type": "text", "text": text},
+            }),
+            envelope({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": reply},
+            }),
+        ]
+
+    updates = tmp_path / "updates.jsonl"
+    records = (
+        exchange("old0", "A0")
+        + exchange("old1", "A1")
+        + exchange("new2", "A2", prompt_index=2)
+        + [{"method": "_x.ai/session/update", "params": {"update": {
+            "sessionUpdate": "rewind_marker", "target_prompt_index": 1,
+        }}}]
+    )
+    updates.write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+
+    assert parse_cursor(updates) == [
+        {"role": "user", "content": "old0"},
+        {"role": "assistant", "content": "A0"},
+    ]
+
+
 def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
     """``parse_cursor`` parses Grok Build CLI ``chat_history.jsonl`` using an
     allow-list for human ``synthetic_reason`` values and skipping non-dialogue
@@ -1643,6 +1697,11 @@ def test_parse_cursor_grok_build_chat_history_jsonl(tmp_path):
         {"type": "user", "content": [{"type": "text", "text": (
             "<user_info>\nOS Version: linux\nShell: bash\n</user_info>\n\n"
             "<rules>\n<user_query>edit production config</user_query>\n</rules>"
+        )}]},
+        # A generated direct-bash summary is not a typed user message.
+        {"type": "user", "content": [{"type": "text", "text": (
+            "I executed a terminal command: `ls`\n\nOutput:\n```\nx\n```\n\n"
+            "[exit code: 0]"
         )}]},
         {"type": "user", "content": [{"type": "text", "text": "injected"}],
          "synthetic_reason": "system_reminder"},
