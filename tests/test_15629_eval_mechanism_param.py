@@ -521,3 +521,105 @@ class TestTheReplyMustBeAnOfferedLabel:
         assert _offered_in("Don't Panic Ltd", ["Don't Panic Ltd", "none"]) == (
             "Don't Panic Ltd")
         assert _offered_in("Acme EMEA", ["Acme", "Acme EMEA", "none"]) == "Acme EMEA"
+
+
+class TestGroundedChoiceStage2Confirm14910:
+    """Stage-2 reasoned write confirmation for `part_of:` and `declared:`."""
+
+    @staticmethod
+    def _model(replies):
+        class _SeqModel:
+            model = "fake-flash"
+            last_cost_usd = None
+            last_prompt_tokens = 10
+            last_completion_tokens = 4
+            last_route = "fake"
+
+            def __init__(self, items):
+                self._items = list(items)
+                self.calls = []
+
+            def complete(self, *, system: str, user: str, max_tokens: int) -> str:
+                self.calls.append({"system": system, "user": user, "max_tokens": max_tokens})
+                return self._items.pop(0) if self._items else ""
+
+        return _SeqModel(replies)
+
+    @pytest.mark.parametrize("item_id,offered", [
+        ("part_of:SSO", ["Basic", "Pro", "none"]),
+        ("declared:A->B", ["addresses", "targets", "none"]),
+    ])
+    def test_none_costs_one_call_and_write_triggers_stage2_confirm(self, item_id, offered):
+        from tortoise import llm_choice
+
+        m_none = self._model(["none"])
+        s_none: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_none, stats=s_none, item_id=item_id) == "none"
+        assert len(m_none.calls) == 1
+        assert s_none.get("confirm_calls", 0) == 0
+
+        proposed = offered[0]
+        m_ok = self._model([proposed, f"REASON: explicitly stated.\nLABEL: {proposed}"])
+        s_ok: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_ok, stats=s_ok, item_id=item_id) == proposed
+        assert len(m_ok.calls) == 2
+        assert s_ok["confirm_calls"] == 1
+        assert s_ok.get("confirm_overrides", 0) == 0
+
+        m_override = self._model([proposed, "REASON: conditional add-on.\nLABEL: none"])
+        s_ov: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_override, stats=s_ov, item_id=item_id) == "none"
+        assert len(m_override.calls) == 2
+        assert s_ov["confirm_calls"] == 1
+        assert s_ov["confirm_overrides"] == 1
+        assert s_ov.get("confirm_held", 0) == 0
+
+        m_bad = self._model([proposed, "unparseable reply without label line"])
+        s_bad: dict = {}
+        assert llm_choice.ask("passage", offered, model=m_bad, stats=s_bad, item_id=item_id) is None
+        assert len(m_bad.calls) == 2
+        assert s_bad["confirm_calls"] == 1
+        assert s_bad["confirm_overrides"] == 1
+        assert s_bad["confirm_held"] == 1
+
+        # Finding 10: duplicate LABEL lines or bare LABEL without preceding REASON fail closed.
+        for bad_reply in (
+            f"REASON: it is excluded.\nLABEL: none\nLABEL: {proposed}",
+            f"LABEL: {proposed}",
+        ):
+            m_mal = self._model([proposed, bad_reply])
+            s_mal: dict = {}
+            assert llm_choice.ask("passage", offered, model=m_mal, stats=s_mal, item_id=item_id) is None
+            assert len(m_mal.calls) == 2
+            assert s_mal["confirm_calls"] == 1
+            assert s_mal["confirm_overrides"] == 1
+            assert s_mal["confirm_held"] == 1
+
+    def test_dispatch_ask_confirms_unconfirmed_decider_choice_only_when_wired(self):
+        from tortoise.connection_dispatch import _ask
+
+        def decider(_items):
+            return {"part_of:SSO": "Basic"}, {"calls": 1}
+
+        # Standalone decider without confirm_fn returns Stage-1 answer directly.
+        ans, rung, _stats = _ask(
+            "part_of:SSO", "passage", ["Basic", "none"],
+            decider=decider, escalate=None,
+        )
+        assert ans == "Basic" and rung == "jev"
+
+        # Wired confirm_fn can override to `none` or fail closed on error/unoffered.
+        ans_ov, rung_ov, stats_ov = _ask(
+            "part_of:SSO", "passage", ["Basic", "none"],
+            decider=decider, escalate=None,
+            confirm=lambda _iid, _txt, _off, _prop: "none",
+        )
+        assert ans_ov == "none" and rung_ov == "jev"
+        assert stats_ov["stage2_confirmed"] is True and stats_ov["stage2_overridden"] is True
+
+        ans_err, rung_err, stats_err = _ask(
+            "part_of:SSO", "passage", ["Basic", "none"],
+            decider=decider, escalate=None,
+            confirm=lambda *_a: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        assert ans_err is None and rung_err == "held" and stats_err["confirm_held"] is True
