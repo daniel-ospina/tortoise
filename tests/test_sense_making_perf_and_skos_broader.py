@@ -1782,3 +1782,178 @@ def test_supplement_reading_fallbacks_excludes_hybrid_labels(
         assert "m-hyb-only" not in fb
     finally:
         sdk.close()
+
+
+@pytest.mark.parametrize("other_first", [True, False])
+def test_shared_url_does_not_blend_cascade_children_parents_or_neighborhood(
+    sdk_factory,
+    other_first: bool,
+) -> None:
+    """When a URL-only goal shares its url with an ID-bearing Object, cascade
+    children, parent contexts, and neighborhood hops must stay pinned to the
+    URL-only node's internal graph id in both insertion orders."""
+    from tortoise.sense_making import (
+        _resolve_indexed_anchor_node,
+        _ro_resolve_batch,
+        _ro_resolve_entity,
+    )
+
+    sdk = sdk_factory()
+    try:
+        u = "https://ex.test/shared-url-structure"
+        create_good = (
+            "CREATE (g:Object {url:$u, name:'good', objectKind:'core:goal', status:'live'}), "
+            "(gp:Object {id:'goodp0', name:'Good Parent', objectKind:'core:goal', status:'live'}), "
+            "(gc:Object {id:'goodc0', name:'Good Child', objectKind:'core:epic', status:'live'}) "
+            "CREATE (gp)-[:hasPart]->(g), (g)-[:hasPart]->(gc)"
+        )
+        create_bad = (
+            "CREATE (b:Object {id:'other', url:$u, name:'bad', objectKind:'core:goal', status:'live'}), "
+            "(bp:Object {id:'badp0', name:'Bad Parent', objectKind:'core:goal', status:'live'}), "
+            "(bc:Object {id:'badc0', name:'Bad Child', objectKind:'core:epic', status:'live'}) "
+            "CREATE (bp)-[:hasPart]->(b), (b)-[:hasPart]->(bc)"
+        )
+        first, second = (create_bad, create_good) if other_first else (create_good, create_bad)
+        _write(sdk, first, {"u": u})
+        _write(sdk, second, {"u": u})
+
+        g = sdk._get_proj().g
+        expected_gid = int(
+            g.ro_query(
+                "MATCH (n:Object {url:$u}) WHERE n.id IS NULL RETURN id(n)",
+                params={"u": u},
+            ).result_set[0][0]
+        )
+        assert _resolve_indexed_anchor_node(g, u) == ("Object", "url", expected_gid)
+        assert _ro_resolve_batch(g, [u])[u]["title"] == "good"
+
+        cascade = goal_cascade_projection(sdk, u, depth=1)
+        assert cascade["root"]["title"] == "good"
+        assert {n["id"] for n in cascade["nodes"]} == {"goodc0"}
+        assert {p["id"] for p in cascade["parent_contexts"]} == {"goodp0"}
+
+        hood = entity_neighborhood_projection(sdk, u)
+        assert hood["entity"]["title"] == "good"
+        assert {n["id"] for n in hood["nodes"]} == {"goodp0", "goodc0"}
+        assert {lg["id"] for lg in hood["linked_goals"]} == {"goodp0"}
+
+        # When a Source shares a URL with a URL-only Object, batch resolution
+        # must match single-entity resolution (preferring Source.url).
+        src_u = "https://ex.test/shared-source-url"
+        _write(
+            sdk,
+            "CREATE (:Object {url:$su, name:'URL Obj', objectKind:'core:goal', status:'live'}), "
+            "(:Source {url:$su, title:'URL Src', sourceKind:'document', credibilityTier:'T1'})",
+            {"su": src_u},
+        )
+        single = _ro_resolve_entity(g, src_u)
+        assert single is not None and "Source" in single[0]
+        assert _ro_resolve_batch(g, [src_u])[src_u]["layer"] == "Source"
+    finally:
+        sdk.close()
+
+
+def test_url_resolved_object_goal_keeps_its_own_indicators_under_id_collision(
+    sdk_factory,
+) -> None:
+    """When a goal is resolved by URL and its canonical id collides with a
+    higher-precedence Point, the cascade must keep the Object's own indicators."""
+    sdk = sdk_factory()
+    try:
+        alias_url = "https://ex.test/alias-goal-collide"
+        _write(
+            sdk,
+            "CREATE (p:Point {id:'collide', content:'wrong', status:'live'}), "
+            "(g:Object {id:'collide', url:$u, name:'right', objectKind:'core:goal', status:'live'}), "
+            "(a:Object {id:'bad-ind', name:'Bad Ind', objectKind:'core:indicator', status:'live'}), "
+            "(b:Object {id:'good-ind', name:'Good Ind', objectKind:'core:indicator', status:'live'}), "
+            "(m:Event {id:'bad-measurement', eventKind:'measurement', value:99.0, unit:'ms', "
+            "  startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "CREATE (p)-[:measuredBy]->(a), (g)-[:measuredBy]->(b), (m)-[:aboutObject]->(a)",
+            {"u": alias_url},
+        )
+        cascade = goal_cascade_projection(sdk, alias_url, depth=1)
+        assert cascade["root"]["title"] == "right"
+        assert [ind["id"] for ind in cascade["indicators"]] == ["good-ind"]
+        assert cascade["indicators"][0]["readings"] == []
+    finally:
+        sdk.close()
+
+
+@pytest.mark.parametrize("hybrid_first", [True, False])
+def test_hybrid_graph_event_indicator_does_not_suppress_valid_indicator(
+    sdk_factory,
+    hybrid_first: bool,
+) -> None:
+    """A hybrid Object:GraphEvent sharing a url with an eligible Object indicator
+    must be excluded in measuredBy discovery before deduplicating seen_ind."""
+    from tortoise.goal_judgement import latest_readings
+
+    sdk = sdk_factory()
+    try:
+        goal_url = "https://ex.test/hybrid-ge-goal"
+        ind_url = "https://ex.test/hybrid-ge-ind"
+        _write(
+            sdk,
+            "CREATE (:Object {url:$gu, name:'URL Goal', objectKind:'core:goal', status:'live'})",
+            {"gu": goal_url},
+        )
+        create_hyb = (
+            "MATCH (g:Object {url:$gu}) "
+            "CREATE (h:Object:GraphEvent {url:$iu, name:'bad', objectKind:'core:indicator', status:'live'}), "
+            "(mh:Event {id:'ge-bad-m', eventKind:'measurement', value:7.0, unit:'ms', "
+            "  startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "CREATE (g)-[:measuredBy]->(h), (mh)-[:aboutObject]->(h)"
+        )
+        create_good = (
+            "MATCH (g:Object {url:$gu}) "
+            "CREATE (ind:Object {url:$iu, name:'good', objectKind:'core:indicator', status:'live'}), "
+            "(mg:Event {id:'ge-good-m', eventKind:'measurement', value:7.0, unit:'ms', "
+            "  startedAt:'2026-12-21T00:00:00Z', status:'live'}) "
+            "CREATE (g)-[:measuredBy]->(ind), (mg)-[:aboutObject]->(ind)"
+        )
+        first, second = (create_hyb, create_good) if hybrid_first else (create_good, create_hyb)
+        _write(sdk, first, {"gu": goal_url, "iu": ind_url})
+        _write(sdk, second, {"gu": goal_url, "iu": ind_url})
+
+        cascade = goal_cascade_projection(sdk, goal_url, depth=1)
+        assert len(cascade["indicators"]) == 1
+        ind_entry = cascade["indicators"][0]
+        assert ind_entry["title"] == "good"
+        assert [r["reading_id"] for r in ind_entry["readings"]] == ["ge-good-m"]
+        assert [r.reading_id for r in latest_readings(sdk, ind_url)] == ["ge-good-m"]
+    finally:
+        sdk.close()
+
+
+def test_indicator_gid_without_anchor_still_checks_indicator_identity(sdk_factory) -> None:
+    """When indicator_gid is supplied without an anchor, definition_boundary and
+    latest_readings must still verify the node matches indicator_id."""
+    from tortoise.goal_judgement import (
+        BOUNDARY_UNREADABLE,
+        _resolve_indicator_node,
+        definition_boundary,
+        latest_readings,
+    )
+
+    sdk = sdk_factory()
+    try:
+        _write(
+            sdk,
+            "CREATE (o:Object {id:'live-gid-chk', name:'Live Ind', objectKind:'core:indicator', "
+            "  definitionChangedAt:'2026-12-14T00:00:00Z', status:'live'}), "
+            "(m:Event {id:'m-gid-chk', eventKind:'measurement', value:9.0, unit:'ms', "
+            "  startedAt:'2026-12-20T00:00:00Z', status:'live'}) "
+            "CREATE (m)-[:aboutObject]->(o)",
+        )
+        resolved = _resolve_indicator_node(sdk._get_proj().g, "live-gid-chk")
+        assert resolved is not None
+        gid = resolved[2]
+
+        assert definition_boundary(sdk, "missing", indicator_gid=gid) is BOUNDARY_UNREADABLE
+        assert latest_readings(sdk, "missing", indicator_gid=gid) == []
+
+        assert definition_boundary(sdk, "live-gid-chk", indicator_gid=gid) == "2026-12-14T00:00:00Z"
+        assert [r.value for r in latest_readings(sdk, "live-gid-chk", indicator_gid=gid)] == [9.0]
+    finally:
+        sdk.close()

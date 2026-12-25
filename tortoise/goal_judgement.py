@@ -1185,10 +1185,12 @@ def definition_boundary(
                 }
             else:
                 cypher = (
-                    f"MATCH (o) WHERE id(o) = $gid AND {_INDICATOR_ELIGIBLE_CLAUSE} "
+                    "MATCH (o) WHERE id(o) = $gid "
+                    "AND (o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+                    f"AND {_INDICATOR_ELIGIBLE_CLAUSE} "
                     f"RETURN o.{DEFINITION_BOUNDARY_PROP} LIMIT 1"
                 )
-                params = {"gid": int(indicator_gid)}
+                params = {"indicator": indicator_id, "gid": int(indicator_gid)}
             rows = g.ro_query(cypher, params=params).result_set
             return rows[0][0] if rows else BOUNDARY_UNREADABLE
         resolved = _resolve_indicator_node(
@@ -1747,9 +1749,15 @@ def latest_readings(
             )
         else:
             anchor = (
-                f"MATCH (o) WHERE id(o) = $indicator_gid AND {_INDICATOR_ELIGIBLE_CLAUSE} WITH o "
+                "MATCH (o) WHERE id(o) = $indicator_gid "
+                "AND (o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+                f"AND {_INDICATOR_ELIGIBLE_CLAUSE} WITH o "
             )
-            o_pred = f"id(o) = $indicator_gid AND {_INDICATOR_ELIGIBLE_CLAUSE}"
+            o_pred = (
+                "id(o) = $indicator_gid "
+                "AND (o.id = $indicator OR o.eventId = $indicator OR o.url = $indicator) "
+                f"AND {_INDICATOR_ELIGIBLE_CLAUSE}"
+            )
     else:
         resolved_node = _resolve_indicator_node(
             g,
