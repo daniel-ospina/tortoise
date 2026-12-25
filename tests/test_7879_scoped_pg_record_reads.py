@@ -72,7 +72,7 @@ class _RLSConn:
                 ("subj-live", "Alice", {}),
                 ("subj-dead", "Alice", {"status": "archived"}),
             ]
-        if "FROM public.object" in sql:
+        if "FROM public.object" in sql or "FROM public.record_object_ids_by_name" in sql:
             return [
                 ("obj-live", "Acme Corp", {}),
                 ("obj-dead", "Acme Corp", {"status": "archived"}),

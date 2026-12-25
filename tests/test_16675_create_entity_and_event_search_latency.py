@@ -420,13 +420,13 @@ def test_lookup_entity_ids_by_name_in_record_targets_single_table():
     obj_ids = sdk._lookup_entity_ids_by_name_in_record("Object", "Acme Corp")
     assert obj_ids == ["obj-live"]
     assert scoped_orgs == ["org-1"]
-    assert len(executed) == 1
-    obj_sql, obj_params = executed[0]
-    assert "FROM public.object" in obj_sql
+    obj_selects = [(s, p) for s, p in executed if s.startswith("SELECT ")]
+    assert len(obj_selects) == 1
+    obj_sql, obj_params = obj_selects[0]
+    assert "FROM public.record_object_ids_by_name(" in obj_sql
     assert "public.subject" not in obj_sql
     assert "UNION ALL" not in obj_sql
-    assert "canonical_name = %s" in obj_sql
-    assert obj_params[0:2] == ("org-1", "g-1")
+    assert "org-1" not in obj_params
 
     executed.clear()
     scoped_orgs.clear()
