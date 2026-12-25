@@ -3352,7 +3352,6 @@ class _EntityHandlers:
         # below) so replay restores it instead of the open passthrough, exactly
         # as `direction` is.
         "direction_basis",
-        "semantics",
         # structural / edge-carried — never node props via passthrough
         "operator", "provenance", "about_entities", "aboutEntities",
         "extractedFrom", "extractedFromAll", "is_episodic",
@@ -3512,6 +3511,12 @@ class _EntityHandlers:
         # contract. ``validToPrecision='unknown'`` is the 3-state end's
         # closed-unknown marker and must survive rebuild verbatim.
         "validFromPrecision", "validToPrecision",
+        # #17125: `semantics` rides the open-set passthrough for both operator
+        # Points (`OperatorAdded`/`OperatorPromoted`) and ordinary Points
+        # (`PointAdded`/`PointPromoted`) so rebuild restores it uniformly,
+        # suppresses false undeclared-prop warnings, reports it in
+        # `persisted_extra_keys`, and keeps `consistency._uncarried` accurate.
+        "semantics",
         # #2351 (epic #2349 E-derived): the asserted-vs-derived CLAIM CLASS
         # (`sdk.create_point(claim_class=…)`, ``tortoise/claim_class.py``).
         # Written on the node ONLY for ``derived`` (absence IS ``asserted``, so
@@ -4140,9 +4145,6 @@ class _EntityHandlers:
             if p.get("label") is not None:
                 set_clauses.append("n.label=$label")
                 params["label"] = p["label"]
-            if p.get("semantics") is not None:
-                set_clauses.append("n.semantics=$sem")
-                params["sem"] = p["semantics"]
         # #3947: `is_episodic` is a SERVER-MANAGED node property — the
         # points-quota discriminator (#1486, quota.py counts only
         # `is_episodic IS NULL OR = false` Points). `create_point` writes it

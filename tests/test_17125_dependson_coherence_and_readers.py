@@ -937,6 +937,9 @@ def test_r4_p2_2_update_knowledge_semantics_updates_and_clears_survive_reconcili
 def test_r4_p2_3_cached_candidate_with_pending_jsonl_revision_reconciles(tmp_path, monkeypatch):
     import json
 
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import fold
+
     log_dir = tmp_path / "logs"
     log_dir.mkdir()
     log_file = log_dir / "events.jsonl"
@@ -946,18 +949,32 @@ def test_r4_p2_3_cached_candidate_with_pending_jsonl_revision_reconciles(tmp_pat
         event_log_path=str(log_file),
     )
     try:
-        monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
+        # 1. Truncated journal (no creation snapshots repeated): pending lookup agrees
+        #    with canonical replay semantics in both directions for all three event types.
+        cases = (
+            ("hasPart", "dependsOn", "dependsOn", "update", "dependsOn", True),
+            ("hasPart", "dependsOn", "dependsOn", "clear", None, True),
+            ("dependsOn", "hasPart", "hasPart", "update", "hasPart", True),
+            ("dependsOn", "hasPart", "hasPart", "clear", None, True),
+        )
         for idx, rev_kind in enumerate(("EntityMutated", "PointRevised", "OperatorAnnotated")):
-            for trans, new_sem in (("update", "dependsOn"), ("clear", None)):
-                a = inst.create_entity("event", f"A {idx} {trans}", eventKind="decision", status="live")["node"]["id"]
-                b = inst.create_entity("event", f"B {idx} {trans}", eventKind="decision", status="live")["node"]["id"]
-                op_id = inst.link_entities("hasPart", a, b, operator=True, label="dependsOn")["id"]
+            for c_idx, (src_pred, lbl, other_sem, trans, new_sem, _) in enumerate(cases):
+                a = inst.create_entity("event", f"A {idx} {c_idx} {trans}", eventKind="decision", status="live")["node"]["id"]
+                b = inst.create_entity("event", f"B {idx} {c_idx} {trans}", eventKind="decision", status="live")["node"]["id"]
+                if src_pred == "hasPart":
+                    op_id = inst.link_entities("hasPart", a, b, operator=True, label=lbl)["id"]
+                else:
+                    op_id = inst.link_entities("dependsOn", a, b, label=lbl)["id"]
 
                 # Truncate journal so no creation snapshot is repeated.
                 log_file.write_text("", encoding="utf-8")
+                monkeypatch.setattr(inst, "_has_unprojected_jsonl_writes", lambda: True)
                 assert inst._find_live_binary_operator(
-                    "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
-                ) is None, (rev_kind, trans)
+                    "coherence", a, b, label=lbl, direction=None, semantics=src_pred,
+                ) == op_id, (rev_kind, src_pred, trans, "before-src")
+                assert inst._find_live_binary_operator(
+                    "coherence", a, b, label=lbl, direction=None, semantics=other_sem,
+                ) is None, (rev_kind, src_pred, trans, "before-other")
 
                 if rev_kind == "EntityMutated":
                     ev = {
@@ -974,8 +991,245 @@ def test_r4_p2_3_cached_candidate_with_pending_jsonl_revision_reconciles(tmp_pat
                         "semantics": new_sem,
                     }
                 log_file.write_text(json.dumps(ev) + "\n", encoding="utf-8")
+                applied = rev_kind != "OperatorAnnotated"
+                expected_src = None if applied else op_id
+                expected_other = op_id if applied else None
                 assert inst._find_live_binary_operator(
-                    "coherence", a, b, label="dependsOn", direction=None, semantics="dependsOn",
-                ) == op_id, (rev_kind, trans)
+                    "coherence", a, b, label=lbl, direction=None, semantics=src_pred,
+                ) == expected_src, (rev_kind, src_pred, trans, "after-src")
+                assert inst._find_live_binary_operator(
+                    "coherence", a, b, label=lbl, direction=None, semantics=other_sem,
+                ) == expected_other, (rev_kind, src_pred, trans, "after-other")
+                monkeypatch.undo()
+    finally:
+        inst.close()
+
+    # 2. Full journal: pending lookup, rebuild_all, fold(), check_consistency(),
+    #    and both readers agree in both directions across all three event types.
+    full_log_dir = tmp_path / "full_logs"
+    full_log_dir.mkdir()
+    full_log_file = full_log_dir / "events.jsonl"
+    full = TortoiseSDK(
+        db_path=str(tmp_path / "r4p23_full.db"),
+        namespace="ns-17125-r4p23-full",
+        event_log_path=str(full_log_file),
+    )
+    try:
+        records = []
+        for idx, rev_kind in enumerate(("EntityMutated", "PointRevised", "OperatorAnnotated")):
+            for src_pred, lbl, other_sem in (
+                ("hasPart", "dependsOn", "dependsOn"),
+                ("dependsOn", "hasPart", "hasPart"),
+            ):
+                for trans, new_sem in (("update", other_sem), ("clear", None)):
+                    a = full.create_entity("event", f"FA {idx} {src_pred} {trans}", eventKind="decision", status="live")["node"]["id"]
+                    b = full.create_entity("event", f"FB {idx} {src_pred} {trans}", eventKind="decision", status="live")["node"]["id"]
+                    if src_pred == "hasPart":
+                        op_id = full.link_entities("hasPart", a, b, operator=True, label=lbl)["id"]
+                    else:
+                        op_id = full.link_entities("dependsOn", a, b, label=lbl)["id"]
+                    if rev_kind == "EntityMutated":
+                        ev = {
+                            "type": "EntityMutated",
+                            "label": "Point",
+                            "id": op_id,
+                            "op": "revise",
+                            "state": {"semantics": new_sem},
+                        }
+                    else:
+                        ev = {
+                            "type": rev_kind,
+                            "id": op_id,
+                            "semantics": new_sem,
+                        }
+                    records.append((rev_kind, src_pred, lbl, other_sem, trans, new_sem, a, b, op_id, ev))
+
+        with full_log_file.open("a", encoding="utf-8") as fh:
+            for *_rest, ev in records:
+                fh.write(json.dumps(ev) + "\n")
+
+        monkeypatch.setattr(full, "_has_unprojected_jsonl_writes", lambda: True)
+        for rev_kind, src_pred, lbl, other_sem, trans, _new_sem, a, b, op_id, _ev in records:
+            applied = rev_kind != "OperatorAnnotated"
+            assert full._find_live_binary_operator(
+                "coherence", a, b, label=lbl, direction=None, semantics=src_pred,
+            ) == (None if applied else op_id), (rev_kind, src_pred, trans, "full-pending-src")
+            assert full._find_live_binary_operator(
+                "coherence", a, b, label=lbl, direction=None, semantics=other_sem,
+            ) == (op_id if applied else None), (rev_kind, src_pred, trans, "full-pending-other")
+        monkeypatch.undo()
+
+        events = [
+            json.loads(line)
+            for line in full_log_file.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        folded = fold(events)
+
+        full._get_proj()._rebuild_all_replay(str(full_log_dir), confirm_destructive=True)
+        proj = full._get_proj()
+        g = proj.g
+        assert check_consistency(str(full_log_file), proj)["ok"] is True
+
+        for rev_kind, src_pred, lbl, other_sem, trans, new_sem, a, b, op_id, _ev in records:
+            applied = rev_kind != "OperatorAnnotated"
+            expected_prop = new_sem if applied else src_pred
+            got_prop = g.ro_query(
+                "MATCH (o:Point {id:$oid}) RETURN o.semantics", params={"oid": op_id},
+            ).result_set[0][0]
+            assert got_prop == expected_prop, (rev_kind, src_pred, trans, got_prop)
+            assert folded[op_id].get("semantics") == expected_prop, (rev_kind, src_pred, trans)
+
+            eff_pred = other_sem if applied else src_pred
+            assert full._find_live_binary_operator(
+                "coherence", a, b, label=lbl, direction=None, semantics=src_pred,
+            ) == (None if applied else op_id), (rev_kind, src_pred, trans, "rebuilt-src")
+            assert full._find_live_binary_operator(
+                "coherence", a, b, label=lbl, direction=None, semantics=other_sem,
+            ) == (op_id if applied else None), (rev_kind, src_pred, trans, "rebuilt-other")
+
+            downstream = {r["id"] for r in _decision_downstream_review(proj, b)}
+            children = set(_bare_children(proj, [a]))
+            if eff_pred == "dependsOn":
+                assert downstream == {a}, (rev_kind, src_pred, trans)
+                assert (a, b) not in children, (rev_kind, src_pred, trans)
+            else:
+                assert a not in downstream, (rev_kind, src_pred, trans)
+                assert (a, b) in children, (rev_kind, src_pred, trans)
+    finally:
+        full.close()
+
+
+def test_r5_p2_1_ordinary_point_semantics_survives_rebuild_and_consistency(tmp_path):
+    from tortoise.consistency import check_consistency
+    from tortoise.projection.entities import _EntityHandlers
+
+    assert "semantics" in _EntityHandlers._POINT_DECLARED_PROPS
+    assert "semantics" not in _EntityHandlers._POINT_HANDLED
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r5p21.db"),
+        namespace="ns-17125-r5p21",
+        event_log_path=str(log_file),
+    )
+    try:
+        pt = inst._create_point(
+            "claim", "ordinary claim with semantics metadata", status="live", semantics="some metadata",
+        )
+        pt_id = pt["id"]
+        a = inst.create_entity("event", "A R5P21", eventKind="decision", status="live")["node"]["id"]
+        b = inst.create_entity("event", "B R5P21", eventKind="decision", status="live")["node"]["id"]
+        op_id = inst.link_entities("dependsOn", a, b)["id"]
+
+        g = inst._get_proj().g
+        assert g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.semantics", params={"id": pt_id},
+        ).result_set == [["some metadata"]]
+        assert check_consistency(str(log_file), inst._get_proj())["ok"] is True
+
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        g = inst._get_proj().g
+        assert g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.semantics", params={"id": pt_id},
+        ).result_set == [["some metadata"]]
+        assert g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.semantics", params={"id": op_id},
+        ).result_set == [["dependsOn"]]
+        assert check_consistency(str(log_file), inst._get_proj())["ok"] is True
+
+        inst._update_point(pt_id, semantics="updated metadata")
+        assert g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.semantics", params={"id": pt_id},
+        ).result_set == [["updated metadata"]]
+        assert check_consistency(str(log_file), inst._get_proj())["ok"] is True
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        g = inst._get_proj().g
+        assert g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.semantics", params={"id": pt_id},
+        ).result_set == [["updated metadata"]]
+        assert check_consistency(str(log_file), inst._get_proj())["ok"] is True
+
+        inst._update_point(pt_id, semantics=None)
+        assert g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.semantics", params={"id": pt_id},
+        ).result_set == [[None]]
+        assert check_consistency(str(log_file), inst._get_proj())["ok"] is True
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        g = inst._get_proj().g
+        assert g.ro_query(
+            "MATCH (n:Point {id:$id}) RETURN n.semantics", params={"id": pt_id},
+        ).result_set == [[None]]
+        assert check_consistency(str(log_file), inst._get_proj())["ok"] is True
+    finally:
+        inst.close()
+
+
+def test_r5_p2_2_point_revised_semantics_rebuild_boundaries(tmp_path):
+    import json
+
+    from tortoise.consistency import check_consistency
+    from tortoise.projection import fold
+
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+    log_file = log_dir / "events.jsonl"
+    inst = TortoiseSDK(
+        db_path=str(tmp_path / "r5p22.db"),
+        namespace="ns-17125-r5p22",
+        event_log_path=str(log_file),
+    )
+    try:
+        def _op_ev(oid: str, sem: str | None = None, *, include_sem: bool = True) -> dict:
+            pt = {
+                "id": oid,
+                "content": f"coherence({oid})",
+                "pointKind": "operator",
+                "is_operator": True,
+                "op_type": "coherence",
+                "direction": "<-",
+                "status": "live",
+                "operator": {"op_type": "coherence", "inputs": ["s1", "t1"]},
+            }
+            if include_sem and sem is not None:
+                pt["semantics"] = sem
+            return {"type": "OperatorAdded", "point": pt}
+
+        events = [
+            {"type": "PointAdded", "point": {"id": "s1", "content": "s1", "pointKind": "statement", "status": "live"}},
+            {"type": "PointAdded", "point": {"id": "t1", "content": "t1", "pointKind": "statement", "status": "live"}},
+            # Case 1: later same-file creation writes semantics="serves" -> skip_semantics=True
+            _op_ev("op-b1", "dependsOn"),
+            {"type": "PointRevised", "id": "op-b1", "semantics": "hasPart"},
+            _op_ev("op-b1", "serves"),
+            # Case 2: later same-file creation omits semantics -> skip_semantics=False, carry-forward
+            _op_ev("op-b2", "dependsOn"),
+            {"type": "PointRevised", "id": "op-b2", "semantics": "hasPart"},
+            _op_ev("op-b2", include_sem=False),
+            # Case 3: delete -> recreate omitting semantics -> wiped to None
+            _op_ev("op-b3", "dependsOn"),
+            {"type": "EntityMutated", "label": "Point", "id": "op-b3", "op": "delete"},
+            _op_ev("op-b3", include_sem=False),
+        ]
+        log_file.write_text(
+            "".join(json.dumps(ev) + "\n" for ev in events),
+            encoding="utf-8",
+        )
+        folded = fold(events)
+        inst._get_proj()._rebuild_all_replay(str(log_dir), confirm_destructive=True)
+        proj = inst._get_proj()
+        g = proj.g
+
+        expected = {"op-b1": "serves", "op-b2": "hasPart", "op-b3": None}
+        for oid, exp in expected.items():
+            got = g.ro_query(
+                "MATCH (o:Point {id:$oid}) RETURN o.semantics", params={"oid": oid},
+            ).result_set[0][0]
+            assert got == exp, (oid, got, exp)
+            assert folded[oid].get("semantics") == exp, (oid, folded[oid], exp)
+
+        assert check_consistency(str(log_file), proj)["ok"] is True
     finally:
         inst.close()

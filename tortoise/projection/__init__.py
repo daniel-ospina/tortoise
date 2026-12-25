@@ -11197,6 +11197,16 @@ def _apply_one(points: dict[str, dict], ev: dict,
                         _carried[_qk] = _prev[_qk]
                     elif not _store_holds_prop_value(p[_qk]):
                         _dropped.add(_qk)
+                if "semantics" in _prev:
+                    _sem_v = p.get("semantics")
+                    if (
+                        _sem_v is None
+                        or isinstance(_sem_v, (list, tuple))
+                        or not _is_persistable_prop_value(_sem_v)
+                    ):
+                        _carried["semantics"] = _prev["semantics"]
+                    elif not _store_holds_prop_value(_sem_v):
+                        _dropped.add("semantics")
                 if _carried or _dropped:
                     p = {**{_k: _v for _k, _v in p.items() if _k not in _dropped},
                          **_carried}
@@ -11311,6 +11321,11 @@ def _apply_one(points: dict[str, dict], ev: dict,
                     p.pop(_qk, None)
                 else:
                     p[_qk] = ev[_qk]
+            if "semantics" in ev:
+                if ev["semantics"] is None or not _store_holds_prop_value(ev["semantics"]):
+                    p.pop("semantics", None)
+                else:
+                    p["semantics"] = ev["semantics"]
             # #2884 FIX-4: fold the four belief props when the revision
             # carries them. `update_point(confidence=...)` writes them LIVE
             # (`SET n += $props`) and emits them in the PointRevised payload,
@@ -17992,6 +18007,8 @@ class FalkorProjection(
         last_tags_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         # #11239: the same anchor for a mention EDIT (see `last_tags_write_by_source`).
         last_mentions_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
+        # #17125: the same open-set conditional-write anchor for `semantics`.
+        last_semantics_write_by_source: dict[tuple[tuple[str, str], int], int] = {}
         # #16297: the same open-set conditional-write class for the QUANTITY
         # shape — one anchor PER field (matching `last_prov_write_by_source`).
         # A creation that wrote ONE of the four declared value fields is a
@@ -18357,6 +18374,7 @@ class FalkorProjection(
                         # on exactly this boundary so the two halves agree.
                         "    n.aliases = NULL, n._aliasText = NULL, "
                         "    n.mentions = NULL, "
+                        "    n.semantics = NULL, "
                         # #16297: the QUANTITY shape is the same class again —
                         # a re-created Point is a FRESH node live, so its four
                         # declared value fields must not inherit the dead
@@ -18444,6 +18462,8 @@ class FalkorProjection(
                     # one), so this is the pass-1b boundary for a mention EDIT.
                     if "mentions" in persisted_extras:
                         last_mentions_write_by_source[key] = seq
+                    if "semantics" in persisted_extras:
+                        last_semantics_write_by_source[key] = seq
                     # #16297: the QUANTITY shape rides the same reported set —
                     # one anchor per field (matching the provenance props), so a
                     # creation that wrote ONLY `quantityMinor`/`quantityExponent`/
@@ -19189,6 +19209,7 @@ class FalkorProjection(
                 skip_mitigation_strength = False
                 skip_tags = False
                 skip_mentions = False
+                skip_semantics = ann_anchor is not None and seq <= ann_anchor
                 skip_quantity_fields: frozenset[str] = frozenset()
                 skip_valid_from_precision = False
                 skip_valid_to_precision = False
@@ -19244,6 +19265,10 @@ class FalkorProjection(
                         skip_mentions = (
                             last_recreate_seq_by_source.get(key, -1) > seq
                             or last_mentions_write_by_source.get(key, -1) > seq)
+                        skip_semantics = (
+                            skip_semantics
+                            or last_recreate_seq_by_source.get(key, -1) > seq
+                            or last_semantics_write_by_source.get(key, -1) > seq)
                         # #16297: the SAME open-set conditional-write rule as
                         # `tags`/`mentions`, PER FIELD (matching the provenance
                         # props). A later same-file creation that actually WROTE
@@ -19296,6 +19321,7 @@ class FalkorProjection(
                     skip_mitigation_strength=skip_mitigation_strength,
                     skip_tags=skip_tags,
                     skip_mentions=skip_mentions,
+                    skip_semantics=skip_semantics,
                     skip_quantity_fields=skip_quantity_fields,
                     skip_valid_from_precision=skip_valid_from_precision,
                     skip_valid_to_precision=skip_valid_to_precision,
@@ -27529,6 +27555,7 @@ class FalkorProjection(
                       skip_mitigation_strength: bool = False,
                       skip_tags: bool = False,
                       skip_mentions: bool = False,
+                      skip_semantics: bool = False,
                       skip_quantity_fields: frozenset[str] = frozenset(),
                       skip_valid_from_precision: bool = False,
                       skip_valid_to_precision: bool = False,
@@ -27750,6 +27777,12 @@ class FalkorProjection(
             else:
                 set_clauses.append(f"n.{_qk} = ${_qk}")
                 params[_qk] = ev[_qk]
+        if not skip_semantics and "semantics" in ev:
+            if ev["semantics"] is None or not _store_holds_prop_value(ev["semantics"]):
+                set_clauses.append("n.semantics = NULL")
+            else:
+                set_clauses.append("n.semantics = $semantics")
+                params["semantics"] = ev["semantics"]
         # #2897 (OD-4 disposition #3856 — ADOPT): fold a `tags` EDIT. The
         # PointRevised payload carries the NEW list (`update_point(tags=…)`,
         # whose live write is `SET n += $props`), and pass 1a has already

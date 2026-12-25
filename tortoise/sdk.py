@@ -52455,7 +52455,12 @@ class TortoiseSDK:
             label = _canon
 
         wanted_sem = canonical_operator_semantics(semantics)
-        _fallback_labels = (label,) if isinstance(label, str) else ()
+        label_sem = canonical_operator_semantics(label)
+        _fallback_labels = (
+            (wanted_sem,)
+            if wanted_sem is not None and label_sem is not None and label_sem != wanted_sem
+            else ((label,) if isinstance(label, str) else ())
+        )
 
         def _semantics_matches(stored_raw: Any) -> bool:
             return operator_semantics_matches(
@@ -52577,7 +52582,11 @@ class TortoiseSDK:
 
         import json as _json
 
-        from .projection import _writable_id
+        from .projection import (
+            _is_persistable_prop_value,
+            _store_holds_prop_value,
+            _writable_id,
+        )
         from .record_projection import (
             _OPERATOR_REL_TYPES,
             _operator_descriptor,
@@ -52613,7 +52622,13 @@ class TortoiseSDK:
                     cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
                         if pt.get(k) is not None:
-                            cur[k] = pt[k]
+                            if k == "semantics":
+                                _sem_v = pt[k]
+                                if isinstance(_sem_v, (list, tuple)) or not _is_persistable_prop_value(_sem_v):
+                                    continue
+                                cur[k] = _sem_v if _store_holds_prop_value(_sem_v) else None
+                            else:
+                                cur[k] = pt[k]
                     descriptor = _operator_descriptor(etype, pt)
                     if descriptor is not None:
                         try:
@@ -52641,12 +52656,28 @@ class TortoiseSDK:
                     pid = ev.get("id") or ev.get("event_id")
                     if _writable_id(pid) and (pid in point_state or pid in live_cached):
                         point_state.setdefault(pid, {})["status"] = "live"
-            elif etype in ("PointRevised", "OperatorAnnotated"):
+            elif etype == "PointRevised":
                 pid = ev.get("id")
                 if isinstance(pid, str) and (pid in point_state or pid in live_cached):
                     cur = point_state.setdefault(pid, {})
                     for k in _op_fields:
-                        if k in ev:
+                        if k not in ev:
+                            continue
+                        if k == "semantics":
+                            _sem_v = ev[k]
+                            cur[k] = (
+                                _sem_v
+                                if _sem_v is not None and _store_holds_prop_value(_sem_v)
+                                else None
+                            )
+                        else:
+                            cur[k] = ev[k]
+            elif etype == "OperatorAnnotated":
+                pid = ev.get("id")
+                if isinstance(pid, str) and (pid in point_state or pid in live_cached):
+                    cur = point_state.setdefault(pid, {})
+                    for k in _op_fields:
+                        if k != "semantics" and k in ev:
                             cur[k] = ev[k]
             elif etype == "PointRetracted":
                 pid = ev.get("id")
@@ -52695,7 +52726,16 @@ class TortoiseSDK:
                         # #16297 review 7: state ops are kind-scoped (Point only).
                         cur = point_state.setdefault(nid, {})
                         for k in _op_fields:
-                            if k in ev["state"]:
+                            if k not in ev["state"]:
+                                continue
+                            if k == "semantics":
+                                _sem_v = ev["state"][k]
+                                cur[k] = (
+                                    _sem_v
+                                    if _sem_v is not None and _store_holds_prop_value(_sem_v)
+                                    else None
+                                )
+                            else:
                                 cur[k] = ev["state"][k]
 
         wanted_edges = {(0, str(source_id)), (1, str(target_id))}
