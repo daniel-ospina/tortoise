@@ -5512,6 +5512,13 @@ def _split_shell_statements_with_spans(cmd: str) -> list[tuple[int, int]]:
                 paren_depth -= 1
                 i += 1
                 continue
+            if paren_depth == 0 and ch == ")":
+                # `case pattern)` terminates the pattern; the branch body starts fresh.
+                if i > start:
+                    spans.append((start, i))
+                i += 1
+                start = i
+                continue
             if paren_depth == 0 and ch in ";\n&|":
                 if ch == "&":
                     prev_ch = cmd[i - 1] if i > 0 else ""
@@ -5919,7 +5926,7 @@ def _shell_keyword_at_cmd_pos(cmd: str, pos: int) -> bool:
         j -= 1
     if j < 0:
         return True
-    if cmd[j] in ";|&\n({":
+    if cmd[j] in ";|&\n({)":
         return True
     k = j
     while k >= 0 and (cmd[k].isalnum() or cmd[k] in "_!"):
@@ -7739,7 +7746,38 @@ def _scan_here_string_after_done(cur: str, done_end: int) -> str | None:
                         break
                     k += 1
                 return _decode_ansi_c(cur[j:k])
-            end_w = _skip_shell_word(cur, j)
+            end_w = j
+            _ws = False
+            _wd = False
+            while end_w < n:
+                _wc = cur[end_w]
+                if _ws:
+                    if _wc == "'":
+                        _ws = False
+                    end_w += 1
+                    continue
+                if _wd:
+                    if _wc == "\\" and end_w + 1 < n and cur[end_w + 1] in '$`"\\\n':
+                        end_w += 2
+                        continue
+                    if _wc == '"':
+                        _wd = False
+                    end_w += 1
+                    continue
+                if _wc == "\\" and end_w + 1 < n:
+                    end_w += 2
+                    continue
+                if _wc == "'":
+                    _ws = True
+                    end_w += 1
+                    continue
+                if _wc == '"':
+                    _wd = True
+                    end_w += 1
+                    continue
+                if _wc in ";&|)\n":
+                    break
+                end_w += 1
             raw_w = cur[j:end_w]
             return _unquote_shell_word(raw_w) if raw_w else None
         i += 1
@@ -7875,9 +7913,11 @@ def _shell_simple_segments_ex(
             i += 1
             continue
         if ch == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
+                i += 2
+                continue
             buf_had_quote = True
-            if text[i + 1] != "\n":
-                buf.append(text[i + 1])
+            buf.append(text[i + 1])
             i += 2
             continue
         if ch == "'":

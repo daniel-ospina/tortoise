@@ -8665,6 +8665,12 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "IFS=, read -r -a A <<< \"a,~/mywrap\"; exec \"${A[1]}\"",
         "bash -c 'while IFS=: read -r -a A; do exec \"${A[1]}\"; done <<< \"a:~/mywrap\"'",
         "bash -c 'while IFS=: read -r x y; do exec \"$y\"; done <<< \"a:~/mywrap\"'",
+        "bash -c 'case x in x) for P in ~/mywrap; do exec \"$P\"; done;; esac'",
+        "bash -c 'case x in x) select P in ~/mywrap; do exec \"$P\"; done;; esac'",
+        "bash -c 'case x in x) P=~/mywrap; exec \"$P\";; esac'",
+        "bash -c 'case x in x) while read -r x; do exec \"$x\"; done <<< ~/mywrap;; esac'",
+        "bash -c 'for P in ~/mywrap; do \\\n exec \"$P\"; done'",
+        '\\\n exec "~/mywrap";',
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8867,6 +8873,9 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "bash -c 'P=~/mywrap 2>&1; echo \"$P\"'",
         "bash -c 'for P in ~/mywrap echo; do echo done; echo \"$P\"; done'",
         "IFS=, read -r -a A <<< \"a,~/mywrap\"; echo \"${A[1]}\"",
+        "bash -c 'case x in x) for P in ~/mywrap; do echo \"$P\"; done;; esac'",
+        "bash -c 'case x in x) P=~/mywrap; echo \"$P\";; esac'",
+        "bash -c 'for P in ~/mywrap; do \\\n echo \"$P\"; done'",
     ):
         assert hook_install._classify_companion_handler_command(
             hl_foreign_cmd,
