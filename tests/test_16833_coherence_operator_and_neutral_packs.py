@@ -5032,6 +5032,43 @@ def test_r16f1_large_integer_updated_at_precision_preserved(sdk_factory):
         finally:
             sdk.close()
 
+    # Mixed int vs float above 2^53: FalkorDB casts int64_t to double so
+    # a0.updatedAt (17592186044416001 int) ties goal.updatedAt (17592186044416000.0 float),
+    # and tie-break by descending id ranks 'goal' ahead of 'a0'.
+    sdk_mix = sdk_factory()
+    try:
+        gm = sdk_mix._get_proj().g
+        gm.query(
+            "UNWIND range(1, 119) AS i "
+            "CREATE (:Point {id:'n'+tostring(i), pointKind:'statement', content:'noise'+tostring(i)})"
+        )
+        gm.query(
+            "CREATE (:Point {id:'a0', pointKind:'statement', content:'noiseZ', updatedAt:17592186044416001})"
+        )
+        gm.query(
+            "CREATE (:Point {id:'goal', pointKind:'statement', content:$c, updatedAt:toFloat('17592186044416000')})",
+            params={"c": claim_text},
+        )
+        bundle_mix = {
+            "points": [
+                {"ref": "a", "kind": "observation", "content": "anchor"},
+                {"content": "noiseZ", "status": "draft"},
+                {"ref": "c", "content": paraphrase_text},
+            ],
+            "connections": [
+                {"from": "a", "to": "goal", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                 "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+            ],
+        }
+        viols_mix = sdk_mix._validate_bundle(bundle_mix)
+        assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_mix), viols_mix
+        with pytest.raises(BundleValidationError):
+            sdk_mix._ingest(bundle_mix)
+    finally:
+        sdk_mix.close()
+
 
 def test_r16f2_credibility_only_fold_advances_replay_timestamp(sdk_factory):
     """PR #17128 R16-F2: replay mirrors _create_point _word_applied timestamp advancement."""
@@ -5141,6 +5178,32 @@ def test_r16f2_credibility_only_fold_advances_replay_timestamp(sdk_factory):
                 sdk._ingest(bundle)
         finally:
             sdk.close()
+
+    # Unhashable credibility values ([], {}) must not raise TypeError during Phase-1 validation.
+    for bad_cred in ([], {}):
+        sdk_bad = sdk_factory()
+        try:
+            bundle_bad = {
+                "points": [
+                    {"ref": "a", "kind": "observation", "content": "anchor", "credibility": bad_cred},
+                    {"ref": "c", "kind": "statement", "content": "target claim"},
+                ],
+                "connections": [
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.2, "reason": "why"}},
+                    {"from": "a", "to": "c", "operator": "IMPL", "reify": True,
+                     "semantics": "serves", "mitigation": {"strength": 0.5, "reason": "why"}},
+                ],
+            }
+            viols_bad = sdk_bad._validate_bundle(bundle_bad)
+            assert any("conflicting duplicates" in str(v.get("message", "")) for v in viols_bad), (
+                bad_cred,
+                viols_bad,
+            )
+            with pytest.raises(BundleValidationError):
+                sdk_bad._ingest(bundle_bad)
+        finally:
+            sdk_bad.close()
 
 
 def test_r16f3_discarded_fold_props_do_not_advance_replay_timestamp(sdk_factory):
@@ -5267,10 +5330,13 @@ def test_r16f4_longer_merge_cycles_new_alias_and_terminal_hop(sdk_factory):
                 to_a="b",
                 to_b="c",
             )
-            assert sdk._validate_bundle(bundle) == [], n_nodes
-            res = sdk._ingest(bundle)
             expected_b = f"e{(n_nodes - 2) % n_nodes}"
             expected_c = f"e{(n_nodes - 4) % n_nodes}"
+            ident = sdk._bundle_endpoint_identities(bundle, {"b", "c"})
+            assert ident["b"] == ("id", expected_b), (n_nodes, ident)
+            assert ident["c"] == ("id", expected_c), (n_nodes, ident)
+            assert sdk._validate_bundle(bundle) == [], n_nodes
+            res = sdk._ingest(bundle)
             assert res["ids"]["entities"][0] == expected_b, (n_nodes, res["ids"]["entities"])
             assert res["ids"]["entities"][1] == expected_c, (n_nodes, res["ids"]["entities"])
             assert res["created"]["connections"] == 2 and res["deduped"]["connections"] == 0, (
@@ -5327,6 +5393,9 @@ def test_r16f4_longer_merge_cycles_new_alias_and_terminal_hop(sdk_factory):
             to_a="b",
             to_b="c",
         )
+        ident_term = sdk_term._bundle_endpoint_identities(bundle_term, {"b", "c"})
+        assert ident_term["b"] == ("id", "e1"), ident_term
+        assert ident_term["c"][0] == "entity_mint", ident_term
         assert sdk_term._validate_bundle(bundle_term) == []
         res_term = sdk_term._ingest(bundle_term)
         assert res_term["ids"]["entities"][0] == "e1", res_term["ids"]["entities"]

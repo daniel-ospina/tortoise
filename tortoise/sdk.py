@@ -47471,17 +47471,55 @@ class TortoiseSDK:
         out: dict[str, tuple[str, str]] = {}
         _replay_now = now_iso()
 
+        class _CypherNum:
+            """Numeric ordering key matching FalkorDB: exact int/int, double-cast mixed."""
+
+            __slots__ = ("val",)
+
+            def __init__(self, val: int | float) -> None:
+                self.val = val
+
+            def _cmp(self, other: _CypherNum) -> int:
+                a, b = self.val, other.val
+                if type(a) is type(b):
+                    return -1 if a < b else (1 if a > b else 0)
+                # Mixed int/float: FalkorDB casts int64_t to IEEE-754 double.
+                int_val, flt_val = (a, b) if isinstance(a, int) else (b, a)
+                try:
+                    fa = float(int_val)
+                    res = -1 if fa < flt_val else (1 if fa > flt_val else 0)
+                except OverflowError:
+                    res = 1 if int_val > 0 else -1
+                return res if isinstance(a, int) else -res
+
+            def __lt__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) < 0
+
+            def __le__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) <= 0
+
+            def __gt__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) > 0
+
+            def __ge__(self, other: _CypherNum) -> bool:
+                return self._cmp(other) >= 0
+
+            def __eq__(self, other: object) -> bool:
+                if not isinstance(other, _CypherNum):
+                    return NotImplemented
+                return self._cmp(other) == 0
+
         def _cypher_order_key(val: Any) -> tuple[Any, ...]:
             if val is None:
                 return (5, 0)
             if isinstance(val, bool):
                 return (3, 1 if val else 0)
             if isinstance(val, int):
-                return (4, 0, val)
+                return (4, 0, _CypherNum(val))
             if isinstance(val, float):
                 if val != val:  # NaN sorts highest among numbers in Cypher
                     return (4, 1, 0)
-                return (4, 0, val)
+                return (4, 0, _CypherNum(val))
             if isinstance(val, str):
                 return (2, val)
             if isinstance(val, (list, tuple)):
@@ -47563,7 +47601,11 @@ class TortoiseSDK:
                 top_credibility if top_credibility is not None else nested_credibility
             )
             cred_word_label: str | None = None
-            if eff_credibility is not None:
+            if (
+                eff_credibility is not None
+                and isinstance(eff_credibility, (str, int, float))
+                and not isinstance(eff_credibility, bool)
+            ):
                 from tortoise.source_credibility import canonical_tier, credibility_prior
                 if credibility_prior(eff_credibility) is not None:
                     cred_word_label = canonical_tier(eff_credibility)
