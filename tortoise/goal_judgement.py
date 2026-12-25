@@ -1419,6 +1419,11 @@ ENTITY_ANCHOR_ARMS: tuple[tuple[str, str], ...] = (
     ("Point", "url"),
     ("Subject", "url"),
     ("Event", "url"),
+    # Non-Event eventId identities are index-backed secondary arms (why.py still
+    # rejects ("Event", "eventId") per the recorded #11928 pin).
+    ("Point", "eventId"),
+    ("Object", "eventId"),
+    ("Subject", "eventId"),
 )
 _INDICATOR_ANCHOR_LABELS: tuple[str, ...] = (
     "Object", "Point", "Subject", "Event", "Source",

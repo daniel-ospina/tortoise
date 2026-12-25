@@ -1545,7 +1545,7 @@ def assemble_why_blocks(
                             )
                     ep_rows.extend(_rows)
 
-            _probe_pins(pinned_buckets, requeue_missing=True)
+            _probe_pins(pinned_buckets)
             if unresolved and labels_by_id:
                 hinted: dict[str, list[str]] = {}
                 unhinted: list[str] = []

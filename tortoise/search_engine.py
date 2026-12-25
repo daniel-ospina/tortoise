@@ -9308,24 +9308,33 @@ def fetch_point_epistemic_state(
                     "  WHERE coalesce(new.is_operator, false) = false AND new.op_type IS NULL "
                     "    AND NOT new:GraphEvent "
                 )
-                snap_cols = (
-                    ""
-                    if not snapshots
-                    else f", {_POINT_IDENTITY}, n.content, n.pointKind"
-                )
-                pinned_rows = graph.ro_query(
-                    pinned_match + "RETURN " + pinned_columns + snap_cols,
-                    params={"pairs": pairs},
-                    timeout=_DECORATION_TIMEOUT_MS,
-                ).result_set
                 if not snapshots:
-                    all_rows.extend(pinned_rows)
-                else:
                     all_rows.extend(
-                        row[:-3] for row in pinned_rows
-                        if row[0] not in snapshots
-                        or tuple(row[-3:]) == snapshots[row[0]]
+                        graph.ro_query(
+                            pinned_match + "RETURN " + pinned_columns,
+                            params={"pairs": pairs},
+                            timeout=_DECORATION_TIMEOUT_MS,
+                        ).result_set
                     )
+                else:
+                    snap_columns = (
+                        f"{pinned_columns}, {_POINT_IDENTITY}, n.content, n.pointKind"
+                    )
+                    pinned_packed = (
+                        pinned_match
+                        + f"WITH nid, n, collect([{snap_columns}]) AS decorations "
+                        "RETURN nid, decorations"
+                    )
+                    for nid, decorations in graph.ro_query(
+                        pinned_packed,
+                        params={"pairs": pairs},
+                        timeout=_DECORATION_TIMEOUT_MS,
+                    ).result_set:
+                        if not isinstance(decorations, list):
+                            raise ValueError("Incomplete Point signal lookup")
+                        for dec in decorations:
+                            if nid not in snapshots or tuple(dec[-3:]) == snapshots[nid]:
+                                all_rows.append(dec)
 
         if unpinned_ids:
             match = (
@@ -9350,8 +9359,12 @@ def fetch_point_epistemic_state(
             columns = (
                 "n.id, n.status, "
                 "  n.validFrom, n.validTo, n.expiredAt, "
-                "  old.id, old.content, old.createdAt, "
-                "  new.id, new.status, new.content, new.createdAt, "
+                "  CASE WHEN coalesce(old.id, '') <> '' THEN old.id "
+                "       WHEN coalesce(old.eventId, '') <> '' THEN old.eventId "
+                "       ELSE old.url END, old.content, old.createdAt, "
+                "  CASE WHEN coalesce(new.id, '') <> '' THEN new.id "
+                "       WHEN coalesce(new.eventId, '') <> '' THEN new.eventId "
+                "       ELSE new.url END, new.status, new.content, new.createdAt, "
                 "  s.id, s.name, s.subjectKind, "
                 "  es.id, es.name, es.subjectKind, "
                 # #2294: the legacy flag half of the terminal vocabulary, appended

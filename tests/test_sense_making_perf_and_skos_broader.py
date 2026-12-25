@@ -2758,8 +2758,10 @@ def test_fetch_point_epistemic_state_pinned_and_unpinned_filter_alike(
             sdk,
             "CREATE (p:Point {id:'parity-p', content:'Parity', status:'live'}), "
             "(ok:Point {id:'parity-old-ok', content:'Old Ok', status:'superseded'}), "
+            "(ou:Point {url:'https://ex.test/parity-old-url', content:'Old Url', "
+            "  status:'superseded'}), "
             "(ge:Point:GraphEvent {id:'parity-old-ge', content:'Old GE', status:'live'}) "
-            "CREATE (p)-[:CORRECTS]->(ok), (p)-[:CORRECTS]->(ge)",
+            "CREATE (p)-[:CORRECTS]->(ok), (p)-[:CORRECTS]->(ou), (p)-[:CORRECTS]->(ge)",
         )
         g = sdk._get_proj().g
         gid = g.ro_query(
@@ -2769,8 +2771,9 @@ def test_fetch_point_epistemic_state_pinned_and_unpinned_filter_alike(
         pinned = fetch_point_epistemic_state(
             g, ["parity-p"], node_pins={"parity-p": (("Point", "id"), int(gid))},
         )
-        assert [s["id"] for s in unpinned["parity-p"]["supersedes"]] == ["parity-old-ok"]
-        assert [s["id"] for s in pinned["parity-p"]["supersedes"]] == ["parity-old-ok"]
+        expected = {"parity-old-ok", "https://ex.test/parity-old-url"}
+        assert {s["id"] for s in unpinned["parity-p"]["supersedes"]} == expected
+        assert {s["id"] for s in pinned["parity-p"]["supersedes"]} == expected
         assert unpinned["parity-p"]["status"] == pinned["parity-p"]["status"]
     finally:
         sdk.close()
@@ -2956,6 +2959,75 @@ def test_unpinned_why_block_ignores_ineligible_id_collider(sdk_factory) -> None:
         assert blocks[u]["supersession"]["supersedes"] == [
             {"point_id": "old-good-real", "content_snippet": "Old Good"}
         ]
+    finally:
+        sdk.close()
+
+
+def test_cascade_eventid_only_point_child_stays_on_its_gid_under_collider(
+    sdk_factory,
+) -> None:
+    """An eventId-only Point child pin must carry into depth-2 cascade expansion
+    instead of re-resolving by raw id onto a colliding Point."""
+    sdk = sdk_factory()
+    try:
+        k = "cascade-pt-child-key"
+        _write(
+            sdk,
+            "CREATE (root:Object {id:'cascade-pt-root', name:'Root Goal', "
+            "  objectKind:'core:goal', status:'live'}), "
+            "(child:Point {eventId:$k, content:'Real Child', status:'live'}), "
+            "(collider:Point {id:$k, content:'Collider Child', status:'live'}), "
+            "(goodgrand:Object {id:'pt-grand-good', name:'Grand Good', "
+            "  objectKind:'dev:epic', status:'live'}), "
+            "(badgrand:Object {id:'pt-grand-bad', name:'Grand Bad', "
+            "  objectKind:'dev:epic', status:'live'}) "
+            "CREATE (root)-[:hasPart]->(child), (child)-[:hasPart]->(goodgrand), "
+            "(collider)-[:hasPart]->(badgrand)",
+            {"k": k},
+        )
+        cascade = goal_cascade_projection(sdk, "cascade-pt-root", depth=2)
+        node_ids = {n["id"] for n in cascade["nodes"]}
+        assert "pt-grand-good" in node_ids, node_ids
+        assert "pt-grand-bad" not in node_ids, node_ids
+    finally:
+        sdk.close()
+
+
+def test_pinned_eventid_only_point_why_block_and_stale_pin_fail_closed(
+    sdk_factory,
+) -> None:
+    """A pinned non-Event eventId Point gets its why block, while a stale pin
+    fails closed instead of re-resolving onto a collider."""
+    from tortoise.why import assemble_why_blocks
+
+    sdk = sdk_factory()
+    try:
+        k = "why-eventid-point"
+        _write(
+            sdk,
+            "CREATE (p:Point {eventId:$k, content:'Pinned Point', status:'live', "
+            "  ep_alpha:9.0, ep_beta:1.0, posterior_alpha:9.0, posterior_beta:1.0, "
+            "  confidence:0.9}), "
+            "(collider:Object {url:$k, name:'Collider', status:'live', "
+            "  ep_alpha:1.0, ep_beta:9.0, posterior_alpha:1.0, posterior_beta:9.0, "
+            "  confidence:0.1})",
+            {"k": k},
+        )
+        g = sdk._get_proj().g
+        gid = g.ro_query(
+            "MATCH (p:Point {eventId:$k}) RETURN id(p)", params={"k": k},
+        ).result_set[0][0]
+        blocks = assemble_why_blocks(
+            sdk._get_proj(), [k],
+            node_pins={k: (("Point", "eventId"), int(gid), k)},
+        )
+        assert k in blocks, blocks
+        assert blocks[k]["ep"]["confidence_mean"] > 0.7, blocks[k]["ep"]
+        stale = assemble_why_blocks(
+            sdk._get_proj(), [k],
+            node_pins={k: (("Point", "eventId"), int(gid), "wrong-lookup")},
+        )
+        assert stale == {}, stale
     finally:
         sdk.close()
 
