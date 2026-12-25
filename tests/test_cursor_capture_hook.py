@@ -5476,19 +5476,34 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert install_capture("cursor", home=h_dup).ok
     r_dup = h_dup / ".cursor"
     gp_dup = h_dup / ".grok" / "hooks" / "tortoise.json"
-    (gp_dup.parent / "Tortoise.json").write_text(
-        gp_dup.read_text(encoding="utf-8"), encoding="utf-8")
-    dup_findings = hook_install.detect_install(r_dup, "cursor", home=h_dup)
-    assert any(
-        f.kind == "settings-unreadable-entry"
-        and "case-variant" in f.detail
-        and f.blocking
-        and hook_install.is_manual_fix(f.kind)
-        for f in dup_findings
-    ), dup_findings
-    assert not install_capture("cursor", home=h_dup).ok
-    assert hook_install.upgrade_install(r_dup, "cursor", home=h_dup).refused is not None
-    assert not remove_capture("cursor", home=h_dup, include_inject=True).ok
+    orig_listdir = os.listdir
+    with monkeypatch.context() as mp:
+        if not hook_install._is_case_insensitive_fs(gp_dup):
+            (gp_dup.parent / "Tortoise.json").write_text(
+                gp_dup.read_text(encoding="utf-8"), encoding="utf-8")
+        else:
+            # APFS cannot hold both tortoise.json and Tortoise.json at once.
+            dup_dir = str(gp_dup.parent)
+            mp.setattr(
+                os,
+                "listdir",
+                lambda p=".": (
+                    ["tortoise.json", "Tortoise.json"]
+                    if os.fspath(p) == dup_dir
+                    else orig_listdir(p)
+                ),
+            )
+        dup_findings = hook_install.detect_install(r_dup, "cursor", home=h_dup)
+        assert any(
+            f.kind == "settings-unreadable-entry"
+            and "case-variant" in f.detail
+            and f.blocking
+            and hook_install.is_manual_fix(f.kind)
+            for f in dup_findings
+        ), dup_findings
+        assert not install_capture("cursor", home=h_dup).ok
+        assert hook_install.upgrade_install(r_dup, "cursor", home=h_dup).refused is not None
+        assert not remove_capture("cursor", home=h_dup, include_inject=True).ok
 
     h_whl = tmp_path / "wc-hardlink"
     h_whl.mkdir()
@@ -5571,16 +5586,84 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert hook_install.upgrade_install(r_hl, "cursor", home=h_hl).ok
     assert gp_hl.stat().st_nlink == 1
 
+    # Cross-root discoverable hard-link alias (custom $GROK_HOME linked into
+    # ~/.grok/hooks/backup.json) refuses across detect, install, upgrade, and
+    # remove (even after $GROK_HOME is unset).
+    h_xr = tmp_path / "hl-cross-root"
+    h_xr.mkdir()
+    custom_xr = tmp_path / "custom-xr"
+    monkeypatch.setenv("HOME", str(h_xr))
+    monkeypatch.setenv("GROK_HOME", str(custom_xr))
+    assert install_capture("cursor", home=h_xr).ok
+    r_xr = h_xr / ".cursor"
+    gp_xr = custom_xr / "hooks" / "tortoise.json"
+    backup_xr = h_xr / ".grok" / "hooks" / "backup.json"
+    backup_xr.parent.mkdir(parents=True)
+    os.link(gp_xr, backup_xr)
+    xr_findings = hook_install.detect_install(r_xr, "cursor", home=h_xr)
+    assert any(
+        f.kind == "settings-unreadable-entry"
+        and "backup.json" in f.detail
+        and f.blocking
+        and hook_install.is_manual_fix(f.kind)
+        for f in xr_findings
+    ), xr_findings
+    assert not any(f.kind == "settings-hardlinked" for f in xr_findings), xr_findings
+    assert not install_capture("cursor", home=h_xr).ok
+    assert hook_install.upgrade_install(r_xr, "cursor", home=h_xr).refused is not None
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert not remove_capture("cursor", home=h_xr, include_inject=True).ok
+    assert (r_xr / "hooks" / "tortoise-session-end.sh").is_file()
+    assert backup_xr.is_file()
+    backup_xr.unlink()
+    # Canonical tortoise.json hard-linked into ~/.grok/hooks/tortoise.json still
+    # flags/refuses single-root detect/install/upgrade (removal clears both).
+    canon_xr = h_xr / ".grok" / "hooks" / "tortoise.json"
+    os.link(gp_xr, canon_xr)
+    monkeypatch.setenv("GROK_HOME", str(custom_xr))
+    canon_findings = hook_install.detect_install(r_xr, "cursor", home=h_xr)
+    assert any(
+        f.kind == "settings-unreadable-entry"
+        and "tortoise.json" in f.detail
+        and f.blocking
+        for f in canon_findings
+    ), canon_findings
+    assert not install_capture("cursor", home=h_xr).ok
+    assert hook_install.upgrade_install(r_xr, "cursor", home=h_xr).refused is not None
+    canon_xr.unlink()
+    # Unreadable extra Grok hooks dir while st_nlink > 1 fails closed.
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        ext_xr_hl = tmp_path / "ext-xr-hl"
+        os.link(gp_xr, ext_xr_hl)
+        canon_xr.parent.chmod(0o311)
+        try:
+            unr_findings = hook_install.detect_install(r_xr, "cursor", home=h_xr)
+            assert any(
+                f.kind == "settings-unreadable-entry"
+                and "unreadable" in f.detail
+                and f.blocking
+                for f in unr_findings
+            ), unr_findings
+            assert not install_capture("cursor", home=h_xr).ok
+            assert hook_install.upgrade_install(r_xr, "cursor", home=h_xr).refused is not None
+            monkeypatch.delenv("GROK_HOME", raising=False)
+            assert not remove_capture("cursor", home=h_xr, include_inject=True).ok
+        finally:
+            canon_xr.parent.chmod(0o755)
+            ext_xr_hl.unlink()
+
     # 3. P2 shell-local assignment, quoted glob modifier, cd/eval, PATH lookup,
     #    and octal literal rejection; workspace command with unrelated $TAG stays foreign.
     assert hook_install._expand_grok_shell_env('${HOOK%%"*"}', {"HOOK": "/a/b*"}) == "/a/b"
     with pytest.raises(ValueError):
         hook_install._eval_shell_int("010", {})
+    monkeypatch.delenv("HOOK", raising=False)
     for label, cmd, handler_env in (
         ("shell-local-var", 'D={hooks}; exec "$D/tortoise-session-end.sh"', None),
         ("quoted-glob-modifier", '${HOOK%%"*"}', lambda end: {"HOOK": end + "*"}),
         ("eval-script", 'eval "{end}"', None),
         ("cd-rel-script", "cd {hooks}; ./tortoise-session-end.sh", None),
+        ("subshell-cd", "(cd {hooks} && ./tortoise-session-end.sh)", None),
         ("quoted-cd-rel-script", "sh -c 'cd {hooks} && ./tortoise-session-end.sh'", None),
         ("paren-eval-rel-script", "(eval ./tortoise-session-end.sh)", None),
         ("env-c-rel-script", "/usr/bin/env -C {hooks} ./tortoise-session-end.sh", None),
@@ -5594,6 +5677,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
          'S+=tortoise-session-end; exec "$HOME/.cursor/hooks/$S.sh"', None),
         ("ifs-cd-rel-script", 'cd${IFS}{hooks}; ./tortoise-session-end.sh', None),
         ("path-bare-script", "exec tortoise-session-end.sh", lambda end: {"PATH": str(Path(end).parent)}),
+        ("path-modifier-bare", "${HOOK:-tortoise-session-end.sh}", lambda end: {"PATH": str(Path(end).parent)}),
         ("octal-substr", "${HOOK:0:010}", lambda end: {"HOOK": end}),
         ("env-expanded-cd", "$LAUNCH", lambda end: {"LAUNCH": f"cd {Path(end).parent}; ./tortoise-session-end.sh"}),
         ("env-expanded-unresolved", "$LAUNCH", lambda end: {"LAUNCH": "${HOOK@Q}", "HOOK": end}),
@@ -5731,7 +5815,7 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
     assert (alias_lk.stat().st_mode & 0o777) == 0o755
 
     # Round-1 #9 (P2): read-only 0400 lockfile refuses during dry-run with zero dirs created.
-    if os.geteuid() != 0:
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
         h_lk_ro = tmp_path / "ledger-lock-ro"
         (h_lk_ro / ".tortoise").mkdir(parents=True)
         ro_lock = h_lk_ro / hook_install.COMPANION_ROOTS_LOCK_RELPATH
@@ -5748,8 +5832,30 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         finally:
             ro_lock.chmod(0o600)
 
-    # Round-1 #1 (P1): concurrent install + remove serializes across ledger
-    # update and companion publication so removal cannot prune an in-flight root.
+        # Round-2 #7 (P2): deleted lockfile inside read-only .tortoise refuses
+        # during dry-run even when the custom root is already recorded.
+        h_lk_miss = tmp_path / "ledger-lock-missing-ro"
+        h_lk_miss.mkdir()
+        custom_lk_miss = tmp_path / "custom-lk-miss"
+        monkeypatch.setenv("HOME", str(h_lk_miss))
+        monkeypatch.setenv("GROK_HOME", str(custom_lk_miss))
+        assert install_capture("cursor", home=h_lk_miss).ok
+        (h_lk_miss / hook_install.COMPANION_ROOTS_LOCK_RELPATH).unlink()
+        (h_lk_miss / ".tortoise").chmod(0o555)
+        try:
+            assert not install_capture("cursor", home=h_lk_miss, dry_run=True).ok
+            assert hook_install.upgrade_install(
+                h_lk_miss / ".cursor", "cursor", dry_run=True, home=h_lk_miss,
+            ).refused is not None
+            needs_rec, rec_err = hook_install._preflight_record_companion_root(
+                h_lk_miss, custom_lk_miss, h_lk_miss / ".grok",
+            )
+            assert not needs_rec and rec_err is not None and "grok-companion-roots.json" in rec_err
+        finally:
+            (h_lk_miss / ".tortoise").chmod(0o755)
+
+    # Round-1 #1 + Round-2 #1 (P1): concurrent install + remove serializes across
+    # ledger update and companion publication with no second masking removal.
     h_tx = tmp_path / "ledger-tx-race"
     h_tx.mkdir()
     custom_tx = tmp_path / "custom-tx"
@@ -5784,11 +5890,101 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         tr.join(timeout=10)
     assert len(inst_results) == 1 and inst_results[0].ok, inst_results
     assert len(rm_results) == 1 and rm_results[0].ok, rm_results
-    monkeypatch.delenv("GROK_HOME", raising=False)
-    rm_tx2 = remove_capture("cursor", home=h_tx, include_inject=True)
-    assert rm_tx2.ok, rm_tx2.error
     assert not (custom_tx / "hooks" / "tortoise.json").exists()
     assert not (h_tx / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    tx_hooks_json = h_tx / ".cursor" / "hooks.json"
+    assert not tx_hooks_json.exists() or "tortoise-session-end.sh" not in tx_hooks_json.read_text(encoding="utf-8")
+    assert not (h_tx / hook_install.COMPANION_ROOTS_RELPATH).exists()
+
+    # Round-2 #1b (P1): concurrent upgrade + remove serializes across ledger
+    # update and companion publication with no second masking removal.
+    h_up_tx = tmp_path / "ledger-up-tx-race"
+    h_up_tx.mkdir()
+    custom_up_tx = tmp_path / "custom-up-tx"
+    monkeypatch.setenv("HOME", str(h_up_tx))
+    monkeypatch.setenv("GROK_HOME", str(custom_up_tx))
+    assert install_capture("cursor", home=h_up_tx).ok
+    (h_up_tx / hook_install.COMPANION_ROOTS_RELPATH).unlink()
+    (custom_up_tx / "hooks" / "tortoise.json").unlink()
+    up_rec_done = threading.Event()
+    up_results: list[object] = []
+    up_rm_results: list[object] = []
+
+    def paused_up_rec(home_p: Path, comp_r: Path, def_r: Path | None) -> tuple[bool, str | None]:
+        res = orig_rec(home_p, comp_r, def_r)
+        if comp_r == custom_up_tx and not up_rec_done.is_set():
+            up_rec_done.set()
+            time.sleep(0.2)
+        return res
+
+    def tx_upgrade() -> None:
+        up_results.append(hook_install.upgrade_install(h_up_tx / ".cursor", "cursor", home=h_up_tx))
+
+    def tx_up_remove() -> None:
+        assert up_rec_done.wait(timeout=5)
+        up_rm_results.append(remove_capture("cursor", home=h_up_tx, include_inject=True))
+
+    with monkeypatch.context() as mp:
+        mp.setattr(hook_install, "_record_companion_root", paused_up_rec)
+        tu = threading.Thread(target=tx_upgrade)
+        tur = threading.Thread(target=tx_up_remove)
+        tu.start()
+        tur.start()
+        tu.join(timeout=10)
+        tur.join(timeout=10)
+    assert len(up_results) == 1 and up_results[0].ok, up_results
+    assert len(up_rm_results) == 1 and up_rm_results[0].ok, up_rm_results
+    assert not (custom_up_tx / "hooks" / "tortoise.json").exists()
+    assert not (h_up_tx / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    up_tx_hooks_json = h_up_tx / ".cursor" / "hooks.json"
+    assert not up_tx_hooks_json.exists() or "tortoise-session-end.sh" not in up_tx_hooks_json.read_text(encoding="utf-8")
+    assert not (h_up_tx / hook_install.COMPANION_ROOTS_RELPATH).exists()
+
+    # Round-2 #2 (P1): removal when legacy script is present but .tortoise/ledger/
+    # lockfile do not exist yet still locks before deleting scripts so a racing
+    # install cannot end up half-deleted.
+    import tortoise.capture_install as _cap_mod
+
+    h_rm_first = tmp_path / "ledger-rm-first"
+    (h_rm_first / ".cursor" / "hooks").mkdir(parents=True)
+    (h_rm_first / ".cursor" / "hooks" / "tortoise-session-end.sh").write_bytes(
+        end_spec.source.read_bytes(),
+    )
+    custom_rm_first = tmp_path / "custom-rm-first"
+    orig_rm_art = _cap_mod._remove_artifact
+    rm_entered = threading.Event()
+    rm_first_results: list[object] = []
+    inst_after_results: list[object] = []
+
+    def paused_rm_artifact(dst: Path, shipped: bytes | None, *, dry_run: bool, actions: list[str]) -> bool:
+        if dst == h_rm_first / ".cursor" / "hooks" / "tortoise-session-end.sh" and not rm_entered.is_set():
+            rm_entered.set()
+            time.sleep(0.25)
+        return orig_rm_art(dst, shipped, dry_run=dry_run, actions=actions)
+
+    def run_rm_first() -> None:
+        rm_first_results.append(remove_capture("cursor", home=h_rm_first, include_inject=True))
+
+    def run_inst_second() -> None:
+        assert rm_entered.wait(timeout=5)
+        inst_after_results.append(install_capture("cursor", home=h_rm_first))
+
+    monkeypatch.setenv("HOME", str(h_rm_first))
+    monkeypatch.setenv("GROK_HOME", str(custom_rm_first))
+    with monkeypatch.context() as mp:
+        mp.setattr(_cap_mod, "_remove_artifact", paused_rm_artifact)
+        t_rm = threading.Thread(target=run_rm_first)
+        t_in = threading.Thread(target=run_inst_second)
+        t_rm.start()
+        t_in.start()
+        t_rm.join(timeout=10)
+        t_in.join(timeout=10)
+    assert len(rm_first_results) == 1 and rm_first_results[0].ok, rm_first_results
+    assert len(inst_after_results) == 1 and inst_after_results[0].ok, inst_after_results
+    assert (h_rm_first / ".cursor" / "hooks" / "tortoise-session-end.sh").is_file()
+    assert (custom_rm_first / "hooks" / "tortoise.json").is_file()
+    assert (h_rm_first / hook_install.COMPANION_ROOTS_RELPATH).is_file()
+    assert hook_install.detect_install(h_rm_first / ".cursor", "cursor", home=h_rm_first) == []
 
     # 4. P2 concurrent ledger updates (in-process thread AND separate process)
     #    never lose a root, prune respects only_prune, and symlinked lockfile

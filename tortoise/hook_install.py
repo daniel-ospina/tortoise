@@ -73,7 +73,7 @@ import stat
 import tempfile
 import threading
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -3190,15 +3190,80 @@ def _is_grok_discoverable_json_name(name: str) -> bool:
     )
 
 
+def _known_companion_hooks_dirs(
+    layout: HarnessLayout,
+    root: Path,
+    home: Path | None,
+    *,
+    extra_roots: Iterable[Path] = (),
+) -> list[Path]:
+    """Return deduplicated Grok hooks dirs across resolved, default, and recorded roots."""
+    companion = layout.companion
+    if companion is None:
+        return []
+    roots: list[Path] = []
+    with contextlib.suppress(ValueError):
+        resolved = _companion_root(layout, root, home)
+        if resolved is not None:
+            roots.append(resolved)
+    base_home = home if home is not None else _real_home_for_companion_root(layout, root)
+    if base_home is not None:
+        try:
+            default_home: Path | None = Path(base_home).expanduser()
+        except RuntimeError:
+            default_home = None
+        if default_home is not None and default_home.is_absolute():
+            with contextlib.suppress(OSError, RuntimeError):
+                default_home = default_home.resolve(strict=True)
+            roots.append(default_home / companion.root_home_default)
+        recorded_roots, _ledger_err = _read_recorded_companion_roots(base_home)
+        roots.extend(recorded_roots)
+    roots.extend(extra_roots)
+    out: list[Path] = []
+    seen: set[Path] = set()
+    for r in roots:
+        hooks_dir = companion.registration_path(r).parent
+        norm = Path(os.path.normpath(str(hooks_dir)))
+        if norm in seen:
+            continue
+        seen.add(norm)
+        out.append(hooks_dir)
+    return out
+
+
+def _companion_hardlink_entry_key(comp_path: Path) -> tuple[int, int, str] | None:
+    """Return ``(parent_dev, parent_ino, normalized_name)`` for ``comp_path``."""
+    try:
+        parent_st = os.stat(comp_path.parent)
+    except OSError:
+        return None
+    name = (
+        unicodedata.normalize("NFD", comp_path.name).casefold()
+        if _is_case_insensitive_fs(comp_path)
+        else comp_path.name
+    )
+    return (parent_st.st_dev, parent_st.st_ino, name)
+
+
 def _companion_discoverable_hardlink_aliases(
     comp_path: Path,
     st: os.stat_result | None = None,
+    *,
+    extra_dirs: Iterable[Path] = (),
+    covered_entries: Iterable[tuple[int, int, str]] = (),
 ) -> list[str]:
-    """Sorted sibling ``*.json`` names sharing ``comp_path``'s inode.
+    """Sorted discoverable ``*.json`` names sharing ``comp_path``'s inode.
 
-    External hard-links (outside ``comp_path.parent``) are repairable by
-    rewriting ``comp_path`` atomically; same-directory discoverable aliases
-    would remain active in Grok Build after rewrite or removal.
+    Scans ``comp_path.parent`` plus any additional Grok hooks directories in
+    ``extra_dirs``.  External hard-links (outside all known Grok hooks
+    directories) are repairable by rewriting ``comp_path`` atomically;
+    discoverable aliases in any known Grok hooks directory would remain active
+    after rewrite or removal.  Entries listed in ``covered_entries`` (canonical
+    non-symlink companion files that removal is already clearing in the same
+    transaction) are skipped for cross-directory scans.  If an extra Grok hooks
+    directory cannot be listed while ``st_nlink > 1``, it is reported as
+    unreadable so callers fail closed.  Same-directory aliases are returned as
+    basenames; cross-directory aliases are returned as full paths.
     """
     if st is None:
         try:
@@ -3207,10 +3272,33 @@ def _companion_discoverable_hardlink_aliases(
             return []
     if not stat.S_ISREG(st.st_mode) or st.st_nlink <= 1:
         return []
+    covered = set(covered_entries)
+    comp_parent_key: tuple[int, int] | None
     try:
-        entries = os.listdir(comp_path.parent)
+        comp_parent_st = os.stat(comp_path.parent)
+        comp_parent_key = (comp_parent_st.st_dev, comp_parent_st.st_ino)
     except OSError:
-        return []
+        comp_parent_key = None
+    scan_dirs: list[tuple[Path, tuple[int, int] | None]] = [
+        (comp_path.parent, comp_parent_key),
+    ]
+    seen_dirs: set[tuple[int, int] | Path] = {
+        comp_parent_key
+        if comp_parent_key is not None
+        else Path(os.path.normpath(str(comp_path.parent)))
+    }
+    for extra_dir in extra_dirs:
+        try:
+            extra_st = os.stat(extra_dir)
+        except OSError:
+            continue
+        if not stat.S_ISDIR(extra_st.st_mode):
+            continue
+        dir_key = (extra_st.st_dev, extra_st.st_ino)
+        if dir_key in seen_dirs:
+            continue
+        seen_dirs.add(dir_key)
+        scan_dirs.append((extra_dir, dir_key))
     fs_ci = _is_case_insensitive_fs(comp_path)
     self_folded = (
         unicodedata.normalize("NFD", comp_path.name).casefold()
@@ -3218,25 +3306,48 @@ def _companion_discoverable_hardlink_aliases(
         else None
     )
     aliases: list[str] = []
-    for name in entries:
-        if name == comp_path.name:
-            continue
-        if (
-            self_folded is not None
-            and unicodedata.normalize("NFD", name).casefold() == self_folded
-        ):
-            continue
-        if not _is_grok_discoverable_json_name(name):
-            continue
+    for idx, (scan_dir, dir_key) in enumerate(scan_dirs):
+        is_same_dir = idx == 0
         try:
-            sib_st = os.lstat(comp_path.parent / name)
-        except OSError:
+            entries = os.listdir(scan_dir)
+        except OSError as e:
+            if not is_same_dir and e.errno not in (errno.ENOENT, errno.ENOTDIR):
+                aliases.append(f"{scan_dir} (unreadable: {e.__class__.__name__})")
             continue
-        if (
-            stat.S_ISREG(sib_st.st_mode)
-            and (sib_st.st_dev, sib_st.st_ino) == (st.st_dev, st.st_ino)
-        ):
-            aliases.append(name)
+        dir_ci = (
+            _is_case_insensitive_fs(scan_dir / comp_path.name)
+            if (not is_same_dir and covered)
+            else False
+        )
+        for name in entries:
+            if is_same_dir:
+                if name == comp_path.name:
+                    continue
+                if (
+                    self_folded is not None
+                    and unicodedata.normalize("NFD", name).casefold() == self_folded
+                ):
+                    continue
+            elif covered and dir_key is not None:
+                cand_name = (
+                    unicodedata.normalize("NFD", name).casefold()
+                    if dir_ci
+                    else name
+                )
+                if (dir_key[0], dir_key[1], cand_name) in covered:
+                    continue
+            if not _is_grok_discoverable_json_name(name):
+                continue
+            cand = scan_dir / name
+            try:
+                sib_st = os.lstat(cand)
+            except OSError:
+                continue
+            if (
+                stat.S_ISREG(sib_st.st_mode)
+                and (sib_st.st_dev, sib_st.st_ino) == (st.st_dev, st.st_ino)
+            ):
+                aliases.append(name if is_same_dir else str(cand))
     return sorted(aliases)
 
 
@@ -3466,6 +3577,46 @@ def _is_same_non_symlink_default_root(
     return companion_root == default_root or _same_dir_path(companion_root, default_root)
 
 
+def _preflight_companion_lock_file(state_dir: Path) -> str | None:
+    """Write-free check that the companion ledger lockfile can be opened safely."""
+    lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
+    ledger = state_dir / COMPANION_ROOTS_RELPATH.name
+    try:
+        lock_st = os.lstat(lock_path)
+    except OSError as e:
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):
+            dir_err = _preflight_dir_probe(lock_path)
+            if dir_err is not None:
+                return f"cannot lock companion root ledger ({ledger}): {dir_err}"
+            return None
+        return f"cannot inspect {lock_path} ({e.__class__.__name__}: {e})"
+    if not stat.S_ISREG(lock_st.st_mode):
+        return (
+            f"{lock_path} is not a regular file — refusing to trust "
+            "companion root lock"
+        )
+    if lock_st.st_nlink > 1:
+        return (
+            f"{lock_path} has hard-link aliases "
+            f"(st_nlink={lock_st.st_nlink}) — refusing to use hard-linked "
+            "companion root lock"
+        )
+    if not os.access(lock_path, os.R_OK | os.W_OK):
+        return f"{lock_path} is not readable/writable — chmod it and re-run"
+    return None
+
+
+def _preflight_companion_tx_lock(home: Path) -> tuple[Path | None, str | None]:
+    """Resolve and write-free validate the companion transaction lock directory."""
+    state_dir, err = _resolve_companion_ledger_dir(home)
+    if err is not None or state_dir is None:
+        return None, f"{err} — repair it (valid JSON) or delete it, then re-run"
+    lock_err = _preflight_companion_lock_file(state_dir)
+    if lock_err is not None:
+        return None, lock_err
+    return state_dir, None
+
+
 def _preflight_record_companion_root(
     home: Path,
     companion_root: Path,
@@ -3477,30 +3628,9 @@ def _preflight_record_companion_root(
     state_dir, err = _resolve_companion_ledger_dir(home)
     if err is not None or state_dir is None:
         return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
-    lock_path = state_dir / COMPANION_ROOTS_LOCK_RELPATH.name
-    try:
-        lock_st = os.lstat(lock_path)
-    except OSError as e:
-        if e.errno not in (errno.ENOENT, errno.ENOTDIR):
-            return False, (
-                f"cannot inspect {lock_path} ({e.__class__.__name__}: {e})"
-            )
-    else:
-        if not stat.S_ISREG(lock_st.st_mode):
-            return False, (
-                f"{lock_path} is not a regular file — refusing to trust "
-                "companion root lock"
-            )
-        if lock_st.st_nlink > 1:
-            return False, (
-                f"{lock_path} has hard-link aliases "
-                f"(st_nlink={lock_st.st_nlink}) — refusing to use hard-linked "
-                "companion root lock"
-            )
-        if not os.access(lock_path, os.R_OK | os.W_OK):
-            return False, (
-                f"{lock_path} is not readable/writable — chmod it and re-run"
-            )
+    lock_err = _preflight_companion_lock_file(state_dir)
+    if lock_err is not None:
+        return False, lock_err
     existing, err = _read_recorded_companion_roots_in_dir(state_dir)
     if err is not None:
         return False, f"{err} — repair it (valid JSON) or delete it, then re-run"
@@ -4563,7 +4693,7 @@ def _expand_local_shell_assignments(cmd: str) -> str:
             break
     return out
 _SHELL_CD_EVAL_RE = re.compile(
-    r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$)"
+    r"(?:^|[^A-Za-z0-9_.-])(?:cd|pushd|eval)(?:\s|$|[)'\";&|])"
     r"|(?:^|[^A-Za-z0-9_.-])env\s+(?:.*\s)?(?:-C|--chdir(?:=|\s))"
 )
 _SHELL_SPECIAL_PARAM_RE = re.compile(r"\$(?:[0-9@*#?!$-]|\{[0-9@*#?!$-])")
@@ -4577,22 +4707,27 @@ def _has_dynamic_shell_script_ref(
     target_parents: set[str],
     target_parent_inode: tuple[int, int] | None,
     *,
+    load_cmd: str | None = None,
     handler_env: dict[str, str] | None = None,
     fs_case_insensitive: bool = False,
 ) -> bool:
     """Sound over-approximation for shell-local/dynamic script invocations.
 
-    Returns ``True`` (forcing ``"ambiguous"``) when the script stem appears in
-    the command or handler ``env`` alongside shell assignments, command
-    substitution, ``cd``/``pushd``/``eval``/``env -C``, positional/special
-    parameters (checked on both raw and env-expanded commands), a fragment
-    still holding ``$`` alongside our script stem, or a bare script name on
-    ``PATH`` when Grok executes via ``sh -c``.
+    Returns ``True`` (forcing ``"ambiguous"``) when the script stem (or hooks
+    dir) appears in the command or handler ``env`` alongside shell assignments,
+    command substitution, ``cd``/``pushd``/``eval``/``env -C``, positional or
+    special parameters (checked on raw, load-expanded, and runtime-expanded
+    commands plus their shell-split fragments), a fragment still holding ``$``
+    alongside our script stem or hooks dir, or a bare script name on ``PATH``
+    when Grok executes via ``sh -c`` (determined from ``load_cmd`` matching
+    upstream ``runner_command.rs``).
     """
+    effective_load_cmd = command if load_cmd is None else load_cmd
     stem = Path(spec.name).stem
     needle = stem.casefold() if fs_case_insensitive else stem
     expanded_cmds = [
-        _expand_local_shell_assignments(c) for c in (command, *runtime_cmds)
+        _expand_local_shell_assignments(c)
+        for c in (command, effective_load_cmd, *runtime_cmds)
     ]
     haystacks = [*expanded_cmds]
     if isinstance(handler_env, dict):
@@ -4607,15 +4742,16 @@ def _has_dynamic_shell_script_ref(
     if needle not in hay and not mentions_hooks_dir:
         return False
     for cand in expanded_cmds:
-        if (
-            _SHELL_ASSIGN_RE.search(cand)
-            or "$(" in cand
-            or "`" in cand
-            or _SHELL_CD_EVAL_RE.search(cand)
-            or _SHELL_CD_EVAL_RE.search(_unquote_shell_word(cand))
-            or _SHELL_SPECIAL_PARAM_RE.search(cand)
-        ):
-            return True
+        for text in (cand, *_shell_split_fragments(cand)):
+            if (
+                _SHELL_ASSIGN_RE.search(text)
+                or "$(" in text
+                or "`" in text
+                or _SHELL_CD_EVAL_RE.search(text)
+                or _SHELL_CD_EVAL_RE.search(_unquote_shell_word(text))
+                or _SHELL_SPECIAL_PARAM_RE.search(text)
+            ):
+                return True
     want_spec = spec.name.casefold() if fs_case_insensitive else spec.name
     if "PATH" in runtime_env:
         raw_path = runtime_env["PATH"]
@@ -4624,9 +4760,14 @@ def _has_dynamic_shell_script_ref(
     else:
         raw_path = os.environ.get("PATH", "")
     path_entries = [p for p in raw_path.split(os.pathsep) if p]
+    load_is_shell = (
+        any(ch in effective_load_cmd for ch in _GROK_SHELL_METACHARS)
+        or effective_load_cmd.startswith("~")
+    )
     for cand_cmd in runtime_cmds:
         is_shell_exec = (
-            any(ch in cand_cmd for ch in _GROK_SHELL_METACHARS)
+            load_is_shell
+            or any(ch in cand_cmd for ch in _GROK_SHELL_METACHARS)
             or cand_cmd.startswith("~")
         )
         for frag in _shell_split_fragments(cand_cmd):
@@ -5065,6 +5206,7 @@ def _classify_companion_handler_command(
         spec,
         target_parents,
         target_parent_inode,
+        load_cmd=load_cmd,
         handler_env=handler_env,
         fs_case_insensitive=fs_case_insensitive,
     ):
@@ -6468,7 +6610,11 @@ def _companion_settings_findings(
             ))
             return findings
         if st.st_nlink > 1:
-            sib_aliases = _companion_discoverable_hardlink_aliases(comp_src_path, st)
+            sib_aliases = _companion_discoverable_hardlink_aliases(
+                comp_src_path,
+                st,
+                extra_dirs=_known_companion_hooks_dirs(layout, root, overlap_home),
+            )
             if sib_aliases:
                 findings.append(Finding(
                     "settings-unreadable-entry",
@@ -7579,6 +7725,60 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     layout = get_layout(harness)
     root = Path(root)
     result = UpgradeResult(harness=harness)
+    try:
+        companion_root = _companion_root(layout, root, home)
+    except ValueError as e:
+        result.refused = f"Refusing: {e}"
+        return result
+    tx_home: Path | None = None
+    tx_state_dir: Path | None = None
+    if layout.companion is not None and companion_root is not None:
+        tx_home = (
+            home if home is not None else _real_home_for_companion_root(layout, root)
+        )
+        overlap = _companion_overlap_refusal(
+            layout, root, companion_root, home=tx_home,
+        )
+        if overlap:
+            result.refused = f"Refusing: {overlap}"
+            return result
+        if tx_home is not None:
+            tx_state_dir, lock_err = _preflight_companion_tx_lock(tx_home)
+            if lock_err is not None:
+                result.refused = f"Refusing: {lock_err} — nothing was changed"
+                return result
+
+    with contextlib.ExitStack() as tx_stack:
+        if not dry_run and tx_state_dir is not None:
+            try:
+                tx_state_dir.mkdir(parents=True, exist_ok=True)
+                tx_stack.enter_context(_companion_ledger_lock(tx_state_dir))
+            except OSError as e:
+                result.refused = (
+                    f"Refusing: cannot lock companion root ledger in {tx_state_dir} "
+                    f"({e.__class__.__name__}: {e}) — nothing was changed"
+                )
+                return result
+
+        return _upgrade_install_locked(
+            layout, root, harness, result,
+            dry_run=dry_run, home=home,
+            companion_root=companion_root, tx_home=tx_home,
+        )
+
+
+def _upgrade_install_locked(
+    layout: HarnessLayout,
+    root: Path,
+    harness: str,
+    result: UpgradeResult,
+    *,
+    dry_run: bool,
+    home: Path | None,
+    companion_root: Path | None,
+    tx_home: Path | None,
+) -> UpgradeResult:
+    """Body of :func:`upgrade_install`, executed under the companion ledger lock."""
     result.findings_before = detect_install(root, harness, home=home)
 
     # ── symlink guard: check every target before any write ──────────────
@@ -7601,11 +7801,6 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     if error is not None:
         result.refused = f"Refusing: {error}"
         return result
-    try:
-        companion_root = _companion_root(layout, root, home)
-    except ValueError as e:
-        result.refused = f"Refusing: {e}"
-        return result
     comp_path = (
         layout.companion.registration_path(companion_root)
         if layout.companion is not None and companion_root is not None
@@ -7615,15 +7810,6 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
     comp_hardlinked = False
     comp_wrong_case_name: str | None = None
     if companion_root is not None and comp_path is not None:
-        overlap_home = (
-            home if home is not None else _real_home_for_companion_root(layout, root)
-        )
-        overlap = _companion_overlap_refusal(
-            layout, root, companion_root, home=overlap_home,
-        )
-        if overlap:
-            result.refused = f"Refusing: {overlap}"
-            return result
         comp_state, comp_detail = _companion_path_state(companion_root, comp_path)
         if comp_state == "symlink":
             result.refused = (
@@ -7674,7 +7860,10 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
             if leaf is not None:
                 result.refused = f"Refusing: {leaf[1]}"
                 return result
-        sib_aliases = _companion_discoverable_hardlink_aliases(comp_load_path)
+        sib_aliases = _companion_discoverable_hardlink_aliases(
+            comp_load_path,
+            extra_dirs=_known_companion_hooks_dirs(layout, root, tx_home),
+        )
         if sib_aliases:
             result.refused = (
                 f"Refusing: {comp_load_path} shares a hard-link inode with "
@@ -7876,9 +8065,7 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         and (comp_changed or comp_path.is_file())
     )
     if should_record_companion and layout.companion is not None and companion_root is not None:
-        record_home = home
-        if record_home is None:
-            record_home = _real_home_for_companion_root(layout, root)
+        record_home = tx_home
         if record_home is not None:
             default_home = Path(record_home).expanduser()
             with contextlib.suppress(OSError, RuntimeError):
@@ -7920,119 +8107,94 @@ def upgrade_install(root: str | os.PathLike[str], harness: str = "claude",
         result.actions = [f"[dry-run] {a}" for a in result.actions]
         return result
 
-    # Hold the companion-ledger lock across writability check, ledger record,
-    # and registration publication so concurrent removal cannot prune a custom
-    # root entry before its companion file exists on disk.
-    needs_ledger_tx = (
-        should_record_companion
-        and record_home is not None
-        and companion_root is not None
-        and not _is_same_non_symlink_default_root(companion_root, record_default_root)
-    )
-    with contextlib.ExitStack() as tx_stack:
-        if needs_ledger_tx and record_home is not None:
-            ledger_dir, ledger_dir_err = _resolve_companion_ledger_dir(record_home)
-            if ledger_dir_err is not None or ledger_dir is None:
-                result.refused = f"Refusing: {ledger_dir_err} — nothing was changed"
-                return result
-            try:
-                ledger_dir.mkdir(parents=True, exist_ok=True)
-                tx_stack.enter_context(_companion_ledger_lock(ledger_dir))
-            except OSError as e:
-                result.refused = (
-                    f"Refusing: cannot lock companion root ledger in {ledger_dir} "
-                    f"({e.__class__.__name__}: {e}) — nothing was changed"
-                )
-                return result
-
-        # ── writability pre-flight: abort ATOMICALLY before any real write ──
-        for target in probe_targets:
-            try:
-                _probe_writable(target)
-            except OSError as e:
-                result.refused = (
-                    f"Refusing: cannot write {target.parent} "
-                    f"({e.__class__.__name__}: {e}) — nothing was changed"
-                )
-                return result
-
-        # Record a custom companion root BEFORE writing it: a companion file whose
-        # root could not be recorded would survive a later `record off` with
-        # $GROK_HOME unset as a registration pointing at deleted scripts.
-        if should_record_companion and record_home is not None and companion_root is not None:
-            ledger_wrote, record_err = _record_companion_root(
-                record_home,
-                companion_root,
-                record_default_root,
-            )
-            if record_err is not None:
-                result.refused = (
-                    f"Refusing: {record_err} — nothing was changed"
-                )
-                return result
-            if ledger_wrote:
-                result.actions.append(
-                    f"recorded companion root {companion_root} in "
-                    f"{record_home / COMPANION_ROOTS_RELPATH}"
-                )
-
-        # ── perform the writes ──────────────────────────────────────────────
+    # ── writability pre-flight: abort ATOMICALLY before any real write ──
+    for target in probe_targets:
         try:
-            for source, installed, expected, content_differs in plan:
-                if not content_differs and installed.exists():
-                    # Mode-only repair: the bytes are current but the exec bit was
-                    # lost (e.g. a mode-stripping copy) — add the exec bits to the
-                    # existing mode, do not rewrite and do not broaden the mode.
-                    os.chmod(installed,
-                             (installed.stat().st_mode & 0o777) | 0o111)
-                    result.actions.append(f"made {installed} executable")
-                    continue
-                installed.parent.mkdir(parents=True, exist_ok=True)
-                # Back up the copy we are about to replace whenever its bytes
-                # differ — a pristine older copy acquiring a harmless `.bak` is
-                # fine; a locally edited copy (any generation, un-markered
-                # included) is never destroyed silently. Written atomically, so a
-                # symlink planted at the deterministic `.bak` path is not followed.
-                if content_differs:
-                    backup = installed.with_suffix(installed.suffix + ".bak")
-                    n = 1
-                    while backup.exists():
-                        backup = installed.with_suffix(
-                            installed.suffix + f".bak.{n}")
-                        n += 1
-                    _atomic_copy(installed, backup, 0o600)
-                    result.actions.append(f"backed up {installed} → {backup}")
-                _atomic_copy(source, installed, _target_mode(installed))
-                result.actions.append(
-                    f"wrote {installed} ({HOOK_VERSION_TOKEN} {expected})"
-                )
-            if settings_changed and settings_path is not None:
-                settings_path.parent.mkdir(parents=True, exist_ok=True)
-                _atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
-                result.actions.append(f"wrote {settings_path}")
-            if comp_changed and comp_path is not None and comp_data is not None:
-                comp_path.parent.mkdir(parents=True, exist_ok=True)
-                # Rename BEFORE writing the merge: the reverse order lets the
-                # rename overwrite the merged bytes on a case-sensitive FS.
-                if comp_wrong_case_name is not None:
-                    os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
-                    result.actions.append(
-                        f"settings: renamed {comp_path.parent / comp_wrong_case_name} → "
-                        f"{comp_path} (Grok Build discovery requires lowercase '.json')"
-                    )
-                _atomic_write_text(
-                    comp_path,
-                    json.dumps(comp_data, indent=2, allow_nan=False) + "\n",
-                    mode=0o644 if not comp_path.exists() else None,
-                )
-                result.actions.append(f"wrote {comp_path}")
+            _probe_writable(target)
         except OSError as e:
             result.refused = (
-                f"Refusing: upgrade failed mid-write ({e.__class__.__name__}: "
-                f"{e}) — the install may be partially upgraded; re-run `tortoise "
-                "hooks upgrade` after fixing the filesystem"
+                f"Refusing: cannot write {target.parent} "
+                f"({e.__class__.__name__}: {e}) — nothing was changed"
             )
             return result
+
+    # Record a custom companion root BEFORE writing it: a companion file whose
+    # root could not be recorded would survive a later `record off` with
+    # $GROK_HOME unset as a registration pointing at deleted scripts.
+    if should_record_companion and record_home is not None and companion_root is not None:
+        ledger_wrote, record_err = _record_companion_root(
+            record_home,
+            companion_root,
+            record_default_root,
+        )
+        if record_err is not None:
+            result.refused = (
+                f"Refusing: {record_err} — nothing was changed"
+            )
+            return result
+        if ledger_wrote:
+            result.actions.append(
+                f"recorded companion root {companion_root} in "
+                f"{record_home / COMPANION_ROOTS_RELPATH}"
+            )
+
+    # ── perform the writes ──────────────────────────────────────────────
+    try:
+        for source, installed, expected, content_differs in plan:
+            if not content_differs and installed.exists():
+                # Mode-only repair: the bytes are current but the exec bit was
+                # lost (e.g. a mode-stripping copy) — add the exec bits to the
+                # existing mode, do not rewrite and do not broaden the mode.
+                os.chmod(installed,
+                         (installed.stat().st_mode & 0o777) | 0o111)
+                result.actions.append(f"made {installed} executable")
+                continue
+            installed.parent.mkdir(parents=True, exist_ok=True)
+            # Back up the copy we are about to replace whenever its bytes
+            # differ — a pristine older copy acquiring a harmless `.bak` is
+            # fine; a locally edited copy (any generation, un-markered
+            # included) is never destroyed silently. Written atomically, so a
+            # symlink planted at the deterministic `.bak` path is not followed.
+            if content_differs:
+                backup = installed.with_suffix(installed.suffix + ".bak")
+                n = 1
+                while backup.exists():
+                    backup = installed.with_suffix(
+                        installed.suffix + f".bak.{n}")
+                    n += 1
+                _atomic_copy(installed, backup, 0o600)
+                result.actions.append(f"backed up {installed} → {backup}")
+            _atomic_copy(source, installed, _target_mode(installed))
+            result.actions.append(
+                f"wrote {installed} ({HOOK_VERSION_TOKEN} {expected})"
+            )
+        if settings_changed and settings_path is not None:
+            settings_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write_text(settings_path, json.dumps(data, indent=2) + "\n")
+            result.actions.append(f"wrote {settings_path}")
+        if comp_changed and comp_path is not None and comp_data is not None:
+            comp_path.parent.mkdir(parents=True, exist_ok=True)
+            # Rename BEFORE writing the merge: the reverse order lets the
+            # rename overwrite the merged bytes on a case-sensitive FS.
+            if comp_wrong_case_name is not None:
+                os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
+                result.actions.append(
+                    f"settings: renamed {comp_path.parent / comp_wrong_case_name} → "
+                    f"{comp_path} (Grok Build discovery requires lowercase '.json')"
+                )
+            _atomic_write_text(
+                comp_path,
+                json.dumps(comp_data, indent=2, allow_nan=False) + "\n",
+                mode=0o644 if not comp_path.exists() else None,
+            )
+            result.actions.append(f"wrote {comp_path}")
+    except OSError as e:
+        result.refused = (
+            f"Refusing: upgrade failed mid-write ({e.__class__.__name__}: "
+            f"{e}) — the install may be partially upgraded; re-run `tortoise "
+            "hooks upgrade` after fixing the filesystem"
+        )
+        return result
 
     # ── record where this install came FROM (best-effort) ───────────────
     # The installed hooks resolve their module dir from $TORTOISE_SRC_DIR, then

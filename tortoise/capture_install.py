@@ -1429,6 +1429,55 @@ def _install_home_scoped(harness: str, home: Path, *,
     settings_path = layout.settings_path(root)
     assert settings_path is not None  # every HOME-scoped layout declares one
 
+    companion_root: Path | None = None
+    tx_state_dir: Path | None = None
+    if layout.companion is not None:
+        try:
+            companion_root = hook_install._companion_root(layout, root, home)
+        except ValueError as e:
+            return InstallResult(harness, error=f"Refusing: {e}")
+        if companion_root is not None:
+            overlap = hook_install._companion_overlap_refusal(
+                layout, root, companion_root, home=home,
+            )
+            if overlap:
+                return InstallResult(harness, error=f"Refusing: {overlap}")
+            tx_state_dir, lock_err = hook_install._preflight_companion_tx_lock(home)
+            if lock_err is not None:
+                return InstallResult(harness, error=f"Refusing: {lock_err}")
+
+    with contextlib.ExitStack() as tx_stack:
+        if not dry_run and tx_state_dir is not None:
+            try:
+                tx_state_dir.mkdir(parents=True, exist_ok=True)
+                tx_stack.enter_context(hook_install._companion_ledger_lock(tx_state_dir))
+            except OSError as e:
+                return InstallResult(harness, error=(
+                    f"Refusing: cannot lock companion root ledger in {tx_state_dir} "
+                    f"({e.__class__.__name__}: {e})"))
+        return _install_home_scoped_locked(
+            harness, home, layout, root, hooks_dir, settings_path,
+            dry_run=dry_run,
+            introduce_read_seam=introduce_read_seam,
+            enable_capture=enable_capture,
+            companion_root=companion_root,
+        )
+
+
+def _install_home_scoped_locked(
+    harness: str,
+    home: Path,
+    layout: hook_install.HarnessLayout,
+    root: Path,
+    hooks_dir: Path,
+    settings_path: Path,
+    *,
+    dry_run: bool,
+    introduce_read_seam: bool,
+    enable_capture: bool,
+    companion_root: Path | None,
+) -> InstallResult:
+    """Body of :func:`_install_home_scoped`, executed under the companion ledger lock."""
     # Filter inject-only scripts when introduce_read_seam=False and absent.
     active_specs = [
         spec for spec in layout.scripts
@@ -1511,10 +1560,6 @@ def _install_home_scoped(harness: str, home: Path, *,
                 f"Refusing: {settings_path} has {e} — refusing to touch it. "
                 "Merge manually."))
 
-    try:
-        companion_root = hook_install._companion_root(layout, root, home)
-    except ValueError as e:
-        return InstallResult(harness, error=f"Refusing: {e}")
     comp_path = (
         layout.companion.registration_path(companion_root)
         if layout.companion is not None and companion_root is not None
@@ -1525,11 +1570,6 @@ def _install_home_scoped(harness: str, home: Path, *,
     comp_hardlinked = False
     comp_wrong_case_name: str | None = None
     if companion_root is not None and comp_path is not None and layout.companion is not None:
-        overlap = hook_install._companion_overlap_refusal(
-            layout, root, companion_root, home=home,
-        )
-        if overlap:
-            return InstallResult(harness, error=f"Refusing: {overlap}")
         comp_state, comp_detail = hook_install._companion_path_state(companion_root, comp_path)
         if comp_state == "symlink":
             return InstallResult(harness, error=(
@@ -1580,7 +1620,11 @@ def _install_home_scoped(harness: str, home: Path, *,
                     f"({e.__class__.__name__}: {e})."))
             if stat.S_ISREG(comp_st.st_mode) and comp_st.st_nlink > 1:
                 sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
-                    comp_load_path, comp_st,
+                    comp_load_path,
+                    comp_st,
+                    extra_dirs=hook_install._known_companion_hooks_dirs(
+                        layout, root, home,
+                    ),
                 )
                 if sib_aliases:
                     return InstallResult(harness, error=(
@@ -1658,139 +1702,118 @@ def _install_home_scoped(harness: str, home: Path, *,
         if record_err is not None:
             return InstallResult(harness, error=f"Refusing: {record_err}")
 
-    needs_ledger_tx = (
-        not dry_run
-        and should_record_companion
-        and companion_root is not None
-        and not hook_install._is_same_non_symlink_default_root(
-            companion_root, record_default_root,
+    if not dry_run:
+        unwritable = _preflight_writable(probe_dirs)
+        if unwritable:
+            return InstallResult(harness, error=f"Refusing: {unwritable}")
+        if should_record_companion and companion_root is not None:
+            ledger_wrote, record_err = hook_install._record_companion_root(
+                home,
+                companion_root,
+                record_default_root,
+            )
+            if record_err is not None:
+                return InstallResult(harness, error=f"Refusing: {record_err}")
+
+    actions: list[str] = []
+    changed = False
+    if dry_run and ledger_needs_record and companion_root is not None:
+        actions.append(
+            f"[dry-run] would record companion root {companion_root} in "
+            f"{home / hook_install.COMPANION_ROOTS_RELPATH}"
         )
-    )
-    with contextlib.ExitStack() as tx_stack:
-        if needs_ledger_tx:
-            ledger_dir, ledger_dir_err = hook_install._resolve_companion_ledger_dir(home)
-            if ledger_dir_err is not None or ledger_dir is None:
-                return InstallResult(harness, error=f"Refusing: {ledger_dir_err}")
-            try:
-                ledger_dir.mkdir(parents=True, exist_ok=True)
-                tx_stack.enter_context(hook_install._companion_ledger_lock(ledger_dir))
-            except OSError as e:
-                return InstallResult(harness, error=(
-                    f"Refusing: cannot lock companion root ledger in {ledger_dir} "
-                    f"({e.__class__.__name__}: {e})"))
+        changed = True
+    elif ledger_wrote and companion_root is not None:
+        actions.append(
+            f"recorded companion root {companion_root} in "
+            f"{home / hook_install.COMPANION_ROOTS_RELPATH}"
+        )
+        changed = True
+    for _spec, name, payload, _primary in payloads:
+        changed = _install_script(
+            hooks_dir / name, payload, dry_run=dry_run,
+            actions=actions) or changed
 
-        if not dry_run:
-            unwritable = _preflight_writable(probe_dirs)
-            if unwritable:
-                return InstallResult(harness, error=f"Refusing: {unwritable}")
-            if should_record_companion and companion_root is not None:
-                ledger_wrote, record_err = hook_install._record_companion_root(
-                    home,
-                    companion_root,
-                    record_default_root,
-                )
-                if record_err is not None:
-                    return InstallResult(harness, error=f"Refusing: {record_err}")
+    if declined_rearm:
+        # ⛔ THE DECLINE IS REPORTED, NOT SWALLOWED. The seam IS installed (our
+        # handlers are merged beside the foreign one), but the definition stays
+        # switched OFF because switching it on would start a script Tortoise did
+        # not write — so "installed" and "will run" differ here and the run has to
+        # say which one it achieved. A `--dry-run` says the same thing in the
+        # conditional, because nothing was written: the past tense on a file this
+        # run never touched is the #15626 review's finding.
+        verb = "[dry-run] would leave" if dry_run else "⚠️ left"
+        merged = "would be merged" if dry_run else "are merged"
+        actions.append(
+            f"{verb} the {layout.hook_container!r} hook switched off in "
+            f"{settings_path} — it also holds a handler Tortoise did not write, "
+            "so switching the definition on would start that script too. Our "
+            f"handlers {merged} beside it; re-enable the hook yourself if you "
+            "want both to run")
 
-        actions: list[str] = []
-        changed = False
-        if dry_run and ledger_needs_record and companion_root is not None:
-            actions.append(
-                f"[dry-run] would record companion root {companion_root} in "
-                f"{home / hook_install.COMPANION_ROOTS_RELPATH}"
-            )
-            changed = True
-        elif ledger_wrote and companion_root is not None:
-            actions.append(
-                f"recorded companion root {companion_root} in "
-                f"{home / hook_install.COMPANION_ROOTS_RELPATH}"
-            )
-            changed = True
-        for _spec, name, payload, _primary in payloads:
-            changed = _install_script(
-                hooks_dir / name, payload, dry_run=dry_run,
-                actions=actions) or changed
+    if before != json.dumps(data, sort_keys=True):
+        events = "/".join(dict.fromkeys(
+            spec.event for spec, _n, _p, primary in payloads if primary))
+        repaired_verb = "Repaired/merged" if "volunteer-turn.sh" in before else "merged"
+        if dry_run:
+            actions.append(f"[dry-run] would merge the {events} hook "
+                           f"registrations into {settings_path}")
+        else:
+            _atomic_bytes(settings_path,
+                          (json.dumps(data, indent=2) + "\n").encode("utf-8"),
+                          0o644 if not settings_path.exists()
+                          else settings_path.stat().st_mode & 0o777)
+            actions.append(f"{repaired_verb} the {events} hook registrations into "
+                           f"{settings_path}")
+        changed = True
 
-        if declined_rearm:
-            # ⛔ THE DECLINE IS REPORTED, NOT SWALLOWED. The seam IS installed (our
-            # handlers are merged beside the foreign one), but the definition stays
-            # switched OFF because switching it on would start a script Tortoise did
-            # not write — so "installed" and "will run" differ here and the run has to
-            # say which one it achieved. A `--dry-run` says the same thing in the
-            # conditional, because nothing was written: the past tense on a file this
-            # run never touched is the #15626 review's finding.
-            verb = "[dry-run] would leave" if dry_run else "⚠️ left"
-            merged = "would be merged" if dry_run else "are merged"
-            actions.append(
-                f"{verb} the {layout.hook_container!r} hook switched off in "
-                f"{settings_path} — it also holds a handler Tortoise did not write, "
-                "so switching the definition on would start that script too. Our "
-                f"handlers {merged} beside it; re-enable the hook yourself if you "
-                "want both to run")
-
-        if before != json.dumps(data, sort_keys=True):
-            events = "/".join(dict.fromkeys(
-                spec.event for spec, _n, _p, primary in payloads if primary))
-            repaired_verb = "Repaired/merged" if "volunteer-turn.sh" in before else "merged"
-            if dry_run:
-                actions.append(f"[dry-run] would merge the {events} hook "
-                               f"registrations into {settings_path}")
-            else:
-                _atomic_bytes(settings_path,
-                              (json.dumps(data, indent=2) + "\n").encode("utf-8"),
-                              0o644 if not settings_path.exists()
-                              else settings_path.stat().st_mode & 0o777)
-                actions.append(f"{repaired_verb} the {events} hook registrations into "
-                               f"{settings_path}")
-            changed = True
-
-        if (
-            layout.companion is not None
-            and comp_data is not None
-            and comp_path is not None
-            and (
-                comp_before != json.dumps(comp_data, sort_keys=True, allow_nan=False)
-                or comp_hardlinked
-                or comp_wrong_case_name is not None
-                or not comp_path.exists()
-            )
-        ):
-            comp_events = "/".join(dict.fromkeys(
-                ev
-                for spec, _n, _p, primary in payloads
-                if primary and (ev := layout.companion.event_for(spec.event)) is not None
-            ))
-            if dry_run:
-                actions.extend(f"[dry-run] {a}" for a in comp_merge_actions)
-                if comp_wrong_case_name is not None:
-                    actions.append(
-                        f"[dry-run] would rename {comp_path.parent / comp_wrong_case_name} "
-                        f"→ {comp_path} (Grok Build discovery requires lowercase '.json')"
-                    )
+    if (
+        layout.companion is not None
+        and comp_data is not None
+        and comp_path is not None
+        and (
+            comp_before != json.dumps(comp_data, sort_keys=True, allow_nan=False)
+            or comp_hardlinked
+            or comp_wrong_case_name is not None
+            or not comp_path.exists()
+        )
+    ):
+        comp_events = "/".join(dict.fromkeys(
+            ev
+            for spec, _n, _p, primary in payloads
+            if primary and (ev := layout.companion.event_for(spec.event)) is not None
+        ))
+        if dry_run:
+            actions.extend(f"[dry-run] {a}" for a in comp_merge_actions)
+            if comp_wrong_case_name is not None:
                 actions.append(
-                    f"[dry-run] would merge the {comp_events} Grok Build hook "
-                    f"registrations into {comp_path}")
-            else:
-                comp_path.parent.mkdir(parents=True, exist_ok=True)
-                # Rename BEFORE writing the merge: the reverse order lets the
-                # rename overwrite the merged bytes on a case-sensitive FS.
-                if comp_wrong_case_name is not None:
-                    os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
-                    actions.append(
-                        f"renamed {comp_path.parent / comp_wrong_case_name} → {comp_path} "
-                        "(Grok Build discovery requires lowercase '.json')"
-                    )
-                _atomic_bytes(
-                    comp_path,
-                    (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
-                    0o644 if not comp_path.exists()
-                    else comp_path.stat().st_mode & 0o777,
+                    f"[dry-run] would rename {comp_path.parent / comp_wrong_case_name} "
+                    f"→ {comp_path} (Grok Build discovery requires lowercase '.json')"
                 )
-                actions.extend(comp_merge_actions)
+            actions.append(
+                f"[dry-run] would merge the {comp_events} Grok Build hook "
+                f"registrations into {comp_path}")
+        else:
+            comp_path.parent.mkdir(parents=True, exist_ok=True)
+            # Rename BEFORE writing the merge: the reverse order lets the
+            # rename overwrite the merged bytes on a case-sensitive FS.
+            if comp_wrong_case_name is not None:
+                os.rename(comp_path.parent / comp_wrong_case_name, comp_path)
                 actions.append(
-                    f"merged the {comp_events} Grok Build hook registrations into "
-                    f"{comp_path}")
-            changed = True
+                    f"renamed {comp_path.parent / comp_wrong_case_name} → {comp_path} "
+                    "(Grok Build discovery requires lowercase '.json')"
+                )
+            _atomic_bytes(
+                comp_path,
+                (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
+                0o644 if not comp_path.exists()
+                else comp_path.stat().st_mode & 0o777,
+            )
+            actions.extend(comp_merge_actions)
+            actions.append(
+                f"merged the {comp_events} Grok Build hook registrations into "
+                f"{comp_path}")
+        changed = True
 
     # #16781: a "both" seam (Cursor sessionStart) survives `record off` with
     # `capture.harnesses.<h>=false`; re-arm capture on install / `record on`.
@@ -5007,113 +5030,125 @@ def _remove_layout_seam(harness: str, root: Path, *,
     settings_path = layout.settings_path(root)
     assert settings_path is not None
 
-    if include_inject:
-        capture_specs = list(layout.scripts)
-        both_specs = []
-    else:
-        capture_specs = [s for s in layout.scripts if s.capability == "capture"]
-        both_specs = [s for s in layout.scripts if s.capability == "both"]
-
-    for target in (*[hooks_dir / name
-                     for spec in capture_specs
-                     for name in ([spec.name] + ([spec.windows_name]
-                                                 if spec.windows_name else []))],
-                   settings_path):
-        escape = _symlink_escape(root, target, label=f"{harness} config dir")
-        if escape:
-            return InstallResult(harness, error=f"Refusing: {escape}")
-
-    data, refusal = _load_settings(settings_path)
-    if refusal:
-        return InstallResult(harness, error=f"Refusing: {refusal}")
-    if data is None:
-        return InstallResult(harness, error=(
-            f"Refusing: {settings_path} could not be read — refusing to touch "
-            "it. Remove the registrations manually."))
-
-    before = json.dumps(data, sort_keys=True)
-    removed_events: list[str] = []
-    for spec in capture_specs:
-        try:
-            if _remove_capture_registration(
-                    data, script_name=spec.name, event=spec.event, root=root,
-                    hooks_dir=layout.hooks_dir, flat=layout.flat_entry,
-                    container=layout.hook_container):
-                removed_events.append(spec.event)
-        except ValueError as e:
-            return InstallResult(harness, error=(
-                f"Refusing: {settings_path} has {e} — refusing to touch it, "
-                "so no registration is left pointing at a deleted script. "
-                "Merge manually."))
-
-    # A companion registration can sit at more than one root: the resolved one
-    # ($GROK_HOME when set, else <home>/.grok), the default <home>/.grok when
-    # $GROK_HOME changed after an install, and any previously recorded custom
-    # $GROK_HOME roots. Removing the scripts while any file still registers
-    # them leaves Grok Build pointing at a deleted script.
-    lock_stack = contextlib.ExitStack()
-    if not dry_run and home is not None and layout.companion is not None:
-        state_dir, state_err = hook_install._resolve_companion_ledger_dir(home)
-        # Take the ledger lock whenever anything is installed, so a concurrent
-        # first-ever install cannot publish a registration this removal then
-        # leaves pointing at deleted scripts. When nothing at all is present,
-        # stop without creating ~/.tortoise (no-op writes nothing).
-        present = bool(removed_events) or any(
-            os.path.lexists(hooks_dir / name)
-            for spec in layout.scripts
-            for name in ([spec.name] + ([spec.windows_name]
-                                      if spec.windows_name else []))
-        )
-        if not present and state_err is None and state_dir is not None:
-            present = any(
-                os.path.lexists(state_dir / rel_name)
-                for rel_name in (
-                    hook_install.COMPANION_ROOTS_RELPATH.name,
-                    hook_install.COMPANION_ROOTS_LOCK_RELPATH.name,
-                )
-            )
+    primary_root: Path | None = None
+    tx_state_dir: Path | None = None
+    if layout.companion is not None:
         try:
             primary_root = hook_install._companion_root(layout, root, home)
         except ValueError as e:
             return InstallResult(harness, error=f"Refusing: {e}")
-        if not present and primary_root is not None:
+        if primary_root is not None:
             overlap = hook_install._companion_overlap_refusal(
                 layout, root, primary_root, home=home,
             )
             if overlap:
                 return InstallResult(harness, error=f"Refusing: {overlap}")
-        if not present:
-            roots_to_check: list[Path] = []
-            if primary_root is not None:
-                roots_to_check.append(primary_root)
-            try:
-                default_home: Path | None = Path(home).expanduser()
-            except RuntimeError:
-                default_home = None
-            if default_home is not None:
-                roots_to_check.append(
-                    default_home / layout.companion.root_home_default)
-            present = any(
-                os.path.lexists(layout.companion.registration_path(r))
-                for r in roots_to_check
+        if home is not None:
+            state_dir, state_err = hook_install._resolve_companion_ledger_dir(home)
+            # Keep zero-write no-op removal when nothing is installed at all
+            # (no settings, scripts, ledger/lockfile, or companion registration).
+            present = (
+                state_err is not None
+                or os.path.lexists(settings_path)
+                or any(
+                    os.path.lexists(hooks_dir / name)
+                    for spec in layout.scripts
+                    for name in ([spec.name] + ([spec.windows_name]
+                                              if spec.windows_name else []))
+                )
             )
-        if not present:
-            return InstallResult(harness, changed=False, actions=())
-        if state_err is None and state_dir is not None:
-            try:
-                state_dir.mkdir(parents=True, exist_ok=True)
-                lock_stack.enter_context(hook_install._companion_ledger_lock(state_dir))
-            except OSError as e:
-                return InstallResult(harness, error=(
-                    f"Refusing: cannot lock companion root ledger in {state_dir} "
-                    f"({e.__class__.__name__}: {e})"))
+            if not present and state_dir is not None:
+                present = any(
+                    os.path.lexists(state_dir / rel_name)
+                    for rel_name in (
+                        hook_install.COMPANION_ROOTS_RELPATH.name,
+                        hook_install.COMPANION_ROOTS_LOCK_RELPATH.name,
+                    )
+                )
+            if not present:
+                roots_to_check: list[Path] = []
+                if primary_root is not None:
+                    roots_to_check.append(primary_root)
+                try:
+                    default_home: Path | None = Path(home).expanduser()
+                except RuntimeError:
+                    default_home = None
+                if default_home is not None:
+                    roots_to_check.append(
+                        default_home / layout.companion.root_home_default)
+                for r_chk in roots_to_check:
+                    reg_p = layout.companion.registration_path(r_chk)
+                    if os.path.lexists(reg_p):
+                        present = True
+                        break
+                    d_state, _d_detail = hook_install._companion_dir_discoverability(
+                        reg_p, file_present=False,
+                    )
+                    if d_state != "ok":
+                        present = True
+                        break
+            if not present:
+                return InstallResult(harness, changed=False, actions=())
+            tx_state_dir, lock_err = hook_install._preflight_companion_tx_lock(home)
+            if lock_err is not None:
+                return InstallResult(harness, error=f"Refusing: {lock_err}")
+
+    lock_stack = contextlib.ExitStack()
+    if not dry_run and tx_state_dir is not None:
+        try:
+            tx_state_dir.mkdir(parents=True, exist_ok=True)
+            lock_stack.enter_context(hook_install._companion_ledger_lock(tx_state_dir))
+        except OSError as e:
+            return InstallResult(harness, error=(
+                f"Refusing: cannot lock companion root ledger in {tx_state_dir} "
+                f"({e.__class__.__name__}: {e})"))
     try:
+        if include_inject:
+            capture_specs = list(layout.scripts)
+            both_specs = []
+        else:
+            capture_specs = [s for s in layout.scripts if s.capability == "capture"]
+            both_specs = [s for s in layout.scripts if s.capability == "both"]
+
+        for target in (*[hooks_dir / name
+                         for spec in capture_specs
+                         for name in ([spec.name] + ([spec.windows_name]
+                                                     if spec.windows_name else []))],
+                       settings_path):
+            escape = _symlink_escape(root, target, label=f"{harness} config dir")
+            if escape:
+                return InstallResult(harness, error=f"Refusing: {escape}")
+
+        data, refusal = _load_settings(settings_path)
+        if refusal:
+            return InstallResult(harness, error=f"Refusing: {refusal}")
+        if data is None:
+            return InstallResult(harness, error=(
+                f"Refusing: {settings_path} could not be read — refusing to touch "
+                "it. Remove the registrations manually."))
+
+        before = json.dumps(data, sort_keys=True)
+        removed_events: list[str] = []
+        for spec in capture_specs:
+            try:
+                if _remove_capture_registration(
+                        data, script_name=spec.name, event=spec.event, root=root,
+                        hooks_dir=layout.hooks_dir, flat=layout.flat_entry,
+                        container=layout.hook_container):
+                    removed_events.append(spec.event)
+            except ValueError as e:
+                return InstallResult(harness, error=(
+                    f"Refusing: {settings_path} has {e} — refusing to touch it, "
+                    "so no registration is left pointing at a deleted script. "
+                    "Merge manually."))
+
+        # A companion registration can sit at more than one root: the resolved one
+        # ($GROK_HOME when set, else <home>/.grok), the default <home>/.grok when
+        # $GROK_HOME changed after an install, and any previously recorded custom
+        # $GROK_HOME roots. Removing the scripts while any file still registers
+        # them leaves Grok Build pointing at a deleted script.
         companion_plans: list[tuple[Path, Path, dict, str, list[str]]] = []
         if layout.companion is not None:
-            try:
-                primary_root = hook_install._companion_root(layout, root, home)
-            except ValueError as e:
-                return InstallResult(harness, error=f"Refusing: {e}")
             candidate_roots: list[Path] = []
             if primary_root is not None:
                 candidate_roots.append(primary_root)
@@ -5143,12 +5178,31 @@ def _remove_layout_seam(harness: str, root: Path, *,
             # must not be mistaken for a registration left behind a symlink.
             non_symlink_roots: list[Path] = []
             symlink_roots: list[Path] = []
+            covered_comp_entries: set[tuple[int, int, str]] = set()
             for candidate_root in candidate_roots:
                 cand_path = layout.companion.registration_path(candidate_root)
                 cand_state, _cand_detail = hook_install._companion_path_state(
                     candidate_root, cand_path)
-                (symlink_roots if cand_state == "symlink" else non_symlink_roots
-                 ).append(candidate_root)
+                if cand_state == "symlink":
+                    symlink_roots.append(candidate_root)
+                else:
+                    non_symlink_roots.append(candidate_root)
+                    if cand_state == "present":
+                        covered_key = hook_install._companion_hardlink_entry_key(cand_path)
+                        if covered_key is not None:
+                            covered_comp_entries.add(covered_key)
+                    elif cand_state == "absent":
+                        cand_disc_state, cand_disc_detail = (
+                            hook_install._companion_dir_discoverability(
+                                cand_path, file_present=False,
+                            )
+                        )
+                        if cand_disc_state == "wrong_case":
+                            covered_key = hook_install._companion_hardlink_entry_key(
+                                cand_path.parent / str(cand_disc_detail),
+                            )
+                            if covered_key is not None:
+                                covered_comp_entries.add(covered_key)
             seen_comp_entries: set[tuple[int, int, str]] = set()
             for companion_root in (*non_symlink_roots, *symlink_roots):
                 comp_wrong_case_name: str | None = None
@@ -5218,10 +5272,6 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     return InstallResult(harness, error=(
                         f"Refusing: {comp_detail} — refusing to touch it so no "
                         "registration is left pointing at a deleted script."))
-                escape = _symlink_escape(
-                    companion_root, comp_path, label=f"{harness} Grok hooks dir")
-                if escape:
-                    return InstallResult(harness, error=f"Refusing: {escape}")
                 disc_state, disc_detail = hook_install._companion_dir_discoverability(
                     comp_path, file_present=(comp_state == "present"),
                 )
@@ -5242,6 +5292,10 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     if comp_wrong_case_name is not None
                     else comp_path
                 )
+                escape = _symlink_escape(
+                    companion_root, comp_src_path, label=f"{harness} Grok hooks dir")
+                if escape:
+                    return InstallResult(harness, error=f"Refusing: {escape}")
                 if comp_wrong_case_name is not None:
                     leaf = hook_install._companion_leaf_refusal(comp_src_path)
                     if leaf is not None:
@@ -5252,7 +5306,12 @@ def _remove_layout_seam(harness: str, root: Path, *,
                 if non_regular:
                     return InstallResult(harness, error=non_regular)
                 sib_aliases = hook_install._companion_discoverable_hardlink_aliases(
-                    comp_src_path)
+                    comp_src_path,
+                    extra_dirs=hook_install._known_companion_hooks_dirs(
+                        layout, root, home, extra_roots=candidate_roots,
+                    ),
+                    covered_entries=covered_comp_entries,
+                )
                 if sib_aliases:
                     return InstallResult(harness, error=(
                         f"Refusing: {comp_path} shares a hard-link inode with "
@@ -5419,15 +5478,15 @@ def _remove_layout_seam(harness: str, root: Path, *,
                             f"[dry-run] would remove our {comp_events} Grok Build hook "
                             f"registrations from {comp_path}")
                 else:
-                    # Rename a wrong-case file to the canonical name before
-                    # the write/unlink so the real file is the one we touch.
-                    if comp_src_path != comp_path:
-                        os.rename(comp_src_path, comp_path)
                     if comp_empty:
-                        comp_path.unlink()
+                        comp_src_path.unlink()
                         actions.append(
-                            f"removed {comp_path} ({comp_events} registrations cleared)")
+                            f"removed {comp_src_path} ({comp_events} registrations cleared)")
                     else:
+                        # Rename a wrong-case file to the canonical name before
+                        # writing so the merged file lives at the canonical path.
+                        if comp_src_path != comp_path:
+                            os.rename(comp_src_path, comp_path)
                         _atomic_bytes(
                             comp_path,
                             (json.dumps(comp_data, indent=2, allow_nan=False) + "\n").encode("utf-8"),
