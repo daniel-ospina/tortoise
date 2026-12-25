@@ -1238,6 +1238,17 @@ def test_parent_session_correlation_stitches_child_turns_and_skips_triggering_us
         event_created_at="2026-12-25T18:05:00+00:00") == [
         "[user] follow-up about Harborlight", "[assistant] answer"]
 
+    # An out-of-range indexed turn on an ordinary transcript fails closed even
+    # when its capture-time timestamps are after the event.
+    ordinary_indexed = [
+        (0, "[user] tell me about Harborlight allocation",
+         "2026-12-25T18:03:00+00:00"),
+        (1, "[assistant] answer", "2026-12-25T18:03:05+00:00"),
+    ]
+    assert mf._later_texts(
+        ordinary_indexed, turn_index=99, surface="turn_recall",
+        event_created_at="2026-12-25T17:00:00+00:00") == []
+
     # The writer's role-less `unknown` sentinel is not a speaker to frame with.
     assert mf._turn_texts([
         {"index": 0, "content": "unframed body", "speaker": "unknown"},
@@ -1375,6 +1386,12 @@ def test_live_parent_session_correlation_correlates_per_turn_captures(
                 "SET created_at = '2026-12-25T18:05:00+00:00'::timestamptz "
                 "WHERE id = %s",
                 (ev_id,))
+            # Session rows FK into node_identity (org_id, graph_id, label, key).
+            cur.execute(
+                "INSERT INTO public.node_identity "
+                "(org_id, graph_id, node_label, node_key) VALUES "
+                "(%s, %s, 'Session', %s), (%s, %s, 'Session', %s)",
+                (org_id, graph_id, child_prev, org_id, graph_id, child_next))
             # Prior captured turn (before injection)
             cur.execute(
                 "INSERT INTO public.session "

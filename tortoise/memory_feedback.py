@@ -604,9 +604,18 @@ def _later_texts(turn_texts: Sequence[tuple[int | None, str, Any]],
                 if _turn_role(text) in (None, "user")
             ]
             if user_positions:
-                if turn_index < 1 or turn_index > len(user_positions):
-                    candidates = _later_by_timestamp(
-                        indexed, event_created_at, per_turn_captures=per_turn)
+                if turn_index < 1:
+                    candidates = []
+                elif turn_index > len(user_positions):
+                    # Only per-turn child captures can be proven to follow an
+                    # indexed injection by timestamp; an ordinary transcript's
+                    # timestamps are capture-time, so fail closed.
+                    candidates = (
+                        _later_by_timestamp(
+                            indexed, event_created_at,
+                            per_turn_captures=True)
+                        if per_turn else []
+                    )
                 else:
                     # The injection is served at the current user prompt
                     # (turn_index), so that prompt itself is not a follow-up
@@ -893,7 +902,7 @@ def _fetch_parent_child_sessions(
             "WHERE org_id = %s AND graph_id = %s "
             "AND (props->>'source' = ANY(%s) "
             "     OR props->>'parent_session_id' = %s) "
-            "ORDER BY created_at DESC NULLS FIRST, id DESC LIMIT %s",
+            "ORDER BY created_at DESC NULLS LAST, id DESC LIMIT %s",
             (org_id, graph_id, sources, session_id, capped),
         )
         # Newest `capped` children, re-ordered ascending for stitching (same

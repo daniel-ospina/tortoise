@@ -122,7 +122,7 @@ BEGIN
         -- recent turns), re-ordered ascending for chronological stitching.
         SELECT m.id, m.created_at
         FROM matched AS m
-        ORDER BY m.created_at DESC NULLS FIRST, m.id DESC
+        ORDER BY m.created_at DESC NULLS LAST, m.id DESC
         LIMIT v_limit
     )
     SELECT b.id AS session_id, b.created_at
