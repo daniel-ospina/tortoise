@@ -16551,10 +16551,12 @@ async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
                     "message": ("X-Tortoise-Org does not match the "
                                 "credential's workspace.")},
         ) from None
-    if effective == base:
-        return org
     out = dict(org)
     out["_effective_policy"] = effective
+    # Presence matters even when the header narrows to the policy the credential
+    # already has (e.g. X-Tortoise-Write-Graph naming a bound graph): the
+    # request is project-narrowed and must not regain the legacy exceptions.
+    out["_project_narrowed"] = True
     return out
 
 
@@ -42453,20 +42455,6 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
     namespace, real_graph_id = await _resolve_graph_data_target(org_id, graph_id)
     if namespace is None:
         raise HTTPException(status_code=404, detail="Unknown graph")
-    if not session_user_id and key_ctx.get("graph_id"):
-        # C5 #2114 cross-graph rule: a graph-bound key's binding is a
-        # boundary. Compare PHYSICAL names, so the default-graph alias
-        # ('default' vs the real gid) cannot be used to slip across — and
-        # reject a binding that resolved to NOTHING (`get_current_org`
-        # fail-closes a graph-bound key to graph_namespace=None; `not bound`
-        # is that refusal, not a pass).
-        bound = key_ctx.get("graph_namespace")
-        if not bound or bound != namespace:
-            raise HTTPException(
-                status_code=403,
-                detail={"error_code": "GRAPH_SCOPED_KEY_CROSS_GRAPH",
-                        "message": "A graph-scoped key can only read its own "
-                                   "graph's packs."})
     # #17317: a key caller needs the data-plane read scope; EVERY caller whose
     # effective policy is narrowed (key, session, OAuth, project header) needs
     # the target graph to be within its readable grant.
@@ -42479,6 +42467,22 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
         raise _scope_denied("graph packs", "graphs:read",
                             "Key lacks graphs:read scope for graph packs.")
     policy = _effective_policy_for_org(key_ctx)
+    if not session_user_id and key_ctx.get("graph_id"):
+        # C5 #2114 cross-graph rule: a graph-bound key's binding is a
+        # boundary unless the effective asymmetric read grant explicitly
+        # includes the requested graph. Compare PHYSICAL names, and reject a
+        # binding that resolved to NOTHING (fail-closed).
+        bound = key_ctx.get("graph_namespace")
+        _policy_reads_target = (
+            getattr(policy, "read_mode", "none") == "all"
+            or can_read_graph(policy, real_graph_id)
+        )
+        if not bound or (bound != namespace and not _policy_reads_target):
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "GRAPH_SCOPED_KEY_CROSS_GRAPH",
+                        "message": "A graph-scoped key can only read its own "
+                                   "graph's packs."})
     if (getattr(policy, "read_mode", "none") != "all"
             and not can_read_graph(policy, real_graph_id)):
         raise HTTPException(

@@ -64,6 +64,7 @@ def _policy_context(*, org_id=ORG, graph_id=None, namespace=None,
         mcp_auth._current_effective_policy.set(effective_policy),
         mcp_auth._current_read_scope_asymmetric.set(asymmetric),
         mcp_auth._current_cred_bound_graph_id.set(graph_id),
+        mcp_auth._current_project_narrowed.set(False),
     ]
     try:
         yield
@@ -76,6 +77,7 @@ def _policy_context(*, org_id=ORG, graph_id=None, namespace=None,
             mcp_auth._current_effective_policy,
             mcp_auth._current_read_scope_asymmetric,
             mcp_auth._current_cred_bound_graph_id,
+            mcp_auth._current_project_narrowed,
         ], tokens, strict=True))):
             var.reset(tok)
 
@@ -1123,3 +1125,111 @@ def test_mcp_discovery_lists_multiple_restricted_read_graphs_and_write_only(
         assert r3.status_code == 200, r3.text
         text3 = _mcp_result_text(body3)
         assert gs["a"]["namespace"] in text3 and gs["secret"]["namespace"] in text3, text3
+        r4, body4 = _mcp_call(
+            tc, owner, "tortoise_graph_overview", {"section": "graphs"},
+            {HEADER_READ_GRAPHS: READ_GRAPHS_NONE})
+        assert r4.status_code == 200, r4.text
+        text4 = _mcp_result_text(body4)
+        assert gs["a"]["namespace"] in text4 and gs["secret"]["namespace"] in text4, text4
+
+
+# ── Fourth review follow-ups ──────────────────────────────────────────────
+
+
+def test_project_write_header_equal_to_bound_policy_still_narrows():
+    from tortoise import hosted_api as ha
+
+    org = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["team:manage", "graphs:write"], "graph_id": G_A["graph_id"],
+        "read_scope_mode": "legacy", "read_graph_ids": [],
+    }
+    req = _FakeRequest({HEADER_WRITE_GRAPH: G_A["graph_id"]})
+    out = asyncio.run(ha._apply_project_narrowing_to_org(org, req))
+    assert out is not org and out.get("_project_narrowed") is True
+    assert out.get("_effective_policy") is not None
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._enforce_graph_admin_target_policy(
+            out, ORG, "default"))
+    assert excinfo.value.status_code == 403
+
+
+def test_mcp_bound_manager_header_write_bound_graph_denies_default(
+        tmp_path, monkeypatch):
+    tc, reg, team, gs = _mcp_test_client(tmp_path, monkeypatch, "hdr-bound-mcp")
+    key = reg._apikey_create(
+        team["id"], "bound-mgr", scopes=["team:manage", "graphs:write"],
+        graph_id=gs["a"]["graph_id"])["api_key"]
+    with tc:
+        r, body = _mcp_call(
+            tc, key, "tortoise_graph_set_recording",
+            {"recording": True, "graph_id": "default"},
+            {HEADER_WRITE_GRAPH: gs["a"]["graph_id"]})
+        assert r.status_code == 200, r.text
+        result = (body or {}).get("result") or {}
+        assert result.get("isError") is True, body
+        # No project header: the documented C6 default-recovery exception stays.
+        r2, body2 = _mcp_call(
+            tc, key, "tortoise_graph_set_recording",
+            {"recording": True, "graph_id": "default"})
+        assert r2.status_code == 200, r2.text
+        result2 = (body2 or {}).get("result") or {}
+        assert result2.get("isError") is not True, body2
+
+
+def test_sense_making_bound_key_reads_asymmetric_secondary_grant(monkeypatch):
+    from tortoise import hosted_api as ha
+    from tortoise import sense_making_routes as smr
+
+    async def _fake_ns(org_id, graph_id):
+        for row in ROWS:
+            if graph_id in (row.get("graph_id"), row.get("stable_id")):
+                return row["namespace"]
+        return None
+
+    monkeypatch.setattr(ha, "_resolve_graph_data_namespace", _fake_ns)
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda _org: ROWS)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    org = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read"], "graph_id": G_A["graph_id"],
+        "graph_namespace": G_A["namespace"],
+        "read_scope_mode": "selected",
+        "read_graph_ids": [G_A["graph_id"], G_B["graph_id"]],
+    }
+    scoped, _, _ = asyncio.run(smr._authorize_workspace_access(
+        org, "read", "sense", graph_id=G_B["graph_id"]))
+    assert scoped["graph_id"] == G_B["graph_id"]
+    assert scoped["graph_namespace"] == G_B["namespace"]
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(smr._authorize_workspace_access(
+            org, "read", "sense", graph_id=G_SECRET["graph_id"]))
+    assert excinfo.value.status_code == 403
+    assert excinfo.value.detail["error_code"] == "GRAPH_SCOPE_LOCKED"
+
+
+def test_graph_packs_read_bound_key_allows_asymmetric_secondary_grant(
+        monkeypatch):
+    from tortoise import hosted_api as ha
+
+    async def _org_node(_org_id):
+        return {"org_id": ORG, "status": "active"}
+
+    monkeypatch.setattr(ha, "_org_node", _org_node)
+    monkeypatch.setattr(ha, "_ensure_not_suspended", lambda _o: None)
+    monkeypatch.setattr(ha, "_registry_graph_list", lambda _org: ROWS)
+    monkeypatch.setattr(ha, "_graph_packs_view_for", lambda ns: (
+        {"revision": 0, "configured": False, "namespaces": None}, []))
+    bound = {
+        "org_id": ORG, "key_id": "k", "legacy_full_access": False,
+        "scopes": ["graphs:read"], "graph_id": G_A["graph_id"],
+        "graph_namespace": G_A["namespace"],
+        "read_scope_mode": "selected",
+        "read_graph_ids": [G_A["graph_id"], G_B["graph_id"]],
+    }
+    payload = asyncio.run(ha._graph_packs_read(
+        G_B["graph_id"], ORG, bound))
+    assert payload["graph_id"] == G_B["graph_id"]
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(ha._graph_packs_read(G_SECRET["graph_id"], ORG, bound))
+    assert excinfo.value.status_code == 403

@@ -927,6 +927,8 @@ def _wait_bound_arrival() -> float | None:
 #: signature stable for monkeypatched unit tests).
 _RESOLVE_GRAPH_WRITES: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "_RESOLVE_GRAPH_WRITES", default=False)
+_CURRENT_TOOL_ARGS: contextvars.ContextVar[dict | None] = contextvars.ContextVar(
+    "_CURRENT_TOOL_ARGS", default=None)
 _WAIT_BOUND_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar(
     "tortoise_wait_bound_deadline", default=None)
 
@@ -2288,13 +2290,20 @@ def _enforce_mcp_tool_scope(name: str) -> None:
     legacy = bool(_current_legacy_full_access.get())
     policy = _mcp_auth.current_effective_policy()
     entry = get_tool_by_name().get(name)
+    _args = _CURRENT_TOOL_ARGS.get()
+    _is_graphs_discovery = (
+        name == "tortoise_list_graphs"
+        or (name == "tortoise_graph_overview"
+            and isinstance(_args, dict)
+            and _args.get("section") == "graphs")
+    )
     if scopes is None or legacy:
         if entry is not None:
             if entry.writes and policy.write_mode == "none":
                 raise AuthorizationError(
                     f"{_mcp_auth._REFUSAL_AUTHZ_POLICY_WRITE_LEAD}{name}.")
             if not entry.writes and policy.read_mode == "none":
-                if (name == "tortoise_list_graphs"
+                if (_is_graphs_discovery
                         and policy.write_mode != "none"):
                     return
                 raise AuthorizationError(
@@ -2320,7 +2329,7 @@ def _enforce_mcp_tool_scope(name: str) -> None:
             raise AuthorizationError(
                 f"{_mcp_auth._REFUSAL_AUTHZ_READ_SCOPE_LEAD}{name}.")
         if policy.read_mode == "none":
-            if (name == "tortoise_list_graphs"
+            if (_is_graphs_discovery
                     and policy.write_mode != "none"):
                 return
             raise AuthorizationError(
@@ -3771,7 +3780,11 @@ async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None,
     # #2050: budget BEFORE the scope gate — the REST twin charges before its
     # scope check too, so the two surfaces agree on what consumes budget.
     await _check_mcp_op_budget(name, org_id)
-    _enforce_mcp_tool_scope(name)
+    _arg_tok = _CURRENT_TOOL_ARGS.set(arguments if isinstance(arguments, dict) else None)
+    try:
+        _enforce_mcp_tool_scope(name)
+    finally:
+        _CURRENT_TOOL_ARGS.reset(_arg_tok)
     maybe_record_mcp_read(
         name, org_id, _current_org_limits.get(),
         # REVIEW-FIX P2 (#4057): `arguments` is the raw PRE-validation dict, and
@@ -13444,6 +13457,7 @@ def tortoise_graph_set_recording(recording: bool | None,
         _allowed = can_write_graph(_policy, _target_real)
         if (not _allowed and gid == "default" and not _is_asym
                 and _policy == _cred_policy
+                and not _mcp_auth._current_project_narrowed.get()
                 and _bound_id and "team:manage" in set(scopes or [])
                 and "graphs:write" in set(scopes or [])):
             _allowed = True

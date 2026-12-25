@@ -196,15 +196,53 @@ async def _authorize_workspace_access(
         target_real_id = None
         if bound_gid:
             if req_gid is not None and req_gid != bound_gid:
-                raise HTTPException(
+                # Writes stay bound to the primary graph. A read may switch to
+                # another graph only when the effective asymmetric read grant
+                # explicitly includes it ("Writes to A, Also reads B").
+                _locked = HTTPException(
                     status_code=403,
                     detail={
                         "error_code": "GRAPH_SCOPE_LOCKED",
                         "message": f"Credential is bound to graph {bound_gid!r} and cannot access {req_gid!r}.",
                     },
                 )
-            scoped_org = dict(org)
-            target_real_id = bound_gid
+                if action == "write":
+                    raise _locked
+                _rmode = getattr(policy, "read_mode", "none")
+                _granted_ids = getattr(policy, "read_graph_ids", frozenset())
+                if not (_rmode == "all"
+                        or req_gid == "default"
+                        or (isinstance(req_gid, str) and req_gid in _granted_ids)):
+                    raise _locked
+                if req_gid == "default":
+                    try:
+                        _ns, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], "default")
+                    except Exception:
+                        _ns, real_id = None, None
+                else:
+                    _ns = await ha._resolve_graph_data_namespace(
+                        org["org_id"], req_gid)
+                    _ns2 = None
+                    try:
+                        _ns2, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], req_gid)
+                    except Exception:
+                        real_id = None
+                    if not _ns:
+                        _ns = _ns2
+                if not _ns:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Graph {req_gid!r} not found")
+                target_real_id = real_id or req_gid
+                if not can_read_graph(policy, target_real_id):
+                    raise _locked
+                scoped_org = {**org, "graph_id": target_real_id,
+                              "graph_namespace": _ns}
+            else:
+                scoped_org = dict(org)
+                target_real_id = bound_gid
         else:
             if req_gid in (None, "default"):
                 scoped_org = dict(org)

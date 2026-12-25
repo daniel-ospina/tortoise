@@ -98,6 +98,8 @@ _current_cred_bound_graph_id: ContextVar[str | None] = ContextVar(
     "_current_cred_bound_graph_id", default=None)
 _current_read_scope_asymmetric: ContextVar[bool] = ContextVar(
     "_current_read_scope_asymmetric", default=False)
+_current_project_narrowed: ContextVar[bool] = ContextVar(
+    "_current_project_narrowed", default=False)
 _transport_mode: ContextVar[str | None] = ContextVar("_transport_mode", default=None)
 # #16804: request-scoped memo of the org-scoped SDK (`_get_org_sdk`).
 # Every hosted MCP write used to construct TWO SDKs for one tool call — one for
@@ -2990,6 +2992,13 @@ class OrgResolutionMiddleware(BaseHTTPMiddleware):
             org.get("read_scope_mode", "legacy") != "legacy"
             or bool(org.get("read_graph_ids") or [])
         )
+        try:
+            from tortoise.project_routing import parse_project_narrowing_headers
+            _pn = parse_project_narrowing_headers(request.headers)
+            _current_project_narrowed.set(
+                bool(_pn.write_graph_present or _pn.read_graphs_present))
+        except Exception:
+            _current_project_narrowed.set(True)
         _current_default_graph_id.set(org.get("default_graph_id"))
         _current_key_id.set(org.get("key_id"))
         _current_cred_bound_graph_id.set(org.get("graph_id"))
@@ -3274,6 +3283,7 @@ class TransportModeMiddleware(BaseHTTPMiddleware):
         _current_key_id.set(None)
         _current_cred_bound_graph_id.set(None)
         _current_read_scope_asymmetric.set(False)
+        _current_project_narrowed.set(False)
         # #2600: selfhost/static transports have no tenant resolution → no
         # human actor (ContextVar default is None per request; explicit reset
         # mirrors the sibling ContextVars above).
