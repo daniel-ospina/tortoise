@@ -6345,12 +6345,13 @@ def test_unchanged_turn_replay_preserves_row_versions_and_applies_edits(tenant):
                 return cur.fetchall()
 
         record_projection.replay(
-            [{"type": "SessionRecorded", "id": sid, "turn_count": 4}],
+            [{"type": "SessionRecorded", "id": sid, "turn_count": 5}],
             app, org_id=org, graph_id=graph, position=False)
         turns = [{"id": f"{sid}_t{i}", "content": "original", "pointKind": "event",
                   "speaker": "user", "is_episodic": True, "status": "draft",
                   "embedding": [0.2, 0.1], "embeddingText": "enriched",
-                  "priorNote": "keep"} for i in range(4)]
+                  "priorNote": "keep"} for i in range(5)]
+        turns[4]["extractedFrom"] = ["x"]
         before = write(turns)
         for turn in turns:
             del turn["priorNote"]  # compare merged props, not the incoming tail
@@ -6358,11 +6359,15 @@ def test_unchanged_turn_replay_preserves_row_versions_and_applies_edits(tenant):
         turns[1]["content"] = "original!"  # unchanged search vector
         turns[2]["embedding"] = None
         turns[3]["embeddingText"] = None
+        # Same stored TEXT as the list. Only its type marker changes.
+        turns[4]["extractedFrom"] = '["x"]'
         edited = write(turns)
         assert edited[0] == before[0]
         assert edited[1][1] == "original!"
         assert edited[2][2] is None and before[2][2] is not None
         assert edited[3][3]["embeddingText"] is None
+        marker = "_recordJsonList_extractedFrom"
+        assert before[4][3][marker] is True and marker not in edited[4][3]
         assert all(row[3]["priorNote"] == "keep" for row in edited)
         with record_projection.scope_connection(app, org) as cur:
             cur.execute("UPDATE public.point SET cache_tier='graph' "
