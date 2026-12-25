@@ -614,6 +614,15 @@ GROK_HOOK_FILENAME = "tortoise.json"
 #: Characters that cause Grok Build's command runner to invoke ``sh -c`` rather
 #: than executing the path directly (``xai-grok-hooks/src/runner/command.rs``).
 _GROK_SHELL_METACHARS = frozenset(" |&;><$")
+#: Environment keys always injected by Grok Build's command runner and stripped
+#: from user handler ``env`` before expansion (``xai-grok-hooks/src/config.rs``).
+_GROK_RUNNER_ALWAYS_SET_ENV: frozenset[str] = frozenset({
+    "GROK_HOOK_EVENT",
+    "GROK_HOOK_NAME",
+    "GROK_SESSION_ID",
+    "GROK_WORKSPACE_ROOT",
+    "CLAUDE_PROJECT_DIR",
+})
 #: Numeric and nesting bounds matching Grok Build's pinned ``serde_json 1.0.149``
 #: parser (default recursion limit 128 decrements before descending, rejecting
 #: depth > 127; integer range covers signed ``i64`` through unsigned ``u64``
@@ -3265,42 +3274,236 @@ def _shell_split_fragments(text: str, *, _depth: int = 0) -> list[str]:
     return out
 
 
+def _expand_grok_env_pass(
+    text: str,
+    effective_env: dict[str, str],
+    *,
+    expand_modifiers: bool,
+    max_len: int = 65536,
+) -> str:
+    """Single-pass ``$VAR`` / ``${VAR}`` expansion mirroring Grok Build.
+
+    Mirrors ``xai-grok-hooks/src/env_expand.rs``: plain ``$NAME`` and
+    ``${NAME}`` expand from ``effective_env`` while unset references,
+    unterminated braces, shell specials, and empty identifiers survive verbatim.
+    When ``expand_modifiers`` is true (modeling the runtime ``sh -c`` pass),
+    basic POSIX modifier forms (``:-``, ``:=``, ``:?``, ``:+``, ``-``, ``=``,
+    ``?``, ``+``) are resolved against ``effective_env``.
+    """
+    parts: list[str] = []
+    out_len = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch != "$":
+            nxt = text.find("$", i)
+            chunk = text[i:] if nxt == -1 else text[i:nxt]
+            out_len += len(chunk)
+            if out_len > max_len:
+                return text
+            parts.append(chunk)
+            i = n if nxt == -1 else nxt
+            continue
+        if i + 1 >= n:
+            out_len += 1
+            if out_len > max_len:
+                return text
+            parts.append("$")
+            break
+        nxt_ch = text[i + 1]
+        if nxt_ch == "{":
+            body_start = i + 2
+            name_end = body_start
+            while name_end < n and text[name_end].isascii() and (
+                text[name_end].isalnum() or text[name_end] == "_"
+            ):
+                name_end += 1
+            close = text.find("}", name_end)
+            if close == -1:
+                out_len += 1
+                if out_len > max_len:
+                    return text
+                parts.append("$")
+                i += 1
+                continue
+            name = text[body_start:name_end]
+            raw_ref = text[i:close + 1]
+            if not name:
+                emit = raw_ref
+            elif name_end == close:
+                emit = effective_env.get(name, raw_ref)
+            elif expand_modifiers and name in effective_env:
+                mod = text[name_end:close]
+                val = effective_env[name]
+                if mod.startswith((":-", ":=")):
+                    emit = val if val != "" else mod[2:]
+                elif mod.startswith(":?"):
+                    emit = val if val != "" else raw_ref
+                elif mod.startswith(":+"):
+                    emit = mod[2:] if val != "" else ""
+                elif mod.startswith(("-", "=", "?")):
+                    emit = val
+                elif mod.startswith("+"):
+                    emit = mod[1:]
+                else:
+                    emit = raw_ref
+            else:
+                emit = raw_ref
+            out_len += len(emit)
+            if out_len > max_len:
+                return text
+            parts.append(emit)
+            i = close + 1
+            continue
+        if nxt_ch.isascii() and (nxt_ch.isalpha() or nxt_ch == "_"):
+            end_id = i + 2
+            while end_id < n and text[end_id].isascii() and (
+                text[end_id].isalnum() or text[end_id] == "_"
+            ):
+                end_id += 1
+            name = text[i + 1:end_id]
+            emit = effective_env[name] if name in effective_env else text[i:end_id]
+            out_len += len(emit)
+            if out_len > max_len:
+                return text
+            parts.append(emit)
+            i = end_id
+            continue
+        chunk = text[i:i + 2]
+        out_len += len(chunk)
+        if out_len > max_len:
+            return text
+        parts.append(chunk)
+        i += 2
+    return "".join(parts)
+
+
+def _expand_grok_handler_env(
+    command: str,
+    handler_env: dict[str, str] | None,
+) -> tuple[str, str | None]:
+    """Expand handler-level ``env`` entries matching Grok Build load + shell passes.
+
+    Returns ``(load_expanded, runtime_expanded_or_none)``.  Runner-reserved keys
+    in :data:`_GROK_RUNNER_ALWAYS_SET_ENV` are ignored and ambient process env
+    is never consulted.
+    """
+    if not isinstance(handler_env, dict) or "$" not in command:
+        return command, None
+    effective_env = {
+        k: v
+        for k, v in handler_env.items()
+        if isinstance(k, str)
+        and isinstance(v, str)
+        and k not in _GROK_RUNNER_ALWAYS_SET_ENV
+    }
+    if not effective_env:
+        return command, None
+    load_expanded = _expand_grok_env_pass(
+        command, effective_env, expand_modifiers=False,
+    )
+    if "$" in load_expanded and len(load_expanded) <= 65536:
+        rt = _expand_grok_env_pass(
+            load_expanded, effective_env, expand_modifiers=True,
+        )
+        runtime_expanded = rt if rt != load_expanded else None
+    else:
+        runtime_expanded = None
+    return load_expanded, runtime_expanded
+
+
+def _path_leaf_is_spec(raw_path: str, spec_name: str) -> bool:
+    """True when ``raw_path`` names ``spec_name`` without a trailing slash."""
+    return (
+        bool(raw_path)
+        and not raw_path.endswith("/")
+        and raw_path.rsplit("/", 1)[-1] == spec_name
+    )
+
+
+def _parent_matches_hooks_dir(
+    raw_parent: str | Path,
+    target_parents: set[str],
+    target_parent_inode: tuple[int, int] | None,
+) -> bool:
+    """True when ``raw_parent`` refers to the same directory as our hooks dir.
+
+    Never applies lexical ``os.path.normpath`` when ``".."`` is present so a
+    symlinked subdirectory followed by ``..`` obeys POSIX resolution rather than
+    collapsing lexically.
+    """
+    parent_str = str(raw_parent)
+    if "\x00" in parent_str:
+        return False
+    try:
+        st = os.stat(raw_parent)
+    except (OSError, ValueError):
+        st = None
+    if (
+        st is not None
+        and target_parent_inode is not None
+        and (st.st_dev, st.st_ino) == target_parent_inode
+    ):
+        return True
+    try:
+        if str(Path(raw_parent).resolve()) in target_parents:
+            return True
+    except (OSError, ValueError, RuntimeError):
+        pass
+    if ".." not in Path(raw_parent).parts:
+        return os.path.normpath(parent_str) in target_parents
+    return False
+
+
 def _fragment_matches_companion_script(
     frag: str,
     spec: HookScriptSpec,
     layout: HarnessLayout,
     target_parents: set[str],
     target_parent_inode: tuple[int, int] | None,
+    *,
+    source_dir: Path | None = None,
+    override_home: str | None = None,
 ) -> bool:
     """True when ``frag`` names our script by basename under our hooks directory."""
-    if os.path.basename(frag) != spec.name:
+    if not _path_leaf_is_spec(frag, spec.name):
         return False
     if frag.startswith("/"):
-        raw_parent = os.path.dirname(frag)
-        if os.path.normpath(raw_parent) in target_parents:
-            return True
-        try:
-            st = os.stat(raw_parent)
-        except OSError:
-            st = None
-        if st is not None and target_parent_inode is not None and (
-            st.st_dev, st.st_ino
-        ) == target_parent_inode:
-            return True
-        try:
-            return str(Path(raw_parent).resolve()) in target_parents
-        except (OSError, ValueError, RuntimeError):
+        return _parent_matches_hooks_dir(
+            os.path.dirname(frag), target_parents, target_parent_inode,
+        )
+    if frag.startswith("~/"):
+        if override_home is not None:
+            if override_home.startswith("/"):
+                return _parent_matches_hooks_dir(
+                    os.path.dirname(f"{override_home.rstrip('/')}/{frag[2:]}"),
+                    target_parents,
+                    target_parent_inode,
+                )
             return False
-    if layout.root_home_default:
+        if layout.root_home_default:
+            want_tail = os.path.normpath(
+                f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
+            )
+            return os.path.normpath(frag[2:]) == want_tail
+        return False
+    if override_home is None and layout.root_home_default:
         want_tail = os.path.normpath(
             f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
         )
-        for prefix in ("~/", "$HOME/", "${HOME}/"):
+        for prefix in ("$HOME/", "${HOME}/"):
             if frag.startswith(prefix):
                 return os.path.normpath(frag[len(prefix):]) == want_tail
     if frag.startswith(("$", "~")):
         return False
-    return os.path.normpath(frag) == os.path.normpath(spec.rel_command)
+    if source_dir is not None:
+        return _parent_matches_hooks_dir(
+            (source_dir / frag).parent,
+            target_parents,
+            target_parent_inode,
+        )
+    return False
 
 
 def _classify_companion_handler_command(
@@ -3309,26 +3512,40 @@ def _classify_companion_handler_command(
     spec: HookScriptSpec,
     layout: HarnessLayout,
     root: Path,
+    *,
+    handler_env: dict[str, str] | None = None,
+    source_dir: Path | None = None,
 ) -> Literal["exclusive", "ambiguous", "foreign"]:
     """Classify a Grok companion handler command as exclusive, ambiguous, or foreign.
 
-    - ``"exclusive"``: exact ``expected_command``, or (when ``spec.command_args``
-      is empty) a bare/single-quoted/safe-double-quoted spelling of our script
-      path (``abs_str``, parent-resolved ``resolved_str`` without ``$``, or
-      ``spec.rel_command``) with no redirects, wrappers, expansions, or extra
+    - ``"exclusive"``: exact ``expected_command``, or (when unexpanded and
+      ``spec.command_args`` is empty) a bare/single-quoted/safe-double-quoted
+      spelling of our script path (``abs_str``, parent-resolved ``resolved_str``
+      without ``$``, or a canonical ``source_dir``-relative path resolving to
+      our hooks dir) with no redirects, wrappers, expansions, or extra
       arguments. Never resolves the script leaf itself, so an in-root symlink
       ``tortoise-session-end.sh -> audit.sh`` cannot steal ownership of ``audit.sh``.
     - ``"ambiguous"``: references our script path (including normalized aliases
-      such as ``./hooks/tortoise-session-end.sh`` and quoted redirects such as
-      ``shlex.quote(script) + ">/dev/null"``) inside a compound command, redirect,
-      arithmetic expansion, wrapper, or with extra arguments.
+      such as ``./hooks/tortoise-session-end.sh``, handler-level ``env``
+      expansions, non-canonical ``source_dir``-relative paths, and quoted
+      redirects such as ``shlex.quote(script) + ">/dev/null"``) inside a
+      compound command, redirect, arithmetic expansion, wrapper, or with extra
+      arguments.
     - ``"foreign"``: unrelated command (including workspace-owned
-      ``$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh`` and symlink targets
-      with a different basename such as ``audit.sh``) — leave untouched.
+      ``$CLAUDE_PROJECT_DIR/hooks/tortoise-session-end.sh``, Grok-local
+      ``hooks/tortoise-session-end.sh`` under ``$GROK_HOME/hooks/``, and symlink
+      targets with a different basename such as ``audit.sh``) — leave untouched.
     """
     if not isinstance(command, str):
         return "foreign"
-    if command == expected_command:
+    override_home = (
+        handler_env.get("HOME")
+        if isinstance(handler_env, dict) and isinstance(handler_env.get("HOME"), str)
+        else None
+    )
+    load_cmd, runtime_cmd = _expand_grok_handler_env(command, handler_env)
+    env_expanded = load_cmd != command
+    if not env_expanded and command == expected_command:
         return "exclusive"
     abs_path = layout.hooks_root(Path(root)) / spec.name
     abs_str = str(abs_path)
@@ -3338,35 +3555,6 @@ def _classify_companion_handler_command(
     except (OSError, ValueError, RuntimeError):
         resolved_parent = abs_path.parent
         resolved_str = abs_str
-    exact_targets: list[str] = [abs_str]
-    if resolved_str != abs_str and "$" not in resolved_str:
-        exact_targets.append(resolved_str)
-    if spec.rel_command not in exact_targets:
-        exact_targets.append(spec.rel_command)
-    if not spec.command_args:
-        for cand in exact_targets:
-            if (
-                not any(ch in cand for ch in _GROK_SHELL_METACHARS)
-                and not cand.startswith("~")
-                and command == cand
-            ):
-                return "exclusive"
-            if command == shlex.quote(cand):
-                return "exclusive"
-            if "'" not in cand and command == f"'{cand}'":
-                return "exclusive"
-            if not any(ch in cand for ch in '$`"\\') and command == f'"{cand}"':
-                return "exclusive"
-    boundary_l = r"(?<![A-Za-z0-9_./-])"
-    boundary_r = r"(?![A-Za-z0-9_./-])"
-    path_alts = [re.escape(abs_str)]
-    if resolved_str != abs_str:
-        path_alts.append(re.escape(resolved_str))
-    if layout.root_home_default:
-        home_tail = f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
-        path_alts.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(home_tail))
-    path_alts.append(re.escape(spec.rel_command))
-    pattern = re.compile(f"{boundary_l}(?:{'|'.join(path_alts)}){boundary_r}")
     target_parents = {
         os.path.normpath(str(abs_path.parent)),
         os.path.normpath(str(resolved_parent)),
@@ -3377,14 +3565,78 @@ def _classify_companion_handler_command(
         target_parent_inode = (pst.st_dev, pst.st_ino)
     except OSError:
         target_parent_inode = None
-    for frag in _shell_split_fragments(command):
-        if _fragment_matches_companion_script(
-            frag, spec, layout, target_parents, target_parent_inode,
-        ) or pattern.search(frag):
+    exact_targets: list[str] = [abs_str]
+    if resolved_str != abs_str and "$" not in resolved_str:
+        exact_targets.append(resolved_str)
+    if not env_expanded and not spec.command_args:
+        for cand in exact_targets:
+            if (
+                not any(ch in cand for ch in _GROK_SHELL_METACHARS)
+                and not cand.startswith("~")
+                and load_cmd == cand
+            ):
+                return "exclusive"
+            if load_cmd == shlex.quote(cand):
+                return "exclusive"
+            if "'" not in cand and load_cmd == f"'{cand}'":
+                return "exclusive"
+            if not any(ch in cand for ch in '$`"\\') and load_cmd == f'"{cand}"':
+                return "exclusive"
+        if (
+            source_dir is not None
+            and not load_cmd.startswith(("/", "~"))
+            and not any(ch in load_cmd for ch in _GROK_SHELL_METACHARS)
+            and not any(ch in load_cmd for ch in "'\"\\")
+            and _path_leaf_is_spec(load_cmd, spec.name)
+            and load_cmd == os.path.normpath(load_cmd)
+            and _parent_matches_hooks_dir(
+                (source_dir / load_cmd).parent,
+                target_parents,
+                target_parent_inode,
+            )
+        ):
+            return "exclusive"
+    boundary_l = r"(?<![A-Za-z0-9_./-])"
+    boundary_r = r"(?![A-Za-z0-9_./-])"
+    path_alts = [re.escape(abs_str)]
+    if resolved_str != abs_str:
+        path_alts.append(re.escape(resolved_str))
+    if override_home is None and layout.root_home_default:
+        home_tail = f"{layout.root_home_default}/{layout.hooks_dir}/{spec.name}"
+        path_alts.append(r"(?:~|\$HOME|\$\{HOME\})/" + re.escape(home_tail))
+    pattern = re.compile(f"{boundary_l}(?:{'|'.join(path_alts)}){boundary_r}")
+    candidates = [load_cmd]
+    if runtime_cmd is not None:
+        candidates.append(runtime_cmd)
+    for cand_cmd in candidates:
+        if (
+            not any(ch in cand_cmd for ch in _GROK_SHELL_METACHARS)
+            and not cand_cmd.startswith("~")
+            and _fragment_matches_companion_script(
+                cand_cmd,
+                spec,
+                layout,
+                target_parents,
+                target_parent_inode,
+                source_dir=source_dir,
+                override_home=override_home,
+            )
+        ):
             return "ambiguous"
-    unescaped = re.sub(r"\\(.)", r"\1", command)
-    if pattern.search(command) or pattern.search(unescaped):
-        return "ambiguous"
+        for frag in _shell_split_fragments(cand_cmd):
+            if _fragment_matches_companion_script(
+                frag,
+                spec,
+                layout,
+                target_parents,
+                target_parent_inode,
+                source_dir=source_dir,
+                override_home=override_home,
+            ) or pattern.search(frag):
+                return "ambiguous"
+        unescaped = re.sub(r"\\(.)", r"\1", cand_cmd)
+        if pattern.search(cand_cmd) or pattern.search(unescaped):
+            return "ambiguous"
     return "foreign"
 
 
@@ -3394,6 +3646,8 @@ def _companion_entry_handlers(
     spec: HookScriptSpec,
     layout: HarnessLayout,
     root: Path,
+    *,
+    source_dir: Path | None = None,
 ) -> tuple[list[dict], list[dict]]:
     """Return ``(exclusive_handlers, ambiguous_handlers)`` in a Grok MatcherGroup."""
     if not isinstance(entry, dict):
@@ -3406,8 +3660,15 @@ def _companion_entry_handlers(
     for child in children:
         if not isinstance(child, dict) or child.get("type") != "command":
             continue
+        child_env = child.get("env") if isinstance(child.get("env"), dict) else None
         cls = _classify_companion_handler_command(
-            child.get("command"), expected_command, spec, layout, root,
+            child.get("command"),
+            expected_command,
+            spec,
+            layout,
+            root,
+            handler_env=child_env,
+            source_dir=source_dir,
         )
         if cls == "exclusive":
             exclusive.append(child)
@@ -4596,6 +4857,11 @@ def _grok_matcher_group_refusal(data: dict) -> str | None:
                         for k, v in env.items()
                     ):
                         return f'a "{event}" handler "env" must map strings to strings'
+                    if any("\x00" in k or "\x00" in v for k, v in env.items()):
+                        return (
+                            f'a "{event}" handler at index {g_idx}.{h_idx} has a NUL '
+                            'byte in "env"'
+                        )
                 if htype == "command":
                     cmd = handler.get("command")
                     if not isinstance(cmd, str) or not cmd.strip():
@@ -4775,6 +5041,7 @@ def _companion_settings_findings(
             for entry in entries:
                 matched, ambiguous = _companion_entry_handlers(
                     entry, expected_command, spec, layout, root,
+                    source_dir=comp_path.parent,
                 )
                 if ambiguous:
                     ambiguous_ours.extend(ambiguous)
@@ -4873,6 +5140,7 @@ def _companion_settings_findings(
             for entry in entries:
                 exclusive, ambiguous = _companion_entry_handlers(
                     entry, expected_command, spec, layout, root,
+                    source_dir=comp_path.parent,
                 )
                 if exclusive or ambiguous:
                     findings.append(Finding(
@@ -4913,6 +5181,23 @@ def _merge_companion_settings(
         canonical_event = aliases[0]
         expected_command = _companion_spec_command(layout, spec, root)
         # Pass 1: collect and validate ALL owned handler configs before mutating.
+        mapped = set(aliases)
+        for other_ev in sorted(hooks):
+            if other_ev not in _GROK_KNOWN_EVENT_KEYS or other_ev in mapped:
+                continue
+            other_entries = hooks.get(other_ev)
+            if not isinstance(other_entries, list):
+                continue
+            for entry in other_entries:
+                other_exc, other_amb = _companion_entry_handlers(
+                    entry, expected_command, spec, layout, root,
+                    source_dir=comp_path.parent,
+                )
+                if other_exc or other_amb:
+                    raise ValueError(
+                        f"{comp_path} also references {spec.name} under "
+                        f"{other_ev} — remove that entry manually"
+                    )
         all_owned: list[dict] = []
         for ev_key in aliases:
             entries = hooks.get(ev_key)
@@ -4921,6 +5206,7 @@ def _merge_companion_settings(
             for entry in entries:
                 exclusive, ambiguous = _companion_entry_handlers(
                     entry, expected_command, spec, layout, root,
+                    source_dir=comp_path.parent,
                 )
                 if ambiguous:
                     raise ValueError(
@@ -4950,6 +5236,7 @@ def _merge_companion_settings(
             for entry in entries:
                 matched, _ambiguous = _companion_entry_handlers(
                     entry, expected_command, spec, layout, root,
+                    source_dir=comp_path.parent,
                 )
                 if not matched:
                     kept_entries.append(entry)

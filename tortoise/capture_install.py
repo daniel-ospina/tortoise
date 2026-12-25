@@ -5030,6 +5030,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     for spec, comp_command, mapped_aliases in spec_commands:
                         exclusive, ambiguous = hook_install._companion_entry_handlers(
                             entry, comp_command, spec, layout, root,
+                            source_dir=comp_path.parent,
                         )
                         if ambiguous:
                             return InstallResult(harness, error=(
@@ -5058,6 +5059,7 @@ def _remove_layout_seam(harness: str, root: Path, *,
                     for entry in entries:
                         exclusive, _ambiguous = hook_install._companion_entry_handlers(
                             entry, comp_command, spec, layout, root,
+                            source_dir=comp_path.parent,
                         )
                         if not exclusive:
                             kept_entries.append(entry)
