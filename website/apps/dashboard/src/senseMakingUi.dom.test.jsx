@@ -483,6 +483,8 @@ describe('SpatialEdges', () => {
           { id: 'e-owned-coh', operator_id: 'op-own-coh', from_id: 'a', to_id: 'h', predicate: 'ownedBy', mechanism: 'coherence', display_label: 'Owned by coherence', mitigations: [] },
           { id: 'e-rel-coh', operator_id: 'op-rel-coh', from_id: 'a', to_id: 'i', predicate: 'related', mechanism: 'coherence', display_label: 'Related coherence', mitigations: [] },
           { id: 'e-rel', from_id: 'a', to_id: 'g', mechanism: 'related', predicate: 'related', display_label: 'Related', mitigations: [] },
+          { id: 'e-neutral-coh', operator_id: 'op-neut-coh', from_id: 'a', to_id: 'j', predicate: 'coherence', mechanism: 'coherence', direction: '-', display_label: 'Neutral coherence', mitigations: [] },
+          { id: 'e-neutral-impl', operator_id: 'op-neut-impl', from_id: 'a', to_id: 'k', mechanism: 'IMPL', direction: '-', display_label: 'Neutral IMPL', mitigations: [] },
         ]}
         positions={{
           a: { x: 10, y: 10 },
@@ -494,6 +496,8 @@ describe('SpatialEdges', () => {
           g: { x: 200, y: 260 },
           h: { x: 200, y: 310 },
           i: { x: 200, y: 360 },
+          j: { x: 200, y: 410 },
+          k: { x: 200, y: 460 },
         }}
         canWrite={true}
         onMitigateEdge={onMitigateEdge}
@@ -505,6 +509,8 @@ describe('SpatialEdges', () => {
     expect(screen.getByText('Depends on')).toBeTruthy()
     expect(screen.getByText('Owned by coherence')).toBeTruthy()
     expect(screen.getByText('Related coherence')).toBeTruthy()
+    expect(screen.getByText('Neutral coherence')).toBeTruthy()
+    expect(screen.getByText('Neutral IMPL')).toBeTruthy()
     const buttons = screen.getAllByRole('button', { name: /Adjust relevance/i })
     expect(buttons).toHaveLength(4)
     fireEvent.click(buttons[0])
@@ -839,6 +845,41 @@ describe('ConnectComposer', () => {
 
     const reason2 = await screen.findByPlaceholderText(/Regional DNS TTL/i)
     fireEvent.change(reason2, { target: { value: 'Unsupported carrier' } })
+    fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
+
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/does not support a relevance adjustment/i))
+    expect(onMitigate).not.toHaveBeenCalled()
+
+    onMitigate.mockClear()
+    rerender(
+      <ConnectComposer
+        targetEdge={{
+          operator_id: 'op-neut-1',
+          from_id: 'claim-coh',
+          from_title: 'Rollback playbook',
+          to_id: 'opt-1',
+          to_title: 'Argo Rollouts',
+          mechanism: 'coherence',
+          direction: '-',
+        }}
+        onFetchCandidates={vi.fn().mockResolvedValue({
+          mode: 'edge_mitigation',
+          prompt: 'Add claim to mitigate / boost relevance of Rollback playbook on Argo Rollouts',
+          suggested_id: 'decrease:moderate',
+          primary: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+          more: [],
+          candidates: [
+            { id: 'decrease:moderate', charge: 'decrease', magnitude: 'moderate', display_label: 'Mitigates relevance · moderate (0.65×)', write_path: 'mitigation' },
+          ],
+        })}
+        onMitigate={onMitigate}
+      />,
+    )
+
+    const reasonNeutral = await screen.findByPlaceholderText(/Regional DNS TTL/i)
+    fireEvent.change(reasonNeutral, { target: { value: 'Neutral edge' } })
     fireEvent.click(screen.getByRole('button', { name: /Save relevance adjustment/i }))
 
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/does not support a relevance adjustment/i))
