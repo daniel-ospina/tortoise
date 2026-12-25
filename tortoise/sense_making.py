@@ -7620,6 +7620,16 @@ def _planning_cycle_kinds_for_registry(registry: Any) -> set[str]:
     )
 
 
+def _is_planning_cycle_node(
+    props: Mapping[str, Any],
+    labels: Sequence[Any] | None,
+    cycle_kinds: set[str],
+) -> bool:
+    return props.get("objectKind") in cycle_kinds or any(
+        str(lbl) in cycle_kinds for lbl in (labels or ())
+    )
+
+
 _MAX_UTC_DT = datetime.max.replace(tzinfo=UTC)
 
 
@@ -8247,7 +8257,7 @@ def _collect_delegated_agents_for_owners(
         *,
         is_operator: bool,
     ) -> None:
-        if not sid or direction == "-" or pred not in _DELEGATION_PREDS:
+        if not sid or is_neutral_direction(direction) or pred not in _DELEGATION_PREDS:
             return
         props_dict = dict(aprops or {})
         if is_operator_node(props_dict) or _is_work_retracted(props_dict):
@@ -8489,6 +8499,8 @@ def _collect_owner_roots_from_work(
     meta_cache: dict[tuple[str, str], dict[str, Any]],
     catalog: Mapping[str, Any],
     visibility: ReadVisibilityPolicy | None,
+    include_drafts: bool,
+    include_completed: bool,
 ) -> tuple[
     list[tuple[str, list[Any], dict[str, Any]]],
     dict[str, tuple],
@@ -8570,7 +8582,10 @@ def _collect_owner_roots_from_work(
             return
         seen_pairs.add((sid_eff, wid))
         slbl_list = list(slbls or ["Subject"])
-        if sid_eff not in seen_roots:
+        owner_visible = _child_passes_lifecycle(
+            sprops_dict, include_drafts=include_drafts, include_completed=include_completed
+        )
+        if owner_visible and sid_eff not in seen_roots:
             seen_roots.add(sid_eff)
             admitted_roots.append((sid_eff, slbl_list, sprops_dict))
             if sgid is not None:
@@ -9137,6 +9152,10 @@ def work_cascade_projection(
 
         parent_pin = _pin_for_node(p_labels, p_props, parent_gid)
         is_owner_parent = clean_group == "owner" and "Subject" in p_labels
+        if is_owner_parent and not _child_passes_lifecycle(
+            p_props, include_drafts=eff_drafts, include_completed=eff_completed
+        ):
+            raise SenseMakingNotFoundError(f"Work parent not found: {req_pid!r}")
         progress_children: list[dict[str, Any]]
         filtered_children: list[dict[str, Any]]
         if parent_pin is None and _is_valid_gid(parent_gid):
@@ -9208,6 +9227,22 @@ def work_cascade_projection(
                 include_completed=eff_completed,
             )
 
+        if clean_view == "timeline":
+            _cyc_kinds = _planning_cycle_kinds_for_registry(registry)
+            progress_children = [
+                rec
+                for rec in progress_children
+                if not _is_planning_cycle_node(
+                    rec["child_props"], rec["child_labels"], _cyc_kinds
+                )
+            ]
+            filtered_children = [
+                rec
+                for rec in filtered_children
+                if not _is_planning_cycle_node(
+                    rec["child_props"], rec["child_labels"], _cyc_kinds
+                )
+            ]
         filtered_children.sort(
             key=lambda r: (
                 1 if _is_work_done(r["child_props"]) else 0,
@@ -9588,10 +9623,7 @@ def work_cascade_projection(
         vis_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
         cycle_candidates: list[tuple[str, list[Any], dict[str, Any]]] = []
         for wid, wlbls, wprops in work_candidates:
-            if (
-                wprops.get("objectKind") in planning_cycle_kinds
-                or any(str(lbl) in planning_cycle_kinds for lbl in wlbls)
-            ):
+            if _is_planning_cycle_node(wprops, wlbls, planning_cycle_kinds):
                 cycle_candidates.append((wid, wlbls, wprops))
                 continue
             if not _child_passes_lifecycle(
@@ -9730,7 +9762,13 @@ def work_cascade_projection(
             entry: tuple[str, list[Any], dict[str, Any], dict[str, Any]],
         ) -> dict[str, Any]:
             wid, wlbls, wprops, sched = entry
-            sub_all = work_children_map.get(wid, [])
+            sub_all = [
+                c
+                for c in work_children_map.get(wid, ())
+                if not _is_planning_cycle_node(
+                    c["child_props"], c["child_labels"], planning_cycle_kinds
+                )
+            ]
             sub_vis = _visible_work_children(
                 wid,
                 sub_all,
@@ -9823,6 +9861,8 @@ def work_cascade_projection(
             meta_cache=meta_cache,
             catalog=catalog,
             visibility=visibility,
+            include_drafts=eff_drafts,
+            include_completed=eff_completed,
         )
         # Owned work must never fall into "Unassigned / No owner" even if its owner is filtered out.
         linked_to_root_ids.update(

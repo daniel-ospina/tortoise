@@ -26,6 +26,7 @@ import tortoise.hosted_api as ha
 import tortoise.sense_making as sm
 from tortoise.hosted_api import TortoiseSDK, app, get_current_org_session_ungated
 from tortoise.sense_making import (
+    SenseMakingNotFoundError,
     _batch_owner_work_children,
     _build_relation_catalog,
     _build_work_schedule,
@@ -337,6 +338,9 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
         w_related = sdk.create_entity(
             "object", "Related Not Contained", objectKind="dev:issue"
         )["node"]["id"]
+        w_sprint_card = sdk.create_entity(
+            "object", "Sprint Assigned Card", objectKind="dev:issue"
+        )["node"]["id"]
 
         # Containment links inherit the cycle; related and inverted hasPart must NOT.
         sdk.link_entities("addresses", w_inherited, goal, direction="->")
@@ -351,6 +355,7 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
         )
         sdk.link_entities("hasPart", cycle_q1, w_drift)
         sdk.link_entities("partOfSprint", sprint_1, w_sprint)
+        sdk.link_entities("partOfSprint", sprint_1, w_sprint_card)
         sdk.link_entities("blocks", w_unsched, cycle_q1)
 
         # Dependencies: direct blocks + operator-mediated coherence blocks + operator-mediated dependsOn
@@ -391,7 +396,7 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             # Planning-cycle containers live only in planning_cycles, never as work bars
             assert sprint_1 not in sched_by_id
             assert sprint_1 not in unsched_by_id
-            assert tl["total_scheduled"] == 4
+            assert tl["total_scheduled"] == 5
             assert w_unsched in unsched_by_id
             assert unsched_by_id[w_unsched]["schedule"]["source"] == "unscheduled"
             assert unsched_by_id[w_unsched]["schedule"]["planning_cycle"] is None
@@ -413,6 +418,14 @@ def test_timeline_planning_cycles_drift_dependencies_and_visibility(sdk_factory)
             assert sched_by_id[w_drift]["schedule"]["drift_advisory"]["advisory"] is True
             assert sched_by_id[w_drift]["schedule"]["drift_advisory"]["cycle_id"] == cycle_q1
             assert sched_by_id[w_sprint]["schedule"]["planning_cycle"]["id"] == sprint_1
+            # A planning-cycle container is not a work child of its assigned card
+            assert sched_by_id[w_sprint_card]["child_count"] == 0
+            assert sched_by_id[w_sprint_card]["has_children"] is False
+            tl_mode1 = work_cascade_projection(
+                sdk, group_by="goal", view="timeline", parent_id=w_sprint_card
+            )
+            assert tl_mode1["items"] == []
+            assert tl_mode1["parent"]["child_count"] == 0
 
             # Planning cycles list contains both Q1 and Sprint 1
             cyc_ids = {c["id"] for c in tl["planning_cycles"]}
@@ -666,6 +679,66 @@ def test_dependency_mutual_and_padded_neutral_direction(sdk_factory):
         assert (a, b, "dependsOn") in keys
         assert (b, a, "dependsOn") in keys
         assert not any(c in (d["blocker_id"], d["blocked_id"]) for d in deps)
+
+        # Padded neutral direction is also ignored for delegated agents
+        alice = sdk.create_entity("subject", "Alice", subjectKind="role")["node"]["id"]
+        bot = sdk.create_entity("subject", "Bot", subjectKind="agent")["node"]["id"]
+        _write_cypher(
+            sdk,
+            "MATCH (bot:Subject {id: $bot}), (alice:Subject {id: $alice}) "
+            "CREATE (bot)-[:reportsTo {direction: ' - '}]->(alice)",
+            {"bot": bot, "alice": alice},
+        )
+        proj = sdk._get_proj()
+        registry = _safe_registry()
+        caches = _concept_caches_for_proj(proj, registry)
+        delegated = _collect_delegated_agents_for_owners(
+            proj.g,
+            [alice],
+            caches=caches,
+            registry=registry,
+            meta_cache={},
+            include_drafts=False,
+            visibility=None,
+        )
+        assert delegated == {}
+    finally:
+        sdk.close()
+
+
+def test_owner_subject_lifecycle_consistent_and_no_unassigned_leak(sdk_factory):
+    sdk = sdk_factory()
+    try:
+        closed = sdk.create_entity(
+            "subject", "Former Owner", subjectKind="role", isClosed=True
+        )["node"]["id"]
+        draft = sdk.create_entity(
+            "subject", "Draft Owner", subjectKind="role", status="draft"
+        )["node"]["id"]
+        active = sdk.create_entity("subject", "Active Owner", subjectKind="role")["node"]["id"]
+        w_closed = sdk.create_entity("object", "Closed Owned", objectKind="dev:issue")["node"]["id"]
+        w_draft = sdk.create_entity("object", "Draft Owned", objectKind="dev:issue")["node"]["id"]
+        w_active = sdk.create_entity("object", "Active Owned", objectKind="dev:issue")["node"]["id"]
+        sdk.link_entities("ownedBy", w_closed, closed)
+        sdk.link_entities("ownedBy", w_draft, draft)
+        sdk.link_entities("ownedBy", w_active, active)
+
+        top = work_cascade_projection(sdk, group_by="owner")
+        assert [g["id"] for g in top["groups"]] == [active]
+        unlinked_ids = {u["id"] for u in top["unlinked"]["items"]}
+        assert w_closed not in unlinked_ids and w_draft not in unlinked_ids
+
+        tl = work_cascade_projection(sdk, group_by="owner", view="timeline")
+        by_id = {
+            item["id"]: item
+            for item in [*tl["items"], *tl["unscheduled"]["items"]]
+        }
+        assert by_id[w_closed]["parent_groups"] == []
+        assert by_id[w_draft]["parent_groups"] == []
+        assert by_id[w_active]["parent_groups"][0]["id"] == active
+
+        with pytest.raises(SenseMakingNotFoundError):
+            work_cascade_projection(sdk, group_by="owner", parent_id=closed)
     finally:
         sdk.close()
 
