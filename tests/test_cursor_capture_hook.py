@@ -8479,7 +8479,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'trap ' + _q + 'exec ~/.cursor/hooks/audit-hard.sh' + _q + ' EXIT',
         'exec "$(printf %b ' + _q + _oct0S + _q + ')"',
         'printf %b ' + _q + _oct0S + _q + ' | xargs sh',
-        "exec \"$(printf %s " + " ".join(shlex.quote(c) for c in _S_hl) + ")\"",        'sudo --user root ~/.cursor/hooks/audit-hard.sh',
+        "exec \"$(printf %s " + " ".join(shlex.quote(c) for c in _S_hl) + ")\"",
+        'sudo --user root ~/.cursor/hooks/audit-hard.sh',
         'ionice --class 3 ~/.cursor/hooks/audit-hard.sh',
         'flock /tmp/x.lock -c ~/.cursor/hooks/audit-hard.sh',
         'runuser -u root ~/.cursor/hooks/audit-hard.sh',
@@ -8491,6 +8492,19 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'eval "$(cat ~/mywrap)"',
         'bash <(echo exec ~/mywrap)',
         'BASH_ENV=~/mywrap bash -c true',
+        'P=$(echo ~/mywrap); "$P"',
+        'bash -c \'A=("$HOME/my" wrap); IFS=; exec "${A[*]}"\'',
+        'A=(~/mywrap arg); exec "${A[@]}"',
+        'for P in ~/mywrap; do "$P"; done',
+        'find ~/mywrap -exec {} \\;',
+        'find ~/.cursor/hooks/audit-hard.sh -exec {} \\;',
+        'echo ~/mywrap | xargs sh -c',
+        "trap -- 'exec ~/mywrap' EXIT",
+        "flock ~/lock -c 'exec ~/mywrap'",
+        "exec flock ~/lock -c 'exec ~/mywrap'",
+        "ionice --class 2 ~/mywrap",
+        "firejail --noprofile ~/mywrap",
+        "env -C ~ bash -c 'exec ./mywrap'",
         'taskset -c 0 ~/.cursor/hooks/audit-hard.sh',
         'taskset --cpu-list 0 ~/mywrap',
         'chrt -f 1 ~/.cursor/hooks/audit-hard.sh',
@@ -8509,6 +8523,8 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         'xargs --max-args 1 ~/mywrap',
         'xargs --delimiter x ~/mywrap',
         'watch -q 1 ~/mywrap',
+        'sudo --unknown-flag val ~/mywrap',
+        "sudo --unknown-flag val flock -c 'exec ~/mywrap' /tmp/l",
     ):
         assert hook_install._classify_companion_handler_command(
             _esc_cmd,
@@ -8578,6 +8594,23 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         h_hl2 / ".cursor",
         source_dir=h_hl2 / ".grok" / "hooks",
     ) == "foreign"
+    # Symlinked dir under -P/-H/-L/trailing slash, -maxdepth, and case-sensitive -name.
+    (h_hl2 / "sym").symlink_to(h_hl2 / "bin")
+    for r14_f_amb in (
+        "find -H ~/sym -name otherwrap -exec {} \\;",
+        "find -L ~/sym -name otherwrap -exec {} \\;",
+        "find ~/sym/ -name otherwrap -exec {} \\;",
+        "find ~ -maxdepth 3 -name tortoise-session-end.sh -exec {} \\;",
+        "find ~/bin -iname OTHERWRAP -exec {} \\;",
+    ):
+        assert hook_install._classify_companion_handler_command(
+            r14_f_amb,
+            hook_install._companion_spec_command(layout, end_spec, h_hl2 / ".cursor"),
+            end_spec,
+            layout,
+            h_hl2 / ".cursor",
+            source_dir=h_hl2 / ".grok" / "hooks",
+        ) == "ambiguous", r14_f_amb
     for hl_foreign_cmd in (
         'echo "$USER" ~/.cursor/hooks/audit-hard.sh',
         'echo ~/.cursor/hooks/audit-hard.sh $(date)',
@@ -8591,6 +8624,26 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         "echo ~/mywrap | xargs echo",
         "echo ~/mywrap | xargs echo; echo : | sh",
         "find ~ -maxdepth 1 -name mywrap -exec echo {} \\;",
+        "echo ~/mywrap | xargs sh -c 'echo ok' _",
+        "trap - EXIT",
+        "trap -p EXIT",
+        'for x in ~/mywrap; do echo "$x"; done',
+        'printf -v P %s ~/mywrap; echo "$P"',
+        'A=(~/mywrap); echo "${A[@]}"',
+        'P=$(echo ~/mywrap); echo "$P"',
+        'read P <<< ~/mywrap; echo "$P"',
+        "echo $'" + _hexAlias + "'",
+        'bash -c \'echo "$(echo ~/mywrap)"\'',
+        "sh /dev/null < ~/mywrap",
+        "find -P ~/sym -name otherwrap -exec {} \\;",
+        "find ~ -maxdepth 1 -name tortoise-session-end.sh -exec {} \\;",
+        "find ~/bin -name OTHERWRAP -exec {} \\;",
+        "timeout 5 echo ~/mywrap",
+        "env FOO=1 echo ~/mywrap",
+        "nohup true; echo ~/mywrap",
+        "sudo -u root echo ~/mywrap",
+        "firejail --noprofile echo ~/mywrap",
+        "env FOO=1 grep -c ~/mywrap /dev/null",
     ):
         assert hook_install._classify_companion_handler_command(
             hl_foreign_cmd,
@@ -9315,3 +9368,85 @@ def test_grok_companion_17353_overlap_wrong_case_hardlink_shell_and_ledger(
         )
     )
     assert remove_capture("cursor", home=h_r13_cl_ok, include_inject=True).ok
+
+    # Harmless non-executing bindings stay foreign across lifecycle.
+    h_r14_b = tmp_path / "r14-harmless-bindings"
+    h_r14_b.mkdir()
+    monkeypatch.setenv("HOME", str(h_r14_b))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r14_b).ok
+    os.symlink(
+        h_r14_b / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_r14_b / "mywrap",
+    )
+    r14_b_gh = h_r14_b / ".grok" / "hooks" / "tortoise.json"
+    r14_b_doc = json.loads(r14_b_gh.read_text(encoding="utf-8"))
+    r14_b_doc["hooks"]["Stop"] = [{
+        "matcher": "*",
+        "hooks": [
+            {"type": "command", "command": 'for x in ~/mywrap; do echo "$x"; done'},
+            {"type": "command", "command": 'printf -v P %s ~/mywrap; echo "$P"'},
+            {"type": "command", "command": 'A=(~/mywrap); echo "${A[@]}"'},
+        ],
+    }]
+    r14_b_gh.write_text(json.dumps(r14_b_doc), encoding="utf-8")
+    assert not any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(
+            h_r14_b / ".cursor", "cursor", home=h_r14_b,
+        )
+    )
+    assert install_capture("cursor", home=h_r14_b).ok
+    assert hook_install.upgrade_install(
+        h_r14_b / ".cursor", "cursor", dry_run=True, home=h_r14_b,
+    ).ok
+    assert remove_capture("cursor", home=h_r14_b, include_inject=True).ok
+
+    # Symlinked settings file in another directory resolves
+    # relative commands against the discovery path (config.rs:505).
+    h_r14_sym = tmp_path / "r14-symlink-settings-dir"
+    h_r14_sym.mkdir()
+    monkeypatch.setenv("HOME", str(h_r14_sym))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r14_sym).ok
+    os.symlink(
+        h_r14_sym / ".cursor" / "hooks" / "tortoise-session-end.sh",
+        h_r14_sym / "mywrap",
+    )
+    r14_sym_gh = h_r14_sym / ".grok" / "hooks" / "tortoise.json"
+    r14_sym_doc = json.loads(r14_sym_gh.read_text(encoding="utf-8"))
+    r14_sym_doc["hooks"]["Stop"] = [{
+        "matcher": "*",
+        "hooks": [{"type": "command", "command": "mywrap"}],
+    }]
+    r14_sym_gh.write_text(json.dumps(r14_sym_doc), encoding="utf-8")
+    linked_json = h_r14_sym / "linked.json"
+    linked_json.symlink_to(r14_sym_gh)
+    alt_grok = h_r14_sym / "alt-grok"
+    alt_grok.mkdir()
+    (alt_grok / "hooks-paths").write_text(f"{linked_json}\n", encoding="utf-8")
+    monkeypatch.setenv("GROK_HOME", str(alt_grok))
+    assert any(
+        f.blocking and f.source == "companion"
+        for f in hook_install.detect_install(
+            h_r14_sym / ".cursor", "cursor", home=h_r14_sym,
+        )
+    )
+    assert not remove_capture("cursor", home=h_r14_sym, include_inject=True).ok
+    assert (h_r14_sym / ".cursor" / "hooks" / "tortoise-session-end.sh").exists()
+    monkeypatch.delenv("GROK_HOME", raising=False)
+
+    # Benign symlink with only exclusive Tortoise hooks still allows removal.
+    h_r14_sym_ok = tmp_path / "r14-symlink-settings-ok"
+    h_r14_sym_ok.mkdir()
+    monkeypatch.setenv("HOME", str(h_r14_sym_ok))
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    assert install_capture("cursor", home=h_r14_sym_ok).ok
+    linked_ok = h_r14_sym_ok / "linked.json"
+    linked_ok.symlink_to(h_r14_sym_ok / ".grok" / "hooks" / "tortoise.json")
+    alt_grok_ok = h_r14_sym_ok / "alt-grok"
+    alt_grok_ok.mkdir()
+    (alt_grok_ok / "hooks-paths").write_text(f"{linked_ok}\n", encoding="utf-8")
+    monkeypatch.setenv("GROK_HOME", str(alt_grok_ok))
+    assert remove_capture("cursor", home=h_r14_sym_ok, include_inject=True).ok
+    monkeypatch.delenv("GROK_HOME", raising=False)
