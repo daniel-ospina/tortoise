@@ -150,7 +150,8 @@ async def _authorize_workspace_access(
     ha = _ha()
     required_scope = "graphs:write" if action == "write" else "graphs:read"
     try:
-        ha._require_scope(org, required_scope, surface)
+        ha._require_scope(org, required_scope, surface,
+                          skip_policy_target=True)
         if stage is not None:
             # After _require_scope's dispatch note so pre_handler_parts stays
             # intact, and before the rest of the access work so a slow graph
@@ -184,24 +185,124 @@ async def _authorize_workspace_access(
 
         req_gid = graph_id.strip() if isinstance(graph_id, str) and graph_id.strip() else None
         bound_gid = org.get("graph_id")
+        # #17317: the target graph a graph-addressed sense-making route resolves
+        # must be permitted by the credential's effective policy (and the
+        # policy is carried onto scoped_org so _data_sdk cannot re-normalize and
+        # widen an unbound selected grant).
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        policy = ha._effective_policy_for_org(org)
+        mode_attr = "write_mode" if action == "write" else "read_mode"
+        mode_val = getattr(policy, mode_attr, "none")
+        target_real_id = None
         if bound_gid:
             if req_gid is not None and req_gid != bound_gid:
-                raise HTTPException(
+                # Writes stay bound to the primary graph. A read may switch to
+                # another graph only when the effective asymmetric read grant
+                # explicitly includes it ("Writes to A, Also reads B").
+                _locked = HTTPException(
                     status_code=403,
                     detail={
                         "error_code": "GRAPH_SCOPE_LOCKED",
                         "message": f"Credential is bound to graph {bound_gid!r} and cannot access {req_gid!r}.",
                     },
                 )
-            scoped_org = dict(org)
+                if action == "write":
+                    raise _locked
+                _rmode = getattr(policy, "read_mode", "none")
+                _granted_ids = getattr(policy, "read_graph_ids", frozenset())
+                if not (_rmode == "all"
+                        or req_gid == "default"
+                        or (isinstance(req_gid, str) and req_gid in _granted_ids)):
+                    raise _locked
+                if req_gid == "default":
+                    try:
+                        _ns, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], "default")
+                    except Exception:
+                        _ns, real_id = None, None
+                else:
+                    _ns = await ha._resolve_graph_data_namespace(
+                        org["org_id"], req_gid)
+                    _ns2 = None
+                    try:
+                        _ns2, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], req_gid)
+                    except Exception:
+                        real_id = None
+                    if not _ns:
+                        _ns = _ns2
+                if not _ns:
+                    raise HTTPException(
+                        status_code=404,
+                        detail=f"Graph {req_gid!r} not found")
+                target_real_id = real_id
+                if target_real_id is None and req_gid == "default":
+                    # Degraded default row (no stable_id) resolves no real id;
+                    # fall back to the stamped default id, or the bound id only
+                    # when the namespace is the bound one.
+                    target_real_id = org.get("default_graph_id")
+                    if (target_real_id is None and _ns
+                            and _ns == org.get("graph_namespace")):
+                        target_real_id = bound_gid
+                target_real_id = target_real_id or req_gid
+                if not (getattr(policy, "read_mode", "none") == "all"
+                        or can_read_graph(policy, target_real_id)):
+                    raise _locked
+                scoped_org = {**org, "graph_id": target_real_id,
+                              "graph_namespace": _ns}
+            else:
+                scoped_org = dict(org)
+                target_real_id = bound_gid
         else:
             if req_gid in (None, "default"):
                 scoped_org = dict(org)
+                if mode_val != "all":
+                    known = org.get("graph_id") or org.get("default_graph_id")
+                    if isinstance(known, str) and known and known != "default":
+                        target_real_id = known
+                    else:
+                        # Resolve off-loop; never call the sync registry seam
+                        # from this async route helper (#17013).
+                        try:
+                            _ns, target_real_id = await ha._resolve_graph_data_target(
+                                org["org_id"], "default")
+                        except Exception:
+                            target_real_id = None
             else:
-                resolved_ns = await ha._resolve_graph_data_namespace(org["org_id"], req_gid)
+                resolved_ns = await ha._resolve_graph_data_namespace(
+                    org["org_id"], req_gid)
                 if not resolved_ns:
                     raise HTTPException(status_code=404, detail=f"Graph {req_gid!r} not found")
-                scoped_org = {**org, "graph_id": req_gid, "graph_namespace": resolved_ns}
+                if mode_val != "all":
+                    try:
+                        _ns2, real_id = await ha._resolve_graph_data_target(
+                            org["org_id"], req_gid)
+                    except Exception:
+                        real_id = None
+                    if real_id:
+                        target_real_id = real_id
+                    elif req_gid != "default":
+                        target_real_id = req_gid
+                scoped_org = {**org, "graph_id": target_real_id or req_gid,
+                              "graph_namespace": resolved_ns}
+        _checker = can_write_graph if action == "write" else can_read_graph
+        if target_real_id is not None:
+            if not _checker(policy, target_real_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This credential's graph policy does "
+                                        "not grant access to the targeted "
+                                        "graph.")},
+                )
+        elif mode_val != "all":
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "GRAPH_SCOPE_DENIED",
+                        "message": ("This credential's graph policy has no "
+                                    "resolvable target for this graph.")},
+            )
+        scoped_org["_effective_policy"] = policy
 
         visibility = _resolve_read_visibility(scoped_org)
         return (
@@ -737,7 +838,64 @@ async def _data_sdk_for_route(scoped_org: dict, *, op: str):
         raise ha._graph_unavailable(exc) from exc
 
 
-async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
+def _visibility_scope_for_switch(scoped_org: dict):
+    """Authorize a per-request graph switch for Spaces visibility (#16596).
+
+    The pre-auth request frame is bound to the credential's default graph; a
+    sense-making ``?graph_id=`` custom target is a switch that must resolve the
+    new graph's visible set against the outer ceiling, not monotonic-Intersect
+    it with the old graph's disjoint IDs. When the target matches the bound
+    graph (or no frame is active) this is a no-op.
+    """
+    from contextlib import nullcontext
+
+    from tortoise import ep_visibility as _epv
+    from tortoise.hosted_api import _http_ep_visibility_context
+    try:
+        frame = _epv._REQUEST_VISIBILITY_FRAME.get()
+    except Exception:
+        frame = None
+    if frame is None:
+        return nullcontext()
+    req_ctx = frame.request_context or {}
+    if (scoped_org.get("graph_id") == req_ctx.get("graph_id")
+            and scoped_org.get("graph_namespace") == req_ctx.get("graph_namespace")):
+        return nullcontext()
+    return _epv._switch_graph_ep_visibility(
+        _http_ep_visibility_context(scoped_org))
+
+
+async def _visibility_scope_for_switch_async(scoped_org: dict):
+    """Resolve the switched graph's visible-id set OFF the event loop.
+
+    The visibility resolver is an injected callback that may do blocking
+    control-plane/DB work; resolving it synchronously on the loop (the sync
+    `_visibility_scope_for_switch`) is what the MCP seam fixed in #17013.
+    """
+    from contextlib import nullcontext
+
+    from tortoise import ep_visibility as _epv
+    from tortoise.hosted_api import _http_ep_visibility_context
+    try:
+        frame = _epv._REQUEST_VISIBILITY_FRAME.get()
+    except Exception:
+        frame = None
+    if frame is None:
+        return nullcontext()
+    req_ctx = frame.request_context or {}
+    if (scoped_org.get("graph_id") == req_ctx.get("graph_id")
+            and scoped_org.get("graph_namespace") == req_ctx.get("graph_namespace")):
+        return nullcontext()
+    context = _http_ep_visibility_context(scoped_org)
+    if _epv.get_ep_visibility_resolver() is None:
+        return _epv._switch_graph_ep_visibility(context)
+    from tortoise.hosted_api import _offload_ep_visibility
+    resolved = await _epv._resolve_request_visible_ids_offload(
+        context, _offload_ep_visibility)
+    return _epv._switch_graph_ep_visibility(context, pre_resolved=resolved)
+
+
+async def _run_read_body[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
     ha = _ha()
     # #17072: attribute the SDK attach vs the read work; the stages are shared
     # by reference through the request's read_stages timeline.
@@ -814,6 +972,12 @@ async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> 
     return result
 
 
+async def _run_read[T](scoped_org: dict, fn: Callable[[Any], T], *, op: str) -> T:
+    cm = await _visibility_scope_for_switch_async(scoped_org)
+    with cm:
+        return await _run_read_body(scoped_org, fn, op=op)
+
+
 async def _run_write[T](
     request: Request,
     scoped_org: dict,
@@ -823,60 +987,62 @@ async def _run_write[T](
     check_limit: bool = False,
     approved_kinds: list[str] | None = None,
 ) -> T:
-    ha = _ha()
-    sdk = await _data_sdk_for_route(scoped_org, op=op)
-    try:
-        if check_limit:
-            await ha._check_org_limit_off_loop(scoped_org, "points", op=f"{op}.limit", sdk=sdk)
-        for kind in approved_kinds or ():
-            if kind:
-                await ha._require_approved_kind(sdk, kind, door=op)
-    except Exception as exc:
-        await asyncio.to_thread(sdk.close)
-        raise _http_error(exc) from exc
-
-    started = False
-
-    def _exec_and_close():
-        nonlocal started
-        started = True
+    cm = await _visibility_scope_for_switch_async(scoped_org)
+    with cm:
+        ha = _ha()
+        sdk = await _data_sdk_for_route(scoped_org, op=op)
         try:
-            res, nodes_written, rtype, rid, detail = fn(sdk)
-            status = _projection_status(sdk=sdk, org=scoped_org)
-            if isinstance(res, dict):
-                res["projection_status"] = status
-            ha._record_write_op(scoped_org, nodes_written=nodes_written)
-            dirty = list(getattr(sdk, "_dirty_roots", ()) or ())
-            return res, rtype, rid, detail, dirty
-        finally:
-            sdk.close()
-
-    try:
-        result, res_type, res_id, detail, dirty_roots = await ha._graph_offload(_exec_and_close, op=op)
-    except Exception as exc:
-        if not started:
+            if check_limit:
+                await ha._check_org_limit_off_loop(scoped_org, "points", op=f"{op}.limit", sdk=sdk)
+            for kind in approved_kinds or ():
+                if kind:
+                    await ha._require_approved_kind(sdk, kind, door=op)
+        except Exception as exc:
             await asyncio.to_thread(sdk.close)
-        raise _http_error(exc) from exc
+            raise _http_error(exc) from exc
 
-    if dirty_roots:
-        dream_ns = scoped_org.get("graph_namespace") if scoped_org.get("graph_id") else None
-        ha._enqueue_dream(
+        started = False
+
+        def _exec_and_close():
+            nonlocal started
+            started = True
+            try:
+                res, nodes_written, rtype, rid, detail = fn(sdk)
+                status = _projection_status(sdk=sdk, org=scoped_org)
+                if isinstance(res, dict):
+                    res["projection_status"] = status
+                ha._record_write_op(scoped_org, nodes_written=nodes_written)
+                dirty = list(getattr(sdk, "_dirty_roots", ()) or ())
+                return res, rtype, rid, detail, dirty
+            finally:
+                sdk.close()
+
+        try:
+            result, res_type, res_id, detail, dirty_roots = await ha._graph_offload(_exec_and_close, op=op)
+        except Exception as exc:
+            if not started:
+                await asyncio.to_thread(sdk.close)
+            raise _http_error(exc) from exc
+
+        if dirty_roots:
+            dream_ns = scoped_org.get("graph_namespace") if scoped_org.get("graph_id") else None
+            ha._enqueue_dream(
+                scoped_org["org_id"],
+                dirty_roots,
+                graph_namespace=dream_ns,
+                record_tenant=ha._dream_record_tenant(scoped_org, dream_ns),
+                default_graph_name=ha._default_graph_name(scoped_org),
+            )
+        await ha._async_audit(
+            request,
             scoped_org["org_id"],
-            dirty_roots,
-            graph_namespace=dream_ns,
-            record_tenant=ha._dream_record_tenant(scoped_org, dream_ns),
-            default_graph_name=ha._default_graph_name(scoped_org),
+            op,
+            resource_type=res_type,
+            resource_id=res_id,
+            actor_user_id=scoped_org.get("actor_user_id"),
+            detail=detail,
         )
-    await ha._async_audit(
-        request,
-        scoped_org["org_id"],
-        op,
-        resource_type=res_type,
-        resource_id=res_id,
-        actor_user_id=scoped_org.get("actor_user_id"),
-        detail=detail,
-    )
-    return result
+        return result
 
 
 # ── Request schemas ──────────────────────────────────────────────────────────

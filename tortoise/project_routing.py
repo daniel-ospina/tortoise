@@ -154,6 +154,97 @@ def checkout_roots(cwd: Path | str | os.PathLike[str] | None = None) -> Iterator
 
 
 @dataclass(frozen=True)
+class ProjectNarrowingHeaders:
+    """Validated narrowing headers the server reads from a request (#17317).
+
+    Only these three headers are honoured; everything else is ignored. Values
+    are parsed fail-closed: an unparseable write target disables writes and an
+    unparseable read list yields zero extra reads (the credential can only be
+    narrowed further, never widened).
+    """
+
+    org: str | None = None
+    write_graph_present: bool = False
+    write_graph: str | None = None
+    read_graphs_present: bool = False
+    read_graphs: tuple[str, ...] | str = ()
+
+
+def _header_get(headers: object, name: str) -> str | None:
+    """Case-insensitive header read for Starlette Headers and plain dicts."""
+    if headers is None:
+        return None
+    getter = getattr(headers, "get", None)
+    if getter is not None:
+        try:
+            value = getter(name)
+        except Exception:
+            value = None
+        if value is not None:
+            return value if isinstance(value, str) else str(value)
+    try:
+        items = headers.items()  # type: ignore[union-attr]
+    except Exception:
+        return None
+    wanted = name.lower()
+    for key, value in items:
+        if isinstance(key, str) and key.lower() == wanted:
+            return value if isinstance(value, str) else str(value)
+    return None
+
+
+def parse_project_narrowing_headers(headers: object) -> ProjectNarrowingHeaders:
+    """Parse the three secret-less narrowing headers from a request (#17317)."""
+    raw_org = _header_get(headers, HEADER_ORG)
+    org = raw_org.strip() if isinstance(raw_org, str) and raw_org.strip() else None
+
+    write_graph_present = False
+    write_graph: str | None = None
+    raw_write = _header_get(headers, HEADER_WRITE_GRAPH)
+    if raw_write is not None:
+        write_graph_present = True
+        value = raw_write.strip()
+        if value == WRITE_GRAPH_NONE:
+            write_graph = None
+        elif not value or value == "*" or "," in value or not _safe_text(value):
+            # Fail closed: an unusable write target disables writes.
+            write_graph = None
+        else:
+            write_graph = value
+
+    read_graphs_present = False
+    read_graphs: tuple[str, ...] | str = ()
+    raw_reads = _header_get(headers, HEADER_READ_GRAPHS)
+    if raw_reads is not None:
+        read_graphs_present = True
+        value = raw_reads.strip()
+        if value == "*":
+            read_graphs = ("*",)
+        elif value == READ_GRAPHS_NONE or not value:
+            read_graphs = ()
+        else:
+            entries: list[str] = []
+            for part in value.split(","):
+                entry = part.strip()
+                if not entry:
+                    continue
+                if not _safe_text(entry) or entry in ("*", WRITE_GRAPH_NONE, READ_GRAPHS_NONE):
+                    # An invalid member poisons the whole list: fail closed.
+                    entries = []
+                    break
+                if entry not in entries:
+                    entries.append(entry)
+            read_graphs = tuple(entries)
+    return ProjectNarrowingHeaders(
+        org=org,
+        write_graph_present=write_graph_present,
+        write_graph=write_graph,
+        read_graphs_present=read_graphs_present,
+        read_graphs=read_graphs,
+    )
+
+
+@dataclass(frozen=True)
 class ProjectRouting:
     """Validated narrowing metadata from one ``.tortoise.json`` file."""
 

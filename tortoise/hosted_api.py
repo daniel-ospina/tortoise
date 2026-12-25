@@ -2467,6 +2467,31 @@ def _data_graph_name(org: dict) -> str | None:
     request (403 GRAPH_NOT_FOUND) BEFORE any write, so callers must keep it OUT
     of every real graph's bucket — fail closed, never widen.
     """
+    # #17317: a restricted credential may only name a graph its effective
+    # policy can read or write. Fail closed (None) — every caller already maps
+    # None to a refusal and no caller widens onto the default. Hand-built /
+    # non-credential dicts (no credential fields at all) keep the pre-PR path.
+    _has_cred = (
+        "_effective_policy" in org
+        or org.get("key_id") is not None
+        or org.get("legacy_full_access") is not None
+        or org.get("scopes") is not None
+        or org.get("read_scope_mode") is not None
+        or org.get("read_graph_ids") is not None
+    )
+    if _has_cred:
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        _policy = _effective_policy_for_org(org)
+        if not (getattr(_policy, "read_mode", "none") == "all"
+                and getattr(_policy, "write_mode", "none") == "all"):
+            _target = _policy_data_target_id(org)
+            if _target is not None:
+                if not (can_read_graph(_policy, _target)
+                        or can_write_graph(_policy, _target)):
+                    return None
+            elif (getattr(_policy, "read_mode", "none") != "all"
+                  and getattr(_policy, "write_mode", "none") != "all"):
+                return None
     if org.get("graph_id"):
         name = org.get("graph_namespace") or None
         if name is None:
@@ -14807,8 +14832,10 @@ async def get_current_org(request: Request) -> dict:
     # selfhost (TORTOISE_CONTROL_PLANE=registry / no Supabase creds).
     from tortoise.supabase_control import is_supabase_enabled
     if is_supabase_enabled():
-        return await _get_current_org_supabase(request, token)
-    return await _get_current_org_registry(request, token)
+        org = await _get_current_org_supabase(request, token)
+    else:
+        org = await _get_current_org_registry(request, token)
+    return await _apply_project_narrowing_to_org(org, request)
 
 
 async def _get_current_org_registry(request: Request, token: str) -> dict:
@@ -14975,14 +15002,15 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
             "t.max_points, t.max_api_keys, t.max_sessions, t.suspended_at, "
             "t.flagged_at, t.email, t.subscription_status, t.customer_email, "
             "t.grace_until, "
-            "t.graph_name, t.backup_enabled, t.auto_inject, dg.auto_inject",
+            "t.graph_name, t.backup_enabled, t.auto_inject, dg.auto_inject, "
+            "dg.id",
             params={"id": org_id},
         )
         row = org.result_set[0] if org.result_set else None
         if row:
             (tier, mu, mg, mp, mak, _ms, t_suspended, t_flagged, t_email,
              t_sub_status, t_customer_email, t_grace_until, t_graph_name,
-             t_backup_enabled, t_auto_inject, dg_auto_inject) = row
+             t_backup_enabled, t_auto_inject, dg_auto_inject, dg_id) = row
         else:
             tier, mu, mg, mp, mak, _ms = ("free", None, None, None, None, None)
             t_suspended = t_flagged = t_email = None
@@ -14991,6 +15019,7 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
             t_backup_enabled = None
             t_auto_inject = None
             dg_auto_inject = None
+            dg_id = None
         # #308 (R5): durable suspension check (registry mode — the
         # MemoryAbuseStore registry_write callback wired in
         # supabase_control.get_abuse_store writes these props).
@@ -15099,6 +15128,12 @@ async def _get_current_org_registry(request: Request, token: str) -> dict:
                 # NULL + empty scopes = legacy/owner full-access class.
                 "graph_id": graph_id,
                 "graph_namespace": graph_namespace,
+                # #17317: stamp the default graph's real id so the effective
+                # policy check never needs a synchronous control-plane read on
+                # the event loop (parity with the Supabase/session lanes).
+                "default_graph_id": (
+                    dg_id if isinstance(dg_id, str) and dg_id
+                    and dg_id != "default" else None),
                 "scopes": scopes,
                 "read_scope_mode": read_scope_mode,
                 "read_graph_ids": read_graph_ids,
@@ -16303,7 +16338,29 @@ def _data_sdk(org: dict) -> TortoiseSDK:
     _bind_actor_context(org)
     _bind_http_ep_visibility(org)
     org_id = org["org_id"]
+    from tortoise.key_permissions import can_read_graph, can_write_graph
+    policy = _effective_policy_for_org(org)
     gid = org.get("graph_id")
+    target_id = gid
+    _both_all = (getattr(policy, "read_mode", "none") == "all"
+                 and getattr(policy, "write_mode", "none") == "all")
+    if not _both_all:
+        target_id = gid or _policy_data_target_id(org)
+        if target_id is not None:
+            if not (can_read_graph(policy, target_id)
+                    or can_write_graph(policy, target_id)):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This credential's graph policy does not "
+                                        "grant access to the targeted graph.")})
+        elif (getattr(policy, "read_mode", "none") != "all"
+              and getattr(policy, "write_mode", "none") != "all"):
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "GRAPH_SCOPE_DENIED",
+                        "message": ("This credential's graph policy has no "
+                                    "resolvable read or write target.")})
     if gid:
         # The graph-bound branch of `_data_graph_name` — the ONE owner of the
         # name this request opens. The #3129/#3365 admission gate keys on the
@@ -16451,14 +16508,180 @@ async def _data_sdk_offloaded(org: dict, *,
     return sdk
 
 
-def _require_scope(org: dict, scope: str, surface: str) -> None:
+def _policy_org_mapping(org: dict) -> dict:
+    """A normalized mapping for `key_permissions` from a request org dict.
+
+    Hand-built/override org dicts sometimes omit `legacy_full_access`; fill the
+    pre-C1 convention only when the field is ABSENT (a real resolver always
+    supplies it, and a stored null/False is preserved as-is).
+    """
+    mapping = dict(org)
+    if "legacy_full_access" not in mapping:
+        scopes = mapping.get("scopes")
+        empty_scopes = scopes is None or scopes == []
+        if (empty_scopes
+                and mapping.get("read_scope_mode", "legacy") == "legacy"
+                and not (mapping.get("read_graph_ids") or [])):
+            mapping["legacy_full_access"] = True
+    return mapping
+
+
+def _effective_policy_for_org(org: dict):
+    """The #17317 effective policy (credential ∩ project headers) for *org*."""
+    policy = org.get("_effective_policy") if isinstance(org, dict) else None
+    if policy is not None:
+        return policy
+    from tortoise.key_permissions import normalize_credential_policy
+    try:
+        return normalize_credential_policy(_policy_org_mapping(org))
+    except ValueError:
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "INVALID_KEY_POLICY",
+                    "message": "This credential's graph policy is invalid — fail closed."},
+        ) from None
+
+
+async def _apply_project_narrowing_to_org(org: dict, request: Request) -> dict:
+    """#17317: apply X-Tortoise-Org / -Write-Graph / -Read-Graphs to a REST org.
+
+    Returns the SAME dict when no headers are present; otherwise a shallow COPY
+    carrying `_effective_policy` (never mutating a cached/shared org dict).
+    """
+    if not isinstance(org, dict) or request is None:
+        # Direct in-process callers/tests have no HTTP request headers to parse.
+        return org
+    try:
+        from tortoise.project_routing import parse_project_narrowing_headers
+        narrow = parse_project_narrowing_headers(request.headers)
+    except Exception:
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": "INVALID_PROJECT_HEADERS",
+                    "message": ("Project narrowing headers could not be parsed "
+                                "— fail closed.")},
+        ) from None
+    org_id = org.get("org_id")
+    if narrow.org is not None and narrow.org != (org_id or ""):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_ORG_MISMATCH",
+                    "message": ("X-Tortoise-Org does not match the "
+                                "credential's workspace.")},
+        )
+    if not (narrow.write_graph_present or narrow.read_graphs_present):
+        return org
+    try:
+        base = _effective_policy_for_org(org)
+    except HTTPException:
+        raise
+    rows = None
+    if _mcp_auth.project_narrowing_needs_graph_rows(request.headers):
+        try:
+            rows = await _graph_offload(
+                lambda: _registry_graph_list(org_id),
+                op="project_narrowing.graphs")
+        except Exception:
+            rows = None
+    try:
+        effective = _mcp_auth.apply_project_narrowing_headers(
+            base, request.headers, org_id=org_id, rows=rows)
+    except _mcp_auth.ProjectOrgMismatchError:
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_ORG_MISMATCH",
+                    "message": ("X-Tortoise-Org does not match the "
+                                "credential's workspace.")},
+        ) from None
+    out = dict(org)
+    out["_effective_policy"] = effective
+    # Presence matters even when the header narrows to the policy the credential
+    # already has (e.g. X-Tortoise-Write-Graph naming a bound graph): the
+    # request is project-narrowed and must not regain the legacy exceptions.
+    out["_project_narrowed"] = True
+    if narrow.write_graph_present:
+        # Routes whose grant is not in EffectiveKeyPolicy (lifecycle
+        # `graphs:delete`) still need the header's write narrowing: record the
+        # resolved target (None = writes disabled).
+        _write_target = narrow.write_graph
+        if _write_target is not None and rows is not None:
+            from tortoise.mcp_auth import _row_id_resolver
+            _resolver = _row_id_resolver(rows)
+            _resolved_target = _resolver(_write_target) if _resolver else None
+            if _resolved_target:
+                _write_target = _resolved_target
+        out["_project_write_graph_present"] = True
+        out["_project_write_graph"] = _write_target
+    return out
+
+
+async def _session_project_narrowing_org(
+        org_id: str, user_id: str | None, request: Request) -> dict:
+    """A session-auth org dict narrowed by the project routing headers (#17317).
+
+    Routes that resolve a session user directly (not via `get_current_org_session`)
+    build no org credential, so they must apply the same secret-less narrowing
+    seam to their derived org rather than ignoring the headers.
+    """
+    ctx = {"org_id": org_id, "key_id": None, "session_user_id": user_id,
+           "legacy_full_access": True, "scopes": [], "graph_id": None}
+    return await _apply_project_narrowing_to_org(ctx, request)
+
+
+async def _refuse_project_narrowed_session_route(
+        org_id: str, user_id: str | None, request: Request,
+        what: str) -> None:
+    """Refuse an owner-class/full-access session mint under narrowing headers."""
+    narrowed = await _session_project_narrowing_org(org_id, user_id, request)
+    if narrowed.get("_project_narrowed"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_NARROWED_MINT_REFUSED",
+                    "message": (f"{what} is not permitted while this request "
+                                "is project-narrowed.")},
+        )
+
+
+def _scope_denied(surface: str, scope: str, message: str) -> HTTPException:
+    return HTTPException(
+        status_code=403,
+        detail={"error_code": "INSUFFICIENT_SCOPE",
+                "message": message or f"Key lacks {scope} scope for {surface}."},
+    )
+
+
+def _policy_data_target_id(org: dict) -> str | None:
+    """The real id a REST data-plane call targets for this credential.
+
+    Bound key -> its primary real id. Unbound key/session -> the org's default
+    graph real id, as stamped by the auth resolver on every lane (`default_graph_id`
+    — Supabase `resolve_api_key`, `_session_user_org`, and the registry lane's
+    `_get_current_org_registry`). No control-plane read here: this runs inside
+    the synchronous on-loop policy check (`_require_scope`) and must stay I/O-free.
+    """
+    gid = org.get("graph_id")
+    if gid:
+        return gid
+    did = org.get("default_graph_id")
+    if isinstance(did, str) and did and did != "default":
+        return did
+    return None
+
+
+def _require_scope(org: dict, scope: str, surface: str, *,
+                   skip_policy_target: bool = False) -> None:
     """C5 #2114 (D-C5-3): pre-filter scope enforcement (write implies read).
 
     - legacy_full_access (deleg NULL + scopes==[] — tt_/tkm_ class) or
-      session auth (key_id None): allow — existing flows unchanged.
+      session auth (key_id None): allow — existing flows unchanged (subject to
+      #17317's effective policy, e.g. project routing write-disable).
     - scoped key: ``graphs:read`` for reads, ``graphs:write`` for writes.
     - deleg=0 keys: same scope matrix (children carry ONLY mintable data
       scopes — C3); a deleg=0 key with no data scope stays 403 here.
+    - #17317: the effective credential ∩ project-narrowing policy also gates
+      the data target — writes must be within the write grant, reads within the
+      read grant (a restricted unbound selected key cannot read the default
+      graph unless its real id is granted).
 
     Never post-filter: the check is the FIRST statement of a data handler.
 
@@ -16477,28 +16700,79 @@ def _require_scope(org: dict, scope: str, surface: str) -> None:
     """
     from tortoise.read_stages import note as _note_stage
     _note_stage("dispatch")
-    if org.get("legacy_full_access") or org.get("key_id") is None:
+    if not (org.get("legacy_full_access") or org.get("key_id") is None):
+        have = set(org.get("scopes") or [])
+        # Read op: graphs:read OR graphs:write (write implies read). Write op:
+        # graphs:write only (read never satisfies a write).
+        if not (scope in have or (scope == "graphs:read" and "graphs:write" in have)):
+            raise HTTPException(
+                status_code=403,
+                detail={"error_code": "INSUFFICIENT_SCOPE",
+                        "message": f"Key lacks {scope} scope for {surface}."})
+    if (scope == "graphs:write" and org.get("graph_id") is None
+            and org.get("read_scope_mode", "legacy") != "legacy"
+            and "graphs:write" in set(org.get("scopes") or [])):
+        # A malformed/legacy-row shape the mint validation matrix forbids
+        # (#17317): unbound write + asymmetric read scope must never write,
+        # even if a stored row predates the validation. This is independent of
+        # whether the route defers the explicit target check.
+        raise _scope_denied(surface, scope,
+            f"Writes are disabled for this credential on {surface}.")
+    # #17317: the effective credential ∩ project-narrowed policy gates the
+    # target graph too (also applies to legacy/session callers whose project
+    # routing disabled a direction). A graph-addressed route skips the default
+    # target check here and validates its explicit target after resolution.
+    if not skip_policy_target:
+        _check_policy_scope_target(org, scope, surface)
+
+
+def _check_policy_scope_target(org: dict, scope: str, surface: str) -> None:
+    """#17317 target-level policy check used by `_require_scope`."""
+    from tortoise.key_permissions import can_read_graph, can_write_graph
+    policy = _effective_policy_for_org(org)
+    if scope == "graphs:write" and getattr(policy, "write_mode", "") == "all":
         return
-    have = set(org.get("scopes") or [])
-    # Read op: graphs:read OR graphs:write (write implies read). Write op:
-    # graphs:write only (read never satisfies a write).
-    if scope in have or (scope == "graphs:read" and "graphs:write" in have):
+    if scope == "graphs:read" and getattr(policy, "read_mode", "") == "all":
         return
-    raise HTTPException(
-        status_code=403,
-        detail={"error_code": "INSUFFICIENT_SCOPE",
-                "message": f"Key lacks {scope} scope for {surface}."})
+    target = _policy_data_target_id(org)
+    if scope == "graphs:write":
+        if getattr(policy, "write_mode", "none") == "none":
+            raise _scope_denied(surface, scope,
+                f"Writes are disabled for this credential on {surface}.")
+        if target is not None:
+            if not can_write_graph(policy, target):
+                raise _scope_denied(surface, scope,
+                    f"This credential cannot write the graph targeted by {surface}.")
+        elif getattr(policy, "write_mode", "none") != "all":
+            raise _scope_denied(surface, scope,
+                f"This credential's write grant cannot be resolved for {surface}.")
+    elif scope == "graphs:read":
+        if getattr(policy, "read_mode", "none") == "none":
+            raise _scope_denied(surface, scope,
+                f"No readable graphs are granted for {surface}.")
+        if target is not None:
+            if not can_read_graph(policy, target):
+                raise _scope_denied(surface, scope,
+                    f"This credential cannot read the graph targeted by {surface}.")
+        elif getattr(policy, "read_mode", "none") != "all":
+            raise _scope_denied(surface, scope,
+                f"This credential's read grant cannot be resolved for {surface}.")
 
 
 def _reject_graph_bound_org_surface(org: dict, surface: str) -> None:
-    """C5 #2114 (D-C5-2): org-level surfaces (packs/onboarding/overview —
+    """C5 #2114 (D-C5-2) + #17317: org-level surfaces (packs/onboarding/overview —
     data that lives on the DEFAULT graph or the registry, not the key's
-    graph) reject graph-bound keys outright. A per-graph key must NEVER read
-    the org default graph's data through an org-level endpoint (cross-graph
-    leak). Legacy/org-wide keys + session auth (graph_id None) pass —
-    unchanged."""
+    graph) reject graph-bound keys outright, and any RESTRICTED credential
+    (a scoped or asymmetric read-limited key) — so an unbound restricted key
+    cannot reach the default graph's org-level data either. Legacy/org-wide
+    unrestricted credentials + session auth pass unchanged."""
 
-    if org.get("graph_id"):
+    _asymmetric = (
+        org.get("read_scope_mode", "legacy") != "legacy"
+        or bool(org.get("read_graph_ids") or [])
+    )
+    _project_narrowed = "_effective_policy" in org
+    if org.get("graph_id") or _asymmetric or _project_narrowed:
         raise HTTPException(
             status_code=403,
             detail={"error_code": "GRAPH_SCOPED_TEAM_SURFACE",
@@ -16786,6 +17060,7 @@ async def get_current_org_session(request: Request, gate_key_login: bool = True)
     # lives in _data_sdk, not here.
     from tortoise.sdk import _alias_actor_user_id
     aliased = _alias_actor_user_id(org)
+    aliased = await _apply_project_narrowing_to_org(aliased, request)
     await _bind_http_ep_visibility_async(aliased, request)
     return aliased
 
@@ -16801,6 +17076,10 @@ async def get_current_org_session_ungated(request: Request) -> dict:
     the gate covers ACCOUNT management, never graph operations. The gate
     stays scoped to the #1148 management set (mint/revoke/restore/billing —
     those keep get_current_org_session's default gate_key_login=True)."""
+    override = request.app.dependency_overrides.get(get_current_org_session)
+    if override is not None:
+        org = await _invoke_override(override, request)
+        return org
     return await get_current_org_session(request, gate_key_login=False)
 
 
@@ -27727,7 +28006,9 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
               name: str | None = None,
               expires_at: str | None = None,
               acl_strict: bool = False,
-              cap_slot_credit: int = 0) -> dict:
+              cap_slot_credit: int = 0,
+              read_scope_mode: str = "legacy",
+              read_graph_ids: list | None = None) -> dict:
     """C3 (#2112) — the ONE low-level key write (registry + Supabase).
     Generalized from C2's _mint_graph_key (D14 — never re-implemented):
     graph_id is OPTIONAL (None = org-wide key → default graph), scopes
@@ -27752,6 +28033,17 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
     import uuid
 
     from tortoise.auth import lookup_hash
+    from tortoise.key_permissions import normalize_read_scope_fields
+
+    try:
+        read_scope_mode, read_graph_ids_norm = normalize_read_scope_fields(
+            read_scope_mode,
+            [] if read_graph_ids is None else list(read_graph_ids),
+        )
+    except ValueError:
+        raise
+    if graph_id == "default":
+        raise ValueError("graph_id must be a real graph id, not 'default'")
 
     # Key-cap gate (pre-check; the caller rolls back on _KeyCapExceeded —
     # the provisioning caller rolls back the graph, no graph-without-key).
@@ -27836,24 +28128,42 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
         # across a separate PostgREST request, so two workers can both pass
         # it). The RPC re-applies `count - cap_slot_credit >= max` (#4355)
         # under the lock and is the AUTHORITATIVE refusal.
+        _mint_row = {
+            "id": kid,
+            "org_id": org_id,
+            "lookup_hash": lookup_hash(api_key),
+            "key_prefix": key_prefix,
+            "created_via": created_via,
+            "created_by": created_by,
+            "created_at": now,
+            "revoked_at": None,
+            "expires_at": expires_at,
+            "name": name,
+            # C1 columns: graph scope + allowlist + mint lineage
+            "graph_id": graph_id,
+            "scopes": final_scopes,
+            "created_by_key_id": caller_key_id,
+            "delegation_depth": delegation_depth,
+            # #17317: asymmetric read grant (v2 RPC when non-legacy)
+            "read_scope_mode": read_scope_mode,
+            "read_graph_ids": list(read_graph_ids_norm),
+        }
         try:
-            mint_provisioned_key(cp, {
-                "id": kid,
-                "org_id": org_id,
-                "lookup_hash": lookup_hash(api_key),
-                "key_prefix": key_prefix,
-                "created_via": created_via,
-                "created_by": created_by,
-                "created_at": now,
-                "revoked_at": None,
-                "expires_at": expires_at,
-                "name": name,
-                # C1 columns: graph scope + allowlist + mint lineage
-                "graph_id": graph_id,
-                "scopes": final_scopes,
-                "created_by_key_id": caller_key_id,
-                "delegation_depth": delegation_depth,
-            }, max_keys=max_keys, cap_slot_credit=cap_slot_credit)
+            if (read_scope_mode != "legacy" or read_graph_ids_norm):
+                from tortoise.supabase_control import (
+                    KeyMintValidationError,
+                    mint_provisioned_key_v2,
+                )
+                try:
+                    mint_provisioned_key_v2(
+                        cp, _mint_row, max_keys=max_keys,
+                        cap_slot_credit=cap_slot_credit)
+                except KeyMintValidationError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from None
+            else:
+                mint_provisioned_key(
+                    cp, _mint_row, max_keys=max_keys,
+                    cap_slot_credit=cap_slot_credit)
         except KeyCapRefusal:
             # Same class the caller's pre-check raises → the identical 402/409
             # mapping, just decided inside the serialized transaction.
@@ -27870,6 +28180,8 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
             created_by_key_id=caller_key_id, delegation_depth=delegation_depth,
             prefix=prefix, name=name, created_via=created_via,
             expires_at=expires_at,
+            read_scope_mode=read_scope_mode,
+            read_graph_ids=list(read_graph_ids_norm),
         )
         kid = created["id"]
         api_key = created["api_key"]
@@ -27885,13 +28197,16 @@ def _mint_key(org_id: str, *, graph_id: str | None = None,
         "created_by_key_id": caller_key_id,
         "created_at": now,
         "expires_at": expires_at,
+        "read_scope_mode": read_scope_mode,
+        "read_graph_ids": list(read_graph_ids_norm),
     }
 
 
 def _mint_graph_key(org_id: str, graph_id: str,
                     requested_scopes: list | None,
                     caller_key_id: str | None,
-                    session_user_id: str | None = None) -> dict:
+                    session_user_id: str | None = None,
+                    *, issuer_org: dict | None = None) -> dict:
     """C2 (#2111) provisioning wrapper over the ONE low-level mint (D14).
     Graph-bound (graph_id required), deleg=0 child (never inherits
     escalation — child policy ∩ _MINTABLE_SCOPES), tk_ prefix. C3's
@@ -27906,6 +28221,42 @@ def _mint_graph_key(org_id: str, graph_id: str,
     # empty result → the safe default read-only).
     scopes = [s for s in (requested_scopes or [])
               if s in _MINTABLE_SCOPES] or ["graphs:read"]
+    # #17317: enforce child ⊆ issuer on the provisioning mint too. A legacy
+    # unbound key holding `graphs:create` provisions a brand-new graph and
+    # necessarily mints the first credential for it — that capability is the
+    # one exception; any graph-narrowed / asymmetric issuer cannot mint a
+    # child wider than its own grant.
+    if issuer_org is not None:
+        from tortoise.key_permissions import (
+            child_within_issuer,
+            normalize_credential_policy,
+        )
+        issuer_policy = _effective_policy_for_org(issuer_org)
+        _issuer_scopes = set(issuer_org.get("scopes") or [])
+        _legacy_create_capability = (
+            "graphs:create" in _issuer_scopes
+            and issuer_org.get("graph_id") is None
+            and issuer_org.get("read_scope_mode", "legacy") == "legacy"
+            and not (issuer_org.get("read_graph_ids") or [])
+            and "_effective_policy" not in issuer_org
+        )
+        if not _legacy_create_capability:
+            child_policy = normalize_credential_policy({
+                "key_id": "child",
+                "graph_id": graph_id,
+                "scopes": scopes,
+                "delegation_depth": 0,
+                "legacy_full_access": False,
+                "read_scope_mode": "legacy",
+                "read_graph_ids": [],
+            })
+            if not child_within_issuer(issuer_policy, child_policy):
+                raise HTTPException(
+                    status_code=403,
+                    detail=("Minted key cannot exceed the caller's graph "
+                            "permissions (child write/read grants must be "
+                            "subsets of the issuer's)."),
+                )
     return _mint_key(
         org_id, graph_id=graph_id, scopes=scopes,
         delegation_depth=0, caller_key_id=caller_key_id,
@@ -27947,6 +28298,30 @@ def _ensure_graph_exists(org_id: str, graph_id: str) -> None:
         ok = bool(rows) and (rows[0][1] or "active") == "active"
     if not ok:
         raise HTTPException(status_code=404, detail="Unknown graph")
+
+
+def _filter_active_graph_ids(org_id: str, ids: list[str]) -> list[str]:
+    """Keep only ACTIVE, same-org graph ids (soft-deleted entries dropped).
+
+    Used by rotation's verbatim read-scope inheritance: a deleted secondary
+    read graph is removed from `read_graph_ids` WITHOUT flipping
+    `read_scope_mode='selected'` to `'all'` (#17317).
+    """
+    out: list[str] = []
+    for gid in ids or []:
+        if not isinstance(gid, str) or not gid or gid == "default":
+            continue
+        try:
+            _ensure_graph_exists(org_id, gid)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                continue  # soft-deleted / absent — drop from the rotated grant
+            raise
+        except Exception as exc:
+            _raise_503_if_cp_outage(exc)
+            raise
+        out.append(gid)
+    return out
 
 
 def _acl_layer_declared_strict() -> bool:
@@ -28288,6 +28663,65 @@ def _force_revoke_key_row(org_id: str, key_id: str, now: str) -> None:
     _invalidate_mcp_auth_cache(key_id=key_id)
 
 
+def _mint_child_policy(graph_id, scopes, read_scope_mode, read_graph_ids,
+                       delegation_depth):
+    from tortoise.key_permissions import normalize_credential_policy
+    sc = list(scopes or [])
+    ids = list(read_graph_ids or [])
+    legacy_full = (
+        delegation_depth is None and not sc and graph_id is None
+        and read_scope_mode == "legacy" and not ids
+    )
+    return normalize_credential_policy({
+        "key_id": "child",
+        "graph_id": graph_id,
+        "scopes": sc,
+        "delegation_depth": delegation_depth,
+        "legacy_full_access": legacy_full,
+        "read_scope_mode": read_scope_mode,
+        "read_graph_ids": ids,
+    })
+
+
+def _assert_child_within_issuer(issuer_policy, *, graph_id, scopes,
+                                read_scope_mode, read_graph_ids,
+                                delegation_depth):
+    from tortoise.key_permissions import child_within_issuer
+    child = _mint_child_policy(graph_id, scopes, read_scope_mode,
+                               read_graph_ids, delegation_depth)
+    if not child_within_issuer(issuer_policy, child):
+        raise HTTPException(
+            status_code=403,
+            detail=("Minted key cannot exceed the caller's graph permissions "
+                    "(child write/read grants must be subsets of the issuer's)."),
+        )
+
+
+def _constrain_default_child_scope(org: dict, issuer_policy) -> tuple:
+    """Child fields for a `{}` child mint that stay within the issuer (#17317)."""
+    # Start with the historical child-policy default.
+    graph_id = None
+    scopes = ["graphs:read"]
+    mode = "legacy"
+    ids: list[str] = []
+    from tortoise.key_permissions import child_within_issuer
+    cand = _mint_child_policy(graph_id, scopes, mode, ids, 0)
+    if child_within_issuer(issuer_policy, cand):
+        return graph_id, scopes, mode, ids
+    if issuer_policy.read_mode == "none":
+        return None, scopes, "selected", []
+    if issuer_policy.read_mode == "selected":
+        issuer_gid = org.get("graph_id")
+        all_ids = set(issuer_policy.read_graph_ids)
+        if issuer_gid:
+            return (issuer_gid, scopes, "selected",
+                    sorted(all_ids - {issuer_gid}))
+        return None, scopes, "selected", sorted(all_ids)
+    # read_mode == "all": the default child already reads all and writes none,
+    # so it is within unless write state somehow differs; keep it.
+    return graph_id, scopes, mode, ids
+
+
 @app.post("/v1/team/keys")
 async def create_api_key(request: Request, response: Response, org: dict = Depends(get_current_org_session)):  # noqa: B008
     """Generate a new API key for the org.
@@ -28326,6 +28760,13 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
     if org.get("key_id") is not None and org.get("delegation_depth") == 0:
         raise HTTPException(status_code=403,
                             detail="Minted keys cannot mint new keys")
+    if org.get("_project_narrowed"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_NARROWED_MINT_REFUSED",
+                    "message": ("API key minting is not permitted while "
+                                "this request is project-narrowed.")},
+        )
     # #2297 POLICY A (owner decision 2026-09-05): owner/admin-gate the
     # SESSION lane of the mint. A member session previously minted deleg-NULL
     # owner-class keys here (full-access tt_ or scoped tk_ carrying escalation
@@ -28357,6 +28798,10 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
     graph_id = None
     requested_scopes = None
     expires_at = None
+    read_scope_mode = "legacy"
+    read_graph_ids: list[str] = []
+    read_scope_requested = False
+    payload: dict = {}
     raw = None
     try:
         raw = await _read_capped_body(request, _BODY_MAX_BYTES, _BODY_413_DETAIL)
@@ -28373,6 +28818,17 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
         graph_id = payload.get("graph_id")
         requested_scopes = payload.get("scopes")
         expires_at = _validate_mint_expiry(payload)
+        read_scope_requested = (
+            "read_scope_mode" in payload or "read_graph_ids" in payload
+        )
+        _rsm_in = payload.get("read_scope_mode", "legacy")
+        _rgi_in = payload.get("read_graph_ids", [])
+        from tortoise.key_permissions import normalize_read_scope_fields
+        try:
+            read_scope_mode, read_graph_ids = normalize_read_scope_fields(
+                _rsm_in, _rgi_in)
+        except ValueError as _scope_exc:
+            raise HTTPException(status_code=422, detail=str(_scope_exc)) from None
     except HTTPException:
         raise
     except Exception:
@@ -28400,13 +28856,40 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
     caller_scopes = org.get("scopes") or []
     caller_legacy_full = bool(org.get("legacy_full_access"))
 
+    # #17317 asymmetric read-scope validation matrix (fail closed before any
+    # key write).
+    read_scope_effective = (read_scope_mode != "legacy") or bool(read_graph_ids)
+    if read_scope_effective:
+        _scopes_check = requested_scopes if isinstance(requested_scopes, list) else []
+        if not _scopes_check or not any(
+                s in _scopes_check for s in ("graphs:read", "graphs:write")):
+            raise HTTPException(
+                status_code=422,
+                detail=("read_scope_mode requires a graphs:read or graphs:write "
+                        "scope."),
+            )
+        if (read_scope_mode != "legacy" and graph_id is None
+                and "graphs:write" in _scopes_check):
+            raise HTTPException(
+                status_code=422,
+                detail=("read_scope_mode with graphs:write requires a graph_id "
+                        "(writes must target one primary graph)."),
+            )
+    if read_scope_mode != "selected" and read_graph_ids:
+        raise HTTPException(
+            status_code=422,
+            detail="read_graph_ids must be empty unless read_scope_mode='selected'.",
+        )
+    issuer_policy = _effective_policy_for_org(org)
+
     # D13 caller-class matrix. The DEFAULT (no scopes + no graph_id in the
     # body) is the legacy owner-class mint — byte-identical response, tt_,
     # 402 key-cap (D3 asymmetry preserved). A SCOPED mint (scopes and/or
     # graph_id) routes the D13 rules. A scoped deleg-NULL key with a {}
     # body is NOT an owner-class mint (it can only mint a deleg=0 child) —
     # cap class 409, not the legacy 402.
-    scoped_request = bool(requested_scopes) or bool(graph_id)
+    scoped_request = (bool(requested_scopes) or bool(graph_id)
+                      or read_scope_effective)
     # NOTE (code-review): bool() collapses an explicit `"scopes": []` onto
     # the absent case — a session/legacy-full owner face POSTing
     # {"scopes": []} mints the legacy owner-class full-access tt_ key,
@@ -28437,15 +28920,27 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                         detail="Missing keys:manage scope to mint keys",
                     )
                 # keys:manage scoped key + {} body → deleg=0 child with the
-                # child-policy default scope (C2 parity), tk_ prefix.
+                # child-policy default scope (C2 parity), tk_ prefix — narrowed
+                # to remain within the issuer's graph grant (#17317).
+                _c_gid, _c_scopes, _c_mode, _c_ids = _constrain_default_child_scope(
+                    org, issuer_policy)
+                _assert_child_within_issuer(
+                    issuer_policy, graph_id=_c_gid, scopes=_c_scopes,
+                    read_scope_mode=_c_mode, read_graph_ids=_c_ids,
+                    delegation_depth=0)
                 minted = _mint_key(
-                    org["org_id"], scopes=["graphs:read"],
+                    org["org_id"], graph_id=_c_gid, scopes=_c_scopes,
                     delegation_depth=0, caller_key_id=org["key_id"],
                     session_user_id=org.get("session_user_id"),
                     prefix="tk_", name=name, expires_at=expires_at,
+                    read_scope_mode=_c_mode, read_graph_ids=_c_ids,
                 )
             else:
                 _check_org_limit(org, "api_keys")
+                _assert_child_within_issuer(
+                    issuer_policy, graph_id=None, scopes=[],
+                    read_scope_mode="legacy", read_graph_ids=[],
+                    delegation_depth=None)
                 minted = _mint_key(
                     org["org_id"], name=name,
                     session_user_id=org.get("session_user_id"),
@@ -28511,14 +29006,31 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
                 caller_key_id = None
                 final_scopes = requested_scopes
                 prefix = None  # auto: tk_ when scopes/graph, else tt_
-            # Graph-bound mint → the graph must exist (404).
-            if graph_id is not None:
-                _ensure_graph_exists(org["org_id"], graph_id)
+            # Graph-bound mint → the graph must exist (404). #17317: every
+            # extra read graph must be an ACTIVE same-org graph (404 for literal
+            # "default"/unknown/deleted/cross-org; the 422 shape/limit checks
+            # already ran in normalize_read_scope_fields). Both run OFF the event
+            # loop — each is a blocking control-plane/registry read.
+            if graph_id is not None or read_graph_ids:
+                def _validate_mint_graphs() -> None:
+                    if graph_id is not None:
+                        _ensure_graph_exists(org["org_id"], graph_id)
+                    for _rid in read_graph_ids:
+                        _ensure_graph_exists(org["org_id"], _rid)
+
+                await asyncio.to_thread(_validate_mint_graphs)
+            _assert_child_within_issuer(
+                issuer_policy, graph_id=graph_id, scopes=final_scopes,
+                read_scope_mode=read_scope_mode,
+                read_graph_ids=read_graph_ids,
+                delegation_depth=delegation_depth)
             minted = _mint_key(
                 org["org_id"], graph_id=graph_id, scopes=final_scopes,
                 delegation_depth=delegation_depth, caller_key_id=caller_key_id,
                 session_user_id=org.get("session_user_id"),
                 prefix=prefix, name=name, expires_at=expires_at,
+                read_scope_mode=read_scope_mode,
+                read_graph_ids=read_graph_ids,
             )
     except _KeyCapExceeded:
         # D3 asymmetry (pinned): the LEGACY owner mint keeps the historical
@@ -28577,7 +29089,7 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
         # requested expiry always echoes the authoritative stored timestamp
         # (the dashboard's show-once card + table read it back).
         resp["expires_at"] = expires_at
-    if scoped_request or child_mint:
+    if scoped_request or child_mint or read_scope_requested:
         # C3 (#2112) scoped/delegated-mint fields — ABSENT on the legacy {}
         # owner-class path so pre-C3 clients see the byte-identical shape
         # (exact-equality pin in test_writer_inventory pins
@@ -28586,6 +29098,9 @@ async def create_api_key(request: Request, response: Response, org: dict = Depen
         resp["graph_id"] = minted.get("graph_id")
         resp["scopes"] = minted.get("scopes")
         resp["delegation_depth"] = minted.get("delegation_depth")
+        # #17317: asymmetric read-scope echo (both lanes).
+        resp["read_scope_mode"] = minted.get("read_scope_mode", "legacy")
+        resp["read_graph_ids"] = minted.get("read_graph_ids", [])
     return resp
 
 
@@ -28728,6 +29243,13 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     # ── Caller gates (identical order to the siblings; before ANY lookup) ──
     _reject_minted_delegated_key(org, "rotate API keys")
     _require_keys_manage(org, "rotate API keys")
+    if org.get("_project_narrowed"):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "PROJECT_NARROWED_MINT_REFUSED",
+                    "message": ("API key rotation is not permitted while "
+                                "this request is project-narrowed.")},
+        )
     await _require_owner_admin_if_session(org)
 
     # ── Body: label + expiry ONLY (the replacement's class is inherited) ──
@@ -28751,15 +29273,20 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
                 ),
             ) from None
         payload = {}
-    if payload.get("scopes") is not None or payload.get("graph_id") is not None:
-        # The replacement INHERITS the displaced row's graph + scopes. Accepting
-        # a body-supplied class here would reintroduce the scoped-key →
-        # unrestricted-key escalation class this endpoint exists to avoid.
+    if (payload.get("scopes") is not None
+            or payload.get("graph_id") is not None
+            or "read_scope_mode" in payload
+            or "read_graph_ids" in payload):
+        # The replacement INHERITS the displaced row's graph, scopes and read
+        # scope. Accepting a body-supplied class here would reintroduce the
+        # scoped-key → unrestricted-key escalation class this endpoint exists
+        # to avoid (#17317).
         raise HTTPException(
             status_code=422,
             detail=(
-                "rotate inherits the existing key's graph and scopes — "
-                "scopes/graph_id must not be sent"
+                "rotate inherits the existing key's graph, scopes and read "
+                "scope — scopes/graph_id/read_scope_mode/read_graph_ids must "
+                "not be sent"
             ),
         )
     name = _clean_key_label(payload.get("name"))
@@ -28770,15 +29297,22 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
     if row is None:
         raise HTTPException(status_code=404, detail="API key not found")
     _ensure_key_in_pinned_org(org["org_id"], row.get("org_id"), required=True)
-    if (row.get("read_scope_mode", "legacy") != "legacy"
-            or bool(row.get("read_graph_ids") or [])):
+    # #17317: verbatim read-scope inheritance (was a temporary 409 in Wave 1A).
+    from tortoise.key_permissions import normalize_read_scope_fields
+    try:
+        target_read_mode, target_read_ids = normalize_read_scope_fields(
+            row.get("read_scope_mode", "legacy"),
+            row.get("read_graph_ids") or [],
+        )
+    except ValueError:
         raise HTTPException(
             status_code=409,
-            detail=(
-                "Asymmetric read-scope keys cannot be rotated until Wave 2 "
-                "(#17317) ships verbatim read-scope inheritance."
-            ),
-        )
+            detail=("This key's stored read scope is malformed — refusing to "
+                    "rotate it into a wider replacement."),
+        ) from None
+    if target_read_ids:
+        target_read_ids = await asyncio.to_thread(
+            _filter_active_graph_ids, org["org_id"], target_read_ids)
     occupies = await asyncio.to_thread(
         api_key_occupies_slot, org["org_id"], key_id)
     if not occupies:
@@ -28854,6 +29388,13 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         caller_key_id = None
     if target_graph is not None:
         _ensure_graph_exists(org["org_id"], target_graph)
+    # #17317: rotation cannot widen the caller's write/read grants.
+    issuer_policy = _effective_policy_for_org(org)
+    _assert_child_within_issuer(
+        issuer_policy, graph_id=target_graph, scopes=final_scopes,
+        read_scope_mode=target_read_mode,
+        read_graph_ids=target_read_ids,
+        delegation_depth=delegation_depth)
     # Inherited metadata — a body-omitted value must never WIDEN the replacement
     # (an omitted expiry inheriting None would mint a Never key in place of an
     # expiring one).
@@ -28875,6 +29416,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
             session_user_id=org.get("session_user_id"), prefix=None,
             created_via=created_via, name=name, expires_at=expires_at,
             cap_slot_credit=1,
+            read_scope_mode=target_read_mode,
+            read_graph_ids=target_read_ids,
         )
     except _KeyCapExceeded:
         raise HTTPException(
@@ -28989,6 +29532,8 @@ async def rotate_api_key(key_id: str, request: Request, response: Response,
         "graph_id": minted.get("graph_id"),
         "scopes": minted.get("scopes"),
         "delegation_depth": minted.get("delegation_depth"),
+        "read_scope_mode": minted.get("read_scope_mode", "legacy"),
+        "read_graph_ids": minted.get("read_graph_ids", []),
         "replaced_key_id": key_id,
         "replaced_revoked": replaced_revoked,
     }
@@ -40587,7 +41132,8 @@ async def _provision_graph(org: dict, name: str,
                            requested_scopes: list | None,
                            caller_key_id: str | None,
                            session_user_id: str | None = None,
-                           *, packs: list[dict] | None = None) -> dict:
+                           *, packs: list[dict] | None = None,
+                           issuer_org: dict | None = None) -> dict:
     """The ONE mint flow. Caller holds the per-org lock (or this is
     awaited within it). Returns the 201 envelope. On ANY post-write
     failure the graph rolls back (D11 — no orphan graph/key).
@@ -40713,6 +41259,7 @@ async def _provision_graph(org: dict, name: str,
                     "team=%s ref=%s error=%s", org["id"], ref, e,
                     exc_info=True)
                 _rollback_graph(org["id"], graph)
+                graph = None  # rolled back — the except must not re-delete
                 # ⛔ NOT "Nothing was created": this arm runs AFTER the insert,
                 # and `_rollback_graph` is best-effort by its own contract (a
                 # failed rollback only logs "leak risk"), so the graph CAN
@@ -40739,7 +41286,8 @@ async def _provision_graph(org: dict, name: str,
         # except below rolls back the graph (no graph-without-key).
         minted = _mint_graph_key(org["id"], graph["id"],
                                  requested_scopes, caller_key_id,
-                                 session_user_id=session_user_id)
+                                 session_user_id=session_user_id,
+                                 issuer_org=issuer_org if issuer_org is not None else org)
         # ⛔ #14582: THE CREATION HOOK, AND HERE IS WHY EXACTLY HERE. The graph is
         # now DURABLE — every rollback arm of this mint (packs, the post-insert
         # re-count, the key cap) is BEHIND us, so provisioning cannot leave a
@@ -40821,6 +41369,26 @@ async def _provision_graph(org: dict, name: str,
             detail=with_limit_contact("API key limit reached. Delete a key or upgrade your plan " "to create more graph keys."),
         ) from None
     except HTTPException:
+        # A refusal raised after the graph row/node landed (e.g. the #17317
+        # child-within-issuer containment check) must still roll back — the
+        # no-orphan invariant applies to every post-insert refusal. The
+        # control-plane/registry work runs OFF the event loop.
+        if graph is not None:
+            def _rollback_provisioned() -> None:
+                try:  # noqa: SIM105
+                    _revoke_graph_keys(org["id"], graph.get("id"))
+                except Exception:
+                    pass
+                _rollback_graph(org["id"], graph)
+
+            try:
+                await _graph_offload(
+                    _rollback_provisioned, op="provision_graph.rollback")
+            except Exception:
+                _logger.warning(
+                    "provision rollback offload failed for graph %s",
+                    graph.get("id"), exc_info=True)
+            graph = None
         raise
     except Exception as e:
         # C4 (#2113) code-review: an AclLayerError (server reachable, real
@@ -41179,6 +41747,13 @@ async def create_org_graph(org_id: str, body: dict,
             f"with a key carrying {_PROVISION_SCOPE} (an owner or admin can "
             "mint one from the dashboard), or use the account's original "
             "full-access key.")
+    if "_effective_policy" in key_ctx:
+        # #17317: a project-narrowed request may not create graphs (parity
+        # with the session route `create_graph`).
+        raise _provision_refusal(
+            "PROJECT_NARROWED_MINT_REFUSED",
+            "Graph creation is not permitted while this request is "
+            "project-narrowed.")
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
@@ -41192,7 +41767,8 @@ async def create_org_graph(org_id: str, body: dict,
             raise HTTPException(status_code=409, detail="Graph name already exists")
         await _graph_quota_gate(org)
         provisioned = await _provision_graph(org, name, body.get("scopes"),
-                                             key_ctx.get("key_id"))
+                                             key_ctx.get("key_id"),
+                                             issuer_org=key_ctx)
         # #528 analytics (plan Task 4 Step 6) — success-only, fire-and-
         # forget; key-driven mints fall back to the org id as distinct_id
         # (created_by is "api" there by convention). Never gates the mint.
@@ -41265,6 +41841,8 @@ async def create_graph(body: dict, request: Request,
     org = await _org_node(org_id)
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
+    await _refuse_project_narrowed_session_route(
+        org_id, user.get("user_id"), request, "Graph creation")
     await _provision_preflight(org)
     async with _provision_lock(org_id):
         existing = _make_sdk(namespace="registry").list_memory_graphs(org_id)
@@ -41277,7 +41855,8 @@ async def create_graph(body: dict, request: Request,
         provisioned = await _provision_graph(org, name, body.get("scopes"),
                                              None,
                                              session_user_id=user["user_id"],
-                                             packs=packs)
+                                             packs=packs,
+                                             issuer_org=org)
         # #528 analytics (plan Task 4 Step 6) — success-only; the session
         # user is the distinct_id.
         await asyncio.to_thread(
@@ -41382,6 +41961,96 @@ class GraphPatch(BaseModel):
         return self
 
 
+def _graph_admin_policy_required(key_ctx: dict) -> bool:
+    """Whether a PATCH-graph management path must enforce key_permissions.
+
+    The MCP tool checks its credential policy at its own boundary and passes a
+    synthetic key_ctx; REST key/session callers carry the real credential. The
+    existing C6 contract keeps ``team:manage`` org-wide for legacy full/unbound
+    manager keys, while asymmetric grants, project-narrowed requests, and a
+    graph-bound manager lacking graphs:write are narrowed to the write policy.
+    """
+    if not isinstance(key_ctx, dict) or key_ctx.get("key_id") == "mcp":
+        return False
+    if "_effective_policy" in key_ctx:
+        return True
+    if (key_ctx.get("read_scope_mode", "legacy") != "legacy"
+            or bool(key_ctx.get("read_graph_ids") or [])):
+        return True
+    return key_ctx.get("graph_id") is not None
+
+
+#: Lifecycle scopes a graph-admin route may require; not data-write grants, so
+#: `EffectiveKeyPolicy` does not model them (see `_enforce_graph_admin_target_policy`).
+_GRAPH_LIFECYCLE_SCOPES = frozenset({"graphs:create", "graphs:delete"})
+
+
+def _legacy_bound_manager_default_target(
+        key_ctx: dict, graph_id: str) -> bool:
+    """The documented C6 exception: a legacy graph-bound manager key may
+    still target the workspace default graph (capture recovery), but not a
+    sibling custom graph outside its write grant."""
+    if graph_id != "default":
+        return False
+    scopes = set(key_ctx.get("scopes") or [])
+    return (
+        "_effective_policy" not in key_ctx
+        and key_ctx.get("key_id") is not None
+        and key_ctx.get("graph_id") is not None
+        and not key_ctx.get("legacy_full_access")
+        and key_ctx.get("read_scope_mode", "legacy") == "legacy"
+        and not (key_ctx.get("read_graph_ids") or [])
+        and "team:manage" in scopes
+        and "graphs:write" in scopes
+    )
+
+
+async def _enforce_graph_admin_target_policy(
+        key_ctx: dict, org_id: str, graph_id: str, *,
+        required_scope: str | None = None) -> None:
+    """Apply the credential's effective write grant to a graph admin target."""
+    if not _graph_admin_policy_required(key_ctx):
+        return
+    from tortoise.key_permissions import can_write_graph
+    policy = _effective_policy_for_org(key_ctx)
+    if getattr(policy, "write_mode", "") == "all":
+        return
+    target_real_id = graph_id if graph_id != "default" else None
+    if graph_id == "default" or not str(graph_id).startswith("g_"):
+        try:
+            _ns, resolved = await _resolve_graph_data_target(org_id, graph_id)
+        except Exception:
+            resolved = None
+        if resolved:
+            target_real_id = resolved
+        elif graph_id != "default":
+            target_real_id = graph_id
+    if can_write_graph(policy, target_real_id):
+        return
+    # #17317: lifecycle scopes (`graphs:delete`) are not part of
+    # EffectiveKeyPolicy's data write model, so the lifecycle grant itself
+    # decides: an unbound key's lifecycle scope is org-wide (matching the
+    # route's own auth gate) and a graph-bound key may act on its own graph
+    # only (sibling graphs stay refused). A project write-narrowing header
+    # still applies: when present it must name this target (not `__none__`).
+    if (required_scope in _GRAPH_LIFECYCLE_SCOPES
+            and required_scope in set(key_ctx.get("scopes") or [])
+            and (key_ctx.get("graph_id") is None
+                 or target_real_id == key_ctx.get("graph_id"))):
+        if "_project_write_graph_present" not in key_ctx:
+            return
+        _write_target = key_ctx.get("_project_write_graph")
+        if _write_target and _write_target in (target_real_id, graph_id):
+            return
+    if _legacy_bound_manager_default_target(key_ctx, graph_id):
+        return
+    raise HTTPException(
+        status_code=403,
+        detail={"error_code": "GRAPH_SCOPE_DENIED",
+                "message": ("This credential's graph policy does not "
+                            "grant write access to this graph.")})
+
+
 async def _apply_graph_recording_override(
         graph_id: str, body: GraphRecordingPatch, org_id: str,
         key_ctx: dict) -> dict:
@@ -41431,6 +42100,7 @@ async def _apply_graph_recording_override(
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     # Resolve the graph (mode-branch kind read like delete_graph; the
     # 'default' literal + real gids both resolve). The default graph is NOT
     # deletable but IS patchable (§6.3) — only unknown graphs 404.
@@ -41510,6 +42180,7 @@ async def _apply_graph_auto_inject_override(
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         get_control_plane,
         is_supabase_enabled,
@@ -41706,6 +42377,40 @@ def _registry_graph_list(org_id: str) -> list[dict]:
     return _make_sdk(namespace="registry").list_memory_graphs(org_id)
 
 
+async def _resolve_graph_data_target(
+        org_id: str, graph_id: str) -> tuple[str | None, str | None]:
+    """``(namespace, real_graph_id)`` for a graph path reference — fail closed.
+
+    The real id is the row's `stable_id` first (the Supabase default row's
+    sentinel `graph_id` is not an id), else its real `graph_id` (registry).
+    """
+    try:
+        rows = await asyncio.to_thread(_registry_graph_list, org_id)
+    except Exception as _exc:
+        _raise_503_if_cp_outage(_exc)
+        raise
+    for row in rows:
+        if row.get("status") == "deleted":
+            continue
+        if graph_id == "default":
+            if row.get("kind") == "default":
+                _claimed_id = row.get("stable_id") or row.get("graph_id")
+                if _claimed_id == "default":  # the historical SENTINEL
+                    _claimed_id = None
+                _ns = _openable_data_namespace(
+                    row.get("namespace") or f"org_{org_id}",
+                    org_id=org_id, graph_id=_claimed_id)
+                _real = _mcp_auth._row_real_id(row)
+                return _ns, _real
+        elif (row.get("graph_id") == graph_id
+              or (row.get("stable_id") and row.get("stable_id") == graph_id)):
+            _ns = _openable_data_namespace(
+                row.get("namespace"), org_id=org_id, graph_id=graph_id)
+            _real = _mcp_auth._row_real_id(row) or graph_id
+            return _ns, _real
+    return None, None
+
+
 async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | None:
     """#2728 — ``graph_id`` → the graph's PHYSICAL FalkorDB name, both modes.
 
@@ -41720,51 +42425,8 @@ async def _resolve_graph_data_namespace(org_id: str, graph_id: str) -> str | Non
     lane the default row's ``graph_id`` is the ``"default"`` sentinel, so its
     ``stable_id`` is the only id a ``?graph=g_…`` deep link (#17260) can name it by.
     """
-    try:
-        rows = await asyncio.to_thread(_registry_graph_list, org_id)
-    except Exception as _exc:
-        _raise_503_if_cp_outage(_exc)
-        raise
-    for row in rows:
-        if row.get("status") == "deleted":
-            continue
-        if graph_id == "default":
-            if row.get("kind") == "default":
-                # ⛔ THE DEFAULT ROW'S OWN ID, NOT `None` (#15138 round 19, P2): passing `None` skips
-                # `assert_tenant_locator`'s EMBEDDED-id arm, so a promoted default row whose
-                # namespace embedded ANOTHER graph's id was OPENED here while the custom arm
-                # answered 404 for the same string. The id is in hand on this row — it is the value
-                # the custom arm compares — so there is no "no claimed id" residual to hide behind.
-                # A promoted default (`org_{org}_{own_gid}`) still passes, and a legacy
-                # `org_{org}` has no embedded id to check.
-                # ⛔ AND THE ID IS THE ROW'S REAL ONE, WHICH IS NOT ALWAYS `graph_id` (#15138 round
-                # 20, P1 — a regression this arm's round-19 form INTRODUCED): on the Supabase lane
-                # `graph_metadata` returns `graph_id="default"` for the derived default row and puts
-                # the real id in `stable_id`, so passing `graph_id` made `assert_tenant_locator`
-                # compare the namespace's embedded `g_…` against the sentinel `"default"` and refuse
-                # every legitimately PROMOTED default — both pack endpoints answered 404 for the
-                # org's primary graph while the data path and the sweep still opened it. Registry
-                # rows carry no `stable_id` and keep their previous behaviour.
-                # ⛔ AND WHEN NO ID IS KNOWN, CLAIM NONE — DO NOT CLAIM THE SENTINEL (#15138 round
-                # 21, P2, the same regression one level down): `graph_metadata` documents
-                # `stable_id=None` as reachable ("no row yet"; its own `except` arm calls it "one
-                # migration behind"), and the fallback then handed `assert_tenant_locator` the
-                # literal `"default"`, which never equals the namespace's embedded `g_…` — so a
-                # promoted org's PRIMARY graph 404'd on both pack endpoints in exactly the degrade
-                # state, while the data path opened it. Claiming no id lands on
-                # `assert_tenant_locator`'s already-stated residual ("a foreign locator with an
-                # ABSENT or MATCHING id … is not refused here") and restores `main`'s answer.
-                _claimed_id = row.get("stable_id") or row.get("graph_id")
-                if _claimed_id == "default":  # the historical SENTINEL, never a graph id
-                    _claimed_id = None
-                return _openable_data_namespace(
-                    row.get("namespace") or f"org_{org_id}",
-                    org_id=org_id, graph_id=_claimed_id)
-        elif (row.get("graph_id") == graph_id
-              or (row.get("stable_id") and row.get("stable_id") == graph_id)):
-            return _openable_data_namespace(
-                row.get("namespace"), org_id=org_id, graph_id=graph_id)
-    return None
+    ns, _real = await _resolve_graph_data_target(org_id, graph_id)
+    return ns
 
 
 def _openable_data_namespace(name: str | None, *, org_id: str,
@@ -41855,7 +42517,7 @@ def _pack_catalog_rows() -> tuple[dict[str, dict], bool]:
     return out, True
 
 
-def _graph_packs_view(gsdk) -> tuple[dict, list[dict]]:
+def _graph_packs_view(gsdk, *, ensure_self_heal: bool = True) -> tuple[dict, list[dict]]:
     """Read the per-graph state in ONE thread hop (blocking DB reads).
 
     ``include_removed=True`` keeps TOMBSTONED namespaces in the row list so
@@ -41869,7 +42531,8 @@ def _graph_packs_view(gsdk) -> tuple[dict, list[dict]]:
     """
     from tortoise.pack_state import get_tenant_packs, resolved_pack_set
     return (resolved_pack_set(gsdk).to_dict(),
-            get_tenant_packs(gsdk, include_removed=True))
+            get_tenant_packs(gsdk, include_removed=True,
+                             ensure_self_heal=ensure_self_heal))
 
 
 def _graph_packs_view_for(namespace: str) -> tuple[dict, list[dict]]:
@@ -41882,7 +42545,9 @@ def _graph_packs_view_for(namespace: str) -> tuple[dict, list[dict]]:
     every other request (the app runs one uvicorn worker). The construction
     belongs INSIDE the off-loaded callable.
     """
-    return _graph_packs_view(_make_sdk(graph_name=namespace))
+    # #17317: GET /v1/graphs/{id}/packs is a PURE READ — never self-heal/write.
+    return _graph_packs_view(_make_sdk(graph_name=namespace),
+                             ensure_self_heal=False)
 
 
 def _packs_payload(graph_id: str, resolved: dict,
@@ -41967,29 +42632,62 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
         membership = await _membership_org(session_user_id, org_id)
         if membership is None:
             raise HTTPException(status_code=403, detail="No membership in team")
-    namespace = await _resolve_graph_data_namespace(org_id, graph_id)
+    namespace, real_graph_id = await _resolve_graph_data_target(org_id, graph_id)
     if namespace is None:
         raise HTTPException(status_code=404, detail="Unknown graph")
+    # #17317: a key caller needs the data-plane read scope; EVERY caller whose
+    # effective policy is narrowed (key, session, OAuth, project header) needs
+    # the target graph to be within its readable grant.
+    from tortoise.key_permissions import can_read_graph
+    if (key_ctx.get("key_id") is not None
+            and not key_ctx.get("session_user_id")
+            and not (key_ctx.get("legacy_full_access")
+                     or "graphs:read" in set(key_ctx.get("scopes") or [])
+                     or "graphs:write" in set(key_ctx.get("scopes") or []))):
+        raise _scope_denied("graph packs", "graphs:read",
+                            "Key lacks graphs:read scope for graph packs.")
+    policy = _effective_policy_for_org(key_ctx)
+    # #17317: a degraded default row (graph_id="default" with no stable_id)
+    # resolves real_graph_id=None — fall back to the stamped default id (or the
+    # bound graph id when the namespace matches the binding) before the policy
+    # check, never treating the literal "default" as a grant id.
+    _policy_target = real_graph_id
+    if _policy_target is None:
+        if graph_id == "default":
+            _policy_target = key_ctx.get("default_graph_id")
+        if (_policy_target is None and key_ctx.get("graph_namespace")
+                and key_ctx.get("graph_namespace") == namespace):
+            _policy_target = key_ctx.get("graph_id")
     if not session_user_id and key_ctx.get("graph_id"):
         # C5 #2114 cross-graph rule: a graph-bound key's binding is a
-        # boundary. Compare PHYSICAL names, so the default-graph alias
-        # ('default' vs the real gid) cannot be used to slip across — and
-        # reject a binding that resolved to NOTHING (`get_current_org`
-        # fail-closes a graph-bound key to graph_namespace=None; `not bound`
-        # is that refusal, not a pass).
+        # boundary unless the effective asymmetric read grant explicitly
+        # includes the requested graph. Compare PHYSICAL names, and reject a
+        # binding that resolved to NOTHING (fail-closed).
         bound = key_ctx.get("graph_namespace")
-        if not bound or bound != namespace:
+        _policy_reads_target = (
+            getattr(policy, "read_mode", "none") == "all"
+            or can_read_graph(policy, _policy_target)
+        )
+        _secondary = _policy_target != key_ctx.get("graph_id")
+        if not bound or (bound != namespace
+                         and not (_secondary and _policy_reads_target)):
             raise HTTPException(
                 status_code=403,
                 detail={"error_code": "GRAPH_SCOPED_KEY_CROSS_GRAPH",
                         "message": "A graph-scoped key can only read its own "
                                    "graph's packs."})
+    if (getattr(policy, "read_mode", "none") != "all"
+            and not can_read_graph(policy, _policy_target)):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "GRAPH_SCOPE_DENIED",
+                    "message": ("This credential's graph policy does not "
+                                "grant read access to this graph.")})
     try:
         resolved, rows = await asyncio.to_thread(
             _graph_packs_view_for, namespace)
     except Exception:
-        _logger.exception("pack read failed for team %s graph %s",
-                          org_id, graph_id)
+        _logger.exception("pack read failed")
         raise HTTPException(status_code=503,
                             detail="Pack catalog unavailable") from None
     return _packs_payload(graph_id, resolved, rows)
@@ -41997,7 +42695,7 @@ async def _graph_packs_read(graph_id: str, org_id: str, key_ctx: dict) -> dict:
 
 @app.get("/v1/graphs/{graph_id}/packs")
 async def get_graph_packs(graph_id: str, org_id: str,
-                          key_ctx: dict = Depends(get_current_org_session)):  # noqa: B008
+                          key_ctx: dict = Depends(get_current_org_session_ungated)):  # noqa: B008
     """#2728 — read ONE graph's configured pack set + its catalog metadata.
 
     Response: ``{graph_id, revision, configured, catalog_ok,
@@ -42052,6 +42750,7 @@ async def _apply_graph_packs_put(graph_id: str, body: GraphPacksPut,
             raise HTTPException(
                 status_code=403,
                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
 
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
     if namespace is None:
@@ -42209,6 +42908,7 @@ async def _apply_graph_rename(
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
@@ -42705,6 +43405,7 @@ async def promote_graph(graph_id: str, request: Request, org_id: str,
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(key_ctx, org_id, graph_id)
     from tortoise.supabase_control import (
         PromoteDefaultGraphError,
         default_graph_id_for,
@@ -42857,6 +43558,8 @@ async def delete_graph(graph_id: str, org_id: str,
         if membership is None or membership.get("role") not in ("owner", "admin"):
             raise HTTPException(status_code=403,
                                 detail="Requires owner or admin role in team")
+    await _enforce_graph_admin_target_policy(
+        key_ctx, org_id, graph_id, required_scope="graphs:delete")
     sdk = _make_sdk(namespace="registry")
     from tortoise.supabase_control import (
         get_control_plane,
@@ -43234,7 +43937,8 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
         # ⛔ RULE 2: a graph-bound credential is answered by ITS graph or not at
         # all. Falling through would widen it onto a sibling graph the key was
         # never minted for — the cross-graph class `_assert_graph_owned` exists
-        # to deny.
+        # to deny. Checked BEFORE the policy refusal so a bound sibling keeps
+        # the documented 404 vocabulary (one answer for every non-held graph).
         raise HTTPException(
             status_code=404,
             detail={
@@ -43244,6 +43948,14 @@ async def _resolve_ingest_target(org_id: str, graph_id: str,
                 "fix": ("use a key bound to this graph, or an org-wide key; the "
                         "graph id this key may write is on GET /v1/graphs"),
             })
+    from tortoise.key_permissions import can_write_graph
+    _policy = _effective_policy_for_org(key_ctx)
+    if not can_write_graph(_policy, real_id):
+        raise HTTPException(
+            status_code=403,
+            detail={"error_code": "GRAPH_SCOPE_DENIED",
+                    "message": ("This credential's graph policy does not "
+                                "grant write access to this graph.")})
     namespace = (key_ctx.get("graph_namespace") if bound else None) \
         or row.get("namespace")
     if not namespace:
@@ -43325,7 +44037,7 @@ async def ingest_graph_bundle(graph_id: str, request: Request,
     carries `audit_required` rather than a "just re-submit" fix.
     success → 200 with the SDK's own envelope.
     """
-    _require_scope(org, "graphs:write", "ingest")
+    _require_scope(org, "graphs:write", "ingest", skip_policy_target=True)
     org_id = org.get("org_id")
     if not org_id:
         raise HTTPException(status_code=401, detail="Authentication required")
@@ -43669,7 +44381,7 @@ async def _trash_name_conflict(org_id: str, name: str,
 
 
 @app.get("/v1/graphs/trash")
-async def list_trash(org_id: str,
+async def list_trash(org_id: str, request: Request,
                      user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — org trash (tombstoned custom graphs not yet purged).
     Owner/admin session only. Rows: [{graph_id, name, kind, deleted_at}]
@@ -43695,6 +44407,16 @@ async def list_trash(org_id: str,
         trash = await asyncio.to_thread(sb_trash, cp, org_id)
     else:
         trash = await asyncio.to_thread(sdk._trash_graphs, org_id)
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        if getattr(_narrow_policy, "read_mode", "none") != "all":
+            from tortoise.key_permissions import can_read_graph
+            trash = [t for t in trash
+                     if can_read_graph(
+                         _narrow_policy,
+                         _mcp_auth._row_real_id(t) or t.get("graph_id"))]
     return [{"graph_id": t["graph_id"], "name": t["name"],
              "kind": "custom", "deleted_at": t.get("deleted_at")}
             for t in trash]
@@ -43719,6 +44441,8 @@ async def restore_trash_graph(request: Request, graph_id: str, org_id: str,
     if org is None:
         raise HTTPException(status_code=404, detail="Unknown organization")
     _ensure_not_suspended(org)
+    await _refuse_project_narrowed_session_route(
+        org_id, user.get("user_id"), request, "Graph restore")
     # The probe+flip run under the per-org sweep lock: the purge sweep
     # holds the SAME lock while it erases an org's tombstones, so a restore
     # and a purge of the same graph can never interleave (VGATE race fix —
@@ -43872,7 +44596,7 @@ async def _async_audit_trash_restore(request: Request, user: dict,
 
 
 @app.get("/v1/graphs/trash/{graph_id}/points")
-async def trash_graph_points(graph_id: str, org_id: str,
+async def trash_graph_points(graph_id: str, org_id: str, request: Request,
                              user: dict = Depends(get_current_user)):  # noqa: B008
     """#2304 — READ-ONLY rescue surface for a tombstoned graph (owner/admin
     session only): what data does the trash hold, and when was it last
@@ -43893,6 +44617,21 @@ async def trash_graph_points(graph_id: str, org_id: str,
                             detail="Graph is not in the trash")
     if row.get("purged_at"):
         raise HTTPException(status_code=410, detail="Graph was purged")
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        if getattr(_narrow_policy, "read_mode", "none") != "all":
+            from tortoise.key_permissions import can_read_graph
+            if not can_read_graph(
+                    _narrow_policy,
+                    _mcp_auth._row_real_id(row) or graph_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This request's project narrowing "
+                                        "does not grant read access to this "
+                                        "graph.")})
     import json as _json
 
     storage = _backup_storage()
@@ -43964,7 +44703,8 @@ async def trash_graph_points(graph_id: str, org_id: str,
 
 
 @app.get("/v1/graphs")
-async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_listing)):  # noqa: B008
+async def list_graphs(org_id: str, request: Request,
+                     user: dict = Depends(get_current_user_graph_listing)):  # noqa: B008
     """E7 — list graphs in an org (graph switcher). C2 (#2111): rows gain
     status + key_count; point_count dropped (no consumer; a per-row
     data-plane count on every list). Default-first via the seam.
@@ -43982,6 +44722,24 @@ async def list_graphs(org_id: str, user: dict = Depends(get_current_user_graph_l
     _ensure_not_suspended(org)
     sdk = _make_sdk(namespace="registry")
     graphs = sdk.list_memory_graphs(org_id)
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        from tortoise.key_permissions import can_read_graph, can_write_graph
+        _rmode = getattr(_narrow_policy, "read_mode", "none")
+        _wmode = getattr(_narrow_policy, "write_mode", "none")
+
+        def _discoverable(g: dict) -> bool:
+            rid = _mcp_auth._row_real_id(g)
+            if _rmode == "all":
+                return True
+            if _rmode == "selected" and can_read_graph(_narrow_policy, rid):
+                return True
+            return ((_rmode == "none" or _wmode == "single")
+                    and can_write_graph(_narrow_policy, rid))
+
+        graphs = [g for g in graphs if _discoverable(g)]
     from tortoise.supabase_control import (
         count_graph_keys,
         get_control_plane,
@@ -47148,6 +47906,8 @@ async def export_org(
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
+    await _refuse_project_narrowed_session_route(
+        org_id, user.get("user_id"), request, "Organization export")
 
     # ⛔ THE LOCATOR RESOLUTION IS OUTSIDE THE `try` (#15138 round 18, P2). `_org_graph_name`
     # answers 409 for a row defect, and `except Exception` below catches `HTTPException` too — so
@@ -47339,6 +48099,20 @@ async def export_graph(
     namespace = await _resolve_graph_data_namespace(org_id, graph_id)
     if namespace is None:
         raise HTTPException(status_code=404, detail="Unknown graph")
+    _narrowed = await _session_project_narrowing_org(
+        org_id, user.get("user_id"), request)
+    if _narrowed.get("_project_narrowed"):
+        _narrow_policy = _effective_policy_for_org(_narrowed)
+        if getattr(_narrow_policy, "read_mode", "none") != "all":
+            from tortoise.key_permissions import can_read_graph
+            _ns, _real = await _resolve_graph_data_target(org_id, graph_id)
+            if not can_read_graph(_narrow_policy, _real or graph_id):
+                raise HTTPException(
+                    status_code=403,
+                    detail={"error_code": "GRAPH_SCOPE_DENIED",
+                            "message": ("This request's project narrowing "
+                                        "does not grant read access to this "
+                                        "graph.")})
 
     if format in ("jsonld", "turtle"):
         # ⛔ THE RESOLUTION IS INSIDE THE `try` THAT CLASSIFIES FAILURES (review P3).
@@ -48438,6 +49212,8 @@ async def import_org(org_id: str, request: Request,
         raise HTTPException(status_code=404, detail="Organization not found")
     if deleted_at:
         raise HTTPException(status_code=410, detail="Team is scheduled for deletion")
+    await _refuse_project_narrowed_session_route(
+        org_id, user.get("user_id"), request, "Organization import")
 
     body = await _read_import_body(request)
     artifact, artifact_key = _import_artifact_key(request, body)
@@ -52168,6 +52944,8 @@ async def session_key(body: dict, request: Request, user: dict = Depends(get_cur
     ).result_set
     if not membership:
         raise HTTPException(status_code=403, detail="No membership in team")
+    await _refuse_project_narrowed_session_route(
+        tid, user_id, request, "Session key mint")
 
     org_row = reg.query(
         "MATCH (t:Team {id:$id}) RETURN t.tier, t.suspended_at, "
@@ -52546,6 +53324,8 @@ async def _session_key_supabase(body: dict, request: Request, user: dict,
         op="membership_for_user_org")
     if not _is_member:
         raise HTTPException(status_code=403, detail="No membership in team")
+    await _refuse_project_narrowed_session_route(
+        tid, user_id, request, "Session key mint")
 
     org_row = await _cp_offload(
         lambda: org_by_id(cp, tid), op="org_by_id")

@@ -185,10 +185,19 @@ import {
   KEY_ACCESS_READWRITE,
   KEY_ACCESS_READONLY,
   KEY_GRAPH_ALL,
+  KEY_READS_ALL,
+  KEY_READS_NONE,
+  KEY_READS_SELECTED,
+  KEY_WRITES_NONE,
   keyAccessLabel,
+  keyAlsoReadsGraphs,
   keyGraphLabel,
   keyGraphOptions,
+  keyMintPayload,
+  keyPermissions,
   keyScopePayload,
+  keySummaryLine,
+  keyWriteGraphOptions,
 } from './keyScope.js'
 // #2728: per-graph pack selection — the Configured-packs home + modal. Every
 // decision the surface makes that can be a pure function lives in packs.js
@@ -1928,8 +1937,10 @@ function claimIntentInFlight() {
   const [newKeyExpiryPreset, setNewKeyExpiryPreset] = React.useState('30')
   const [newKeyExpiryDate, setNewKeyExpiryDate] = React.useState('')
   // #17295 (Wave 0): access + graph scope for the next minted key.
-  const [newKeyAccess, setNewKeyAccess] = React.useState(KEY_ACCESS_READWRITE)
-  const [newKeyGraphId, setNewKeyGraphId] = React.useState(KEY_GRAPH_ALL)
+  // #17317 (Wave 2): full "Writes to" + "Also reads" controls.
+  const [newKeyWritesTo, setNewKeyWritesTo] = React.useState(KEY_GRAPH_ALL)
+  const [newKeyReadsMode, setNewKeyReadsMode] = React.useState(KEY_READS_NONE)
+  const [newKeyReadGraphIds, setNewKeyReadGraphIds] = React.useState([])
   // #2426: the show-once card's authoritative server echo of the minted
   // key's expiry (ISO string, or null = Never). Cleared wherever newKey is.
   const [newKeyExpiresAt, setNewKeyExpiresAt] = React.useState(null)
@@ -3044,7 +3055,7 @@ function claimIntentInFlight() {
   // Returns the full response OBJECT {id, key, key_prefix, created_at, name,
   // expires_at?} — callers read .key for the shown-once plaintext and
   // .expires_at (when present) for the expiry echo.
-  async function mintKey(activeKey, name, expiresInDays, access, graphId) {
+  async function mintKey(activeKey, name, expiresInDays, writeTo, readMode, readGraphIds) {
     // #2167 rule 4: session-mode durable-key CREATE (shared by createKey +
     // #2211's wizardMintDurableKey — #4355 moved rotate OFF this path, onto
     // the cap-neutral POST /v1/team/keys/{id}/rotate) rides the
@@ -3059,7 +3070,7 @@ function claimIntentInFlight() {
     const payload = {}
     if (name) payload.name = name
     if (expiresInDays != null && !Number.isNaN(expiresInDays)) payload.expires_in = expiresInDays
-    Object.assign(payload, keyScopePayload(access, graphId))
+    Object.assign(payload, keyMintPayload(writeTo, readMode, readGraphIds))
     const k = await api(`/v1/team/keys${q}`, {
       method: 'POST',
       // #3501/#4054: session-only. The proxy resolves the `__Host-session`
@@ -8980,7 +8991,7 @@ function claimIntentInFlight() {
       const days = newKeyExpiryPreset === 'never' ? null
         : (newKeyExpiryPreset === 'custom' ? expiryDaysFromDate(newKeyExpiryDate)
           : Number(newKeyExpiryPreset))
-      const mk = await mintKey('', newKeyName.trim() || undefined, days, newKeyAccess, newKeyGraphId)
+      const mk = await mintKey('', newKeyName.trim() || undefined, days, newKeyWritesTo, newKeyReadsMode, newKeyReadGraphIds)
       // Identity guard BEFORE any UI write: a team switch during the POST must
       // not render this team's plaintext key card or key table under the new
       // team's header (switchTeam's setNewKey(null) already ran for the new team).
@@ -12839,36 +12850,63 @@ function claimIntentInFlight() {
                 </div>
                 <div className="key-create-options">
                   <label className="key-create-option">
-                    <span>Access</span>
+                    <span>Writes to</span>
                     <select
-                      aria-label="Access"
-                      value={newKeyAccess}
-                      onChange={(e) => setNewKeyAccess(e.target.value)}
+                      aria-label="Writes to"
+                      value={newKeyWritesTo}
+                      onChange={(e) => {
+                        setNewKeyWritesTo(e.target.value)
+                        setNewKeyReadsMode(KEY_READS_NONE)
+                        setNewKeyReadGraphIds([])
+                      }}
                     >
-                      <option value={KEY_ACCESS_READWRITE}>Read + Write</option>
-                      <option value={KEY_ACCESS_READONLY}>Read-only</option>
-                    </select>
-                  </label>
-                  <label className="key-create-option">
-                    <span>Graph</span>
-                    <select
-                      aria-label="Graph"
-                      value={newKeyGraphId}
-                      onChange={(e) => setNewKeyGraphId(e.target.value)}
-                    >
-                      <option value={KEY_GRAPH_ALL}>All graphs</option>
-                      {keyGraphOptions(graphs).map((g) => (
+                      {keyWriteGraphOptions(graphs).map((g) => (
                         <option key={g.id} value={g.id}>{g.name}</option>
                       ))}
                     </select>
                   </label>
+                  {newKeyWritesTo !== KEY_GRAPH_ALL && (
+                    <label className="key-create-option">
+                      <span>Also reads</span>
+                      <select
+                        aria-label="Also reads"
+                        value={newKeyReadsMode}
+                        onChange={(e) => {
+                          const mode = e.target.value
+                          setNewKeyReadsMode(mode)
+                          if (mode !== KEY_READS_SELECTED) setNewKeyReadGraphIds([])
+                        }}
+                      >
+                        <option value={KEY_READS_NONE}>None</option>
+                        <option value={KEY_READS_ALL}>All graphs</option>
+                        {keyAlsoReadsGraphs(graphs, newKeyWritesTo).length > 0 && (
+                          <option value={KEY_READS_SELECTED}>Selected graphs…</option>
+                        )}
+                      </select>
+                    </label>
+                  )}
                 </div>
+                {newKeyWritesTo !== KEY_GRAPH_ALL && newKeyReadsMode === KEY_READS_SELECTED && (
+                  <div className="key-create-reads" role="group" aria-label="Also reads graphs">
+                    {keyAlsoReadsGraphs(graphs, newKeyWritesTo).map((g) => (
+                      <label key={g.id} className="key-create-read-option">
+                        <input
+                          type="checkbox"
+                          checked={newKeyReadGraphIds.includes(g.id)}
+                          onChange={(e) => {
+                            setNewKeyReadGraphIds((prev) => {
+                              if (e.target.checked) return [...new Set([...prev, g.id])]
+                              return prev.filter((id) => id !== g.id)
+                            })
+                          }}
+                        />
+                        <span>{g.name}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
                 <p className="dim small" data-key-scope-hint>
-                  {newKeyAccess === KEY_ACCESS_READONLY
-                    ? 'Read-only: can read the selected scope but cannot write or manage the team.'
-                    : newKeyGraphId === KEY_GRAPH_ALL
-                      ? 'Read + Write on All graphs creates a full-access key: it can read and write every graph and manage team settings.'
-                      : 'Read + Write on one graph: can read and write only that graph.'}
+                  {keySummaryLine(newKeyWritesTo, newKeyReadsMode, newKeyReadGraphIds, graphs)}
                 </p>
                 <div className="new-key-actions">
                   {/* #4330 (review cycle 2, P2): Cancel routes through the same
@@ -13718,7 +13756,7 @@ function claimIntentInFlight() {
                   intact. Without this a reopened dialog rendered the previous
                   attempt's notice with no mint attempted. */}
               {isOwnerAdmin && (
-                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyAccess(KEY_ACCESS_READWRITE); setNewKeyGraphId(KEY_GRAPH_ALL); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
+                <button className="ghost" onClick={() => { rememberFocusedTrigger(keyModalRestoreRef); setKeyModalStage('form'); setError(''); setNewKeyName(''); setNewKeyExpiryPreset('30'); setNewKeyExpiryDate(''); setNewKeyWritesTo(KEY_GRAPH_ALL); setNewKeyReadsMode(KEY_READS_NONE); setNewKeyReadGraphIds([]); setKeyModalCapNotice(''); setKeyModalOpen(true) }}>+ New key</button>
               )}
             </div>
             {/* #3874: the allowance stated BEFORE the cap — the same
@@ -13812,6 +13850,7 @@ function claimIntentInFlight() {
                   const keyStatus = apiKeyStatus(k)
                   const accessLabel = keyAccessLabel(k)
                   const graphLabel = keyGraphLabel(k, graphs)
+                  const perms = keyPermissions(k, graphs)
                   return (
                   <tr key={k.id}>
                     <td>
@@ -13888,8 +13927,8 @@ function claimIntentInFlight() {
                         : keyStatus === 'disabled' ? <span className="dim">disabled</span>
                         : <span className="live">active</span>}
                     </td>
-                    <td><span className="key-access-badge" data-key-access={accessLabel}>{accessLabel}</span></td>
-                    <td><span className="key-graph-badge" title={k.graph_id || undefined}>{graphLabel}</span></td>
+                    <td><span className="key-access-badge" data-key-access={accessLabel} data-key-write={perms.writeLabel} title={accessLabel === 'Custom' ? 'Custom scopes' : undefined}>Writes: {perms.writeLabel}</span></td>
+                    <td><span className={perms.exhausted ? 'key-graph-badge exhausted' : 'key-graph-badge'} data-key-read={perms.readLabel} title={k.graph_id || graphLabel || undefined}>Reads: {perms.readLabel}</span></td>
                     <td>{!k.revoked_at && isOwnerAdmin && (
                       <span className="key-actions">
                         {/* #2246 (uniform rows): Rotate is available on EVERY
