@@ -268,7 +268,7 @@ Tortoise supports two search modes for different use cases.
 | mode | What it answers | Notes |
 |------|-----------------|-------|
 | `hybrid` (default) | meaning-ranked retrieval: RRF fusion of the full-text, vector and structural legs, EP-annotated | omit `query` and set `kind` to ENUMERATE that kind; takes `scope`, `entity_type`, `min_confidence`, `order_by`, `threshold`, `relationship_filter`, `traversal_path` |
-| `full_text` | exact `pointKind` matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; over MCP it accepts only its declared schema parameters (`kind`, `entity_type`, `limit`, `offset`, `include_retracted`) — arbitrary property-keyword filters such as `status="live"` are SDK-only and rejected by MCP's `additionalProperties: false` schema |
+| `full_text` | exact `pointKind` matching, **no ranking**, paged over a total order → `{results,total,hasMore}` | an ENUMERATION, not a search: `query=` is REFUSED here; over MCP it accepts only its declared schema parameters (`kind`, `limit`, `offset`, `include_retracted`) — `entity_type` is `hybrid`-only and a non-default value is REFUSED here — arbitrary property-keyword filters such as `status="live"` are SDK-only and rejected by MCP's `additionalProperties: false` schema |
 | `tag` | the Points reachable through one `tag=` | sliced from a full scan, so a walked page is APPROXIMATE; `include_retracted=True` to see ended rows |
 | `sessions` | indexed agent sessions | needs `query=`; narrows by `agent`, `topics`, `after`, `before` |
 | `entry_points` | entity resolution: a natural-language `query` → matching entities | needs `query=` |
@@ -478,7 +478,7 @@ sdk.graph_overview(section="tags")
 
 | Source | URI resolution | Behavior when unset |
 |--------|----------------|---------------------|
-| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:falkordb@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379`; `.env.example`) — code defaults still fall back to the legacy port `16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
+| **MCP server (self-hosted / stdio)** | `TORTOISE_DB_URI` on the **daemon's own environment** — a **stdio** `.mcp.json` entry sets it in its `env` block, and the compose daemon resolves it from its own env; a repo-root `.env` fills only the keys that entry does **not** set (useful for SDK scripts / direct launches — an entry's own `env` always wins). Canonical local form `docker://:<generated-password>@127.0.0.1:6379/tortoise` (compose publishes `127.0.0.1:6379` and GENERATES the password on first boot; `.env.example` — read it with `docker compose exec falkordb cat /secrets/falkordb_password`) — code defaults still fall back to the legacy port `16379`, env-overridable | Fails loud on startup (exit 1) — never silently connects to an empty embedded graph (`TORTOISE_ALLOW_EMBEDDED=1` is the test-only escape hatch) |
 | **SDK / graph-scripts** | `os.environ["TORTOISE_DB_URI"]` (or `FalkorProjection.from_uri`) | Embedded redislite (dev/test only) |
 | **Hosted API** | `FALKORDB_CLOUD_URI` secret → `TORTOISE_DB_URI` via entrypoint | Refuses to start without it |
 
@@ -523,7 +523,8 @@ Agent: "The graph has no licensing data. I'll create evidence from scratch."
 
 ```bash
 # .env (repo root, gitignored) — LOCAL target only, self-hosted/stdio path
-TORTOISE_DB_URI=docker://:falkordb@127.0.0.1:6379/tortoise
+# (<generated-password> is what compose generated: docker compose exec falkordb cat /secrets/falkordb_password)
+TORTOISE_DB_URI=docker://:<generated-password>@127.0.0.1:6379/tortoise
 ```
 
 Restart the MCP server after changing the URI — the connection is resolved once at startup. Do **not** point local tooling at the hosted (cloud) instance — the committed repo-root `.mcp.json` is the deliberate hosted default described above, not local tooling re-pointed at the cloud DB.
