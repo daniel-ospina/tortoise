@@ -444,7 +444,7 @@ _STOPWORDS: frozenset[str] = frozenset({
 })
 
 _TOKEN_RE = re.compile(r"[a-z0-9][a-z0-9'\-]+")
-_TOKEN_UNICODE_RE = re.compile(r"[^\W_](?:[^\W_]|[\u0300-\u036f'\-])+")
+# _TOKEN_UNICODE_RE is compiled below alongside _CF_TRANS from Unicode category "M".
 
 #: Contracted forms expanded at TOKENISATION — before ANY cue reader sees the tokens
 #: (#15645 class (vi), the reported harm). *"…hasn't changed in substance but now covers
@@ -765,17 +765,47 @@ def _tokenise(text: object) -> list[str]:
 
 
 def _tokenise_with_spans(text: object) -> tuple[str, list[str], list[int]]:
-    """Canonical tokenizer returning ``(folded_text, expanded_tokens, start_offsets)``."""
-    folded = _fold_for_tokenise(text)
+    """Canonical tokenizer returning ``(raw_text, expanded_tokens, orig_start_offsets)``."""
+    s = str(text or "")
+    if s.isascii():
+        folded = s.casefold()
+        toks: list[str] = []
+        starts: list[int] = []
+        for m in _TOKEN_RE.finditer(folded):
+            start = m.start()
+            for piece in _expand_contraction(m.group(0)):
+                toks.append(piece)
+                starts.append(start)
+        return s, toks, starts
+    clusters: list[tuple[int, str]] = []
+    for idx, ch in enumerate(s):
+        cp = ord(ch)
+        if clusters and (
+            unicodedata.category(ch)[0] == "M"
+            or cp in _CF_TRANS
+            or 0x1160 <= cp <= 0x11FF
+        ):
+            st, prev = clusters[-1]
+            clusters[-1] = (st, prev + ch)
+        else:
+            clusters.append((idx, ch))
+    folded_parts: list[str] = []
+    folded_to_orig: list[int] = []
+    for orig_idx, cluster in clusters:
+        piece = _fold_for_tokenise(cluster)
+        if piece:
+            folded_parts.append(piece)
+            folded_to_orig.extend([orig_idx] * len(piece))
+    folded = "".join(folded_parts)
     tok_re = _TOKEN_RE if folded.isascii() else _TOKEN_UNICODE_RE
-    toks: list[str] = []
-    starts: list[int] = []
+    toks = []
+    starts = []
     for m in tok_re.finditer(folded):
-        start = m.start()
+        orig_start = folded_to_orig[m.start()]
         for piece in _expand_contraction(m.group(0)):
             toks.append(piece)
-            starts.append(start)
-    return folded, toks, starts
+            starts.append(orig_start)
+    return s, toks, starts
 
 
 #: CASE-PRESERVING token pattern — the same character class as :data:`_TOKEN_RE`
@@ -1566,6 +1596,7 @@ _q_chars: set[str] = set(
 )
 _sc_chars: list[str] = []
 _zero_chars: list[str] = []
+_mark_cps: list[int] = []
 _cf_cps: list[int] = [
     0x034F,
     *range(0x180B, 0x1810),
@@ -1581,6 +1612,8 @@ for _cp in range(0x0020, 0x20000):
         _sc_chars.append(_ch)
     elif _cat == "Cf":
         _cf_cps.append(_cp)
+    elif _cat[0] == "M":
+        _mark_cps.append(_cp)
     elif _cat == "Nd" and unicodedata.digit(_ch, -1) == 0:
         _zero_chars.append(_ch)
     elif _cat[0] in ("P", "S"):
@@ -1593,6 +1626,23 @@ _ZERO_QUANTIFIER_RE = re.compile(
     r"(?<![.\uff0e\u066b\d\w])[" + re.escape("".join(_zero_chars)) + r"](?!(?:[.\uff0e\u066b]\d|\w))"
 )
 _CF_TRANS: dict[int, None] = dict.fromkeys(_cf_cps, None)
+_mark_ranges: list[list[int]] = []
+for _cp in _mark_cps:
+    if _mark_ranges and _cp == _mark_ranges[-1][1] + 1:
+        _mark_ranges[-1][1] = _cp
+    else:
+        _mark_ranges.append([_cp, _cp])
+
+
+def _fmt_cp(cp: int) -> str:
+    return f"\\u{cp:04x}" if cp < 0x10000 else f"\\U{cp:08x}"
+
+
+_mark_cls = "".join(
+    f"{_fmt_cp(a)}-{_fmt_cp(b)}" if a != b else _fmt_cp(a)
+    for a, b in _mark_ranges
+)
+_TOKEN_UNICODE_RE = re.compile(rf"[^\W_](?:[^\W_]|[{_mark_cls}'\-])+")
 _CURRENCY_SYMBOL_RE = re.compile("[" + re.escape("".join(_sc_chars)) + "]")
 _SIMPLE_CURRENCY_RE = re.compile(
     r"\b(?:usd|eur|gbp|cad|aud|jpy|chf|dollars?|euros?|pounds?|cents?)\b",
@@ -2026,7 +2076,9 @@ def _preceding_sentence_is_unsafe(
     stoks = frozenset(stoks_seq)
     part_norm = _norm_anchor_key(part_name)
     mentions_p = bool(part_norm and _contains_anchor_precomputed(sc_norm, part_norm))
-    mentions_c_anaph = bool(stoks & _PART_REF_ANAPHORA) and any(
+    mentions_c_anaph = (
+        bool(stoks & _PART_REF_ANAPHORA) or _has_object_anaphor(stoks_seq)
+    ) and any(
         _contains_anchor_precomputed(sc_norm, cn) for cn in container_norms
     )
     if not (mentions_p or mentions_c_anaph):
@@ -2275,6 +2327,52 @@ _TRANSITIVE_CONTEST_VERBS: frozenset[str] = (
     })
     | _NEG_EXCLUSION_VERBS
 )
+
+_OBJ_ANAPHOR_BLOCKED_PREV: frozenset[str] = (
+    _PASSIVE_AUX
+    | frozenset({
+        "does", "did", "can", "cannot", "could", "will", "would",
+        "shall", "should", "may", "might",
+    })
+)
+_OBJ_ANAPHOR_NEG_PREV: frozenset[str] = _OBJ_ANAPHOR_BLOCKED_PREV | (
+    _FOLLOWUP_NEGATIONS - {"without"}
+)
+_OBJ_ANAPHOR_TRAILING_ADVS: frozenset[str] = frozenset({
+    "anymore", "either", "yet", "today", "now", "too", "here", "there",
+})
+_OBJ_ANAPHOR_BARE_NEXT: frozenset[str] = (
+    _ENDPOINT_COMPLEMENT_PREPS | _OBJ_ANAPHOR_TRAILING_ADVS
+)
+_OBJ_ANAPHOR_ONE_NEXT: frozenset[str] = (
+    (_ENDPOINT_COMPLEMENT_PREPS - {"of"}) | _OBJ_ANAPHOR_TRAILING_ADVS
+)
+
+
+def _has_object_anaphor(tok_seq: Sequence[str]) -> bool:
+    """True when ``tok_seq`` contains a non-subject object/complement anaphor."""
+    n = len(tok_seq)
+    for ti, tok in enumerate(tok_seq):
+        if ti == 0 or tok not in _OBJECT_ANAPHORS:
+            continue
+        prev = tok_seq[ti - 1]
+        if tok in ("it", "them"):
+            if prev in _OBJ_ANAPHOR_BLOCKED_PREV:
+                continue
+            if any(nt in _EMBEDDED_SUBJECT_AUX for nt in tok_seq[ti + 1 : ti + 3]):
+                continue
+            return True
+        if tok in ("this", "that"):
+            if prev in _OBJ_ANAPHOR_NEG_PREV:
+                continue
+            if ti + 1 == n or tok_seq[ti + 1] in _OBJ_ANAPHOR_BARE_NEXT:
+                return True
+            continue
+        if prev in _OBJ_ANAPHOR_NEG_PREV:
+            continue
+        if ti + 1 == n or tok_seq[ti + 1] in _OBJ_ANAPHOR_ONE_NEXT:
+            return True
+    return False
 
 
 def _split_clauses(text: str) -> list[str]:
@@ -2561,34 +2659,54 @@ def _unowned_followup_clauses(
         | _FAST_VERB_CUES
     )
 
+    def _has_pred_starter_after(toks: Sequence[str], pred_i: int) -> bool:
+        if pred_i >= len(toks):
+            return False
+        if toks[pred_i] in embedded_pred_starters:
+            return True
+        for off in (1, 2):
+            if pred_i + off >= len(toks) or toks[pred_i + off - 1] in non_np_mod:
+                break
+            if toks[pred_i + off] in embedded_pred_starters:
+                return True
+        return False
+
     def _entity_np_spans(toks: Sequence[str], norms: Sequence[str]) -> list[tuple[int, int, int]]:
         spans: list[tuple[int, int, int]] = []
         for n in norms:
             for s, e in _contiguous_entity_spans(toks, n):
                 np_s = s
-                while np_s > 0:
-                    if toks[np_s - 1] in _SUBJECT_LEAD_DETS:
-                        np_s -= 1
-                        continue
-                    matched_det: int | None = None
+                pred_i = (
+                    e + 1
+                    if e < len(toks) and toks[e] in _DELIVERY_CONTAINER_NOUNS
+                    else e
+                )
+                heads_pred = _has_pred_starter_after(toks, pred_i)
+                if np_s > 0 and toks[np_s - 1] in _SUBJECT_LEAD_DETS:
+                    np_s -= 1
+                elif np_s > 0:
                     for k in range(1, np_s):
                         if toks[np_s - k] in non_np_mod:
                             break
                         cand_d = np_s - k - 1
                         if toks[cand_d] in _SUBJECT_LEAD_DETS:
+                            if (
+                                heads_pred
+                                and cand_d > 0
+                                and toks[cand_d - 1] in _ENDPOINT_COMPLEMENT_PREPS
+                            ):
+                                break
                             if toks[cand_d] in ("this", "that"):
                                 if e < len(toks) and (
                                     toks[e] in det_np_followers
                                     or any(t in _PART_REF_ANAPHORA for t in toks[e:])
                                 ):
-                                    matched_det = cand_d
+                                    np_s = cand_d
                             else:
-                                matched_det = cand_d
+                                np_s = cand_d
                             break
-                    if matched_det is not None:
-                        np_s = matched_det
-                    else:
-                        break
+                if np_s > 0 and toks[np_s - 1] == "that" and toks[np_s] in _SUBJECT_LEAD_DETS:
+                    np_s -= 1
                 spans.append((np_s, s, e))
         return spans
 
@@ -2640,6 +2758,16 @@ def _unowned_followup_clauses(
             for np_s, _bs, ee in ep_np_spans
         )
 
+    comp_non_pred = (
+        _ENDPOINT_COMPLEMENT_PREPS
+        | _SUBJECT_LEAD_DETS
+        | _PART_REF_ANAPHORA
+        | frozenset({
+            "before", "after", "when", "while", "because", "since",
+            "if", "unless", "until", "as", "than", "about", "like",
+        })
+    )
+
     def _embedded_endpoint_subject_start(
         toks: Sequence[str], ep_np_spans: Sequence[tuple[int, int, int]],
     ) -> int | None:
@@ -2647,14 +2775,37 @@ def _unowned_followup_clauses(
             if np_s > 0 and toks[np_s - 1] in _ENDPOINT_COMPLEMENT_PREPS:
                 continue
             pred_i = ee + 1 if ee < len(toks) and toks[ee] in _DELIVERY_CONTAINER_NOUNS else ee
-            if pred_i < len(toks) and toks[pred_i] in embedded_pred_starters:
+            if pred_i >= len(toks):
+                continue
+            if _has_pred_starter_after(toks, pred_i):
+                return bare_s
+            has_comp_that = (
+                np_s > 0
+                and toks[np_s] == "that"
+                and toks[np_s - 1] not in non_comp_prev
+                and (
+                    (np_s + 1 == bare_s and pred_i == ee)
+                    or (np_s + 1 < bare_s and toks[np_s + 1] in _SUBJECT_LEAD_DETS)
+                )
+            )
+            if (
+                has_comp_that
+                and toks[pred_i] not in comp_non_pred
+                and not (
+                    pred_i == len(toks) - 1
+                    and (
+                        toks[pred_i].endswith("ly")
+                        or toks[pred_i] in {"twice", "once", "too", "only"}
+                    )
+                )
+            ):
                 return bare_s
         return None
 
     eligible: list[tuple[int, str]] = []
     seen_other_subj = False
     for ci, cl in enumerate(clauses):
-        cl_folded, cl_toks, cl_starts = _tokenise_with_spans(cl)
+        cl_raw, cl_toks, cl_starts = _tokenise_with_spans(cl)
         if not cl_toks:
             continue
         cl_norm = _norm_ws_fold(cl)
@@ -2695,7 +2846,7 @@ def _unowned_followup_clauses(
                         seen_other_subj = True
                     continue
                 out_cl = (
-                    cl_folded[cl_starts[embedded_anaph]:]
+                    cl_raw[cl_starts[embedded_anaph]:]
                     if embedded_anaph is not None and embedded_anaph > 0 and not has_endpoint
                     else cl
                 )
@@ -2707,7 +2858,7 @@ def _unowned_followup_clauses(
             )
             if ep_emb_start is not None:
                 seen_other_subj = False
-                eligible.append((ci, cl_folded[cl_starts[ep_emb_start]:]))
+                eligible.append((ci, cl_raw[cl_starts[ep_emb_start]:]))
                 continue
             if other_subj_spans and not is_fronted:
                 seen_other_subj = True
@@ -2927,23 +3078,20 @@ def _sentences_match_candidate_clause(
             if any(_contains_anchor_precomputed(cl_norm, cn) for cn in cand_norms):
                 saw_cand_header = False
                 saw_cand_clause = True
-                if _cand_sentence_relates_to_part(cl, eff_sd, cl_tok_set, extra_cues):
+                if _cand_sentence_relates_to_part(
+                    cl, eff_sd, cl_tok_set, extra_cues, stoks_seq=cl_tok_seq,
+                ):
                     return True
             elif (
                 saw_cand_clause
-                and bool(cl_tok_set & _PART_REF_ANAPHORA)
                 and (
-                    _followup_has_contest_signal(cl, eff_sd, extra_cues)
+                    (
+                        (bool(cl_tok_set & _PART_REF_ANAPHORA) or _has_object_anaphor(cl_tok_seq))
+                        and _followup_has_contest_signal(cl, eff_sd, extra_cues)
+                    )
                     or (
                         bool(cl_tok_set & _FOLLOWUP_NEGATIONS)
-                        and any(
-                            t in _OBJECT_ANAPHORS
-                            and (
-                                ti + 1 >= len(cl_tok_seq)
-                                or cl_tok_seq[ti + 1] not in _EMBEDDED_SUBJECT_AUX
-                            )
-                            for ti, t in enumerate(cl_tok_seq)
-                        )
+                        and _has_object_anaphor(cl_tok_seq)
                     )
                 )
             ) or (
@@ -2961,10 +3109,14 @@ def _cand_sentence_relates_to_part(
     sd: str,
     stoks: frozenset[str],
     extra_cues: Sequence[str] | frozenset[str] = (),
+    *,
+    stoks_seq: Sequence[str] | None = None,
 ) -> bool:
     """True when a candidate-mentioning sentence anaphorically references/contests the part."""
     if not (stoks & _PART_REF_ANAPHORA):
-        return False
+        seq = stoks_seq if stoks_seq is not None else _raw_token_seq(sc)
+        if not _has_object_anaphor(seq):
+            return False
     if _followup_has_contest_signal(sc, sd, extra_cues):
         return True
     return bool(stoks & (_FOLLOWUP_CONTEST_CUES | _FOLLOWUP_NEGATIONS | _FAST_STOP_WORDS))
@@ -3041,7 +3193,7 @@ def _prepare_source_turns(
     if not source_turns:
         return []
     prepared: list[_PreparedTurn] = []
-    turn_anaphora = _PART_REF_ANAPHORA
+    turn_anaphora = _PART_REF_ANAPHORA | {"one", "anything"}
     sent_cache: dict[tuple[str, str], tuple[str, frozenset[str], bool, bool, str]] = {}
     for raw in source_turns:
         raw_turn = str(raw or "")
@@ -3249,8 +3401,9 @@ def _item_contests_part_containment(
                 sc, other_norms, endpoint_norms=endpoint_norms,
             )
             has_unowned_anaph = any(
-                bool(frozenset(_raw_token_seq(cl)) & _PART_REF_ANAPHORA)
+                bool(frozenset(ctoks) & _PART_REF_ANAPHORA) or _has_object_anaphor(ctoks)
                 for _ci, cl in eligible_clauses
+                if (ctoks := _raw_token_seq(cl))
             )
             if item_role == "part":
                 owns = mentions_p or has_unowned_anaph or (not mentions_other)
@@ -3442,8 +3595,9 @@ def _relevant_turns_and_veto(
                 and (j + 1) not in veto_only_idx
             ):
                 nxt_raw = pturns[j + 1].raw_turn
+                prefixed = f"{pturns[j].turn} {nxt_raw}"
                 if _is_followup_continuation(
-                    nxt_raw, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+                    prefixed, other_entities, extra_cues, endpoint_norms=endpoint_norms,
                 ):
                     selected_idx.add(j)
                     extra_idx.add(j)
@@ -3451,7 +3605,7 @@ def _relevant_turns_and_veto(
                     extra_idx.add(j + 1)
                     j += 2
                 elif _followup_vetoes_fast_path(
-                    nxt_raw, other_entities, extra_cues, endpoint_norms=endpoint_norms,
+                    prefixed, other_entities, extra_cues, endpoint_norms=endpoint_norms,
                 ):
                     veto_only_idx.add(j)
                     veto_only_idx.add(j + 1)
